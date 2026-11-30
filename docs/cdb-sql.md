@@ -285,12 +285,11 @@ Lima    2         18.75     0
 Every selected column must be a group key or sit inside an aggregate. Otherwise cdb answers
 `cannot select column outside GROUP BY [column=rain]`.
 
-`WHERE` runs before the fold, so it cannot test an aggregate. cdb has no `HAVING`. Wrap the query instead:
+`WHERE` runs before the fold, so it cannot test an aggregate. `HAVING` filters the grouped result:
 
 ```sql
-SELECT * FROM (
-    SELECT city, avg(temp) AS avg_temp FROM weather GROUP BY city
-) WHERE avg_temp > 15;
+SELECT city, avg(temp) AS avg_temp FROM weather
+GROUP BY city HAVING avg(temp) > 15;
 ```
 
 ```text
@@ -298,6 +297,9 @@ city    avg_temp
 Madrid  25.0
 Lima    18.75
 ```
+
+`HAVING` reads group keys and aggregate expressions before output aliases are assigned. It works with
+`GROUP BY`, `SAMPLE BY` and queries with an aggregate, including aggregates used only in the condition.
 
 > **Learn: a hash table.** To group a million rows by city, you could sort them first, which is slow. A hash table
 > is faster. It turns each key, such as `Oslo`, into a number with a fixed formula, and uses that number as a shelf
@@ -356,8 +358,8 @@ Two columns with the same name get a suffix in the answer: `ts` and `ts_2`. cdb 
 
 An answer is a table, so a query can stand wherever a table or a list can.
 
-**In `FROM`.** The inner query runs first, and the outer one reads its answer. Section 6 does this in place of
-`HAVING`.
+**In `FROM`.** The inner query runs first, and the outer one reads its answer. Use this to filter on an output
+name defined by the inner query.
 
 **With a name: `WITH`.** A common table expression (CTE) names a query so that the main query reads cleanly. A later
 CTE can read an earlier one.
@@ -502,7 +504,8 @@ The bucket from midnight to 06:00 on 2026-06-02 has no reading. `FILL` says what
 | `FILL(0)` | the constant you give | 0.0 |
 
 `FILL` fills between the first and the last bucket that hold data, never outside them. Give one value per
-aggregate to fill each differently: `FILL(PREV, 0)`.
+distinct aggregate call to fill each differently, in the order the calls first appear in `SELECT`, `HAVING` and
+`ORDER BY`. This includes calls used only by `HAVING` or `ORDER BY`.
 
 Without `SAMPLE BY`, a function does the same job: `GROUP BY timestamp_floor('d', ts)`.
 
@@ -813,7 +816,7 @@ folder must not exist yet. Restoring is a server task, in [cdb](cdb.md).
 | `EXPLAIN <statement>` | one `QUERY PLAN` row per line of the plan; the statement does not run |
 
 One statement per request. A refusal reads `cannot <do something> [name=value, …]`, and a parse error gives the
-position: `unexpected token [expected=end of statement, found=HAVING, position=…]`.
+position: `unexpected token [expected=end of statement, found=OFFSET, position=…]`.
 
 ### 14.2 Grammar
 
@@ -837,7 +840,7 @@ select_tail    ::= [ "WHERE" expr ]
                    [ "LATEST" "ON" name "PARTITION" "BY" name { "," name } ]
                    [ "SAMPLE" "BY" integer unit [ "FILL" "(" fill { "," fill } ")" ]
                                          [ "ALIGN" "TO" "CALENDAR" ] ]  -- ALIGN TO FIRST OBSERVATION is refused
-                   [ "GROUP BY" expr { "," expr } ]
+                   [ "GROUP BY" expr { "," expr } ] [ "HAVING" expr ]
 unit           ::= "U" | "T" | "s" | "m" | "h" | "d" | "M" | "y"   -- case-sensitive
 fill           ::= word | [ "-" ] number                            -- NONE, NULL, PREV, LINEAR or a constant
 from           ::= from_item { join_kind from_item [ "ON" expr ] } -- ON required except for CROSS
@@ -978,6 +981,7 @@ path is a constant. Each row's text is read once, from the start to the value, a
 |---|---|
 | `count(*)`, `count()` | the rows |
 | `count(x)` | the rows where `x` is not `NULL` |
+| `count_if(condition)` | the rows where the boolean condition is true, or zero when none match |
 | `count(DISTINCT x)`, `count_distinct(x)` | the different values of `x` |
 | `sum(x)`, `avg(x)` | the total (in the type of `x`) and the mean (a `DOUBLE`) |
 | `min(x)`, `max(x)` | the smallest and largest: numbers, texts and timestamps |
@@ -1001,7 +1005,6 @@ cdb refuses these with a clear error. Each has a way round.
 
 | Not in cdb | Write instead |
 |---|---|
-| `HAVING` | wrap the query and filter with `WHERE` ([section 6](#6-aggregates-and-group-by-fold-many-rows-into-one)) |
 | `RIGHT JOIN`, `FULL JOIN`, `FROM a, b` | swap the tables and use `LEFT JOIN`; `CROSS JOIN` |
 | `LIMIT n OFFSET m` | `LIMIT m, m + n` |
 | a subquery that answers one value, as in `WHERE temp > (SELECT avg(temp) …)` | join with the one-row subquery: `CROSS JOIN (SELECT avg(temp) AS a FROM weather)` |

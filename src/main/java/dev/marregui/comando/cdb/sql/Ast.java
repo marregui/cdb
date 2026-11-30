@@ -25,6 +25,7 @@ public sealed interface Ast {
     /** An expression. */
     sealed interface Expr extends Ast permits Literal, Ident, Star, Unary, Binary, Call, Cast, Case, In, Between, IsNull,
             Like, ScalarQuery {
+        int pos();
     }
 
     /** {@code SELECT …} or any query as a statement. */
@@ -39,6 +40,7 @@ public sealed interface Ast {
             LatestOn latestOn,
             SampleBy sampleBy,
             List<Expr> groupBy,
+            Expr having,
             List<OrderItem> orderBy,
             Limit limit,
             int pos

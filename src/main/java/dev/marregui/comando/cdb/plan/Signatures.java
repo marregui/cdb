@@ -18,7 +18,7 @@ import dev.marregui.comando.cdb.CdbType;
 public final class Signatures {
 
     private static final Set<String> AGGREGATES = Set.of(
-            "count", "count_distinct", "sum", "avg", "min", "max", "first", "last",
+            "count", "count_distinct", "count_if", "sum", "avg", "min", "max", "first", "last",
             "approx_percentile", "approx_median", "percentile_disc", "percentile_cont"
     );
     private static final Set<String> COMPARISONS = Set.of("=", "!=", "<", "<=", ">", ">=");

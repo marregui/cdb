@@ -14,9 +14,9 @@ import dev.marregui.comando.cdb.sql.Ast;
 /**
  * One SELECT, in QuestDB's order: FROM, WHERE (its designated-timestamp bounds also on the scan), LATEST ON, then
  * SAMPLE BY or GROUP BY (implicit: the selected expressions that read a column and hold no aggregate) or window calls,
- * the projection, DISTINCT, ORDER BY (an output name, a position, a selected expression, or any expression of the
- * input, projected and dropped after the sort; by the designated timestamp descending over table rows, equal
- * timestamps last-written first, as QuestDB's backward scan gives them), LIMIT.
+ * HAVING on grouped rows, the projection, DISTINCT, ORDER BY, and LIMIT. ORDER BY takes an output name, a position,
+ * or an expression. An unselected expression is projected for the sort, then dropped. By the designated timestamp
+ * descending over table rows, equal timestamps come last-written first, as QuestDB's backward scan gives them.
  */
 final class SelectPlanner {
 
@@ -49,24 +49,31 @@ final class SelectPlanner {
         for (final Item i : items) {
             exprs.add(i.expr());
         }
+        final Ast.Expr having = select.having();
+        if (having != null) {
+            exprs.add(having);
+        }
         for (final Ast.OrderItem o : select.orderBy()) {
             exprs.add(o.expr());
         }
-        final boolean grouped = select.sampleBy() != null || !select.groupBy().isEmpty()
-                || !calls(exprs, AGGREGATE).isEmpty();
+        final List<Ast.Call> aggregates = calls(exprs, AGGREGATE);
+        final boolean grouped = select.sampleBy() != null || !select.groupBy().isEmpty() || !aggregates.isEmpty();
+        if (having != null && !grouped) {
+            throw new CdbException("cannot use HAVING without grouping or an aggregate", having.pos());
+        }
         final List<Ast.Call> windows = calls(exprs, WINDOW);
         if (grouped && !windows.isEmpty()) {
             throw new CdbException("cannot mix window functions with aggregates", select.pos());
         }
         final Stage stage;
         if (grouped) {
-            stage = aggregate(in, items, calls(exprs, AGGREGATE));
+            stage = aggregate(in, items, aggregates);
         } else if (!windows.isEmpty()) {
             stage = window(in, windows);
         } else {
             stage = new Stage(in, null);
         }
-        return project(stage, items);
+        return project(having == null ? stage : having(stage, having), items);
     }
 
     /**
@@ -118,6 +125,19 @@ final class SelectPlanner {
         final Plan newest = ts == in.timestamp() && planner.scanShortcuts() ? newestFirst(in.plan()) : null;
         return new Rel(new Plan.LatestOn(newest == null ? in.plan() : newest, ts, partition, newest != null),
                 in.cols(), in.timestamp());
+    }
+
+    /** HAVING uses the group keys and aggregate columns, before projection binds output names. */
+    private static Stage having(final Stage stage, final Ast.Expr expr) {
+        final Rel grouped = stage.rel();
+        final Binder binder = new Binder(grouped, stage.hook());
+        final Bound predicate = Binder.typed(binder.bind(expr), CdbType.BOOLEAN);
+        if (predicate.type() != CdbType.BOOLEAN) {
+            throw new CdbException("cannot filter by non-boolean HAVING condition [type=" + predicate.type() + ']',
+                    expr.pos());
+        }
+        final Plan filter = new Plan.Filter(grouped.plan(), predicate);
+        return new Stage(new Rel(filter, grouped.cols(), grouped.timestamp()), stage.hook());
     }
 
     /** A scan, or a filter of one, read newest first; null for any other plan. */
@@ -274,6 +294,9 @@ final class SelectPlanner {
     }
 
     private static Bound.Agg agg(final Binder binder, final Ast.Call c) {
+        if ("count_if".equals(c.name())) {
+            return countIf(binder, c);
+        }
         final String function = c.distinct() && "count".equals(c.name()) ? "count_distinct" : c.name();
         if (!Signatures.isAggregate(function)) {
             throw new CdbException("cannot call unknown aggregate [function=" + c.name() + ']', c.pos());
@@ -295,6 +318,20 @@ final class SelectPlanner {
         }
         final boolean distinct = c.distinct() && !"count_distinct".equals(function);
         return new Bound.Agg(function, List.copyOf(args), distinct, type);
+    }
+
+    /** Count the non-NULL results of CASE WHEN predicate THEN 1 END with the existing count accumulator. */
+    private static Bound.Agg countIf(final Binder binder, final Ast.Call call) {
+        if (call.star() || call.distinct() || call.args().size() != 1) {
+            throw new CdbException("cannot call count_if without exactly one boolean argument", call.pos());
+        }
+        final Bound predicate = Binder.typed(binder.bind(call.args().getFirst()), CdbType.BOOLEAN);
+        if (predicate.type() != CdbType.BOOLEAN) {
+            throw new CdbException("cannot count by non-boolean condition [type=" + predicate.type() + ']', call.pos());
+        }
+        final Bound one = new Bound.Constant(1L, CdbType.LONG);
+        final Bound value = new Bound.Call("case", List.of(predicate, one), CdbType.LONG);
+        return new Bound.Agg("count", List.of(value), false, CdbType.LONG);
     }
 
     /** One window per distinct call: the input's columns, then the calls'; the select list reads them back. */

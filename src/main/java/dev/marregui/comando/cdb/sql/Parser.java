@@ -78,24 +78,6 @@ public final class Parser {
         return statement;
     }
 
-    private static int start(final Ast.Expr expr) {
-        return switch (expr) {
-            case Ast.Literal(_, final int pos) -> pos;
-            case Ast.Ident(_, final int pos) -> pos;
-            case Ast.Star(_, final int pos) -> pos;
-            case Ast.Unary(_, _, final int pos) -> pos;
-            case Ast.Binary(_, _, _, final int pos) -> pos;
-            case Ast.Call(_, _, _, _, _, final int pos) -> pos;
-            case Ast.Cast(_, _, final int pos) -> pos;
-            case Ast.Case(_, _, _, final int pos) -> pos;
-            case Ast.In(_, _, _, _, final int pos) -> pos;
-            case Ast.Between(_, _, _, _, final int pos) -> pos;
-            case Ast.IsNull(_, _, final int pos) -> pos;
-            case Ast.Like(_, _, _, _, final int pos) -> pos;
-            case Ast.ScalarQuery(_, final int pos) -> pos;
-        };
-    }
-
     /** {@code SELECT * FROM (body) ORDER BY … LIMIT …}, for a body that already has its own order or limit. */
     private static Ast.Select wrapped(
             final Ast.QueryBody body,
@@ -104,8 +86,8 @@ public final class Parser {
             final int pos
     ) {
         final List<Ast.SelectItem> star = List.of(new Ast.SelectItem(new Ast.Star(null, pos), null));
-        return new Ast.Select(false, star, new Ast.Subquery(body, null, pos), null, null, null, List.of(), orderBy,
-                limit, pos);
+        return new Ast.Select(false, star, new Ast.Subquery(body, null, pos), null, null, null, List.of(), null,
+                orderBy, limit, pos);
     }
 
     private static String lower(final String text) {
@@ -201,12 +183,13 @@ public final class Parser {
                     final Ast.LatestOn latestOn,
                     final Ast.SampleBy sampleBy,
                     final List<Ast.Expr> groupBy,
+                    final Ast.Expr having,
                     final List<Ast.OrderItem> ownOrder,
                     final Ast.Limit ownLimit,
                     final int selectPos
             ) when ownOrder.isEmpty() && ownLimit == null ->
-                    new Ast.Select(distinct, items, from, where, latestOn, sampleBy, groupBy, orderBy, limit,
-                            selectPos);
+                    new Ast.Select(distinct, items, from, where, latestOn, sampleBy, groupBy, having,
+                            orderBy, limit, selectPos);
             case Ast.SetOp(
                     final String op,
                     final Ast.QueryBody left,
@@ -274,7 +257,7 @@ public final class Parser {
         return selectTail(distinct, List.copyOf(items), from, pos);
     }
 
-    /** The clauses of a select after its {@code FROM}, up to its {@code GROUP BY}. */
+    /** The clauses of a select after its {@code FROM}, up to its {@code HAVING}. */
     private Ast.Select selectTail(
             final boolean distinct,
             final List<Ast.SelectItem> items,
@@ -285,7 +268,8 @@ public final class Parser {
         final Ast.LatestOn latestOn = acceptWord("latest") ? latestOn() : null;
         final Ast.SampleBy sampleBy = acceptWord("sample") ? sampleBy() : null;
         final List<Ast.Expr> groupBy = acceptPair("group", "by") ? expressions() : List.of();
-        return new Ast.Select(distinct, items, from, where, latestOn, sampleBy, groupBy, List.of(), null, pos);
+        final Ast.Expr having = acceptWord("having") ? expression() : null;
+        return new Ast.Select(distinct, items, from, where, latestOn, sampleBy, groupBy, having, List.of(), null, pos);
     }
 
     private Ast.From from() {
@@ -664,7 +648,7 @@ public final class Parser {
         Ast.Expr left = and();
         while (acceptWord("or")) {
             deeper();
-            left = new Ast.Binary("or", left, and(), start(left));
+            left = new Ast.Binary("or", left, and(), left.pos());
         }
         depth = outer;
         return left;
@@ -675,7 +659,7 @@ public final class Parser {
         Ast.Expr left = not();
         while (acceptWord("and")) {
             deeper();
-            left = new Ast.Binary("and", left, not(), start(left));
+            left = new Ast.Binary("and", left, not(), left.pos());
         }
         depth = outer;
         return left;
@@ -697,7 +681,7 @@ public final class Parser {
         final int outer = depth;
         Ast.Expr left = concat();
         while (true) {
-            final int pos = start(left);
+            final int pos = left.pos();
             final Lexer.Token token = peek();
             if (token.kind() == Lexer.Kind.SYMBOL && COMPARISONS.contains(token.text())) {
                 deeper();
@@ -763,7 +747,7 @@ public final class Parser {
         while (isSymbol("||") || isSymbol("->") || isSymbol("->>")) {
             deeper();
             final String op = next().text();
-            left = new Ast.Binary(op, left, additive(), start(left));
+            left = new Ast.Binary(op, left, additive(), left.pos());
         }
         depth = outer;
         return left;
@@ -775,7 +759,7 @@ public final class Parser {
         while (isSymbol("+") || isSymbol("-")) {
             deeper();
             final String op = next().text();
-            left = new Ast.Binary(op, left, multiplicative(), start(left));
+            left = new Ast.Binary(op, left, multiplicative(), left.pos());
         }
         depth = outer;
         return left;
@@ -787,7 +771,7 @@ public final class Parser {
         while (isSymbol("*") || isSymbol("/") || isSymbol("%")) {
             deeper();
             final String op = next().text();
-            left = new Ast.Binary(op, left, unary(), start(left));
+            left = new Ast.Binary(op, left, unary(), left.pos());
         }
         depth = outer;
         return left;
@@ -812,7 +796,7 @@ public final class Parser {
         Ast.Expr expr = primary();
         while (acceptSymbol("::")) {
             deeper();
-            expr = new Ast.Cast(expr, typeName(), start(expr));
+            expr = new Ast.Cast(expr, typeName(), expr.pos());
         }
         depth = outer;
         return expr;

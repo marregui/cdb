@@ -30,7 +30,7 @@ class ParserTest {
         assertQuery(sql, new Ast.Select(true, List.of(item(ident(at(sql, "sym"), "sym"))),
                 table("trades", "t", at(sql, "trades")),
                 new Ast.Binary(">", ident(at(sql, "price"), "price"), literal(1.5, at(sql, "1.5")), at(sql, "price")),
-                null, null, List.of(), List.of(), null, 0));
+                null, null, List.of(), null, List.of(), null, 0));
     }
 
     /// `<>` is read as `!=`.
@@ -255,7 +255,7 @@ class ParserTest {
         assertQuery(sql, new Ast.Select(false, List.of(item(ident(at(sql, "ts"), "ts")), item(new Ast.Call("last",
                 List.of(ident(at(sql, "p"), "p")), false, false, null, at(sql, "last")))),
                 table("t", null, at(sql, "t latest")), null, new Ast.LatestOn("ts", List.of("sym", "venue")), null,
-                List.of(), List.of(), null, 0));
+                List.of(), null, List.of(), null, 0));
     }
 
     /// `SAMPLE BY` with a unit glued to its count, `FILL` values and `ALIGN TO CALENDAR`; `M` and `m` differ.
@@ -276,13 +276,14 @@ class ParserTest {
         assertThat(errorPosition(sql)).isEqualTo(at(sql, "first"));
     }
 
-    /// `GROUP BY`, `ORDER BY` with a direction, and `LIMIT lo, hi`.
+    /// `HAVING` follows grouping and stays on the select with its own order and limit.
     @Test
-    void groupOrderLimit() {
-        final String sql = "select a, count() from t group by a order by a desc, 2 limit 10, 20";
+    void groupHavingOrderLimit() {
+        final String sql = "select a, count() from t group by a having a > 0 order by a desc, 2 limit 10, 20";
         assertQuery(sql, new Ast.Select(false, List.of(item(ident(at(sql, "a,"), "a")),
                 item(new Ast.Call("count", List.of(), false, false, null, at(sql, "count")))),
-                table("t", null, after(sql, "from ")), null, null, null, List.of(ident(at(sql, "a order"), "a")),
+                table("t", null, after(sql, "from ")), null, null, null, List.of(ident(at(sql, "a having"), "a")),
+                new Ast.Binary(">", ident(at(sql, "a >"), "a"), literal(0L, at(sql, "0 order")), at(sql, "a >")),
                 List.of(new Ast.OrderItem(ident(at(sql, "a desc"), "a"), true),
                         new Ast.OrderItem(literal(2L, at(sql, "2")), false)),
                 new Ast.Limit(literal(10L, at(sql, "10")), literal(20L, at(sql, "20"))), 0));
@@ -316,10 +317,10 @@ class ParserTest {
     void orderAfterLimitedQuery() {
         final String sql = "(select a from t limit 1) order by a";
         final Ast.Select inner = new Ast.Select(false, List.of(item(ident(at(sql, "a "), "a"))),
-                table("t", null, after(sql, "from ")), null, null, null, List.of(), List.of(),
+                table("t", null, after(sql, "from ")), null, null, null, List.of(), null, List.of(),
                 new Ast.Limit(literal(1L, at(sql, "1")), null), at(sql, "select"));
         assertQuery(sql, new Ast.Select(false, List.of(item(new Ast.Star(null, 0))), new Ast.Subquery(inner, null, 0),
-                null, null, null, List.of(), List.of(new Ast.OrderItem(ident(sql.lastIndexOf("a"), "a"), false)),
+                null, null, null, List.of(), null, List.of(new Ast.OrderItem(ident(sql.lastIndexOf("a"), "a"), false)),
                 null, 0));
     }
 
@@ -328,7 +329,7 @@ class ParserTest {
     void bareTable() {
         final String sql = "t limit -5";
         assertQuery(sql, new Ast.Select(false, List.of(item(new Ast.Star(null, 0))), table("t", null, 0), null, null,
-                null, List.of(), List.of(), new Ast.Limit(literal(-5L, at(sql, "-5")), null), 0));
+                null, List.of(), null, List.of(), new Ast.Limit(literal(-5L, at(sql, "-5")), null), 0));
     }
 
     /// `WITH` names its common table expressions before the body.
@@ -473,7 +474,7 @@ class ParserTest {
 
     private static Ast.SampleBy sampleBy(final String sql) {
         if (!(Parser.parse(sql) instanceof Ast.Query(
-                Ast.Select(_, _, _, _, _, final Ast.SampleBy sampleBy, _, _, _, _)))) {
+                Ast.Select(_, _, _, _, _, final Ast.SampleBy sampleBy, _, _, _, _, _)))) {
             throw new AssertionError("not a select [sql=" + sql + "]");
         }
         return sampleBy;
@@ -486,7 +487,7 @@ class ParserTest {
             final Ast.Expr where,
             final int pos
     ) {
-        return new Ast.Select(false, items, from, where, null, null, List.of(), List.of(), null, pos);
+        return new Ast.Select(false, items, from, where, null, null, List.of(), null, List.of(), null, pos);
     }
 
     private static Ast.TableName table(final String name, final String alias, final int pos) {
