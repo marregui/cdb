@@ -52,7 +52,7 @@ address a machine uses to talk to itself: `127.0.0.1`, also named `localhost`.
 | Secrets | `~/.comando-cdb/secret` and `~/.comando-cdb/secret.readonly` ([§4](#4-access-two-secrets)) |
 | Registry | `~/.comando-cdb/server.json`: the process id, its owner, its ports |
 | Log | `~/.comando-cdb/stdout.log`, rotated past 10 MiB when cdb starts; **Help ▸ Show cdb's log** opens it |
-| Memory | a 256 MiB heap at most: `-Xmx256m`, the Java option that caps the memory for a program's objects |
+| Memory at server start | a 16 MiB initial heap (`-Xms16m`) and a 1 GiB maximum heap (`-Xmx1g`) |
 
 The `local cdb` connection uses host `localhost`, port `8812`, user `admin`. comando fills in the owner secret as
 the password when it connects, and never writes the secret into your saved connections. It does so only for
