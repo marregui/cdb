@@ -237,5 +237,4 @@ Each package has its own suites beside these: one per cursor in `exec`, the pars
 - [cdb](../cdb.md): run the server, connect, back up.
 - [The SQL guide](../cdb-sql.md): every statement and function.
 - [db](db.md): the module that puts cdb and other databases behind one port.
-- [frontear](frontear.md): comando's other engine with a log on disk.
 - [Architecture](../architecture.md): where cdb sits among the modules.

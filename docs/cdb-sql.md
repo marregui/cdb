@@ -601,7 +601,7 @@ with `->`, `->>`, `json_extract` and `json_exists` ([section 14.6](#146-function
 
 ```sql
 SELECT ts, payload ->> 'activity' AS activity
-FROM frontear_packet
+FROM events
 WHERE payload ->> 'status' = 'ok';
 ```
 
