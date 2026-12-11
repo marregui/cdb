@@ -38,6 +38,12 @@ Every comando on the machine shares one cdb server. It is a process of its own, 
 keeps running when the comando that starts it quits. Whoever needs it first starts it: a comando instance, or a kit
 tool. comando writes its metrics there, and the connection named `local cdb` in a fresh comando points at it.
 
+Once a comando has seen it running, that comando starts it again when it dies; retries wait 1 s, then 2 s, 4 s and so
+on up to a minute. A restart that fails shows one warning, and a notice says when cdb is up again. The comando that
+started it also restarts it when it stops answering for about 6 s while its process lives, and when a table is
+suspended: once per table, then one warning if the table is still suspended. A stop from that comando holds, even
+against its own metrics, until a start is asked for there.
+
 In comando, run the command **Start the machine's cdb** ([Workbench](workbench.md) shows where it lives).
 
 Two terms first. The **PostgreSQL wire** is the network language that PostgreSQL clients speak. **Loopback** is the
@@ -496,7 +502,8 @@ cdb answers questions about itself in SQL. Each of these is a statement you run 
 A table shows `suspended` when cdb fails three times in a row to apply its log, or once when the failure is an
 error such as running out of memory, which may leave its files half-written. It then refuses new commits and
 keeps the logged ones. `last_error` in `wal_apply_stats()` says what went wrong. To bring the table back, restart
-cdb: it reopens the table and replays the log.
+cdb: it reopens the table and replays the log. The comando that started the machine's cdb does that for you
+([§2.1](#21-the-machines-cdb)).
 
 The server's own log is its standard output. For the machine's cdb that is `~/.comando-cdb/stdout.log`. It names
 request paths and never the text of a query.
