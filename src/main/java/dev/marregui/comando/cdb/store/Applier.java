@@ -71,8 +71,6 @@ final class Applier {
     // written by the thread alone, read by tests: its loop's passes and the table turns it served
     private volatile long passes;
     private volatile long turns;
-    // the applier thread's own: when its pass next sweeps idle mappings, by System.nanoTime()
-    private long sweepDueNanos;
 
     Applier(final Store store, final String name) {
         this.store = store;
@@ -202,7 +200,8 @@ final class Applier {
     // serves the queued tables, then the due deadlines, then parks until the earliest deadline or a signal; a wake
     // first serves every table once
     private void run() {
-        sweepDueNanos = System.nanoTime() + Store.MAP_SWEEP_NANOS;
+        // when the pass next sweeps idle mappings, by System.nanoTime()
+        long sweepDueNanos = System.nanoTime() + Store.MAP_SWEEP_NANOS;
         while (!stopped) {
             passes++;
             signalled = false;

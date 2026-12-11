@@ -219,8 +219,8 @@ public final class Executor {
             case Plan.Window w -> parallel(w.child(), Functions.splittable(w.calls()), store, nowMicros, reads, ctx,
                     src -> WindowCursor.parallel(src, w, nowMicros),
                     c -> new WindowCursor(c, w, nowMicros));
-            case Plan.CreateTable c -> throw new CdbException("cannot query a CREATE TABLE", -1);
-            case Plan.Update u -> throw new CdbException("cannot query an UPDATE", -1);
+            case Plan.CreateTable _ -> throw new CdbException("cannot query a CREATE TABLE", -1);
+            case Plan.Update _ -> throw new CdbException("cannot query an UPDATE", -1);
             case Plan.Insert _ -> throw new CdbException("cannot query an INSERT", -1);
             case Plan.AddColumns _ -> throw new CdbException("cannot query an ALTER TABLE", -1);
             case Plan.SetTtl _ -> throw new CdbException("cannot query an ALTER TABLE", -1);

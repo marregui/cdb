@@ -235,11 +235,11 @@ public final class Store implements AutoCloseable {
                 store.forcer.start();
             }
             return store;
+        } catch (final CdbException e) {
+            store.close();
+            throw e;
         } catch (final IOException | RuntimeException e) {
             store.close();
-            if (e instanceof final CdbException cdb) {
-                throw cdb;
-            }
             throw new CdbException("cannot open store [root=" + root + ']', e);
         }
     }
