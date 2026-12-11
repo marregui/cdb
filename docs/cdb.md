@@ -44,7 +44,7 @@ started it also restarts it when it stops answering for about 6 s while its proc
 suspended: once per table, then one warning if the table is still suspended. A stop from that comando holds, even
 against its own metrics, until a start is asked for there.
 
-In comando, run the command **Start the machine's cdb** ([Workbench](workbench.md) shows where it lives).
+In comando, run the command **Start the machine's cdb** ([Workbench](https://github.com/marregui/comando/blob/main/docs/workbench.md) shows where it lives).
 
 Two terms first. The **PostgreSQL wire** is the network language that PostgreSQL clients speak. **Loopback** is the
 address a machine uses to talk to itself: `127.0.0.1`, also named `localhost`.
@@ -554,7 +554,7 @@ To move data between the two, read it out of one through SQL and send it to the 
 ## Where next
 
 - [cdb SQL](cdb-sql.md): the language, statement by statement.
-- [Tutorial](tutorial.md): a first session, hands on, with the machine's cdb, a connection, SQL and plots.
+- [Tutorial](https://github.com/marregui/comando/blob/main/docs/tutorial.md): a first session, hands on, with the machine's cdb, a connection, SQL and plots.
 - [The cdb module](modules/cdb.md): the engine inside, its packages, threads and measurements.
-- [Workbench](workbench.md): connections, SQL panels and the machine's cdb in comando's window.
-- [Architecture](architecture.md): where cdb sits among comando's modules and processes.
+- [Workbench](https://github.com/marregui/comando/blob/main/docs/workbench.md): connections, SQL panels and the machine's cdb in comando's window.
+- [Architecture](https://github.com/marregui/comando/blob/main/docs/architecture.md): where cdb sits among comando's modules and processes.

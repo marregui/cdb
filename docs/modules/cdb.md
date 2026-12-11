@@ -227,7 +227,7 @@ environment variable.
 | `AnswerDigestTest` | Answers pinned by SHA-256 on pools of 1, 2 and 11 workers. | |
 | `PageBorrowTest`, task `testPageReuse` | A page kept past its loan reads poison; the task runs again with the lender refilling one page. | |
 | `PgProtocolTest` | Malformed and oversized PostgreSQL messages are refused, and the session stays usable. | |
-| `TutorialFunctionsTest` | The generator statements of the [tutorial](../tutorial.md) run unmodified. | |
+| `TutorialFunctionsTest` | The generator statements of the [tutorial](https://github.com/marregui/comando/blob/main/docs/tutorial.md) run unmodified. | |
 | `CdbArchitectureTest`, `CdbThreadConfinementTest` | The dependency and thread rules above. | |
 
 Each package has its own suites beside these: one per cursor in `exec`, the parser in `sql`, the planner in `plan`.
@@ -236,5 +236,5 @@ Each package has its own suites beside these: one per cursor in `exec`, the pars
 
 - [cdb](../cdb.md): run the server, connect, back up.
 - [The SQL guide](../cdb-sql.md): every statement and function.
-- [db](db.md): the module that puts cdb and other databases behind one port.
-- [Architecture](../architecture.md): where cdb sits among the modules.
+- [db](https://github.com/marregui/comando/blob/main/docs/modules/db.md): the module that puts cdb and other databases behind one port.
+- [Architecture](https://github.com/marregui/comando/blob/main/docs/architecture.md): where cdb sits among the modules.

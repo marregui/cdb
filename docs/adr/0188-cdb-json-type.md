@@ -6,7 +6,7 @@
 
 ## 1. Context
 
-comando's frontear packet log ([record 187](0187-frontear-lab-node-per-instance.md)) keeps each MQTT payload in the
+comando's frontear packet log ([record 187](https://github.com/marregui/comando/blob/main/docs/adr/0187-frontear-lab-node-per-instance.md)) keeps each MQTT payload in the
 machine's cdb, table `frontear_packet`. The payloads are JSON: presence documents of a few KB every few seconds per
 instance, questions and replies. cdb had six column types and no JSON function. QuestDB, whose SQL cdb follows, has
 `json_extract(varchar, path)` over plain `VARCHAR` and no JSON type. Miguel, 2026-11-21: "achieve the json type and

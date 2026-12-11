@@ -13,7 +13,7 @@ answer. Sections 1 to 13 teach; [section 14](#14-reference) is the reference.
 ## 1. The example: two days of weather
 
 Every example on this page reads the two tables below. Create them once and you can run every statement yourself.
-[cdb](cdb.md) shows how to start cdb and how to reach it. [The tutorial](tutorial.md) shows comando's SQL panel.
+[cdb](cdb.md) shows how to start cdb and how to reach it. [The tutorial](https://github.com/marregui/comando/blob/main/docs/tutorial.md) shows comando's SQL panel.
 
 ```sql
 CREATE TABLE weather (
@@ -1034,7 +1034,7 @@ statement needs the owner's secret. The secrets, the server's limits and the ans
 
 ## Where next
 
-- [The tutorial](tutorial.md): run your first query in comando's SQL panel.
+- [The tutorial](https://github.com/marregui/comando/blob/main/docs/tutorial.md): run your first query in comando's SQL panel.
 - [cdb](cdb.md): start the database, reach it over HTTP or `psql`, back it up, and see how it stores a table.
 - [The cdb module](modules/cdb.md): the engine behind this page, from parser to column files.
-- [The workbench](workbench.md): result tables and charts for the answers you get here.
+- [The workbench](https://github.com/marregui/comando/blob/main/docs/workbench.md): result tables and charts for the answers you get here.
