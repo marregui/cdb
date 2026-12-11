@@ -1,0 +1,26 @@
+# A tag v<version> builds the jar with that version in its manifest and attaches it, with its SHA-256, to the tag's
+# release; the full tests run in ci.yml on the same commit.
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew jar -Pversion=${GITHUB_REF_NAME#v}
+      - run: cd build/libs && sha256sum cdb-*.jar > SHA256SUMS
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" build/libs/cdb-*.jar build/libs/SHA256SUMS
+          --title "cdb ${GITHUB_REF_NAME#v}" --notes "cdb ${GITHUB_REF_NAME#v}"

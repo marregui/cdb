@@ -1,13 +1,77 @@
-// cdb: comando's own columnar, time-partitioned database. JDK only; one public facade, dev.marregui.comando.cdb.Cdb.
+// cdb: a columnar, time-partitioned database. JDK only; one public facade, dev.marregui.cdb.Cdb.
+plugins {
+    `java-library`
+    checkstyle
+    jacoco
+}
+
+group = "dev.marregui"
+// the release workflow passes -Pversion=<tag without v>; a local build is a snapshot
+version = (findProperty("version") as String?).takeUnless { it == null || it == "unspecified" } ?: "0.0.0-SNAPSHOT"
+
+repositories {
+    mavenCentral()
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(25)
+}
+
+tasks.withType<JavaCompile>().configureEach {
+    options.encoding = "UTF-8"
+    options.release = 25
+    // every lint as an error (G-10.10), this-escape included (G-9.5); serial excluded, as cdb serializes no class
+    options.compilerArgs.addAll(listOf("-Xlint:all,-serial", "-Werror"))
+}
+
+// the checks of the Java Coding Standard javac cannot make (G-10.2 final, G-10.8 braces, G-10.11 imports)
+checkstyle {
+    toolVersion = libs.versions.checkstyle.get()
+    configFile = rootProject.file("config/checkstyle/checkstyle.xml")
+    configProperties = mapOf("projectPackagePattern" to "^dev\\.marregui\\.cdb\\.")
+    maxWarnings = 0
+    isIgnoreFailures = false
+}
+
+// Checkstyle's ANTLR parser cache peaked near 500 MB live; its 512 MB default failed with an OutOfMemoryError
+tasks.withType<Checkstyle>().configureEach {
+    maxHeapSize = "1g"
+}
+
+jacoco {
+    toolVersion = libs.versions.jacoco.get()
+}
+
+// the release version, read by SELECT version() and by whoever runs the jar
+tasks.jar {
+    manifest {
+        attributes("Implementation-Title" to "cdb", "Implementation-Version" to project.version)
+    }
+}
+
+tasks.withType<Test>().configureEach {
+    useJUnitPlatform()
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    maxParallelForks = 3
+    testLogging {
+        events("failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
+}
+
 dependencies {
+    compileOnly(libs.annotations)
+    testCompileOnly(libs.annotations)
+    testImplementation(platform(libs.junit.bom))
+    testImplementation(libs.junit.jupiter)
+    testImplementation(libs.assertj)
+    testRuntimeOnly(libs.junit.launcher)
     testImplementation(libs.archunit)
     testImplementation(libs.postgresql.cosa)
     testImplementation(libs.lincheck)
 }
 
 tasks.named<Test>("test") {
-    // CdbArchitectureTest reads db's compiled classes from disk, so they must be current
-    dependsOn(":db:classes")
     // the corpus of query shapes lives outside the repository; CorpusParseTest skips when it is absent
     System.getenv("CDB_CORPUS")?.let { systemProperty("cdb.corpus", it) }
     // StorePowerCutTest: CDB_POWERCUT_SEED replays a printed seed, CDB_POWERCUT_FULL=true runs every image it has
@@ -42,23 +106,23 @@ val testPageReuse = tasks.register<Test>("testPageReuse") {
     group = "verification"
     testClassesDirs = sourceSets["test"].output.classesDirs
     classpath = sourceSets["test"].runtimeClasspath
-    jvmArgs("-da:dev.marregui.comando.cdb.exec.Page")
+    jvmArgs("-da:dev.marregui.cdb.exec.Page")
     filter {
         listOf("PageBorrowTest", "FilterCursorTest", "ProjectCursorTest", "GroupByCursorTest", "SampleByCursorTest",
             "DistinctCursorTest", "SortCursorTest", "SortCursorTopKTest", "LatestOnCursorTest", "ParallelEquivalenceTest",
             "ParallelGroupByTest", "AggSymbolKeyTest", "TutorialFunctionsTest", "ScanCursorTest")
-            .forEach { includeTestsMatching("dev.marregui.comando.cdb.exec.$it") }
+            .forEach { includeTestsMatching("dev.marregui.cdb.exec.$it") }
     }
 }
 tasks.named("check") { dependsOn(testPageReuse) }
 
-// ./gradlew :cdb:serve -Proot=<folder> -Pport=9100 [-PpgPort=8813] [-Pbind=0.0.0.0]: the shadow server beside QuestDB;
+// ./gradlew serve -Proot=<folder> -Pport=9100 [-PpgPort=8813] [-Pbind=0.0.0.0]: the shadow server beside QuestDB;
 // pgPort adds the PostgreSQL wire, bind is the address of both (127.0.0.1 unless set)
 tasks.register<JavaExec>("serve") {
     group = "application"
     description = "Serves a cdb folder over QuestDB's /exec and /write, and the PostgreSQL wire when -PpgPort is set"
     classpath = sourceSets["main"].runtimeClasspath
-    mainClass.set("dev.marregui.comando.cdb.CdbServe")
+    mainClass.set("dev.marregui.cdb.CdbServe")
     args(
         (findProperty("root") ?: "${System.getProperty("user.home")}/.comando/cdb").toString(),
         (findProperty("port") ?: "9100").toString(),

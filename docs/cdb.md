@@ -90,7 +90,7 @@ machine's cdb runs.
 `CdbServe` serves any folder. It needs Java 25 and the cdb classes, nothing else.
 
 ```sh
-java -cp <cdb jar or classes> dev.marregui.comando.cdb.CdbServe ~/data/lab 9100 \
+java -cp <cdb jar or classes> dev.marregui.cdb.CdbServe ~/data/lab 9100 \
   --pg-port 8813 --auth-dir ~/data/lab-secrets
 ```
 
@@ -473,7 +473,7 @@ cdb copies every table into that folder while reads and writes go on. The answer
 A backup is itself a cdb data root. To restore, stop the server and run:
 
 ```sh
-java -cp <cdb jar or classes> dev.marregui.comando.cdb.CdbServe --restore /backups/2026-11-19 ~/data/lab
+java -cp <cdb jar or classes> dev.marregui.cdb.CdbServe --restore /backups/2026-11-19 ~/data/lab
 ```
 
 ```text

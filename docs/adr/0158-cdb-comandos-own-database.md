@@ -18,7 +18,7 @@ becomes one more vendor comando connects to.
 
 | Question | Rule | Why |
 |---|---|---|
-| where | module `cdb` in this repository, package `dev.marregui.comando.cdb`, JDK only | no public interface other than comando |
+| where | module `cdb` in this repository, package `dev.marregui.cdb`, JDK only | no public interface other than comando |
 | its surface | one public facade, `Cdb` (`open`, `run`, `explain`, `describe`, `appender`, `tables`, `close`), and `CdbServe`, the launcher; only `db.Cdb*` classes reach it, and only the facade, checked by `CdbArchitectureTest` | one way in keeps the inside free to change |
 | layers | `sql` (text to syntax tree) → `plan` (names and types resolved; `Signatures` holds every type rule) → `exec` (a tree of cursors over pages of 1,024 rows; `exec/expr` compiles scalars, `exec/agg` holds accumulators) → `store`; beside them `catalog` (`tables()`, `table_columns()`, `SHOW`, `long_sequence`) and `serve` | no package depends upward |
 | SQL | what the 604 shapes use and nothing more: SELECT with WHERE, LATEST ON, SAMPLE BY, implicit or explicit GROUP BY, ORDER BY, the LIMIT forms; UNION, EXCEPT, INTERSECT; WITH; joins; one window shape; CREATE TABLE as QuestDB writes it, UPDATE, SHOW; the 26 functions the corpus calls; and for Cosa (2026-11-15): `INSERT … VALUES` and `INSERT … SELECT`, `ALTER TABLE ADD COLUMN` and `SET TTL`, `coalesce`, `percentile_cont(x, p)` | a query that needs more fails with a clear error and is added when a real query asks |

@@ -21,7 +21,7 @@ third of QuestDB's CPU. Miguel, 2026-11-17: replace QuestDB now, with two of the
 
 | Part | Rule |
 |---|---|
-| Server | `start.sh` runs `dev.marregui.comando.cdb.CdbServe` on the machine folder's `cdb/`, HTTP on the registry's `http` port (9000) and PG wire on its `pg` port (8812), bound to `127.0.0.1`, with the kit's `cdb-serve` JVM options (G1, two GC threads, periodic GC, 256 MiB heap) |
+| Server | `start.sh` runs `dev.marregui.cdb.CdbServe` on the machine folder's `cdb/`, HTTP on the registry's `http` port (9000) and PG wire on its `pg` port (8812), bound to `127.0.0.1`, with the kit's `cdb-serve` JVM options (G1, two GC threads, periodic GC, 256 MiB heap) |
 | Jar | the cdb jar on comando's runtime classpath, found by class name (`app` does not compile against `cdb`), is copied to `lib/cdb-<12 hex of its SHA-256>.jar`: a new build gets a new copy; when comando's own jar is gone, a start uses the newest copy in `lib/` |
 | Registry | `server.json` is version 2 with the same keys: a comando built before this record reads a later version's server as used, never managed, so it never starts QuestDB on the old `root/` while cdb is down; the kit's `qdb` reads version 1 or later. `questdb` now names the jar copy; `httpMin` and `ilp` stay for its readers, though cdb does not listen on them |
 | Log | cdb's only log is `stdout.log` in the machine folder; Help ▸ Show cdb's log opens it |
