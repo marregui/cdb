@@ -1,11 +1,13 @@
-# 179. cdb's aggregating operators borrow the scan's page instead of taking a new one per call
+# 9. cdb's aggregating operators borrow the scan's page instead of taking a new one per call
+
+comando's record 179.
 
 | Date | Status | Decided by |
 |---|---|---|
 | 2026-11-17 | accepted; built in task 179 | Miguel and Claude |
 
 Read against comando `c8de3fe6`. Supersedes the clause "not page reuse across `next()`" of
-[record 167](0167-cdb-heap-reduction.md); the rest of record 167 stands.
+[record 7](0007-cdb-heap-reduction.md); the rest of record 7 stands.
 
 ## 1. Context
 

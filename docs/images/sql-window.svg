@@ -47,5 +47,5 @@
 
 <text x="40" y="410" font-size="14" fill="#E8E8E8">PARTITION BY city gives each city its own window. ORDER BY ts makes "the row before" mean "the reading before".</text>
 <text x="40" y="432" font-size="14" fill="#E8E8E8">Gold is what the function adds: one value per group, or one value per row.</text>
-<text x="40" y="466" font-size="13" fill="#9AA0A6" letter-spacing="1">comando · docs/cdb-sql</text>
+<text x="40" y="466" font-size="13" fill="#9AA0A6" letter-spacing="1">cdb · docs/cdb-sql.md</text>
 </svg>

@@ -83,5 +83,5 @@
 <rect x="206" y="568" width="16" height="12" fill="#D98E5F"/><text x="230" y="579">Lima</text>
 <rect x="284" y="568" width="16" height="12" fill="#E7C55A" fill-opacity="0.13" stroke="#E7C55A"/><text x="308" y="579">a result row</text>
 </g>
-<text x="40" y="614" font-size="13" fill="#9AA0A6" letter-spacing="1">comando · docs/cdb-sql</text>
+<text x="40" y="614" font-size="13" fill="#9AA0A6" letter-spacing="1">cdb · docs/cdb-sql.md</text>
 </svg>

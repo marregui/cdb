@@ -1,10 +1,12 @@
-# 180. The machine's database server is cdb; QuestDB is no longer started
+# 10. The machine's database server is cdb; QuestDB is no longer started
+
+comando's record 180.
 
 | Date | Status | Decided by |
 |---|---|---|
-| 2026-11-17 | accepted; built in task 187; its names amended by [record 181](0181-the-machine-server-is-named-cdb.md) | Miguel and Claude |
+| 2026-11-17 | accepted; built in task 187; its names amended by [record 11](0011-the-machine-server-is-named-cdb.md) | Miguel and Claude |
 
-Read against comando `20109841`. Amends [record 146](https://github.com/marregui/comando/blob/main/docs/adr/0146-every-metric-goes-to-the-machine-questdb.md): the registry,
+Read against comando `20109841`. Amends [comando's record 146](https://github.com/marregui/comando/blob/main/docs/adr/0146-every-metric-goes-to-the-machine-questdb.md): the registry,
 the token, the start lock, the owner rule and the ports stay; the process they describe is cdb's server, not
 QuestDB's.
 

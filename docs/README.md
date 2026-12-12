@@ -1,0 +1,53 @@
+# cdb's documentation: the map
+
+![cdb: clients reach three doors, and the data lives in one folder of column files](images/cdb-overview.svg)
+
+## In one paragraph
+
+This page is the map of cdb's documentation. It names each page and the question it answers, then gives three
+reading paths: one for running and using cdb, one for writing its SQL, one for working on the engine. Each concept
+lives on one page; the others link to it. Start with the path that matches what you came to do.
+
+## 1. The pages
+
+| Page | It answers |
+|---|---|
+| [cdb](cdb.md) | When cdb fits, how to run a server, the three doors (`/exec`, `/write`, the PostgreSQL wire), access with secrets, how data is stored and made durable, retention, backup and restore, watching it, its limits, how it compares to QuestDB, and cdb inside comando |
+| [cdb SQL](cdb-sql.md) | The SQL cdb runs, taught on one example from the first query on: filters, aggregates, joins, windows, `SAMPLE BY`, `LATEST ON`, making and changing tables; then the reference of statements, grammar, types, operators and functions |
+| [The cdb module](modules/cdb.md) | How the engine works inside: its packages, a query's path, a commit's path, readers, writers and threads, the server, the dependencies allowed, the tests |
+| [Developing cdb](development.md) | The prerequisites, the Gradle tasks, CI, releases, the coding standard, the rules these pages follow and how their pictures are drawn |
+| [Decision records](adr/README.md) | Why cdb is the way it is: one record per decision |
+
+## 2. Reading paths
+
+### 2.1 Use it
+
+You want a database to run and send data to.
+
+1. The [quick start](../README.md#quick-start): run the jar, write a row, read it back.
+2. [cdb](cdb.md), from "When to use it" through the three doors.
+3. The same page's sections on access, durability, retention and backup, before you keep data you care about.
+
+### 2.2 Write SQL
+
+You have a cdb running and want to ask it questions.
+
+1. [cdb SQL](cdb-sql.md) from the start: each section builds on the one before.
+2. Its reference sections when you need an exact statement, type or function.
+3. [cdb](cdb.md) for the doors your SQL arrives through and the limits it runs under.
+
+### 2.3 Work on the engine
+
+You want to change cdb itself.
+
+1. [The cdb module](modules/cdb.md): the packages and how a query and a commit run.
+2. [Developing cdb](development.md): build, test, the coding standard and the doc rules.
+3. [Decision records](adr/README.md) for why the engine is built as it is.
+
+## Where next
+
+- [The quick start](../README.md#quick-start)
+- [cdb, the user's guide](cdb.md)
+- [cdb SQL](cdb-sql.md)
+- [The cdb module](modules/cdb.md)
+- [Decision records](adr/README.md)

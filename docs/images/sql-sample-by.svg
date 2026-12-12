@@ -63,5 +63,5 @@
 <path d="M430,630 H462" stroke="#E7C55A" stroke-width="3.5" stroke-linecap="round"/><text x="472" y="635">avg(temp) of the bucket</text>
 <text x="660" y="635">A bucket includes its start and excludes its end.</text>
 </g>
-<text x="40" y="658" font-size="13" fill="#9AA0A6" letter-spacing="1">comando · docs/cdb-sql</text>
+<text x="40" y="658" font-size="13" fill="#9AA0A6" letter-spacing="1">cdb · docs/cdb-sql.md</text>
 </svg>

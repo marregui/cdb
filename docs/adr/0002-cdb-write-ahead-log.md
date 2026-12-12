@@ -1,12 +1,14 @@
-# 161. cdb commits through a write-ahead log
+# 2. cdb commits through a write-ahead log
+
+comando's record 161.
 
 | Date | Status | Decided by |
 |---|---|---|
-| 2026-11-15 | accepted; built; the commit and checkpoint path amended by [record 162](0162-cdb-applies-commits-from-its-log.md) (commits applied from the log by a thread of cdb's own) | Miguel and Claude |
+| 2026-11-15 | accepted; built; the commit and checkpoint path amended by [record 3](0003-cdb-applies-commits-from-its-log.md) (commits applied from the log by a thread of cdb's own) | Miguel and Claude |
 
 ## 1. Context
 
-[Record 158](0158-cdb-comandos-own-database.md) made every cdb commit durable by forcing each file it wrote, then
+[Record 1](0001-cdb-comandos-own-database.md) made every cdb commit durable by forcing each file it wrote, then
 replacing `_txn`. Measured 2026-11-15 on the development machine (Apple M2 Max, macOS, JDK 25): one `FileChannel.force`
 costs 3.95 ms median and a folder force 0.16 ms; a one-row append forces about 8 files (five column files, a VARCHAR
 index, `_txn.tmp`, then symbol files and the table folder); forces queue behind one another, so a commit cost about
@@ -28,7 +30,7 @@ so a created table could vanish.
 | recovery | when the store opens: `_meta` trimmed to `@columns` and `@ttl`; folders `_txn` does not name, `.tmp` files and the symbol files of columns past `@columns` deleted; named partitions' files cut to their checkpointed sizes, symbol files to their `@sym` bytes; the log scanned and each record past `_txn`'s number replayed with its transaction number; then one checkpoint. A short frame, a bad length or a bad CRC is a torn tail, cut and forced; a record whose CRC holds but that does not decode, or a gap in the numbers, stops the store from opening and cuts nothing; records at or before `_txn`'s number, left by a checkpoint stopped before its reset, are cut after the table folder is forced | an answered commit is in the log or in `_txn`; a torn record was never answered |
 | a failed log force | the log cut back to its length before the append, the commit throws unpublished, and the table refuses commits until the store reopens; a failed checkpoint after a logged commit refuses them too, the commits kept in the log; the thread's interrupt status is saved and cleared around the log I/O and restored after | after a failed fsync the page cache cannot be trusted; an interrupted `/write` thread must not close the channel mid-force and poison a table |
 | the two gaps | the checkpoint forces each folder it created; `Store.create` forces the root after the table folder | a power cut no longer loses a named folder or a created table |
-| the format | one-way: once a store is checkpointed, an engine from before the log refuses `_txn`'s new lines and opens nothing | refused loudly rather than opened without the commits only the log holds, as record 158 accepted for downgrades |
+| the format | one-way: once a store is checkpointed, an engine from before the log refuses `_txn`'s new lines and opens nothing | refused loudly rather than opened without the commits only the log holds, as record 1 accepted for downgrades |
 
 ## 3. Consequences
 

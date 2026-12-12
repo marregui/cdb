@@ -38,5 +38,5 @@
 
 <text x="40" y="398" font-size="14" fill="#E8E8E8">LATEST ON picks by time alone, so Oslo answers with its NULL reading. WHERE runs first:</text>
 <text x="40" y="418" font-size="14" fill="#E8E8E8">add <tspan font-family="Menlo, Consolas, monospace" font-size="13">WHERE temp IS NOT NULL</tspan> and Oslo answers with 06-02 06:00, 8.0.</text>
-<text x="40" y="446" font-size="13" fill="#9AA0A6" letter-spacing="1">comando · docs/cdb-sql</text>
+<text x="40" y="446" font-size="13" fill="#9AA0A6" letter-spacing="1">cdb · docs/cdb-sql.md</text>
 </svg>

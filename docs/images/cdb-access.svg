@@ -77,5 +77,5 @@
 <text x="742" y="409" font-size="13" fill="#9AA0A6">a reader</text>
 <text x="606" y="430" font-size="13" font-weight="300" fill="#C9CDD2">SELECT, SHOW and EXPLAIN only</text>
 
-<text x="1060" y="478" text-anchor="end" font-size="13" fill="#9AA0A6" letter-spacing="1">comando · docs/cdb</text>
+<text x="1060" y="478" text-anchor="end" font-size="13" fill="#9AA0A6" letter-spacing="1">cdb · docs/cdb.md</text>
 </svg>

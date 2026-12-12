@@ -1,4 +1,6 @@
-# 183. cdb drops and renames columns, backs up and restores, and runs IN subqueries
+# 13. cdb drops and renames columns, backs up and restores, and runs IN subqueries
+
+comando's record 183.
 
 | Date | Status | Decided by |
 |---|---|---|
@@ -6,7 +8,7 @@
 
 ## 1. Context
 
-After [record 182](0182-cdb-destructive-sql-explain-and-access.md) cdb could remove tables, partitions and rows, but a
+After [record 12](0012-cdb-destructive-sql-explain-and-access.md) cdb could remove tables, partitions and rows, but a
 wrong column stayed until its table was recreated, and nothing copied the machine's metrics history anywhere: a bad
 DROP or DELETE, or a lost disk, lost it for good. `x IN (SELECT …)` was refused by the planner. Miguel, 2026-11-19:
 backup and restore, drop and rename column, IN subqueries; the types stay as they are; TLS is not needed while the

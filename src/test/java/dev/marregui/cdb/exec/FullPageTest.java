@@ -12,7 +12,7 @@ import static dev.marregui.cdb.exec.RowsFakes.field;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// A page a cursor lends is filled, so its text vectors are sized for every row at once: filling one allocates
-/// nothing, where a vector grown from a few values copies its arrays as it fills (record 179).
+/// nothing, where a vector grown from a few values copies its arrays as it fills (record 9).
 class FullPageTest {
 
     private static final SymbolDictionary DICTIONARY = new SymbolDictionary() {

@@ -1,4 +1,6 @@
-# 166. cdb's timed log force: an opt-in bound on what a power cut loses, with a per-request durable flag
+# 6. cdb's timed log force: an opt-in bound on what a power cut loses, with a per-request durable flag
+
+comando's record 166.
 
 | Date | Status | Decided by |
 |---|---|---|
@@ -8,7 +10,7 @@ Read against comando `7619532d`.
 
 ## 1. Context
 
-[Record 161](0161-cdb-write-ahead-log.md) answers a logged commit after its `_wal` record is forced. Task 160's soak:
+[Record 2](0002-cdb-write-ahead-log.md) answers a logged commit after its `_wal` record is forced. Task 160's soak:
 the cdb Cosa writes one `/write` at a time, each commit waits for its force (13 ms median, 184 ms longest on the Docker
 VM's disk), and Edge dropped 4.3 % of the cdb Cosa's messages at its queue limit, the drops following the force time
 minute by minute (r = 0.91). QuestDB's default `cairo.commit.mode` is `nosync`: it never waits for the disk and

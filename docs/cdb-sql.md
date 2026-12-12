@@ -4,8 +4,8 @@
 
 ## In one paragraph
 
-SQL is the language you use to ask a database questions. This page teaches it from zero on cdb, comando's own
-database, and then lists everything cdb's SQL can do. It is for you if you have never written a query, and also if
+SQL is the language you use to ask a database questions. This page teaches it from zero on cdb, a small
+time-series database, and then lists everything cdb's SQL can do. It is for you if you have never written a query, and also if
 you write SQL daily and need to know what cdb runs. cdb speaks a subset of QuestDB's SQL: the usual `SELECT`, plus
 `SAMPLE BY` and `LATEST ON` for data that carries a time. Every example runs on one small table and shows its real
 answer. Sections 1 to 13 teach; [section 14](#14-reference) is the reference.
@@ -13,7 +13,8 @@ answer. Sections 1 to 13 teach; [section 14](#14-reference) is the reference.
 ## 1. The example: two days of weather
 
 Every example on this page reads the two tables below. Create them once and you can run every statement yourself.
-[cdb](cdb.md) shows how to start cdb and how to reach it. [The tutorial](https://github.com/marregui/comando/blob/main/docs/tutorial.md) shows comando's SQL panel.
+[cdb](cdb.md) shows how to start cdb and how to reach it. Any client works: an HTTP `GET /exec?query=…`, or `psql`
+on the PostgreSQL port.
 
 ```sql
 CREATE TABLE weather (
@@ -45,7 +46,9 @@ INSERT INTO cities VALUES
     ('Madrid', 'Spain', 3300000), ('Oslo', 'Norway', 700000), ('Tokyo', 'Japan', 14000000);
 ```
 
-cdb takes **one statement per request**, so send the four statements one at a time. A `;` at the end is allowed.
+cdb's parser takes **one statement per request**, so over `/exec` send the four statements one at a time. A `;` at
+the end is allowed. Over the PostgreSQL wire, a simple query that holds several statements is split on `;` and each
+part runs in turn, so `psql` takes the block as it is.
 `temp` is in degrees Celsius and `rain` in millimetres. Two details are deliberate: one `temp` and one `note` are
 `NULL`, and `cities` has a Tokyo that `weather` lacks and no Lima. They make the later sections honest.
 
@@ -59,7 +62,7 @@ sentence that describes the rows and columns you want. The answer is a table aga
 
 > **Learn: a table.** A table is a list of records that all have the same shape. Think of a class register: one line
 > per pupil, the same boxes on every line. Because every row has the same columns, a program can answer questions
-> about a million rows the same way it answers them about ten. The fixed shape is called the *schema*. In comando,
+> about a million rows the same way it answers them about ten. The fixed shape is called the *schema*.
 > cdb keeps a table's schema beside its data, and `SHOW COLUMNS FROM weather` prints it.
 
 > **Learn: a declarative language.** Most programming languages are recipes: do this, then that. SQL is a wish: you
@@ -512,8 +515,7 @@ Without `SAMPLE BY`, a function does the same job: `GROUP BY timestamp_floor('d'
 > **Learn: a time series.** A time series is the same measurement taken again and again: a temperature each hour, a
 > price each second. Nobody reads a million points one by one. You shrink them: cut time into equal buckets and
 > keep one number per bucket. That is called *downsampling*, and it is how a year of readings fits on one chart.
-> cdb stores rows in time order, so one bucket is one neighbouring run of rows, cheap to fold. comando's own
-> metrics live in cdb and are read this way.
+> cdb stores rows in time order, so one bucket is one neighbouring run of rows, cheap to fold.
 
 ### 10.2 LATEST ON: the newest row of each group
 
@@ -559,11 +561,13 @@ A week starts on Monday. `dateadd('M', 1, '2026-01-31')` answers `2026-02-28`: a
 
 | Letters | Mean | Letters | Mean |
 |---|---|---|---|
-| `yyyy`, `yy` | year: `2026`, `26` | `HH`, `H` | hour 0 to 23: `06`, `6` |
+| `yyyy`, `yyy`, `yy`, `y` | year: `2026`, `026`, `26`, `2026` | `HH`, `H` | hour 0 to 23: `06`, `6` |
 | `MM`, `M` | month: `06`, `6` | `hh`, `h` | hour 1 to 12 |
-| `MMMM`, `MMM` | month name: `June`, `Jun` | `a` | `AM` or `PM` |
-| `dd`, `d` | day: `01`, `1` | `mm`, `ss` | minutes, seconds |
-| `EE`, `E` | weekday: `Monday`, `Mon` | `SSS`, `UUU` | milliseconds, microseconds |
+| `MMMM`, `MMM` | month name: `June`, `Jun` | `KK`, `K` | hour 0 to 11 |
+| `dd`, `d` | day: `01`, `1` | `a` | `AM` or `PM` |
+| `EE`, `E` | weekday: `Monday`, `Mon` | `mm`, `m`, `ss`, `s` | minutes, seconds |
+| | | `SSS`, `S` | milliseconds |
+| | | `UUU`, `U` | microseconds past the millisecond |
 
 Timestamps do arithmetic too. `max(ts) - min(ts)` is a `LONG` of microseconds, and `ts + 3600000000` is the instant
 one hour later.
@@ -610,7 +614,7 @@ The clauses after the columns:
 | Clause | What it does |
 |---|---|
 | `TIMESTAMP(ts)` | names the **designated timestamp**: the column that says when each row happened |
-| `PARTITION BY HOUR` \| `DAY` \| `WEEK` \| `MONTH` \| `YEAR` | cuts the table by time; needs a designated timestamp |
+| `PARTITION BY HOUR` \| `DAY` \| `WEEK` \| `MONTH` \| `YEAR` | cuts the table by time; needs a designated timestamp; `PARTITION BY NONE` is the same as leaving it out |
 | `TTL 3 DAYS` | drops old partitions by itself; needs partitions |
 | `DEDUP UPSERT KEYS(ts, city)` | a row with the same keys replaces the stored one; the keys include the timestamp |
 | `IF NOT EXISTS` | after `CREATE TABLE`: no error when the table exists |
@@ -666,14 +670,14 @@ each time rows are written. A newest row in the future does not hurry it: cdb th
 | `DROP TABLE weather` | the table goes | |
 
 `ADD COLUMN IF NOT EXISTS`, `DROP COLUMN IF EXISTS` and `DROP TABLE IF EXISTS` turn the error into a no-op. The
-designated timestamp can be neither renamed nor dropped. A `DEDUP` key and a table's last column cannot be dropped.
+designated timestamp can be neither renamed nor dropped. A `DEDUP` key and a table's last column cannot be dropped; a `DEDUP` key can be renamed.
 `DROP PARTITION WHERE` takes a test on the designated timestamp only.
 
 cdb has no `CREATE TABLE … AS SELECT`. Create the table, then fill it with `INSERT INTO … SELECT`.
 
 Why these statements have this shape:
-[destructive SQL, EXPLAIN and access](adr/0182-cdb-destructive-sql-explain-and-access.md) and
-[column changes, backup and IN subqueries](adr/0183-cdb-column-changes-backup-and-in-subqueries.md).
+[destructive SQL, EXPLAIN and access](adr/0012-cdb-destructive-sql-explain-and-access.md) and
+[column changes, backup and IN subqueries](adr/0013-cdb-column-changes-backup-and-in-subqueries.md).
 
 ## 12. Change rows: INSERT, UPDATE, DELETE
 
@@ -739,10 +743,11 @@ weather     ts                   DAY
 
 | Table function | Answers |
 |---|---|
-| `tables()` | one row per table |
-| `table_columns('weather')` | the columns of a table |
+| `tables()`, `show_tables()` | one row per table |
+| `table_columns('weather')`, `show_columns('weather')` | the columns of a table |
+| `show_create_table('weather')` | the `CREATE TABLE` statement that rebuilds the table |
 | `table_partitions('weather')` | the partitions of a table |
-| `wal_tables()`, `show_wal()`, `wal_apply_stats()` | the write log's state and counters |
+| `wal_tables()`, `show_wal()`, `show_wal('weather')`, `wal_apply_stats()` | the write log's state and counters |
 | `long_sequence(n)` | the numbers 1 to `n` in a column `x` |
 
 `long_sequence` makes practice data together with three generators:
@@ -815,7 +820,10 @@ folder must not exist yet. Restoring is a server task, in [cdb](cdb.md).
 | `BACKUP [DATABASE] TO 'folder'` | the tables copied |
 | `EXPLAIN <statement>` | one `QUERY PLAN` row per line of the plan; the statement does not run |
 
-One statement per request. A refusal reads `cannot <do something> [name=value, …]`, and a parse error gives the
+One statement per request; over the PostgreSQL wire, a simple query is split on `;` first. The PostgreSQL wire also
+answers a few statements itself, before cdb's SQL sees them, so they work only there: `SELECT version()` answers
+`PostgreSQL 12.3, compiled by cdb <version>, 64-bit`, `SELECT current_schema()` answers `public`, and `SET`,
+`RESET`, `SHOW <setting>`, `BEGIN`, `COMMIT` and `ROLLBACK` are accepted for drivers. A refusal reads `cannot <do something> [name=value, …]`, and a parse error gives the
 position: `unexpected token [expected=end of statement, found=OFFSET, position=…]`.
 
 ### 14.2 Grammar
@@ -855,6 +863,7 @@ create_table   ::= "CREATE" "TABLE" [ "IF" "NOT" "EXISTS" ] name "(" column_spec
                    [ "TIMESTAMP" "(" name ")" ] [ "PARTITION" "BY" word ] [ "TTL" number word ]
                    [ "BYPASS" "WAL" | "WAL" ] [ "DEDUP" "UPSERT" "KEYS" "(" name { "," name } ")" ]
 column_spec    ::= name type [ "CAPACITY" integer ] [ "CACHE" | "NOCACHE" ] [ "INDEX" [ "CAPACITY" integer ] ]
+                                                   -- the options after the type only after SYMBOL
 alter_table    ::= "ALTER" "TABLE" name ( "SET" "TTL" number word
                                         | "ADD" [ "COLUMN" ] [ "IF" "NOT" "EXISTS" ] column_spec
                                                    { "," [ "IF" "NOT" "EXISTS" ] column_spec }
@@ -876,6 +885,7 @@ and_expr       ::= not_expr { "AND" not_expr }
 not_expr       ::= "NOT" not_expr | predicate
 predicate      ::= concat { comp_op concat | "IS" [ "NOT" ] "NULL"
                           | [ "NOT" ] "IN" ( "(" ( query | expr { "," expr } ) ")" | concat )
+                                                   -- a query when SELECT or WITH follows the bracket
                           | [ "NOT" ] "BETWEEN" concat "AND" concat | [ "NOT" ] ( "LIKE" | "ILIKE" ) concat }
 comp_op        ::= "=" | "!=" | "<>" | "<" | "<=" | ">" | ">="
 concat         ::= additive { "||" additive }
@@ -957,10 +967,10 @@ From tightest to loosest. Brackets override the order.
 |---|---|---|
 | `abs(x)` | the distance from zero, in the type of `x` | `abs(-2.5)`: `2.5` |
 | `round(x)`, `round(x, n)` | a `DOUBLE` rounded to `n` decimals; negative `n` rounds tens | `round(3.14159, 2)`: `3.14`; `round(1234.5, -2)`: `1200.0` |
-| `coalesce(a, b, …)` | the first argument that is not `NULL` | `coalesce(NULL, NULL, 3)`: `3` |
+| `coalesce(a, b, …)` | the first argument that is not `NULL`; two arguments or more | `coalesce(NULL, NULL, 3)`: `3` |
 | `length(s)` | the number of characters; `-1` for `NULL` | `length('Madrid')`: `6` |
 | `upper(s)`, `lower(s)` | the text in capitals, or in small letters | `upper('Oslo')`: `OSLO` |
-| `substring(s, start, n)` | `n` characters from position `start`, counted from 1 | `substring('comando', 3, 4)`: `mand` |
+| `substring(s, start, n)` | `n` characters from position `start`, counted from 1 | `substring('weather', 2, 3)`: `eat` |
 | `replace(s, old, new)` | every `old` swapped for `new` | `replace('aaa', 'a', 'bb')`: `bbbbbb` |
 | `concat(a, b, …)` | all arguments as one text, of any type | `concat('x', 1, 2.5, true)`: `x12.5true` |
 | `json_extract(j, path)` | the value at `path` as `VARCHAR`: a string's text, any other value's JSON text; `NULL` for JSON `null`, a path that names nothing, or a text that is not JSON | `json_extract('{"a":{"b":[1,"x"]}}', '.a.b[1]')`: `x` |
@@ -996,8 +1006,8 @@ path is a constant. Each row's text is read once, from the start to the value, a
 **Window functions**: `row_number`, `lag`, `lead`, `first_value`, `last_value`, and the aggregates `sum`, `avg`,
 `count`, `min`, `max`, `first`, `last` with `OVER` ([section 9](#9-window-functions-compute-without-folding)).
 
-**Table functions**: `tables`, `table_columns`, `table_partitions`, `wal_tables`, `show_wal`, `wal_apply_stats`,
-`long_sequence` ([section 13.1](#131-show-and-the-catalogue-functions)). Their arguments are constants.
+**Table functions**: `tables`, `show_tables`, `table_columns`, `show_columns`, `show_create_table`,
+`table_partitions`, `wal_tables`, `show_wal`, `wal_apply_stats`, `long_sequence` ([section 13.1](#131-show-and-the-catalogue-functions)). Their arguments are constants.
 
 ### 14.7 What cdb does not run
 
@@ -1015,7 +1025,7 @@ cdb refuses these with a clear error. Each has a way round.
 | `sum(DISTINCT x)` and other `DISTINCT` aggregates | `count(DISTINCT x)`, or `SELECT DISTINCT` in a subquery |
 | `SAMPLE BY 1w`, `ALIGN TO FIRST OBSERVATION` | `GROUP BY timestamp_floor('w', ts)`; buckets align to the calendar |
 | `CREATE TABLE … AS SELECT` | `CREATE TABLE`, then `INSERT INTO … SELECT` |
-| several statements in one request | one request each |
+| several statements in one `/exec` request | one request each, or the PostgreSQL wire |
 | types beyond the seven and their aliases | the nearest of the seven |
 
 ### 14.8 Limits and access
@@ -1034,7 +1044,7 @@ statement needs the owner's secret. The secrets, the server's limits and the ans
 
 ## Where next
 
-- [The tutorial](https://github.com/marregui/comando/blob/main/docs/tutorial.md): run your first query in comando's SQL panel.
 - [cdb](cdb.md): start the database, reach it over HTTP or `psql`, back it up, and see how it stores a table.
 - [The cdb module](modules/cdb.md): the engine behind this page, from parser to column files.
-- [The workbench](https://github.com/marregui/comando/blob/main/docs/workbench.md): result tables and charts for the answers you get here.
+- [Column changes, BACKUP and IN subqueries](adr/0013-cdb-column-changes-backup-and-in-subqueries.md): why these
+  statements have their shape.

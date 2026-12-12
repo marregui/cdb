@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /// [Cursor#borrow] lends the rows [Cursor#next] gives, in the lender's own page. Under `-ea` a page kept past its loan
-/// reads poison; with `Page`'s assertions off (`:cdb:testPageReuse`) the lender refills the one page (record 179).
+/// reads poison; with `Page`'s assertions off (`testPageReuse`) the lender refills the one page (record 9).
 class PageBorrowTest {
 
     private static final List<Field> X = List.of(field("x", CdbType.LONG));

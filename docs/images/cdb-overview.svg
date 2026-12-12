@@ -1,57 +1,60 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="600" viewBox="0 0 1100 600" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
-<title>cdb: three doors in, one folder of column files on disk</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="620" viewBox="0 0 1100 620" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>cdb: three doors and a library in, one folder of column files on disk</title>
 <defs>
 <radialGradient id="bg" cx="50%" cy="45%" r="75%"><stop offset="0" stop-color="#1B1B1B"/><stop offset="1" stop-color="#121212"/></radialGradient>
 <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#9AA0A6"/></marker>
 </defs>
-<rect width="1100" height="600" fill="url(#bg)"/>
+<rect width="1100" height="620" fill="url(#bg)"/>
 <text x="40" y="46" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">CDB · THE WHOLE PICTURE</text>
-<text x="40" y="78" font-size="24" font-weight="300" fill="#E8E8E8">Three doors in, one folder of column files on disk</text>
+<text x="40" y="78" font-size="24" font-weight="300" fill="#E8E8E8">Three doors and a library in, one folder of column files on disk</text>
 
-<!-- clients -->
-<rect x="40" y="120" width="290" height="86" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
-<text x="56" y="147" font-size="15" fill="#AEB6C1">your scripts and tools</text>
-<text x="56" y="170" font-size="13" font-weight="300" fill="#C9CDD2">curl, a program, the kit's tools:</text>
-<text x="56" y="189" font-size="13" font-weight="300" fill="#C9CDD2">SQL and rows over HTTP</text>
+<!-- clients and embedders -->
+<rect x="40" y="140" width="290" height="86" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="56" y="167" font-size="15" fill="#AEB6C1">scripts and tools</text>
+<text x="56" y="190" font-size="13" font-weight="300" fill="#C9CDD2">curl, any HTTP client:</text>
+<text x="56" y="209" font-size="13" font-weight="300" fill="#C9CDD2">SQL and rows over HTTP</text>
 
-<rect x="40" y="236" width="290" height="86" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
-<text x="56" y="263" font-size="15" fill="#6FAEE8">comando</text>
-<text x="56" y="286" font-size="13" font-weight="300" fill="#C9CDD2">writes its metrics over HTTP;</text>
-<text x="56" y="305" font-size="13" font-weight="300" fill="#C9CDD2">its SQL panels use the wire</text>
+<rect x="40" y="262" width="290" height="86" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="56" y="289" font-size="15" fill="#AEB6C1">PostgreSQL clients</text>
+<text x="56" y="312" font-size="13" font-weight="300" fill="#C9CDD2">psql, pgjdbc, Grafana's</text>
+<text x="56" y="331" font-size="13" font-weight="300" fill="#C9CDD2">PostgreSQL data source</text>
 
-<rect x="40" y="352" width="290" height="86" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
-<text x="56" y="379" font-size="15" fill="#AEB6C1">PostgreSQL clients</text>
-<text x="56" y="402" font-size="13" font-weight="300" fill="#C9CDD2">pgjdbc, Grafana's PostgreSQL</text>
-<text x="56" y="421" font-size="13" font-weight="300" fill="#C9CDD2">data source</text>
+<rect x="40" y="384" width="290" height="86" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="56" y="411" font-size="15" fill="#AEB6C1">your Java program</text>
+<text x="56" y="434" font-size="13" font-weight="300" fill="#C9CDD2">comando among them:</text>
+<text x="56" y="453" font-size="13" font-weight="300" fill="#C9CDD2">the cdb jar on the classpath</text>
 
 <!-- cdb -->
-<rect x="430" y="104" width="300" height="350" rx="10" fill="#191919" stroke="#E7C55A" stroke-width="1.6"/>
-<text x="450" y="136" font-size="20" fill="#E7C55A">cdb</text>
-<text x="496" y="136" font-size="13" font-weight="300" fill="#9AA0A6">one Java process, JDK only</text>
+<rect x="430" y="100" width="300" height="380" rx="10" fill="#191919" stroke="#E7C55A" stroke-width="1.6"/>
+<text x="450" y="132" font-size="20" fill="#E7C55A">cdb</text>
+<text x="496" y="132" font-size="13" font-weight="300" fill="#9AA0A6">one Java library, JDK only</text>
 
-<rect x="450" y="158" width="260" height="78" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1"/>
-<text x="466" y="186" font-size="15" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">GET /exec</text>
-<text x="466" y="212" font-size="13" font-weight="300" fill="#C9CDD2">SQL in, JSON out</text>
+<rect x="450" y="150" width="260" height="66" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1"/>
+<text x="466" y="177" font-size="15" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">GET /exec</text>
+<text x="466" y="201" font-size="13" font-weight="300" fill="#C9CDD2">SQL in, JSON out</text>
 
-<rect x="450" y="252" width="260" height="78" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1"/>
-<text x="466" y="280" font-size="15" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">POST /write</text>
-<text x="466" y="306" font-size="13" font-weight="300" fill="#C9CDD2">rows in, as line protocol</text>
+<rect x="450" y="232" width="260" height="66" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1"/>
+<text x="466" y="259" font-size="15" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">POST /write</text>
+<text x="466" y="283" font-size="13" font-weight="300" fill="#C9CDD2">rows in, as line protocol</text>
 
-<rect x="450" y="346" width="260" height="78" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1"/>
-<text x="466" y="374" font-size="15" fill="#E8E8E8">PostgreSQL wire</text>
-<text x="466" y="400" font-size="13" font-weight="300" fill="#C9CDD2">SQL in, rows out, protocol 3.0</text>
+<rect x="450" y="314" width="260" height="66" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1"/>
+<text x="466" y="341" font-size="15" fill="#E8E8E8">PostgreSQL wire</text>
+<text x="466" y="365" font-size="13" font-weight="300" fill="#C9CDD2">SQL in, rows out, protocol 3.0</text>
+
+<rect x="450" y="396" width="260" height="66" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="466" y="423" font-size="15" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">Cdb</text>
+<text x="466" y="447" font-size="13" font-weight="300" fill="#C9CDD2">the library: a method call, no port</text>
 
 <!-- arrows clients to doors -->
-<line x1="330" y1="150" x2="448" y2="190" stroke="#9AA0A6" stroke-width="1.1" marker-end="url(#a)"/>
-<line x1="330" y1="180" x2="448" y2="278" stroke="#9AA0A6" stroke-width="1.1" marker-end="url(#a)"/>
-<line x1="330" y1="270" x2="448" y2="298" stroke="#6FAEE8" stroke-width="1.1" marker-end="url(#a)"/>
-<line x1="330" y1="300" x2="448" y2="372" stroke="#6FAEE8" stroke-width="1.1" marker-end="url(#a)"/>
-<line x1="330" y1="395" x2="448" y2="392" stroke="#9AA0A6" stroke-width="1.1" marker-end="url(#a)"/>
+<line x1="330" y1="172" x2="448" y2="183" stroke="#9AA0A6" stroke-width="1.1" marker-end="url(#a)"/>
+<line x1="330" y1="200" x2="448" y2="262" stroke="#9AA0A6" stroke-width="1.1" marker-end="url(#a)"/>
+<line x1="330" y1="305" x2="448" y2="347" stroke="#9AA0A6" stroke-width="1.1" marker-end="url(#a)"/>
+<line x1="330" y1="427" x2="448" y2="429" stroke="#9AA0A6" stroke-width="1.1" marker-end="url(#a)"/>
 
 <!-- disk -->
-<rect x="840" y="104" width="220" height="350" rx="10" fill="#1E1E1E" stroke="#9AA0A6" stroke-width="1.2"/>
-<text x="858" y="134" font-size="15" fill="#E8E8E8">the data root</text>
-<text x="858" y="155" font-size="13" font-weight="300" fill="#9AA0A6">a folder on your disk</text>
+<rect x="840" y="100" width="220" height="380" rx="10" fill="#1E1E1E" stroke="#9AA0A6" stroke-width="1.2"/>
+<text x="858" y="130" font-size="15" fill="#E8E8E8">the data root</text>
+<text x="858" y="151" font-size="13" font-weight="300" fill="#9AA0A6">one folder on your disk</text>
 <g font-family="Menlo, Consolas, monospace" font-size="13" fill="#C9CDD2">
 <text x="858" y="192" fill="#E7C55A">rooms/</text>
 <text x="874" y="214">_meta _txn _wal</text>
@@ -64,19 +67,19 @@
 <text x="890" y="368">room.d</text>
 <text x="890" y="390">temperature.d</text>
 </g>
-<text x="858" y="420" font-size="13" font-weight="300" fill="#9AA0A6">one folder per day,</text>
-<text x="858" y="439" font-size="13" font-weight="300" fill="#9AA0A6">one file per column</text>
+<text x="858" y="436" font-size="13" font-weight="300" fill="#9AA0A6">one folder per day,</text>
+<text x="858" y="455" font-size="13" font-weight="300" fill="#9AA0A6">one file per column</text>
 
-<line x1="730" y1="279" x2="838" y2="279" stroke="#E7C55A" stroke-width="1.3" marker-end="url(#a)"/>
-<text x="785" y="268" text-anchor="middle" font-size="13" font-weight="300" fill="#C9CDD2">files</text>
+<line x1="730" y1="290" x2="838" y2="290" stroke="#E7C55A" stroke-width="1.3" marker-end="url(#a)"/>
+<text x="785" y="279" text-anchor="middle" font-size="13" font-weight="300" fill="#C9CDD2">files</text>
 
 <!-- legend -->
-<line x1="40" y1="492" x2="1060" y2="492" stroke="#2E2E2E" stroke-width="1"/>
-<rect x="40" y="514" width="14" height="14" rx="3" fill="#E7C55A"/>
-<text x="62" y="526" font-size="13" fill="#C9CDD2">cdb</text>
-<rect x="120" y="514" width="14" height="14" rx="3" fill="#6FAEE8"/>
-<text x="142" y="526" font-size="13" fill="#C9CDD2">comando</text>
-<rect x="240" y="514" width="14" height="14" rx="3" fill="#AEB6C1"/>
-<text x="262" y="526" font-size="13" fill="#C9CDD2">everything else that speaks HTTP or the PostgreSQL wire</text>
-<text x="1060" y="572" text-anchor="end" font-size="13" fill="#9AA0A6" letter-spacing="1">comando · docs/cdb</text>
+<line x1="40" y1="512" x2="1060" y2="512" stroke="#2E2E2E" stroke-width="1"/>
+<rect x="40" y="534" width="14" height="14" rx="3" fill="#E7C55A"/>
+<text x="62" y="546" font-size="13" fill="#C9CDD2">cdb</text>
+<rect x="120" y="534" width="14" height="14" rx="3" fill="#AEB6C1"/>
+<text x="142" y="546" font-size="13" fill="#C9CDD2">clients and embedders, comando among them</text>
+<rect x="470" y="534" width="14" height="14" rx="3" fill="none" stroke="#E7C55A" stroke-dasharray="4 3"/>
+<text x="492" y="546" font-size="13" fill="#C9CDD2">dashed: no network door, the same engine in your process</text>
+<text x="1060" y="592" text-anchor="end" font-size="13" fill="#9AA0A6" letter-spacing="1">cdb · docs/cdb.md</text>
 </svg>

@@ -1,8 +1,47 @@
 # Developing cdb
 
-cdb follows the [Java Coding Standard v2.0.3](https://github.com/marregui/java-standard/blob/v2.0.3/STANDARD.md), on
-JDK 25 (`release = 25`), and depends on the JDK alone. It was extracted from comando with its history; the design
-records in [adr](adr/) keep comando's numbers.
+![cdb's write path, from a client's rows to the column files](images/cdb-write-path.svg)
+
+## In one paragraph
+
+This page is for whoever changes cdb: what you need, the Gradle tasks, what CI and a release do, the coding standard
+cdb follows, and the rules its documentation keeps. cdb is one Gradle project on JDK 25 that depends on the JDK alone
+at runtime. Read [cdb internals](modules/cdb.md) first for how the engine is built.
+
+## 1. Prerequisites
+
+| Need | Version |
+|---|---|
+| JDK | 25 (`release = 25`) |
+| Gradle | the wrapper, `./gradlew` |
+| OS | macOS or Linux (CI runs both) |
+
+## 2. Gradle tasks
+
+| Task | What it does |
+|---|---|
+| `./gradlew build` | compiles with `-Xlint:all -Werror`, runs Checkstyle, the tests and `testPageReuse`, and builds the jar |
+| `./gradlew test` | the test suite |
+| `./gradlew testPageReuse` | the page-borrowing operators' tests with `Page`'s assertions off, so lent pages are refilled |
+| `./gradlew check` | Checkstyle, `test` and `testPageReuse` |
+| `./gradlew jar` | `build/libs/cdb-<version>.jar`; a local build is `0.0.0-SNAPSHOT`, `-Pversion=<v>` sets another |
+| `./gradlew serve -Proot=<folder> -Pport=9100 [-PpgPort=8813] [-Pbind=<address>]` | runs `CdbServe` on a folder, without secrets ([cdb §2](cdb.md#2-run-it)) |
+| `./gradlew javadoc` | the API documentation |
+
+The jar's manifest carries `Implementation-Version`; `SELECT version()` reads it.
+
+## 3. CI and release
+
+| Workflow | When | What |
+|---|---|---|
+| `.github/workflows/ci.yml` | a push to `main`, a pull request | `./gradlew build` on Ubuntu and macOS, Temurin 25 |
+| `.github/workflows/release.yml` | a tag `v<version>` | `./gradlew jar -Pversion=<version>`, then a GitHub release with `cdb-<version>.jar` and `SHA256SUMS` |
+
+A release is a tag on a `main` commit whose CI is green: `git tag v<version> && git push origin v<version>`.
+
+## 4. The coding standard
+
+cdb follows the [Java Coding Standard v2.0.3](https://github.com/marregui/java-standard/blob/v2.0.3/STANDARD.md).
 
 **The Apply section.**
 
@@ -10,8 +49,8 @@ records in [adr](adr/) keep comando's numbers.
 |---|---|
 | 1. Version | v2.0.3, JDK 25 |
 | 2. Hot paths | Per-row code, hot by its throughput: the store's ingest, apply and replay loops (`cdb.store`), the executor's kernels and cursors (`cdb.exec`), the server's row encoders and line-protocol parser (`cdb.serve`) |
-| 3. Applied and enforced | G-10.10 (`-Xlint:all -Werror`, `serial` excluded); G-9.5 (`this-escape`); G-10.2, G-10.8's braces and G-10.11 (the standard's Checkstyle configuration in `config/checkstyle/checkstyle.xml`, main and test code); page borrowing (`CdbArchitectureTest`, record 179) |
-| 4. Departures kept on purpose | As in comando's Apply section before the extraction: the store opens and maps its own column files and copies mappings in bulk; the applier, the timed log force and the query pool run platform threads (records 162, 165, 166); G-11.4: most tests draw from one printed seed; G-15.9: the store format is one-way since the write-ahead log (record 161), and an older engine refuses a newer store |
+| 3. Applied and enforced | G-10.10 (`-Xlint:all -Werror`, `serial` excluded); G-9.5 (`this-escape`); G-10.2, G-10.8's braces and G-10.11 (the standard's Checkstyle configuration in `config/checkstyle/checkstyle.xml`, main and test code); page borrowing (`CdbArchitectureTest`, record 9) |
+| 4. Departures kept on purpose | The store opens and maps its own column files and copies mappings in bulk; the applier, the timed log force and the query pool run platform threads (records 3, 5, 6); G-11.4: most tests draw from one printed seed; G-15.9: the store format is one-way since the write-ahead log (record 2), and an older engine refuses a newer store |
 | 6. Project packages | `^dev\.marregui\.cdb\.` |
 | 7. Preview features | None |
 | 8. Doc comments in main code | `/** */` |
@@ -20,3 +59,68 @@ records in [adr](adr/) keep comando's numbers.
 | 11. Logging | `System.Logger` (G-6.5) |
 | 12. Test framework | JUnit Jupiter, AssertJ, ArchUnit, Lincheck |
 | 14. Line limit | 120 characters (the default) |
+
+## 5. Documentation
+
+The documents are cdb's specification as much as its manual. Every page stands alone, links to its neighbours, and
+teaches the idea behind what it describes. [docs/README.md](README.md) is the entry point.
+
+| Rule | How |
+|---|---|
+| One shape | A page has a title, one picture within its first five lines, "In one paragraph" (what, for whom, why), numbered sections, and "Where next" with two to five links. The root `README.md` is a landing page and keeps its own shape. |
+| Learn boxes | A general idea is taught where cdb uses it: a blockquote that starts `> **Learn: <idea>.**`, three to six sentences a sharp 13-year-old can follow, then how cdb applies it. |
+| Plain words | Short sentences, active voice, present tense, the reader as "you". Tables for comparisons and reference lists. Exact names stay exact. |
+| No history | A page says what is, not what was. It names no internal task or ticket. Why a thing is the way it is belongs to a decision record. |
+| One canonical place | Each concept is described on one page; [§5.2](#52-where-each-concept-lives) says which. The others link to it in at most a line. |
+| True to the code | The code is the source of truth. A claim about behaviour is checked against the code when it is written, and a change to the code changes the page in the same commit. What cannot be verified is left out. |
+| Links resolve | Every relative link, image and anchor in `README.md` and `docs/` lands on a file and a heading that exist. A link never points at `#` alone. |
+| Where files sit | Every page but the root `README.md` sits in `docs/`. The folders are `modules/` (the internals), `images/` and `adr/`. |
+| Decisions | One record per decision in `adr/`, dated, with who decided. [adr/README.md](adr/README.md) is the index. Records 0001 to 0014 were written while cdb lived in comando and keep that context. |
+
+### 5.1 Pictures
+
+Every picture is a hand-drawn SVG in `docs/images/`, embedded with a sentence that says what it shows as its
+alternative text. There are no screenshots and no Mermaid diagrams. A picture earns its place when it shows a
+structure or a sequence that text cannot. All pictures share one look, graphite and gold:
+
+| Element | Value |
+|---|---|
+| ground | graphite, `#121212` to `#1B1B1B` |
+| title | spaced capitals in gold `#E7C55A`, a light headline under them |
+| text | `#E8E8E8`; secondary `#9AA0A6`; at least 13 px, readable at a width of 800 to 1200 px |
+| fonts | `-apple-system, Segoe UI, Helvetica, Arial, sans-serif`; code labels in `Menlo, Consolas, monospace` |
+| lines and boxes | hairlines; a box is outlined in its owner's colour on a fill of `#1E1E1E` |
+| owners | cdb gold `#E7C55A` at the centre of the picture; clients and embedders silver `#AEB6C1` |
+| legend | real swatches, wherever a colour means something |
+| footer | `cdb · docs/<page>` |
+| file | self-contained, with a `viewBox` and a `<title>` element that says what the picture shows |
+
+Check each picture before it lands: `xmllint --noout <file>` exits 0; then render it to a PNG and look at it. Fix
+every overlap and every clipped text.
+
+| Prefix | Page |
+|---|---|
+| `cdb-` | [cdb](cdb.md) |
+| `sql-` | [cdb SQL](cdb-sql.md) |
+| `mod-cdb-` | [cdb internals](modules/cdb.md) |
+
+### 5.2 Where each concept lives
+
+When a feature lands, its description goes to the one page below that owns the concept, and every other mention
+becomes a link.
+
+| Concept | Owner |
+|---|---|
+| what cdb is, when it fits, the quick start | [README](../README.md) |
+| the map of the pages and the reading paths | [docs/README.md](README.md) |
+| cdb for its user: running it, the three doors, access, storage, durability, retention, backup, limits, cdb and QuestDB, cdb inside comando | [cdb](cdb.md) |
+| cdb's SQL: statements, grammar, types and functions | [cdb SQL](cdb-sql.md) |
+| the engine's internals: packages, a query's path, a commit's path, threads, the server, dependencies, tests | [cdb internals](modules/cdb.md) |
+| prerequisites, Gradle tasks, CI, release, the coding standard, these rules, the pictures | this page |
+| why a thing is the way it is | [Decisions](adr/README.md) |
+
+## Where next
+
+- [cdb internals](modules/cdb.md): how the engine is built.
+- [Decisions](adr/README.md): why it is built that way.
+- [cdb](cdb.md): what a user sees.

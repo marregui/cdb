@@ -1,0 +1,23 @@
+# Decisions
+
+Each record says why one part of cdb is the way it is: the context, the decision, what it costs, and who decided.
+Records 0001 to 0014 were written while cdb lived inside [comando](https://github.com/marregui/comando), so they
+speak of comando, its metrics and its machine-wide server; each says which comando record number it had. A new
+record takes the next number.
+
+| # | Date | Decision |
+|---|---|---|
+| [0001](0001-cdb-comandos-own-database.md) | 2026-11-14 | cdb, comando's own database |
+| [0002](0002-cdb-write-ahead-log.md) | 2026-11-15 | cdb commits through a write-ahead log |
+| [0003](0003-cdb-applies-commits-from-its-log.md) | 2026-11-15 | cdb applies commits from its log, on a thread of its own |
+| [0004](0004-cdb-threads.md) | 2026-11-15 | cdb's threads: one owner per kind of work, virtual for sockets, platform for file work |
+| [0005](0005-cdb-parallel-queries.md) | 2026-11-16 | cdb runs a query's scan-based operators over frames on a shared pool, merged in frame order |
+| [0006](0006-cdb-timed-log-force.md) | 2026-11-16 | cdb's timed log force: an opt-in bound on what a power cut loses, with a per-request durable flag |
+| [0007](0007-cdb-heap-reduction.md) | 2026-11-16 | cdb holds less on the heap |
+| [0008](0008-cdb-row-block-epochs.md) | 2026-11-16 | cdb's row blocks share an arena per 100 ms epoch instead of a shared arena each |
+| [0009](0009-cdb-page-borrow.md) | 2026-11-17 | cdb's aggregating operators borrow the scan's page instead of taking a new one per call |
+| [0010](0010-cdb-is-the-machine-server.md) | 2026-11-17 | The machine's database server is cdb; QuestDB is no longer started |
+| [0011](0011-the-machine-server-is-named-cdb.md) | 2026-11-18 | The machine's server and its metrics are named for cdb, not QuestDB |
+| [0012](0012-cdb-destructive-sql-explain-and-access.md) | 2026-11-18 | cdb drops, deletes and explains, and its server lets in only holders of its secrets |
+| [0013](0013-cdb-column-changes-backup-and-in-subqueries.md) | 2026-11-19 | cdb drops and renames columns, backs up and restores, and runs IN subqueries |
+| [0014](0014-cdb-json-type.md) | 2026-11-21 | cdb has a JSON type: checked when written, stored as VARCHAR, read in place |

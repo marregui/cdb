@@ -69,5 +69,5 @@
 
 <rect x="760" y="564" width="14" height="14" rx="3" fill="#E7C55A"/><text x="780" y="576" font-size="13" fill="#9AA0A6">recovery reads these</text>
 <rect x="940" y="564" width="14" height="14" rx="3" fill="#6FAEE8"/><text x="960" y="576" font-size="13" fill="#9AA0A6">folders</text>
-<text x="40" y="576" font-size="13" fill="#9AA0A6">comando · docs/modules/cdb</text>
+<text x="40" y="576" font-size="13" fill="#9AA0A6">cdb · docs/modules/cdb.md</text>
 </svg>

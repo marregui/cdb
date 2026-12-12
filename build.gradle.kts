@@ -100,7 +100,7 @@ tasks.named<Test>("test") {
 }
 
 // Under -ea Page.relend poisons a lent page and lends a new one, so the refill itself runs only with assertions off for
-// Page: the borrowing operators' tests once more over refilled pages (record 179)
+// Page: the borrowing operators' tests once more over refilled pages (record 9)
 val testPageReuse = tasks.register<Test>("testPageReuse") {
     description = "Runs the page-borrowing operators' tests with Page's assertions off, so lent pages are refilled"
     group = "verification"

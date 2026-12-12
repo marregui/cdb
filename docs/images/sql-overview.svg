@@ -83,5 +83,5 @@
 <text x="570" y="627">CREATE ALTER DROP TRUNCATE</text><text x="570" y="645">INSERT UPDATE DELETE</text>
 <text x="828" y="627">SHOW · EXPLAIN</text><text x="828" y="645">tables() · BACKUP</text>
 </g>
-<text x="40" y="678" font-size="13" fill="#9AA0A6" letter-spacing="1">comando · docs/cdb-sql</text>
+<text x="40" y="678" font-size="13" fill="#9AA0A6" letter-spacing="1">cdb · docs/cdb-sql.md</text>
 </svg>

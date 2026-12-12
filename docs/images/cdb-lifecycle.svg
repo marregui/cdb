@@ -58,5 +58,5 @@
 <text x="737" y="408" text-anchor="middle" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">--restore</text>
 <text x="737" y="440" text-anchor="middle" font-size="13" font-weight="300" fill="#9AA0A6">offline, by CdbServe</text>
 
-<text x="1060" y="536" text-anchor="end" font-size="13" fill="#9AA0A6" letter-spacing="1">comando · docs/cdb</text>
+<text x="1060" y="536" text-anchor="end" font-size="13" fill="#9AA0A6" letter-spacing="1">cdb · docs/cdb.md</text>
 </svg>

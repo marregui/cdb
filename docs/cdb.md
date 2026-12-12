@@ -1,14 +1,14 @@
-# cdb: comando's own time-series database
+# cdb: a time-series database
 
-![cdb: clients reach three doors, and the data lives in one folder of column files](images/cdb-overview.svg)
+![cdb: clients reach three doors or call the library, and the data lives in one folder of column files](images/cdb-overview.svg)
 
 ## In one paragraph
 
 cdb is a small database for data that arrives with a timestamp: measurements, events, a log of what happened when.
 It keeps each table as one folder per day and one file per column, so a question about Tuesday opens only Tuesday's
-files. You talk to it in SQL, or you send it rows over HTTP. comando stores its own metrics in it and offers it to
-you as a database to explore. It is one Java process built on the JDK alone. It speaks QuestDB's protocols, so
-clients made for QuestDB or PostgreSQL connect to it unchanged.
+files. You talk to it in SQL, or you send it rows over HTTP. It is one Java library built on the JDK alone: run it as
+a server of its own, or open it inside your program. It speaks QuestDB's protocols, so clients made for QuestDB or
+PostgreSQL connect to it unchanged.
 
 This page is the user's guide: when to use cdb, how to run it, how to reach it, how it keeps your data, and where
 its edges are. The SQL language has its own page, [cdb SQL](cdb-sql.md). The engine's internals are in
@@ -20,84 +20,43 @@ its edges are. The SQL language has its own page, [cdb SQL](cdb-sql.md). The eng
 |---|---|
 | every row carries a timestamp and rows arrive roughly in time order | rows are found by an id and updated in place all day |
 | your questions are about time: the last hour, per day, the latest per device | you need a transaction that spans statements or tables |
-| you want one process and one folder, with nothing to install | you need users and grants finer than "owner" and "reader" |
+| you want one process and one folder, with nothing to install but Java | you need users and grants finer than "owner" and "reader" |
 | a QuestDB or PostgreSQL client must connect to it | you need more than seven column types, or more than one machine |
 
-Why comando has a database of its own:
-[cdb, comando's own database](adr/0158-cdb-comandos-own-database.md).
+Why cdb exists: [the record of its start](adr/0001-cdb-comandos-own-database.md).
 
 ## 2. Run it
 
-cdb is one engine. It runs in three places, and each place has its own folder.
+cdb is one engine. You run it as a server, or you embed it in a Java program. Either way it owns one folder, the
+data root, and only one process holds a folder at a time.
 
-![Three ways cdb runs: the machine's cdb, inside comando, a server of your own](images/cdb-run.svg)
+![Two ways to run cdb: a server of your own, or a library inside a program; comando is one such program](images/cdb-run.svg)
 
-### 2.1 The machine's cdb
+### 2.1 Get cdb
 
-Every comando on the machine shares one cdb server. It is a process of its own, the launcher `CdbServe`, and it
-keeps running when the comando that starts it quits. Whoever needs it first starts it: a comando instance, or a kit
-tool. comando writes its metrics there, and the connection named `local cdb` in a fresh comando points at it.
-
-Once a comando has seen it running, that comando starts it again when it dies; retries wait 1 s, then 2 s, 4 s and so
-on up to a minute. A restart that fails shows one warning, and a notice says when cdb is up again. The comando that
-started it also restarts it when it stops answering for about 6 s while its process lives, and when a table is
-suspended: once per table, then one warning if the table is still suspended. A stop from that comando holds, even
-against its own metrics, until a start is asked for there.
-
-In comando, run the command **Start the machine's cdb** ([Workbench](https://github.com/marregui/comando/blob/main/docs/workbench.md) shows where it lives).
-
-Two terms first. The **PostgreSQL wire** is the network language that PostgreSQL clients speak. **Loopback** is the
-address a machine uses to talk to itself: `127.0.0.1`, also named `localhost`.
-
-| Fact | Value |
-|---|---|
-| HTTP port | `9000`, bound to `127.0.0.1` |
-| PostgreSQL wire port | `8812`, bound to `127.0.0.1` |
-| Machine folder | `~/.comando-cdb` |
-| Data root | `~/.comando-cdb/cdb/` |
-| Secrets | `~/.comando-cdb/secret` and `~/.comando-cdb/secret.readonly` ([§4](#4-access-two-secrets)) |
-| Registry | `~/.comando-cdb/server.json`: the process id, its owner, its ports |
-| Log | `~/.comando-cdb/stdout.log`, rotated past 10 MiB when cdb starts; **Help ▸ Show cdb's log** opens it |
-| Memory at server start | a 16 MiB initial heap (`-Xms16m`) and a 1 GiB maximum heap (`-Xmx1g`) |
-
-The `local cdb` connection uses host `localhost`, port `8812`, user `admin`. comando fills in the owner secret as
-the password when it connects, and never writes the secret into your saved connections. It does so only for
-`localhost` or `127.0.0.1` on port `8812`, when the password is empty or the default `quest`. With any other
-password or host, type the secret yourself.
-
-Why one server for the machine: [cdb is the machine's server](adr/0180-cdb-is-the-machine-server.md).
-
-### 2.2 Inside comando
-
-A connection whose host is `cdb` opens the database inside comando itself. There is no server and no port: your SQL
-panel calls the engine directly.
-
-| Host you type | Folder it opens (comando's data root at its default, `~/.comando`) |
-|---|---|
-| `cdb` | `~/.comando/cdb` |
-| `cdb:~/data/lab` | `~/data/lab` |
-| `cdb:lab` | `~/.comando/cdb/lab` |
-
-comando's data root is `~/.comando` unless `-Dcomando.home` or `COMANDO_HOME` names another folder. The first and
-last rows move with it.
-
-Two connections on one folder share one open database. Only one process holds a folder at a time. A second process
-gets `refuse to open store another store holds [root=…]`. So you never point this at `~/.comando-cdb/cdb` while the
-machine's cdb runs.
-
-### 2.3 A server of your own
-
-`CdbServe` serves any folder. It needs Java 25 and the cdb classes, nothing else.
+cdb needs Java 25 and nothing else. Each release on [GitHub](https://github.com/marregui/cdb/releases) carries one
+jar, `cdb-<version>.jar`, and a file `SHA256SUMS`. Check the download before you run it:
 
 ```sh
-java -cp <cdb jar or classes> dev.marregui.cdb.CdbServe ~/data/lab 9100 \
-  --pg-port 8813 --auth-dir ~/data/lab-secrets
+shasum -a 256 -c SHA256SUMS
 ```
 
-It prints one line when it is ready:
+To build the jar yourself, run `./gradlew jar` in the repository. It lands in `build/libs/`, named
+`cdb-0.0.0-SNAPSHOT.jar` unless you pass `-Pversion=<version>`.
+
+### 2.2 A server of your own
+
+`CdbServe` serves one folder. The jar has no main class of its own, so you name it:
+
+```sh
+java -cp cdb-<version>.jar dev.marregui.cdb.CdbServe ~/data/lab 9000 \
+  --pg-port 8812 --auth-dir ~/data/lab-secrets
+```
+
+It creates the folder when it is missing, and prints one line when it is ready:
 
 ```text
-cdb serving [root=/Users/you/data/lab, address=127.0.0.1, port=9100, pgPort=8813, auth=true]
+cdb serving [root=/Users/you/data/lab, address=127.0.0.1, port=9000, pgPort=8812, auth=true]
 ```
 
 | Option | What it sets | Default |
@@ -105,17 +64,78 @@ cdb serving [root=/Users/you/data/lab, address=127.0.0.1, port=9100, pgPort=8813
 | `<root> <port>` | the data folder and the HTTP port | required |
 | `--pg-port N` | adds the PostgreSQL wire on port `N` | no PostgreSQL wire |
 | `--bind ADDR` | the address both listeners bind | `127.0.0.1` |
-| `--auth-dir DIR` | the folder that holds the two secrets | none: every client is the owner |
+| `--auth-dir DIR` | the folder that holds the two secrets ([§4](#4-access-two-secrets)) | none: every client is the owner |
 | `--log-force-ms N` | how long an answered write may wait for the disk ([§6](#6-how-a-write-becomes-durable)) | `0`: never |
 | `--read-max-lag-ms N` | how stale a read may be ([§6](#6-how-a-write-becomes-durable)) | `0`: never |
-| `--query-threads N` | workers that run queries in parallel | cores − 1 |
-| `--restore <backup> <root>` | restores a backup and exits ([§7](#7-keeping-and-removing-data)) | |
+| `--query-threads N` | workers that run parts of a query in parallel; `0` runs each query on its caller's thread | cores − 1 |
+| `--restore <backup> <root>` | restores a backup and exits ([§7.5](#75-restore)) | |
+
+A negative `--log-force-ms`, `--read-max-lag-ms` or `--query-threads` is refused before anything opens.
 
 `CdbServe` refuses to listen beyond your own machine without secrets. `--bind 0.0.0.0` with no `--auth-dir` prints
-`refuse to bind a non-loopback address without --auth-dir` and exits with status 2.
+`refuse to bind a non-loopback address without --auth-dir [bind=0.0.0.0]` and exits with status 2.
 
-From the repository, `./gradlew :cdb:serve -Proot=<folder> -Pport=9100 -PpgPort=8813` starts the same server. This
-task passes no `--auth-dir`.
+A stop signal, such as Ctrl-C, closes the server and the data root; cdb checkpoints every table on the way out.
+
+From a clone of the repository, `./gradlew serve` starts the same server from the sources:
+
+```sh
+./gradlew serve -Proot=$HOME/data/lab -Pport=9100 -PpgPort=8813
+```
+
+| Property | Passes | Default |
+|---|---|---|
+| `-Proot` | the data root | `~/.comando/cdb` |
+| `-Pport` | the HTTP port | `9100` |
+| `-PpgPort` | `--pg-port` | no PostgreSQL wire |
+| `-Pbind` | `--bind` | `127.0.0.1` |
+
+The task passes no `--auth-dir`, so it serves every client as the owner, and only on a loopback address.
+
+### 2.3 Inside your program
+
+The same engine is a library. Put the jar on your classpath and open a folder with `dev.marregui.cdb.Cdb`. There is
+no server and no port: your code calls the engine directly.
+
+```java
+try (Cdb cdb = Cdb.open(Path.of("/Users/you/data/lab"))) {
+    cdb.run("CREATE TABLE rooms (ts TIMESTAMP, room SYMBOL, temperature DOUBLE)"
+            + " TIMESTAMP(ts) PARTITION BY DAY");
+    CdbResult result = cdb.run("SELECT room, avg(temperature) FROM rooms", 100);
+    for (int row = 0; row < result.rowCount(); row++) {
+        System.out.println(result.getText(row, 0) + " " + result.getDouble(row, 1));
+    }
+}
+```
+
+| `Cdb` method | Does |
+|---|---|
+| `open(root)`, `open(root, new StoreOptions(logForceMillis))` | opens the data root, creating the folder when it is missing; the second form is `--log-force-ms` |
+| `run(sql)`, `run(sql, maxRows)` | runs one statement; a query keeps at most `maxRows` rows when it is positive |
+| `run(sql, offset, maxRows, cancel)` | skips the first `offset` rows, and gives up once the `CdbCancel` says so |
+| `run(sql, maxRows, maxLagMillis)` | lets this query's reads lag by up to `maxLagMillis` ms |
+| `readMaxLagMillis(ms)` | the default lag of every read, as `--read-max-lag-ms` |
+| `describe(sql)` | the columns `sql` would answer, without running it |
+| `explain(sql)` | the plan as text, as `EXPLAIN` answers it |
+| `appender()` | a line-protocol writer: `table(…)`, `symbol(…)`, `doubleColumn(…)`, `at(micros)`, then `flush()` |
+| `tables()` | the tables' names, sorted |
+| `close()` | checkpoints every table and lets the folder go |
+
+A `CdbResult` gives `columnCount()`, `columnName(c)`, `type(c)`, `rowCount()`, `updateCount()` (the rows a change
+touched, `-1` for a query), `truncated()`, and the values through `isNull`, `getLong`, `getDouble`, `getBoolean` and
+`getText`. A statement cdb refuses throws `CdbException`; its `position()` is the offset in the SQL text, or `-1`.
+`Cdb` is safe to share between threads: any number of queries run at once, and one writer at a time changes a table.
+
+Embedded, nothing bounds a query's time or its rows unless you do: the deadline and the result limit of
+[§9](#9-limits) belong to the two network doors. A program can open those doors itself, with
+`dev.marregui.cdb.serve.CdbServer.start(cdb, address, secrets)` and `PgServer.start(cdb, address, secrets)`, as
+`CdbServe` does.
+
+> **Learn: an embedded database or a server.** A database server is a program of its own: your program sends it
+> questions over a network connection and waits for answers. An embedded database is a library: it runs inside your
+> program, and a question is a method call. Embedded saves the trip and the setup, and it dies with your program.
+> A server lets many programs, on many machines, share one copy of the data. cdb is both: `Cdb` is the library, and
+> `CdbServe` is a small program that wraps it in HTTP and the PostgreSQL wire.
 
 ## 3. The three doors
 
@@ -125,12 +145,13 @@ cdb listens on HTTP and on the PostgreSQL wire. There is no line-protocol TCP po
 |---|---|---|---|
 | `GET /exec` | one SQL statement in the URL | JSON | scripts, `curl`, dashboards |
 | `POST /write` | rows, one per line | status `204` | fast ingestion |
-| PostgreSQL wire | SQL, as a PostgreSQL client | rows | pgjdbc, Grafana, comando's SQL panels |
+| PostgreSQL wire | SQL, as a PostgreSQL client | rows | pgjdbc, Grafana, `psql`, SQL tools |
 
-The examples below talk to the machine's cdb. They read the owner secret first:
+The examples below talk to the server started in [§2.2](#22-a-server-of-your-own). They read the owner secret
+first:
 
 ```sh
-SECRET=$(cat ~/.comando-cdb/secret)
+SECRET=$(cat ~/data/lab-secrets/secret)
 ```
 
 ### 3.1 `GET /exec`: SQL in, JSON out
@@ -224,10 +245,14 @@ would to PostgreSQL.
 
 | Setting | Value |
 |---|---|
-| host, port | `127.0.0.1`, `8812` for the machine's cdb |
+| host, port | the `--bind` address and the `--pg-port` you started cdb with |
 | user, database | any name; cdb ignores both |
 | password | the owner secret or the read-only secret |
 | SSL | not offered; the client must allow a plain connection |
+
+```sh
+PGPASSWORD=$SECRET psql "host=127.0.0.1 port=8812 user=admin dbname=qdb sslmode=disable"
+```
 
 ```text
 jdbc:postgresql://127.0.0.1:8812/qdb
@@ -236,6 +261,10 @@ jdbc:postgresql://127.0.0.1:8812/qdb
 Simple queries, prepared statements with `$1` parameters and query cancellation all work. There are no
 transactions: each statement applies when it runs, and `BEGIN`, `COMMIT` and `ROLLBACK` change nothing. A `JSON`
 column is described as PostgreSQL's `json` (type OID 114), so a client shows it as JSON; its values are their text.
+`SELECT version()` answers `PostgreSQL 12.3, compiled by cdb <version>, 64-bit`.
+
+The password travels as plain text, like everything else on this door. Beyond your own machine, carry the
+connection inside a tunnel you trust, such as SSH.
 
 A session has two settings of its own:
 
@@ -256,8 +285,9 @@ cdb has no user accounts. It has two secrets, and each one is a role.
 | `secret` | owner | every statement, and `/write` |
 | `secret.readonly` | reader | `SELECT`, `SHOW` and `EXPLAIN` only |
 
-Each secret is 64 hexadecimal characters, made from 32 random bytes. cdb creates both files at its first start, and
-only your user can read them. To rotate a secret, delete its file and restart cdb.
+Each secret is 64 lowercase hexadecimal characters and a newline, made from 32 random bytes. cdb creates the auth
+folder and both files at its first start, and only your user can read them. To rotate a secret, delete its file and
+restart cdb. A file that holds anything else stops the start, naming the file.
 
 | Door | How you present the secret | A wrong or missing secret | A reader asks for a change |
 |---|---|---|---|
@@ -278,7 +308,7 @@ Without `--auth-dir`, cdb serves every client as the owner. That suits a test on
 > change your data. The secret then stops other programs and other users of your machine.
 
 Why two secrets and not accounts:
-[destructive SQL, EXPLAIN and access](adr/0182-cdb-destructive-sql-explain-and-access.md).
+[destructive SQL, EXPLAIN and access](adr/0012-cdb-destructive-sql-explain-and-access.md).
 
 ## 5. How data is stored
 
@@ -399,8 +429,8 @@ By default cdb is as safe and as fresh as it can be. You can trade a little of e
 
 | Dial | Default | You may relax it | Where |
 |---|---|---|---|
-| Safety of a write | every commit reaches the disk before its answer | answer first, reach the disk within `N` ms | `--log-force-ms N` |
-| Freshness of a read | a read sees every write answered before it began | a read may miss writes younger than `N` ms | `--read-max-lag-ms N`, `max_lag_ms=N`, `SET cdb.max_lag_ms` |
+| Safety of a write | every commit reaches the disk before its answer | answer first, reach the disk within `N` ms | `--log-force-ms N`; embedded, `new StoreOptions(N)` |
+| Freshness of a read | a read sees every write answered before it began | a read may miss writes younger than `N` ms | `--read-max-lag-ms N`, `max_lag_ms=N`, `SET cdb.max_lag_ms`; embedded, `readMaxLagMillis(N)` |
 
 With `--log-force-ms N`, a crash of the cdb process still loses nothing. A power cut can lose the answered writes
 of about the last `N` ms. One write can insist on the disk anyway: `durable=true` on `/write`, or
@@ -410,9 +440,9 @@ Readers and writers do not wait for each other. Any number of readers run at onc
 table. One writer at a time changes a table.
 
 The reasons, in order:
-[the write-ahead log](adr/0161-cdb-write-ahead-log.md),
-[commits applied from the log](adr/0162-cdb-applies-commits-from-its-log.md),
-[the timed log force](adr/0166-cdb-timed-log-force.md).
+[the write-ahead log](adr/0002-cdb-write-ahead-log.md),
+[commits applied from the log](adr/0003-cdb-applies-commits-from-its-log.md),
+[the timed log force](adr/0006-cdb-timed-log-force.md).
 
 ## 7. Keeping and removing data
 
@@ -473,17 +503,18 @@ cdb copies every table into that folder while reads and writes go on. The answer
 A backup is itself a cdb data root. To restore, stop the server and run:
 
 ```sh
-java -cp <cdb jar or classes> dev.marregui.cdb.CdbServe --restore /backups/2026-11-19 ~/data/lab
+java -cp cdb-<version>.jar dev.marregui.cdb.CdbServe --restore /backups/2026-11-19 ~/data/lab
 ```
 
 ```text
 cdb restored [backup=/backups/2026-11-19, root=/Users/you/data/lab, tables=[clicks, rooms]]
 ```
 
-The target root must be absent or an empty folder. cdb refuses a root that holds anything:
-`refuse to restore into a data root that is not empty`. Restore starts no server; start one on the new root after.
+The target root must be absent or an empty folder, and it must not lie inside the backup. cdb refuses a root that
+holds anything: `refuse to restore into a data root that is not empty`. Restore starts no server; start one on the
+new root after.
 
-The reasons: [column changes, backup and IN subqueries](adr/0183-cdb-column-changes-backup-and-in-subqueries.md).
+The reasons: [column changes, backup and IN subqueries](adr/0013-cdb-column-changes-backup-and-in-subqueries.md).
 
 ## 8. Watch it
 
@@ -502,11 +533,10 @@ cdb answers questions about itself in SQL. Each of these is a statement you run 
 A table shows `suspended` when cdb fails three times in a row to apply its log, or once when the failure is an
 error such as running out of memory, which may leave its files half-written. It then refuses new commits and
 keeps the logged ones. `last_error` in `wal_apply_stats()` says what went wrong. To bring the table back, restart
-cdb: it reopens the table and replays the log. The comando that started the machine's cdb does that for you
-([§2.1](#21-the-machines-cdb)).
+cdb: it reopens the table and replays the log.
 
-The server's own log is its standard output. For the machine's cdb that is `~/.comando-cdb/stdout.log`. It names
-request paths and never the text of a query.
+The server's own log is its standard output and standard error: send them to a file if you want to keep them. It
+names request paths and never the text of a query.
 
 ## 9. Limits
 
@@ -514,8 +544,8 @@ Every limit refuses loudly. cdb never cuts a result short in silence.
 
 | What | Limit | When you reach it |
 |---|---|---|
-| Time for one query | 60 s | HTTP `408`; PostgreSQL wire SQLSTATE `57014` |
-| Rows in one result | 1,000,000 | HTTP `400`; PostgreSQL wire SQLSTATE `54000` |
+| Time for one query, on a network door | 60 s | HTTP `408`; PostgreSQL wire SQLSTATE `57014` |
+| Rows in one result, on a network door | 1,000,000 | HTTP `400`; PostgreSQL wire SQLSTATE `54000` |
 | Groups in memory (`GROUP BY`, `SAMPLE BY`, `LATEST ON`) | 1,000,000 | `cannot hold more groups in memory [limit=1000000]` |
 | Distinct rows in memory (`DISTINCT`) | 1,000,000 | `cannot hold more distinct rows in memory [limit=1000000]` |
 | Rows an `IN` subquery returns | 1,000,000 | `cannot run an IN subquery past its rows [limit=1000000]` |
@@ -528,7 +558,7 @@ Every limit refuses loudly. cdb never cuts a result short in silence.
 | Tables in one data root | 1,000 | `CREATE TABLE` is refused |
 | Columns in one table | 1,024 | the statement is refused |
 | A table or column name | 127 characters | the statement is refused |
-| Processes on one data root | 1 | `refuse to open store another store holds` |
+| Processes on one data root | 1 | `refuse to open store another store holds [root=…]` |
 
 A statement that changes data has no deadline: once started, it runs to its end.
 
@@ -541,7 +571,7 @@ own files, and it is much smaller.
 |---|---|---|
 | HTTP | `/exec` with its JSON and parameters; `/write` with its line protocol and error shape | no other HTTP path: no web console, no CSV import or export |
 | Line protocol | the syntax, and how a missing table and a new column are created | over HTTP only; no TCP port `9009` |
-| PostgreSQL wire | port `8812` by convention; reports server version `11.3` as QuestDB does | the password is a cdb secret; user names mean nothing |
+| PostgreSQL wire | port `8812` by convention; the `server_version` parameter `11.3` at startup, as QuestDB sends it | `SELECT version()` answers `12.3` with cdb's version ([§3.3](#33-the-postgresql-wire)); the password is a cdb secret; user names mean nothing |
 | SQL | the time-series extensions cdb implements keep QuestDB's syntax | a subset; a statement outside it fails with a clear error ([cdb SQL](cdb-sql.md)) |
 | Types | `NULL` is stored as QuestDB stores it | seven types; `INT`, `FLOAT`, `STRING` and `DATE` map onto them; `JSON` is cdb's own: QuestDB keeps JSON in `VARCHAR` |
 | Listings | `tables()`, `wal_tables()`, `SHOW PARTITIONS`, `SHOW COLUMNS` use QuestDB's column names | `wal_apply_stats()` is cdb's own |
@@ -551,10 +581,31 @@ own files, and it is much smaller.
 
 To move data between the two, read it out of one through SQL and send it to the other through `/write`.
 
+## 11. cdb inside comando
+
+[comando](https://github.com/marregui/comando) embeds cdb, and offers it to you in two ways. Both are the engine of
+this page; only the folder and the door differ.
+
+| In comando | What it is | Folder |
+|---|---|---|
+| the machine's cdb, the connection `local cdb` | one `CdbServe` for the whole machine, started by comando, bound to `127.0.0.1`: HTTP `9000`, PostgreSQL wire `8812` | data in `~/.comando-cdb/cdb/`; the secrets `secret` and `secret.readonly` in `~/.comando-cdb/` |
+| a connection whose host is `cdb` or `cdb:<folder>` | cdb opened inside comando's process, as in [§2.3](#23-inside-your-program): no server, no port | `cdb` alone is `cdb/` in comando's data folder; `cdb:<folder>` names any other |
+
+To reach the machine's cdb from a script, read the owner secret from `~/.comando-cdb/secret` and use the doors of
+[§3](#3-the-three-doors) on those ports. One process holds a folder at a time, so never open `~/.comando-cdb/cdb`
+with a `cdb:` host, or with a server of your own, while the machine's cdb runs: the second one gets
+`refuse to open store another store holds [root=…]`.
+
+comando starts the machine's cdb, restarts it when it stops answering or a table is suspended ([§8](#8-watch-it)),
+and shows its log in a menu. Those menus, commands and restart rules are comando's:
+[Workbench](https://github.com/marregui/comando/blob/main/docs/workbench.md) describes them.
+
+Why one server for the machine: [cdb is the machine's server](adr/0010-cdb-is-the-machine-server.md).
+
 ## Where next
 
+- [The map of the docs](README.md): every page, and which to read first.
 - [cdb SQL](cdb-sql.md): the language, statement by statement.
-- [Tutorial](https://github.com/marregui/comando/blob/main/docs/tutorial.md): a first session, hands on, with the machine's cdb, a connection, SQL and plots.
 - [The cdb module](modules/cdb.md): the engine inside, its packages, threads and measurements.
-- [Workbench](https://github.com/marregui/comando/blob/main/docs/workbench.md): connections, SQL panels and the machine's cdb in comando's window.
-- [Architecture](https://github.com/marregui/comando/blob/main/docs/architecture.md): where cdb sits among comando's modules and processes.
+- [Design records](adr/README.md): why cdb is the way it is.
+- [comando's tutorial](https://github.com/marregui/comando/blob/main/docs/tutorial.md): a first session with the machine's cdb, SQL panels and plots.

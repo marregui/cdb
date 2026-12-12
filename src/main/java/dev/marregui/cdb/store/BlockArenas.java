@@ -31,7 +31,7 @@ import org.jetbrains.annotations.TestOnly;
 final class BlockArenas {
 
     // the slab segments are cut from: one native allocation (zeroed once) instead of one per segment, which was 6.6 %
-    // of cdb's Java CPU samples on the Cosa soak of record 170; a segment over a quarter of it is allocated alone
+    // of cdb's Java CPU samples on the Cosa soak of record 8; a segment over a quarter of it is allocated alone
     static final long CHUNK_BYTES = 1L << 20;
     // the segments of one size class an epoch keeps for reuse: it bounds a free list's length, so its memory and the
     // scan allocate makes of it under chunkLock; a segment freed past it stays unused until its epoch closes. Not
@@ -230,7 +230,7 @@ final class BlockArenas {
             final boolean alone = byteSize > chunkBytes / 4L;
             final MemorySegment reused;
             // the lock is held while a fresh chunk is allocated and zeroed, once per CHUNK_BYTES; a lock-free bump was
-            // not measured against it (the 127 ns per block of record 170 is one thread)
+            // not measured against it (the 127 ns per block of record 8 is one thread)
             chunkLock.lock();
             try {
                 reused = takeFree(byteSize, alignment);

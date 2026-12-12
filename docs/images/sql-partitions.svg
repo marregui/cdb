@@ -45,5 +45,5 @@
 <rect x="230" y="426" width="22" height="14" rx="3" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/><text x="262" y="438">kept</text>
 <rect x="320" y="426" width="22" height="14" rx="3" fill="#E7C55A" fill-opacity="0.13" stroke="#E7C55A" stroke-width="1.6"/><text x="352" y="438">read by the query</text>
 </g>
-<text x="40" y="462" font-size="13" fill="#9AA0A6" letter-spacing="1">comando · docs/cdb-sql</text>
+<text x="40" y="462" font-size="13" fill="#9AA0A6" letter-spacing="1">cdb · docs/cdb-sql.md</text>
 </svg>

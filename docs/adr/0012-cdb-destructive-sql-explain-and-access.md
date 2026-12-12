@@ -1,4 +1,6 @@
-# 182. cdb drops, deletes and explains, and its server lets in only holders of its secrets
+# 12. cdb drops, deletes and explains, and its server lets in only holders of its secrets
+
+comando's record 182.
 
 | Date | Status | Decided by |
 |---|---|---|
@@ -12,7 +14,7 @@ table's partitions or its write-ahead log, and `Cdb.explain` printed the plan ob
 functions the executor implements (`abs`, `length`, `upper`, `lower`) were refused by the binder, and three window
 functions it types (`lead`, `first_value`, `last_value`) failed when run.
 
-The machine server ([record 180](0180-cdb-is-the-machine-server.md)) answered any client: no authentication on HTTP or
+The machine server ([record 10](0010-cdb-is-the-machine-server.md)) answered any client: no authentication on HTTP or
 PG wire, a state-changing GET with no Host or Origin check (so a web page in the user's browser could reach it), no
 request, query or result bounds, the SQL of a failed request in the log, and no cap on what line-protocol writes create.
 Miguel, 2026-11-18: drop, delete and truncate for tables and partitions, SHOW for partitions and the WAL, EXPLAIN, the
@@ -51,4 +53,4 @@ three defects fixed and every security gap closed.
 - External clients (psql, a BI tool) connect with the password from `~/.comando-cdb/secret` or `secret.readonly`.
 - TLS is not added: the server listens on loopback only, where authentication closes the gaps found; TLS becomes the
   next step when a client reaches the server from another machine.
-- `qdb_server`, left in the store by [record 181](0181-the-machine-server-is-named-cdb.md), can now be dropped.
+- `qdb_server`, left in the store by [record 11](0011-the-machine-server-is-named-cdb.md), can now be dropped.

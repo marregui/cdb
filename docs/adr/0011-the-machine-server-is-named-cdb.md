@@ -1,14 +1,16 @@
-# 181. The machine's server and its metrics are named for cdb, not QuestDB
+# 11. The machine's server and its metrics are named for cdb, not QuestDB
+
+comando's record 181.
 
 | Date | Status | Decided by |
 |---|---|---|
 | 2026-11-18 | accepted; built in task 194 | Miguel and Claude |
 
-Amends [record 180](0180-cdb-is-the-machine-server.md), whose §3 left the names for a separate change.
+Amends [record 10](0010-cdb-is-the-machine-server.md), whose §3 left the names for a separate change.
 
 ## 1. Context
 
-Since record 180 the machine's server is cdb, yet its parts kept QuestDB's names: the class, the endpoint, the folder,
+Since record 10 the machine's server is cdb, yet its parts kept QuestDB's names: the class, the endpoint, the folder,
 the property, the token table, the registry key, and the kit's `qdb` tool. Miguel, 2026-11-18: "those names qdb are
 confusing, rename appropriately". The other comando instances were removed the same day, so no older reader of the old
 names remains on the machine and no alias is kept.

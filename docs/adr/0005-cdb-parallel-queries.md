@@ -1,4 +1,6 @@
-# 165. cdb runs a query's scan-based operators over frames on a shared pool, merged in frame order
+# 5. cdb runs a query's scan-based operators over frames on a shared pool, merged in frame order
+
+comando's record 165.
 
 | Date | Status | Decided by |
 |---|---|---|

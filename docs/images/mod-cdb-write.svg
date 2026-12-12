@@ -62,5 +62,5 @@
 
 <rect x="700" y="528" width="14" height="14" rx="3" fill="#E7C55A"/><text x="720" y="540" font-size="13" fill="#9AA0A6">what makes it durable</text>
 <rect x="900" y="528" width="14" height="14" rx="3" fill="#6FAEE8"/><text x="920" y="540" font-size="13" fill="#9AA0A6">cdb's classes</text>
-<text x="40" y="540" font-size="13" fill="#9AA0A6">comando · docs/modules/cdb</text>
+<text x="40" y="540" font-size="13" fill="#9AA0A6">cdb · docs/modules/cdb.md</text>
 </svg>
