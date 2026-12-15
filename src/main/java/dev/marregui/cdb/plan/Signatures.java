@@ -435,7 +435,7 @@ public final class Signatures {
                 || b == CdbType.TIMESTAMP && (a.isText() || a == CdbType.LONG);
     }
 
-    private static boolean isNumeric(final CdbType t) {
+    static boolean isNumeric(final CdbType t) {
         return t == CdbType.LONG || t == CdbType.DOUBLE;
     }
 

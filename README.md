@@ -24,8 +24,8 @@ You need JDK 25. Download the jar from the [latest release](https://github.com/m
 (`cdb-<version>.jar`, with its `SHA256SUMS`), or build it with `./gradlew jar` (it lands in `build/libs/`).
 
 ```sh
-curl -LO https://github.com/marregui/cdb/releases/download/v1.0.0/cdb-1.0.0.jar
-java -cp cdb-1.0.0.jar dev.marregui.cdb.CdbServe data 9100 --pg-port 8813
+curl -LO https://github.com/marregui/cdb/releases/download/v1.1.0/cdb-1.1.0.jar
+java -cp cdb-1.1.0.jar dev.marregui.cdb.CdbServe data 9100 --pg-port 8813
 ```
 
 `CdbServe` takes the data folder (made if absent), the HTTP port and, with `--pg-port`, the PostgreSQL port. It

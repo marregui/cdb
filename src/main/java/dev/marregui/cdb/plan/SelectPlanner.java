@@ -12,7 +12,8 @@ import dev.marregui.cdb.exec.Field;
 import dev.marregui.cdb.sql.Ast;
 
 /**
- * One SELECT, in QuestDB's order: FROM, WHERE (its designated-timestamp bounds also on the scan), LATEST ON, then
+ * One SELECT, in QuestDB's order: FROM, WHERE (its designated-timestamp bounds also on the scan, its terms that read
+ * one side of a join on that side), LATEST ON, then
  * SAMPLE BY or GROUP BY (implicit: the selected expressions that read a column and hold no aggregate) or window calls,
  * HAVING on grouped rows, the projection, DISTINCT, ORDER BY, and LIMIT. ORDER BY takes an output name, a position,
  * or an expression. An unselected expression is projected for the sort, then dropped. By the designated timestamp
@@ -77,8 +78,9 @@ final class SelectPlanner {
     }
 
     /**
-     * The predicate as a filter; on a table scan, its bounds on the designated timestamp also bound the scan, and its
-     * comparisons of a column with a constant become the scan's terms. Its IN subqueries are planned with it.
+     * The predicate as a filter, placed by {@link Pushdown}: on a table scan, its bounds on the designated timestamp
+     * also bound the scan, and its comparisons of a column with a constant become the scan's terms; over a join, its
+     * terms that read one side only run on that side. Its IN subqueries are planned with it.
      */
     private Rel where(final Rel in) {
         final Bound predicate = new Binder(in, null, planner, ctes).bindValue(select.where());
@@ -86,29 +88,7 @@ final class SelectPlanner {
             throw new CdbException("cannot filter by non-boolean condition [type=" + predicate.type() + ']',
                     select.pos());
         }
-        Plan child = in.plan();
-        if (child instanceof Plan.Scan(final String table, final int[] columns, final long from, final long to,
-                                       final List<Plan.ScanTerm> terms, final boolean newestFirst,
-                                       final List<Field> fields)) {
-            final long[] range = {from, to};
-            if (in.timestamp() >= 0) {
-                Pruning.narrow(range, predicate, in.timestamp(), planner.nowMicros());
-            }
-            if (planner.scanShortcuts()) {
-                final List<Plan.ScanTerm> all = new ArrayList<>(terms);
-                all.addAll(ScanTerms.of(predicate, fields, in.timestamp(), planner.nowMicros()));
-                final Plan.Scan scan = new Plan.Scan(table, columns, range[0], range[1], List.copyOf(all), newestFirst,
-                        fields);
-                if (ScanTerms.exact(predicate, fields)) {
-                    // the scan's terms keep exactly the rows the filter would
-                    return new Rel(scan, in.cols(), in.timestamp());
-                }
-                child = scan;
-            } else {
-                child = new Plan.Scan(table, columns, range[0], range[1], terms, newestFirst, fields);
-            }
-        }
-        return new Rel(new Plan.Filter(child, predicate), in.cols(), in.timestamp());
+        return new Rel(Pushdown.filter(planner, in.plan(), predicate, in.timestamp()), in.cols(), in.timestamp());
     }
 
     private Rel latestOn(final Rel in) {

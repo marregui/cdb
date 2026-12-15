@@ -106,7 +106,7 @@ final class ScanTerms {
     /**
      * Whether every top-level AND term of {@code predicate} is a SYMBOL or VARCHAR column compared by {@code =} or
      * {@code !=} with a text constant {@link #exactText} accepts: the terms then keep exactly the rows the filter keeps
-     * (the text kernels are exact, {@code PartitionReader#selectText}), and the filter can go.
+     * (the text kernels are exact, {@code PartitionReader#refineText}), and the filter can go.
      */
     static boolean exact(final Bound predicate, final List<Field> fields) {
         if (!(predicate instanceof Bound.Call(final String function, final List<Bound> args, final CdbType _))) {

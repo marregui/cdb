@@ -2,6 +2,8 @@ package dev.marregui.cdb.exec;
 
 import java.util.List;
 
+import org.jetbrains.annotations.TestOnly;
+
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.exec.agg.Accumulator;
 import dev.marregui.cdb.exec.agg.Aggregates;
@@ -32,7 +34,16 @@ final class AggTable {
     private final int[] runStarts = new int[Page.CAPACITY + 1];
 
     AggTable(final List<CdbType> keyTypes, final List<Bound.Agg> aggs, final long nowMicros) {
-        keys = new AggKeys(keyTypes);
+        this(keyTypes, aggs, nowMicros, true);
+    }
+
+    private AggTable(
+            final List<CdbType> keyTypes,
+            final List<Bound.Agg> aggs,
+            final long nowMicros,
+            final boolean cacheBuckets
+    ) {
+        keys = new AggKeys(keyTypes, cacheBuckets);
         accumulators = new Accumulator[aggs.size()];
         args = new VectorFn[aggs.size()];
         for (int a = 0; a < accumulators.length; a++) {
@@ -42,13 +53,20 @@ final class AggTable {
         }
     }
 
+    /** A table that finds the groups of a LONG or TIMESTAMP key then a SYMBOL key by hash only, without a cache. */
+    @TestOnly
+    static AggTable hashedOnly(final List<CdbType> keyTypes, final List<Bound.Agg> aggs, final long nowMicros) {
+        return new AggTable(keyTypes, aggs, nowMicros, false);
+    }
+
     /**
      * Adds the rows of {@code page}, whose key columns are {@code keyVectors}. Consecutive rows of one key tuple form a
      * run whose group is looked up once; when the runs are long enough each goes to an accumulator as one range. A
      * single LONG or TIMESTAMP key (the bucket of a SAMPLE BY without keys) finds its runs on its values, one
-     * comparison per row; a single SYMBOL key whose keys have groups finds each row's group by its dictionary key, one
-     * array read per row ({@link AggKeys#groupsOf}). Either way every group receives its rows in input order, so the
-     * results do not depend on the runs.
+     * comparison per row; a single SYMBOL key whose keys have groups, or a LONG or TIMESTAMP key then a SYMBOL key
+     * (the bucket of a SAMPLE BY and its one SYMBOL key) whose pair has a group in the current bucket, finds each
+     * row's group by its dictionary key, one array read per row ({@link AggKeys#groupsOf}). Either way every group
+     * receives its rows in input order, so the results do not depend on the runs.
      */
     void add(final Page page, final Vector[] keyVectors) {
         final int rows = page.size;

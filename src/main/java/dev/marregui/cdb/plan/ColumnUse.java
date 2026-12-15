@@ -11,9 +11,10 @@ import dev.marregui.cdb.exec.Field;
 /**
  * Which columns of each {@link Plan.Scan} a query reads: a pass from the root down, each node asking its child for the
  * columns it passes on that its parent reads, plus the ones its own expressions, keys and orderings read. A column no
- * ancestor reads is not read from the store; its values in the scan's pages are left unset. Nodes whose output
- * depends on every input column (DISTINCT, set operations, joins, windows, sources) ask for all of them, and so does
- * the root. The scans of a filter's IN subqueries are in the answer too, read as the subquery's own query reads them.
+ * ancestor reads is not read from the store; its values in the scan's pages are left unset. A join asks each side for
+ * the columns of that side its parent or its condition reads. Nodes whose output depends on every input column
+ * (DISTINCT, set operations, windows, sources) ask for all of them, and so does the root. The scans of a filter's IN
+ * subqueries are in the answer too, read as the subquery's own query reads them.
  */
 public final class ColumnUse {
 
@@ -88,9 +89,15 @@ public final class ColumnUse {
                 visit(left, all(left.fields().size()), reads);
                 visit(right, all(right.fields().size()), reads);
             }
-            case Plan.Join(final Plan left, final Plan right, final String _, final Bound _, final List<Field> _) -> {
-                visit(left, all(left.fields().size()), reads);
-                visit(right, all(right.fields().size()), reads);
+            case Plan.Join(final Plan left, final Plan right, final String _, final Bound on, final List<Field> _) -> {
+                // each side: the columns of its own the parent reads, and those the condition reads
+                final boolean[] need = used.clone();
+                if (on != null) {
+                    mark(on, need);
+                }
+                final int width = left.fields().size();
+                visit(left, Arrays.copyOfRange(need, 0, width), reads);
+                visit(right, Arrays.copyOfRange(need, width, need.length), reads);
             }
             case Plan.Window(final Plan child, final List<Bound.WindowCall> _, final List<Field> _) ->
                     visit(child, all(child.fields().size()), reads);

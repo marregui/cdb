@@ -67,6 +67,33 @@ public final class Aggregates {
         };
     }
 
+    /**
+     * True when {@code agg} is created, adds any row and writes its value without failing, its argument aside. That
+     * holds for these, none DISTINCT and with one argument at most: a {@code count} typed as a number or a TIMESTAMP;
+     * a {@code sum} or {@code avg} of a number or a TIMESTAMP, typed as one ({@link #writeLong} and
+     * {@link #writeDouble} refuse any other type); a {@code min} or {@code max} of anything but a BOOLEAN, and a
+     * {@code first} or {@code last}, typed as its argument, or as text of a text argument, as {@code Signatures} types
+     * them. Every other aggregate may fail: on its constants, its distinct values or its type.
+     */
+    public static boolean cannotFail(final Bound.Agg agg) {
+        final List<Bound> args = agg.args();
+        if (agg.distinct() || args.size() > 1) {
+            return false;
+        }
+        final CdbType in = args.isEmpty() ? null : args.getFirst().type();
+        final boolean numberOut = switch (agg.type()) {
+            case LONG, TIMESTAMP, DOUBLE -> true;
+            case BOOLEAN, SYMBOL, VARCHAR, JSON -> false;
+        };
+        return switch (agg.function()) {
+            case "count" -> numberOut;
+            case "sum", "avg" -> numberOut && (in == CdbType.LONG || in == CdbType.TIMESTAMP || in == CdbType.DOUBLE);
+            case "min", "max" -> in != null && in != CdbType.BOOLEAN && keeps(in, agg.type());
+            case "first", "last" -> in != null && keeps(in, agg.type());
+            default -> false;
+        };
+    }
+
     /** Writes {@code value}, LONG's NULL for NULL, to {@code out[row]}, converted to the vector's type. */
     static void writeLong(final long value, final Vector out, final int row) {
         switch (out.type) {
@@ -83,6 +110,11 @@ public final class Aggregates {
             case LONG, TIMESTAMP -> out.setLong(row, Double.isNaN(value) ? Vector.NULL_LONG : (long) value);
             default -> throw new CdbException("cannot write a number as text [type=" + out.type + ']', -1);
         }
+    }
+
+    // a min, max, first or last of an in value writes it to a vector of out without a conversion that can fail
+    private static boolean keeps(final CdbType in, final CdbType out) {
+        return in == out || (in.isText() && out.isText());
     }
 
     private static Accumulator countDistinct(final CdbType in) {

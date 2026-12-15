@@ -1,6 +1,7 @@
 package dev.marregui.cdb.store;
 
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
@@ -97,8 +98,10 @@ class VersionCarryTest {
         final int rows = (int) version.rowCount();
         final int[] longs = new int[rows];
         final int[] doubles = new int[rows];
-        final int keptLongs = version.selectLong(N, 0L, rows, Compare.GT, rows / 2L, longs);
-        final int keptDoubles = version.selectDouble(D, 0L, rows, Compare.LE, rows / 3.0, doubles);
+        Arrays.setAll(longs, i -> i);
+        Arrays.setAll(doubles, i -> i);
+        final int keptLongs = version.refineLong(N, 0L, rows, longs, rows, Compare.GT, rows / 2L);
+        final int keptDoubles = version.refineDouble(D, 0L, rows, doubles, rows, Compare.LE, rows / 3.0);
         final int[] kept = new int[keptLongs + keptDoubles];
         System.arraycopy(longs, 0, kept, 0, keptLongs);
         System.arraycopy(doubles, 0, kept, keptLongs, keptDoubles);

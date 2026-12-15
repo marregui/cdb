@@ -85,8 +85,12 @@ reserved value of each type, not a separate flag. `JSON` is stored, read and com
    `Project`, `Aggregate`, `SampleBy`, `LatestOn`, `Distinct`, `Sort`, `Limit`, `SetOp`, `Join`, `Window`, `Source`
    and `Explain`. A statement that changes data is a `Plan.Change`, such as `Insert`, `Update` or `DropTable`.
    `Pruning` narrows the time range from `WHERE`. `ScanTerms` turns each top-level `column <op> constant` into a
-   scan term.
-3. **Prune.** `ColumnUse` keeps only the columns the plan names.
+   scan term, unless another `AND` term could fail on a row (text read as a time, `substring` with a negative
+   length): then the whole `WHERE` stays one filter, so a query fails on the same rows whatever the scan skips. Over
+   a join, `Pushdown` moves each `AND` term that names one side's columns to that side (a `LEFT` join's right side
+   keeps its terms above the join), where it narrows that side's scan the same way; it moves nothing when a term,
+   or an `ON`, filter or projection below the join, could fail.
+3. **Prune.** `ColumnUse` keeps only the columns the plan names, on each side of a join too.
 4. **Execute.** `Executor` builds one `Cursor` per plan node. Each cursor pulls a `Page` of up to 1,024 rows from
    the one below. A `Vector` holds one column of the page as a primitive array.
 5. **Read.** The scan takes a snapshot: one `Version` per partition. A column file is mapped into memory on its
@@ -98,7 +102,7 @@ The scan avoids work in five ways:
 |---|---|
 | Time range | Binary search on the timestamp file finds the first and last row of the range. |
 | Zone map | Each block of 4,096 rows keeps its minimum, maximum and "has NULL". A block that cannot match is skipped. |
-| Late materialisation | The scan tests one term at a time on 1,024 rows, then gathers only the rows that pass. |
+| Late materialisation | The scan tests its first term on 1,024 rows, each later term only on the rows still kept, then gathers only the rows that pass. Every 8 chunks it reorders its terms, the one that keeps the fewest rows first. |
 | Late read | `ORDER BY … LIMIT` of at most 10,000 rows reads the sort columns first, the rest for kept rows only. |
 | Newest first | `LATEST ON` and `ORDER BY ts DESC` scan from the newest partition. |
 

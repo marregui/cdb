@@ -94,7 +94,7 @@ tasks.named<Test>("test") {
     System.getenv("CDB_DESTRUCTIVE_SEED0")?.let { systemProperty("cdb.destructive.seed0", it) }
     System.getenv("CDB_DESTRUCTIVE_SEED1")?.let { systemProperty("cdb.destructive.seed1", it) }
     // the other tests' one printed seed: CDB_<NAME>_SEED replays it as cdb.<name>.seed
-    for (name in listOf("agg", "arena", "block", "exchange", "exec", "ingest", "parallel", "pg", "pool", "scan", "serve", "store", "symbolkey")) {
+    for (name in listOf("agg", "arena", "block", "exchange", "exec", "ingest", "join_pushdown", "parallel", "pg", "pool", "refine", "sample_symbol", "scan", "scan_term_error", "serve", "store", "symbolkey")) {
         System.getenv("CDB_${name.uppercase()}_SEED")?.let { systemProperty("cdb.$name.seed", it) }
     }
 }

@@ -22,6 +22,10 @@ public final class Functions {
 
     /** The functions whose value at a row is not the row's own: random values and row counters. */
     private static final Set<String> NOT_ROW_LOCAL = Set.of("rnd_symbol", "rnd_double", "timestamp_sequence");
+    /** The functions {@link #compile} compiles to an evaluation with no failing path, whatever the row holds. */
+    private static final Set<String> CANNOT_FAIL = Set.of("now", "neg", "+", "-", "*", "/", "%", "abs", "round", "and",
+            "or", "not", "is_null", "is_not_null", "case", "coalesce", "cast", "timestamp", "||", "concat", "replace",
+            "length", "upper", "lower", "hour");
 
     private Functions() {
     }
@@ -75,6 +79,27 @@ public final class Functions {
             }
         }
         return true;
+    }
+
+    /**
+     * True when neither a constant {@code call} takes nor a row can make it fail where its arguments do not: a
+     * function whose evaluation has no failing path (arithmetic gives NULL or NaN for a zero divisor and wraps, a
+     * conversion gives NULL for a value it cannot read), a LIKE or ILIKE whose pattern is a row's or a constant that
+     * compiles, a {@code dateadd} of a constant unit it takes. A call typed JSON is not, as text that is no JSON fails
+     * there; nor is a comparison, a {@code between} or an {@code in}, whose operands meet through a conversion that can
+     * fail unless they are of one kind, which the caller decides from their types.
+     */
+    public static boolean cannotFail(final Bound.Call call) {
+        final List<Bound> args = call.args();
+        return call.type() != CdbType.JSON && switch (call.function()) {
+            case "like", "ilike" -> args.size() == 2
+                    && (!(args.get(1) instanceof Bound.Constant(final Object value, final CdbType _)) || value == null
+                            || Like.compiles(value.toString()));
+            case "dateadd" -> args.size() == 3
+                    && args.getFirst() instanceof Bound.Constant(final Object value, final CdbType _)
+                    && value instanceof final String unit && TimeFns.isUnit(unit, TimeFns.DATEADD_UNITS);
+            default -> CANNOT_FAIL.contains(call.function());
+        };
     }
 
     /** True when every one of {@code exprs} is {@link #rowLocal(Bound)}. */

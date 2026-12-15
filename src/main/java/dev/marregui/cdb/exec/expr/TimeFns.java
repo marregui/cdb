@@ -16,11 +16,14 @@ import dev.marregui.cdb.plan.Bound;
  */
 final class TimeFns {
 
+    /** The units {@code dateadd} takes, one character each. */
+    static final String DATEADD_UNITS = "yMwdhmsTu";
+
     private TimeFns() {
     }
 
     static VectorFn dateAdd(final List<Bound> args, final CdbType type, final long nowMicros) {
-        final char unit = unit(Functions.constantText(args.get(0), "dateadd"), "yMwdhmsTu", "dateadd");
+        final char unit = unit(Functions.constantText(args.get(0), "dateadd"), DATEADD_UNITS, "dateadd");
         final VectorFn amounts = Cast.arg(args.get(1), CdbType.LONG, nowMicros);
         final VectorFn timestamps = Cast.arg(args.get(2), CdbType.TIMESTAMP, nowMicros);
         final Vector out = Vector.of(CdbType.TIMESTAMP, Page.CAPACITY);
@@ -164,8 +167,13 @@ final class TimeFns {
         return stride;
     }
 
+    /** True when {@code unit} is one of the one-character units in {@code allowed}: a function taking them reads it. */
+    static boolean isUnit(final String unit, final String allowed) {
+        return unit.length() == 1 && allowed.indexOf(unit.charAt(0)) >= 0;
+    }
+
     private static char unit(final String unit, final String allowed, final String function) {
-        if (unit.length() != 1 || allowed.indexOf(unit.charAt(0)) < 0) {
+        if (!isUnit(unit, allowed)) {
             throw new CdbException("unknown time unit [function=" + function + ", unit=" + unit + "]", -1);
         }
         return unit.charAt(0);

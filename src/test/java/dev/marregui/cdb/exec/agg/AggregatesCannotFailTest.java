@@ -1,0 +1,92 @@
+package dev.marregui.cdb.exec.agg;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import org.junit.jupiter.api.Test;
+
+import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.exec.Vector;
+import dev.marregui.cdb.plan.Bound;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+
+/// Every aggregate [Aggregates#cannotFail] answers true for is created, takes a value and a NULL, and writes a full
+/// and an empty group without failing, over every function, input type, output type and DISTINCT. The planner moves
+/// a WHERE term below an aggregate's join on that answer, so an aggregate it is wrong about fails, or stops failing,
+/// on rows the term no longer lets through.
+class AggregatesCannotFailTest {
+
+    private static final String[] FUNCTIONS = {"count", "sum", "avg", "min", "max", "first", "last", "count_distinct",
+        "approx_percentile", "approx_median", "percentile_disc", "percentile_cont", "no_such_aggregate"};
+
+    /// Each aggregate answered true runs its whole life on a value and a NULL; the grid holds at least one of each
+    /// answer for every function the true list names.
+    @Test
+    void aggregateThatCannotFailRunsOnEveryInput() {
+        int accepted = 0;
+        for (final Bound.Agg agg : grid()) {
+            if (Aggregates.cannotFail(agg)) {
+                accepted++;
+                assertThatCode(() -> run(agg)).as(agg.toString()).doesNotThrowAnyException();
+            }
+        }
+        assertThat(accepted).isGreaterThan(0);
+    }
+
+    /// The aggregates with a failing path, on their type, their constants or DISTINCT, are answered false.
+    @Test
+    void aggregateThatCanFailIsNot() {
+        final Bound value = new Bound.Column(0, CdbType.DOUBLE);
+        final Bound text = new Bound.Column(0, CdbType.VARCHAR);
+        final Bound flag = new Bound.Column(0, CdbType.BOOLEAN);
+        final Bound fraction = new Bound.Constant(2.0, CdbType.DOUBLE);
+        assertThat(Aggregates.cannotFail(new Bound.Agg("sum", List.of(text), false, CdbType.DOUBLE))).isFalse();
+        assertThat(Aggregates.cannotFail(new Bound.Agg("min", List.of(flag), false, CdbType.BOOLEAN))).isFalse();
+        assertThat(Aggregates.cannotFail(new Bound.Agg("count", List.of(value), false, CdbType.VARCHAR))).isFalse();
+        assertThat(Aggregates.cannotFail(new Bound.Agg("count", List.of(value), true, CdbType.LONG))).isFalse();
+        assertThat(Aggregates.cannotFail(new Bound.Agg("sum", List.of(), false, CdbType.DOUBLE))).isFalse();
+        assertThat(Aggregates.cannotFail(new Bound.Agg("approx_percentile", List.of(value, fraction), false,
+                CdbType.DOUBLE))).isFalse();
+    }
+
+    private static List<Bound.Agg> grid() {
+        final List<Bound.Agg> aggs = new ArrayList<>();
+        for (final String function : FUNCTIONS) {
+            for (final CdbType out : CdbType.values()) {
+                for (final boolean distinct : new boolean[] {false, true}) {
+                    aggs.add(new Bound.Agg(function, List.of(), distinct, out));
+                    for (final CdbType in : CdbType.values()) {
+                        aggs.add(new Bound.Agg(function, List.of(new Bound.Column(0, in)), distinct, out));
+                    }
+                }
+            }
+        }
+        return aggs;
+    }
+
+    private static void run(final Bound.Agg agg) {
+        final Accumulator acc = Aggregates.create(agg);
+        acc.ensure(2);
+        final Vector in = agg.args().isEmpty() ? null : values(agg.args().getFirst().type());
+        acc.add(0, in, 0);
+        acc.add(0, in, 1);
+        final Vector out = Vector.of(agg.type(), 2);
+        acc.write(0, out, 0);
+        acc.write(1, out, 1);
+    }
+
+    // row 0 a value of the type, row 1 NULL
+    private static Vector values(final CdbType type) {
+        final Vector v = Vector.of(type, 2);
+        switch (type) {
+            case LONG, TIMESTAMP -> v.setLong(0, 42L);
+            case DOUBLE -> v.setDouble(0, 1.5);
+            case BOOLEAN -> v.setBoolean(0, true);
+            case SYMBOL, VARCHAR, JSON -> v.setText(0, "{}");
+        }
+        v.setNull(1);
+        return v;
+    }
+}

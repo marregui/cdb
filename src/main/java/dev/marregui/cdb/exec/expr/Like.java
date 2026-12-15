@@ -55,6 +55,11 @@ final class Like {
         }, CdbType.BOOLEAN, type);
     }
 
+    /** True when {@code pattern}, as a constant pattern, compiles: {@link #compile} refuses one that does not. */
+    static boolean compiles(final String pattern) {
+        return new Like().of(pattern, false);
+    }
+
     /**
      * Re-points this matcher at {@code pattern}; a null or empty pattern matches nothing. False when the pattern ends
      * with an escape character, which then matches nothing too.

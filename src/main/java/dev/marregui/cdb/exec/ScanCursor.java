@@ -3,8 +3,11 @@ package dev.marregui.cdb.exec;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.jetbrains.annotations.TestOnly;
+
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.plan.Plan;
+import dev.marregui.cdb.store.Compare;
 import dev.marregui.cdb.store.PartitionReader;
 import dev.marregui.cdb.store.TableReader;
 
@@ -13,8 +16,14 @@ import dev.marregui.cdb.store.TableReader;
  * at a time, in time order, or in reverse with {@code newestFirst} (the newest partition first, each from its last row
  * to its first): exactly the time-order scan's rows in reverse, rows with equal timestamps included, terms or not.
  * Each partition's rows in range are found by binary search on the timestamp. With pre-filter terms,
- * each chunk of up to {@link Page#CAPACITY} rows is selected term by term and only the kept rows are read; a row a
- * numeric term keeps for its NULL or NaN may still fail it, so the filter above decides (text terms are exact). Pages are full across partition ends, the last may be shorter.
+ * each chunk of up to {@link Page#CAPACITY} rows is selected term by term, each term after the first comparing only
+ * the rows the earlier ones kept, and only the kept rows are read; a row a
+ * numeric term keeps for its NULL or NaN may still fail it, so the filter above decides (text terms are exact). The
+ * terms run in an order the cursor adapts as it goes, the one that keeps the smallest share of the rows first, a term
+ * measured on whole chunks once it has run first, and each term that runs after another runs first on a chunk now and
+ * then to be measured again; the rows kept are those every term keeps, so the order changes only
+ * the cost, never the rows.
+ * Pages are full across partition ends, the last may be shorter.
  * Only the positions {@code reads} marks are read from the store (all when it is null); the others' values in a page are
  * left unset, as nothing above reads them ({@code plan.ColumnUse}).
  * The whole-scan cursor owns the reader and closes it after the last page, or on {@link #close()}; a frame's cursor
@@ -28,6 +37,14 @@ final class ScanCursor implements Cursor {
      * partition in the reader's snapshot and its row there, as a LONG.
      */
     static final int POSITION = -1;
+
+    // chunks between two re-orderings of the terms: an insertion sort of a few terms per 8,192 rows, against 8,192
+    // comparisons per term, and the shares, halved at each one, follow a change in the data within a few
+    // re-orderings; not tuned
+    private static final int REORDER_CHUNKS = 8;
+    // chunks between two probes, each running one of the terms that run after another first, in turn: one chunk in
+    // 64 in another order, against a term measured again within 64 chunks per term; not tuned
+    private static final int PROBE_CHUNKS = 64;
 
     private final List<Field> fields;
     private final int[] columns;
@@ -43,7 +60,18 @@ final class ScanCursor implements Cursor {
     private final boolean newestFirst;
     private final boolean ownsReader;
     private final int[] sel;
-    private final int[] other;
+    // the indexes of terms in the order they run, most selective first
+    private final int[] order;
+    // per term, the rows offered to it and the rows it kept while it ran after another, halved at each re-ordering so
+    // recent chunks weigh most
+    private final long[] offered;
+    private final long[] keptRows;
+    // per term, the same while it ran first, over whole chunks; halved at each re-ordering while it runs first, and at
+    // each probe of it while it runs after another
+    private final long[] firstOffered;
+    private final long[] firstKept;
+    // per term, its kept share, scratch of reorder
+    private final double[] share;
     // the rows of the chunk sel keeps, for a gather
     private final long[] rows;
     // per range, its partition's index in the reader's snapshot
@@ -55,6 +83,12 @@ final class ScanCursor implements Cursor {
     private int partition;
     private long lo;
     private long hi;
+    // the chunks selected since the last re-ordering
+    private int chunks;
+    // the chunks selected since the last probe
+    private int sinceProbe;
+    // the place in order of the term the next probe runs first, from 1
+    private int probe = 1;
 
     ScanCursor(final Plan.Scan scan, final TableReader reader) {
         this(scan, reader, null);
@@ -98,7 +132,27 @@ final class ScanCursor implements Cursor {
             terms = scan.terms().toArray(new Plan.ScanTerm[0]);
             newestFirst = scan.newestFirst();
             sel = terms.length == 0 ? null : new int[Page.CAPACITY];
-            other = terms.length < 2 ? null : new int[Page.CAPACITY];
+            order = new int[terms.length];
+            // equalities first, each group as written: a first guess, as an equality most often keeps fewer rows than
+            // a range or an inequality, which the re-orderings correct. Each frame's cursor starts from it, and a
+            // frame that starts in an order it then leaves slows a query's first run, before the JIT has compiled
+            // the kernels, by more than its chunks in that order cost
+            int placed = 0;
+            for (int t = 0; t < order.length; t++) {
+                if (terms[t].op() == Compare.EQ) {
+                    order[placed++] = t;
+                }
+            }
+            for (int t = 0; t < order.length; t++) {
+                if (terms[t].op() != Compare.EQ) {
+                    order[placed++] = t;
+                }
+            }
+            offered = new long[terms.length];
+            keptRows = new long[terms.length];
+            firstOffered = new long[terms.length];
+            firstKept = new long[terms.length];
+            share = new double[terms.length];
             rows = terms.length == 0 ? null : new long[Page.CAPACITY];
             final List<Frames.Frame> ranges;
             if (frame != null) {
@@ -257,54 +311,114 @@ final class ScanCursor implements Cursor {
         return taken;
     }
 
-    /** The offsets from {@code from} that every term keeps, ascending, in {@link #sel}; returns their count. */
+    /** The indexes of the scan's terms in the order the cursor runs them now. */
+    @TestOnly
+    int[] termOrder() {
+        return order.clone();
+    }
+
+    /**
+     * The offsets from {@code from} that every term keeps, ascending, in {@link #sel}; returns their count. Each term
+     * in {@link #order} refines what the earlier ones kept, the first the whole chunk, except on a probe, where the
+     * term at {@link #probe} runs first and the others follow in order. As every term runs first on some chunks and
+     * after another on the others, the whole-chunk and the refining paths of its kernel both run in any order, so a
+     * new order runs code an earlier one has already run. Once no row is left, a VARCHAR or JSON term still checks
+     * the chunk's stored text offsets, so a corrupt chunk is refused in any order.
+     */
     private int select(final PartitionReader p, final long from, final int n) {
-        int count = selectTerm(p, terms[0], from, n, sel);
-        for (int t = 1; t < terms.length && count > 0; t++) {
-            final int more = selectTerm(p, terms[t], from, n, other);
-            count = intersect(sel, count, other, more);
+        final int lead = order.length > 1 && ++sinceProbe == PROBE_CHUNKS ? nextProbe() : 0;
+        // a count of n offers the whole chunk: the first term writes sel, which holds nothing of this chunk yet
+        int count = n;
+        for (int k = 0; k < order.length; k++) {
+            final int t = order[k == 0 ? lead : k <= lead ? k - 1 : k];
+            if (count == 0) {
+                final CdbType type = types[terms[t].column()];
+                if (type == CdbType.VARCHAR || type == CdbType.JSON) {
+                    p.checkText(columns[terms[t].column()], from, n);
+                }
+                continue;
+            }
+            final int kept = refineTerm(p, terms[t], from, n, count);
+            if (k == 0) {
+                if (lead > 0) {
+                    firstOffered[t] >>= 1;
+                    firstKept[t] >>= 1;
+                }
+                firstOffered[t] += n;
+                firstKept[t] += kept;
+            } else {
+                note(t, count, kept);
+            }
+            count = kept;
+        }
+        if (order.length > 1 && ++chunks == REORDER_CHUNKS) {
+            reorder();
         }
         return count;
     }
 
-    private int selectTerm(
+    // the place in order of the term this probe runs first; moves the next probe to the place after it
+    private int nextProbe() {
+        sinceProbe = 0;
+        final int place = probe;
+        probe = place + 1 == order.length ? 1 : place + 1;
+        return place;
+    }
+
+    private void note(final int term, final int rowsOffered, final int rowsKept) {
+        offered[term] += rowsOffered;
+        keptRows[term] += rowsKept;
+    }
+
+    /**
+     * Sorts {@link #order} by the share of the rows each term keeps, smallest first, ties in their current order; then
+     * halves the counts. A term that has run first, in the first place or on a probe, is ranked by the share of whole
+     * chunks it kept then, on the same base as the others'; one that never has, by the share it kept of the rows the
+     * earlier terms kept, or last if it was offered none since the counts last decayed to zero. Ranked on survivors
+     * alone, two terms that rarely keep a row together would each look the more selective behind the other, and swap
+     * at every re-ordering.
+     */
+    private void reorder() {
+        chunks = 0;
+        final int first = order[0];
+        for (int t = 0; t < terms.length; t++) {
+            if (firstOffered[t] > 0L) {
+                share[t] = (double) firstKept[t] / firstOffered[t];
+            } else {
+                share[t] = offered[t] == 0L ? 1.0 : (double) keptRows[t] / offered[t];
+            }
+            offered[t] >>= 1;
+            keptRows[t] >>= 1;
+        }
+        // the first term's whole-chunk counts grow on every chunk, so they decay here; a probed term's at its probe
+        firstOffered[first] >>= 1;
+        firstKept[first] >>= 1;
+        for (int i = 1; i < order.length; i++) {
+            final int t = order[i];
+            int j = i - 1;
+            while (j >= 0 && share[order[j]] > share[t]) {
+                order[j + 1] = order[j];
+                j--;
+            }
+            order[j + 1] = t;
+        }
+    }
+
+    // n, the chunk's rows: a text term checks the stored form of all of them, as its select would
+    private int refineTerm(
             final PartitionReader p,
             final Plan.ScanTerm term,
             final long from,
             final int n,
-            final int[] dst
+            final int count
     ) {
         final int column = columns[term.column()];
         return switch (types[term.column()]) {
-            case LONG, TIMESTAMP -> p.selectLong(column, from, n, term.op(), term.longValue(), dst);
-            case DOUBLE -> p.selectDouble(column, from, n, term.op(), term.doubleValue(), dst);
-            case SYMBOL, VARCHAR, JSON -> p.selectText(column, from, n, term.op(), term.textValue(), dst);
-            case BOOLEAN -> {
-                for (int i = 0; i < n; i++) {
-                    dst[i] = i;
-                }
-                yield n;
-            }
+            case LONG, TIMESTAMP -> p.refineLong(column, from, n, sel, count, term.op(), term.longValue());
+            case DOUBLE -> p.refineDouble(column, from, n, sel, count, term.op(), term.doubleValue());
+            case SYMBOL, VARCHAR, JSON -> p.refineText(column, from, n, sel, count, term.op(), term.textValue());
+            case BOOLEAN -> PartitionReader.keepAll(sel, n, count);
         };
-    }
-
-    /** The offsets in both ascending lists, written over {@code a}; returns their count. */
-    private static int intersect(final int[] a, final int aCount, final int[] b, final int bCount) {
-        int i = 0;
-        int j = 0;
-        int out = 0;
-        while (i < aCount && j < bCount) {
-            if (a[i] < b[j]) {
-                i++;
-            } else if (a[i] > b[j]) {
-                j++;
-            } else {
-                a[out++] = a[i];
-                i++;
-                j++;
-            }
-        }
-        return out;
     }
 
     private void read(final PartitionReader p, final long from, final int n, final Page dst) {

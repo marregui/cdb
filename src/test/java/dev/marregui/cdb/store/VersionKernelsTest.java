@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Random;
 
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.io.TempDir;
@@ -26,7 +27,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /// Each read [Version] overrides gives what the interface's default body gives over the same version, read through an
 /// adapter that overrides nothing: random data with NULLs, NaN, -0.0, empty and multi-byte text, across block
-/// boundaries and partial last blocks. Seed in the output; replay with `-Dcdb.store.seed=<seed>`.
+/// boundaries and partial last blocks. Seed in the output; replay with `-Dcdb.store.seed=<seed>`, or for the tests
+/// tagged `refine`, `-Dcdb.refine.seed=<seed>`.
 class VersionKernelsTest {
 
     private static final int TS = 0;
@@ -44,6 +46,11 @@ class VersionKernelsTest {
     private static final int BEYOND = 11;
     private static final int[] ROWS = {0, 1, 4_095, 4_096, 4_097, 9_000};
     private static final String[] WORDS = {"ok", "warning", "error", "", "ñandú", "日本語", "😀 emoji", "€"};
+    /// The tag of the refine kernels' tests, whose seed replays through its own property.
+    private static final String REFINE = "refine";
+    /// A row in the middle of the second block: a constant taken there splits the null-free first and third blocks to
+    /// either side of it, ruled out or in whole, and leaves the second one to compare row by row.
+    private static final int MID_BLOCK_1 = ZoneMap.BLOCK_ROWS + ZoneMap.BLOCK_ROWS / 2;
     private static final TableDef DEF = new TableDef("t", List.of(
             new ColumnDef("ts", CdbType.TIMESTAMP),
             new ColumnDef("l", CdbType.LONG),
@@ -64,7 +71,8 @@ class VersionKernelsTest {
     /// A fresh generator per test, from the replay seed or a new one, printed.
     @BeforeEach
     void seed(final TestInfo test) {
-        final long seed = Long.getLong("cdb.store.seed", System.nanoTime());
+        final String property = test.getTags().contains(REFINE) ? "cdb.refine.seed" : "cdb.store.seed";
+        final long seed = Long.getLong(property, System.nanoTime());
         System.out.println(test.getDisplayName() + " seed=" + seed);
         random = new Random(seed);
     }
@@ -130,10 +138,11 @@ class VersionKernelsTest {
         }
     }
 
-    /// `selectLong` keeps the rows the default keeps, for every comparison, over zone-mapped blocks, those with NULLs
-    /// and those without, and over LONG and TIMESTAMP columns alike.
+    /// `refineLong` over every row of a window keeps the rows the default keeps, for every comparison, over zone-mapped
+    /// blocks, those with NULLs and those without, and over LONG and TIMESTAMP columns alike; neither reads the offsets
+    /// it was handed, which hold no row of the window.
     @Test
-    void selectLongEqualsTheDefault() throws IOException {
+    void refineLongOverEveryRowEqualsTheDefault() throws IOException {
         for (final int rows : ROWS) {
             try (Fixture f = fixture(rows, 0, false)) {
                 for (final int c : new int[] {TS, L, LATE_L, BEYOND}) {
@@ -141,10 +150,10 @@ class VersionKernelsTest {
                         for (final Compare op : Compare.values()) {
                             for (final long[] w : windows(rows)) {
                                 final int n = (int) w[1];
-                                final int[] actual = new int[n];
-                                final int[] expected = new int[n];
-                                final int count = f.version.selectLong(c, w[0], n, op, constant, actual);
-                                final int want = f.defaults.selectLong(c, w[0], n, op, constant, expected);
+                                final int[] actual = unwritten(n);
+                                final int[] expected = unwritten(n);
+                                final int count = f.version.refineLong(c, w[0], n, actual, n, op, constant);
+                                final int want = f.defaults.refineLong(c, w[0], n, expected, n, op, constant);
                                 assertThat(Arrays.copyOf(actual, count))
                                         .as("rows=%d column=%d %s %d from=%d n=%d", rows, c, op, constant, w[0], n)
                                         .containsExactly(Arrays.copyOf(expected, want));
@@ -156,10 +165,10 @@ class VersionKernelsTest {
         }
     }
 
-    /// `selectDouble` keeps the rows the default keeps, `Double.compare` deciding: -0.0 below 0.0, NaN rows kept, a
-    /// NaN constant above every value.
+    /// `refineDouble` over every row of a window keeps the rows the default keeps, `Double.compare` deciding: -0.0
+    /// below 0.0, NaN rows kept, a NaN constant above every value; neither reads the offsets it was handed.
     @Test
-    void selectDoubleEqualsTheDefault() throws IOException {
+    void refineDoubleOverEveryRowEqualsTheDefault() throws IOException {
         for (final int rows : ROWS) {
             try (Fixture f = fixture(rows, 0, false)) {
                 for (final int c : new int[] {D, LATE_D, BEYOND}) {
@@ -167,10 +176,10 @@ class VersionKernelsTest {
                         for (final Compare op : Compare.values()) {
                             for (final long[] w : windows(rows)) {
                                 final int n = (int) w[1];
-                                final int[] actual = new int[n];
-                                final int[] expected = new int[n];
-                                final int count = f.version.selectDouble(c, w[0], n, op, constant, actual);
-                                final int want = f.defaults.selectDouble(c, w[0], n, op, constant, expected);
+                                final int[] actual = unwritten(n);
+                                final int[] expected = unwritten(n);
+                                final int count = f.version.refineDouble(c, w[0], n, actual, n, op, constant);
+                                final int want = f.defaults.refineDouble(c, w[0], n, expected, n, op, constant);
                                 assertThat(Arrays.copyOf(actual, count))
                                         .as("rows=%d column=%d %s %s from=%d n=%d", rows, c, op, constant, w[0], n)
                                         .containsExactly(Arrays.copyOf(expected, want));
@@ -182,18 +191,148 @@ class VersionKernelsTest {
         }
     }
 
-    /// `selectText` over a VARCHAR keeps the rows the default keeps: byte comparison of the constant's UTF-8, NULLs
-    /// kept, a null or absent constant equal to no value.
+    /// `refineText` over every row of a VARCHAR window keeps the rows the default keeps: byte comparison of the
+    /// constant's UTF-8, NULLs kept, a null or absent constant equal to no value; neither reads the offsets it was
+    /// handed.
     @Test
-    void selectTextOnVarcharEqualsTheDefault() throws IOException {
-        assertSelectTextEqualsTheDefault(V);
+    void refineTextOnVarcharOverEveryRowEqualsTheDefault() throws IOException {
+        assertRefineTextOverEveryRowEqualsTheDefault(V);
     }
 
-    /// `selectText` over a SYMBOL keeps the rows the default keeps: the constant's key compared, a constant absent from
-    /// the dictionary keeping only NULLs under EQ and every row under NE.
+    /// `refineText` over every row of a SYMBOL window keeps the rows the default keeps: the constant's key compared, a
+    /// constant absent from the dictionary keeping only NULLs under EQ and every row under NE; neither reads the
+    /// offsets it was handed.
     @Test
-    void selectTextOnSymbolEqualsTheDefault() throws IOException {
-        assertSelectTextEqualsTheDefault(S);
+    void refineTextOnSymbolOverEveryRowEqualsTheDefault() throws IOException {
+        assertRefineTextOverEveryRowEqualsTheDefault(S);
+    }
+
+    /// `refineLong`, the override and the default, keeps of a survivor set exactly the offsets the default keeps of
+    /// every row of the window that are in the set, for every comparison: constants that make the zone map rule blocks
+    /// out (NONE), in (ALL) and neither (SOME), NULL rows, and survivor sets that cross block borders.
+    @Test
+    @Tag(REFINE)
+    void refineLongEqualsTheWholeWindowWithinTheSurvivors() throws IOException {
+        for (final int rows : ROWS) {
+            try (Fixture f = fixture(rows, 0, false)) {
+                for (final int c : new int[] {TS, L, LATE_L, BEYOND}) {
+                    final List<Long> constants = f.longConstants(c == TS ? TS : L);
+                    if (rows > MID_BLOCK_1) {
+                        constants.add(c == TS ? f.data.ts[MID_BLOCK_1] : f.data.l[MID_BLOCK_1]);
+                    }
+                    for (final long constant : constants) {
+                        for (final Compare op : Compare.values()) {
+                            assertRefineEqualsTheWholeWindow(f, rows,
+                                    (r, from, n, sel, count) -> r.refineLong(c, from, n, sel, count, op, constant),
+                                    "column=" + c + ' ' + op + ' ' + constant);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `refineDouble` keeps of a survivor set exactly what the default keeps of every row of the window there: NaN
+    /// rows kept, -0.0 below 0.0, a NaN constant above every value, zone-map blocks ruled out, in and neither.
+    @Test
+    @Tag(REFINE)
+    void refineDoubleEqualsTheWholeWindowWithinTheSurvivors() throws IOException {
+        for (final int rows : ROWS) {
+            try (Fixture f = fixture(rows, 0, false)) {
+                final List<Double> constants = f.doubleConstants();
+                if (rows > MID_BLOCK_1) {
+                    constants.add(f.data.d[MID_BLOCK_1]);
+                }
+                for (final int c : new int[] {D, LATE_D, BEYOND}) {
+                    for (final double constant : constants) {
+                        for (final Compare op : Compare.values()) {
+                            assertRefineEqualsTheWholeWindow(f, rows,
+                                    (r, from, n, sel, count) -> r.refineDouble(c, from, n, sel, count, op, constant),
+                                    "column=" + c + ' ' + op + ' ' + constant);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `refineText` over SYMBOL and VARCHAR columns keeps of a survivor set exactly what the default keeps of every row
+    /// of the window there: NULLs only under NE, a null or absent constant equal to no value.
+    @Test
+    @Tag(REFINE)
+    void refineTextEqualsTheWholeWindowWithinTheSurvivors() throws IOException {
+        for (final int rows : ROWS) {
+            try (Fixture f = fixture(rows, 0, false)) {
+                for (final int c : new int[] {S, V, LATE_S, LATE_V, BEYOND}) {
+                    for (final String constant : f.textConstants(c == S || c == LATE_S ? S : V)) {
+                        for (final Compare op : Compare.values()) {
+                            assertRefineEqualsTheWholeWindow(f, rows,
+                                    (r, from, n, sel, count) -> r.refineText(c, from, n, sel, count, op, constant),
+                                    "column=" + c + ' ' + op + " '" + constant + '\'');
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A refine alone consults the zone map: the blocks its survivors meet are built, the others not.
+    @Test
+    @Tag(REFINE)
+    void refineReadsTheZoneMapOfTheBlocksItMeets() throws IOException {
+        try (Fixture f = fixture(9_000, 0, false)) {
+            final int[] sel = {1, ZoneMap.BLOCK_ROWS * 2 + 5};
+            f.version.refineLong(L, 0L, 9_000, sel, sel.length, Compare.GT, 0L);
+            assertThat(f.version.zoneBlocksBuilt(L)).isEqualTo(2);
+        }
+    }
+
+    private void assertRefineEqualsTheWholeWindow(final Fixture f, final int rows, final Refine refine,
+            final String what) {
+        for (final long[] w : windows(rows)) {
+            final int n = (int) w[1];
+            final int[] selected = every(n);
+            final int[] kept = Arrays.copyOf(selected, refine.apply(f.defaults, w[0], n, selected, n));
+            for (final int[] survivors : survivorSets(w[0], n)) {
+                final int[] expected = Arrays.stream(survivors).filter(o -> Arrays.binarySearch(kept, o) >= 0)
+                        .toArray();
+                for (final PartitionReader reader : new PartitionReader[] {f.version, f.defaults}) {
+                    final int[] sel = survivors.clone();
+                    final int count = refine.apply(reader, w[0], n, sel, survivors.length);
+                    assertThat(Arrays.copyOf(sel, count))
+                            .as("rows=%d %s from=%d n=%d survivors=%d %s", rows, what, w[0], n, survivors.length,
+                                    reader == f.version ? "override" : "default")
+                            .containsExactly(expected);
+                }
+            }
+        }
+    }
+
+    /// Ascending survivor sets of a window of `n` rows from `from`: all of them, a random one, dense or sparse, and the
+    /// rows next to a block border on either side, so a set crosses each border the window does (the empty windows
+    /// give empty sets).
+    private List<int[]> survivorSets(final long from, final int n) {
+        final List<int[]> sets = new ArrayList<>();
+        sets.add(every(n));
+        final int oneIn = new int[] {2, 16, 200}[random.nextInt(3)];
+        final int[] some = new int[n];
+        int kept = 0;
+        for (int i = 0; i < n; i++) {
+            if (random.nextInt(oneIn) == 0) {
+                some[kept++] = i;
+            }
+        }
+        sets.add(Arrays.copyOf(some, kept));
+        final int[] borders = new int[n];
+        int count = 0;
+        for (int i = 0; i < n; i++) {
+            final long inBlock = (from + i) & (ZoneMap.BLOCK_ROWS - 1);
+            if (inBlock < 2 || inBlock >= ZoneMap.BLOCK_ROWS - 2) {
+                borders[count++] = i;
+            }
+        }
+        sets.add(Arrays.copyOf(borders, count));
+        return sets;
     }
 
     /// `longsAt`, `doublesAt` and `booleansAt` gather the selected rows as the default does, one row at a time.
@@ -263,10 +402,10 @@ class VersionKernelsTest {
                     final String[] texts = new String[n];
                     f.version.texts(V, w[0], n, texts);
                     assertThat(texts).containsExactly(f.expectedTexts(V, w[0], n));
-                    final int[] sel = new int[n];
-                    final int[] want = new int[n];
-                    assertThat(f.version.selectLong(L, w[0], n, Compare.GE, Long.MIN_VALUE + 1L, sel))
-                            .isEqualTo(f.defaults.selectLong(L, w[0], n, Compare.GE, Long.MIN_VALUE + 1L, want));
+                    final int[] sel = every(n);
+                    final int[] want = every(n);
+                    assertThat(f.version.refineLong(L, w[0], n, sel, n, Compare.GE, Long.MIN_VALUE + 1L))
+                            .isEqualTo(f.defaults.refineLong(L, w[0], n, want, n, Compare.GE, Long.MIN_VALUE + 1L));
                 }
                 assertThat(f.version.rowAtOrAfter(TS, Long.MAX_VALUE)).isEqualTo(rows);
             }
@@ -312,7 +451,7 @@ class VersionKernelsTest {
     }
 
     /// A VARCHAR column of more distinct values than the cache keeps, some longer than it keeps, still reads and
-    /// selects as the default does past the bound.
+    /// refines as the default does past the bound.
     @Test
     void highCardinalityTextEqualsTheDefaultPastTheBound() throws IOException {
         try (Fixture f = fixture(9_000, 0, true)) {
@@ -323,10 +462,10 @@ class VersionKernelsTest {
             f.version.texts(V, 0L, 9_000, again);
             assertThat(again).containsExactly(actual);
             for (final String constant : f.textConstants(V)) {
-                final int[] sel = new int[9_000];
-                final int[] want = new int[9_000];
-                final int count = f.version.selectText(V, 0L, 9_000, Compare.EQ, constant, sel);
-                final int expected = f.defaults.selectText(V, 0L, 9_000, Compare.EQ, constant, want);
+                final int[] sel = every(9_000);
+                final int[] want = every(9_000);
+                final int count = f.version.refineText(V, 0L, 9_000, sel, 9_000, Compare.EQ, constant);
+                final int expected = f.defaults.refineText(V, 0L, 9_000, want, 9_000, Compare.EQ, constant);
                 assertThat(Arrays.copyOf(sel, count)).containsExactly(Arrays.copyOf(want, expected));
             }
         }
@@ -336,14 +475,14 @@ class VersionKernelsTest {
     @Test
     void aReadAsAnotherTypeIsRefusedAsByTheDefault() throws IOException {
         try (Fixture f = fixture(10, 0, false)) {
-            final int[] sel = new int[10];
-            assertThatThrownBy(() -> f.version.selectLong(D, 0L, 10, Compare.EQ, 1L, sel))
+            final int[] sel = every(10);
+            assertThatThrownBy(() -> f.version.refineLong(D, 0L, 10, sel, 10, Compare.EQ, 1L))
                     .isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> f.defaults.selectLong(D, 0L, 10, Compare.EQ, 1L, sel))
+            assertThatThrownBy(() -> f.defaults.refineLong(D, 0L, 10, sel, 10, Compare.EQ, 1L))
                     .isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> f.version.selectText(L, 0L, 10, Compare.EQ, "x", sel))
+            assertThatThrownBy(() -> f.version.refineText(L, 0L, 10, sel, 10, Compare.EQ, "x"))
                     .isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> f.defaults.selectText(L, 0L, 10, Compare.EQ, "x", sel))
+            assertThatThrownBy(() -> f.defaults.refineText(L, 0L, 10, sel, 10, Compare.EQ, "x"))
                     .isInstanceOf(IllegalArgumentException.class);
             assertThatThrownBy(() -> f.version.doublesAt(L, 0L, sel, 1, new double[1]))
                     .isInstanceOf(IllegalArgumentException.class);
@@ -352,7 +491,7 @@ class VersionKernelsTest {
         }
     }
 
-    private void assertSelectTextEqualsTheDefault(final int column) throws IOException {
+    private void assertRefineTextOverEveryRowEqualsTheDefault(final int column) throws IOException {
         for (final int rows : ROWS) {
             try (Fixture f = fixture(rows, 0, false)) {
                 for (final int c : new int[] {column, column == S ? LATE_S : LATE_V, BEYOND}) {
@@ -360,10 +499,10 @@ class VersionKernelsTest {
                         for (final Compare op : Compare.values()) {
                             for (final long[] w : windows(rows)) {
                                 final int n = (int) w[1];
-                                final int[] actual = new int[n];
-                                final int[] expected = new int[n];
-                                final int count = f.version.selectText(c, w[0], n, op, constant, actual);
-                                final int want = f.defaults.selectText(c, w[0], n, op, constant, expected);
+                                final int[] actual = unwritten(n);
+                                final int[] expected = unwritten(n);
+                                final int count = f.version.refineText(c, w[0], n, actual, n, op, constant);
+                                final int want = f.defaults.refineText(c, w[0], n, expected, n, op, constant);
                                 assertThat(Arrays.copyOf(actual, count))
                                         .as("rows=%d column=%d %s '%s' from=%d n=%d", rows, c, op, constant, w[0], n)
                                         .containsExactly(Arrays.copyOf(expected, want));
@@ -396,6 +535,20 @@ class VersionKernelsTest {
             windows.add(new long[] {from, random.nextInt(Math.min(rows - from, 2_048) + 1)});
         }
         return windows;
+    }
+
+    /// Every offset below `n`, ascending: the selection a chunk's first term refines.
+    private static int[] every(final int n) {
+        final int[] sel = new int[n];
+        Arrays.setAll(sel, i -> i);
+        return sel;
+    }
+
+    /// Offsets a refine offered every row of a chunk must not read: none of them is a row of the chunk.
+    private static int[] unwritten(final int n) {
+        final int[] sel = new int[n];
+        Arrays.fill(sel, -1);
+        return sel;
     }
 
     /// Ascending random offsets below `n`, some of them.
@@ -633,6 +786,13 @@ class VersionKernelsTest {
         public void close() {
             version.unmap();
         }
+    }
+
+    /// One column's refine kernel under one comparison and constant.
+    @FunctionalInterface
+    private interface Refine {
+
+        int apply(PartitionReader reader, long from, int n, int[] sel, int count);
     }
 
     /// Reads through the version's four column reads only, so every other method runs the interface's default body.

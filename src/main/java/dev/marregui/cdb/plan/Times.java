@@ -133,16 +133,16 @@ final class Times {
      * QuestDB's {@code dateadd}; a year or month past the calendar's range is refused.
      */
     static long dateadd(final String unit, final long amount, final long micros, final int pos) {
-        return switch (unit) {
-            case "y", "M" -> {
-                try {
-                    final ZonedDateTime at = "y".equals(unit) ? zoned(micros).plusYears(amount)
-                            : zoned(micros).plusMonths(amount);
-                    yield micros(at) + Math.floorMod(micros, MICROS_PER_SECOND);
-                } catch (final DateTimeException _) {
-                    throw new CdbException("cannot add out of range [unit=" + unit + ", amount=" + amount + ']', pos);
-                }
+        if (calendarUnit(unit)) {
+            try {
+                final ZonedDateTime at = "y".equals(unit) ? zoned(micros).plusYears(amount)
+                        : zoned(micros).plusMonths(amount);
+                return micros(at) + Math.floorMod(micros, MICROS_PER_SECOND);
+            } catch (final DateTimeException _) {
+                throw new CdbException("cannot add out of range [unit=" + unit + ", amount=" + amount + ']', pos);
             }
+        }
+        return switch (unit) {
             case "w" -> micros + amount * TimeUnit.DAYS.toMicros(7);
             case "d" -> micros + amount * TimeUnit.DAYS.toMicros(1);
             case "h" -> micros + amount * TimeUnit.HOURS.toMicros(1);
@@ -152,6 +152,11 @@ final class Times {
             case "u" -> micros + amount;
             default -> throw new CdbException("cannot add unknown unit [unit=" + unit + ']', pos);
         };
+    }
+
+    /** True for the {@link #dateadd} units that move on the calendar, years and months, and can be refused. */
+    static boolean calendarUnit(final String unit) {
+        return "y".equals(unit) || "M".equals(unit);
     }
 
     /**

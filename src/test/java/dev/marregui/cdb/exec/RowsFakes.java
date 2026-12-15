@@ -7,6 +7,7 @@ import java.util.function.IntFunction;
 
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.store.ColumnDef;
+import dev.marregui.cdb.store.Compare;
 import dev.marregui.cdb.store.PartitionReader;
 import dev.marregui.cdb.store.TableDef;
 import dev.marregui.cdb.store.TableReader;
@@ -233,6 +234,119 @@ final class RowsFakes {
         @Override
         public void texts(final int column, final long from, final int n, final String[] dst) {
             System.arraycopy(columns[column], (int) from, dst, 0, n);
+        }
+    }
+
+    /// A partition that notes, for each chunk the watched scan selects, in turn, the term its order ranked first then
+    /// (`ScanCursor.termOrder()`, taken at the chunk's first refine) and the column of the term that ran first on it,
+    /// the column of that refine.
+    static final class FirstTerms implements PartitionReader {
+
+        private final PartitionReader p;
+        private final List<Integer> leads = new ArrayList<>();
+        private final List<Integer> firsts = new ArrayList<>();
+        private ScanCursor cursor;
+        private long chunk = -1L;
+
+        FirstTerms(final PartitionReader p) {
+            this.p = p;
+        }
+
+        /// Watches `scan`, the cursor that reads this partition.
+        void watch(final ScanCursor scan) {
+            cursor = scan;
+        }
+
+        @Override
+        public long lowerBound() {
+            return p.lowerBound();
+        }
+
+        @Override
+        public long minTimestamp() {
+            return p.minTimestamp();
+        }
+
+        @Override
+        public long maxTimestamp() {
+            return p.maxTimestamp();
+        }
+
+        @Override
+        public long rowCount() {
+            return p.rowCount();
+        }
+
+        @Override
+        public void longs(final int column, final long from, final int n, final long[] dst) {
+            p.longs(column, from, n, dst);
+        }
+
+        @Override
+        public void doubles(final int column, final long from, final int n, final double[] dst) {
+            p.doubles(column, from, n, dst);
+        }
+
+        @Override
+        public void booleans(final int column, final long from, final int n, final boolean[] dst) {
+            p.booleans(column, from, n, dst);
+        }
+
+        @Override
+        public void texts(final int column, final long from, final int n, final String[] dst) {
+            p.texts(column, from, n, dst);
+        }
+
+        @Override
+        public int refineLong(final int column, final long from, final int n, final int[] sel, final int count,
+                final Compare op, final long constant) {
+            note(column, from);
+            return p.refineLong(column, from, n, sel, count, op, constant);
+        }
+
+        @Override
+        public int refineDouble(final int column, final long from, final int n, final int[] sel, final int count,
+                final Compare op, final double constant) {
+            note(column, from);
+            return p.refineDouble(column, from, n, sel, count, op, constant);
+        }
+
+        @Override
+        public int refineText(final int column, final long from, final int n, final int[] sel, final int count,
+                final Compare op, final String constant) {
+            note(column, from);
+            return p.refineText(column, from, n, sel, count, op, constant);
+        }
+
+        /// The term the order ranked first at the last chunk.
+        int lastLead() {
+            return leads.getLast();
+        }
+
+        /// The times the term the order ranks first changed from one chunk to the next.
+        int changes() {
+            int changes = 0;
+            for (int i = 1; i < leads.size(); i++) {
+                changes += leads.get(i).equals(leads.get(i - 1)) ? 0 : 1;
+            }
+            return changes;
+        }
+
+        /// The chunks on which the term on `column` ran first.
+        int ranFirst(final int column) {
+            int chunks = 0;
+            for (final int first : firsts) {
+                chunks += first == column ? 1 : 0;
+            }
+            return chunks;
+        }
+
+        private void note(final int column, final long from) {
+            if (from != chunk) {
+                chunk = from;
+                leads.add(cursor.termOrder()[0]);
+                firsts.add(column);
+            }
         }
     }
 

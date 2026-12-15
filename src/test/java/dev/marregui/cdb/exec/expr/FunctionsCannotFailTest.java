@@ -1,0 +1,117 @@
+package dev.marregui.cdb.exec.expr;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import org.junit.jupiter.api.Test;
+
+import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.plan.Bound;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/// Every function [Functions#compile] knows is sorted into exactly one of three lists: cannot fail, cannot fail on a
+/// constant argument it checks, or can fail; and [Functions#cannotFail] answers each as its list says. The names
+/// `compile` knows are read from its source and probed, so a function added there fails this test until it is put in
+/// one of the lists, where its answer is decided on purpose. Rows chosen to break the true answers are in
+/// `dev.marregui.cdb.plan.CannotFailTest`.
+class FunctionsCannotFailTest {
+
+    private static final Set<String> CANNOT_FAIL = Set.of("now", "neg", "+", "-", "*", "/", "%", "abs", "round",
+            "and", "or", "not", "is_null", "is_not_null", "case", "coalesce", "cast", "timestamp", "||", "concat",
+            "replace", "length", "upper", "lower", "hour");
+    private static final Set<String> ON_CONSTANT = Set.of("like", "ilike", "dateadd");
+    private static final Set<String> CAN_FAIL = Set.of("=", "!=", "<", "<=", ">", ">=", "in", "not_in", "in_query",
+            "between", "substring", "to_str", "json_extract", "json_exists", "->", "->>", "datediff",
+            "timestamp_floor", "date_trunc", "rnd_symbol", "rnd_double", "timestamp_sequence");
+
+    private static final Path SOURCE = Path.of("src/main/java/dev/marregui/cdb/exec/expr/Functions.java");
+    private static final Pattern CASE = Pattern.compile("case (\"[^\"]+\"(?:, \"[^\"]+\")*) ->");
+    private static final Pattern NAME = Pattern.compile("\"([^\"]+)\"");
+
+    /// The three lists are disjoint and together are exactly the names `compile` dispatches on, each of which it knows
+    /// when probed, while a name in none is unknown to it.
+    @Test
+    void everyFunctionIsListedOnce() throws IOException {
+        final Set<String> all = new TreeSet<>(CANNOT_FAIL);
+        all.addAll(ON_CONSTANT);
+        all.addAll(CAN_FAIL);
+        assertThat(all).hasSize(CANNOT_FAIL.size() + ON_CONSTANT.size() + CAN_FAIL.size());
+        final Set<String> compiled = compiledNames();
+        assertThat(all).isEqualTo(compiled);
+        for (final String name : compiled) {
+            assertThat(unknown(name)).as(name).isFalse();
+        }
+        assertThat(unknown("no_such_function")).isTrue();
+    }
+
+    /// Each name answers as its list says, with the arguments a call of it takes.
+    @Test
+    void eachFunctionAnswersAsListed() {
+        final Bound x = new Bound.Column(0, CdbType.LONG);
+        for (final String name : CANNOT_FAIL) {
+            assertThat(Functions.cannotFail(new Bound.Call(name, List.of(x), CdbType.LONG))).as(name).isTrue();
+        }
+        for (final String name : CAN_FAIL) {
+            assertThat(Functions.cannotFail(new Bound.Call(name, List.of(x, x), CdbType.LONG))).as(name).isFalse();
+        }
+        final Bound text = new Bound.Column(0, CdbType.VARCHAR);
+        for (final String like : new String[] {"like", "ilike"}) {
+            assertThat(Functions.cannotFail(call(like, text, constant("a%")))).as(like).isTrue();
+            assertThat(Functions.cannotFail(call(like, text, text))).as(like).isTrue();
+            assertThat(Functions.cannotFail(call(like, text, constant("a\\")))).as(like).isFalse();
+        }
+        assertThat(Functions.cannotFail(call("dateadd", constant("d"), x, x))).isTrue();
+        assertThat(Functions.cannotFail(call("dateadd", constant("q"), x, x))).isFalse();
+        assertThat(Functions.cannotFail(call("dateadd", text, x, x))).isFalse();
+    }
+
+    /// A call that cannot fail is still one that can when it is typed JSON, as text that is no JSON fails there.
+    @Test
+    void callTypedJsonCanFail() {
+        final Bound text = new Bound.Column(0, CdbType.VARCHAR);
+        assertThat(Functions.cannotFail(new Bound.Call("cast", List.of(text), CdbType.JSON))).isFalse();
+    }
+
+    // the case labels of Functions.call, the switch compile dispatches a call's name on
+    private static Set<String> compiledNames() throws IOException {
+        final String source = Files.readString(SOURCE);
+        final int from = source.indexOf("private static VectorFn call(");
+        final int to = source.indexOf("private static", from + 1);
+        assertThat(from).isPositive();
+        final Set<String> names = new TreeSet<>();
+        final Matcher labels = CASE.matcher(source.substring(from, to));
+        while (labels.find()) {
+            final Matcher name = NAME.matcher(labels.group(1));
+            while (name.find()) {
+                names.add(name.group(1));
+            }
+        }
+        return names;
+    }
+
+    // compile refuses only a name it does not know as unknown; any other refusal is of the arguments
+    private static boolean unknown(final String name) {
+        try {
+            Functions.compile(new Bound.Call(name, List.of(), CdbType.LONG), 0L);
+            return false;
+        } catch (final CdbException e) {
+            return e.getMessage().startsWith("unknown function");
+        }
+    }
+
+    private static Bound.Call call(final String name, final Bound... args) {
+        return new Bound.Call(name, List.of(args), CdbType.BOOLEAN);
+    }
+
+    private static Bound constant(final String text) {
+        return new Bound.Constant(text, CdbType.VARCHAR);
+    }
+}

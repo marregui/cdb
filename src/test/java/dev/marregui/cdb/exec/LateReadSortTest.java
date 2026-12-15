@@ -318,24 +318,24 @@ class LateReadSortTest {
             }
 
             @Override
-            public int selectLong(final int column, final long from, final int n, final Compare op,
-                    final long constant, final int[] dst) {
-                values.addAndGet(column, n);
-                return p.selectLong(column, from, n, op, constant, dst);
+            public int refineLong(final int column, final long from, final int n, final int[] sel,
+                    final int count, final Compare op, final long constant) {
+                values.addAndGet(column, count);
+                return p.refineLong(column, from, n, sel, count, op, constant);
             }
 
             @Override
-            public int selectDouble(final int column, final long from, final int n, final Compare op,
-                    final double constant, final int[] dst) {
-                values.addAndGet(column, n);
-                return p.selectDouble(column, from, n, op, constant, dst);
+            public int refineDouble(final int column, final long from, final int n, final int[] sel,
+                    final int count, final Compare op, final double constant) {
+                values.addAndGet(column, count);
+                return p.refineDouble(column, from, n, sel, count, op, constant);
             }
 
             @Override
-            public int selectText(final int column, final long from, final int n, final Compare op,
-                    final String constant, final int[] dst) {
-                values.addAndGet(column, n);
-                return p.selectText(column, from, n, op, constant, dst);
+            public int refineText(final int column, final long from, final int n, final int[] sel,
+                    final int count, final Compare op, final String constant) {
+                values.addAndGet(column, count);
+                return p.refineText(column, from, n, sel, count, op, constant);
             }
 
             @Override

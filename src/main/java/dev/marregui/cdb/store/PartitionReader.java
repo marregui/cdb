@@ -110,57 +110,93 @@ public interface PartitionReader {
     }
 
     /**
-     * The pre-filter of a scan over a LONG or TIMESTAMP column: writes to {@code sel} the offsets, from {@code from},
-     * of the rows of {@code [from, from + n)} that may satisfy {@code value op constant}, ascending, and returns their
-     * count. It may keep a row that fails; it never drops one that holds, and it keeps every NULL, so the scan's filter,
-     * which still runs, decides. {@code sel} has room for {@code n}.
+     * The pre-filter of a scan over a LONG or TIMESTAMP column: of the offsets {@code sel[0, count)} from {@code from},
+     * ascending, within the chunk {@code [from, from + n)}, keeps in place, in their order, those whose row may satisfy
+     * {@code value op constant}, and returns their count. It may keep a row that fails; it never drops one that holds,
+     * and it keeps every NULL, so the scan's filter, which still runs, decides. A {@code count} of {@code n} offers
+     * every row of the chunk: {@code sel} is then only written, so the caller need not fill it.
      */
-    default int selectLong(final int column, final long from, final int n, final Compare op, final long constant,
-            final int[] sel) {
-        final long[] values = new long[n];
-        longs(column, from, n, values);
-        int count = 0;
-        for (int i = 0; i < n; i++) {
+    default int refineLong(
+            final int column,
+            final long from,
+            final int n,
+            final int[] sel,
+            final int count,
+            final Compare op,
+            final long constant
+    ) {
+        keepAll(sel, n, count);
+        final long[] values = new long[count];
+        longsAt(column, from, sel, count, values);
+        int kept = 0;
+        for (int i = 0; i < count; i++) {
             final long v = values[i];
             if (v == Long.MIN_VALUE || op.holds(Long.compare(v, constant))) {
-                sel[count++] = i;
+                sel[kept++] = sel[i];
             }
         }
-        return count;
+        return kept;
     }
 
-    /** {@link #selectLong} for a DOUBLE column; a NaN (NULL) is kept. */
-    default int selectDouble(final int column, final long from, final int n, final Compare op, final double constant,
-            final int[] sel) {
-        final double[] values = new double[n];
-        doubles(column, from, n, values);
-        int count = 0;
-        for (int i = 0; i < n; i++) {
+    /** {@link #refineLong} for a DOUBLE column, {@link Double#compare} deciding; a NaN (NULL) is kept. */
+    default int refineDouble(
+            final int column,
+            final long from,
+            final int n,
+            final int[] sel,
+            final int count,
+            final Compare op,
+            final double constant
+    ) {
+        keepAll(sel, n, count);
+        final double[] values = new double[count];
+        doublesAt(column, from, sel, count, values);
+        int kept = 0;
+        for (int i = 0; i < count; i++) {
             final double v = values[i];
             if (Double.isNaN(v) || op.holds(Double.compare(v, constant))) {
-                sel[count++] = i;
+                sel[kept++] = sel[i];
             }
         }
-        return count;
+        return kept;
     }
 
     /**
-     * {@link #selectLong} for a SYMBOL or VARCHAR column, {@link Compare#EQ} or {@link Compare#NE} and a non-NULL
+     * {@link #refineLong} for a SYMBOL or VARCHAR column, {@link Compare#EQ} or {@link Compare#NE} and a non-NULL
      * {@code constant}, but exact, as the filter compares: {@code =} keeps the rows equal to it, {@code !=} the others,
-     * NULLs included (a comparison with one NULL side holds only for {@code !=}).
+     * NULLs included (a comparison with one NULL side holds only for {@code !=}). It refuses the stored form of every
+     * row of the chunk {@code [from, from + n)}, survivor or not, so whether a corrupt file fails a query does not
+     * depend on the order the terms run in.
      */
-    default int selectText(final int column, final long from, final int n, final Compare op, final String constant,
-            final int[] sel) {
+    default int refineText(
+            final int column,
+            final long from,
+            final int n,
+            final int[] sel,
+            final int count,
+            final Compare op,
+            final String constant
+    ) {
+        keepAll(sel, n, count);
+        // the whole chunk, so a corrupt row is refused whichever rows survived
         final String[] values = new String[n];
         texts(column, from, n, values);
-        int count = 0;
-        for (int i = 0; i < n; i++) {
-            final String v = values[i];
+        int kept = 0;
+        for (int i = 0; i < count; i++) {
+            final String v = values[sel[i]];
             if (op.holds(v != null && v.equals(constant) ? 0 : 1)) {
-                sel[count++] = i;
+                sel[kept++] = sel[i];
             }
         }
-        return count;
+        return kept;
+    }
+
+    /**
+     * {@link #refineText} of no survivors: refuses the stored form of the chunk {@code [from, from + n)} as it does,
+     * reading no more than that check needs.
+     */
+    default void checkText(final int column, final long from, final int n) {
+        texts(column, from, n, new String[n]);
     }
 
     /** {@link #longs} of the rows {@code from + sel[i]}, {@code i} in {@code [0, count)}, into {@code dst[i]}. */
@@ -198,5 +234,18 @@ public interface PartitionReader {
             texts(column, from + sel[i], 1, one);
             dst[i] = one[0];
         }
+    }
+
+    /**
+     * A refine that keeps every survivor: offered the whole chunk ({@code count == n}), it writes the offsets
+     * {@code [0, n)} into {@code sel}, which the caller need not have written; returns {@code count}.
+     */
+    static int keepAll(final int[] sel, final int n, final int count) {
+        if (count == n) {
+            for (int i = 0; i < n; i++) {
+                sel[i] = i;
+            }
+        }
+        return count;
     }
 }

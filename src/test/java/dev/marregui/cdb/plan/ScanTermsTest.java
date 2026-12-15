@@ -38,7 +38,7 @@ class ScanTermsTest {
     }
 
     /// The first plan of `type` on the way down from `plan` through single-child plans.
-    private static <T extends Plan> T find(final Plan plan, final Class<T> type) {
+    static <T extends Plan> T find(final Plan plan, final Class<T> type) {
         Plan p = plan;
         while (!type.isInstance(p)) {
             p = switch (p) {
@@ -48,7 +48,9 @@ class ScanTermsTest {
                 case Plan.Sort(final Plan child, final List<Plan.SortKey> _, final long _) -> child;
                 case Plan.Limit(final Plan child, final long _, final long _) -> child;
                 case Plan.Window(final Plan child, final List<Bound.WindowCall> _, final List<?> _) -> child;
-                case Plan.Scan _, Plan.Source _, Plan.Aggregate _, Plan.SampleBy _, Plan.Distinct _, Plan.SetOp _,
+                case Plan.Aggregate(final Plan child, final List<Bound> _, final List<Bound.Agg> _, final List<?> _) ->
+                        child;
+                case Plan.Scan _, Plan.Source _, Plan.SampleBy _, Plan.Distinct _, Plan.SetOp _,
                      Plan.Join _, Plan.CreateTable _, Plan.Update _, Plan.Insert _, Plan.AddColumns _,
                      Plan.SetTtl _, Plan.Explain _, Plan.DropTable _, Plan.Truncate _, Plan.DropPartitions _,
                      Plan.Delete _, Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _ ->

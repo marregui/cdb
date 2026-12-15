@@ -202,6 +202,21 @@ public final class Planner {
         return scanShortcuts;
     }
 
+    /** The index among {@code scan}'s fields of its table's designated timestamp; -1 when it reads none. */
+    int timestamp(final Plan.Scan scan) {
+        final TableDef def = tables.apply(scan.table());
+        if (def == null) {
+            return -1;
+        }
+        final int[] columns = scan.columns();
+        for (int i = 0; i < columns.length; i++) {
+            if (columns[i] == def.timestampIndex()) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     private static Rel join(final Rel left, final Rel right, final String kind, final Ast.Expr on, final int pos) {
         final List<Rel.Col> cols = new ArrayList<>(left.cols());
         cols.addAll(right.cols());

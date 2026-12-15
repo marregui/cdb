@@ -618,75 +618,193 @@ final class Version implements PartitionReader {
     }
 
     @Override
-    public int selectLong(final int column, final long from, final int n, final Compare op, final long constant,
-            final int[] sel) {
+    public int refineLong(
+            final int column,
+            final long from,
+            final int n,
+            final int[] sel,
+            final int count,
+            final Compare op,
+            final long constant
+    ) {
         final Mapped m = acquire(column, CdbType.LONG, CdbType.TIMESTAMP);
         try {
             if (m == null) {
-                return selectAll(n, sel);
+                // every row NULL, kept
+                return PartitionReader.keepAll(sel, n, count);
             }
-            return select(m.data(), zoneMap(column, false), false, from, n, op, constant, sel);
+            return refine(m.data(), zoneMap(column, false), false, from, n, sel, count, op, constant);
         } finally {
             release();
         }
     }
 
     @Override
-    public int selectDouble(final int column, final long from, final int n, final Compare op, final double constant,
-            final int[] sel) {
+    public int refineDouble(
+            final int column,
+            final long from,
+            final int n,
+            final int[] sel,
+            final int count,
+            final Compare op,
+            final double constant
+    ) {
         final Mapped m = acquire(column, CdbType.DOUBLE, CdbType.DOUBLE);
         try {
             if (m == null) {
-                return selectAll(n, sel);
+                return PartitionReader.keepAll(sel, n, count);
             }
             // Double.compare puts NaN above every other value: its key goes above every key a value that is not NaN has
             final long key = Double.isNaN(constant)
                     ? Long.MAX_VALUE
                     : ZoneMap.doubleKey(Double.doubleToRawLongBits(constant));
-            return select(m.data(), zoneMap(column, true), true, from, n, op, key, sel);
+            return refine(m.data(), zoneMap(column, true), true, from, n, sel, count, op, key);
         } finally {
             release();
         }
     }
 
     @Override
-    public int selectText(final int column, final long from, final int n, final Compare op, final String constant,
-            final int[] sel) {
+    public int refineText(
+            final int column,
+            final long from,
+            final int n,
+            final int[] sel,
+            final int count,
+            final Compare op,
+            final String constant
+    ) {
         final Mapped m = acquire(column, CdbType.SYMBOL, CdbType.VARCHAR);
         try {
             if (m == null) {
                 // a column added after this partition was written: every row NULL, kept only by !=
-                return op.holds(1) ? selectAll(n, sel) : 0;
+                return op.holds(1) ? PartitionReader.keepAll(sel, n, count) : 0;
             }
             final MemorySegment segment = m.data();
             final boolean keepEqual = op.holds(0);
             final boolean keepOther = op.holds(1);
             final Probe probe = probe(column, constant);
-            int count = 0;
+            // one small method per loop: an uncommon trap in one discards only its own compiled code, not the others'
             if (types[column] == CdbType.SYMBOL) {
-                // a NULL row (key below 0) is never equal; a constant the dictionary lacks (key -1) equals no row
-                final int key = probe.key();
-                long at = from * Integer.BYTES;
-                for (int i = 0; i < n; i++, at += Integer.BYTES) {
-                    final int k = segment.get(INT_LE, at);
-                    sel[count] = i;
-                    count += (k >= 0 && k == key ? keepEqual : keepOther) ? 1 : 0;
-                }
-                return count;
+                return count == n
+                        ? symbolChunk(segment, from, n, sel, probe.key(), keepEqual, keepOther)
+                        : symbolSurvivors(segment, from, sel, count, probe.key(), keepEqual, keepOther);
             }
-            final byte[] utf8 = probe.utf8();
-            final long length = utf8 == null ? -1L : utf8.length;
             final MemorySegment ends = m.index();
-            long start = from == 0L ? 0L : decodeEnd(ends.get(LONG_LE, (from - 1L) * Long.BYTES));
-            for (int i = 0; i < n; i++) {
-                final long raw = ends.get(LONG_LE, (from + i) * Long.BYTES);
-                final long end = checkedEnd(column, from + i, raw, start, segment);
-                final boolean equal = end - start == length && equalBytes(segment, start, utf8, probe.tail());
-                sel[count] = i;
-                count += (raw >= 0L && equal ? keepEqual : keepOther) ? 1 : 0;
-                start = end;
+            if (count == n) {
+                return textChunk(column, segment, ends, from, n, sel, probe, keepEqual, keepOther);
             }
-            return count;
+            // every row's end offset, survivor or not, so the survivors read between checked offsets
+            checkEnds(column, ends, segment, from, n);
+            return textSurvivors(segment, ends, from, sel, count, probe, keepEqual, keepOther);
+        } finally {
+            release();
+        }
+    }
+
+    // refineText of every row of a SYMBOL chunk: a NULL row (key below 0) is never equal, a key of -1 equals no row
+    private static int symbolChunk(
+            final MemorySegment segment,
+            final long from,
+            final int n,
+            final int[] sel,
+            final int key,
+            final boolean keepEqual,
+            final boolean keepOther
+    ) {
+        int kept = 0;
+        long at = from * Integer.BYTES;
+        for (int i = 0; i < n; i++, at += Integer.BYTES) {
+            final int k = segment.get(INT_LE, at);
+            sel[kept] = i;
+            kept += (k >= 0 && k == key ? keepEqual : keepOther) ? 1 : 0;
+        }
+        return kept;
+    }
+
+    // symbolChunk over the survivors sel[0, count)
+    private static int symbolSurvivors(
+            final MemorySegment segment,
+            final long from,
+            final int[] sel,
+            final int count,
+            final int key,
+            final boolean keepEqual,
+            final boolean keepOther
+    ) {
+        int kept = 0;
+        for (int i = 0; i < count; i++) {
+            final int offset = sel[i];
+            final int k = segment.get(INT_LE, (from + offset) * Integer.BYTES);
+            sel[kept] = offset;
+            kept += (k >= 0 && k == key ? keepEqual : keepOther) ? 1 : 0;
+        }
+        return kept;
+    }
+
+    // refineText of every row of a VARCHAR or JSON chunk, each end offset checked as it is read
+    private int textChunk(
+            final int column,
+            final MemorySegment segment,
+            final MemorySegment ends,
+            final long from,
+            final int n,
+            final int[] sel,
+            final Probe probe,
+            final boolean keepEqual,
+            final boolean keepOther
+    ) {
+        final byte[] utf8 = probe.utf8();
+        final long length = utf8 == null ? -1L : utf8.length;
+        final long tail = probe.tail();
+        int kept = 0;
+        long start = from == 0L ? 0L : decodeEnd(ends.get(LONG_LE, (from - 1L) * Long.BYTES));
+        for (int i = 0; i < n; i++) {
+            final long raw = ends.get(LONG_LE, (from + i) * Long.BYTES);
+            final long end = checkedEnd(column, from + i, raw, start, segment);
+            final boolean equal = end - start == length && equalBytes(segment, start, utf8, tail);
+            sel[kept] = i;
+            kept += (raw >= 0L && equal ? keepEqual : keepOther) ? 1 : 0;
+            start = end;
+        }
+        return kept;
+    }
+
+    // textChunk over the survivors sel[0, count), whose end offsets the caller checked
+    private static int textSurvivors(
+            final MemorySegment segment,
+            final MemorySegment ends,
+            final long from,
+            final int[] sel,
+            final int count,
+            final Probe probe,
+            final boolean keepEqual,
+            final boolean keepOther
+    ) {
+        final byte[] utf8 = probe.utf8();
+        final long length = utf8 == null ? -1L : utf8.length;
+        final long tail = probe.tail();
+        int kept = 0;
+        for (int i = 0; i < count; i++) {
+            final int offset = sel[i];
+            final long row = from + offset;
+            final long start = row == 0L ? 0L : decodeEnd(ends.get(LONG_LE, (row - 1L) * Long.BYTES));
+            final long raw = ends.get(LONG_LE, row * Long.BYTES);
+            final boolean equal = decodeEnd(raw) - start == length && equalBytes(segment, start, utf8, tail);
+            sel[kept] = offset;
+            kept += (raw >= 0L && equal ? keepEqual : keepOther) ? 1 : 0;
+        }
+        return kept;
+    }
+
+    @Override
+    public void checkText(final int column, final long from, final int n) {
+        final Mapped m = acquire(column, CdbType.SYMBOL, CdbType.VARCHAR);
+        try {
+            // a missing column is all NULL and a SYMBOL column holds fixed-width keys: neither has text offsets
+            if (m != null && types[column] != CdbType.SYMBOL) {
+                checkEnds(column, m.index(), m.data(), from, n);
+            }
         } finally {
             release();
         }
@@ -798,28 +916,84 @@ final class Version implements PartitionReader {
     }
 
     /**
-     * The pre-filter of an 8-byte column over its keys (a DOUBLE's by {@link ZoneMap#doubleKey}): a block its zone map
-     * rules out is skipped, a block it rules in kept whole, and the rows of any other block compared one by one.
+     * The pre-filter of an 8-byte column over its keys (a DOUBLE's by {@link ZoneMap#doubleKey}) and the rows an
+     * earlier term kept, the offsets {@code sel[0, count)} from {@code from}, ascending, in a chunk of {@code n}
+     * rows: the survivors of a block the zone map rules out are dropped, those of a block it rules in kept without a
+     * read, and the others compared one by one; the kept offsets stay in place, in order. Every row of the chunk, a
+     * {@code count} of {@code n}, is read in sequence, as {@code sel} does not hold them.
      */
-    private static int select(final MemorySegment segment, final ZoneMap zones, final boolean doubles,
-            final long from, final int n, final Compare op, final long key, final int[] sel) {
-        // the keys op keeps as one range [low, high], empty when low > high; NE keeps the keys outside [key, key]
-        final long low = switch (op) {
-            case EQ, NE, GE -> key;
-            case LT, LE -> Long.MIN_VALUE;
-            case GT -> key == Long.MAX_VALUE ? Long.MAX_VALUE : key + 1L;
-        };
-        final long high = switch (op) {
-            case EQ, NE, LE -> key;
-            case LT -> key == Long.MIN_VALUE ? Long.MIN_VALUE : key - 1L;
-            case GT, GE -> Long.MAX_VALUE;
-        };
-        final boolean empty = op == Compare.LT && key == Long.MIN_VALUE || op == Compare.GT && key == Long.MAX_VALUE;
-        final long lo = empty ? Long.MAX_VALUE : low;
-        final long hi = empty ? Long.MIN_VALUE : high;
+    private static int refine(
+            final MemorySegment segment,
+            final ZoneMap zones,
+            final boolean doubles,
+            final long from,
+            final int n,
+            final int[] sel,
+            final int count,
+            final Compare op,
+            final long key
+    ) {
+        final long lo = keepLow(op, key);
+        final long hi = keepHigh(op, key);
         final boolean outside = op == Compare.NE;
+        // two methods, so an uncommon trap in one loop leaves the other's compiled code in place
+        return count == n
+                ? refineChunk(segment, zones, doubles, from, n, sel, lo, hi, outside)
+                : refineSurvivors(segment, zones, doubles, from, sel, count, lo, hi, outside);
+    }
+
+    // refine of the survivors sel[0, count): grouped by block, so each block's verdict is read once
+    private static int refineSurvivors(
+            final MemorySegment segment,
+            final ZoneMap zones,
+            final boolean doubles,
+            final long from,
+            final int[] sel,
+            final int count,
+            final long lo,
+            final long hi,
+            final boolean outside
+    ) {
+        int kept = 0;
+        int i = 0;
+        while (i < count) {
+            final int block = (int) ((from + sel[i]) >>> ZoneMap.BLOCK_SHIFT);
+            final long blockEnd = (long) (block + 1) << ZoneMap.BLOCK_SHIFT;
+            int end = i + 1;
+            while (end < count && from + sel[end] < blockEnd) {
+                end++;
+            }
+            switch (zones.verdict(segment, block, lo, hi, outside)) {
+                case NONE -> {
+                }
+                case ALL -> {
+                    for (int k = i; k < end; k++) {
+                        sel[kept++] = sel[k];
+                    }
+                }
+                case SOME -> kept = doubles
+                        ? refineDoubles(segment, from, sel, i, end, lo, hi, outside, kept)
+                        : refineLongs(segment, from, sel, i, end, lo, hi, outside, kept);
+            }
+            i = end;
+        }
+        return kept;
+    }
+
+    // refine of every row of the chunk: block by block, in sequence
+    private static int refineChunk(
+            final MemorySegment segment,
+            final ZoneMap zones,
+            final boolean doubles,
+            final long from,
+            final int n,
+            final int[] sel,
+            final long lo,
+            final long hi,
+            final boolean outside
+    ) {
         final long to = from + n;
-        int count = 0;
+        int kept = 0;
         long row = from;
         while (row < to) {
             final int block = (int) (row >>> ZoneMap.BLOCK_SHIFT);
@@ -829,46 +1003,117 @@ final class Version implements PartitionReader {
                 }
                 case ALL -> {
                     for (long r = row; r < blockEnd; r++) {
-                        sel[count++] = (int) (r - from);
+                        sel[kept++] = (int) (r - from);
                     }
                 }
-                case SOME -> count = doubles
-                        ? scanDoubles(segment, from, row, blockEnd, lo, hi, outside, sel, count)
-                        : scanLongs(segment, from, row, blockEnd, lo, hi, outside, sel, count);
+                case SOME -> kept = doubles
+                        ? scanDoubles(segment, from, row, blockEnd, lo, hi, outside, sel, kept)
+                        : scanLongs(segment, from, row, blockEnd, lo, hi, outside, sel, kept);
             }
             row = blockEnd;
         }
-        return count;
+        return kept;
     }
 
-    private static int scanLongs(final MemorySegment segment, final long from, final long row, final long end,
-            final long lo, final long hi, final boolean outside, final int[] sel, final int count) {
-        int kept = count;
+    // refineLongs of the rows [row, end), in sequence
+    private static int scanLongs(
+            final MemorySegment segment,
+            final long from,
+            final long row,
+            final long end,
+            final long lo,
+            final long hi,
+            final boolean outside,
+            final int[] sel,
+            final int kept
+    ) {
+        int out = kept;
         for (long r = row; r < end; r++) {
             final long v = segment.get(LONG_LE, r * Long.BYTES);
-            sel[kept] = (int) (r - from);
-            kept += v == Long.MIN_VALUE || ((v >= lo && v <= hi) != outside) ? 1 : 0;
+            sel[out] = (int) (r - from);
+            out += v == Long.MIN_VALUE || ((v >= lo && v <= hi) != outside) ? 1 : 0;
         }
-        return kept;
+        return out;
     }
 
-    private static int scanDoubles(final MemorySegment segment, final long from, final long row, final long end,
-            final long lo, final long hi, final boolean outside, final int[] sel, final int count) {
-        int kept = count;
+    // refineDoubles of the rows [row, end), in sequence
+    private static int scanDoubles(
+            final MemorySegment segment,
+            final long from,
+            final long row,
+            final long end,
+            final long lo,
+            final long hi,
+            final boolean outside,
+            final int[] sel,
+            final int kept
+    ) {
+        int out = kept;
         for (long r = row; r < end; r++) {
             final long bits = segment.get(LONG_LE, r * Long.BYTES);
-            final long k = ZoneMap.doubleKey(bits);
-            sel[kept] = (int) (r - from);
-            kept += ZoneMap.isNaN(bits) || ((k >= lo && k <= hi) != outside) ? 1 : 0;
+            final long key = ZoneMap.doubleKey(bits);
+            sel[out] = (int) (r - from);
+            out += ZoneMap.isNaN(bits) || ((key >= lo && key <= hi) != outside) ? 1 : 0;
         }
-        return kept;
+        return out;
     }
 
-    private static int selectAll(final int n, final int[] sel) {
-        for (int i = 0; i < n; i++) {
-            sel[i] = i;
+    // writes the kept offsets of sel[start, end) from sel[kept] on; kept is at most start, so no unread offset is lost
+    private static int refineLongs(final MemorySegment segment, final long from, final int[] sel, final int start,
+            final int end, final long lo, final long hi, final boolean outside, final int kept) {
+        int out = kept;
+        for (int k = start; k < end; k++) {
+            final int offset = sel[k];
+            final long v = segment.get(LONG_LE, (from + offset) * Long.BYTES);
+            sel[out] = offset;
+            out += v == Long.MIN_VALUE || ((v >= lo && v <= hi) != outside) ? 1 : 0;
         }
-        return n;
+        return out;
+    }
+
+    // refineLongs over the keys of a DOUBLE column
+    private static int refineDoubles(final MemorySegment segment, final long from, final int[] sel, final int start,
+            final int end, final long lo, final long hi, final boolean outside, final int kept) {
+        int out = kept;
+        for (int k = start; k < end; k++) {
+            final int offset = sel[k];
+            final long bits = segment.get(LONG_LE, (from + offset) * Long.BYTES);
+            final long key = ZoneMap.doubleKey(bits);
+            sel[out] = offset;
+            out += ZoneMap.isNaN(bits) || ((key >= lo && key <= hi) != outside) ? 1 : 0;
+        }
+        return out;
+    }
+
+    /**
+     * The smallest key {@code op} keeps against {@code key}: the keys it keeps are one range
+     * [{@code keepLow}, {@link #keepHigh}], empty when the low end is above the high one; NE keeps those outside it.
+     */
+    private static long keepLow(final Compare op, final long key) {
+        if (keepsNone(op, key)) {
+            return Long.MAX_VALUE;
+        }
+        return switch (op) {
+            case EQ, NE, GE -> key;
+            case LT, LE -> Long.MIN_VALUE;
+            case GT -> key + 1L;
+        };
+    }
+
+    /** The largest key {@code op} keeps against {@code key}; see {@link #keepLow}. */
+    private static long keepHigh(final Compare op, final long key) {
+        if (keepsNone(op, key)) {
+            return Long.MIN_VALUE;
+        }
+        return switch (op) {
+            case EQ, NE, LE -> key;
+            case LT -> key - 1L;
+            case GT, GE -> Long.MAX_VALUE;
+        };
+    }
+
+    private static boolean keepsNone(final Compare op, final long key) {
+        return op == Compare.LT && key == Long.MIN_VALUE || op == Compare.GT && key == Long.MAX_VALUE;
     }
 
     /** The blocks of {@code column}'s zone map this version built itself, not counting those it carried. */
@@ -948,6 +1193,15 @@ final class Version implements PartitionReader {
                     + ']', -1);
         }
         return end;
+    }
+
+    /** {@link #checkedEnd} of every row of the chunk {@code [from, from + n)}, reading only its end offsets. */
+    private void checkEnds(final int column, final MemorySegment ends, final MemorySegment segment, final long from,
+            final int n) {
+        long start = from == 0L ? 0L : decodeEnd(ends.get(LONG_LE, (from - 1L) * Long.BYTES));
+        for (int i = 0; i < n; i++) {
+            start = checkedEnd(column, from + i, ends.get(LONG_LE, (from + i) * Long.BYTES), start, segment);
+        }
     }
 
     // m, the mapping a copy of a rewrite acquired: refused when the column has no files here

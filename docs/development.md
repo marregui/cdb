@@ -50,7 +50,7 @@ cdb follows the [Java Coding Standard v2.0.3](https://github.com/marregui/java-s
 | 1. Version | v2.0.3, JDK 25 |
 | 2. Hot paths | Per-row code, hot by its throughput: the store's ingest, apply and replay loops (`cdb.store`), the executor's kernels and cursors (`cdb.exec`), the server's row encoders and line-protocol parser (`cdb.serve`) |
 | 3. Applied and enforced | G-10.10 (`-Xlint:all -Werror`, `serial` excluded); G-9.5 (`this-escape`); G-10.2, G-10.8's braces and G-10.11 (the standard's Checkstyle configuration in `config/checkstyle/checkstyle.xml`, main and test code); page borrowing (`CdbArchitectureTest`, record 9) |
-| 4. Departures kept on purpose | The store opens and maps its own column files and copies mappings in bulk; the applier, the timed log force and the query pool run platform threads (records 3, 5, 6); G-11.4: most tests draw from one printed seed; G-15.9: the store format is one-way since the write-ahead log (record 2), and an older engine refuses a newer store |
+| 4. Departures kept on purpose | The store opens and maps its own column files and copies mappings in bulk; the applier, the timed log force and the query pool run platform threads (records 3, 5, 6); G-11.4: most tests draw from one printed seed; G-15.9: the store format is one-way since the write-ahead log (record 2), and an older engine refuses a newer store; G-5.7: `CdbException` carries no error code, so its message is the user-facing error and the contract the tests assert (a fragment, or the whole text in differential tests) |
 | 6. Project packages | `^dev\.marregui\.cdb\.` |
 | 7. Preview features | None |
 | 8. Doc comments in main code | `/** */` |
