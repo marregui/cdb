@@ -685,9 +685,6 @@ for `DETACH`, detached for `ATTACH` and `DROP DETACHED`. A partition that does n
 the statement does not fail. What a detached partition means for writes, backups, open queries, TTL, row changes and
 column changes is in [cdb §7.2](cdb.md#72-remove-data-yourself).
 
-`DETACH`, `ATTACH` and `DROP DETACHED PARTITION` are not in release v1.1.0. They are in cdb
-[built from the sources](cdb.md#21-get-cdb).
-
 cdb has no `CREATE TABLE … AS SELECT`. Create the table, then fill it with `INSERT INTO … SELECT`.
 
 Why these statements have this shape:
@@ -757,8 +754,6 @@ that needs no SQL: line protocol, in [cdb](cdb.md).
 | `active` | `BOOLEAN` | `true` for the newest attached partition only; a detached partition is never active |
 | `tableName` | `VARCHAR` | the table's name |
 | `state` | `SYMBOL` | `attached`, or `detached` for a partition hidden from new queries |
-
-`tableName` and `state` are not in release v1.1.0. They are in cdb [built from the sources](cdb.md#21-get-cdb).
 
 The same facts come as table functions, which you can filter, join and sort like any table:
 
@@ -1048,7 +1043,7 @@ path is a constant. Each row's text is read once, from the start to the value, a
 
 Variance and standard deviation take `LONG` or `DOUBLE` and return `DOUBLE`. They skip `NULL` inputs. Sample
 statistics return `NULL` below two values. Population statistics return `NULL` for no values and zero for one finite
-value. These six functions are not in release v1.1.0. They are in cdb [built from the sources](cdb.md#21-get-cdb).
+value.
 
 `DISTINCT` inside an aggregate works for `count` only.
 

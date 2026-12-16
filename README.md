@@ -23,8 +23,8 @@ You need JDK 25. Download the jar from the [latest release](https://github.com/m
 (`cdb-<version>.jar`, with its `SHA256SUMS`), or build it with `./gradlew jar` (it lands in `build/libs/`).
 
 ```sh
-curl -LO https://github.com/marregui/cdb/releases/download/v1.1.0/cdb-1.1.0.jar
-java -cp cdb-1.1.0.jar dev.marregui.cdb.CdbServe data 9100 --pg-port 8813
+curl -LO https://github.com/marregui/cdb/releases/download/v1.2.0/cdb-1.2.0.jar
+java -cp cdb-1.2.0.jar dev.marregui.cdb.CdbServe data 9100 --pg-port 8813
 ```
 
 `CdbServe` takes the data folder (made if absent), the HTTP port and, with `--pg-port`, the PostgreSQL port. When
@@ -53,9 +53,6 @@ psql -h 127.0.0.1 -p 8813 -U admin -d cdb -c 'SELECT * FROM weather'
 
 The other options (`--bind`, `--auth-dir`, `--log-force-ms`, `--read-max-lag-ms`, `--query-threads`, `--restore`)
 are in [the guide](docs/cdb.md).
-
-Build a jar from this checkout with `./gradlew jar` to use partition detach, attach and detached drop, or the
-standard deviation and variance aggregates.
 
 ## Documentation
 

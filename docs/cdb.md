@@ -39,9 +39,6 @@ shasum -a 256 -c SHA256SUMS
 To build the jar yourself, run `./gradlew jar` in the repository. It lands in `build/libs/`, named
 `cdb-0.0.0-SNAPSHOT.jar` unless you pass `-Pversion=<version>`.
 
-These pages describe the source tree. Where a feature is not in release v1.1.0, the page says so where it
-describes it, and a jar built from the sources has it.
-
 ### 2.2 A server of your own
 
 `CdbServe` serves one folder. The jar has no main class of its own, so you name it:
