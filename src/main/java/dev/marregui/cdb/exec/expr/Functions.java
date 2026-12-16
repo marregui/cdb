@@ -13,7 +13,7 @@ import dev.marregui.cdb.plan.Bound;
  * The scalar functions and operators compiled for the operators; each produces the type its {@code Bound} carries,
  * which {@link dev.marregui.cdb.plan.Signatures} decided. NULL in gives NULL out unless the function says
  * otherwise ({@code coalesce}, {@code is_null}, {@code length}, {@code like}, {@code between}, the comparisons, and
- * {@code concat}, which reads NULL as empty, as QuestDB does). BOOLEAN has no NULL, so {@code and} and {@code or} are
+ * {@code concat}, which reads NULL as empty). BOOLEAN has no NULL, so {@code and} and {@code or} are
  * two-valued.
  * Arguments of any type are accepted and converted as {@code CAST} would; a function evaluates a whole page into a
  * vector it reuses on every call.

@@ -8,6 +8,7 @@ import java.util.function.Function;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.exec.Field;
 import dev.marregui.cdb.store.ColumnDef;
+import dev.marregui.cdb.store.PartitionAction;
 import dev.marregui.cdb.store.TableDef;
 
 /**
@@ -236,8 +237,15 @@ public final class PlanText {
                 sink.append("Backup to ").append(folder);
                 end(sink, plan, notes);
             }
-            case Plan.DropPartitions(final String table, final long[] fromMicros, final long[] toMicros) -> {
-                sink.append("DropPartitions ").append(table);
+            case Plan.DropPartitions(
+                    final String table, final long[] fromMicros, final long[] toMicros, final PartitionAction action
+            ) -> {
+                sink.append(switch (action) {
+                    case DROP -> "DropPartitions ";
+                    case DETACH -> "DetachPartitions ";
+                    case ATTACH -> "AttachPartitions ";
+                    case DROP_DETACHED -> "DropDetachedPartitions ";
+                }).append(table);
                 for (int i = 0; i < fromMicros.length; i++) {
                     sink.append(i > 0 ? ", " : " ");
                     range(sink, fromMicros[i], toMicros[i]);

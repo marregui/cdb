@@ -16,8 +16,8 @@ record takes the next number.
 | [0007](0007-cdb-heap-reduction.md) | 2026-11-16 | cdb holds less on the heap |
 | [0008](0008-cdb-row-block-epochs.md) | 2026-11-16 | cdb's row blocks share an arena per 100 ms epoch instead of a shared arena each |
 | [0009](0009-cdb-page-borrow.md) | 2026-11-17 | cdb's aggregating operators borrow the scan's page instead of taking a new one per call |
-| [0010](0010-cdb-is-the-machine-server.md) | 2026-11-17 | The machine's database server is cdb; QuestDB is no longer started |
-| [0011](0011-the-machine-server-is-named-cdb.md) | 2026-11-18 | The machine's server and its metrics are named for cdb, not QuestDB |
+| [0010](0010-cdb-is-the-machine-server.md) | 2026-11-17 | cdb becomes the machine's database server |
+| [0011](0011-the-machine-server-is-named-cdb.md) | 2026-11-18 | The machine's server and metrics names |
 | [0012](0012-cdb-destructive-sql-explain-and-access.md) | 2026-11-18 | cdb drops, deletes and explains, and its server lets in only holders of its secrets |
 | [0013](0013-cdb-column-changes-backup-and-in-subqueries.md) | 2026-11-19 | cdb drops and renames columns, backs up and restores, and runs IN subqueries |
 | [0014](0014-cdb-json-type.md) | 2026-11-21 | cdb has a JSON type: checked when written, stored as VARCHAR, read in place |

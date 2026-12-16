@@ -9,12 +9,18 @@ final class DefaultReader implements TableReader {
     private final TableState state;
     private final TableState.Snapshot snapshot;
     private final List<PartitionReader> partitions;
+    private final boolean includeDetached;
     private final AtomicBoolean closed = new AtomicBoolean();
 
     DefaultReader(final TableState state, final TableState.Snapshot snapshot) {
+        this(state, snapshot, false);
+    }
+
+    DefaultReader(final TableState state, final TableState.Snapshot snapshot, final boolean includeDetached) {
         this.state = state;
         this.snapshot = snapshot;
-        this.partitions = List.copyOf(snapshot.partitions());
+        this.includeDetached = includeDetached;
+        this.partitions = List.copyOf(includeDetached ? snapshot.orderedVersions() : snapshot.partitions());
     }
 
     @Override
@@ -28,8 +34,13 @@ final class DefaultReader implements TableReader {
     }
 
     @Override
+    public List<PartitionReader> detachedPartitions() {
+        return includeDetached ? List.copyOf(snapshot.detached()) : List.of();
+    }
+
+    @Override
     public long rowCount() {
-        return snapshot.rowCount();
+        return includeDetached ? partitions.stream().mapToLong(PartitionReader::rowCount).sum() : snapshot.rowCount();
     }
 
     /** The transaction this snapshot shows. */
@@ -40,7 +51,7 @@ final class DefaultReader implements TableReader {
     @Override
     public void close() {
         if (closed.compareAndSet(false, true)) {
-            state.release(snapshot);
+            state.release(snapshot, includeDetached);
         }
     }
 }

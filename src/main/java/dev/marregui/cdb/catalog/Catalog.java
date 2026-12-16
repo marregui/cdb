@@ -13,12 +13,12 @@ import dev.marregui.cdb.plan.Plan;
 import dev.marregui.cdb.store.Store;
 
 /**
- * The table functions and listings: {@code tables()} (QuestDB's 45 columns, its runtime statistics as it reports them
- * for a table written once), {@code wal_tables()} (QuestDB's 8 columns over the store's log) and
- * {@code wal_apply_stats()} (cdb's own: every figure of the log and its applier), {@code table_columns(t)} and
- * {@code SHOW COLUMNS FROM t} (QuestDB's 11 columns, {@code column} to {@code indexInclude}),
- * {@code SHOW CREATE TABLE t} (column {@code ddl}), {@code SHOW TABLES}, {@code table_partitions(t)} and
- * {@code SHOW PARTITIONS FROM t} (QuestDB's names, the eight cdb has), {@code show_wal([t])} and
+ * The table functions and listings include {@code tables()} (table metadata and counters),
+ * {@code wal_tables()} (eight fields about the write-ahead log) and {@code wal_apply_stats()} (log and apply counters).
+ * Column listings are {@code table_columns(t)} and {@code SHOW COLUMNS FROM t} (11 fields, from {@code column}
+ * to {@code indexInclude}). Partition listings are {@code table_partitions(t)} and {@code SHOW PARTITIONS FROM t}.
+ * Other listings include {@code SHOW CREATE TABLE t} (column {@code ddl}), {@code SHOW TABLES},
+ * {@code show_wal([t])} and
  * {@code SHOW WAL [FROM t]} (the columns of {@code wal_tables()} and the pending rows and transactions),
  * {@code long_sequence(n)} (column {@code x}, 1 to n) and {@code one_row}.
  */

@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -122,10 +123,26 @@ final class TableState {
     }
 
     /** A committed transaction: its number, the definition and the partitions in time order. */
-    record Snapshot(long txn, TableDef def, List<Version> partitions) {
+    record Snapshot(long txn, TableDef def, List<Version> partitions, List<Version> detached) {
+
+        Snapshot(final long txn, final TableDef def, final List<Version> partitions) {
+            this(txn, def, partitions, List.of());
+        }
 
         Snapshot {
             partitions = List.copyOf(partitions);
+            detached = List.copyOf(detached);
+        }
+
+        List<Version> orderedVersions() {
+            if (detached.isEmpty()) {
+                return partitions;
+            }
+            final List<Version> versions = new ArrayList<>(partitions.size() + detached.size());
+            versions.addAll(partitions);
+            versions.addAll(detached);
+            versions.sort(Comparator.comparingLong(Version::lowerBound));
+            return versions;
         }
 
         long rowCount() {
@@ -500,8 +517,10 @@ final class TableState {
         lock.lock();
         try {
             final List<Version> previous = new ArrayList<>(named.partitions());
+            previous.addAll(named.detached());
             for (final Snapshot d : doubted) {
                 previous.addAll(d.partitions());
+                previous.addAll(d.detached());
             }
             named = snapshot;
             doubted.clear();
@@ -552,9 +571,8 @@ final class TableState {
     void init(final Snapshot snapshot) {
         lock.lock();
         try {
-            for (final Version v : snapshot.partitions()) {
-                hold(v);
-            }
+            hold(snapshot.partitions());
+            hold(snapshot.detached());
             current = snapshot;
             named = snapshot;
             latest = snapshot;
@@ -575,15 +593,21 @@ final class TableState {
         }
     }
 
-    /** The committed snapshot, its versions held until {@link #release}. */
+    /** The committed snapshot, its attached versions held until {@link #release}. */
     Snapshot acquire() {
+        return acquire(false);
+    }
+
+    /** Holds the requested versions. Release the snapshot with the same {@code includeDetached} value. */
+    Snapshot acquire(final boolean includeDetached) {
         lock.lock();
         try {
             if (current == null) {
                 throw new CdbException("refuse read of closed table [table=" + key + ']', -1);
             }
-            for (final Version v : current.partitions()) {
-                hold(v);
+            hold(current.partitions());
+            if (includeDetached) {
+                hold(current.detached());
             }
             return current;
         } finally {
@@ -604,9 +628,8 @@ final class TableState {
                 return;
             }
             held = current;
-            for (final Version v : held.partitions()) {
-                hold(v);
-            }
+            hold(held.partitions());
+            hold(held.detached());
         } finally {
             lock.unlock();
         }
@@ -614,13 +637,21 @@ final class TableState {
             for (final Version v : held.partitions()) {
                 v.releaseIfIdle(nowNanos, idleNanos);
             }
+            for (final Version v : held.detached()) {
+                v.releaseIfIdle(nowNanos, idleNanos);
+            }
         } finally {
-            release(held);
+            release(held, true);
         }
     }
 
     /** Lets go of a snapshot taken by {@link #acquire}; frees the versions nobody holds any more. */
     void release(final Snapshot snapshot) {
+        release(snapshot, false);
+    }
+
+    /** Releases the versions held by the caller, including detached versions only if the caller held them. */
+    void release(final Snapshot snapshot, final boolean includeDetached) {
         final List<Version> unmap = new ArrayList<>();
         final List<Path> delete = new ArrayList<>();
         final boolean deleteFolder;
@@ -628,6 +659,11 @@ final class TableState {
         try {
             for (final Version v : snapshot.partitions()) {
                 letGo(v, unmap, delete);
+            }
+            if (includeDetached) {
+                for (final Version v : snapshot.detached()) {
+                    letGo(v, unmap, delete);
+                }
             }
             deleteFolder = claimFolderDelete();
         } finally {
@@ -700,17 +736,25 @@ final class TableState {
                 // the store closed under the writer: the new versions, which nothing holds, are unmapped and their
                 // folders kept for the next open, which deletes those the checkpointed _txn does not name and replays
                 // the log; those carried over from the snapshot close released are its already
-                for (final Version v : next.partitions()) {
-                    if (!previous.partitions().contains(v)) {
+                for (final Version v : next.orderedVersions()) {
+                    if (!previous.partitions().contains(v) && !previous.detached().contains(v)) {
                         unmap.add(v);
                     }
                 }
             } else {
-                for (final Version v : next.partitions()) {
-                    hold(v);
+                hold(next.partitions());
+                // An unchanged detached list carries its existing holds forward into the new snapshot.
+                final boolean membershipChanged = current.detached() != next.detached();
+                if (membershipChanged) {
+                    hold(next.detached());
                 }
                 for (final Version v : current.partitions()) {
                     letGo(v, unmap, delete);
+                }
+                if (membershipChanged) {
+                    for (final Version v : current.detached()) {
+                        letGo(v, unmap, delete);
+                    }
                 }
                 current = next;
                 dequeueThrough(next.txn());
@@ -891,7 +935,7 @@ final class TableState {
             applyLock.unlock();
         }
         if (last != null) {
-            release(last);
+            release(last, true);
         }
     }
 
@@ -960,12 +1004,22 @@ final class TableState {
 
     /** True when {@code snapshot} has a version in {@code folder}. */
     static boolean names(final Snapshot snapshot, final String folder) {
-        for (final Version v : snapshot.partitions()) {
+        return names(snapshot.partitions(), folder) || names(snapshot.detached(), folder);
+    }
+
+    private static boolean names(final List<Version> versions, final String folder) {
+        for (final Version v : versions) {
             if (v.folder.equals(folder)) {
                 return true;
             }
         }
         return false;
+    }
+
+    private void hold(final List<Version> versions) {
+        for (final Version version : versions) {
+            hold(version);
+        }
     }
 
     // every version is unmapped before a folder is deleted: a folder to delete is mapped by none of them

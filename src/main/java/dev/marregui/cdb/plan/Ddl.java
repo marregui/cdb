@@ -22,8 +22,7 @@ import dev.marregui.cdb.store.Store;
 import dev.marregui.cdb.store.TableDef;
 
 /**
- * {@code CREATE TABLE} to a {@link TableDef}, QuestDB's DDL type names to the six cdb types, and the plans of
- * {@code ALTER}, {@code DROP} and {@code TRUNCATE TABLE}, and of {@code BACKUP}.
+ * Maps SQL type names and table definitions to the store's types, and plans schema changes and backups.
  */
 final class Ddl {
 
@@ -284,11 +283,11 @@ final class Ddl {
     }
 
     /**
-     * {@code ALTER TABLE DROP PARTITION}, of a table partitioned by its designated timestamp. A LIST name is read at
-     * the table's unit ({@code 2026-11-14T10}, {@code 2026-11-14}, {@code 2026-W46}, {@code 2026-11}, {@code 2026}) to
-     * its partition's range. A WHERE must be a time range: top-level AND terms, each comparing the designated timestamp
-     * (other than by {@code !=}) with a value known at plan time, or a BETWEEN of two such values; anything else
-     * (OR, NOT, IN a list, {@code !=}) would read as a wider range than it says and is refused.
+     * Plans partition changes on a table partitioned by its designated timestamp. A LIST name is read at the table's
+     * unit ({@code 2026-11-14T10}, {@code 2026-11-14}, {@code 2026-W46}, {@code 2026-11}, {@code 2026}) to its
+     * partition's range. DROP PARTITION also accepts a WHERE time range of top-level AND terms, each comparing the
+     * timestamp with a value known at plan time, or a BETWEEN of two such values. OR, NOT, IN a list and {@code !=}
+     * would read as a wider range than they say and are refused.
      */
     static Plan dropPartition(
             final Ast.DropPartition drop,
@@ -301,12 +300,16 @@ final class Ddl {
             throw new CdbException("cannot find table [table=" + drop.table() + ']', pos);
         }
         final int ts = def.timestampIndex();
-        if (ts < 0) {
-            throw new CdbException("cannot drop partitions of a table without designated timestamp [table="
-                    + def.name() + ']', pos);
-        }
-        if (def.partitionBy() == PartitionBy.NONE) {
-            throw new CdbException("cannot drop partitions of a table not partitioned [table=" + def.name() + ']', pos);
+        if (ts < 0 || def.partitionBy() == PartitionBy.NONE) {
+            final String operation = switch (drop.action()) {
+                case DROP -> "drop partitions";
+                case DETACH -> "detach partitions";
+                case ATTACH -> "attach partitions";
+                case DROP_DETACHED -> "drop detached partitions";
+            };
+            final String reason = ts < 0 ? "without designated timestamp" : "not partitioned";
+            throw new CdbException("cannot " + operation + " of a table " + reason + " [table=" + def.name() + ']',
+                    pos);
         }
         if (drop.where() == null) {
             final long[] from = new long[drop.names().size()];
@@ -316,7 +319,7 @@ final class Ddl {
                 from[i] = range[0];
                 to[i] = range[1];
             }
-            return new Plan.DropPartitions(def.name(), from, to);
+            return new Plan.DropPartitions(def.name(), from, to, drop.action());
         }
         final Bound where = new Binder(Rel.of(Planner.scan(def), def.name(), ts), null).bindValue(drop.where());
         if (where.type() != CdbType.BOOLEAN) {

@@ -6,6 +6,12 @@ comando's record 182.
 |---|---|---|
 | 2026-11-18 | accepted; built in task 197 | Miguel and Claude |
 
+The current partition and truncate contract is in [ALTER, TRUNCATE, DROP](../cdb-sql.md#113-alter-truncate-drop),
+and the partition listing's columns in
+[SHOW and the catalogue functions](../cdb-sql.md#131-show-and-the-catalogue-functions).
+This record's `TRUNCATE TABLE` removed every row because no detached partitions existed then; since detached partitions
+were added, it removes the attached rows and keeps the detached partitions.
+
 ## 1. Context
 
 cdb could create tables, add columns, insert and update, but not remove anything: a wrong metrics table, a test table
@@ -30,7 +36,7 @@ three defects fixed and every security gap closed.
 | `TRUNCATE TABLE t` | Removes every row in one transaction; the definition stays |
 | `ALTER TABLE t DROP PARTITION LIST 'p'[, …]` / `… WHERE <condition on the designated timestamp>` | Removes whole partitions in one transaction, a direct commit named by a checkpoint, as a truncate is, so no logged record can bring a dropped row back |
 | `DELETE FROM t [WHERE …]` | Rewrites the table without the matching rows in one transaction, as UPDATE does; the rows whose condition is TRUE go (a condition is never NULL: `x != 3` is TRUE where `x` is NULL) |
-| `SHOW PARTITIONS FROM t`, `table_partitions(t)` | One row per partition, with QuestDB's column names |
+| `SHOW PARTITIONS FROM t`, `table_partitions(t)` | One row per partition, under the camelCase field names existing clients and dashboards already read (`numRows`, `diskSize`, `minTimestamp`, `active`, …), kept as a client contract |
 | `SHOW WAL [FROM t]`, `show_wal()` | The write-ahead log's state per table |
 | `EXPLAIN <statement>` | One row per line: the plan tree and the executor's choices (columns read after pruning, parallel or serial, late read, join build side); a change is planned, not run |
 
@@ -44,13 +50,12 @@ three defects fixed and every security gap closed.
 | Bind | A non-loopback `--bind` is refused unless `--auth-dir` is given |
 | Limits | A query runs at most 60 s (a change takes no cancel and runs to its end) and returns at most 1,000,000 rows; HTTP requests are read within 30 s and written within 120 s, 128 connections at most; request bodies held at once at most 64 MiB; at most 1,000 tables, 1,024 columns a table, names of 127 characters |
 | Logs | A failed request logs its path, never its query string or statement text |
-| Clients | comando's launcher passes `--auth-dir`; `MachineCdb`, the metrics sink and a JDBC connection to the machine server with an empty password use the owner secret; the kit's `metrics` tools read it from the machine folder |
+| Clients | comando's launcher passes `--auth-dir`; `MachineCdb`, the metrics sink and a JDBC connection to the machine server with an empty password use the owner secret; local metrics scripts read it from the machine folder |
 
 ## 3. Consequences
 
-- A client that does not send the secret is refused: a comando or kit built before this record cannot write metrics to
-  a server built after it. The switch-over restarts comando first, then the server.
+- A client that does not send the secret is refused: a comando or metrics script built before this record cannot write
+  metrics to a server built after it. The switch-over restarts comando first, then the server.
 - External clients (psql, a BI tool) connect with the password from `~/.comando-cdb/secret` or `secret.readonly`.
 - TLS is not added: the server listens on loopback only, where authentication closes the gaps found; TLS becomes the
   next step when a client reaches the server from another machine.
-- `qdb_server`, left in the store by [record 11](0011-the-machine-server-is-named-cdb.md), can now be dropped.

@@ -1,7 +1,7 @@
 package dev.marregui.cdb;
 
 /**
- * The column and value types cdb stores and computes. NULL is a sentinel per type, as in QuestDB: {@link Long#MIN_VALUE}
+ * The column and value types cdb stores and computes. NULL uses a sentinel per type: {@link Long#MIN_VALUE}
  * for LONG and TIMESTAMP, NaN for DOUBLE, a null reference for SYMBOL, VARCHAR and JSON; BOOLEAN has no NULL
  * (false). TIMESTAMP values are microseconds since the epoch, UTC. INT columns of a {@code CREATE TABLE} are stored as
  * LONG. JSON is a VARCHAR whose every value is one JSON text (RFC 8259), checked when it is written; it is stored,
@@ -16,7 +16,7 @@ public enum CdbType {
     VARCHAR,
     JSON;
 
-    /** The type's name in QuestDB's {@code /exec} JSON and in {@code table_columns()}. */
+    /** The type's name in {@code /exec} JSON and in {@code table_columns()}. */
     public String sqlName() {
         return name();
     }

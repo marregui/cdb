@@ -79,7 +79,7 @@ public final class CdbResult {
     }
 
     /**
-     * The column that holds the statement's designated timestamp, the one QuestDB's {@code /exec} names as
+     * The column that holds the statement's designated timestamp, which {@code /exec} names
      * {@code "timestamp"}; -1 when it has none. A result the planner did not tag (see {@link #withTimestampIndex(int)})
      * answers its first TIMESTAMP column.
      */

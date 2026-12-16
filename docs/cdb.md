@@ -5,10 +5,9 @@
 ## In one paragraph
 
 cdb is a small database for data that arrives with a timestamp: measurements, events, a log of what happened when.
-It keeps each table as one folder per day and one file per column, so a question about Tuesday opens only Tuesday's
-files. You talk to it in SQL, or you send it rows over HTTP. It is one Java library built on the JDK alone: run it as
-a server of its own, or open it inside your program. It speaks QuestDB's protocols, so clients made for QuestDB or
-PostgreSQL connect to it unchanged.
+It stores each table in time partitions with one file per column. On a table partitioned by day, a question about
+Tuesday can skip the other days' files. Run it as a server with HTTP and PostgreSQL wire endpoints, or open it as
+a Java library inside your program. Both modes use the JDK alone.
 
 This page is the user's guide: when to use cdb, how to run it, how to reach it, how it keeps your data, and where
 its edges are. The SQL language has its own page, [cdb SQL](cdb-sql.md). The engine's internals are in
@@ -16,12 +15,8 @@ its edges are. The SQL language has its own page, [cdb SQL](cdb-sql.md). The eng
 
 ## 1. When to use it
 
-| cdb fits when | Pick another database when |
-|---|---|
-| every row carries a timestamp and rows arrive roughly in time order | rows are found by an id and updated in place all day |
-| your questions are about time: the last hour, per day, the latest per device | you need a transaction that spans statements or tables |
-| you want one process and one folder, with nothing to install but Java | you need users and grants finer than "owner" and "reader" |
-| a QuestDB or PostgreSQL client must connect to it | you need more than seven column types, or more than one machine |
+Whether cdb fits your data, and when to pick another database: [When it fits](../README.md#when-it-fits). The
+types a column can hold: [§5.2](#52-seven-column-types).
 
 Why cdb exists: [the record of its start](adr/0001-cdb-comandos-own-database.md).
 
@@ -44,6 +39,9 @@ shasum -a 256 -c SHA256SUMS
 To build the jar yourself, run `./gradlew jar` in the repository. It lands in `build/libs/`, named
 `cdb-0.0.0-SNAPSHOT.jar` unless you pass `-Pversion=<version>`.
 
+These pages describe the source tree. Where a feature is not in release v1.1.0, the page says so where it
+describes it, and a jar built from the sources has it.
+
 ### 2.2 A server of your own
 
 `CdbServe` serves one folder. The jar has no main class of its own, so you name it:
@@ -58,6 +56,9 @@ It creates the folder when it is missing, and prints one line when it is ready:
 ```text
 cdb serving [root=/Users/you/data/lab, address=127.0.0.1, port=9000, pgPort=8812, auth=true]
 ```
+
+The examples on this page use ports `9000` and `8812`. When another process already holds one of them, such as
+comando's machine cdb ([§10](#10-cdb-inside-comando)), choose free ports and use them in the examples too.
 
 | Option | What it sets | Default |
 |---|---|---|
@@ -92,6 +93,10 @@ From a clone of the repository, `./gradlew serve` starts the same server from th
 
 The task passes no `--auth-dir`, so it serves every client as the owner, and only on a loopback address.
 
+The default root, `~/.comando/cdb`, is the folder comando opens for a connection whose host is `cdb`
+([§10](#10-cdb-inside-comando)). To follow the examples on this page, pass a root of its own with `-Proot`, as
+above.
+
 ### 2.3 Inside your program
 
 The same engine is a library. Put the jar on your classpath and open a folder with `dev.marregui.cdb.Cdb`. There is
@@ -121,8 +126,8 @@ try (Cdb cdb = Cdb.open(Path.of("/Users/you/data/lab"))) {
 | `tables()` | the tables' names, sorted |
 | `close()` | checkpoints every table and lets the folder go |
 
-A `CdbResult` gives `columnCount()`, `columnName(c)`, `type(c)`, `rowCount()`, `updateCount()` (the rows a change
-touched, `-1` for a query), `truncated()`, and the values through `isNull`, `getLong`, `getDouble`, `getBoolean` and
+A `CdbResult` gives `columnCount()`, `columnName(c)`, `type(c)`, `rowCount()`, `updateCount()` (the statement's
+change count or `-1` for a query), `truncated()`, and the values through `isNull`, `getLong`, `getDouble`, `getBoolean` and
 `getText`. A statement cdb refuses throws `CdbException`; its `position()` is the offset in the SQL text, or `-1`.
 `Cdb` is safe to share between threads: any number of queries run at once, and one writer at a time changes a table.
 
@@ -240,8 +245,8 @@ that spans several tables commits table by table.
 
 ### 3.3 The PostgreSQL wire
 
-cdb speaks PostgreSQL's protocol 3.0, the way QuestDB does on port `8812`. A PostgreSQL driver connects as it
-would to PostgreSQL.
+cdb implements PostgreSQL's wire protocol 3.0 for clients such as `psql` and pgjdbc. Use the port you set with
+`--pg-port`.
 
 | Setting | Value |
 |---|---|
@@ -251,17 +256,19 @@ would to PostgreSQL.
 | SSL | not offered; the client must allow a plain connection |
 
 ```sh
-PGPASSWORD=$SECRET psql "host=127.0.0.1 port=8812 user=admin dbname=qdb sslmode=disable"
+PGPASSWORD=$SECRET psql "host=127.0.0.1 port=8812 user=admin dbname=cdb sslmode=disable"
 ```
 
 ```text
-jdbc:postgresql://127.0.0.1:8812/qdb
+jdbc:postgresql://127.0.0.1:8812/cdb
 ```
 
 Simple queries, prepared statements with `$1` parameters and query cancellation all work. There are no
 transactions: each statement applies when it runs, and `BEGIN`, `COMMIT` and `ROLLBACK` change nothing. A `JSON`
 column is described as PostgreSQL's `json` (type OID 114), so a client shows it as JSON; its values are their text.
-`SELECT version()` answers `PostgreSQL 12.3, compiled by cdb <version>, 64-bit`.
+cdb reports two versions. At startup it sends `server_version` `11.3`, which `SHOW server_version` and a driver's
+product version, such as pgjdbc's `getDatabaseProductVersion()`, also return. `SELECT version()` answers
+`PostgreSQL 12.3, compiled by cdb <version>, 64-bit`.
 
 The password travels as plain text, like everything else on this door. Beyond your own machine, carry the
 connection inside a tunnel you trust, such as SSH.
@@ -312,8 +319,8 @@ Why two secrets and not accounts:
 
 ## 5. How data is stored
 
-A database in cdb is a folder, the data root. Each table is a folder inside it. Each day of a table is a folder
-inside that, and each column is a file.
+A database in cdb is a folder, the data root. Each table is a folder inside it. Each partition has its own folder
+with column files. The diagram shows a table partitioned by day.
 
 ![A cdb table on disk: one folder per day, one file per column, and the few files a query reads](images/cdb-storage.svg)
 
@@ -367,13 +374,13 @@ Days are UTC days.
 The picture shows the whole trick. This query needs one day and two columns, so cdb opens two files:
 
 ```sql
-EXPLAIN SELECT avg(temperature) FROM rooms WHERE ts >= '2026-11-19'
+EXPLAIN SELECT avg(temperature) FROM rooms WHERE ts >= '2026-11-19' AND ts < '2026-11-20'
 ```
 
 ```text
 Aggregate keys=[] aggs=[avg(temperature):DOUBLE=avg($2)] -- parallel over frames
-  Filter >=($0, 2026-11-19T00:00:00Z) -- per frame on the pool
-    Scan rooms [0, 1, 2] [2026-11-19T00:00:00Z, +inf) -- reads [ts, temperature], frames on the pool
+  Filter and(>=($0, 2026-11-19T00:00:00Z), <($0, 2026-11-20T00:00:00Z)) -- per frame on the pool
+    Scan rooms [0, 1, 2] [2026-11-19T00:00:00Z, 2026-11-20T00:00:00Z) -- reads [ts, temperature], frames on the pool
 ```
 
 The scan line says it all: the time range it reads, and the columns it reads. `EXPLAIN` is your tool to check
@@ -405,8 +412,11 @@ does the heavy work later.
 5. Later, a background thread, the applier, moves logged commits into the column files, sorted and deduplicated.
 6. A checkpoint forces the column files, replaces `_txn`, and cuts the log short.
 
-Big changes skip the log and write the column files directly: a commit of 100,000 rows or more, a change to the
-table's definition, `TRUNCATE`, `DELETE`, `UPDATE`, and dropping partitions.
+Big changes skip the log: commits of 100,000 rows or more, definition changes, `TRUNCATE`, `DELETE`, `UPDATE` and
+`DROP PARTITION`. Each first applies the commits still in the log, then writes the table's files and checkpoints.
+`DETACH PARTITION`, `ATTACH PARTITION` and `DROP DETACHED PARTITION` skip the log too: each applies the commits
+still in the log, then checkpoints the table's new lists of attached and detached partitions. They move no rows and
+rewrite no column file ([§7.2](#72-remove-data-yourself)).
 
 After a crash, cdb opens each table at its last checkpoint, replays the records still in the log, and checkpoints.
 If the crash cut the last record in half, cdb discards that half. Such a record belongs to a commit that never got
@@ -465,7 +475,7 @@ cannot set TTL that is not a multiple of the partition size [table=rooms, ttl=36
 ```
 
 A table with `PARTITION BY NONE` takes no TTL. A row stamped in the future does not expire the rest: cdb then
-counts back from now.
+counts back from now. A detached partition waits outside TTL ([§7.2](#72-remove-data-yourself)).
 
 ### 7.2 Remove data yourself
 
@@ -473,9 +483,26 @@ counts back from now.
 |---|---|---|
 | drop one day | `ALTER TABLE rooms DROP PARTITION LIST '2026-11-18'` | deletes a folder |
 | drop days by a condition | `ALTER TABLE rooms DROP PARTITION WHERE ts < '2026-11-01'` | deletes folders |
-| empty the table | `TRUNCATE TABLE rooms` | deletes every folder |
+| empty the attached part of the table | `TRUNCATE TABLE rooms` | removes the attached partitions |
 | remove chosen rows | `DELETE FROM rooms WHERE …` | writes the table's folders anew |
-| remove the table | `DROP TABLE rooms` | deletes the table's folder |
+| remove the table | `DROP TABLE rooms` | removes the table and all its partitions |
+| set days aside and keep their files | `ALTER TABLE rooms DETACH PARTITION LIST '2026-11-18'` | a checkpoint |
+| bring them back | `ALTER TABLE rooms ATTACH PARTITION LIST '2026-11-18'` | a checkpoint |
+| delete days set aside | `ALTER TABLE rooms DROP DETACHED PARTITION LIST '2026-11-18'` | deletes folders |
+
+Detaching, attaching and dropping detached partitions require a [source build](#21-get-cdb) and a partitioned
+table. cdb first applies any commits still in the log. It then checkpoints the whole membership change in one
+transaction, reusing the retained partitions' column files. A query already running keeps its snapshot.
+
+Detached partitions survive restarts, backups and restores. New queries hide them, and cdb rejects writes into
+their time ranges until they are attached or dropped. TTL, `UPDATE`, `DELETE`, `TRUNCATE` and `DROP PARTITION`
+act on attached partitions only. After an attach, TTL applies at the next ordinary commit. `DROP TABLE` removes
+all of the table's partitions.
+
+`ADD COLUMN` works while partitions are detached; after an attach, their older rows read the new column's missing
+value. `DROP COLUMN` and `RENAME COLUMN` are refused while any partition is detached: attach or drop those first.
+`SHOW PARTITIONS` lists attached and detached partitions with their state ([§8](#8-watch-it)). The statements, their
+answers and the names they skip: [cdb SQL](cdb-sql.md#113-alter-truncate-drop).
 
 ### 7.3 Replace a row instead of adding one
 
@@ -496,6 +523,7 @@ cdb copies every table into that folder while reads and writes go on. The answer
 - cdb builds the copy beside it, under a temporary name, and renames it when it is whole. The folder holds a
   complete backup or nothing.
 - Each table is copied at one committed moment. Two tables may be copied at slightly different moments.
+- A backup keeps detached partitions, detached ([§7.2](#72-remove-data-yourself)).
 - A backup costs a full rewrite of every table. Only the owner secret may run it.
 
 ### 7.5 Restore
@@ -525,7 +553,7 @@ cdb answers questions about itself in SQL. Each of these is a statement you run 
 | `tables()` | every table: its time column, partitioning, TTL, dedup, row count |
 | `SHOW CREATE TABLE rooms` | the statement that recreates the table |
 | `SHOW COLUMNS FROM rooms` | each column, its type, whether it is a dedup key |
-| `SHOW PARTITIONS FROM rooms` | each partition: its time range, rows, size on disk |
+| `SHOW PARTITIONS FROM rooms` | one row per partition ([listing fields](cdb-sql.md#131-show-and-the-catalogue-functions)) |
 | `wal_tables()` | each table's log state, and whether the table is suspended |
 | `wal_apply_stats()` | how far the applier is behind: pending commits, rows, bytes, lag |
 | `EXPLAIN <query>` | the plan: the time range and the columns the query reads |
@@ -562,26 +590,7 @@ Every limit refuses loudly. cdb never cuts a result short in silence.
 
 A statement that changes data has no deadline: once started, it runs to its end.
 
-## 10. cdb and QuestDB
-
-cdb speaks QuestDB's protocols and follows its rules where it implements a feature. It is its own engine with its
-own files, and it is much smaller.
-
-| Topic | Same as QuestDB | Different in cdb |
-|---|---|---|
-| HTTP | `/exec` with its JSON and parameters; `/write` with its line protocol and error shape | no other HTTP path: no web console, no CSV import or export |
-| Line protocol | the syntax, and how a missing table and a new column are created | over HTTP only; no TCP port `9009` |
-| PostgreSQL wire | port `8812` by convention; the `server_version` parameter `11.3` at startup, as QuestDB sends it | `SELECT version()` answers `12.3` with cdb's version ([§3.3](#33-the-postgresql-wire)); the password is a cdb secret; user names mean nothing |
-| SQL | the time-series extensions cdb implements keep QuestDB's syntax | a subset; a statement outside it fails with a clear error ([cdb SQL](cdb-sql.md)) |
-| Types | `NULL` is stored as QuestDB stores it | seven types; `INT`, `FLOAT`, `STRING` and `DATE` map onto them; `JSON` is cdb's own: QuestDB keeps JSON in `VARCHAR` |
-| Listings | `tables()`, `wal_tables()`, `SHOW PARTITIONS`, `SHOW COLUMNS` use QuestDB's column names | `wal_apply_stats()` is cdb's own |
-| TTL | the same rule for which partition expires | |
-| Files on disk | | cdb's own format; neither database opens the other's folder |
-| Access | | two secrets, not users |
-
-To move data between the two, read it out of one through SQL and send it to the other through `/write`.
-
-## 11. cdb inside comando
+## 10. cdb inside comando
 
 [comando](https://github.com/marregui/comando) embeds cdb, and offers it to you in two ways. Both are the engine of
 this page; only the folder and the door differ.

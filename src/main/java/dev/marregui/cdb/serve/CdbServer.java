@@ -38,15 +38,15 @@ import dev.marregui.cdb.sql.Parser;
 import dev.marregui.cdb.store.Store;
 
 /**
- * cdb over HTTP with QuestDB's wire formats, so the kit's clients work unchanged: {@code GET /exec?query=…} answers
- * QuestDB's JSON ({@code query}, {@code columns} with {@code name} and {@code type}, {@code timestamp},
- * {@code dataset}, {@code count}; an error as {@code {"query","error","position"}} with status 400), and
+ * cdb over HTTP. A query sent to {@code GET /exec?query=…} returns JSON with
+ * {@code query}, {@code columns} with {@code name} and {@code type}, {@code timestamp},
+ * {@code dataset} and {@code count}. A SQL error from the engine returns {@code {"query","error","position"}}
+ * with status 400.
  * {@code POST /write} takes line protocol (204 on success). Started and stopped by its owner; one per Cdb.
  *
  * <p>{@code /exec} takes {@code limit=n} (at most n rows), {@code limit=lo,hi} (rows lo to hi, counted from 1) and {@code max_lag_ms=n} (the query's reads may lag the
  * answered commits by at most n milliseconds; refused when negative or not a number), and accepts and ignores
- * {@code count} and {@code nm}. A
- * request with no query text is answered 200 with {@code "error":"empty query"}, as QuestDB answers it. A
+ * {@code count} and {@code nm}. A request with no query text returns 200 with {@code "error":"empty query"}. A
  * {@code /write} body is parsed whole before its first row reaches the store, so a malformed line (400, with its line
  * and offset) writes nothing; a row the store refuses (400, with its line) writes none of its table's rows of the body. Concurrent bodies for one table are written together in one commit, different tables in parallel
  * ({@link CommitQueue}); a body that touches several tables is written table by table, not atomically across them, and

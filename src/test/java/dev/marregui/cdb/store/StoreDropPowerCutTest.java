@@ -30,7 +30,7 @@ import static dev.marregui.cdb.store.StoreRows.rows;
 import static dev.marregui.cdb.store.StoreRows.timestamps;
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// A power cut after any operation of a partition drop or a table drop leaves a disk that opens to a state some
+/// A power cut during a partition membership change or a table drop leaves a disk that opens to a state some
 /// commit answered: a table whole or gone, never half-dropped, and a dropped row never back. One seeded workload runs
 /// once under a [DiskModel], as in [StorePowerCutTest]; every cut point is then checked on the images the model builds
 /// of it. The class sets [StoreFiles#recorder], a static: cdb's tests run no two classes at once in one JVM, and every
@@ -207,16 +207,19 @@ class StoreDropPowerCutTest {
                 + ", imageSeed=" + seed + ']';
     }
 
-    // each table: its definition, then its rows sorted
+    // each table: its definition and detached partition starts, then all its rows sorted
     private static Map<String, List<String>> state(final Store store) {
         final Map<String, List<String>> state = new TreeMap<>();
         for (final String table : store.tables()) {
-            try (final TableReader reader = store.reader(table)) {
+            try (final TableReader reader = store.backupReader(table)) {
                 final StringBuilder header = new StringBuilder();
                 for (final ColumnDef column : reader.def().columns()) {
                     header.append(column.name()).append(':').append(column.type()).append(' ');
                 }
                 header.append("ts=").append(reader.def().timestampIndex());
+                for (final PartitionReader partition : reader.detachedPartitions()) {
+                    header.append(" detached=").append(partition.lowerBound());
+                }
                 final List<String> sorted = new ArrayList<>(rows(reader));
                 sorted.sort(null);
                 final List<String> lines = new ArrayList<>(sorted.size() + 1);
@@ -269,6 +272,14 @@ class StoreDropPowerCutTest {
                     answer(store);
                 }
                 assertThat(held.rowCount()).isEqualTo(9L);
+            }
+            try (final TableWriter m = store.writer(M.name(), WAIT_MILLIS)) {
+                assertThat(m.changePartitionMembership(PartitionAction.DETACH, new long[] {DAY3, DAY4})).isEqualTo(2);
+                answer(store);
+                assertThat(m.changePartitionMembership(PartitionAction.ATTACH, new long[] {DAY3})).isEqualTo(1);
+                answer(store);
+                assertThat(m.changePartitionMembership(PartitionAction.DROP_DETACHED, new long[] {DAY4})).isEqualTo(1);
+                answer(store);
             }
             store.create(G, false);
             answer(store);

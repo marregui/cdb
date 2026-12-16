@@ -18,11 +18,13 @@ import dev.marregui.cdb.CdbType;
  * column's index, -1 for none), {@code ttl} (microseconds, or calendar months when negative), {@code dedup} (key
  * names, comma-separated) and one {@code col=<name>:<TYPE>} per column; from format 2 a SYMBOL column adds
  * {@code :capacity=<n>}, then {@code :nocache} when its dictionary is not cached and
- * {@code :index=<block capacity>} when it is indexed. Format 1 is still read, its SYMBOL columns taking QuestDB's
+ * {@code :index=<block capacity>} when it is indexed. Format 1 is still read, its SYMBOL columns taking cdb's
  * defaults. {@code _txn}: the transaction number, then one
- * {@code <folder>\t<rows>\t<columns>} line per partition in time order, {@code <columns>} the leading columns with
- * files in it (a line without it, written before, is read with -1: unknown). {@code _meta.prev}, written by a commit
- * that drops or renames a column before it replaces {@code _meta}: {@code txn=<n>}, the commit's transaction, then
+ * {@code <folder>\t<rows>\t<columns>} line per partition. The checkpoint writes attached partitions in time order,
+ * then detached partitions in time order. The third field counts the leading columns with files and defaults to
+ * -1 when absent. A detached entry has an {@code @detached=} prefix, which older readers refuse.
+ * A commit that drops or renames a column writes {@code _meta.prev} before it replaces {@code _meta}. It contains
+ * {@code txn=<n>}, the commit's transaction, then
  * {@code _meta} as it was; a {@code _txn} older than {@code n} pairs with that definition. Unknown keys, options and
  * other formats are refused, not skipped.
  */
@@ -39,6 +41,7 @@ final class TableFiles {
     private static final String COLUMNS = "@columns=";
     private static final String TTL = "@ttl=";
     private static final String SYM = "@sym=";
+    private static final String DETACHED = "@detached=";
     static final int FORMAT = 2;
 
     /** The format before {@link #FORMAT}, still read: its columns carry no options. */
@@ -51,7 +54,11 @@ final class TableFiles {
      * One partition named by {@code _txn}: its version folder, row count and the leading columns of the definition
      * with files in it, -1 when the line was written without them.
      */
-    record Entry(String folder, long rows, int columns) {
+    record Entry(String folder, long rows, int columns, boolean detached) {
+
+        Entry(final String folder, final long rows, final int columns) {
+            this(folder, rows, columns, false);
+        }
     }
 
     /** The content of {@code _meta.prev}: the transaction of the column change and the {@code _meta} text before it. */
@@ -161,6 +168,9 @@ final class TableFiles {
         final StringBuilder sb = new StringBuilder(32 + 32 * partitions.size());
         sb.append(number).append('\n');
         for (final Entry entry : partitions) {
+            if (entry.detached()) {
+                sb.append(DETACHED);
+            }
             sb.append(entry.folder()).append('\t').append(entry.rows());
             if (entry.columns() >= 0) {
                 sb.append('\t').append(entry.columns());
@@ -171,7 +181,8 @@ final class TableFiles {
     }
 
     /**
-     * {@code txn} as a checkpoint writes it: its partitions, then {@code @columns=}, {@code @ttl=} and one
+     * {@code txn} as a checkpoint writes it: its attached and detached partitions, then {@code @columns=},
+     * {@code @ttl=} and one
      * {@code @sym=<column>:<bytes>} line per SYMBOL column. The {@code @} lines hold no tab, so an engine from before
      * the log refuses the file rather than open a table whose last commits only its log holds.
      */
@@ -225,11 +236,13 @@ final class TableFiles {
                     symbols.add(new long[] {column, bytes});
                     continue;
                 }
-                if (lines[i].startsWith("@")) {
+                final boolean detached = lines[i].startsWith(DETACHED);
+                if (!detached && lines[i].startsWith("@")) {
                     throw corrupt(source, lines[i]);
                 }
+                final int start = detached ? DETACHED.length() : 0;
                 final int tab = lines[i].indexOf('\t');
-                if (tab <= 0) {
+                if (tab <= start) {
                     throw corrupt(source, lines[i]);
                 }
                 final int second = lines[i].indexOf('\t', tab + 1);
@@ -239,7 +252,7 @@ final class TableFiles {
                 if (rows <= 0L || second >= 0 && columnCount < 0) {
                     throw corrupt(source, lines[i]);
                 }
-                partitions.add(new Entry(lines[i].substring(0, tab), rows, columnCount));
+                partitions.add(new Entry(lines[i].substring(start, tab), rows, columnCount, detached));
             }
             if (columns < 0) {
                 if (!symbols.isEmpty()) {

@@ -415,8 +415,8 @@ final class Applier {
     }
 
     /**
-     * Called with applyLock held: checkpoints the published snapshot when its log holds enough. A log that a stream of
-     * commits never lets empty past its bound is drained under the writer lease, so its cut can follow.
+     * Called with applyLock held to checkpoint the published snapshot when due. Past the drain threshold, this holds
+     * the log's monitor while applying queued commits and checkpointing.
      */
     void checkpointIfDue(final TableState state) {
         if (!dueForCheckpoint(state)) {

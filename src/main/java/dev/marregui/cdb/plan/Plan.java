@@ -5,6 +5,7 @@ import java.util.List;
 import dev.marregui.cdb.exec.Field;
 import dev.marregui.cdb.store.ColumnDef;
 import dev.marregui.cdb.store.Compare;
+import dev.marregui.cdb.store.PartitionAction;
 import dev.marregui.cdb.store.TableDef;
 
 /**
@@ -16,7 +17,7 @@ public sealed interface Plan {
 
     List<Field> fields();
 
-    /** A sort key: a column of the input, and its direction; NULLs sort first ascending, as QuestDB sorts them. */
+    /** A sort key gives the input column and direction. NULLs sort first in ascending order. */
     record SortKey(int column, boolean descending) {
     }
 
@@ -112,7 +113,7 @@ public sealed interface Plan {
         }
     }
 
-    /** Rows {@code [lo, hi)} of the input; negative bounds count from the end, as QuestDB's {@code LIMIT -n}. */
+    /** Rows {@code [lo, hi)} of the input. Negative bounds count from the end. */
     record Limit(Plan child, long lo, long hi) implements Plan {
         @Override
         public List<Field> fields() {
@@ -183,10 +184,14 @@ public sealed interface Plan {
     }
 
     /**
-     * {@code ALTER TABLE DROP PARTITION}: drops, in one transaction, every partition whose whole time range lies in one
-     * of the ranges {@code [fromMicros[i], toMicros[i])}.
+     * Changes a table's partitions in one transaction. An attached drop can cover ranges; membership changes and
+     * detached drops take exact partition starts in {@code fromMicros}.
      */
-    record DropPartitions(String table, long[] fromMicros, long[] toMicros) implements Change {
+    record DropPartitions(String table, long[] fromMicros, long[] toMicros, PartitionAction action) implements Change {
+
+        public DropPartitions(final String table, final long[] fromMicros, final long[] toMicros) {
+            this(table, fromMicros, toMicros, PartitionAction.DROP);
+        }
     }
 
     /** {@code DELETE}: the rows where {@code where} holds (null: every row), removed in one transaction. */

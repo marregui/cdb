@@ -21,11 +21,15 @@ sub-folder. Rows sit in timestamp order, so "the last hour" is a short walk, not
 | File | Holds |
 |---|---|
 | `_meta` | The table's definition: columns, types, the designated timestamp, the partition unit. |
-| `_txn` | The last checkpoint: each partition's folder and row count. Replaced by a rename, never edited. |
+| `_txn` | The last checkpoint: each partition's folder, row count and membership. Replaced by a rename, never edited. |
 | `_wal` | The write-ahead log: every commit since that checkpoint. |
 | `<column>.sym` | The dictionary of a `SYMBOL` column: each distinct text once. |
 | `<partition>.<txn>/<column>.d` | The values: 8 bytes for `LONG`, `TIMESTAMP`, `DOUBLE`; 1 for `BOOLEAN`; a 4-byte key for `SYMBOL`. |
 | `<partition>.<txn>/<column>.i` | For `VARCHAR` and `JSON`: 8-byte end offsets into the `.d` file, which holds the UTF-8 text. |
+
+A detached partition keeps its version folder, and `_txn` names it in an `@detached=` entry. The format is one-way
+([development §4](../development.md#4-the-coding-standard), G-15.9): cdb reads a `_txn` without such entries, and an
+engine without partition detachment refuses one with them.
 
 Every number is little-endian. `PartitionBy` offers `NONE`, `HOUR`, `DAY`, `WEEK`, `MONTH` and `YEAR`. A store
 holds at most 1,000 tables, a table at most 1,024 columns, a name at most 127 characters.
@@ -64,11 +68,11 @@ more public types: `CdbResult`, `CdbAppender`, `CdbType`, `CdbCancel`, `CdbExcep
 | `sql` | Text to a syntax tree | `Lexer`, `Parser`, `Ast` |
 | `plan` | Names, types and the shape of the work | `Planner`, `SelectPlanner`, `Binder`, `Bound`, `Plan`, `Ddl`, `Signatures`, `Pruning`, `ScanTerms`, `Pushdown`, `ColumnUse`, `Times`, `PlanText` |
 | `exec` | Operators over pages of rows, and the runners of statements that change data | `Executor`, `Cursor`, `Page`, `Vector`, `ScanCursor`, `FilterCursor`, `GroupByCursor`, `SampleByCursor`, `LatestOnCursor`, `SortCursor`, `LateReadCursor`, `JoinCursor`, `WindowCursor`, `ExchangeCursor`, `QueryPool`, `Frames`; `InsertRunner`, `UpdateRunner`, `DeleteRunner`, `AlterRunner`, `ColumnRunner`, `DropRunner`, `BackupRunner` |
-| `exec.agg` | Aggregate functions | `Accumulator`, `Aggregates` and one accumulator per function |
+| `exec.agg` | Aggregate functions | `Accumulator`, `Aggregates`, `VarianceAccumulator` and other implementations |
 | `exec.expr` | Expressions and functions | `Arithmetic`, `Comparison`, `Logic`, `Cast`, `InSet`, `Like`, `TimeFns`, `DateFormat`, `TextFns`, `JsonFns`, `GeneratorFns`, `Functions` |
 | `json` | JSON text over UTF-8 bytes | `Json` (the check and the path walk, one forward pass, no recursion), `JsonPath` |
 | `store` | Files, log, snapshots | `Store`, `TableState`, `Wal`, `Applier`, `ApplySchedule`, `LogForcer`, `DefaultWriter`, `IlpAppender`, `RowBlock`, `BlockArenas`, `Dedup`, `PartitionRewrite`, `Version`, `PartitionReader`, `Mappings`, `SymbolTable`, `ZoneMap`, `Retention` |
-| `catalog` | Listings that read no row data | `Catalog`, `Listings` (`tables()`, `SHOW COLUMNS`, `show_wal()`) |
+| `catalog` | Table, column, partition and write-ahead log listings | `Catalog`, `Listings` (`tables()`, `SHOW COLUMNS`, `show_wal()`) |
 | `serve` | The network listeners: the three doors | `CdbServer`, `PgServer`, `PgSession`, `PgSql`, `IlpParser`, `CommitQueue`, `JsonWriter`, `Access`, `Role`, `Secrets`, `Limits` |
 
 `CdbType` has seven types: `BOOLEAN`, `LONG`, `DOUBLE`, `TIMESTAMP`, `SYMBOL`, `VARCHAR`, `JSON`. NULL is a
@@ -93,8 +97,8 @@ reserved value of each type, not a separate flag. `JSON` is stored, read and com
 3. **Prune.** `ColumnUse` keeps only the columns the plan names, on each side of a join too.
 4. **Execute.** `Executor` builds one `Cursor` per plan node. Each cursor pulls a `Page` of up to 1,024 rows from
    the one below. A `Vector` holds one column of the page as a primitive array.
-5. **Read.** The scan takes a snapshot: one `Version` per partition. A column file is mapped into memory on its
-   first read, through the JDK's `MemorySegment`.
+5. **Read.** The scan takes a snapshot with one `Version` per attached partition. A column file is mapped into
+   memory on its first read, through the JDK's `MemorySegment`.
 
 The scan avoids work in five ways:
 
@@ -111,7 +115,8 @@ borrow, and a test holds the list ([ADR 0009](../adr/0009-cdb-page-borrow.md)).
 
 **Parallel queries.** A scan with its filters and projections is cut into frames of 65,536 rows. Each frame is a
 job on `QueryPool`, whose threads are named `cdb-query-<n>`. The consumer merges the partial answers in frame
-order. The answer equals the serial one, except the last digits of a `DOUBLE` sum or average
+order. Pool size leaves the frame boundaries and merge order fixed. Floating-point aggregates can round differently
+from an unframed calculation
 ([ADR 0005](../adr/0005-cdb-parallel-queries.md)). By default the pool has one thread fewer than the machine has cores.
 
 > **Learn: a snapshot.** Imagine photographing a whiteboard before someone keeps writing on it. You read your photo;
@@ -121,19 +126,22 @@ order. The answer equals the serial one, except the last digits of a `DOUBLE` su
 
 ## 4. How a commit runs
 
-![A commit: lease, log, answer, queue, then the applier batches, writes, publishes and checkpoints](../images/mod-cdb-write.svg)
+![A logged commit is logged, answered and applied later; a direct one checkpoints first](../images/mod-cdb-write.svg)
 
 A commit takes one of two paths.
 
 | Path | When | Order of work |
 |---|---|---|
-| Logged | Fewer than 100,000 rows, no change to the table's shape | Append one frame to `_wal`, force it, answer. The `Applier` writes the column files later. |
-| Direct | 100,000 rows or more, a record of 16 MiB or more, `ALTER`, `TRUNCATE`, `UPDATE`, `DELETE`, `DROP PARTITION` | Apply the queued commits, write the column files, checkpoint, answer. |
+| Logged | Fewer than 100,000 rows and an estimated log payload below 16 MiB, with no definition change, truncate or partition drop | Append one frame to `_wal`, force it (or leave it to the timed force), answer. The `Applier` writes the column files later. |
+| Direct | At least 100,000 rows, an estimated log payload of at least 16 MiB, a definition change, a truncate, a table rewrite (`UPDATE` or `DELETE`), or a partition change | Apply the queued commits, write any changed column files, checkpoint, answer. |
+
+For `DETACH PARTITION`, `ATTACH PARTITION` and `DROP DETACHED PARTITION`, the direct path applies queued commits
+and then checkpoints membership using the retained column files.
 
 The applier is one thread per store. It takes each table's queued commits in log order, up to 100,000 rows a
 batch. Its pause between rounds adapts between 100 ms and 5 s. Queued rows wait in native memory (`RowBlock`,
-`BlockArenas`); once the queued commits pass an estimated 64 MiB, a new commit waits up to 10 s for the applier. Three failures in a row suspend the
-table's applying ([ADR 0003](../adr/0003-cdb-applies-commits-from-its-log.md),
+`BlockArenas`); once the queued commits pass an estimated 64 MiB, a new commit waits up to 10 s for the applier.
+Three failures in a row suspend the table's applying ([ADR 0003](../adr/0003-cdb-applies-commits-from-its-log.md),
 [ADR 0008](../adr/0008-cdb-row-block-epochs.md)).
 
 A batch lands in one of three ways:
@@ -159,10 +167,13 @@ close.
 > power cut can leave half a frame at the end of the log. cdb stores a CRC32C in every frame, mixed with a random
 > salt, and cuts the log at the first frame that fails.
 
-**A timed force.** With `--log-force-ms N` a commit is answered once written, and the thread
-`cdb-log-force-<root>` forces the log within N milliseconds. A caller that needs the disk's word asks for it:
-`/write?durable=true` or `SET cdb.durable = true` ([ADR 0006](../adr/0006-cdb-timed-log-force.md)). The default
-is 0: one force per commit.
+**A timed force.** By default (`--log-force-ms 0`) there is no `LogForcer`, and each logged commit is forced
+before its answer. With a timed force a logged commit is answered once written, unforced. The thread
+`cdb-log-force-<root>` keeps one deadline per log, the interval after its first unforced record, and forces the logs
+that are due one after another, outside every lock: the interval is a setting, not a bound on how late a force can
+come. A durable request's wait brings its log's deadline to now. The settings and the durable request are in
+[cdb §6.1](../cdb.md#61-two-dials-how-safe-how-fresh); the reasons in
+[ADR 0006](../adr/0006-cdb-timed-log-force.md).
 
 **Group commit.** In the server, `CommitQueue` lets one request commit for every request queued on the same
 table. One force then pays for many writers. Tables commit in parallel.
@@ -170,8 +181,8 @@ table. One force then pays for many writers. Tables commit in parallel.
 ## 5. Readers, writers and threads
 
 A reader holds its snapshot and never blocks a writer. It waits only when it asks for rows fresher than
-the applier has published, and then at most 10 s. You set that freshness with `max_lag_ms` on `/exec`,
-`SET cdb.max_lag_ms`, `--read-max-lag-ms` or `Cdb.run(sql, maxRows, maxLagMillis)`.
+the applier has published, and then at most 10 s. The read-lag settings are in
+[cdb §6.1](../cdb.md#61-two-dials-how-safe-how-fresh).
 
 A writer takes locks in one fixed order, so two writers cannot deadlock:
 
@@ -194,8 +205,9 @@ A writer takes locks in one fixed order, so two writers cannot deadlock:
 | `cdb-serve-shutdown` | platform | The shutdown hook of `CdbServe`: holds the exit until the store has closed. |
 
 Only `CdbServe`, `CdbServer`, `PgServer`, `Applier`, `QueryPool` and `LogForcer` create threads. A test reads
-that from bytecode ([ADR 0004](../adr/0004-cdb-threads.md)). Mapped files of an idle version are released after
-60 s ([ADR 0007](../adr/0007-cdb-heap-reduction.md)).
+that from bytecode ([ADR 0004](../adr/0004-cdb-threads.md)). Every 10 s the applier releases the mapped files of
+each version no read used for 60 s, so a version's files are released 60 to 70 s after its last read
+([ADR 0007](../adr/0007-cdb-heap-reduction.md)).
 
 ## 6. The server
 
@@ -203,15 +215,16 @@ that from bytecode ([ADR 0004](../adr/0004-cdb-threads.md)). Mapped files of an 
 <port>`, or `./gradlew serve -Proot=<folder>` from the repository. It opens two listeners from `serve`, the three
 doors:
 
-| Listener | Speaks | Bounds |
-|---|---|---|
-| `CdbServer` | `GET /exec?query=…` answers JSON; `POST /write` takes line protocol | 64 requests at once, a body of 16 MiB |
-| `PgServer` | A subset of the PostgreSQL wire protocol 3.0, with `--pg-port` | 64 connections, 10 s to start up, 300 s idle |
+| Listener | Speaks |
+|---|---|
+| `CdbServer` | `GET /exec?query=…` answers JSON; `POST /write` takes line protocol |
+| `PgServer` | A subset of the PostgreSQL wire protocol 3.0, with `--pg-port` |
 
-A query has 60 s and returns at most 1,000,000 rows (`Limits`). With `--auth-dir`, `Secrets` reads two files there,
-`secret` and `secret.readonly`; `Role` is `OWNER`, `READ_ONLY` or `NONE`. `Access` lets a read-only caller run
-queries, `SHOW` and `EXPLAIN` only. Ports, flags and the folder layout are in [cdb](../cdb.md). The reasons are in
-[ADR 0012](../adr/0012-cdb-destructive-sql-explain-and-access.md).
+`Limits`, `CdbServer` and `PgServer` hold the bounds a request meets; their values are in
+[cdb §9](../cdb.md#9-limits). `PgServer` also gives a new connection 10 s to finish its startup. With
+`--auth-dir`, `Secrets` reads two files there, `secret` and `secret.readonly`; `Role` is `OWNER`, `READ_ONLY` or
+`NONE`. `Access` lets a read-only caller run queries, `SHOW` and `EXPLAIN` only. Ports, flags and the folder
+layout are in [cdb](../cdb.md). The reasons are in [ADR 0012](../adr/0012-cdb-destructive-sql-explain-and-access.md).
 
 ## 7. Dependencies allowed
 
@@ -236,7 +249,8 @@ lists every one, `CDB_<NAME>_SEED` for most.
 
 | Test | Proves | Replay |
 |---|---|---|
-| `StorePowerCutTest` | A seeded workload survives a power cut at every point of a simulated disk. | `CDB_POWERCUT_SEED` |
+| `StorePowerCutTest` | A seeded workload survives a power cut at every point of a simulated disk; adversarial images and cuts during recovery are checked at every sixth point, every third with `CDB_POWERCUT_FULL=true`. | `CDB_POWERCUT_SEED` |
+| `StoreDropPowerCutTest` | Simulated power cuts preserve a valid partition membership and the rows it names. | `CDB_POWERCUT_SEED` |
 | `StoreWalTest` | The log's format, torn tails and replay. | `CDB_WAL_SEED` |
 | `StoreApplyEquivalenceTest` | Applying in batches equals applying one commit at a time. | `CDB_APPLY_SEED` |
 | `StoreLincheckTest` | Appends, `DELETE`, `TRUNCATE`, `DROP PARTITION`, `DROP TABLE`, `DROP COLUMN`, `RENAME COLUMN` and `count()` are linearizable (Lincheck). | |
@@ -244,7 +258,8 @@ lists every one, `CDB_<NAME>_SEED` for most.
 | `AnswerDigestTest` | Answers pinned by SHA-256 on pools of 1, 2 and 11 workers. | |
 | `PageBorrowTest`, task `testPageReuse` | A page kept past its loan reads poison; the task runs again with the lender refilling one page. | |
 | `PgProtocolTest` | Malformed and oversized PostgreSQL messages are refused, and the session stays usable. | |
-| `TutorialFunctionsTest` | `rnd_symbol`, `rnd_double`, `timestamp_sequence` and the `L` suffix of a `LONG` run as QuestDB runs them. | |
+| `TutorialFunctionsTest` | The tutorial's data generators and the `L` suffix on integer literals. | |
+| `VarianceTest` | Sample and population statistics, nulls, extreme values and merges across partitions. | |
 | `CorpusParseTest` | A corpus of query shapes parses; skipped unless `CDB_CORPUS` names the corpus. | |
 | `CdbArchitectureTest` | Only the seven operators of section 3 call `Cursor.borrow()`. | |
 | `CdbThreadConfinementTest` | Only the six owners of section 5 create threads. | |

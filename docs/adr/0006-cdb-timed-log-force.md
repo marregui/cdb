@@ -11,11 +11,11 @@ Read against comando `7619532d`.
 ## 1. Context
 
 [Record 2](0002-cdb-write-ahead-log.md) answers a logged commit after its `_wal` record is forced. Task 160's soak:
-the cdb Cosa writes one `/write` at a time, each commit waits for its force (13 ms median, 184 ms longest on the Docker
-VM's disk), and Edge dropped 4.3 % of the cdb Cosa's messages at its queue limit, the drops following the force time
-minute by minute (r = 0.91). QuestDB's default `cairo.commit.mode` is `nosync`: it never waits for the disk and
-dropped none. Miguel, 2026-11-15: cdb's commits stay durable by default; 2026-11-16: build the compromise between
-the two.
+the ingest client writing to cdb sends one `/write` at a time, each commit waits for its force (13 ms median, 184 ms
+longest on the Docker VM's disk), and the upstream message broker dropped 4.3 % of that client's messages at its queue
+limit, the drops following the force time
+minute by minute (r = 0.91). Miguel chose durable commits by default, with an opt-in interval to amortise disk
+forces and a per-request flag for traffic that must wait for the disk.
 
 ## 2. Decision
 
@@ -46,6 +46,6 @@ the two.
 
 | Alternative | Why not |
 |---|---|
-| A group-commit delay (PostgreSQL `commit_delay`) | groups only concurrent commits of a table; Cosa sends one at a time |
-| No force (QuestDB `nosync`) | the loss is whatever the OS has not written back, unbounded by cdb |
+| A group-commit delay (PostgreSQL `commit_delay`) | groups only concurrent commits of a table; the ingest client sends one at a time |
+| No force | the loss is whatever the OS has not written back, unbounded by cdb |
 | The applier forcing on its deadlines | a long apply batch would delay forces past N |

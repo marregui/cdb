@@ -22,9 +22,8 @@ import dev.marregui.cdb.store.Store;
 import dev.marregui.cdb.store.StoreOptions;
 
 /**
- * Runs a cdb behind QuestDB's HTTP formats ({@code /exec}, {@code /write}) on the loopback address until the process
- * is stopped: the machine's server, which comando's {@code start.sh} runs (record 10). Arguments: the root folder,
- * then the port; then, optionally, {@code --pg-port N} to serve the PostgreSQL wire too (none by default) and
+ * Serves a cdb data root over HTTP ({@code /exec}, {@code /write}) until the process stops. The required arguments
+ * are the root folder and HTTP port. Optional arguments include {@code --pg-port N} for the PostgreSQL wire and
  * {@code --bind ADDR}, the address both servers listen on ({@code 127.0.0.1} by default; {@code 0.0.0.0} in a
  * container), and {@code --read-max-lag-ms N}, the most a read may lag the answered commits when its caller names none
  * (0 by default: every read sees every answered commit), {@code --query-threads N}, the workers of the process's query

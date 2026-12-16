@@ -10,12 +10,12 @@ import dev.marregui.cdb.plan.Bound;
 /**
  * The aggregate functions of the corpus ({@code count}, {@code sum}, {@code avg}, {@code min}, {@code max},
  * {@code first}, {@code last}, {@code count_distinct}, {@code approx_percentile}, {@code percentile_disc},
- * {@code percentile_cont}, {@code approx_median}, …) as accumulators the grouping operators use; each produces the type
- * its {@code Bound.Agg} carries, which {@link dev.marregui.cdb.plan.Signatures} decided.
+ * {@code percentile_cont}, {@code approx_median}, {@code variance}, {@code stddev}, …) as accumulators the grouping
+ * operators use. Each produces the type chosen by {@link dev.marregui.cdb.plan.Signatures}.
  */
 public final class Aggregates {
 
-    // HdrHistogram's default precision, the one QuestDB's approx_percentile and approx_median use without the argument
+    // HdrHistogram's default precision, used when approx_percentile or approx_median omits the argument
     private static final int DEFAULT_PRECISION = 1;
     // HdrHistogram takes 0 to 5 significant digits
     private static final int MAX_PRECISION = 5;
@@ -51,6 +51,11 @@ public final class Aggregates {
             };
             case "avg" -> switch (in) {
                 case LONG, TIMESTAMP, DOUBLE -> new AvgAccumulator();
+                default -> throw unsupported(function, in);
+            };
+            case "stddev", "stddev_samp", "stddev_pop", "variance", "var_samp", "var_pop" -> switch (in) {
+                case LONG, DOUBLE -> new VarianceAccumulator(in == CdbType.LONG,
+                        !"stddev_pop".equals(function) && !"var_pop".equals(function), function.startsWith("stddev"));
                 default -> throw unsupported(function, in);
             };
             case "min", "max" -> minMax(function, in);

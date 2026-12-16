@@ -72,7 +72,7 @@ class PartitionAndWalListingsTest {
         return Rows.drain(Catalog.open(source, store));
     }
 
-    /// The eight columns carry QuestDB's `SHOW PARTITIONS` names; `partitionBy` is a SYMBOL, the counts LONG.
+    /// The original listing columns keep their positions and types; the partition owner and state come last.
     @Test
     void tablePartitionsHasQuestDbsNamesAndTypes() {
         assertThat(Catalog.fields("table_partitions", List.of("t"))).containsExactly(
@@ -83,7 +83,9 @@ class PartitionAndWalListingsTest {
                 new Field("maxTimestamp", CdbType.TIMESTAMP),
                 new Field("numRows", CdbType.LONG),
                 new Field("diskSize", CdbType.LONG),
-                new Field("active", CdbType.BOOLEAN)
+                new Field("active", CdbType.BOOLEAN),
+                new Field("tableName", CdbType.VARCHAR),
+                new Field("state", CdbType.SYMBOL)
         );
     }
 
@@ -130,7 +132,10 @@ class PartitionAndWalListingsTest {
     @Test
     void tablePartitionsMatchesTheNameWithoutRegardToCase() {
         createTable("trades", PartitionBy.DAY, "2026-11-10T01:00:00Z");
-        assertThat(read("table_partitions", "TRADES")).hasSize(1);
+        assertThat(read("table_partitions", "TRADES")).singleElement().satisfies(row -> {
+            assertThat(row.get(8)).isEqualTo("trades");
+            assertThat(row.get(9)).isEqualTo("attached");
+        });
     }
 
     /// A table that does not exist, or a call with no table or two, is refused with its name or its count.

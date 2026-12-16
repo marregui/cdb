@@ -6,15 +6,13 @@ comando's record 165.
 |---|---|---|
 | 2026-11-16 | accepted; built in task 166 | Miguel and Claude |
 
-Read against comando `7619532d`; QuestDB `ad347c73bf` for comparison.
+Read against comando `7619532d`.
 
 ## 1. Context
 
-A cdb query ran its cursor tree on one thread, the request's. Task 160's soak (2 M rows, the six bench queries under
-the Cosa flood) measured QuestDB 1.5–6× faster than cdb on five of six; QuestDB spreads a filter, GROUP BY or SAMPLE BY
-over its worker pool (12 cores in that container), compiles filters (`jit=true` in its log) and runs SIMD aggregates.
-cdb's thread-confinement test allowed no executor below the servers and the applier. Miguel, 2026-11-16: spread every
-operator over the cores; the same answer every run; one shared pool of cores − 1.
+A cdb query ran its cursor tree on the request thread, even when other cores were free. The thread-confinement test
+allowed no executor below the servers and the applier. Miguel asked to spread operator work across cores, with
+repeatable answers and one shared pool of cores minus one.
 
 ## 2. Decision
 

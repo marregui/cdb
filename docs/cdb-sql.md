@@ -5,14 +5,14 @@
 ## In one paragraph
 
 SQL is the language you use to ask a database questions. This page teaches it from zero on cdb, a small
-time-series database, and then lists everything cdb's SQL can do. It is for you if you have never written a query, and also if
-you write SQL daily and need to know what cdb runs. cdb speaks a subset of QuestDB's SQL: the usual `SELECT`, plus
-`SAMPLE BY` and `LATEST ON` for data that carries a time. Every example runs on one small table and shows its real
-answer. Sections 1 to 13 teach; [section 14](#14-reference) is the reference.
+time-series database, and then lists its SQL statements and functions. cdb supports `SELECT`, grouping, joins and
+other general SQL features, plus `SAMPLE BY` and `LATEST ON` for time-series data. The examples build on a small
+weather dataset. [Section 14](#14-reference) is the reference.
 
 ## 1. The example: two days of weather
 
-Every example on this page reads the two tables below. Create them once and you can run every statement yourself.
+The main examples on this page read the two tables below. Create them once and you can run those statements
+yourself. A few later sections create their own tables or data first, and say so.
 [cdb](cdb.md) shows how to start cdb and how to reach it. Any client works: an HTTP `GET /exec?query=…`, or `psql`
 on the PostgreSQL port.
 
@@ -463,7 +463,7 @@ columns, not expressions. A query cannot mix window functions with plain aggrega
 ## 10. Time: SAMPLE BY, LATEST ON and time functions
 
 Data with a timestamp has two questions of its own: "how did it change over time?" and "what is the state now?".
-cdb answers each with one clause, in QuestDB's syntax. Both need a table with a designated timestamp
+cdb uses `SAMPLE BY` for the first question and `LATEST ON` for the second. Both need a designated timestamp
 ([section 11.1](#111-create-table)).
 
 ### 10.1 SAMPLE BY: one row per stretch of time
@@ -625,8 +625,8 @@ it, and every `INSERT` must give it a value. A table without one, like `cities`,
 `DEDUP` turns "add" into "add or replace". With `KEYS(ts, city)`, a second Madrid row for 06:00 replaces the first.
 Without `DEDUP`, both rows stay.
 
-cdb also accepts QuestDB's `WAL` and `BYPASS WAL` after `TTL` and before `DEDUP`, and `CAPACITY n`, `CACHE`,
-`NOCACHE` and `INDEX` after a `SYMBOL` column, so QuestDB's DDL runs as written.
+cdb accepts `WAL` and `BYPASS WAL` after `TTL` and before `DEDUP`. Both use cdb's normal commit path.
+A `SYMBOL` column accepts `CAPACITY n`, `CACHE` or `NOCACHE`, and `INDEX [CAPACITY n]` in that order.
 
 ### 11.2 Partitions and TTL
 
@@ -658,20 +658,35 @@ each time rows are written. A newest row in the future does not hurry it: cdb th
 
 ### 11.3 ALTER, TRUNCATE, DROP
 
-| Statement | Effect | Answer |
-|---|---|---|
-| `ALTER TABLE weather ADD COLUMN wind DOUBLE` | a new column; old rows read `NULL` (`false` for `BOOLEAN`) | |
-| `ALTER TABLE weather ADD humidity LONG, station SYMBOL` | several columns; `COLUMN` is optional | |
-| `ALTER TABLE weather RENAME COLUMN wind TO gust` | a new name | |
-| `ALTER TABLE weather DROP COLUMN gust` | the column and its data go | |
-| `ALTER TABLE weather DROP PARTITION LIST '2026-06-01'` | whole partitions go, by name | partitions dropped |
-| `ALTER TABLE weather DROP PARTITION WHERE ts < '2026-06-02'` | every partition that lies wholly in the range | partitions dropped |
-| `TRUNCATE TABLE weather` | every row goes, the table stays | |
-| `DROP TABLE weather` | the table goes | |
+| Statement | Effect |
+|---|---|
+| `ALTER TABLE weather ADD COLUMN wind DOUBLE` | a new column; old rows read `NULL` (`false` for `BOOLEAN`) |
+| `ALTER TABLE weather ADD humidity LONG, station SYMBOL` | several columns; `COLUMN` is optional |
+| `ALTER TABLE weather RENAME COLUMN wind TO gust` | a new name |
+| `ALTER TABLE weather DROP COLUMN gust` | the column and its data go |
+| `ALTER TABLE weather DROP PARTITION LIST '2026-06-01'` | whole partitions go, by name |
+| `ALTER TABLE weather DROP PARTITION WHERE ts < '2026-06-02'` | every partition that lies wholly in the range |
+| `ALTER TABLE weather DETACH PARTITION LIST '2026-06-01'` | hide the partition from new queries and keep its files |
+| `ALTER TABLE weather ATTACH PARTITION LIST '2026-06-01'` | make the detached partition visible to new queries |
+| `ALTER TABLE weather DROP DETACHED PARTITION LIST '2026-06-01'` | delete the detached partition |
+| `TRUNCATE TABLE weather` | every attached row goes, the table stays |
+| `DROP TABLE weather` | the table goes |
+
+What each statement answers is in [section 14.1](#141-statements).
 
 `ADD COLUMN IF NOT EXISTS`, `DROP COLUMN IF EXISTS` and `DROP TABLE IF EXISTS` turn the error into a no-op. The
 designated timestamp can be neither renamed nor dropped. A `DEDUP` key and a table's last column cannot be dropped; a `DEDUP` key can be renamed.
 `DROP PARTITION WHERE` takes a test on the designated timestamp only.
+
+`DETACH`, `ATTACH` and `DROP DETACHED` apply to partitioned tables; a table with `PARTITION BY NONE` refuses them.
+Each applies its whole list in one transaction. A name that is not a partition name of the table's unit is refused.
+A valid name is skipped and not counted when no partition of that name is in the state the statement needs: attached
+for `DETACH`, detached for `ATTACH` and `DROP DETACHED`. A partition that does not exist is skipped the same way, and
+the statement does not fail. What a detached partition means for writes, backups, open queries, TTL, row changes and
+column changes is in [cdb §7.2](cdb.md#72-remove-data-yourself).
+
+`DETACH`, `ATTACH` and `DROP DETACHED PARTITION` are not in release v1.1.0. They are in cdb
+[built from the sources](cdb.md#21-get-cdb).
 
 cdb has no `CREATE TABLE … AS SELECT`. Create the table, then fill it with `INSERT INTO … SELECT`.
 
@@ -726,8 +741,24 @@ that needs no SQL: line protocol, in [cdb](cdb.md).
 | `SHOW TABLES` | the table names |
 | `SHOW COLUMNS FROM weather` | one row per column: name, type, whether it is the designated timestamp or a `DEDUP` key |
 | `SHOW CREATE TABLE weather` | the `CREATE TABLE` statement that rebuilds the table |
-| `SHOW PARTITIONS FROM weather` | one row per partition: name, first and last timestamp, rows, size on disk |
+| `SHOW PARTITIONS FROM weather` | one row per partition, attached and detached, oldest first; its columns are below |
 | `SHOW WAL`, `SHOW WAL FROM weather` | the state of each table's write log |
+
+`SHOW PARTITIONS` and `table_partitions` answer these columns:
+
+| Column | Type | Holds |
+|---|---|---|
+| `index` | `LONG` | the row's position in the list, from 0 |
+| `partitionBy` | `SYMBOL` | the table's `PARTITION BY` unit, as `DAY` |
+| `name` | `VARCHAR` | the partition's name, as in [section 11.2](#112-partitions-and-ttl) |
+| `minTimestamp`, `maxTimestamp` | `TIMESTAMP` | the first and last designated timestamp of its rows |
+| `numRows` | `LONG` | its rows |
+| `diskSize` | `LONG` | the bytes of its column files |
+| `active` | `BOOLEAN` | `true` for the newest attached partition only; a detached partition is never active |
+| `tableName` | `VARCHAR` | the table's name |
+| `state` | `SYMBOL` | `attached`, or `detached` for a partition hidden from new queries |
+
+`tableName` and `state` are not in release v1.1.0. They are in cdb [built from the sources](cdb.md#21-get-cdb).
 
 The same facts come as table functions, which you can filter, join and sort like any table:
 
@@ -746,7 +777,7 @@ weather     ts                   DAY
 | `tables()`, `show_tables()` | one row per table |
 | `table_columns('weather')`, `show_columns('weather')` | the columns of a table |
 | `show_create_table('weather')` | the `CREATE TABLE` statement that rebuilds the table |
-| `table_partitions('weather')` | the partitions of a table |
+| `table_partitions('weather')` | the rows of `SHOW PARTITIONS FROM weather` |
 | `wal_tables()`, `show_wal()`, `show_wal('weather')`, `wal_apply_stats()` | the write log's state and counters |
 | `long_sequence(n)` | the numbers 1 to `n` in a column `x` |
 
@@ -801,7 +832,8 @@ proof that the time filter skips the other partitions. A change explains itself 
 ### 13.3 BACKUP
 
 `BACKUP TO '/absolute/folder'` copies every table into a new folder and answers the number of tables copied. The
-folder must not exist yet. Restoring is a server task, in [cdb](cdb.md).
+folder must not exist yet. Restoring is a server task, in [cdb](cdb.md). What a backup keeps of detached partitions
+is in [cdb §7.2](cdb.md#72-remove-data-yourself).
 
 ## 14. Reference
 
@@ -810,17 +842,24 @@ folder must not exist yet. Restoring is a server task, in [cdb](cdb.md).
 | Statement | Answers |
 |---|---|
 | `SELECT …`, `WITH …`, a set operation, a bare table name | rows |
-| `CREATE TABLE` | nothing |
-| `ALTER TABLE … ADD COLUMN` \| `DROP COLUMN` \| `RENAME COLUMN` \| `SET TTL` | nothing |
+| `CREATE TABLE` | zero |
+| `ALTER TABLE … ADD COLUMN` \| `DROP COLUMN` \| `RENAME COLUMN` \| `SET TTL` | zero |
 | `ALTER TABLE … DROP PARTITION LIST` \| `WHERE` | the partitions dropped |
-| `DROP TABLE`, `TRUNCATE TABLE` | nothing |
+| `ALTER TABLE … DETACH PARTITION LIST` \| `ATTACH PARTITION LIST` \| `DROP DETACHED PARTITION LIST` | the partitions detached, attached or dropped; skipped names are not counted |
+| `DROP TABLE` | zero |
+| `TRUNCATE TABLE` | the attached rows removed |
 | `INSERT` | the rows written |
 | `UPDATE`, `DELETE` | the rows changed or removed |
 | `SHOW TABLES` \| `COLUMNS` \| `CREATE TABLE` \| `PARTITIONS` \| `WAL` | rows |
 | `BACKUP [DATABASE] TO 'folder'` | the tables copied |
 | `EXPLAIN <statement>` | one `QUERY PLAN` row per line of the plan; the statement does not run |
 
-One statement per request; over the PostgreSQL wire, a simple query is split on `;` first. The PostgreSQL wire also
+The embedded API answers each count above. HTTP answers the same counts as `{"dml":"OK","updated":n}`, with one
+exception: `CREATE TABLE` answers `{"ddl":"OK"}`. On the PostgreSQL wire only `INSERT`, `UPDATE` and `DELETE`
+carry their count in the command tag. `CREATE`, `ALTER`, `DROP` and `TRUNCATE` answer a tag such as `ALTER TABLE`,
+and `BACKUP` answers the tag `BACKUP` alone.
+
+Each request takes one statement. The PostgreSQL wire splits a simple query on `;` first. The PostgreSQL wire also
 answers a few statements itself, before cdb's SQL sees them, so they work only there: `SELECT version()` answers
 `PostgreSQL 12.3, compiled by cdb <version>, 64-bit`, `SELECT current_schema()` answers `public`, and `SET`,
 `RESET`, `SHOW <setting>`, `BEGIN`, `COMMIT` and `ROLLBACK` are accepted for drivers. A refusal reads `cannot <do something> [name=value, …]`, and a parse error gives the
@@ -868,6 +907,8 @@ alter_table    ::= "ALTER" "TABLE" name ( "SET" "TTL" number word
                                         | "ADD" [ "COLUMN" ] [ "IF" "NOT" "EXISTS" ] column_spec
                                                    { "," [ "IF" "NOT" "EXISTS" ] column_spec }
                                         | "DROP" "PARTITION" ( "LIST" string { "," string } | "WHERE" expr )
+                                        | ( "DETACH" | "ATTACH" | "DROP" "DETACHED" ) "PARTITION"
+                                                   "LIST" string { "," string }
                                         | "DROP" "COLUMN" [ "IF" "EXISTS" ] name
                                         | "RENAME" "COLUMN" name "TO" name )
 drop_table     ::= "DROP" "TABLE" [ "IF" "EXISTS" ] name
@@ -973,14 +1014,14 @@ From tightest to loosest. Brackets override the order.
 | `substring(s, start, n)` | `n` characters from position `start`, counted from 1 | `substring('weather', 2, 3)`: `eat` |
 | `replace(s, old, new)` | every `old` swapped for `new` | `replace('aaa', 'a', 'bb')`: `bbbbbb` |
 | `concat(a, b, …)` | all arguments as one text, of any type | `concat('x', 1, 2.5, true)`: `x12.5true` |
-| `json_extract(j, path)` | the value at `path` as `VARCHAR`: a string's text, any other value's JSON text; `NULL` for JSON `null`, a path that names nothing, or a text that is not JSON | `json_extract('{"a":{"b":[1,"x"]}}', '.a.b[1]')`: `x` |
+| `json_extract(j, path)` | the value at `path` as `VARCHAR`, decoded for strings and as JSON text for other values. Returns `NULL` for JSON `null`, a missing path, or malformed input encountered before it has read the value | `json_extract('{"a":{"b":[1,"x"]}}', '.a.b[1]')`: `x` |
 | `j ->> key` | `json_extract` of one step: `key` a member's name, or a whole number for an array's element | `'{"s":"ok"}' ->> 's'`: `ok` |
 | `j -> key` | the value at one step as `JSON`, a string with its quotes | `'{"s":"ok"}' -> 's'`: `"ok"` |
 | `json_exists(j, path)` | `true` when `path` names a value, JSON `null` included | `json_exists('{"n":null}', '.n')`: `true` |
 | `now()`, `hour`, `date_trunc`, `timestamp_floor`, `dateadd`, `datediff`, `to_str` | time: [section 10.3](#103-time-functions) | |
 | `rnd_double()`, `rnd_symbol(a, b, …)`, `timestamp_sequence(start, step)` | practice data: [section 13.1](#131-show-and-the-catalogue-functions) | |
 
-A JSON path is the one QuestDB's `json_extract` takes: `.name` for a member, `["name"]` for a member whose name
+A JSON path uses `.name` for a member, `["name"]` for a member whose name
 holds a dot, a bracket or an escape, `[n]` for an array's element from 0, after an optional `$`. A member that occurs
 twice answers its first value. The JSON functions take any text, so they also read JSON kept in a `VARCHAR`; the
 path is a constant. Each row's text is read once, from the start to the value, and nothing past it.
@@ -1000,6 +1041,14 @@ path is a constant. Each row's text is read once, from the start to the value, a
 | `percentile_disc(x, p)` | the same, answered with a value that occurs |
 | `approx_percentile(x, p)`, `approx_percentile(x, p, precision)` | a percentile; exact over a `DOUBLE` column |
 | `approx_median(x)` | the middle value |
+| `stddev(x)`, `stddev_samp(x)` | sample standard deviation |
+| `stddev_pop(x)` | population standard deviation |
+| `variance(x)`, `var_samp(x)` | sample variance |
+| `var_pop(x)` | population variance |
+
+Variance and standard deviation take `LONG` or `DOUBLE` and return `DOUBLE`. They skip `NULL` inputs. Sample
+statistics return `NULL` below two values. Population statistics return `NULL` for no values and zero for one finite
+value. These six functions are not in release v1.1.0. They are in cdb [built from the sources](cdb.md#21-get-cdb).
 
 `DISTINCT` inside an aggregate works for `count` only.
 

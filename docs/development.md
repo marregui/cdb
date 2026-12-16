@@ -1,6 +1,6 @@
 # Developing cdb
 
-![cdb's write path, from a client's rows to the column files](images/cdb-write-path.svg)
+![A local build makes a snapshot jar; a version tag makes a release of the jar and its checksums](images/dev-build.svg)
 
 ## In one paragraph
 
@@ -20,7 +20,7 @@ at runtime. Read [cdb internals](modules/cdb.md) first for how the engine is bui
 
 | Task | What it does |
 |---|---|
-| `./gradlew build` | compiles with `-Xlint:all -Werror`, runs Checkstyle, the tests and `testPageReuse`, and builds the jar |
+| `./gradlew build` | compiles with `-Xlint:all,-serial -Werror`, runs Checkstyle, the tests and `testPageReuse`, and builds the jar |
 | `./gradlew test` | the test suite |
 | `./gradlew testPageReuse` | the page-borrowing operators' tests with `Page`'s assertions off, so lent pages are refilled |
 | `./gradlew check` | Checkstyle, `test` and `testPageReuse` |
@@ -103,6 +103,7 @@ every overlap and every clipped text.
 | `cdb-` | [cdb](cdb.md) |
 | `sql-` | [cdb SQL](cdb-sql.md) |
 | `mod-cdb-` | [cdb internals](modules/cdb.md) |
+| `dev-` | this page |
 
 ### 5.2 Where each concept lives
 
@@ -113,7 +114,7 @@ becomes a link.
 |---|---|
 | what cdb is, when it fits, the quick start | [README](../README.md) |
 | the map of the pages and the reading paths | [docs/README.md](README.md) |
-| cdb for its user: running it, the three doors, access, storage, durability, retention, backup, limits, cdb and QuestDB, cdb inside comando | [cdb](cdb.md) |
+| cdb for its user: running it, the three doors, access, storage, durability, retention, backup, limits and embedding | [cdb](cdb.md) |
 | cdb's SQL: statements, grammar, types and functions | [cdb SQL](cdb-sql.md) |
 | the engine's internals: packages, a query's path, a commit's path, threads, the server, dependencies, tests | [cdb internals](modules/cdb.md) |
 | prerequisites, Gradle tasks, CI, release, the coding standard, these rules, the pictures | this page |

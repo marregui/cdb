@@ -7,19 +7,18 @@ import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 
 /**
- * The result type of every scalar function, operator and aggregate, as QuestDB types them ({@code count} LONG,
- * {@code sum} of LONG LONG, {@code avg} DOUBLE, {@code dateadd} TIMESTAMP and so on): the planner's one source of
- * types, which the functions and aggregates follow.
+ * The result types of scalar functions, operators and aggregates. For example, {@code count} and {@code sum} of
+ * LONG return LONG, {@code avg} returns DOUBLE and {@code dateadd} returns TIMESTAMP.
  *
- * <p>QuestDB's INT, SHORT and BYTE results are LONG here, its CHAR and STRING results VARCHAR (the types of
- * {@link CdbType}). A window call is typed by {@link #windowType}: QuestDB types an aggregate with {@code OVER} apart
- * from the same aggregate in a {@code GROUP BY} ({@code sum(x) OVER ()} is DOUBLE, {@code sum(x)} LONG).
+ * <p>{@link #windowType} handles calls with {@code OVER}. For a LONG {@code x}, {@code sum(x) OVER ()} returns
+ * DOUBLE and the plain aggregate {@code sum(x)} returns LONG.
  */
 public final class Signatures {
 
     private static final Set<String> AGGREGATES = Set.of(
             "count", "count_distinct", "count_if", "sum", "avg", "min", "max", "first", "last",
-            "approx_percentile", "approx_median", "percentile_disc", "percentile_cont"
+            "approx_percentile", "approx_median", "percentile_disc", "percentile_cont",
+            "stddev", "stddev_samp", "stddev_pop", "variance", "var_samp", "var_pop"
     );
     private static final Set<String> COMPARISONS = Set.of("=", "!=", "<", "<=", ">", ">=");
     private static final Set<String> WINDOW_ONLY = Set.of("lag", "lead", "row_number", "first_value", "last_value");
@@ -53,7 +52,8 @@ public final class Signatures {
             case "case" -> caseOf(function, args);
             case "count", "count_distinct" -> CdbType.LONG;
             case "sum" -> numeric(function, args, 1);
-            case "avg", "approx_median" -> numericTo(function, args, CdbType.DOUBLE);
+            case "avg", "approx_median", "stddev", "stddev_samp", "stddev_pop", "variance", "var_samp", "var_pop"
+                    -> numericTo(function, args, CdbType.DOUBLE);
             case "min", "max" -> minMax(function, args);
             case "first", "last" -> unary(function, args, null);
             case "approx_percentile" -> approxPercentile(function, args);

@@ -16,8 +16,8 @@ A scan of 100,000,000 rows therefore allocated about 98,000 pages. jfrq-live win
 177, the benchmark table of 1e8 rows, three symbols) recorded 0.6 to 15.8 GB/s of allocation per query and about 4 GB
 for one keyed aggregate (`select sym, count(), avg(price) from t`), 60 % of it in `TextColumn.ensure` growing a new
 page's SYMBOL arrays from 16 values to 1,024. The CPU samples of that query: `Arrays.fill` in `AggTable.add` 26 %,
-`Version.read` 22 % (one `MemorySegment.get` per value), `setSymbol` 31 %. QuestDB 10.1.0 on the same rows allocated
-under 7 MB/s. Miguel, 2026-11-17: opt-in page reuse, through `Cursor.borrow()`.
+`Version.read` 22 % (one `MemorySegment.get` per value), `setSymbol` 31 %. Miguel chose opt-in page reuse through
+`Cursor.borrow()` on 2026-11-17.
 
 ## 2. Decision
 

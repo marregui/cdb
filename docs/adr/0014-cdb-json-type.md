@@ -10,8 +10,7 @@ comando's record 188.
 
 comando's frontear packet log ([comando's record 187](https://github.com/marregui/comando/blob/main/docs/adr/0187-frontear-lab-node-per-instance.md)) keeps each MQTT payload in the
 machine's cdb, table `frontear_packet`. The payloads are JSON: presence documents of a few KB every few seconds per
-instance, questions and replies. cdb had six column types and no JSON function. QuestDB, whose SQL cdb follows, has
-`json_extract(varchar, path)` over plain `VARCHAR` and no JSON type. Miguel, 2026-11-21: "achieve the json type and
+instance, questions and replies. cdb had six column types and no JSON function. Miguel, 2026-11-21: "achieve the json type and
 have it fully tested and measured … optimised, with no leaks, no unnecessary fluff, making json an integral type of
 cdb."
 
@@ -24,7 +23,7 @@ cdb."
 | the check | every non-NULL value is one JSON text (RFC 8259, any top-level value). `DefaultWriter.putText` checks it, the one door of SQL writes, line-protocol writes and log replay; a refused value drops its row and fails the statement or the line (`refuse invalid JSON [table=…, column=…, at=…]`). `CAST(x AS JSON)` checks too |
 | comparison | as text: `=`, `ORDER BY`, `GROUP BY`, `DISTINCT`, dedup keys compare the bytes |
 | reading | `json_extract(j, path)` and `j ->> key`: VARCHAR, a string's decoded text, any other value's JSON text as stored, NULL for JSON `null`, a missing path or a text that is not JSON up to the value; `j -> key`: the value's JSON text as JSON; `json_exists(j, path)`: BOOLEAN. They take any text, so JSON in a `VARCHAR` reads the same |
-| paths | QuestDB's: `.name`, `["name"]`, `[n]`, after an optional `$`; constant per query, compiled once (`JsonPath`) |
+| paths | `.name`, `["name"]`, `[n]`, after an optional `$`. Paths are constant per query and compiled once by `JsonPath` |
 | operators | `->` and `->>` bind as `||`: left to right, below `+ -`, above the comparisons (PostgreSQL's order) |
 | PostgreSQL wire | RowDescription type OID 114 (`json`); the value's text; a `json` parameter binds as text |
 | ILP | a string or symbol field fills an existing `JSON` column; a new column from a string field is `VARCHAR`, as before |
@@ -65,11 +64,11 @@ constants; the heap after GC moved from 11.2 MB to 11.4 MB, class metadata.
 |---|---|
 | a binary form (jsonb) | parsing is 1.6 GB/s on the documents the first user writes; a binary form doubles the write path and the storage. Taken up when a measurement shows the scan dominates a query that matters |
 | a tree (DOM) per value | allocates per row on the hot path; the scan answers in place |
-| no type, functions over `VARCHAR` only (QuestDB's way) | no check at write, so bad payloads surface as NULLs at read; no type for clients to render |
+| functions over `VARCHAR` only | bad payloads surface as NULLs at read time and clients receive a text type |
 
 ## 5. Later
 
 | Item | Condition |
 |---|---|
 | paths promoted to indexed virtual columns per partition | a query on the packet log that scans too long |
-| a typed third argument to `json_extract` (QuestDB's `::double` form) | a caller that needs it; `::DOUBLE` on the answer does the same |
+| a typed third argument to `json_extract` | a caller that needs it. A cast on the answer covers current use |

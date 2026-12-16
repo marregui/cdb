@@ -133,7 +133,9 @@ final class Listings {
             new Field("maxTimestamp", CdbType.TIMESTAMP),
             new Field("numRows", CdbType.LONG),
             new Field("diskSize", CdbType.LONG),
-            new Field("active", CdbType.BOOLEAN)
+            new Field("active", CdbType.BOOLEAN),
+            new Field("tableName", CdbType.VARCHAR),
+            new Field("state", CdbType.SYMBOL)
     );
 
     /** {@code SHOW WAL}: the columns of {@code wal_tables()}, then the commits and rows its table has queued. */
@@ -285,13 +287,14 @@ final class Listings {
 
     /**
      * {@code SHOW PARTITIONS FROM table}: one row per partition, oldest first, {@code index} its position from 0;
-     * {@code active} marks the newest, which takes writes.
+     * {@code active} marks the newest attached partition.
      */
     static Cursor tablePartitions(final Store store, final String table) {
-        final TableDef def = existing(store, table);
+        final Store.PartitionListing listing = store.partitionListing(table);
+        final TableDef def = listing.def();
         final PageBuilder rows = new PageBuilder(TABLE_PARTITIONS);
         long index = 0;
-        for (final PartitionInfo partition : store.partitions(def.name())) {
+        for (final PartitionInfo partition : listing.partitions()) {
             rows.integer(0, index++);
             rows.text(1, def.partitionBy().name());
             rows.text(2, partition.name());
@@ -300,6 +303,8 @@ final class Listings {
             rows.integer(5, partition.rows());
             rows.integer(6, partition.diskBytes());
             rows.bool(7, partition.active());
+            rows.text(8, def.name());
+            rows.text(9, partition.detached() ? "detached" : "attached");
             rows.endRow();
         }
         return new PagesCursor(TABLE_PARTITIONS, rows.finish());

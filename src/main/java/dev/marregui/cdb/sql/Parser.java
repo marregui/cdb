@@ -6,6 +6,7 @@ import java.util.Locale;
 import java.util.Set;
 
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.store.PartitionAction;
 
 /**
  * Parses one SQL statement into its {@link Ast}, by recursive descent over the tokens of {@link Lexer}.
@@ -14,17 +15,17 @@ import dev.marregui.cdb.CdbException;
  * taken as a column, table or alias unless it is double-quoted, and is taken as a function name only when a
  * parenthesis follows it. Operator precedence, loosest first: {@code OR}, {@code AND}, {@code NOT}, the comparisons
  * with {@code IN}, {@code BETWEEN}, {@code LIKE}, {@code ILIKE} and {@code IS}, {@code ||}, {@code + -},
- * {@code * / %}, unary {@code -}, {@code ::}. Where QuestDB and Postgres meet, the result follows them:
+ * {@code * / %}, unary {@code -}, {@code ::}. The parser also applies these rules:
  * <ul>
  *   <li>An {@code ORDER BY} or {@code LIMIT} after the last operand of {@code UNION}, {@code EXCEPT} or
  *   {@code INTERSECT} orders or limits the whole set operation; an operand that needs its own is parenthesised.
  *   {@code INTERSECT} binds tighter than {@code UNION} and {@code EXCEPT}.</li>
  *   <li>A statement or set operand that is a table name or a table function alone ({@code t LIMIT 5},
  *   {@code tables()}) is {@code SELECT * FROM} it.</li>
- *   <li>{@code x IN 'text'} without parentheses is QuestDB's interval form: an {@link Ast.In} with that one value.</li>
+ *   <li>{@code x IN 'text'} without parentheses is the interval form: an {@link Ast.In} with that one value.</li>
  *   <li>A minus sign directly before a number is part of the literal ({@code -5} is {@code Literal(-5)}), unless a
  *   {@code ::} follows the number, which binds tighter.</li>
- *   <li>A single-quoted from item, {@code FROM 'trades'}, is a table name, as QuestDB reads it.</li>
+ *   <li>A single-quoted from item, {@code FROM 'trades'}, is a table name.</li>
  *   <li>A from item's designated-timestamp clause, {@code (SELECT …) timestamp(ts)}, is read and dropped: the tree
  *   has no place for it.</li>
  * </ul>
@@ -535,10 +536,19 @@ public final class Parser {
         return new Ast.Insert(table, columns, List.copyOf(rows), null, pos);
     }
 
+    private Ast.DropPartition partitionNames(final String table, final int pos, final PartitionAction action) {
+        expectWord("list");
+        final List<String> names = new ArrayList<>();
+        do {
+            names.add(expect(Lexer.Kind.STRING, "partition name").text());
+        } while (acceptSymbol(","));
+        return new Ast.DropPartition(table, List.copyOf(names), null, pos, action);
+    }
+
     /**
-     * QuestDB's form: one optional {@code COLUMN} after {@code ADD}, an optional {@code IF NOT EXISTS} per column;
-     * {@code DROP PARTITION} takes {@code LIST} and the partition names as strings, or {@code WHERE} and a condition;
-     * {@code DROP COLUMN} and {@code RENAME COLUMN} take one column each, {@code COLUMN} required.
+     * ADD accepts one optional {@code COLUMN} and an optional {@code IF NOT EXISTS} per column.
+     * Partition changes take {@code LIST} and partition names as strings. DROP PARTITION also accepts {@code WHERE}.
+     * DROP COLUMN and RENAME COLUMN each affect one column and require the {@code COLUMN} keyword.
      */
     private Ast.Statement alterTable() {
         final int pos = expectWord("alter").start();
@@ -554,7 +564,19 @@ public final class Parser {
             expectWord("to");
             return new Ast.RenameColumn(table, from, name(), pos);
         }
+        if (acceptWord("detach")) {
+            expectWord("partition");
+            return partitionNames(table, pos, PartitionAction.DETACH);
+        }
+        if (acceptWord("attach")) {
+            expectWord("partition");
+            return partitionNames(table, pos, PartitionAction.ATTACH);
+        }
         if (acceptWord("drop")) {
+            if (acceptWord("detached")) {
+                expectWord("partition");
+                return partitionNames(table, pos, PartitionAction.DROP_DETACHED);
+            }
             if (acceptWord("column")) {
                 final boolean ifExists = acceptWord("if");
                 if (ifExists) {
@@ -568,12 +590,7 @@ public final class Parser {
             if (acceptWord("where")) {
                 return new Ast.DropPartition(table, List.of(), expression(), pos);
             }
-            expectWord("list");
-            final List<String> names = new ArrayList<>();
-            do {
-                names.add(expect(Lexer.Kind.STRING, "partition name").text());
-            } while (acceptSymbol(","));
-            return new Ast.DropPartition(table, List.copyOf(names), null, pos);
+            return partitionNames(table, pos, PartitionAction.DROP);
         }
         expectWord("add");
         acceptWord("column");

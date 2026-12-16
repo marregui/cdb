@@ -16,6 +16,11 @@ public interface TableReader extends AutoCloseable {
     /** The snapshot's partitions in time order. */
     List<PartitionReader> partitions();
 
+    /** The detached subset, available only to a backup reader. */
+    default List<PartitionReader> detachedPartitions() {
+        return List.of();
+    }
+
     /** The sum of the partitions' row counts. */
     long rowCount();
 

@@ -18,8 +18,8 @@ import dev.marregui.cdb.store.Store;
 import dev.marregui.cdb.store.StoreOptions;
 
 /**
- * comando's database: columnar, partitioned by time, the SQL its own and the kit's queries use, QuestDB's syntax and
- * results where they meet. The one public entry point of the module; only comando's {@code db.CdbAdapter} uses it.
+ * The embedded entry point for cdb, a columnar database partitioned by time. It runs SQL and accepts line-protocol
+ * writes through {@link #appender()}.
  * Thread-safe: any number of queries at once, one writer per table.
  */
 public final class Cdb implements AutoCloseable {

@@ -2,11 +2,12 @@ package dev.marregui.cdb.exec;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.plan.Plan;
+import dev.marregui.cdb.store.PartitionAction;
 import dev.marregui.cdb.store.Store;
 import dev.marregui.cdb.store.TableReader;
 import dev.marregui.cdb.store.TableWriter;
 
-/** TRUNCATE TABLE, ALTER TABLE DROP PARTITION and DROP TABLE, each one transaction of the table's writer. */
+/** Executes truncation, partition changes and table drops through the table's writer. */
 final class DropRunner {
 
     private DropRunner() {
@@ -23,8 +24,8 @@ final class DropRunner {
     }
 
     /**
-     * The number of partitions dropped: the table's partitions before the commit less those after it, which the held
-     * writer keeps any other change from touching.
+     * Returns the number of partitions affected. For DROP PARTITION, counts the decrease in attached partitions
+     * while holding the writer lease. For the other actions, uses the writer's membership change count.
      */
     static long dropPartitions(final Plan.DropPartitions drop, final Store store) {
         final long[] from = drop.fromMicros();
@@ -34,6 +35,9 @@ final class DropRunner {
                     + ", from=" + from.length + ", to=" + to.length + ']', -1);
         }
         try (TableWriter writer = store.writer(drop.table(), UpdateRunner.WAIT_MILLIS)) {
+            if (drop.action() != PartitionAction.DROP) {
+                return writer.changePartitionMembership(drop.action(), from);
+            }
             final long before = partitionCount(store, drop.table());
             for (int i = 0; i < from.length; i++) {
                 writer.dropPartitions(from[i], to[i]);

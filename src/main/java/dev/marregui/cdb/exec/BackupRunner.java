@@ -11,10 +11,13 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.plan.Plan;
+import dev.marregui.cdb.store.PartitionAction;
+import dev.marregui.cdb.store.PartitionReader;
 import dev.marregui.cdb.store.Store;
 import dev.marregui.cdb.store.TableDef;
 import dev.marregui.cdb.store.TableReader;
@@ -28,8 +31,8 @@ import dev.marregui.cdb.store.TableWriter;
  * removes the sibling and the empty folder, and a crash during the copy leaves both. Each table is copied at one
  * committed transaction, one reader's snapshot, the tables one after another (cdb has no transaction across tables);
  * writes go on meanwhile. A table a drop removes before its snapshot is taken is skipped, one created after the backup
- * listed the tables is not copied. The copy of a table is created
- * without its TTL, which its last commit sets, so no batch of the copy expires a row the source still holds. The cost
+ * listed the tables is not copied. The copy sets its TTL while the partitions are detached, then restores exactly
+ * the source's attached membership, so no batch of the copy expires a row the source still holds. The cost
  * is a rewrite of every table, O(store). The copy's commits and close make its files durable, and the rename is forced
  * into its parent folder before the answer. The folder is absolute and outside the store's root: a relative one would
  * depend on the server's working folder, and one inside the root would be read as a table at the next open.
@@ -127,7 +130,7 @@ public final class BackupRunner {
     private static long copy(final Store store, final Store copy, final String table) {
         final TableReader reader;
         try {
-            reader = store.freshReader(table);
+            reader = store.backupReader(table);
         } catch (final CdbException e) {
             if (store.def(table) == null) {
                 LOG.log(System.Logger.Level.INFO, "skipped table dropped during backup [table=" + table + ']');
@@ -149,12 +152,31 @@ public final class BackupRunner {
             }
             throw e;
         }
-        try (writer) {
+        try (reader; writer) {
+            final long ttl = def.ttlMicrosOrMonths();
+            final List<PartitionReader> detached = reader.detachedPartitions();
+            // A reattached partition can already be due for expiry. Keep every partition out of the TTL commit.
+            final List<PartitionReader> toDetach = ttl == 0L ? detached : reader.partitions();
+            final long[] detach = toDetach.stream().mapToLong(PartitionReader::lowerBound).toArray();
+            final long[] attach;
+            if (ttl != 0L) {
+                final Set<PartitionReader> archived = Set.copyOf(detached);
+                attach = toDetach.stream().filter(p -> !archived.contains(p)).mapToLong(PartitionReader::lowerBound)
+                        .toArray();
+            } else {
+                attach = null;
+            }
             final long rows = UpdateRunner.rewrite("BACKUP", def.name(), null, reader, writer, 0L,
                     (fields, timestamp) -> new Batches(writer, fields, timestamp));
-            if (def.ttlMicrosOrMonths() != 0L) {
-                writer.setTtl(def.ttlMicrosOrMonths());
+            if (detach.length > 0) {
+                writer.changePartitionMembership(PartitionAction.DETACH, detach);
+            }
+            if (attach != null) {
+                writer.setTtl(ttl);
                 writer.commit();
+                if (attach.length > 0) {
+                    writer.changePartitionMembership(PartitionAction.ATTACH, attach);
+                }
             }
             return rows;
         }

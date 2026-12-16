@@ -26,8 +26,8 @@ import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
 
 /**
- * cdb over the PostgreSQL wire (protocol 3.0), as QuestDB serves its port 8812, so pgjdbc and Grafana's PostgreSQL
- * data source query it unchanged: the protocol subset is {@link PgSession}'s. Each connection runs on a virtual thread
+ * cdb over the PostgreSQL wire (protocol 3.0), with session behaviour defined by {@link PgSession}.
+ * Each connection runs on a virtual thread
  * of its own; past {@link #MAX_CONNECTIONS} open at once, a new connection is closed unanswered. A connection that
  * has not ended its startup, its startup packet and password, within {@link #STARTUP_TIMEOUT_MILLIS} of its start,
  * however it spreads the bytes, or sends nothing for {@link #IDLE_TIMEOUT_MILLIS} once started, is closed and its

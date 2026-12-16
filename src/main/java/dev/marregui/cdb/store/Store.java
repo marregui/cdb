@@ -161,7 +161,7 @@ public final class Store implements AutoCloseable {
     /** The most columns a table has: 1,024, as {@link #MAX_TABLES}, so a client cannot grow one row without end. */
     public static final int MAX_COLUMNS = 1_024;
 
-    /** The longest table or column name, in characters: 127, as QuestDB's default limit on a name's length. */
+    /** The inherited SQL compatibility limit for table and column names, in characters. */
     public static final int MAX_NAME_LENGTH = 127;
 
     private final Path root;
@@ -396,28 +396,43 @@ public final class Store implements AutoCloseable {
         return true;
     }
 
-    /**
-     * The table's committed partitions, in time order, as of the commits answered before the call (as {@link #reader}
-     * waits for them): the last is the newest, the one that takes writes.
-     */
+    /** The committed attached partitions in time order. The newest attached partition is active. */
     public List<PartitionInfo> partitions(final String table) {
         checkOpen();
-        final TableState state = state(table);
+        return partitionListing(state(table), false).partitions();
+    }
+
+    /** The table definition and its attached and detached partitions, in time order, from one reader snapshot. */
+    public PartitionListing partitionListing(final String table) {
+        checkOpen();
+        final TableState state = tables.get(TableState.key(table));
+        if (state == null) {
+            throw new CdbException("table does not exist [table=" + table + "]", -1);
+        }
+        return partitionListing(state, true);
+    }
+
+    private PartitionListing partitionListing(final TableState state, final boolean includeDetached) {
         awaitFresh(state, readLagMillis());
-        final TableState.Snapshot snapshot = state.acquire();
+        final TableState.Snapshot snapshot = state.acquire(includeDetached);
         try {
             final PartitionBy partitionBy = snapshot.def().partitionBy();
-            final List<Version> versions = snapshot.partitions();
+            final List<Version> attached = snapshot.partitions();
+            final List<Version> versions = includeDetached ? snapshot.orderedVersions() : attached;
+            final Set<Version> detached = includeDetached ? Set.copyOf(snapshot.detached()) : Set.of();
+            final Version active = attached.isEmpty() ? null : attached.getLast();
             final List<PartitionInfo> out = new ArrayList<>(versions.size());
-            for (int i = 0; i < versions.size(); i++) {
-                final Version v = versions.get(i);
+            for (final Version v : versions) {
                 out.add(new PartitionInfo(TableFiles.partitionName(v.lowerBound(), partitionBy), v.minTimestamp(),
-                        v.maxTimestamp(), v.rowCount(), v.mappedBytes(), i == versions.size() - 1));
+                        v.maxTimestamp(), v.rowCount(), v.mappedBytes(), v == active, detached.contains(v)));
             }
-            return out;
+            return new PartitionListing(snapshot.def(), out);
         } finally {
-            state.release(snapshot);
+            state.release(snapshot, includeDetached);
         }
+    }
+
+    public record PartitionListing(TableDef def, List<PartitionInfo> partitions) {
     }
 
     /**
@@ -443,6 +458,15 @@ public final class Store implements AutoCloseable {
      * or a backup's, which reads each table's own definition.
      */
     public TableReader freshReader(final String table) {
+        return freshReader(table, false);
+    }
+
+    /** A single fresh snapshot of both attached and detached rows for backup and restore. */
+    public TableReader backupReader(final String table) {
+        return freshReader(table, true);
+    }
+
+    private TableReader freshReader(final String table, final boolean includeDetached) {
         checkOpen();
         final TableState state = state(table);
         state.applyLock.lock();
@@ -455,7 +479,7 @@ public final class Store implements AutoCloseable {
         } finally {
             state.applyLock.unlock();
         }
-        return new DefaultReader(state, state.acquire());
+        return new DefaultReader(state, state.acquire(includeDetached), includeDetached);
     }
 
     /**
@@ -952,22 +976,27 @@ public final class Store implements AutoCloseable {
         final Wal wal = Wal.open(dir);
         final TableState state = new TableState(dir, def, txn.symbolBytes(), wal, store.mappings);
         final List<Version> versions = new ArrayList<>(txn.partitions().size());
+        final List<Version> detached = new ArrayList<>();
         try {
             for (final TableFiles.Entry entry : txn.partitions()) {
                 final Path partition = dir.resolve(entry.folder());
                 TableFiles.checkName(entry.folder(), "partition");
                 cutToCommitted(partition, def, entry.rows());
-                versions.add(Version.open(partition, def, entry.rows(), state.symbols(), entry.columns(),
+                final List<Version> target = entry.detached() ? detached : versions;
+                target.add(Version.open(partition, def, entry.rows(), state.symbols(), entry.columns(),
                         state.mappings));
             }
         } catch (final RuntimeException e) {
             for (final Version v : versions) {
                 v.unmap();
             }
+            for (final Version v : detached) {
+                v.unmap();
+            }
             wal.close();
             throw e;
         }
-        state.init(new TableState.Snapshot(txn.number(), def, versions));
+        state.init(new TableState.Snapshot(txn.number(), def, versions, detached));
         try {
             replay(store, state, wal.scan(txn.number(), def));
         } catch (final IOException | RuntimeException e) {

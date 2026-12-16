@@ -1,8 +1,8 @@
 package dev.marregui.cdb;
 
 /**
- * Rows written as QuestDB's line protocol writes them: a table, its symbols and fields by name, then the row's
- * timestamp. A table or column not there yet is created, as ILP creates it (a new table: designated timestamp
+ * Writes a row as a table name, its symbols and fields by name, and a timestamp.
+ * A missing table or column is created (a new table has a designated timestamp
  * {@code timestamp}, partitioned by DAY; a symbol column SYMBOL, a string field VARCHAR, an integer LONG, a float
  * DOUBLE, a boolean BOOLEAN). Rows are visible to readers after {@link #flush()}, which commits every table touched.
  * One appender per thread; not thread-safe.

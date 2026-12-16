@@ -2,7 +2,7 @@
 checkstyle = "14.3.0"
 # the coverage report (`./gradlew test jacocoTestReport`); not part of `build`
 jacoco = "0.8.16"
-# the pgjdbc Cosa runs against QuestDB; cdb's pg-wire tests connect with it
+# the PostgreSQL JDBC driver cdb's pg-wire tests connect with
 postgresql-cosa = "42.7.13"
 annotations = "26.1.0"
 junit = "6.1.3"

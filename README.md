@@ -2,12 +2,11 @@
 
 ![cdb: clients reach three doors, and the data lives in one folder of column files](docs/images/cdb-overview.svg)
 
-cdb is a small columnar database for data that carries a timestamp: measurements, events, a log of what happened
-when. Each table is a folder of time partitions with one file per column, so a question about one day reads only that
-day's files. You reach it three ways: SQL over HTTP (`GET /exec`), rows as line protocol over HTTP (`POST /write`) and
-the PostgreSQL wire. It speaks QuestDB's formats, so clients made for QuestDB or PostgreSQL connect unchanged. It is
-one Java process on the JDK alone. cdb was extracted from [comando](https://github.com/marregui/comando), which embeds
-it as a library.
+cdb is a small columnar database for timestamped measurements and events. It stores columns in separate files
+within each partition. A query for one day can skip the other days' partitions on a table partitioned by day.
+cdb runs in one Java process on the JDK alone. It serves SQL over HTTP (`GET /exec`), accepts line protocol over
+HTTP (`POST /write`) and supports PostgreSQL wire clients such as `psql` and pgjdbc.
+[comando](https://github.com/marregui/comando) embeds it as a library.
 
 ## When it fits
 
@@ -16,7 +15,7 @@ it as a library.
 | every row carries a timestamp and rows arrive roughly in time order | rows are found by an id and updated in place all day |
 | your questions are about time: the last hour, per day, the latest per device | you need a transaction that spans statements or tables |
 | you want one process and one folder, with nothing to install but a JDK | you need users and grants finer than "owner" and "reader" |
-| a QuestDB or PostgreSQL client must connect to it | you need more than one machine |
+| your clients use HTTP or the PostgreSQL wire | you need data types outside [cdb's types](docs/cdb-sql.md#144-types-and-casts) or a store distributed across machines |
 
 ## Quick start
 
@@ -28,8 +27,9 @@ curl -LO https://github.com/marregui/cdb/releases/download/v1.1.0/cdb-1.1.0.jar
 java -cp cdb-1.1.0.jar dev.marregui.cdb.CdbServe data 9100 --pg-port 8813
 ```
 
-`CdbServe` takes the data folder (made if absent), the HTTP port and, with `--pg-port`, the PostgreSQL port. It
-listens on `127.0.0.1` until you stop it. From another shell, write a row and read it back:
+`CdbServe` takes the data folder (made if absent), the HTTP port and, with `--pg-port`, the PostgreSQL port. When
+another process already holds a port, choose free ones. It listens on `127.0.0.1` until you stop it. From another
+shell, write a row and read it back:
 
 ```sh
 curl --data-binary 'weather,city=Oslo temp=3.5' http://127.0.0.1:9100/write
@@ -48,11 +48,14 @@ Or connect with `psql`. Without `--auth-dir` any user name is accepted, the data
 is asked:
 
 ```sh
-psql -h 127.0.0.1 -p 8813 -U admin -d qdb -c 'SELECT * FROM weather'
+psql -h 127.0.0.1 -p 8813 -U admin -d cdb -c 'SELECT * FROM weather'
 ```
 
 The other options (`--bind`, `--auth-dir`, `--log-force-ms`, `--read-max-lag-ms`, `--query-threads`, `--restore`)
 are in [the guide](docs/cdb.md).
+
+Build a jar from this checkout with `./gradlew jar` to use partition detach, attach and detached drop, or the
+standard deviation and variance aggregates.
 
 ## Documentation
 

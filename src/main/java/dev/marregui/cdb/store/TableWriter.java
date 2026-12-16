@@ -64,6 +64,15 @@ public interface TableWriter extends AutoCloseable {
      */
     void dropPartitions(long fromMicros, long toMicros);
 
+    /**
+     * Commits a change to the named partitions, identified by their exact lower bounds. Only matching source
+     * partitions move or drop. Returns the number changed. The writer must have no other pending changes.
+     * If the checkpoint's durability is in doubt, the new snapshot is published and further commits are refused.
+     */
+    default long changePartitionMembership(final PartitionAction action, final long[] startsMicros) {
+        throw new UnsupportedOperationException("partition membership changes are unsupported");
+    }
+
     /** Publishes every pending change as one transaction. */
     void commit();
 

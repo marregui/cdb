@@ -7,8 +7,8 @@ import java.util.List;
  * A table's definition: its columns in order, the index of its designated timestamp column, its partitioning, the
  * upsert keys of its dedup (empty when it has none; the designated timestamp is always one of them when present) and
  * its retention ({@code ttlMicrosOrMonths}: 0 for none, a positive span in microseconds, or a negative count of
- * calendar months, as QuestDB's {@code ttlHoursOrMonths}; a partition goes once its end lies the TTL before the newest
- * row or now, whichever is earlier).
+ * calendar months). An attached partition expires when its end falls before the TTL cutoff. A newest timestamp
+ * in the future makes the cutoff count back from the current time.
  */
 public record TableDef(
         String name,
@@ -25,7 +25,7 @@ public record TableDef(
         dedupKeys = List.copyOf(dedupKeys);
     }
 
-    /** The index of the column named {@code column}, matched without regard to case as QuestDB does; -1 when none. */
+    /** The index of the column named {@code column}, matched without regard to case. Returns -1 if absent. */
     public int columnIndex(final String column) {
         for (int i = 0; i < columns.size(); i++) {
             if (columns.get(i).name().equalsIgnoreCase(column)) {

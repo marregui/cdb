@@ -23,12 +23,12 @@ import dev.marregui.cdb.store.TableDef;
  * Turns a parsed statement into a {@link Plan}: names resolved against the store's tables (without regard to case),
  * types checked through {@link Signatures}, table functions' fields from
  * {@link dev.marregui.cdb.catalog.Catalog#fields}, the designated-timestamp filter turned into the
- * scan's partition bounds, output names as QuestDB names them ({@code count()}, {@code sum(x)}, {@code x + 1} for an
- * unnamed expression, read live from QuestDB).
+ * scan's partition bounds, and output names inferred for expressions without an alias,
+ * such as {@code count()}, {@code sum(x)} and {@code x + 1}.
  */
 public final class Planner {
 
-    /** The one column of an EXPLAIN's result, as QuestDB names it. */
+    /** The single output column of EXPLAIN. */
     private static final String EXPLAIN_COLUMN = "QUERY PLAN";
 
     private final Function<String, TableDef> tables;
@@ -100,9 +100,9 @@ public final class Planner {
     }
 
     /**
-     * A statement's plan and the column of its result that holds the designated timestamp, the one QuestDB's
-     * {@code /exec} names as {@code "timestamp"}: a query's top relation's, -1 for a query without one and for every
-     * other statement.
+     * A statement's plan and its result's designated timestamp column. The index is returned as
+     * {@code "timestamp"} by {@code /exec}, and is -1 when the query's top relation has no designated timestamp
+     * or the statement is not a query.
      */
     public record Planned(Plan plan, int timestamp) {
     }

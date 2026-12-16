@@ -482,7 +482,8 @@ class StoreDropTest {
             assertThat(partitions).extracting(PartitionInfo::active).containsExactly(false, true);
             // two LONG columns, eight bytes per row each
             assertThat(partitions).extracting(PartitionInfo::diskBytes).containsExactly(32L, 48L);
-            assertThatThrownBy(() -> store.partitions("other")).isInstanceOf(CdbException.class);
+            assertThatThrownBy(() -> store.partitions("other")).isInstanceOf(CdbException.class)
+                    .hasMessage("refuse unknown table [table=other]");
         }
     }
 

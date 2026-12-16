@@ -116,11 +116,12 @@ val testPageReuse = tasks.register<Test>("testPageReuse") {
 }
 tasks.named("check") { dependsOn(testPageReuse) }
 
-// ./gradlew serve -Proot=<folder> -Pport=9100 [-PpgPort=8813] [-Pbind=0.0.0.0]: the shadow server beside QuestDB;
-// pgPort adds the PostgreSQL wire, bind is the address of both (127.0.0.1 unless set)
+// ./gradlew serve -Proot=<folder> -Pport=9100 [-PpgPort=8813] [-Pbind=<address>]: a cdb server from the sources;
+// pgPort adds the PostgreSQL wire, bind is the address of both (127.0.0.1 unless set; with no --auth-dir passed,
+// CdbServe refuses a non-loopback address); the default root is the folder comando opens for a cdb connection
 tasks.register<JavaExec>("serve") {
     group = "application"
-    description = "Serves a cdb folder over QuestDB's /exec and /write, and the PostgreSQL wire when -PpgPort is set"
+    description = "Serves a cdb folder over HTTP (/exec, /write), and the PostgreSQL wire when -PpgPort is set"
     classpath = sourceSets["main"].runtimeClasspath
     mainClass.set("dev.marregui.cdb.CdbServe")
     args(

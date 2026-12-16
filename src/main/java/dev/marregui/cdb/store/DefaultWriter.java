@@ -32,12 +32,14 @@ final class DefaultWriter implements TableWriter {
 
     private static final System.Logger LOG = System.getLogger(DefaultWriter.class.getName());
     private static final int INITIAL_ROWS = 1024;
+    private static final long[] NO_DETACHED_STARTS = new long[0];
 
     private final Store store;
     private final TableState state;
     // the applier's and the recovery's writer: writes and publishes logged commits, never logs nor checkpoints, holds
     // no lease
     private final boolean replay;
+    private long[] detachedStarts;
     // replay mode: the transaction the next commit publishes as
     private long replayTxn;
     private TableDef def;
@@ -63,7 +65,9 @@ final class DefaultWriter implements TableWriter {
         this.store = store;
         this.state = state;
         this.replay = replay;
-        this.committedDef = state.current().def();
+        final TableState.Snapshot snapshot = state.current();
+        this.detachedStarts = partitionStarts(snapshot.detached());
+        this.committedDef = snapshot.def();
         this.def = committedDef;
         this.pending = new RowBlock(def.name(), def.columns(), INITIAL_ROWS);
         this.capacity = INITIAL_ROWS;
@@ -171,6 +175,9 @@ final class DefaultWriter implements TableWriter {
     // the index of column name for a drop or rename: refused with rows pending or after another column change
     private int changeable(final String name) {
         checkOpen();
+        if (detachedStarts.length > 0) {
+            throw new CdbException("refuse column change with detached partitions [table=" + def.name() + ']', -1);
+        }
         if (pending.size > 0 || inRow) {
             throw new CdbException("refuse column change with rows pending [table=" + def.name() + ']', -1);
         }
@@ -202,8 +209,8 @@ final class DefaultWriter implements TableWriter {
             throw new CdbException("refuse new row before the current one ended [table=" + def.name() + ']', -1);
         }
         final int ts = def.timestampIndex();
-        if (ts >= 0 && micros == Long.MIN_VALUE) {
-            throw new CdbException("refuse row without designated timestamp [table=" + def.name() + ']', -1);
+        if (ts >= 0) {
+            checkTimestamp(micros);
         }
         final int row = pending.size;
         if (row == capacity) {
@@ -225,7 +232,21 @@ final class DefaultWriter implements TableWriter {
     @Override
     public void putLong(final int column, final long value) {
         check(column, CdbType.LONG, CdbType.TIMESTAMP);
+        if (column == def.timestampIndex()) {
+            checkTimestamp(value);
+        }
         pending.setLong(column, pending.size, value);
+    }
+
+    private void checkTimestamp(final long micros) {
+        if (micros == Long.MIN_VALUE) {
+            throw new CdbException("refuse row without designated timestamp [table=" + def.name() + ']', -1);
+        }
+        if (detachedStarts.length > 0
+                && Arrays.binarySearch(detachedStarts, Retention.floor(micros, def.partitionBy())) >= 0) {
+            throw new CdbException("refuse row in detached partition [table=" + def.name() + ", timestamp=" + micros
+                    + ']', -1);
+        }
     }
 
     @Override
@@ -330,6 +351,101 @@ final class DefaultWriter implements TableWriter {
     // true when the partition starting at lowerBound lies wholly in [fromMicros, toMicros)
     private boolean covered(final long lowerBound, final long fromMicros, final long toMicros) {
         return lowerBound >= fromMicros && Retention.next(lowerBound, def.partitionBy()) <= toMicros;
+    }
+
+    @Override
+    public long changePartitionMembership(final PartitionAction action, final long[] startsMicros) {
+        checkOpen();
+        if (replay || action == null || action == PartitionAction.DROP || startsMicros == null) {
+            throw new CdbException("refuse invalid partition membership request [table=" + def.name() + ", action="
+                    + action + ", replay=" + replay + ", hasBounds=" + (startsMicros != null) + ']', -1);
+        }
+        if (def.partitionBy() == PartitionBy.NONE) {
+            throw new CdbException("refuse partition membership change on an unpartitioned table [table="
+                    + def.name() + ", action=" + action + ']', -1);
+        }
+        if (inRow || pending.size != 0 || def != committedDef || truncated || dropCount != 0) {
+            throw new CdbException("finish or roll back pending changes before changing partition membership [table="
+                    + def.name() + ", action=" + action + ']', -1);
+        }
+        if (state.poisoned() || state.suspended()) {
+            throw new CdbException("refuse commit to failed table [table=" + def.name() + ']', -1);
+        }
+        final long[] starts = startsMicros.clone();
+        Arrays.sort(starts);
+        final boolean interrupted = Thread.interrupted();
+        state.applyLock.lock();
+        try {
+            committed();
+            store.applier().applyAllHeld(state, false);
+            return changePartitionMembershipHeld(action, starts);
+        } finally {
+            state.applyLock.unlock();
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private long changePartitionMembershipHeld(final PartitionAction action, final long[] starts) {
+        final TableState.Snapshot current = committed();
+        final List<Version> attached = new ArrayList<>(current.partitions());
+        final List<Version> detached = new ArrayList<>(current.detached());
+        final List<Version> source = action == PartitionAction.DETACH ? attached : detached;
+        final List<Version> target = action == PartitionAction.DETACH ? detached : attached;
+        final int before = source.size();
+        source.removeIf(v -> {
+            if (Arrays.binarySearch(starts, v.lowerBound()) < 0) {
+                return false;
+            }
+            if (action != PartitionAction.DROP_DETACHED) {
+                target.add(v);
+            }
+            return true;
+        });
+        final int changed = before - source.size();
+        if (changed == 0) {
+            return 0L;
+        }
+        target.sort(Comparator.comparingLong(Version::lowerBound));
+        final long txn = current.txn() + 1L;
+        final TableState.Snapshot next = new TableState.Snapshot(txn, def, attached, detached);
+        final boolean durable;
+        try {
+            durable = directCheckpoint(next);
+        } catch (final IOException e) {
+            throw new CdbException("cannot commit partition membership [table=" + def.name() + ", txn=" + txn + ']', e);
+        } catch (final Error e) {
+            state.poison();
+            LOG.log(System.Logger.Level.ERROR, "refuse further commits, an error stopped a partition change [table="
+                    + def.name() + ", txn=" + txn + ']', e);
+            throw e;
+        }
+        if (!durable) {
+            state.poison();
+            LOG.log(System.Logger.Level.ERROR, "refuse further commits, a folder force left a partition change in"
+                    + " doubt [table=" + def.name() + ", txn=" + txn + ']');
+        }
+        state.publish(next);
+        detachedStarts = partitionStarts(next.detached());
+        if (!durable) {
+            throw new CdbException("partition membership commit in doubt [table=" + def.name() + ", txn=" + txn + ']',
+                    -1);
+        }
+        LOG.log(System.Logger.Level.INFO, "changed partition membership [table=" + def.name() + ", action=" + action
+                + ", count=" + changed + ", txn=" + txn + ']');
+        return changed;
+    }
+
+    private static long[] partitionStarts(final List<Version> partitions) {
+        if (partitions.isEmpty()) {
+            return NO_DETACHED_STARTS;
+        }
+        final long[] starts = new long[partitions.size()];
+        for (int i = 0; i < starts.length; i++) {
+            starts[i] = partitions.get(i).lowerBound();
+        }
+        return starts;
     }
 
     @Override
@@ -611,7 +727,7 @@ final class DefaultWriter implements TableWriter {
             expire(next, written, appended);
             state.wrote(written, true);
             state.wrote(appended, false);
-            snapshot = new TableState.Snapshot(txn, def, next);
+            snapshot = new TableState.Snapshot(txn, def, next, current.detached());
             held = !direct || directCheckpoint(snapshot);
             if (!held) {
                 // no log record holds this commit: lost if the rename of _txn does not survive a power cut

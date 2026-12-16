@@ -9,7 +9,7 @@ import dev.marregui.cdb.CdbException;
 
 /**
  * A path to a value inside a JSON text, compiled once per query: a list of steps, each an object member's name or an
- * array element's index. Its text form is QuestDB's {@code json_extract} path, with an optional leading {@code $}:
+ * array element's index. A {@code json_extract} path can start with an optional {@code $}:
  * {@code .name} for a member whose name holds no {@code .} or {@code [}, {@code ["name"]} for any member (the name a
  * JSON string), {@code [n]} for element {@code n}, counted from 0. The empty path and {@code $} name the whole text.
  */

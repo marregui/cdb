@@ -80,9 +80,13 @@ final class Checkpoint {
                 symbols.folderForced();
             }
         }
-        final List<TableFiles.Entry> partitions = new ArrayList<>(snapshot.partitions().size());
+        final List<TableFiles.Entry> partitions = new ArrayList<>(
+                snapshot.partitions().size() + snapshot.detached().size());
         for (final Version v : snapshot.partitions()) {
             partitions.add(new TableFiles.Entry(v.folder, v.rowCount(), v.fileColumns));
+        }
+        for (final Version v : snapshot.detached()) {
+            partitions.add(new TableFiles.Entry(v.folder, v.rowCount(), v.fileColumns, true));
         }
         store.beforeTxnReplace.run();
         if (!StoreFiles.replaceText(state.dir.resolve(TableFiles.TXN), TableFiles.encodeTxn(new TableFiles.Txn(

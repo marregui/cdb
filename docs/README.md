@@ -12,7 +12,7 @@ lives on one page; the others link to it. Start with the path that matches what 
 
 | Page | It answers |
 |---|---|
-| [cdb](cdb.md) | When cdb fits, how to run a server, the three doors (`/exec`, `/write`, the PostgreSQL wire), access with secrets, how data is stored and made durable, retention, backup and restore, watching it, its limits, how it compares to QuestDB, and cdb inside comando |
+| [cdb](cdb.md) | Running the server, connecting clients, access, storage, durability, retention, backup and restore, monitoring, limits and embedding |
 | [cdb SQL](cdb-sql.md) | The SQL cdb runs, taught on one example from the first query on: filters, aggregates, joins, windows, `SAMPLE BY`, `LATEST ON`, making and changing tables; then the reference of statements, grammar, types, operators and functions |
 | [cdb internals](modules/cdb.md) | How the engine works inside: its packages, a query's path, a commit's path, readers, writers and threads, the server, the dependencies allowed, the tests |
 | [Developing cdb](development.md) | The prerequisites, the Gradle tasks, CI, releases, the coding standard, the rules these pages follow and how their pictures are drawn |

@@ -2,6 +2,8 @@ package dev.marregui.cdb.sql;
 
 import java.util.List;
 
+import dev.marregui.cdb.store.PartitionAction;
+
 /**
  * The parse tree of one statement, as written: names unresolved, types unchecked. Identifiers keep the case they were
  * written in, without their double quotes; keywords and function names are lower case. A field that can be absent is
@@ -157,9 +159,14 @@ public sealed interface Ast {
     /**
      * {@code ALTER TABLE t DROP PARTITION LIST 'p'[, 'q']} ({@code names} the partition names as written, {@code where}
      * null) or {@code ALTER TABLE t DROP PARTITION WHERE <predicate on the designated timestamp>} ({@code names}
-     * empty).
+     * empty). Attach, detach and detached drop use the same list form.
      */
-    record DropPartition(String table, List<String> names, Expr where, int pos) implements Statement {
+    record DropPartition(String table, List<String> names, Expr where, int pos, PartitionAction action)
+            implements Statement {
+
+        public DropPartition(final String table, final List<String> names, final Expr where, final int pos) {
+            this(table, names, where, pos, PartitionAction.DROP);
+        }
     }
 
     /** {@code DELETE FROM t [WHERE …]}: {@code where} null deletes every row. */
