@@ -116,7 +116,10 @@ public final class Store implements AutoCloseable {
     @TestOnly
     volatile long readWaitNanos = TimeUnit.SECONDS.toNanos(10L);
 
-    /** True holds the applier thread back: commits queue and stay queued, the tests' way to build one batch. */
+    /**
+     * True prevents the applier thread from starting another turn. A turn in progress can still drain its queue,
+     * so set this before creating the table when a test needs commits to stay queued.
+     */
     // written by a test, read by the applier thread
     @TestOnly
     volatile boolean applierPaused;

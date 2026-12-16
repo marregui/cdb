@@ -74,16 +74,16 @@ class StoreApplyTest {
     @Test
     void aPausedApplierKeepsCommitsQueuedUntilAReadNeedsThem(@TempDir final Path root) throws Exception {
         try (final Store store = Store.open(root)) {
+            store.applierPaused = true;
             store.create(M, false);
             for (int i = 0; i < 3; i++) {
                 commit(store, i, TS + i);
             }
+            applyQueued(store);
             final List<String> old = read(store);
             assertThat(old).hasSize(3);
-            // the applier counts a batch after publishing it: the read can return before the last one is counted
-            assertEventually(() -> status(store).appliedTxns() == 3L, "the first commits counted");
             final WalStatus before = status(store);
-            store.applierPaused = true;
+            assertThat(before.appliedTxns()).isEqualTo(3L);
             for (int i = 3; i < 13; i++) {
                 commit(store, i, TS + i);
             }
@@ -167,18 +167,20 @@ class StoreApplyTest {
         }
     }
 
-    /// The folder copied while the store is open, two commits applied and three queued behind the paused thread, is
-    /// what a kill leaves: a store opened on the copy replays the log and reads all five.
+    /// A copy with two commits applied beyond the checkpoint and three still queued replays all five from the log
+    /// on open, including the two whose rows were already written.
     @Test
     void aCopyTakenWithCommitsQueuedReplaysThem(@TempDir final Path dir) throws IOException {
         final Path root = dir.resolve("store");
         final Path copy = dir.resolve("copy");
         try (final Store store = Store.open(root)) {
+            store.applierPaused = true;
             store.create(M, false);
             commit(store, 0, TS);
             commit(store, 1, TS + 1L);
+            applyQueued(store);
+            assertThat(status(store).checkpointTxn()).isZero();
             assertThat(read(store)).hasSize(2);
-            store.applierPaused = true;
             for (int i = 2; i < 5; i++) {
                 commit(store, i, TS + i);
             }
@@ -392,6 +394,16 @@ class StoreApplyTest {
             } finally {
                 StoreFiles.recorder = null;
             }
+        }
+    }
+
+    private static void applyQueued(final Store store) {
+        final TableState state = store.states().iterator().next();
+        state.applyLock.lock();
+        try {
+            store.applier().applyAllHeld(state, false);
+        } finally {
+            state.applyLock.unlock();
         }
     }
 
