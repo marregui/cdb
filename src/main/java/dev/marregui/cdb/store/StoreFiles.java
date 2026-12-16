@@ -286,13 +286,18 @@ final class StoreFiles {
 
     /**
      * Replaces {@code file} with {@code text} whole: written to {@code <file>.tmp}, forced, moved over it atomically,
-     * then its folder forced, so a crash leaves the old content or the new, never a mix. Throws only before the move:
-     * once moved, the new content is the file's (for {@code _txn}, the commit is done and visible), so a failure to
-     * force the folder after it, which leaves only the rename's survival of a power loss in doubt, is logged, not
-     * thrown; a throw there would have the caller undo a commit that stands. Returns whether the folder was forced:
-     * false leaves the new content visible but its survival of a power loss in doubt.
+     * then its folder forced, so a crash leaves the old content or the new, never a mix. Returns false if forcing the
+     * folder throws an IOException: the new content is visible but the rename's survival of a power loss is in doubt.
      */
     static boolean replaceText(final Path file, final String text) throws IOException {
+        return forceReplacement(moveText(file, text), file);
+    }
+
+    /**
+     * Replaces the file atomically and returns the temporary path it moved. The caller can record the move before
+     * notifying the recorder or forcing the rename with {@link #forceReplacement}.
+     */
+    static Path moveText(final Path file, final String text) throws IOException {
         final Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
         final ByteBuffer bytes = ByteBuffer.wrap(text.getBytes(StandardCharsets.UTF_8));
         try {
@@ -304,6 +309,11 @@ final class StoreFiles {
             writeNew(tmp, bytes);
         }
         Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        return tmp;
+    }
+
+    /** Reports the move and forces the folder. False leaves the rename's survival of a power loss in doubt. */
+    static boolean forceReplacement(final Path tmp, final Path file) {
         final Recorder r = recorder;
         if (r != null) {
             r.moved(tmp, file);

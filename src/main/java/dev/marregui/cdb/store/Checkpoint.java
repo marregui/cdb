@@ -22,10 +22,9 @@ final class Checkpoint {
     }
 
     /**
-     * Checkpoints {@code snapshot}, the table's published one or the one a commit is about to publish. Throws only
-     * before {@code _txn} is moved, which leaves the previous checkpoint and the log as they were. False when
-     * {@code _txn} names the snapshot but the force of its folder failed: the log, the folders the previous
-     * checkpoint named and the snapshot's are kept, so either {@code _txn} a power cut leaves recovers the same state.
+     * Checkpoints {@code snapshot}, the table's published one or the one a commit is about to publish. An IOException
+     * escapes only before moving {@code _txn}. False means the move succeeded but forcing its folder failed. An
+     * unchecked failure after the move poisons the table and keeps the new snapshot's folders pinned for recovery.
      */
     static boolean run(final Store store, final TableState state, final TableState.Snapshot snapshot)
             throws IOException {
@@ -89,8 +88,21 @@ final class Checkpoint {
             partitions.add(new TableFiles.Entry(v.folder, v.rowCount(), v.fileColumns, true));
         }
         store.beforeTxnReplace.run();
-        if (!StoreFiles.replaceText(state.dir.resolve(TableFiles.TXN), TableFiles.encodeTxn(new TableFiles.Txn(
-                snapshot.txn(), partitions, columns.size(), def.ttlMicrosOrMonths(), symbolBytes)))) {
+        final Path txnFile = state.dir.resolve(TableFiles.TXN);
+        final Path tmp = StoreFiles.moveText(txnFile, TableFiles.encodeTxn(new TableFiles.Txn(
+                snapshot.txn(), partitions, columns.size(), def.ttlMicrosOrMonths(), symbolBytes)));
+        state.recordCheckpointMove(snapshot);
+        try {
+            return finish(state, snapshot, tmp, txnFile);
+        } catch (final RuntimeException | Error e) {
+            state.poison();
+            throw e;
+        }
+    }
+
+    private static boolean finish(final TableState state, final TableState.Snapshot snapshot, final Path tmp,
+            final Path txnFile) {
+        if (!StoreFiles.forceReplacement(tmp, txnFile)) {
             state.recordInDoubt(snapshot);
             return false;
         }
@@ -103,11 +115,11 @@ final class Checkpoint {
             state.wal.resetThrough(snapshot.txn());
         } catch (final IOException e) {
             // the records left are at or before _txn's transaction, which a scan skips; the next checkpoint cuts them
-            LOG.log(System.Logger.Level.WARNING, "cannot reset log after checkpoint [table=" + def.name() + ", txn="
-                    + snapshot.txn() + ']', e);
+            LOG.log(System.Logger.Level.WARNING, "cannot reset log after checkpoint [table=" + snapshot.def().name()
+                    + ", txn=" + snapshot.txn() + ']', e);
         }
-        LOG.log(System.Logger.Level.DEBUG, "checkpointed table [table=" + def.name() + ", txn=" + snapshot.txn()
-                + ", partitions=" + partitions.size() + ']');
+        LOG.log(System.Logger.Level.DEBUG, "checkpointed table [table=" + snapshot.def().name() + ", txn="
+                + snapshot.txn() + ", partitions=" + (snapshot.partitions().size() + snapshot.detached().size()) + ']');
         return true;
     }
 }

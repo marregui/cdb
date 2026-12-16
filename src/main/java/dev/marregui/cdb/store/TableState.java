@@ -90,6 +90,10 @@ final class TableState {
     private Snapshot current;
     // guarded by lock: the snapshot the checkpointed _txn names; a folder it names is never deleted
     private Snapshot named;
+    // written by the checkpoint thread after the move, under applyLock or during single-threaded recovery. Writers
+    // read it to decide whether to undo. Version release reads it to keep the new folders if checkpointing stops
+    // before named or doubted records them. In that case the table is poisoned until reopen.
+    private volatile Snapshot replaced;
     // guarded by lock: the snapshots whose _txn was moved into place without its folder force holding since named's,
     // so any of them or named may come back after a power cut; their folders are kept as named's until one holds
     private final List<Snapshot> doubted = new ArrayList<>();
@@ -548,6 +552,17 @@ final class TableState {
         }
     }
 
+    /** Pins the snapshot named by the rename before any further disk operations or checkpoint bookkeeping. */
+    void recordCheckpointMove(final Snapshot snapshot) {
+        replaced = snapshot;
+    }
+
+    /** True if the last rename installed this transaction, which must then survive a failed commit's cleanup. */
+    boolean checkpointMoved(final long txn) {
+        final Snapshot snapshot = replaced;
+        return snapshot != null && snapshot.txn() == txn;
+    }
+
     /** Drops the dictionaries past {@code columns}, those of columns rolled back. */
     void trimSymbols(final int columns) {
         while (symbols.size() > columns) {
@@ -720,8 +735,9 @@ final class TableState {
     }
 
     /**
-     * Makes {@code next} the committed snapshot; the versions only the previous one held are freed. Called once
-     * {@code next} is durable: its record forced in the log, or {@code _txn} naming it.
+     * Makes {@code next} the committed snapshot and releases the previous snapshot's holds. A direct commit
+     * publishes once the atomic replacement of {@code _txn} has succeeded, even if the directory force
+     * or later checkpoint work fails.
      */
     void publish(final Snapshot next) {
         final List<Version> unmap = new ArrayList<>();
@@ -992,6 +1008,10 @@ final class TableState {
     // called with lock held: true when a _txn a power cut may bring back names folder
     private boolean checkpointedNames(final String folder) {
         if (names(named, folder)) {
+            return true;
+        }
+        final Snapshot moved = replaced;
+        if (moved != null && moved != named && names(moved, folder)) {
             return true;
         }
         for (final Snapshot d : doubted) {

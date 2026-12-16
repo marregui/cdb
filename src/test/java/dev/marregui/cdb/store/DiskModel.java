@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.SortedMap;
 import java.util.TreeMap;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 /// What a power cut keeps of the disk under one root folder, fed by [StoreFiles.Recorder]. Strict POSIX:
@@ -61,6 +62,7 @@ final class DiskModel implements StoreFiles.Recorder {
     private final FolderNode start;
     private final FolderNode top = new FolderNode();
     private Predicate<Path> failForce = _ -> false;
+    private Consumer<Path> afterMove = _ -> {};
 
     /// A strict model of `root`, an existing empty folder.
     DiskModel(final Path root) {
@@ -131,7 +133,13 @@ final class DiskModel implements StoreFiles.Recorder {
         final Path relativeTo = relative(to);
         if (relativeFrom != null && relativeTo != null) {
             record(new Moved(relativeFrom, relativeTo));
+            afterMove.accept(to);
         }
+    }
+
+    /// Runs after a rename is visible and before its folder force.
+    synchronized void afterMove(final Consumer<Path> action) {
+        afterMove = action;
     }
 
     @Override

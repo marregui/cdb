@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
@@ -25,6 +26,8 @@ class StoreTxnFolderForceTest {
     private static final long DAY1 = StoreRows.micros("2026-11-01T00:00:00Z");
 
     private enum Failure {IO, ERROR, RUNTIME}
+
+    private enum Change {REWRITE, DETACH, RENAME}
 
     /// A failure before the rename keeps the old snapshot. An I/O failure or error also refuses further writes.
     @ParameterizedTest
@@ -97,6 +100,177 @@ class StoreTxnFolderForceTest {
         }
         try (final Store store = Store.open(root)) {
             assertAttachedRows(store, fault == Failure.RUNTIME ? 2 : 1);
+        }
+    }
+
+    /// An unchecked failure after the rename keeps and publishes the new snapshot. The table folder's force
+    /// determines which snapshot a power cut can leave.
+    @ParameterizedTest
+    @CsvSource({
+            "REWRITE, true, false", "REWRITE, false, false", "DETACH, true, false", "DETACH, false, false",
+            "RENAME, true, false", "RENAME, false, false", "REWRITE, true, true", "REWRITE, false, true",
+            "DETACH, true, true", "DETACH, false, true", "RENAME, true, true", "RENAME, false, true"
+    })
+    void failureAfterReplaceKeepsTheNewSnapshot(
+            final Change change,
+            final boolean error,
+            final boolean folderForced,
+            @TempDir final Path scratch
+    ) throws IOException {
+        final Path root = Files.createDirectory(scratch.resolve("live"));
+        final DiskModel disk = new DiskModel(root);
+        final Path txn = root.resolve("m").resolve(TableFiles.TXN);
+        final Path wal = txn.resolveSibling(Wal.FILE);
+        final IllegalStateException failure = new IllegalStateException("injected failure after txn replacement");
+        final AssertionError fatal = new AssertionError("injected error after txn replacement");
+        final Runnable fail = () -> {
+            if (error) {
+                throw fatal;
+            }
+            throw failure;
+        };
+        StoreFiles.recorder = disk;
+        try (final Store store = Store.open(root)) {
+            store.directRows = 0;
+            store.create(table(), false);
+            try (final TableWriter w = store.writer("m", 1_000L)) {
+                row(w, DAY1 + 20L, 2.0, "two");
+                w.commit();
+                try (final TableReader held = store.reader("m")) {
+                    final Runnable commit = switch (change) {
+                        case REWRITE -> {
+                            row(w, DAY1 + 10L, 1.0, "one");
+                            yield w::commit;
+                        }
+                        case DETACH -> () -> w.changePartitionMembership(PartitionAction.DETACH, new long[] {DAY1});
+                        case RENAME -> {
+                            w.renameColumn("note", "memo");
+                            w.truncate();
+                            row(w, DAY1 + 20L, 2.0, "two");
+                            yield w::commit;
+                        }
+                    };
+                    if (folderForced) {
+                        // The log cut is the first log force after the new _txn is durable.
+                        disk.failForce(path -> {
+                            if (path.equals(wal)) {
+                                fail.run();
+                            }
+                            return false;
+                        });
+                    } else {
+                        disk.afterMove(path -> {
+                            if (path.equals(txn)) {
+                                fail.run();
+                            }
+                        });
+                    }
+                    try {
+                        if (error) {
+                            assertThatThrownBy(commit::run).isSameAs(fatal);
+                        } else if (change == Change.DETACH) {
+                            assertThatThrownBy(commit::run).isSameAs(failure);
+                        } else {
+                            assertThatThrownBy(commit::run).isInstanceOf(CdbException.class).hasCause(failure);
+                        }
+                    } finally {
+                        disk.afterMove(_ -> {});
+                        disk.failForce(_ -> false);
+                    }
+                    assertThat(held.rowCount()).isEqualTo(1);
+                    assertThat(held.def().columns()).extracting(ColumnDef::name)
+                            .containsExactly("value", "note", "ts");
+                    assertThat(store.states().iterator().next().poisoned()).isTrue();
+                    w.rollback();
+                    if (change == Change.DETACH) {
+                        assertThatThrownBy(() -> w.newRow(DAY1 + 30L)).isInstanceOf(CdbException.class).hasNoCause();
+                    }
+                    assertThatThrownBy(() -> w.changePartitionMembership(PartitionAction.DETACH, new long[] {DAY1}))
+                            .isInstanceOf(CdbException.class).hasNoCause();
+                    assertChangedSnapshot(store, change);
+                }
+            }
+        } finally {
+            StoreFiles.recorder = null;
+        }
+        try (final Store store = Store.open(root)) {
+            assertChangedSnapshot(store, change);
+        }
+        final Path powerCut = scratch.resolve("power-cut");
+        DiskModel.write(powerCut, disk.strictImage());
+        try (final Store store = Store.open(powerCut)) {
+            if (folderForced) {
+                assertChangedSnapshot(store, change);
+            } else {
+                assertAttachedRows(store, 1);
+                assertThat(store.def("m").columns()).extracting(ColumnDef::name).containsExactly("value", "note", "ts");
+            }
+        }
+    }
+
+    private static void assertChangedSnapshot(final Store store, final Change change) {
+        switch (change) {
+            case REWRITE -> assertAttachedRows(store, 2);
+            case DETACH -> assertDetachedRow(store);
+            case RENAME -> {
+                assertAttachedRows(store, 1);
+                assertThat(store.def("m").columns()).extracting(ColumnDef::name)
+                        .containsExactly("value", "memo", "ts");
+            }
+        }
+    }
+
+    /// A logged rewrite survives an unchecked failure at the checkpoint rename, whether applied in the background
+    /// or checkpointed on close. If the rename is lost, the previous snapshot and log still recover both rows.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void loggedRewriteSurvivesFailedCheckpointAfterReplace(final boolean onClose, @TempDir final Path scratch)
+            throws IOException {
+        final Path root = Files.createDirectory(scratch.resolve("live"));
+        final DiskModel disk = new DiskModel(root);
+        final Path txn = root.resolve("m").resolve(TableFiles.TXN);
+        StoreFiles.recorder = disk;
+        try {
+            final TableState state;
+            try (final Store store = Store.open(root)) {
+                store.applierPaused = true;
+                store.directRows = 0;
+                store.create(table(), false);
+                state = store.states().iterator().next();
+                try (final TableWriter w = store.writer("m", 1_000L)) {
+                    row(w, DAY1 + 20L, 2.0, "two");
+                    w.commit();
+                    store.directRows = 2;
+                    row(w, DAY1 + 10L, 1.0, "one");
+                    w.commit();
+                }
+                disk.afterMove(path -> {
+                    if (path.equals(txn)) {
+                        throw new IllegalStateException("injected failure after checkpoint replacement");
+                    }
+                });
+                if (!onClose) {
+                    state.applyLock.lock();
+                    try {
+                        store.applier().applyAllHeld(state, false);
+                        store.applier().checkpoint(state);
+                    } finally {
+                        state.applyLock.unlock();
+                    }
+                    assertAttachedRows(store, 2);
+                }
+            }
+            assertThat(state.poisoned()).isTrue();
+        } finally {
+            StoreFiles.recorder = null;
+        }
+        try (final Store store = Store.open(root)) {
+            assertAttachedRows(store, 2);
+        }
+        final Path powerCut = scratch.resolve("power-cut");
+        DiskModel.write(powerCut, disk.strictImage());
+        try (final Store store = Store.open(powerCut)) {
+            assertAttachedRows(store, 2);
         }
     }
 

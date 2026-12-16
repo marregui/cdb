@@ -410,18 +410,20 @@ final class DefaultWriter implements TableWriter {
         target.sort(Comparator.comparingLong(Version::lowerBound));
         final long txn = current.txn() + 1L;
         final TableState.Snapshot next = new TableState.Snapshot(txn, def, attached, detached);
+        final long[] nextDetachedStarts = partitionStarts(next.detached());
         final boolean durable;
         try {
-            durable = directCheckpoint(next);
+            durable = directCheckpoint(next, "partition change");
         } catch (final IOException e) {
             throw new CdbException("cannot commit partition membership [table=" + def.name() + ", txn=" + txn + ']', e);
         } catch (final Error e) {
             poisonAfterWriteError("partition change", txn, e);
             throw e;
+        } finally {
+            if (state.checkpointMoved(txn)) {
+                detachedStarts = nextDetachedStarts;
+            }
         }
-        poisonIfCheckpointInDoubt(durable, "partition change", txn);
-        state.publish(next);
-        detachedStarts = partitionStarts(next.detached());
         if (!durable) {
             throw new CdbException("partition membership commit in doubt [table=" + def.name() + ", txn=" + txn + ']',
                     -1);
@@ -531,8 +533,10 @@ final class DefaultWriter implements TableWriter {
         try {
             held = write(txn, true);
         } catch (final RuntimeException e) {
-            state.replaceSymbols(replaced);
-            undoColumnChange(metaFile, before, prevFile, next, replaced, e);
+            if (!state.checkpointMoved(txn)) {
+                state.replaceSymbols(replaced);
+                undoColumnChange(metaFile, before, prevFile, next, replaced, e);
+            }
             throw e;
         }
         sources = null;
@@ -722,20 +726,25 @@ final class DefaultWriter implements TableWriter {
             state.wrote(written, true);
             state.wrote(appended, false);
             snapshot = new TableState.Snapshot(txn, def, next, current.detached());
-            held = !direct || directCheckpoint(snapshot);
-            poisonIfCheckpointInDoubt(held, "commit", txn);
+            held = !direct || directCheckpoint(snapshot, "commit");
         } catch (final IOException | RuntimeException e) {
             final CdbException failure = new CdbException("cannot commit [table=" + def.name() + ", txn=" + txn
                     + ']', e);
-            drop(written, appended, failure);
+            if (!direct || !state.checkpointMoved(txn)) {
+                drop(written, appended, failure);
+            }
             throw failure;
         } catch (final Error e) {
             poisonAfterWriteError("commit", txn, e);
-            drop(written, appended, e);
+            if (!direct || !state.checkpointMoved(txn)) {
+                drop(written, appended, e);
+            }
             throw e;
         }
-        state.publish(snapshot);
-        committedDef = def;
+        if (!direct) {
+            state.publish(snapshot);
+            committedDef = def;
+        }
         pending.size = 0;
         truncated = false;
         dropCount = 0;
@@ -916,12 +925,40 @@ final class DefaultWriter implements TableWriter {
     /**
      * The checkpoint of a direct commit: a failed disk operation refuses the table's further commits, as one after a
      * logged commit does (a later checkpoint would force again the files of the commits still in the log), and is
-     * thrown for the commit's cleanup. A false result means the rename succeeded but the folder force failed.
+     * thrown for the commit's cleanup. Once the rename has succeeded, publish the snapshot even if checkpoint
+     * completion fails. A false result means the rename succeeded but the folder force failed.
      */
-    private boolean directCheckpoint(final TableState.Snapshot snapshot) throws IOException {
+    private boolean directCheckpoint(final TableState.Snapshot snapshot, final String operation) throws IOException {
+        final boolean held;
         try {
-            return runCheckpoint(snapshot);
+            held = runCheckpoint(snapshot);
+            poisonIfCheckpointInDoubt(held, operation, snapshot.txn());
         } catch (final IOException e) {
+            state.poison();
+            throw e;
+        } catch (final RuntimeException | Error e) {
+            if (state.checkpointMoved(snapshot.txn())) {
+                state.poison();
+                try {
+                    publishDirect(snapshot);
+                } catch (final RuntimeException | Error publication) {
+                    if (publication != e) {
+                        e.addSuppressed(publication);
+                    }
+                }
+            }
+            throw e;
+        }
+        publishDirect(snapshot);
+        return held;
+    }
+
+    private void publishDirect(final TableState.Snapshot snapshot) {
+        // The writer's rollback must keep the definition and dictionaries the renamed _txn uses.
+        committedDef = snapshot.def();
+        try {
+            state.publish(snapshot);
+        } catch (final RuntimeException | Error e) {
             state.poison();
             throw e;
         }
