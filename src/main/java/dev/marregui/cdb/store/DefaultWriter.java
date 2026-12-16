@@ -416,16 +416,10 @@ final class DefaultWriter implements TableWriter {
         } catch (final IOException e) {
             throw new CdbException("cannot commit partition membership [table=" + def.name() + ", txn=" + txn + ']', e);
         } catch (final Error e) {
-            state.poison();
-            LOG.log(System.Logger.Level.ERROR, "refuse further commits, an error stopped a partition change [table="
-                    + def.name() + ", txn=" + txn + ']', e);
+            poisonAfterWriteError("partition change", txn, e);
             throw e;
         }
-        if (!durable) {
-            state.poison();
-            LOG.log(System.Logger.Level.ERROR, "refuse further commits, a folder force left a partition change in"
-                    + " doubt [table=" + def.name() + ", txn=" + txn + ']');
-        }
+        poisonIfCheckpointInDoubt(durable, "partition change", txn);
         state.publish(next);
         detachedStarts = partitionStarts(next.detached());
         if (!durable) {
@@ -729,22 +723,14 @@ final class DefaultWriter implements TableWriter {
             state.wrote(appended, false);
             snapshot = new TableState.Snapshot(txn, def, next, current.detached());
             held = !direct || directCheckpoint(snapshot);
-            if (!held) {
-                // no log record holds this commit: lost if the rename of _txn does not survive a power cut
-                state.poison();
-                LOG.log(System.Logger.Level.ERROR, "refuse further commits, a folder force left a commit in"
-                        + " doubt [table=" + def.name() + ", txn=" + txn + ']');
-            }
+            poisonIfCheckpointInDoubt(held, "commit", txn);
         } catch (final IOException | RuntimeException e) {
             final CdbException failure = new CdbException("cannot commit [table=" + def.name() + ", txn=" + txn
                     + ']', e);
             drop(written, appended, failure);
             throw failure;
         } catch (final Error e) {
-            // the table's state may be half-written: refused until the store is opened again
-            state.poison();
-            LOG.log(System.Logger.Level.ERROR, "refuse further commits, an error stopped a commit [table="
-                    + def.name() + ", txn=" + txn + ']', e);
+            poisonAfterWriteError("commit", txn, e);
             drop(written, appended, e);
             throw e;
         }
@@ -930,7 +916,7 @@ final class DefaultWriter implements TableWriter {
     /**
      * The checkpoint of a direct commit: a failed disk operation refuses the table's further commits, as one after a
      * logged commit does (a later checkpoint would force again the files of the commits still in the log), and is
-     * thrown for the commit's cleanup.
+     * thrown for the commit's cleanup. A false result means the rename succeeded but the folder force failed.
      */
     private boolean directCheckpoint(final TableState.Snapshot snapshot) throws IOException {
         try {
@@ -939,6 +925,22 @@ final class DefaultWriter implements TableWriter {
             state.poison();
             throw e;
         }
+    }
+
+    private void poisonIfCheckpointInDoubt(final boolean durable, final String operation, final long txn) {
+        if (!durable) {
+            // without a log record, this transaction is lost if the rename of _txn does not survive a power cut
+            state.poison();
+            LOG.log(System.Logger.Level.ERROR, "refuse further commits, a folder force left a " + operation
+                    + " in doubt [table=" + def.name() + ", txn=" + txn + ']');
+        }
+    }
+
+    private void poisonAfterWriteError(final String operation, final long txn, final Error failure) {
+        // the table's state may be half-written: refused until the store is opened again
+        state.poison();
+        LOG.log(System.Logger.Level.ERROR, "refuse further commits, an error stopped a " + operation + " [table="
+                + def.name() + ", txn=" + txn + ']', failure);
     }
 
     private boolean runCheckpoint(final TableState.Snapshot snapshot) throws IOException {

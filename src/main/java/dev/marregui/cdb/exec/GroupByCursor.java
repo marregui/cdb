@@ -157,14 +157,6 @@ final class GroupByCursor implements Cursor {
             }
             return;
         }
-        // frame order, never completion order: the groups' order and every sum's rounding follow the frames
-        try (final Job<AggTable> job = source.submit(this::partial)) {
-            for (int frame = 0; frame < job.frames(); frame++) {
-                final AggTable partial = job.await(frame);
-                if (partial.groups() > 0) {
-                    table.merge(partial, source.context());
-                }
-            }
-        }
+        table.mergeFrames(source, this::partial);
     }
 }

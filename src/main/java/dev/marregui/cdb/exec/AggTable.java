@@ -1,6 +1,7 @@
 package dev.marregui.cdb.exec;
 
 import java.util.List;
+import java.util.function.IntFunction;
 
 import org.jetbrains.annotations.TestOnly;
 
@@ -185,6 +186,18 @@ final class AggTable {
                     ctx.check();
                 }
                 accumulator.merge(into[g], from, g);
+            }
+        }
+    }
+
+    /** Merges partials in frame order so group order and floating-point rounding do not depend on worker timing. */
+    void mergeFrames(final FrameSource source, final IntFunction<AggTable> work) {
+        try (final Job<AggTable> job = source.submit(work)) {
+            for (int frame = 0; frame < job.frames(); frame++) {
+                final AggTable partial = job.await(frame);
+                if (partial.groups() > 0) {
+                    merge(partial, source.context());
+                }
             }
         }
     }
