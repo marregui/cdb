@@ -888,7 +888,7 @@ predicate      ::= concat { comp_op concat | "IS" [ "NOT" ] "NULL"
                                                    -- a query when SELECT or WITH follows the bracket
                           | [ "NOT" ] "BETWEEN" concat "AND" concat | [ "NOT" ] ( "LIKE" | "ILIKE" ) concat }
 comp_op        ::= "=" | "!=" | "<>" | "<" | "<=" | ">" | ">="
-concat         ::= additive { "||" additive }
+concat         ::= additive { ( "||" | "->" | "->>" ) additive }
 additive       ::= multiplicative { ( "+" | "-" ) multiplicative }
 multiplicative ::= unary { ( "*" | "/" | "%" ) unary }
 unary          ::= "-" unary | cast

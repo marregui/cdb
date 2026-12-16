@@ -36,7 +36,7 @@ so a created table could vanish.
 
 - One 1-line commit over `/write`: 7.0 ms median, 10.7 p99 over 1,000 single-writer commits (before: 26.2 / 37.5). 20
   concurrent one-line writes over 5 tables: 25.8 ms median, 50.4 max (before: 151.1 / 197.7). Measured in
-  [cdb](../cdb.md) §4.
+  comando's `docs/cdb.md` §4 of that time.
 - One commit in 256 pays a checkpoint on the request path, the max of 72.5 ms in that run: taking it off would need a
   thread of cdb's own.
 - Still one force per table: a body over 5 tables costs 5 forces; a log shared by a store's tables is the next lever.

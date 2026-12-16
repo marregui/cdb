@@ -37,7 +37,7 @@ operator over the cores; the same answer every run; one shared pool of cores −
   run gives the same bits.
 - A query's CPU can reach the pool's size: concurrent heavy queries share the pool, and the applier keeps its own
   thread.
-- Measured in task 166 (`docs/cdb.md` §4), 2 M-row bench, 11 workers: B 12 → 3.5 ms, D 58 → 11 ms, F 14 → 3.2 ms,
+- Measured in task 166 (comando's `docs/cdb.md` §4), 2 M-row bench, 11 workers: B 12 → 3.5 ms, D 58 → 11 ms, F 14 → 3.2 ms,
   C 17 → 12 ms, E 22 → 18 ms, A unchanged at 1 ms.
 
 ## 4. Alternatives not taken

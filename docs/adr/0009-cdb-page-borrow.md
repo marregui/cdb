@@ -50,7 +50,7 @@ The answers of seven battery queries hash the same on both builds, three runs ea
 
 - A lent page is shared state between two operators. The rule in `CdbArchitectureTest` and the poison under `-ea`
   (every test run) are the guards; an operator added to the list must read or copy a page before its next call.
-- The refill itself runs only with assertions off: `:cdb:testPageReuse` (part of `check`) runs the borrowing
+- The refill itself runs only with assertions off: `testPageReuse` (part of `check`) runs the borrowing
   operators' tests again with `-da` for `Page`.
 - The scan's scratch page is cleared before each use, so its text bytes no longer grow across calls.
 - A page that is lent or a scan's scratch is filled, so its text vectors are sized for all 1,024 rows at once

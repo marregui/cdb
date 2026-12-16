@@ -4,11 +4,14 @@ comando's record 180.
 
 | Date | Status | Decided by |
 |---|---|---|
-| 2026-11-17 | accepted; built in task 187; its names amended by [record 11](0011-the-machine-server-is-named-cdb.md) | Miguel and Claude |
+| 2026-11-17 | accepted; built in task 187; its names amended by [record 11](0011-the-machine-server-is-named-cdb.md); §3's missing `DROP TABLE` added by [record 12](0012-cdb-destructive-sql-explain-and-access.md) | Miguel and Claude |
 
 Read against comando `20109841`. Amends [comando's record 146](https://github.com/marregui/comando/blob/main/docs/adr/0146-every-metric-goes-to-the-machine-questdb.md): the registry,
 the token, the start lock, the owner rule and the ports stay; the process they describe is cdb's server, not
 QuestDB's.
+
+Amended 2026-12-16: cdb now answers `SELECT version()` (the PostgreSQL prefix, then cdb's release), so the Texts
+row's "as cdb has no `version()`" no longer holds.
 
 ## 1. Context
 

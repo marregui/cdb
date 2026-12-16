@@ -15,7 +15,7 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// Only the operators that consume each page before they ask for the next call `Cursor.borrow()`, whose page is valid
-/// until that next call (ADR 0179). Who may depend on cdb from outside is the embedding application's rule to check.
+/// until that next call (ADR 0009). Who may depend on cdb from outside is the embedding application's rule to check.
 class CdbArchitectureTest {
 
     // the operators that may borrow: each reads a lent page whole, or copies what it keeps, before its next call

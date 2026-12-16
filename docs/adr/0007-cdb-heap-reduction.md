@@ -43,6 +43,6 @@ made lazily, released when idle and warned of at 81 % of the limit; not page reu
 - `like`, `length` and the functions that build text decode each VARCHAR row they read (a SYMBOL resolves to its
   dictionary's String); before, the version's text cache served repeated values without a decode.
 - Each read of a column by a query thread updates the version's read count and last-read time, shared by its readers.
-- Measured on the 2 M-row bench (`docs/cdb.md` §4): every answer the same; E (ORDER BY … LIMIT 500 with a filter)
+- Measured on the 2 M-row bench (comando's `docs/cdb.md` §4): every answer the same; E (ORDER BY … LIMIT 500 with a filter)
   5.5–5.8 ms against 7.6–24.7 before; A, B, F within 0.3 ms; C 12.2–13.6 against 11.3–12.1; D 11.1 against
   9.1–10.7. The heap's allocation rate under the Cosa load was not measured again.

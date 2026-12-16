@@ -9,7 +9,7 @@ over HTTP and the PostgreSQL wire, and uses only the JDK. This page is for you i
 packages, the path of a query, the path of a commit, the files, the threads and the tests. The whole engine is one
 Gradle project, package `dev.marregui.cdb` under `src/main/java/dev/marregui/cdb/`. To use cdb, read
 [cdb](../cdb.md) and the [SQL guide](../cdb-sql.md). Why cdb exists:
-[ADR 0158](../adr/0001-cdb-comandos-own-database.md).
+[ADR 0001](../adr/0001-cdb-comandos-own-database.md).
 
 ## 1. The idea: columns, time, files
 
@@ -62,7 +62,7 @@ more public types: `CdbResult`, `CdbAppender`, `CdbType`, `CdbCancel`, `CdbExcep
 |---|---|---|
 | `dev.marregui.cdb` | The facade and the server's entry point | `Cdb`, `CdbAppender`, `CdbResult`, `CdbType`, `CdbCancel`, `CdbException`, `CdbServe` |
 | `sql` | Text to a syntax tree | `Lexer`, `Parser`, `Ast` |
-| `plan` | Names, types and the shape of the work | `Planner`, `SelectPlanner`, `Binder`, `Bound`, `Plan`, `Ddl`, `Signatures`, `Pruning`, `ScanTerms`, `ColumnUse`, `Times`, `PlanText` |
+| `plan` | Names, types and the shape of the work | `Planner`, `SelectPlanner`, `Binder`, `Bound`, `Plan`, `Ddl`, `Signatures`, `Pruning`, `ScanTerms`, `Pushdown`, `ColumnUse`, `Times`, `PlanText` |
 | `exec` | Operators over pages of rows, and the runners of statements that change data | `Executor`, `Cursor`, `Page`, `Vector`, `ScanCursor`, `FilterCursor`, `GroupByCursor`, `SampleByCursor`, `LatestOnCursor`, `SortCursor`, `LateReadCursor`, `JoinCursor`, `WindowCursor`, `ExchangeCursor`, `QueryPool`, `Frames`; `InsertRunner`, `UpdateRunner`, `DeleteRunner`, `AlterRunner`, `ColumnRunner`, `DropRunner`, `BackupRunner` |
 | `exec.agg` | Aggregate functions | `Accumulator`, `Aggregates` and one accumulator per function |
 | `exec.expr` | Expressions and functions | `Arithmetic`, `Comparison`, `Logic`, `Cast`, `InSet`, `Like`, `TimeFns`, `DateFormat`, `TextFns`, `JsonFns`, `GeneratorFns`, `Functions` |
@@ -89,7 +89,7 @@ reserved value of each type, not a separate flag. `JSON` is stored, read and com
    length): then the whole `WHERE` stays one filter, so a query fails on the same rows whatever the scan skips. Over
    a join, `Pushdown` moves each `AND` term that names one side's columns to that side (a `LEFT` join's right side
    keeps its terms above the join), where it narrows that side's scan the same way; it moves nothing when a term,
-   or an `ON`, filter or projection below the join, could fail.
+   or an `ON`, filter, projection or aggregate below the join, could fail.
 3. **Prune.** `ColumnUse` keeps only the columns the plan names, on each side of a join too.
 4. **Execute.** `Executor` builds one `Cursor` per plan node. Each cursor pulls a `Page` of up to 1,024 rows from
    the one below. A `Vector` holds one column of the page as a primitive array.
@@ -107,12 +107,12 @@ The scan avoids work in five ways:
 | Newest first | `LATEST ON` and `ORDER BY ts DESC` scan from the newest partition. |
 
 A cursor may lend its page instead of handing over a new one (`Cursor.borrow()`). Only seven operators may
-borrow, and a test holds the list ([ADR 0179](../adr/0009-cdb-page-borrow.md)).
+borrow, and a test holds the list ([ADR 0009](../adr/0009-cdb-page-borrow.md)).
 
 **Parallel queries.** A scan with its filters and projections is cut into frames of 65,536 rows. Each frame is a
 job on `QueryPool`, whose threads are named `cdb-query-<n>`. The consumer merges the partial answers in frame
 order. The answer equals the serial one, except the last digits of a `DOUBLE` sum or average
-([ADR 0165](../adr/0005-cdb-parallel-queries.md)). By default the pool has one thread fewer than the machine has cores.
+([ADR 0005](../adr/0005-cdb-parallel-queries.md)). By default the pool has one thread fewer than the machine has cores.
 
 > **Learn: a snapshot.** Imagine photographing a whiteboard before someone keeps writing on it. You read your photo;
 > they write on the board; neither waits. cdb gives each query such a photo: the list of partition folders and row
@@ -133,8 +133,8 @@ A commit takes one of two paths.
 The applier is one thread per store. It takes each table's queued commits in log order, up to 100,000 rows a
 batch. Its pause between rounds adapts between 100 ms and 5 s. Queued rows wait in native memory (`RowBlock`,
 `BlockArenas`); once the queued commits pass an estimated 64 MiB, a new commit waits up to 10 s for the applier. Three failures in a row suspend the
-table's applying ([ADR 0162](../adr/0003-cdb-applies-commits-from-its-log.md),
-[ADR 0170](../adr/0008-cdb-row-block-epochs.md)).
+table's applying ([ADR 0003](../adr/0003-cdb-applies-commits-from-its-log.md),
+[ADR 0008](../adr/0008-cdb-row-block-epochs.md)).
 
 A batch lands in one of three ways:
 
@@ -152,7 +152,7 @@ close.
 > up. If the lights go out, the slips say what was promised. A database does the same: it appends each commit to one
 > file and makes the disk confirm it, then answers. Appending to one file is fast; updating many column files is slow
 > and can wait. After a crash, cdb reads `_txn`, then replays the frames of `_wal`
-> ([ADR 0161](../adr/0002-cdb-write-ahead-log.md)).
+> ([ADR 0002](../adr/0002-cdb-write-ahead-log.md)).
 
 > **Learn: a CRC.** A CRC is a short number computed from a block of bytes, like a fingerprint. Write the block and
 > its fingerprint together. On reading, compute the fingerprint again; if the two differ, the block is damaged. A
@@ -161,7 +161,7 @@ close.
 
 **A timed force.** With `--log-force-ms N` a commit is answered once written, and the thread
 `cdb-log-force-<root>` forces the log within N milliseconds. A caller that needs the disk's word asks for it:
-`/write?durable=true` or `SET cdb.durable = true` ([ADR 0166](../adr/0006-cdb-timed-log-force.md)). The default
+`/write?durable=true` or `SET cdb.durable = true` ([ADR 0006](../adr/0006-cdb-timed-log-force.md)). The default
 is 0: one force per commit.
 
 **Group commit.** In the server, `CommitQueue` lets one request commit for every request queued on the same
@@ -194,8 +194,8 @@ A writer takes locks in one fixed order, so two writers cannot deadlock:
 | `cdb-serve-shutdown` | platform | The shutdown hook of `CdbServe`: holds the exit until the store has closed. |
 
 Only `CdbServe`, `CdbServer`, `PgServer`, `Applier`, `QueryPool` and `LogForcer` create threads. A test reads
-that from bytecode ([ADR 0163](../adr/0004-cdb-threads.md)). Mapped files of an idle version are released after
-60 s ([ADR 0167](../adr/0007-cdb-heap-reduction.md)).
+that from bytecode ([ADR 0004](../adr/0004-cdb-threads.md)). Mapped files of an idle version are released after
+60 s ([ADR 0007](../adr/0007-cdb-heap-reduction.md)).
 
 ## 6. The server
 
@@ -211,7 +211,7 @@ doors:
 A query has 60 s and returns at most 1,000,000 rows (`Limits`). With `--auth-dir`, `Secrets` reads two files there,
 `secret` and `secret.readonly`; `Role` is `OWNER`, `READ_ONLY` or `NONE`. `Access` lets a read-only caller run
 queries, `SHOW` and `EXPLAIN` only. Ports, flags and the folder layout are in [cdb](../cdb.md). The reasons are in
-[ADR 0182](../adr/0012-cdb-destructive-sql-explain-and-access.md).
+[ADR 0012](../adr/0012-cdb-destructive-sql-explain-and-access.md).
 
 ## 7. Dependencies allowed
 
@@ -256,4 +256,4 @@ Each package has its own suites beside these: one per cursor in `exec`, the pars
 - [cdb](../cdb.md): run the server, connect, back up.
 - [The SQL guide](../cdb-sql.md): every statement and function.
 - [Development](../development.md): prerequisites, Gradle tasks, CI and release.
-- [ADR 0161](../adr/0002-cdb-write-ahead-log.md): why a commit goes to a log first.
+- [ADR 0002](../adr/0002-cdb-write-ahead-log.md): why a commit goes to a log first.
