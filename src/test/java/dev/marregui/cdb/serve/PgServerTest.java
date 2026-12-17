@@ -122,6 +122,46 @@ class PgServerTest {
         }
     }
 
+    /// Partition changes submitted through HTTP and pgwire share one store and agree on the visible rows.
+    @Test
+    void parquetPartitionLifecycleAcrossProtocols() throws Exception {
+        final InetSocketAddress bind = new InetSocketAddress(InetAddress.getLoopbackAddress(), 0);
+        final String detach = "ALTER TABLE probe DETACH PARTITION LIST '2026-11-14' TO PARQUET";
+        try (final CdbServer rest = CdbServer.start(cdb, bind);
+                final Http http = new Http();
+                final Connection connection = connect("");
+                final Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE probe (ts TIMESTAMP, n LONG) TIMESTAMP(ts) PARTITION BY DAY");
+            statement.executeUpdate("INSERT INTO probe VALUES ('2026-11-14T01:00:00Z', 14),"
+                    + " ('2026-11-15T01:00:00Z', 15)");
+            final HttpResponse<String> archived = http.exec(rest.port(), detach, "");
+            assertThat(archived.statusCode()).isEqualTo(200);
+            assertThat(new JsonValues(archived.body()).value()).isEqualTo(Map.of("dml", "OK", "updated", 1L));
+            final List<List<Object>> listing = exec(http.exec(rest.port(), "SHOW PARTITIONS FROM probe", "").body());
+            assertThat(listing.getFirst()).endsWith("state", "format");
+            assertThat(listing.get(1)).endsWith("detached", "parquet");
+            assertThat(listing.get(2)).endsWith("attached", "native");
+            try (final ResultSet rows = statement.executeQuery("SELECT n FROM probe ORDER BY ts")) {
+                assertThat(table(rows)).containsExactly(List.of("n"), List.of(15L));
+            }
+            assertThat(statement.execute("ALTER TABLE probe ATTACH PARTITION LIST '2026-11-14'")).isFalse();
+            try (final ResultSet rows = statement.executeQuery("SELECT n FROM probe ORDER BY ts")) {
+                assertThat(table(rows)).containsExactly(List.of("n"), List.of(14L), List.of(15L));
+            }
+            assertThat(statement.execute(detach)).isFalse();
+            final HttpResponse<String> dropped = http.exec(rest.port(),
+                    "ALTER TABLE probe DROP DETACHED PARTITION LIST '2026-11-14'", "");
+            assertThat(dropped.statusCode()).isEqualTo(200);
+            assertThat(new JsonValues(dropped.body()).value()).isEqualTo(Map.of("dml", "OK", "updated", 1L));
+            try (final ResultSet rows = statement.executeQuery("SHOW PARTITIONS FROM probe")) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getString("name")).isEqualTo("2026-11-15");
+                assertThat(rows.getString("format")).isEqualTo("native");
+                assertThat(rows.next()).isFalse();
+            }
+        }
+    }
+
     /// A table created over `Statement.execute`, rows written through the appender, every cdb type read back with
     /// its PostgreSQL type, in text and, once pgjdbc prepares on the server, in binary.
     @Test

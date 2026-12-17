@@ -542,12 +542,20 @@ public final class Parser {
         do {
             names.add(expect(Lexer.Kind.STRING, "partition name").text());
         } while (acceptSymbol(","));
-        return new Ast.DropPartition(table, List.copyOf(names), null, pos, action);
+        final PartitionAction formatAction;
+        if (action == PartitionAction.DETACH && acceptWord("to")) {
+            expectWord("parquet");
+            formatAction = PartitionAction.DETACH_PARQUET;
+        } else {
+            formatAction = action;
+        }
+        return new Ast.DropPartition(table, List.copyOf(names), null, pos, formatAction);
     }
 
     /**
      * ADD accepts one optional {@code COLUMN} and an optional {@code IF NOT EXISTS} per column.
-     * Partition changes take {@code LIST} and partition names as strings. DROP PARTITION also accepts {@code WHERE}.
+     * Partition changes take {@code LIST} and partition names as strings. DETACH accepts {@code TO PARQUET}.
+     * DROP PARTITION also accepts {@code WHERE}.
      * DROP COLUMN and RENAME COLUMN each affect one column and require the {@code COLUMN} keyword.
      */
     private Ast.Statement alterTable() {

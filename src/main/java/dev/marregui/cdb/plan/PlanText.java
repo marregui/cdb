@@ -243,6 +243,7 @@ public final class PlanText {
                 sink.append(switch (action) {
                     case DROP -> "DropPartitions ";
                     case DETACH -> "DetachPartitions ";
+                    case DETACH_PARQUET -> "DetachPartitionsToParquet ";
                     case ATTACH -> "AttachPartitions ";
                     case DROP_DETACHED -> "DropDetachedPartitions ";
                 }).append(table);

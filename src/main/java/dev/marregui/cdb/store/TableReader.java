@@ -16,12 +16,20 @@ public interface TableReader extends AutoCloseable {
     /** The snapshot's partitions in time order. */
     List<PartitionReader> partitions();
 
-    /** The detached subset, available only to a backup reader. */
+    /** The detached subset kept in column files, available only to a backup reader. */
     default List<PartitionReader> detachedPartitions() {
         return List.of();
     }
 
-    /** The sum of the partitions' row counts. */
+    /**
+     * The detached partitions kept as Parquet, in time order, available only to a backup reader: neither
+     * {@link #partitions()} nor {@link #detachedPartitions()} lists them, as their rows are read through their files.
+     */
+    default List<ParquetPartition> parquetPartitions() {
+        return List.of();
+    }
+
+    /** The sum of the row counts of {@link #partitions()}; a Parquet partition's rows are not in it. */
     long rowCount();
 
     /** Releases the snapshot's files; idempotent. */

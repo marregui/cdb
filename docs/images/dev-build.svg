@@ -1,12 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="470" viewBox="0 0 1100 470" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
-<title>Building cdb: a local build turns the sources into a snapshot jar after the checks and tests; a version tag makes a GitHub release with the jar and its checksums</title>
+<title>A local build makes a runnable jar and a thin jar after the checks and tests. A version tag releases the runnable jar and its checksum.</title>
 <defs>
 <radialGradient id="bg" cx="50%" cy="45%" r="75%"><stop offset="0" stop-color="#1B1B1B"/><stop offset="1" stop-color="#121212"/></radialGradient>
 <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#9AA0A6"/></marker>
 </defs>
 <rect width="1100" height="470" fill="url(#bg)"/>
 <text x="40" y="46" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">CDB · BUILD AND RELEASE</text>
-<text x="40" y="78" font-size="24" font-weight="300" fill="#E8E8E8">Sources in, one jar out; a tag publishes it</text>
+<text x="40" y="78" font-size="24" font-weight="300" fill="#E8E8E8">A build makes two jars. A tag releases the runnable jar.</text>
 
 <!-- lane 1: a local build -->
 <text x="40" y="126" font-size="13" fill="#9AA0A6" letter-spacing="2">A LOCAL BUILD</text>
@@ -18,12 +18,12 @@
 <rect x="340" y="142" width="380" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.5"/>
 <text x="356" y="169" font-size="15" fill="#E7C55A" font-family="Menlo, Consolas, monospace">./gradlew build</text>
 <text x="356" y="193" font-size="13" font-weight="300" fill="#C9CDD2">javac with lint checks, Checkstyle,</text>
-<text x="356" y="212" font-size="13" font-weight="300" fill="#C9CDD2">the tests and testPageReuse, then the jar</text>
+<text x="356" y="212" font-size="13" font-weight="300" fill="#C9CDD2">the tests and testPageReuse, then both jars</text>
 
 <rect x="780" y="142" width="280" height="92" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
-<text x="796" y="169" font-size="15" fill="#E8E8E8">out: one jar</text>
-<text x="796" y="193" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">build/libs/cdb-0.0.0-</text>
-<text x="796" y="212" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">SNAPSHOT.jar</text>
+<text x="796" y="169" font-size="15" fill="#E8E8E8">out: two jars in build/libs/</text>
+<text x="796" y="193" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">cdb-&lt;version&gt;.jar<tspan dx="8" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-weight="300" fill="#C9CDD2">runnable</tspan></text>
+<text x="796" y="212" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">cdb-&lt;version&gt;-thin.jar</text>
 
 <line x1="280" y1="188" x2="338" y2="188" stroke="#9AA0A6" stroke-width="1.1" marker-end="url(#a)"/>
 <line x1="720" y1="188" x2="778" y2="188" stroke="#9AA0A6" stroke-width="1.1" marker-end="url(#a)"/>
@@ -37,8 +37,8 @@
 
 <rect x="340" y="308" width="380" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.5"/>
 <text x="356" y="335" font-size="15" fill="#E7C55A" font-family="Menlo, Consolas, monospace">release.yml</text>
-<text x="356" y="359" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">./gradlew jar -Pversion=&lt;version&gt;</text>
-<text x="356" y="378" font-size="13" font-weight="300" fill="#C9CDD2">the version goes into the jar's manifest</text>
+<text x="356" y="359" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">./gradlew shadowJar -Pversion=&lt;version&gt;</text>
+<text x="356" y="378" font-size="13" font-weight="300" fill="#C9CDD2">the runnable jar, the version in its manifest</text>
 
 <rect x="780" y="308" width="280" height="92" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
 <text x="796" y="335" font-size="15" fill="#E8E8E8">out: a GitHub release</text>

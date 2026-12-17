@@ -21,3 +21,4 @@ record takes the next number.
 | [0012](0012-cdb-destructive-sql-explain-and-access.md) | 2026-11-18 | cdb drops, deletes and explains, and its server lets in only holders of its secrets |
 | [0013](0013-cdb-column-changes-backup-and-in-subqueries.md) | 2026-11-19 | cdb drops and renames columns, backs up and restores, and runs IN subqueries |
 | [0014](0014-cdb-json-type.md) | 2026-11-21 | cdb has a JSON type: checked when written, stored as VARCHAR, read in place |
+| [0015](0015-cdb-detached-parquet.md) | 2026-12-16 | cdb can keep a detached partition as one Parquet file, written by Apache Parquet Java inside the runnable jar |

@@ -387,37 +387,167 @@ final class DefaultWriter implements TableWriter {
         }
     }
 
+    @Override
+    public long importDetachedParquet(final ParquetPartition source) {
+        checkOpen();
+        if (replay || source == null) {
+            throw new CdbException("refuse invalid Parquet partition import [table=" + def.name() + ", replay=" + replay
+                    + ", hasSource=" + (source != null) + ']', -1);
+        }
+        if (def.partitionBy() == PartitionBy.NONE) {
+            throw new CdbException("refuse Parquet partition import into an unpartitioned table [table=" + def.name()
+                    + ']', -1);
+        }
+        if (inRow || pending.size != 0 || def != committedDef || truncated || dropCount != 0) {
+            throw new CdbException("finish or roll back pending changes before importing a Parquet partition [table="
+                    + def.name() + ']', -1);
+        }
+        if (state.poisoned() || state.suspended()) {
+            throw new CdbException("refuse commit to failed table [table=" + def.name() + ']', -1);
+        }
+        if (source.rows() <= 0L || source.columns() <= 0 || source.columns() > def.columns().size()
+                || source.minTimestampMicros() > source.maxTimestampMicros()
+                || Retention.floor(source.minTimestampMicros(), def.partitionBy()) != source.lowerBoundMicros()
+                || Retention.floor(source.maxTimestampMicros(), def.partitionBy()) != source.lowerBoundMicros()) {
+            throw new CdbException("refuse Parquet partition that does not fit the table [table=" + def.name()
+                    + ", file=" + source.file() + ", rows=" + source.rows() + ", columns=" + source.columns()
+                    + ", lowerBound=" + source.lowerBoundMicros() + ", min=" + source.minTimestampMicros() + ", max="
+                    + source.maxTimestampMicros() + ']', -1);
+        }
+        final boolean interrupted = Thread.interrupted();
+        state.applyLock.lock();
+        try {
+            committed();
+            store.applier().applyAllHeld(state, false);
+            return importHeld(source);
+        } finally {
+            state.applyLock.unlock();
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private long importHeld(final ParquetPartition source) {
+        final TableState.Snapshot current = committed();
+        for (final Version v : current.orderedVersions()) {
+            if (v.lowerBound() == source.lowerBoundMicros()) {
+                throw new CdbException("refuse Parquet partition import over an existing partition [table="
+                        + def.name() + ", partition="
+                        + TableFiles.partitionName(source.lowerBoundMicros(), def.partitionBy()) + ']', -1);
+            }
+        }
+        final long txn = current.txn() + 1L;
+        final List<Path> written = new ArrayList<>(1);
+        final String folder;
+        try {
+            final Path dir = newFolder(source.lowerBoundMicros(), txn, written);
+            final Path file = dir.resolve(TableFiles.PARQUET_FILE);
+            StoreFiles.copyNew(source.file(), file);
+            StoreFiles.force(file);
+            try (ParquetPartitionCodec.Rows rows = ParquetPartitionCodec.open(file, def, source.lowerBoundMicros(),
+                    source.rows(), source.minTimestampMicros(), source.maxTimestampMicros())) {
+                if (rows.columnCount() != source.columns()) {
+                    throw new CdbException("refuse Parquet partition whose columns differ from its record [table="
+                            + def.name() + ", file=" + source.file() + ", columns=" + rows.columnCount()
+                            + ", expected=" + source.columns() + ']', -1);
+                }
+                long count = 0L;
+                while (rows.next()) {
+                    count++;
+                }
+                if (count != source.rows()) {
+                    throw new CdbException("refuse Parquet partition whose rows differ from its record [table="
+                            + def.name() + ", file=" + source.file() + ", rows=" + count + ", expected="
+                            + source.rows() + ']', -1);
+                }
+            }
+            final Version imported = Version.parquet(dir, def, source.rows(), source.minTimestampMicros(),
+                    source.maxTimestampMicros(), source.columns(), state.mappings);
+            folder = imported.folder;
+            stage(written);
+            final List<Version> detached = new ArrayList<>(current.detached());
+            detached.add(imported);
+            detached.sort(Comparator.comparingLong(Version::lowerBound));
+            commitMembership(new TableState.Snapshot(txn, def, current.partitions(), detached),
+                    "Parquet partition import");
+        } catch (final IOException e) {
+            final CdbException failure = new CdbException("cannot import Parquet partition [table=" + def.name()
+                    + ", file=" + source.file() + ", error=" + e.getMessage() + ']', e);
+            unstage(txn, written, failure);
+            logFailure("Parquet partition import", txn, failure);
+            throw failure;
+        } catch (final RuntimeException | Error e) {
+            unstage(txn, written, e);
+            logFailure("Parquet partition import", txn, e);
+            throw e;
+        }
+        LOG.log(System.Logger.Level.INFO, "imported Parquet partition [table=" + def.name() + ", folder=" + folder
+                + ", rows=" + source.rows() + ", txn=" + txn + ']');
+        return source.rows();
+    }
+
     private long changePartitionMembershipHeld(final PartitionAction action, final long[] starts) {
         final TableState.Snapshot current = committed();
         final List<Version> attached = new ArrayList<>(current.partitions());
         final List<Version> detached = new ArrayList<>(current.detached());
-        final List<Version> source = action == PartitionAction.DETACH ? attached : detached;
-        final List<Version> target = action == PartitionAction.DETACH ? detached : attached;
-        final int before = source.size();
-        source.removeIf(v -> {
-            if (Arrays.binarySearch(starts, v.lowerBound()) < 0) {
-                return false;
-            }
-            if (action != PartitionAction.DROP_DETACHED) {
-                target.add(v);
-            }
-            return true;
-        });
-        final int changed = before - source.size();
-        if (changed == 0) {
+        final long txn = current.txn() + 1L;
+        final List<Version> moved = new ArrayList<>();
+        if (action == PartitionAction.DETACH_PARQUET) {
+            // attached ones move; native detached ones are converted where they are
+            take(attached, starts, moved, false);
+            take(detached, starts, moved, true);
+        } else {
+            take(action == PartitionAction.DETACH ? attached : detached, starts, moved, false);
+        }
+        if (moved.isEmpty()) {
             return 0L;
         }
-        target.sort(Comparator.comparingLong(Version::lowerBound));
-        final long txn = current.txn() + 1L;
-        final TableState.Snapshot next = new TableState.Snapshot(txn, def, attached, detached);
+        final List<Version> target = action == PartitionAction.ATTACH ? attached : detached;
+        final List<Path> written = new ArrayList<>(moved.size());
+        try {
+            if (action != PartitionAction.DROP_DETACHED) {
+                target.addAll(action == PartitionAction.DETACH ? moved : convert(action, moved, txn, written));
+            }
+            stage(written);
+            target.sort(Comparator.comparingLong(Version::lowerBound));
+            commitMembership(new TableState.Snapshot(txn, def, attached, detached), "partition change");
+        } catch (final IOException e) {
+            final CdbException failure = new CdbException("cannot convert partitions [table=" + def.name()
+                    + ", action=" + action + ", txn=" + txn + ", error=" + e.getMessage() + ']', e);
+            unstage(txn, written, failure);
+            logFailure("partition " + action, txn, failure);
+            throw failure;
+        } catch (final RuntimeException e) {
+            unstage(txn, written, e);
+            logFailure("partition " + action, txn, e);
+            throw e;
+        } catch (final Error e) {
+            if (action == PartitionAction.ATTACH) {
+                // Attach can leave a symbol dictionary half-written, even if cleanup also runs out of memory.
+                state.poison();
+            }
+            unstage(txn, written, e);
+            logFailure("partition " + action, txn, e);
+            throw e;
+        }
+        LOG.log(System.Logger.Level.INFO, "changed partition membership [table=" + def.name() + ", action=" + action
+                + ", count=" + moved.size() + ", txn=" + txn + ']');
+        return moved.size();
+    }
+
+    // checkpoints next, a change of partition membership, and publishes it; the detached ranges follow the rename
+    private void commitMembership(final TableState.Snapshot next, final String operation) {
+        final long txn = next.txn();
         final long[] nextDetachedStarts = partitionStarts(next.detached());
         final boolean durable;
         try {
-            durable = directCheckpoint(next, "partition change");
+            durable = directCheckpoint(next, operation);
         } catch (final IOException e) {
             throw new CdbException("cannot commit partition membership [table=" + def.name() + ", txn=" + txn + ']', e);
         } catch (final Error e) {
-            poisonAfterWriteError("partition change", txn, e);
+            // the table's state may be half-written: refused until the store is opened again; the caller logs it
+            state.poison();
             throw e;
         } finally {
             if (state.checkpointMoved(txn)) {
@@ -428,9 +558,125 @@ final class DefaultWriter implements TableWriter {
             throw new CdbException("partition membership commit in doubt [table=" + def.name() + ", txn=" + txn + ']',
                     -1);
         }
-        LOG.log(System.Logger.Level.INFO, "changed partition membership [table=" + def.name() + ", action=" + action
-                + ", count=" + changed + ", txn=" + txn + ']');
-        return changed;
+    }
+
+    /**
+     * Moves the versions of {@code from} whose lower bound is in {@code starts} into {@code moved}; with
+     * {@code nativeOnly}, only those kept in column files.
+     */
+    private static void take(final List<Version> from, final long[] starts, final List<Version> moved,
+            final boolean nativeOnly) {
+        from.removeIf(v -> {
+            if (Arrays.binarySearch(starts, v.lowerBound()) < 0 || nativeOnly && v.isParquet()) {
+                return false;
+            }
+            moved.add(v);
+            return true;
+        });
+    }
+
+    /**
+     * The new versions, at transaction {@code txn}, of the partitions {@code moved} changes into: for
+     * {@link PartitionAction#DETACH_PARQUET} each as one Parquet file, for {@link PartitionAction#ATTACH} each kept
+     * as Parquet back in column files, the others as they are. Each new folder is added to {@code written} as soon as
+     * it exists, written whole before the checkpoint; the caller deletes them if the change fails before its rename.
+     */
+    private List<Version> convert(final PartitionAction action, final List<Version> moved, final long txn,
+            final List<Path> written) throws IOException {
+        final List<Version> out = new ArrayList<>(moved.size());
+        for (final Version v : moved) {
+            if (action == PartitionAction.DETACH_PARQUET) {
+                out.add(toParquet(v, txn, written));
+            } else if (v.isParquet()) {
+                out.add(toNative(v, txn, written));
+            } else {
+                out.add(v);
+            }
+        }
+        return out;
+    }
+
+    // a membership change that failed: the table is left as it was unless the log says it was poisoned, an error then
+    private void logFailure(final String operation, final long txn, final Throwable failure) {
+        final System.Logger.Level level = state.poisoned() ? System.Logger.Level.ERROR : System.Logger.Level.WARNING;
+        LOG.log(level, "failed " + operation + " [table=" + def.name() + ", txn=" + txn
+                + ", movedTxn=" + state.checkpointMoved(txn) + ", poisoned=" + state.poisoned() + ']', failure);
+    }
+
+    // the folders a change wrote, named to the checkpoint, which forces their files and entries
+    private void stage(final List<Path> written) {
+        for (final Path dir : written) {
+            final String folder = dir.getFileName().toString();
+            state.created().add(folder);
+            state.written().add(folder);
+        }
+    }
+
+    /**
+     * Deletes the folders a failed change wrote, unless its {@code _txn} rename succeeded and names them; each
+     * failure to delete is added to {@code failure}, and the next open deletes any left.
+     */
+    private void unstage(final long txn, final List<Path> written, final Throwable failure) {
+        if (state.checkpointMoved(txn)) {
+            return;
+        }
+        for (final Path dir : written) {
+            final String folder = dir.getFileName().toString();
+            state.created().remove(folder);
+            state.written().remove(folder);
+            try {
+                StoreFiles.deleteFolder(dir);
+            } catch (final IOException | RuntimeException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+        }
+    }
+
+    // v, a native version, written as one Parquet file in a new folder, which joins written once it exists
+    private Version toParquet(final Version v, final long txn, final List<Path> written) throws IOException {
+        final Path dir = newFolder(v.lowerBound(), txn, written);
+        final Path file = dir.resolve(TableFiles.PARQUET_FILE);
+        ParquetPartitionCodec.write(file, def, v);
+        StoreFiles.adopt(file);
+        StoreFiles.force(file);
+        LOG.log(System.Logger.Level.INFO, "wrote Parquet partition [table=" + def.name() + ", folder="
+                + dir.getFileName() + ", rows=" + v.rowCount() + ", txn=" + txn + ']');
+        return Version.parquet(dir, def, v.rowCount(), v.minTimestamp(), v.maxTimestamp(), def.columns().size(),
+                state.mappings);
+    }
+
+    // p, a Parquet version, written back as column files in a new folder, which joins written once it exists
+    private Version toNative(final Version p, final long txn, final List<Path> written) throws IOException {
+        final Path dir = newFolder(p.lowerBound(), txn, written);
+        try (ParquetPartitionCodec.Rows rows = ParquetPartitionCodec.open(p.parquetFile, def, p.lowerBound(),
+                p.rowCount(), p.minTimestamp(), p.maxTimestamp())) {
+            if (rows.columnCount() != p.fileColumns) {
+                throw new CdbException("refuse Parquet partition whose columns differ from its record [table="
+                        + def.name() + ", folder=" + p.folder + ", columns=" + rows.columnCount() + ", expected="
+                        + p.fileColumns + ']', -1);
+            }
+            ParquetInflate.write(dir, def, state.symbols(), rows, p.rowCount());
+        }
+        final Version v = Version.open(dir, def, p.rowCount(), state.symbols(), def.columns().size(),
+                state.mappings);
+        if (v.minTimestamp() != p.minTimestamp() || v.maxTimestamp() != p.maxTimestamp()) {
+            v.unmap();
+            throw new CdbException("refuse Parquet partition whose rows leave its recorded range [table=" + def.name()
+                    + ", folder=" + p.folder + ", min=" + v.minTimestamp() + ", max=" + v.maxTimestamp() + ']', -1);
+        }
+        LOG.log(System.Logger.Level.INFO, "restored Parquet partition to column files [table=" + def.name()
+                + ", folder=" + dir.getFileName() + ", rows=" + p.rowCount() + ", txn=" + txn + ']');
+        return v;
+    }
+
+    // a new, empty version folder of the partition at lowerBound for transaction txn, added to written
+    private Path newFolder(final long lowerBound, final long txn, final List<Path> written) throws IOException {
+        final Path dir = state.dir.resolve(TableFiles.folder(lowerBound, def.partitionBy(), txn));
+        // a folder of this name is an orphan of a change that crashed before naming it in _txn
+        StoreFiles.deleteFolder(dir);
+        StoreFiles.createFolder(dir);
+        written.add(dir);
+        return dir;
     }
 
     private static long[] partitionStarts(final List<Version> partitions) {

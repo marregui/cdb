@@ -73,6 +73,16 @@ public interface TableWriter extends AutoCloseable {
         throw new UnsupportedOperationException("partition membership changes are unsupported");
     }
 
+    /**
+     * Commits a copy of {@code source}, a detached Parquet partition of another table of this definition (a backup's
+     * source), as a detached Parquet partition of this table, after reading every row of it back. Refused when this
+     * table has a partition at its lower bound or the file holds more columns than this definition. The writer must
+     * have no other pending changes. Returns its row count.
+     */
+    default long importDetachedParquet(final ParquetPartition source) {
+        throw new UnsupportedOperationException("Parquet partition imports are unsupported");
+    }
+
     /** Publishes every pending change as one transaction. */
     void commit();
 

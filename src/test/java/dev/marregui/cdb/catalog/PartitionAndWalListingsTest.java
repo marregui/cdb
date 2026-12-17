@@ -72,9 +72,9 @@ class PartitionAndWalListingsTest {
         return Rows.drain(Catalog.open(source, store));
     }
 
-    /// The original listing columns keep their positions and types; the partition owner and state come last.
+    /// The partition format follows the existing listing columns.
     @Test
-    void tablePartitionsHasQuestDbsNamesAndTypes() {
+    void tablePartitionsHasNamesAndTypes() {
         assertThat(Catalog.fields("table_partitions", List.of("t"))).containsExactly(
                 new Field("index", CdbType.LONG),
                 new Field("partitionBy", CdbType.SYMBOL),
@@ -85,7 +85,8 @@ class PartitionAndWalListingsTest {
                 new Field("diskSize", CdbType.LONG),
                 new Field("active", CdbType.BOOLEAN),
                 new Field("tableName", CdbType.VARCHAR),
-                new Field("state", CdbType.SYMBOL)
+                new Field("state", CdbType.SYMBOL),
+                new Field("format", CdbType.SYMBOL)
         );
     }
 

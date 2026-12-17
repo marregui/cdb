@@ -1,12 +1,12 @@
 # Developing cdb
 
-![A local build makes a snapshot jar; a version tag makes a release of the jar and its checksums](images/dev-build.svg)
+![A local build makes the runnable jar and a thin jar; a version tag makes a release of the runnable jar and its checksums](images/dev-build.svg)
 
 ## In one paragraph
 
-This page is for whoever changes cdb: what you need, the Gradle tasks, what CI and a release do, the coding standard
-cdb follows, and the rules its documentation keeps. cdb is one Gradle project on JDK 25 that depends on the JDK alone
-at runtime. Read [cdb internals](modules/cdb.md) first for how the engine is built.
+This page covers what you need to develop cdb, how to build and release it, and the rules for code and documentation.
+cdb is one Gradle project on JDK 25. For its runtime libraries, see
+[cdb internals §7](modules/cdb.md#7-dependencies-allowed).
 
 ## 1. Prerequisites
 
@@ -20,22 +20,24 @@ at runtime. Read [cdb internals](modules/cdb.md) first for how the engine is bui
 
 | Task | What it does |
 |---|---|
-| `./gradlew build` | compiles with `-Xlint:all,-serial -Werror`, runs Checkstyle, the tests and `testPageReuse`, and builds the jar |
+| `./gradlew build` | compiles with `-Xlint:all,-serial -Werror`, runs Checkstyle, the tests and `testPageReuse`, and builds both jars |
 | `./gradlew test` | the test suite |
 | `./gradlew testPageReuse` | the page-borrowing operators' tests with `Page`'s assertions off, so lent pages are refilled |
 | `./gradlew check` | Checkstyle, `test` and `testPageReuse` |
-| `./gradlew jar` | `build/libs/cdb-<version>.jar`; a local build is `0.0.0-SNAPSHOT`, `-Pversion=<v>` sets another |
+| `./gradlew shadowJar` | the runnable jar, `build/libs/cdb-<version>.jar`, with its runtime libraries bundled |
+| `./gradlew jar` | the runnable jar and `build/libs/cdb-<version>-thin.jar`. The thin jar needs the [runtime libraries](modules/cdb.md#7-dependencies-allowed) on the classpath |
 | `./gradlew serve -Proot=<folder> -Pport=9100 [-PpgPort=8813] [-Pbind=<address>]` | runs `CdbServe` on a folder, without secrets ([cdb §2](cdb.md#2-run-it)) |
 | `./gradlew javadoc` | the API documentation |
 
-The jar's manifest carries `Implementation-Version`; `SELECT version()` reads it.
+Both jars carry `Implementation-Version` in the manifest. `SELECT version()` reads it. A local build uses
+`0.0.0-SNAPSHOT` unless you pass `-Pversion=<v>`. See the runnable jar in [cdb §2.1](cdb.md#21-get-cdb).
 
 ## 3. CI and release
 
 | Workflow | When | What |
 |---|---|---|
 | `.github/workflows/ci.yml` | a push to `main`, a pull request | `./gradlew build` on Ubuntu and macOS, Temurin 25 |
-| `.github/workflows/release.yml` | a tag `v<version>` | `./gradlew jar -Pversion=<version>`, then a GitHub release with `cdb-<version>.jar` and `SHA256SUMS` |
+| `.github/workflows/release.yml` | a tag `v<version>` | `./gradlew shadowJar -Pversion=<version>`, then a GitHub release with the runnable `cdb-<version>.jar` and its `SHA256SUMS` |
 
 A release is a tag on a `main` commit whose CI is green: `git tag v<version> && git push origin v<version>`.
 

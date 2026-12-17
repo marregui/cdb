@@ -666,9 +666,10 @@ each time rows are written. A newest row in the future does not hurry it: cdb th
 | `ALTER TABLE weather DROP COLUMN gust` | the column and its data go |
 | `ALTER TABLE weather DROP PARTITION LIST '2026-06-01'` | whole partitions go, by name |
 | `ALTER TABLE weather DROP PARTITION WHERE ts < '2026-06-02'` | every partition that lies wholly in the range |
-| `ALTER TABLE weather DETACH PARTITION LIST '2026-06-01'` | hide the partition from new queries and keep its files |
-| `ALTER TABLE weather ATTACH PARTITION LIST '2026-06-01'` | make the detached partition visible to new queries |
-| `ALTER TABLE weather DROP DETACHED PARTITION LIST '2026-06-01'` | delete the detached partition |
+| `ALTER TABLE weather DETACH PARTITION LIST '2026-06-01'` | hide the partition from new queries and keep its column files |
+| `ALTER TABLE weather DETACH PARTITION LIST '2026-06-01' TO PARQUET` | store the partition as one detached Parquet file, including if it is already detached in column files |
+| `ALTER TABLE weather ATTACH PARTITION LIST '2026-06-01'` | make the detached partition visible to new queries, rebuilding column files from Parquet as needed |
+| `ALTER TABLE weather DROP DETACHED PARTITION LIST '2026-06-01'` | delete the detached partition, in either format |
 | `TRUNCATE TABLE weather` | every attached row goes, the table stays |
 | `DROP TABLE weather` | the table goes |
 
@@ -681,8 +682,9 @@ designated timestamp can be neither renamed nor dropped. A `DEDUP` key and a tab
 `DETACH`, `ATTACH` and `DROP DETACHED` apply to partitioned tables; a table with `PARTITION BY NONE` refuses them.
 Each applies its whole list in one transaction. A name that is not a partition name of the table's unit is refused.
 A valid name is skipped and not counted when no partition of that name is in the state the statement needs: attached
-for `DETACH`, detached for `ATTACH` and `DROP DETACHED`. A partition that does not exist is skipped the same way, and
-the statement does not fail. What a detached partition means for writes, backups, open queries, TTL, row changes and
+for `DETACH`, attached or detached in column files for `DETACH … TO PARQUET`, detached in either format for `ATTACH`
+and `DROP DETACHED`. A partition that does not exist is skipped the same way, and the statement does not fail.
+`TO PARQUET` follows `DETACH` only. What a detached partition means for writes, backups, open queries, TTL, row changes and
 column changes is in [cdb §7.2](cdb.md#72-remove-data-yourself).
 
 cdb has no `CREATE TABLE … AS SELECT`. Create the table, then fill it with `INSERT INTO … SELECT`.
@@ -750,10 +752,11 @@ that needs no SQL: line protocol, in [cdb](cdb.md).
 | `name` | `VARCHAR` | the partition's name, as in [section 11.2](#112-partitions-and-ttl) |
 | `minTimestamp`, `maxTimestamp` | `TIMESTAMP` | the first and last designated timestamp of its rows |
 | `numRows` | `LONG` | its rows |
-| `diskSize` | `LONG` | the bytes of its column files |
+| `diskSize` | `LONG` | the size in bytes of the column files or the `data.parquet` file |
 | `active` | `BOOLEAN` | `true` for the newest attached partition only; a detached partition is never active |
 | `tableName` | `VARCHAR` | the table's name |
 | `state` | `SYMBOL` | `attached`, or `detached` for a partition hidden from new queries |
+| `format` | `SYMBOL` | `native` for column files, or `parquet` for a partition detached `TO PARQUET` |
 
 The same facts come as table functions, which you can filter, join and sort like any table:
 
@@ -828,7 +831,7 @@ proof that the time filter skips the other partitions. A change explains itself 
 
 `BACKUP TO '/absolute/folder'` copies every table into a new folder and answers the number of tables copied. The
 folder must not exist yet. Restoring is a server task, in [cdb](cdb.md). What a backup keeps of detached partitions
-is in [cdb §7.2](cdb.md#72-remove-data-yourself).
+is in [cdb §7.4](cdb.md#74-backup).
 
 ## 14. Reference
 
@@ -840,7 +843,7 @@ is in [cdb §7.2](cdb.md#72-remove-data-yourself).
 | `CREATE TABLE` | zero |
 | `ALTER TABLE … ADD COLUMN` \| `DROP COLUMN` \| `RENAME COLUMN` \| `SET TTL` | zero |
 | `ALTER TABLE … DROP PARTITION LIST` \| `WHERE` | the partitions dropped |
-| `ALTER TABLE … DETACH PARTITION LIST` \| `ATTACH PARTITION LIST` \| `DROP DETACHED PARTITION LIST` | the partitions detached, attached or dropped; skipped names are not counted |
+| `ALTER TABLE … DETACH PARTITION LIST [TO PARQUET]` \| `ATTACH PARTITION LIST` \| `DROP DETACHED PARTITION LIST` | the partitions detached, converted, attached or dropped; skipped names are not counted |
 | `DROP TABLE` | zero |
 | `TRUNCATE TABLE` | the attached rows removed |
 | `INSERT` | the rows written |
@@ -902,7 +905,8 @@ alter_table    ::= "ALTER" "TABLE" name ( "SET" "TTL" number word
                                         | "ADD" [ "COLUMN" ] [ "IF" "NOT" "EXISTS" ] column_spec
                                                    { "," [ "IF" "NOT" "EXISTS" ] column_spec }
                                         | "DROP" "PARTITION" ( "LIST" string { "," string } | "WHERE" expr )
-                                        | ( "DETACH" | "ATTACH" | "DROP" "DETACHED" ) "PARTITION"
+                                        | "DETACH" "PARTITION" "LIST" string { "," string } [ "TO" "PARQUET" ]
+                                        | ( "ATTACH" | "DROP" "DETACHED" ) "PARTITION"
                                                    "LIST" string { "," string }
                                         | "DROP" "COLUMN" [ "IF" "EXISTS" ] name
                                         | "RENAME" "COLUMN" name "TO" name )

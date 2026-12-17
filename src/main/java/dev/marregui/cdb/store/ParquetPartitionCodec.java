@@ -1,0 +1,602 @@
+package dev.marregui.cdb.store;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+
+import org.apache.hadoop.io.compress.CodecPool;
+import org.apache.hadoop.util.NativeCodeLoader;
+import org.apache.parquet.ParquetReadOptions;
+import org.apache.parquet.column.ColumnDescriptor;
+import org.apache.parquet.column.ColumnReader;
+import org.apache.parquet.column.ColumnWriter;
+import org.apache.parquet.column.ParquetProperties;
+import org.apache.parquet.column.impl.ColumnReadStoreImpl;
+import org.apache.parquet.column.impl.ColumnWriteStoreV1;
+import org.apache.parquet.column.page.PageReadStore;
+import org.apache.parquet.compression.CompressionCodecFactory;
+import org.apache.parquet.compression.CompressionCodecFactory.BytesInputCompressor;
+import org.apache.parquet.conf.PlainParquetConfiguration;
+import org.apache.parquet.hadoop.CodecFactory;
+import org.apache.parquet.hadoop.ColumnChunkPageWriteStore;
+import org.apache.parquet.hadoop.ParquetFileReader;
+import org.apache.parquet.hadoop.ParquetFileWriter;
+import org.apache.parquet.hadoop.metadata.CompressionCodecName;
+import org.apache.parquet.io.LocalInputFile;
+import org.apache.parquet.io.LocalOutputFile;
+import org.apache.parquet.io.OutputFile;
+import org.apache.parquet.io.PositionOutputStream;
+import org.apache.parquet.io.api.Binary;
+import org.apache.parquet.io.api.Converter;
+import org.apache.parquet.io.api.GroupConverter;
+import org.apache.parquet.io.api.PrimitiveConverter;
+import org.apache.parquet.schema.LogicalTypeAnnotation;
+import org.apache.parquet.schema.MessageType;
+import org.apache.parquet.schema.PrimitiveType;
+import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName;
+import org.apache.parquet.schema.Type;
+import org.apache.parquet.schema.Types;
+
+import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.exec.Vector;
+
+/** The local detached-partition format. The caller owns staging, forcing and publishing the file. */
+final class ParquetPartitionCodec {
+    private static final String COLUMN_TYPE = "cdb.type.";
+    private static final String FORMAT = "cdb.partition.format";
+    private static final String FORMAT_VERSION = "1";
+    // Keep normal page, compression and read buffers below a 512 KiB G1 humongous allocation.
+    private static final int PAGE_BYTES = 128 * 1024;
+    // Cap narrow pages independently of the payload byte target.
+    private static final int PAGE_ROWS = 4_096;
+    private static final String PARTITION_START = "cdb.partition.start";
+    // Budget uncompressed values. A single value can take the row group over this target.
+    private static final long ROW_GROUP_BYTES = 384L * 1024;
+    private static final int ROW_GROUP_ROWS = 65_536;
+    private static final String SCHEMA_NAME = "cdb_partition";
+    private static final String TIMESTAMP_INDEX = "cdb.timestamp.index";
+    // Keep references because JUL retains loggers weakly. Class names follow relocation in the release jar.
+    private static final Logger CODEC_POOL_LOG = logger(CodecPool.class.getName(), Level.WARNING);
+    private static final Logger NATIVE_LOADER_LOG = logger(NativeCodeLoader.class.getName(), Level.SEVERE);
+
+    private ParquetPartitionCodec() {
+    }
+
+    private static Logger logger(final String name, final Level level) {
+        final Logger log = Logger.getLogger(name);
+        log.setLevel(level);
+        return log;
+    }
+
+    /** Opens the original file once and validates the independent CDB catalogue data against its footer. */
+    static Rows open(
+            final Path file,
+            final TableDef def,
+            final long lowerBound,
+            final long rows,
+            final long minMicros,
+            final long maxMicros
+    ) throws IOException {
+        final ParquetReadOptions options = ParquetReadOptions.builder(new PlainParquetConfiguration())
+                .withMaxAllocationInBytes(PAGE_BYTES)
+                .usePageChecksumVerification()
+                .build();
+        final ParquetFileReader reader;
+        try {
+            reader = ParquetFileReader.open(new LocalInputFile(file), options);
+        } catch (final RuntimeException failure) {
+            throw new IOException("cannot read detached Parquet footer [file=" + file + ']', failure);
+        }
+        try {
+            final MessageType stored = reader.getFileMetaData().getSchema();
+            final Map<String, String> metadata = reader.getFileMetaData().getKeyValueMetaData();
+            final int columns = stored.getFieldCount();
+            if (columns <= def.timestampIndex() || columns > def.columns().size()
+                    || !metadata(def, columns, lowerBound).entrySet().stream()
+                            .allMatch(entry -> Objects.equals(entry.getValue(), metadata.get(entry.getKey())))
+                    || !stored.equals(schema(def, columns))) {
+                throw new IOException("invalid detached Parquet schema [file=" + file + ']');
+            }
+            if (rows <= 0L || reader.getRecordCount() != rows || minMicros > maxMicros
+                    || minMicros == Long.MIN_VALUE || Retention.floor(minMicros, def.partitionBy()) != lowerBound
+                    || Retention.floor(maxMicros, def.partitionBy()) != lowerBound) {
+                throw new IOException("invalid detached Parquet catalogue range [file=" + file
+                        + ", rows=" + rows + ']');
+            }
+            return new Rows(reader, file, stored, def.timestampIndex(), rows, minMicros, maxMicros);
+        } catch (final IOException | RuntimeException | Error failure) {
+            try {
+                reader.close();
+            } catch (final IOException | RuntimeException closeFailure) {
+                failure.addSuppressed(closeFailure);
+            }
+            throw failure;
+        }
+    }
+
+    /** Writes a candidate and compares every decoded row to the pinned source before it may be published. */
+    static void write(final Path file, final TableDef def, final PartitionReader source) throws IOException {
+        write(file, def, source, new LocalOutputFile(file));
+    }
+
+    static void write(final Path file, final TableDef def, final PartitionReader source, final OutputFile output)
+            throws IOException {
+        final int columns = def.columns().size();
+        final MessageType schema = schema(def, columns);
+        final SourceRows input = new SourceRows(def, source);
+        final ParquetProperties.Builder builder = ParquetProperties.builder()
+                .withPageSize(PAGE_BYTES)
+                .withPageRowCountLimit(PAGE_ROWS)
+                .withMinRowCountForPageSizeCheck(1)
+                .withMaxRowCountForPageSizeCheck(1)
+                .withPageWriteChecksumEnabled(true)
+                .withDictionaryEncoding(false);
+        for (final ColumnDef column : def.columns()) {
+            if (column.type() == CdbType.SYMBOL) {
+                builder.withDictionaryEncoding(column.name(), true);
+            }
+            if (column.type().isVarchar() || column.type() == CdbType.SYMBOL) {
+                // Parquet can retain full text bounds from every page, even when their compressed pages are small.
+                builder.withStatisticsEnabled(column.name(), false);
+            }
+        }
+        writeColumns(output, schema, builder.build(), input, metadata(def, columns, source.lowerBound()));
+        try (final Rows actual = open(file, def, source.lowerBound(), source.rowCount(), source.minTimestamp(),
+                source.maxTimestamp())) {
+            long row = 0;
+            long nextGroup = 0;
+            while (actual.next()) {
+                if (row == nextGroup) {
+                    input.resetText();
+                    nextGroup = row + actual.groupRemaining + 1L;
+                }
+                for (int c = 0; c < columns; c++) {
+                    if (!input.matches(actual, c, row)) {
+                        throw new IOException("detached Parquet round trip changed a value [file=" + file
+                                + ", row=" + row + ", column=" + def.columns().get(c).name() + ']');
+                    }
+                }
+                row++;
+            }
+        }
+    }
+
+    private static void writeColumns(
+            final OutputFile output,
+            final MessageType schema,
+            final ParquetProperties properties,
+            final SourceRows input,
+            final Map<String, String> metadata
+    ) throws IOException {
+        final List<ColumnDescriptor> descriptors = schema.getColumns();
+        final ColumnWriter[] columns = new ColumnWriter[descriptors.size()];
+        final CompressionCodecFactory codecs = new CodecFactory(new PlainParquetConfiguration(), PAGE_BYTES);
+        try (final OwnedOutput owned = new OwnedOutput(output);
+             final ParquetFileWriter writer = new ParquetFileWriter(owned, schema,
+                     ParquetFileWriter.Mode.CREATE, ROW_GROUP_BYTES, 0, null, properties)) {
+            final BytesInputCompressor gzip = codecs.getCompressor(CompressionCodecName.GZIP);
+            writer.start();
+            long row = 0L;
+            int ordinal = 0;
+            while (row < input.source.rowCount()) {
+                try (final ColumnChunkPageWriteStore pages = ColumnChunkPageWriteStore.builder()
+                             .withSchema(schema)
+                             .withAllocator(properties.getAllocator())
+                             .withCompressorProvider(_ -> gzip)
+                             .withColumnIndexTruncateLength(properties.getColumnIndexTruncateLength())
+                             .withPageWriteChecksumEnabled(true)
+                             .withRowGroupOrdinal(ordinal++)
+                             .build();
+                     final ColumnWriteStoreV1 store = new ColumnWriteStoreV1(schema, pages, properties)) {
+                    for (int c = 0; c < columns.length; c++) {
+                        columns[c] = store.getColumnWriter(descriptors.get(c));
+                    }
+                    final long start = row;
+                    long bytes = 0L;
+                    input.resetText();
+                    do {
+                        for (int c = 0; c < columns.length; c++) {
+                            bytes += input.append(columns[c], c, row, descriptors.get(c).getMaxDefinitionLevel());
+                        }
+                        store.endRecord();
+                        row++;
+                    } while (row < input.source.rowCount() && bytes < ROW_GROUP_BYTES && row - start < ROW_GROUP_ROWS);
+                    writer.startBlock(row - start);
+                    store.flush();
+                    pages.flushToFileWriter(writer);
+                    writer.endBlock();
+                }
+            }
+            writer.end(metadata);
+        } finally {
+            codecs.release();
+        }
+    }
+
+    /** Retains the stream because Parquet skips closing it after a file-writing failure. */
+    private static final class OwnedOutput extends PositionOutputStream implements OutputFile {
+        private final OutputFile file;
+        private PositionOutputStream stream;
+
+        private OwnedOutput(final OutputFile file) {
+            this.file = file;
+        }
+
+        @Override
+        public PositionOutputStream create(final long blockSizeHint) throws IOException {
+            stream = file.create(blockSizeHint);
+            return this;
+        }
+
+        @Override
+        public PositionOutputStream createOrOverwrite(final long blockSizeHint) throws IOException {
+            stream = file.createOrOverwrite(blockSizeHint);
+            return this;
+        }
+
+        @Override
+        public boolean supportsBlockSize() {
+            return file.supportsBlockSize();
+        }
+
+        @Override
+        public long defaultBlockSize() {
+            return file.defaultBlockSize();
+        }
+
+        @Override
+        public String getPath() {
+            return file.getPath();
+        }
+
+        @Override
+        public long getPos() throws IOException {
+            return stream.getPos();
+        }
+
+        @Override
+        public void write(final int value) throws IOException {
+            stream.write(value);
+        }
+
+        @Override
+        public void write(final byte[] values, final int offset, final int length) throws IOException {
+            stream.write(values, offset, length);
+        }
+
+        @Override
+        public void flush() throws IOException {
+            stream.flush();
+        }
+
+        @Override
+        public void close() throws IOException {
+            final PositionOutputStream opened = stream;
+            stream = null;
+            if (opened != null) {
+                opened.close();
+            }
+        }
+    }
+
+    private static Map<String, String> metadata(final TableDef def, final int columns, final long lowerBound) {
+        final Map<String, String> metadata = new HashMap<>();
+        metadata.put(FORMAT, FORMAT_VERSION);
+        metadata.put(PARTITION_START, Long.toString(lowerBound));
+        metadata.put(TIMESTAMP_INDEX, Integer.toString(def.timestampIndex()));
+        for (int c = 0; c < columns; c++) {
+            metadata.put(COLUMN_TYPE + c, def.columns().get(c).type().name());
+        }
+        return metadata;
+    }
+
+    private static MessageType schema(final TableDef def, final int columns) {
+        final List<Type> fields = new ArrayList<>(columns);
+        for (int c = 0; c < columns; c++) {
+            final ColumnDef column = def.columns().get(c);
+            final Type.Repetition repetition = c == def.timestampIndex() || column.type() == CdbType.BOOLEAN
+                    ? Type.Repetition.REQUIRED : Type.Repetition.OPTIONAL;
+            final PrimitiveTypeName physical = switch (column.type()) {
+                case BOOLEAN -> PrimitiveTypeName.BOOLEAN;
+                case LONG, TIMESTAMP -> PrimitiveTypeName.INT64;
+                case DOUBLE -> PrimitiveTypeName.DOUBLE;
+                case SYMBOL, VARCHAR, JSON -> PrimitiveTypeName.BINARY;
+            };
+            final Types.PrimitiveBuilder<PrimitiveType> field = Types.primitive(physical, repetition);
+            switch (column.type()) {
+                case TIMESTAMP -> field.as(LogicalTypeAnnotation.timestampType(true,
+                        LogicalTypeAnnotation.TimeUnit.MICROS));
+                case SYMBOL, VARCHAR -> field.as(LogicalTypeAnnotation.stringType());
+                case JSON -> field.as(LogicalTypeAnnotation.jsonType());
+                case BOOLEAN, LONG, DOUBLE -> {
+                }
+            }
+            fields.add(field.named(column.name()));
+        }
+        return new MessageType(SCHEMA_NAME, fields);
+    }
+
+    /** Sequential access in original row order. Consume through EOF before committing a reconstruction. */
+    static final class Rows implements AutoCloseable {
+        // The archive schema is flat. Values are read directly from the column cursors.
+        private static final GroupConverter FLAT = new GroupConverter() {
+            private final PrimitiveConverter primitive = new PrimitiveConverter() {
+            };
+
+            @Override
+            public Converter getConverter(final int fieldIndex) {
+                return primitive;
+            }
+
+            @Override
+            public void start() {
+            }
+
+            @Override
+            public void end() {
+            }
+        };
+
+        private final ColumnReader[] columns;
+        private final Path file;
+        private final long maxMicros;
+        private final long minMicros;
+        private final ParquetFileReader reader;
+        private final long rows;
+        private final MessageType schema;
+        private final int timestamp;
+        private boolean closed;
+        private long groupRemaining;
+        private PageReadStore pages;
+        private long previousMicros;
+        private long seen;
+
+        private Rows(final ParquetFileReader reader, final Path file, final MessageType schema, final int timestamp,
+                final long rows, final long minMicros, final long maxMicros) {
+            this.reader = reader;
+            this.file = file;
+            this.schema = schema;
+            this.columns = new ColumnReader[schema.getFieldCount()];
+            this.timestamp = timestamp;
+            this.rows = rows;
+            this.minMicros = minMicros;
+            this.maxMicros = maxMicros;
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (!closed) {
+                closed = true;
+                try (reader) {
+                    releasePages();
+                }
+            }
+        }
+
+        boolean booleanValue(final int column) {
+            return hasValue(column) && columns[column].getBoolean();
+        }
+
+        /** The footer's column count, before any columns added to the CDB table are filled with null or false. */
+        int columnCount() {
+            return columns.length;
+        }
+
+        double doubleValue(final int column) {
+            return hasValue(column) ? columns[column].getDouble() : Double.NaN;
+        }
+
+        long longValue(final int column) {
+            return hasValue(column) ? columns[column].getLong() : Long.MIN_VALUE;
+        }
+
+        boolean next() throws IOException {
+            if (closed) {
+                throw new IllegalStateException("detached Parquet reader is closed");
+            }
+            try {
+                return advance();
+            } catch (final RuntimeException failure) {
+                throw new IOException("cannot decode detached Parquet partition [file=" + file + ", row=" + seen
+                        + ']', failure);
+            }
+        }
+
+        String textValue(final int column) {
+            final Binary value = binaryValue(column);
+            return value == null ? null : value.toStringUsingUTF8();
+        }
+
+        private Binary binaryValue(final int column) {
+            return hasValue(column) ? columns[column].getBinary() : null;
+        }
+
+        private boolean advance() throws IOException {
+            if (pages != null) {
+                for (final ColumnReader column : columns) {
+                    if (column.getCurrentDefinitionLevel() == column.getDescriptor().getMaxDefinitionLevel()) {
+                        // The caller can skip columns, for example when it verifies an archive during backup.
+                        column.skip();
+                    }
+                    if (groupRemaining > 0L) {
+                        column.consume();
+                    }
+                }
+            }
+            if (groupRemaining == 0L) {
+                releasePages();
+                pages = reader.readNextRowGroup();
+                if (pages == null) {
+                    if (seen != rows || previousMicros != maxMicros) {
+                        throw invalidRows();
+                    }
+                    return false;
+                }
+                groupRemaining = pages.getRowCount();
+                if (groupRemaining <= 0L || groupRemaining > rows - seen) {
+                    throw invalidRows();
+                }
+                final ColumnReadStoreImpl store = new ColumnReadStoreImpl(pages, FLAT, schema,
+                        reader.getFileMetaData().getCreatedBy());
+                final List<ColumnDescriptor> descriptors = schema.getColumns();
+                for (int c = 0; c < columns.length; c++) {
+                    final ColumnDescriptor descriptor = descriptors.get(c);
+                    if (pages.getPageReader(descriptor).getTotalValueCount() != groupRemaining) {
+                        throw invalidRows();
+                    }
+                    columns[c] = store.getColumnReader(descriptor);
+                }
+            }
+            final long micros = longValue(timestamp);
+            if (micros == Long.MIN_VALUE || (seen == 0L ? micros != minMicros : micros < previousMicros)
+                    || micros > maxMicros) {
+                throw invalidRows();
+            }
+            groupRemaining--;
+            previousMicros = micros;
+            seen++;
+            return true;
+        }
+
+        private boolean hasValue(final int column) {
+            if (column >= columns.length) {
+                return false;
+            }
+            final ColumnReader value = columns[column];
+            return value.getCurrentDefinitionLevel() == value.getDescriptor().getMaxDefinitionLevel();
+        }
+
+        private IOException invalidRows() {
+            return new IOException("invalid detached Parquet rows [file=" + file + ", row=" + seen + ']');
+        }
+
+        private void releasePages() {
+            Arrays.fill(columns, null);
+            final PageReadStore current = pages;
+            pages = null;
+            if (current != null) {
+                current.close();
+            }
+        }
+    }
+
+    private static final class SourceRows {
+        // Avoid re-encoding common symbols without retaining a partition's whole symbol dictionary.
+        private static final int CACHED_SYMBOLS = 1_024;
+        private static final int CACHEABLE_SYMBOL_CHARS = 128;
+
+        private final boolean[] booleans = new boolean[1];
+        private final List<ColumnDef> columns;
+        private final double[] doubles = new double[1];
+        private final long[] longs = new long[1];
+        private final PartitionReader source;
+        private final Map<String, Binary> symbols = new HashMap<>();
+        private final String[] texts = new String[1];
+        private final Vector[] utf8;
+
+        private SourceRows(final TableDef def, final PartitionReader source) {
+            this.columns = def.columns();
+            this.source = source;
+            this.utf8 = new Vector[columns.size()];
+        }
+
+        // A vector appends UTF-8 bytes when written again. Its retained bytes belong to one row group.
+        private void resetText() {
+            for (int c = 0; c < columns.size(); c++) {
+                final CdbType type = columns.get(c).type();
+                if (type.isVarchar()) {
+                    utf8[c] = Vector.of(type, 1);
+                }
+            }
+        }
+
+        private int append(final ColumnWriter column, final int c, final long row, final int defined) {
+            read(c, row);
+            return switch (columns.get(c).type()) {
+                case BOOLEAN -> {
+                    column.write(booleans[0], 0, defined);
+                    yield 1;
+                }
+                case DOUBLE -> {
+                    if (!Double.isNaN(doubles[0])) {
+                        column.write(doubles[0], 0, defined);
+                    } else {
+                        column.writeNull(0, 0);
+                    }
+                    yield Double.BYTES;
+                }
+                case LONG, TIMESTAMP -> {
+                    if (longs[0] != Long.MIN_VALUE) {
+                        column.write(longs[0], 0, defined);
+                    } else {
+                        column.writeNull(0, 0);
+                    }
+                    yield Long.BYTES;
+                }
+                case SYMBOL, VARCHAR, JSON -> {
+                    final Binary binary = binary(c, row);
+                    if (binary == null) {
+                        column.writeNull(0, 0);
+                        yield 1;
+                    }
+                    column.write(binary, 0, defined);
+                    yield binary.length() + Integer.BYTES;
+                }
+            };
+        }
+
+        private boolean matches(final Rows actual, final int c, final long row) {
+            read(c, row);
+            return switch (columns.get(c).type()) {
+                case BOOLEAN -> booleans[0] == actual.booleanValue(c);
+                case DOUBLE -> Double.doubleToLongBits(doubles[0]) == Double.doubleToLongBits(actual.doubleValue(c));
+                case LONG, TIMESTAMP -> longs[0] == actual.longValue(c);
+                case SYMBOL, VARCHAR, JSON -> {
+                    final Binary expected = binary(c, row);
+                    final Binary archived = actual.binaryValue(c);
+                    yield expected == null ? archived == null : archived != null && expected.equals(archived);
+                }
+            };
+        }
+
+        private Binary binary(final int c, final long row) {
+            final Vector vector = utf8[c];
+            if (vector != null) {
+                source.read(c, row, 1, vector, 0);
+                return vector.isNull(0) ? null : Binary.fromReusedByteArray(vector.utf8(0), vector.utf8Start(0),
+                        vector.utf8Length(0));
+            }
+            source.texts(c, row, 1, texts);
+            final String text = texts[0];
+            if (text == null) {
+                return null;
+            }
+            final Binary cached = symbols.get(text);
+            if (cached != null) {
+                return cached;
+            }
+            final Binary encoded = Binary.fromString(text);
+            if (text.length() <= CACHEABLE_SYMBOL_CHARS && symbols.size() < CACHED_SYMBOLS) {
+                symbols.put(text, encoded);
+            }
+            return encoded;
+        }
+
+        private void read(final int c, final long row) {
+            switch (columns.get(c).type()) {
+                case BOOLEAN -> source.booleans(c, row, 1, booleans);
+                case DOUBLE -> source.doubles(c, row, 1, doubles);
+                case LONG, TIMESTAMP -> source.longs(c, row, 1, longs);
+                case SYMBOL, VARCHAR, JSON -> {
+                }
+            }
+        }
+    }
+}

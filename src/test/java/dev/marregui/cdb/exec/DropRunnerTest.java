@@ -69,6 +69,8 @@ class DropRunnerTest {
                 .containsExactly("DropPartitions" + suffix);
         assertThat(select("EXPLAIN ALTER TABLE t DETACH PARTITION LIST '2026-11-14'"))
                 .containsExactly("DetachPartitions" + suffix);
+        assertThat(select("EXPLAIN ALTER TABLE t DETACH PARTITION LIST '2026-11-14' TO PARQUET"))
+                .containsExactly("DetachPartitionsToParquet" + suffix);
         assertThat(select("EXPLAIN ALTER TABLE t ATTACH PARTITION LIST '2026-11-14'"))
                 .containsExactly("AttachPartitions" + suffix);
         assertThat(select("EXPLAIN ALTER TABLE t DROP DETACHED PARTITION LIST '2026-11-14'"))

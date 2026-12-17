@@ -1,8 +1,9 @@
-// cdb: a columnar, time-partitioned database. JDK only; one public facade, dev.marregui.cdb.Cdb.
+// cdb: a columnar, time-partitioned database with one public facade, dev.marregui.cdb.Cdb.
 plugins {
     `java-library`
     checkstyle
     jacoco
+    alias(libs.plugins.shadow)
 }
 
 group = "dev.marregui"
@@ -44,8 +45,39 @@ jacoco {
 
 // the release version, read by SELECT version() and by whoever runs the jar
 tasks.jar {
+    dependsOn(tasks.shadowJar)
+    archiveClassifier = "thin"
     manifest {
         attributes("Implementation-Title" to "cdb", "Implementation-Version" to project.version)
+    }
+}
+
+// Keep the published jar self-contained for both the standalone server and existing embedded callers.
+tasks.shadowJar {
+    archiveClassifier = ""
+    // Keep the archive libraries and logging provider private to CDB when the jar is embedded.
+    relocate("org.apache.parquet", "dev.marregui.cdb.internal.parquet")
+    relocate("org.apache.hadoop", "dev.marregui.cdb.internal.hadoop")
+    relocate("org.slf4j", "dev.marregui.cdb.internal.slf4j")
+    // Archive dependencies must not replace the embedding application's JVM-wide providers.
+    exclude("META-INF/services/javax.xml.stream.*", "META-INF/services/sun.net.spi.*")
+    // Archive files use local streams. The server and cluster defaults are outside that path.
+    exclude(
+        "webapps/**", "yarn-default.xml", "yarn-default-*.xml", "mapred-default.xml",
+        "hdfs-default.xml", "hdfs-rbf-default.xml", "httpfs-default.xml", "capacity-scheduler.xml",
+        "hadoop-metrics2-*.properties", "kms-*.xml",
+    )
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    filesMatching(listOf("META-INF/services/**", "META-INF/LICENSE*", "META-INF/NOTICE*")) {
+        duplicatesStrategy = DuplicatesStrategy.INCLUDE
+    }
+    mergeServiceFiles()
+    append("META-INF/LICENSE")
+    append("META-INF/NOTICE")
+    append("META-INF/LICENSE.txt")
+    append("META-INF/NOTICE.txt")
+    manifest {
+        attributes("Multi-Release" to "true")
     }
 }
 
@@ -61,6 +93,17 @@ tasks.withType<Test>().configureEach {
 
 dependencies {
     compileOnly(libs.annotations)
+    implementation(libs.parquet.hadoop) {
+        exclude(group = "org.xerial.snappy", module = "snappy-java")
+        exclude(group = "com.github.luben", module = "zstd-jni")
+    }
+    implementation(libs.hadoop.client.api) {
+        exclude(group = "org.xerial.snappy", module = "snappy-java")
+    }
+    runtimeOnly(libs.hadoop.client.runtime) {
+        exclude(group = "org.xerial.snappy", module = "snappy-java")
+    }
+    runtimeOnly(libs.slf4j.jdk14)
     testCompileOnly(libs.annotations)
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)
@@ -81,6 +124,8 @@ tasks.named<Test>("test") {
     System.getenv("CDB_WAL_SEED")?.let { systemProperty("cdb.wal.seed", it) }
     // PartitionRewriteModelTest: CDB_REWRITE_SEED replays a printed seed
     System.getenv("CDB_REWRITE_SEED")?.let { systemProperty("cdb.rewrite.seed", it) }
+    // ParquetPartitionCodecTest: CDB_PARQUET_CODEC_SEED replays the generated text.
+    System.getenv("CDB_PARQUET_CODEC_SEED")?.let { systemProperty("cdb.parquet.codec.seed", it) }
     // StoreApplyEquivalenceTest: CDB_APPLY_SEED replays a printed seed
     System.getenv("CDB_APPLY_SEED")?.let { systemProperty("cdb.apply.seed", it) }
     // ParallelEquivalenceTest: CDB_PARALLEL_SEED0/1 replay a printed seed pair, CDB_PARALLEL_QUERIES runs more queries

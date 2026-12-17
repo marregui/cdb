@@ -427,7 +427,8 @@ public final class Store implements AutoCloseable {
             final List<PartitionInfo> out = new ArrayList<>(versions.size());
             for (final Version v : versions) {
                 out.add(new PartitionInfo(TableFiles.partitionName(v.lowerBound(), partitionBy), v.minTimestamp(),
-                        v.maxTimestamp(), v.rowCount(), v.mappedBytes(), v == active, detached.contains(v)));
+                        v.maxTimestamp(), v.rowCount(), v.mappedBytes(), v == active, detached.contains(v),
+                        v.isParquet() ? PartitionInfo.PARQUET : PartitionInfo.NATIVE));
             }
             return new PartitionListing(snapshot.def(), out);
         } finally {
@@ -446,7 +447,7 @@ public final class Store implements AutoCloseable {
         checkOpen();
         final TableState state = state(table);
         awaitFresh(state, readLagMillis());
-        final DefaultReader reader = new DefaultReader(state, state.acquire());
+        final DefaultReader reader = newReader(state, false);
         if (planStale(table, reader.def())) {
             reader.close();
             throw new DefinitionChanged(table);
@@ -482,7 +483,22 @@ public final class Store implements AutoCloseable {
         } finally {
             state.applyLock.unlock();
         }
-        return new DefaultReader(state, state.acquire(includeDetached), includeDetached);
+        return newReader(state, includeDetached);
+    }
+
+    // a reader of state's committed snapshot; a failure to build it lets the snapshot it pinned go
+    private static DefaultReader newReader(final TableState state, final boolean includeDetached) {
+        final TableState.Snapshot snapshot = state.acquire(includeDetached);
+        try {
+            return new DefaultReader(state, snapshot, includeDetached);
+        } catch (final RuntimeException | Error e) {
+            try {
+                state.release(snapshot, includeDetached);
+            } catch (final RuntimeException | Error release) {
+                e.addSuppressed(release);
+            }
+            throw e;
+        }
     }
 
     /**
@@ -984,6 +1000,14 @@ public final class Store implements AutoCloseable {
             for (final TableFiles.Entry entry : txn.partitions()) {
                 final Path partition = dir.resolve(entry.folder());
                 TableFiles.checkName(entry.folder(), "partition");
+                if (entry.parquet()) {
+                    // written whole and forced before the _txn naming it: nothing to cut; its record decides which
+                    // range refuses writes, so a record that disagrees with its folder or the definition is refused
+                    checkParquetEntry(entry, def, txnFile);
+                    detached.add(Version.parquet(partition, def, entry.rows(), entry.minTimestamp(),
+                            entry.maxTimestamp(), entry.columns(), state.mappings));
+                    continue;
+                }
                 cutToCommitted(partition, def, entry.rows());
                 final List<Version> target = entry.detached() ? detached : versions;
                 target.add(Version.open(partition, def, entry.rows(), state.symbols(), entry.columns(),
@@ -1008,6 +1032,23 @@ public final class Store implements AutoCloseable {
             throw e;
         }
         return state;
+    }
+
+    // a Parquet entry's range lies in one partition, the one its folder names, and its columns hold the timestamp
+    private static void checkParquetEntry(final TableFiles.Entry entry, final TableDef def, final Path txnFile) {
+        final PartitionBy partitionBy = def.partitionBy();
+        final long lower = Retention.floor(entry.minTimestamp(), partitionBy);
+        final boolean ok = partitionBy != PartitionBy.NONE
+                && entry.minTimestamp() != Long.MIN_VALUE
+                && Retention.floor(entry.maxTimestamp(), partitionBy) == lower
+                && entry.folder().startsWith(TableFiles.partitionName(lower, partitionBy) + '.')
+                && entry.columns() <= def.columns().size()
+                && entry.columns() > def.timestampIndex();
+        if (!ok) {
+            throw new CdbException("refuse Parquet partition record that does not fit its table [file=" + txnFile
+                    + ", folder=" + entry.folder() + ", min=" + entry.minTimestamp() + ", max=" + entry.maxTimestamp()
+                    + ", columns=" + entry.columns() + ']', -1);
+        }
     }
 
     /**

@@ -4,7 +4,7 @@ comando's record 158.
 
 | Date | Status | Decided by |
 |---|---|---|
-| 2026-11-14 | accepted; built; storage amended by [record 2](0002-cdb-write-ahead-log.md) | Miguel and Claude |
+| 2026-11-14 | accepted; built; storage amended by [record 2](0002-cdb-write-ahead-log.md); "JDK only" superseded by [record 15](0015-cdb-detached-parquet.md) | Miguel and Claude |
 
 ## 1. Context
 

@@ -17,10 +17,10 @@ jobs:
           distribution: temurin
           java-version: 25
       - uses: gradle/actions/setup-gradle@v4
-      - run: ./gradlew jar -Pversion=${GITHUB_REF_NAME#v}
-      - run: cd build/libs && sha256sum cdb-*.jar > SHA256SUMS
+      - run: ./gradlew shadowJar -Pversion=${GITHUB_REF_NAME#v}
+      - run: cd build/libs && sha256sum "cdb-${GITHUB_REF_NAME#v}.jar" > SHA256SUMS
       - env:
           GH_TOKEN: ${{ github.token }}
         run: >-
-          gh release create "$GITHUB_REF_NAME" build/libs/cdb-*.jar build/libs/SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" "build/libs/cdb-${GITHUB_REF_NAME#v}.jar" build/libs/SHA256SUMS
           --title "cdb ${GITHUB_REF_NAME#v}" --notes "cdb ${GITHUB_REF_NAME#v}"

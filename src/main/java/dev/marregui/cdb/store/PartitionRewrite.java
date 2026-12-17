@@ -488,9 +488,9 @@ final class PartitionRewrite {
     /**
      * One file being written: bytes gather in a buffer that is written to the file, unforced, each time it fills,
      * the first time as a new file. The buffer is kept for the next file, grown to what a file needs up to
-     * {@link #BUFFER_BYTES}; its length stays a multiple of 8.
+     * {@link #BUFFER_BYTES}; its length stays a multiple of 8. {@link ParquetInflate} writes through one per file too.
      */
-    private static final class Sink {
+    static final class Sink {
 
         private byte[] buffer = new byte[0];
         private int used;
@@ -550,6 +550,16 @@ final class PartitionRewrite {
                 flush();
             }
             buffer[used++] = value;
+        }
+
+        void putBytes(final byte[] bytes) throws IOException {
+            int done = 0;
+            while (done < bytes.length) {
+                final int n = Math.min(room(), bytes.length - done);
+                System.arraycopy(bytes, done, buffer, used, n);
+                used += n;
+                done += n;
+            }
         }
 
         // writes what the buffer holds; the file is created even when it holds nothing

@@ -22,7 +22,9 @@ import dev.marregui.cdb.CdbType;
  * defaults. {@code _txn}: the transaction number, then one
  * {@code <folder>\t<rows>\t<columns>} line per partition. The checkpoint writes attached partitions in time order,
  * then detached partitions in time order. The third field counts the leading columns with files and defaults to
- * -1 when absent. A detached entry has an {@code @detached=} prefix, which older readers refuse.
+ * -1 when absent. A detached entry has an {@code @detached=} prefix, which older readers refuse. A detached
+ * partition kept as Parquet has an {@code @parquet=} prefix and two more fields, its smallest and largest designated
+ * timestamps, as its folder holds only {@link #PARQUET_FILE}.
  * A commit that drops or renames a column writes {@code _meta.prev} before it replaces {@code _meta}. It contains
  * {@code txn=<n>}, the commit's transaction, then
  * {@code _meta} as it was; a {@code _txn} older than {@code n} pairs with that definition. Unknown keys, options and
@@ -42,6 +44,9 @@ final class TableFiles {
     private static final String TTL = "@ttl=";
     private static final String SYM = "@sym=";
     private static final String DETACHED = "@detached=";
+    private static final String PARQUET = "@parquet=";
+    /** The one file of a detached partition kept as Parquet. */
+    static final String PARQUET_FILE = "data.parquet";
     static final int FORMAT = 2;
 
     /** The format before {@link #FORMAT}, still read: its columns carry no options. */
@@ -52,12 +57,18 @@ final class TableFiles {
 
     /**
      * One partition named by {@code _txn}: its version folder, row count and the leading columns of the definition
-     * with files in it, -1 when the line was written without them.
+     * with files in it, -1 when the line was written without them. A Parquet entry is detached and carries the range
+     * of its designated timestamps, which its folder's file holds but the store does not read at open.
      */
-    record Entry(String folder, long rows, int columns, boolean detached) {
+    record Entry(String folder, long rows, int columns, boolean detached, boolean parquet, long minTimestamp,
+            long maxTimestamp) {
 
         Entry(final String folder, final long rows, final int columns) {
             this(folder, rows, columns, false);
+        }
+
+        Entry(final String folder, final long rows, final int columns, final boolean detached) {
+            this(folder, rows, columns, detached, false, Long.MIN_VALUE, Long.MIN_VALUE);
         }
     }
 
@@ -168,6 +179,12 @@ final class TableFiles {
         final StringBuilder sb = new StringBuilder(32 + 32 * partitions.size());
         sb.append(number).append('\n');
         for (final Entry entry : partitions) {
+            if (entry.parquet()) {
+                sb.append(PARQUET).append(entry.folder()).append('\t').append(entry.rows()).append('\t')
+                        .append(entry.columns()).append('\t').append(entry.minTimestamp()).append('\t')
+                        .append(entry.maxTimestamp()).append('\n');
+                continue;
+            }
             if (entry.detached()) {
                 sb.append(DETACHED);
             }
@@ -236,6 +253,10 @@ final class TableFiles {
                     symbols.add(new long[] {column, bytes});
                     continue;
                 }
+                if (lines[i].startsWith(PARQUET)) {
+                    partitions.add(parquetEntry(lines[i], source));
+                    continue;
+                }
                 final boolean detached = lines[i].startsWith(DETACHED);
                 if (!detached && lines[i].startsWith("@")) {
                     throw corrupt(source, lines[i]);
@@ -272,6 +293,22 @@ final class TableFiles {
         } catch (final NumberFormatException e) {
             throw new CdbException("cannot read transaction [file=" + source + ']', e);
         }
+    }
+
+    // @parquet=<folder>\t<rows>\t<columns>\t<min>\t<max>: every field present, rows and columns positive, min <= max
+    private static Entry parquetEntry(final String line, final String source) {
+        final String[] fields = line.substring(PARQUET.length()).split("\t", -1);
+        if (fields.length != 5 || fields[0].isEmpty()) {
+            throw corrupt(source, line);
+        }
+        final long rows = Long.parseLong(fields[1]);
+        final int columns = Integer.parseInt(fields[2]);
+        final long min = Long.parseLong(fields[3]);
+        final long max = Long.parseLong(fields[4]);
+        if (rows <= 0L || columns <= 0 || min > max) {
+            throw corrupt(source, line);
+        }
+        return new Entry(fields[0], rows, columns, true, true, min, max);
     }
 
     static String encodePrev(final Prev prev) {

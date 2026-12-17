@@ -26,6 +26,8 @@ import org.jetbrains.annotations.TestOnly;
 final class StoreFiles {
 
     private static final System.Logger LOG = System.getLogger(StoreFiles.class.getName());
+    // bytes read per step of a copy: a sizing hint
+    private static final int COPY_BYTES = 1 << 20;
 
     /**
      * Sees every operation that changes the disk, in the order the store makes them; a power-cut test replays them
@@ -201,6 +203,36 @@ final class StoreFiles {
             if (force) {
                 force(channel, file);
             }
+        }
+    }
+
+    /**
+     * Copies {@code source}, a file outside the store, into the new file {@code target}, unforced, through the store's
+     * writes, so the copy's bytes are those a power cut can keep; one buffer at a time, whatever the file's size.
+     */
+    static void copyNew(final Path source, final Path target) throws IOException {
+        writeNew(target, ByteBuffer.allocate(0), false);
+        try (final FileChannel in = FileChannel.open(source, StandardOpenOption.READ)) {
+            final ByteBuffer buffer = ByteBuffer.allocate(COPY_BYTES);
+            while (in.read(buffer) >= 0) {
+                buffer.flip();
+                if (buffer.hasRemaining()) {
+                    append(target, buffer, false);
+                }
+                buffer.clear();
+            }
+        }
+    }
+
+    /**
+     * Tells the recorder of {@code file}, written whole by a library that does its own I/O: created, then its bytes
+     * as they lie. Without a recorder (outside power-cut tests) it reads nothing.
+     */
+    static void adopt(final Path file) throws IOException {
+        final Recorder r = recorder;
+        if (r != null) {
+            r.created(file);
+            r.wrote(file, 0L, ByteBuffer.wrap(Files.readAllBytes(file)));
         }
     }
 

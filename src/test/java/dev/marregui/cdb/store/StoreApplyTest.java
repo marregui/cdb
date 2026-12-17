@@ -397,6 +397,76 @@ class StoreApplyTest {
         }
     }
 
+    /// A writer holding one table's apply lock, as a partition change converting whole partitions does, holds back
+    /// that table alone: once a lag-0 read of the held table has sent the thread to it (the read gives up, its commit
+    /// unapplied), the other table's lag-0 read sees its commit, and the held table's commit is applied once the lock
+    /// is released.
+    @Test
+    void aTableHeldByItsWriterDoesNotHoldBackTheOthers(@TempDir final Path root) {
+        final TableDef other = new TableDef("other", M.columns(), 1, PartitionBy.DAY, List.of(), 0L);
+        try (final Store store = Store.open(root)) {
+            store.create(M, false);
+            store.create(other, false);
+            final TableState held = stateOf(store, M.name());
+            held.applyLock.lock();
+            try {
+                commit(store, 1.0, TS);
+                store.readWaitNanos = SHORT_WAIT_NANOS;
+                assertThatThrownBy(() -> read(store)).isInstanceOf(CdbException.class);
+                store.readWaitNanos = TimeUnit.SECONDS.toNanos(5L);
+                try (final TableWriter writer = store.writer(other.name(), WAIT_MILLIS)) {
+                    row(writer, 2.0, TS);
+                    writer.commit();
+                }
+                try (final TableReader reader = store.reader(other.name())) {
+                    assertThat(rows(reader)).containsExactly("2.0|" + TS);
+                }
+            } finally {
+                held.applyLock.unlock();
+            }
+            assertThat(read(store)).containsExactly("1.0|" + TS);
+        }
+    }
+
+    /// The same for a held table with nothing queued whose idle checkpoint comes due: once the thread has turned to
+    /// it, the other table's lag-0 read still sees its commit.
+    @Test
+    void aHeldTableDueForCheckpointDoesNotHoldBackTheOthers(@TempDir final Path root) {
+        final TableDef other = new TableDef("other", M.columns(), 1, PartitionBy.DAY, List.of(), 0L);
+        try (final Store store = Store.open(root)) {
+            store.create(M, false);
+            store.create(other, false);
+            store.checkpointIdleNanos = SHORT_WAIT_NANOS;
+            commit(store, 1.0, TS);
+            assertThat(read(store)).hasSize(1);
+            final TableState held = stateOf(store, M.name());
+            held.applyLock.lock();
+            try {
+                final long turns = store.applier().turns();
+                assertEventually(() -> store.applier().turns() > turns, "the thread turned to the held table");
+                store.readWaitNanos = TimeUnit.SECONDS.toNanos(5L);
+                try (final TableWriter writer = store.writer(other.name(), WAIT_MILLIS)) {
+                    row(writer, 2.0, TS);
+                    writer.commit();
+                }
+                try (final TableReader reader = store.reader(other.name())) {
+                    assertThat(rows(reader)).containsExactly("2.0|" + TS);
+                }
+            } finally {
+                held.applyLock.unlock();
+            }
+        }
+    }
+
+    private static TableState stateOf(final Store store, final String table) {
+        for (final TableState state : store.states()) {
+            if (state.key.equals(table)) {
+                return state;
+            }
+        }
+        throw new AssertionError("no table state [table=" + table + ']');
+    }
+
     private static void applyQueued(final Store store) {
         final TableState state = store.states().iterator().next();
         state.applyLock.lock();

@@ -131,6 +131,78 @@ class CdbServeRestoreTest {
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
+    /// Backup and restore preserve native and Parquet detaches, including a table with no attached rows.
+    @Test
+    void restoresMixedAndParquetOnlyTables() {
+        final Path archiveBackup = root.resolve("archive-backup");
+        final Path archiveSource = root.resolve("archive-source");
+        final Path restored = root.resolve("archive-restored");
+        final String attach = "ALTER TABLE events ATTACH PARTITION LIST '2026-11-14', '2026-11-15'";
+        try (final Cdb cdb = Cdb.open(archiveSource)) {
+            cdb.run("CREATE TABLE events (ts TIMESTAMP, host SYMBOL, text VARCHAR, v DOUBLE)"
+                    + " TIMESTAMP(ts) PARTITION BY DAY");
+            cdb.run("INSERT INTO events VALUES ('2026-11-14T01:00:00.123456Z', 'a', 'café', 1.25),"
+                    + " ('2026-11-14T02:00:00Z', NULL, '', NULL),"
+                    + " ('2026-11-15T00:00:00Z', 'b', NULL, 2.5), ('2026-11-16T00:00:00Z', 'c', 'hot', 3.75)");
+            cdb.run("ALTER TABLE events DETACH PARTITION LIST '2026-11-14' TO PARQUET");
+            cdb.run("ALTER TABLE events DETACH PARTITION LIST '2026-11-15'");
+            cdb.run("ALTER TABLE events ADD COLUMN later LONG");
+            cdb.run("ALTER TABLE events SET TTL 2 DAYS");
+            cdb.run("CREATE TABLE cold (ts TIMESTAMP, n LONG) TIMESTAMP(ts) PARTITION BY DAY");
+            cdb.run("INSERT INTO cold VALUES ('2026-11-14T00:00:00Z', 42)");
+            cdb.run("ALTER TABLE cold DETACH PARTITION LIST '2026-11-14' TO PARQUET");
+            cdb.run("BACKUP TO '" + archiveBackup + "'");
+        }
+        assertThat(CdbServe.restore(archiveBackup, restored)).containsExactly("cold", "events");
+        try (final Cdb from = Cdb.open(archiveSource); final Cdb to = Cdb.open(restored)) {
+            assertThat(text(to.run("SHOW CREATE TABLE events"))).isEqualTo(text(from.run("SHOW CREATE TABLE events")));
+            assertThat(text(to.run(
+                    "SELECT name, state, format, numRows FROM table_partitions('events') ORDER BY name")))
+                    .containsExactly("2026-11-14", "detached", "parquet", "2",
+                            "2026-11-15", "detached", "native", "1", "2026-11-16", "attached", "native", "1");
+            assertThat(text(to.run("SELECT host FROM events"))).containsExactly("c");
+            assertThat(to.run("SELECT * FROM cold").rowCount()).isZero();
+            assertThat(to.run(attach).updateCount()).isEqualTo(2);
+            assertThat(from.run(attach).updateCount()).isEqualTo(2);
+            final CdbResult rows = to.run("SELECT * FROM events ORDER BY ts");
+            assertThat(text(rows)).isEqualTo(text(from.run("SELECT * FROM events ORDER BY ts")));
+            assertThat(rows.rowCount()).isEqualTo(4);
+            assertThat(rows.getText(0, 2)).isEqualTo("café");
+            assertThat(rows.getText(1, 2)).isEmpty();
+            assertThat(rows.isNull(1, 1)).isTrue();
+            assertThat(rows.isNull(1, 3)).isTrue();
+            assertThat(rows.isNull(0, 4)).isTrue();
+            assertThat(to.run("ALTER TABLE cold ATTACH PARTITION LIST '2026-11-14'").updateCount()).isEqualTo(1);
+            assertThat(to.run("SELECT n FROM cold").getLong(0, 0)).isEqualTo(42L);
+        }
+    }
+
+    /// A truncated archive cannot be copied or restored and neither operation publishes a partial target.
+    @Test
+    void refusesToCopyTruncatedParquet() throws IOException {
+        final Path source = root.resolve("archive-source");
+        final Path backupTarget = root.resolve("archive-backup");
+        final Path restoreTarget = root.resolve("archive-restored");
+        try (final Cdb cdb = Cdb.open(source)) {
+            cdb.run("CREATE TABLE cold (ts TIMESTAMP, n LONG) TIMESTAMP(ts) PARTITION BY DAY");
+            cdb.run("INSERT INTO cold VALUES ('2026-11-14T00:00:00Z', 42), ('2026-11-15T00:00:00Z', 43)");
+            cdb.run("ALTER TABLE cold DETACH PARTITION LIST '2026-11-14' TO PARQUET");
+            try (final Stream<Path> entries = Files.walk(source)) {
+                final Path archive = entries.filter(path -> path.getFileName().toString().equals("data.parquet"))
+                        .findFirst().orElseThrow();
+                Files.write(archive, new byte[] {'P', 'A', 'R', '1'});
+            }
+            assertThatThrownBy(() -> cdb.run("BACKUP TO '" + backupTarget + "'")).isInstanceOf(CdbException.class);
+            assertThat(text(cdb.run("SELECT n FROM cold"))).containsExactly("43");
+            assertThat(text(cdb.run("SELECT format FROM table_partitions('cold') WHERE state = 'detached'")))
+                    .containsExactly("parquet");
+        }
+        assertThat(backupTarget).doesNotExist();
+        assertThatThrownBy(() -> CdbServe.restore(source, restoreTarget)).isInstanceOf(CdbException.class);
+        assertThat(restoreTarget).doesNotExist();
+        assertThat(siblings()).containsExactlyInAnyOrder("archive-source", "backup", "source");
+    }
+
     private void assertSameData(final Path data) {
         try (final Cdb from = Cdb.open(backup); final Cdb to = Cdb.open(data)) {
             assertThat(to.tables()).isEqualTo(from.tables());

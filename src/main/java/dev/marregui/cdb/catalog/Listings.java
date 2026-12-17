@@ -124,7 +124,7 @@ final class Listings {
             new Field("indexInclude", CdbType.VARCHAR)
     );
 
-    /** QuestDB's {@code SHOW PARTITIONS} columns, the subset cdb has, its INT as LONG. */
+    /** The columns returned by {@code SHOW PARTITIONS}. */
     static final List<Field> TABLE_PARTITIONS = List.of(
             new Field("index", CdbType.LONG),
             new Field("partitionBy", CdbType.SYMBOL),
@@ -135,7 +135,8 @@ final class Listings {
             new Field("diskSize", CdbType.LONG),
             new Field("active", CdbType.BOOLEAN),
             new Field("tableName", CdbType.VARCHAR),
-            new Field("state", CdbType.SYMBOL)
+            new Field("state", CdbType.SYMBOL),
+            new Field("format", CdbType.SYMBOL)
     );
 
     /** {@code SHOW WAL}: the columns of {@code wal_tables()}, then the commits and rows its table has queued. */
@@ -305,6 +306,7 @@ final class Listings {
             rows.bool(7, partition.active());
             rows.text(8, def.name());
             rows.text(9, partition.detached() ? "detached" : "attached");
+            rows.text(10, partition.format());
             rows.endRow();
         }
         return new PagesCursor(TABLE_PARTITIONS, rows.finish());

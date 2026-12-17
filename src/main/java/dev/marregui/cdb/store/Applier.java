@@ -41,6 +41,10 @@ final class Applier {
     private static final long IDLE_PARK_NANOS = TimeUnit.SECONDS.toNanos(1L);
     // a turn's answer when the table has nothing due: it keeps no deadline
     private static final long NOTHING_DUE = Long.MAX_VALUE;
+    // how soon the thread looks again at a table whose apply lock a writer holds (a direct commit, a partition change
+    // that converts whole partitions): not measured, set short next to a read's wait and long enough that a change of
+    // seconds costs at most a hundred skipped turns a second; the thread serves the other tables meanwhile
+    private static final long BUSY_RETRY_NANOS = TimeUnit.MILLISECONDS.toNanos(10L);
     // the close waits this long for a batch in flight: as the store's wait for an open writer
     private static final long JOIN_MILLIS = 10_000L;
 
@@ -290,9 +294,12 @@ final class Applier {
             if (!state.schedule.due(nowNanos, oldestNanos, state.demanded(), pressed)) {
                 return state.schedule.untilDueNanos(nowNanos, oldestNanos);
             }
-            state.applyLock.lock();
+            // the holder may run for seconds: waiting here would stop every other table's applies
+            if (!state.applyLock.tryLock()) {
+                return BUSY_RETRY_NANOS;
+            }
             try {
-                // dropped while this turn waited for the lock: its folder takes no more writes
+                // dropped since this turn read the table's queue: its folder takes no more writes
                 if (state.forgotten()) {
                     return NOTHING_DUE;
                 }
@@ -308,7 +315,9 @@ final class Applier {
                 state.applyLock.unlock();
             }
         } else if (dueForCheckpoint(state)) {
-            state.applyLock.lock();
+            if (!state.applyLock.tryLock()) {
+                return BUSY_RETRY_NANOS;
+            }
             try {
                 if (state.forgotten()) {
                     return NOTHING_DUE;

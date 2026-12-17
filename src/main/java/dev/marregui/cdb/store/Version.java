@@ -62,6 +62,8 @@ final class Version implements PartitionReader {
     final int fileColumns;
     /** Snapshots holding this version; guarded by the owning {@link TableState}'s lock. */
     int refs;
+    /** The file of a detached partition kept as Parquet, which this version never maps; null for column files. */
+    final Path parquetFile;
 
     private final CdbType[] types;
     private final Path[] dataFiles;
@@ -110,11 +112,13 @@ final class Version implements PartitionReader {
             final long maxTimestamp,
             final long mappedBytes,
             final int fileColumns,
-            final Version appendedTo
+            final Version appendedTo,
+            final Path parquetFile
     ) {
         this.dir = dir;
         this.folder = dir.getFileName().toString();
         this.fileColumns = fileColumns;
+        this.parquetFile = parquetFile;
         this.types = types;
         this.dataFiles = dataFiles;
         this.indexFiles = indexFiles;
@@ -258,10 +262,41 @@ final class Version implements PartitionReader {
             }
             final long lower = ts >= 0 ? Retention.floor(min, def.partitionBy()) : Long.MIN_VALUE;
             return new Version(dir, types, dataFiles, indexFiles, dataLength, symbols, mappings, rowCount, lower, min,
-                    max, mapped, present, appendedTo);
+                    max, mapped, present, appendedTo, null);
         } catch (final IOException e) {
             throw new CdbException("cannot map partition [dir=" + dir + ']', e);
         }
+    }
+
+    /**
+     * The detached partition kept as Parquet in {@code dir}, of {@code rowCount} rows over the designated timestamps
+     * {@code [minTimestamp, maxTimestamp]}, written under a definition of {@code fileColumns} columns. Its rows are
+     * read only through {@link ParquetPartitionCodec}, to attach or back it up: a read through this version is refused,
+     * so it never answers NULL for rows it holds. The file must exist.
+     */
+    static Version parquet(final Path dir, final TableDef def, final long rowCount, final long minTimestamp,
+            final long maxTimestamp, final int fileColumns, final Mappings mappings) {
+        final Path file = dir.resolve(TableFiles.PARQUET_FILE);
+        final long bytes;
+        try {
+            bytes = Files.size(file);
+        } catch (final IOException e) {
+            throw new CdbException("cannot open Parquet partition [table=" + def.name() + ", file=" + file + ']', e);
+        }
+        final List<ColumnDef> columnDefs = def.columns();
+        final int n = columnDefs.size();
+        final CdbType[] types = new CdbType[n];
+        for (int c = 0; c < n; c++) {
+            types[c] = columnDefs.get(c).type();
+        }
+        return new Version(dir, types, new Path[n], new Path[n], new long[n], new SymbolTable[n], mappings, rowCount,
+                Retention.floor(minTimestamp, def.partitionBy()), minTimestamp, maxTimestamp, bytes, fileColumns, null,
+                file);
+    }
+
+    /** True for a detached partition kept as Parquet. */
+    boolean isParquet() {
+        return parquetFile != null;
     }
 
     /** The bytes this version maps once every column is read, the size of its files. */
@@ -1227,6 +1262,10 @@ final class Version implements PartitionReader {
      * in this version. The caller calls {@link #release()} in a {@code finally} on every return; a throw leaves no pin.
      */
     private Mapped acquire(final int column, final CdbType a, final CdbType b) {
+        if (parquetFile != null) {
+            throw new IllegalStateException("refuse column read of a Parquet partition [dir=" + dir + ", column="
+                    + column + ']');
+        }
         if (column < types.length) {
             // a JSON column's files are a VARCHAR column's
             final CdbType type = types[column] == CdbType.JSON ? CdbType.VARCHAR : types[column];

@@ -136,6 +136,12 @@ final class TableState {
         Snapshot {
             partitions = List.copyOf(partitions);
             detached = List.copyOf(detached);
+            for (final Version v : partitions) {
+                if (v.isParquet()) {
+                    // a query would read its columns as NULL: only a detached partition is kept as Parquet
+                    throw new IllegalStateException("refuse attached Parquet partition [folder=" + v.folder + ']');
+                }
+            }
         }
 
         List<Version> orderedVersions() {

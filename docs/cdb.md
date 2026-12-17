@@ -7,7 +7,7 @@
 cdb is a small database for data that arrives with a timestamp: measurements, events, a log of what happened when.
 It stores each table in time partitions with one file per column. On a table partitioned by day, a question about
 Tuesday can skip the other days' files. Run it as a server with HTTP and PostgreSQL wire endpoints, or open it as
-a Java library inside your program. Both modes use the JDK alone.
+a Java library inside your program. Both modes run from one jar that needs only a JDK.
 
 This page is the user's guide: when to use cdb, how to run it, how to reach it, how it keeps your data, and where
 its edges are. The SQL language has its own page, [cdb SQL](cdb-sql.md). The engine's internals are in
@@ -36,15 +36,16 @@ jar, `cdb-<version>.jar`, and a file `SHA256SUMS`. Check the download before you
 shasum -a 256 -c SHA256SUMS
 ```
 
-To build the jar yourself, run `./gradlew jar` in the repository. It lands in `build/libs/`, named
-`cdb-0.0.0-SNAPSHOT.jar` unless you pass `-Pversion=<version>`.
+To build the jar yourself, run `./gradlew shadowJar` in the repository. It lands in `build/libs/`, named
+`cdb-0.0.0-SNAPSHOT.jar` unless you pass `-Pversion=<version>`. Other Gradle tasks are in
+[developing cdb](development.md#2-gradle-tasks).
 
 ### 2.2 A server of your own
 
 `CdbServe` serves one folder. The jar has no main class of its own, so you name it:
 
 ```sh
-java -cp cdb-<version>.jar dev.marregui.cdb.CdbServe ~/data/lab 9000 \
+java --enable-native-access=ALL-UNNAMED -cp cdb-<version>.jar dev.marregui.cdb.CdbServe ~/data/lab 9000 \
   --pg-port 8812 --auth-dir ~/data/lab-secrets
 ```
 
@@ -97,7 +98,11 @@ above.
 ### 2.3 Inside your program
 
 The same engine is a library. Put the jar on your classpath and open a folder with `dev.marregui.cdb.Cdb`. There is
-no server and no port: your code calls the engine directly.
+no server and no port: your code calls the engine directly. The jar carries the libraries cdb reads and writes
+Parquet with; which of them keep their own package names is in
+[cdb internals §7](modules/cdb.md#7-dependencies-allowed). Start the JVM with `--enable-native-access=ALL-UNNAMED`:
+without it, JDK 25 prints a warning the first time a statement reads or writes Parquet, because the bundled Hadoop
+code tries to load its native library.
 
 ```java
 try (Cdb cdb = Cdb.open(Path.of("/Users/you/data/lab"))) {
@@ -317,7 +322,8 @@ Why two secrets and not accounts:
 ## 5. How data is stored
 
 A database in cdb is a folder, the data root. Each table is a folder inside it. Each partition has its own folder
-with column files. The diagram shows a table partitioned by day.
+with column files, or with one Parquet file when you archived it ([§7.2](#72-remove-data-yourself)). The diagram
+shows a table partitioned by day.
 
 ![A cdb table on disk: one folder per day, one file per column, and the few files a query reads](images/cdb-storage.svg)
 
@@ -363,6 +369,9 @@ new rows into the new folder, column by column, a MiB at a time: the heap a rewr
 not with the day, so a day many times the size of the heap rewrites within it. If the rewrite fails part way,
 cdb deletes the new folder before the commit reports the failure, and the old folder stays the table's. Opening a
 table deletes any folder its `_txn` file does not name.
+
+A partition detached `TO PARQUET` holds one file, `data.parquet`, inside the data root. cdb needs that file to
+open the data root. To keep a copy elsewhere, take a backup ([§7.4](#74-backup)).
 
 Days are UTC days.
 
@@ -412,8 +421,8 @@ does the heavy work later.
 Big changes skip the log: commits of 100,000 rows or more, definition changes, `TRUNCATE`, `DELETE`, `UPDATE` and
 `DROP PARTITION`. Each first applies the commits still in the log, then writes the table's files and checkpoints.
 `DETACH PARTITION`, `ATTACH PARTITION` and `DROP DETACHED PARTITION` skip the log too: each applies the commits
-still in the log, then checkpoints the table's new lists of attached and detached partitions. They move no rows and
-rewrite no column file ([§7.2](#72-remove-data-yourself)).
+still in the log, then checkpoints the table's new lists of attached and detached partitions. See
+[§7.2](#72-remove-data-yourself) for the work each statement does.
 
 After a crash, cdb opens each table at its last checkpoint, replays the records still in the log, and checkpoints.
 If the crash cut the last record in half, cdb discards that half. Such a record belongs to a commit that never got
@@ -484,22 +493,50 @@ counts back from now. A detached partition waits outside TTL ([§7.2](#72-remove
 | remove chosen rows | `DELETE FROM rooms WHERE …` | writes the table's folders anew |
 | remove the table | `DROP TABLE rooms` | removes the table and all its partitions |
 | set days aside and keep their files | `ALTER TABLE rooms DETACH PARTITION LIST '2026-11-18'` | a checkpoint |
-| bring them back | `ALTER TABLE rooms ATTACH PARTITION LIST '2026-11-18'` | a checkpoint |
+| archive days as Parquet | `ALTER TABLE rooms DETACH PARTITION LIST '2026-11-18' TO PARQUET` | writes each day as one Parquet file and reads it back |
+| bring them back | `ALTER TABLE rooms ATTACH PARTITION LIST '2026-11-18'` | a checkpoint plus a rewrite to column files for any Parquet partitions |
 | delete days set aside | `ALTER TABLE rooms DROP DETACHED PARTITION LIST '2026-11-18'` | deletes folders |
 
-Detaching, attaching and dropping detached partitions require a [source build](#21-get-cdb) and a partitioned
-table. cdb first applies any commits still in the log. It then checkpoints the whole membership change in one
-transaction, reusing the retained partitions' column files. A query already running keeps its snapshot.
+Detaching, attaching and dropping detached partitions need a partitioned table. cdb first applies any commits still
+in the log. It then checkpoints the whole membership change in one transaction. A failure before that checkpoint
+keeps the previous partition versions and removes the newly written files. After a crash, cdb removes any unfinished
+versions when it opens the table.
+
+Some failures also stop the table taking commits until cdb restarts: a disk error or running out of memory while the
+checkpoint is written, and running out of memory at any point of an `ATTACH`, which may have half-added values to a
+`SYMBOL` column's dictionary. Every later write to that table fails with
+`refuse commit to failed table [table=…]`. Reopening the store (restarting `CdbServe`) reads the table as it was
+before the statement. Any other failure leaves the table writable, and the statement can be retried.
+
+A plain `DETACH` keeps the partition's column files. `DETACH … TO PARQUET` keeps it as one local, GZIP-compressed
+Parquet file. It also converts partitions previously detached in column files. `ATTACH` and
+`DROP DETACHED PARTITION` take either format. Other Parquet readers can open the archive file
+([§5.3](#53-partitions)).
+
+A conversion writes the new form of every partition it names before its one checkpoint, and a query already
+running keeps the old form until it finishes. Keep free disk space for both forms of every partition the statement
+converts. To need less, name fewer partitions per statement.
+
+The statement holds the table's writer until it ends. Other writes to that table wait meanwhile, and a line-protocol
+or HTTP write that waits 30 seconds fails. On a laptop, a conversion takes about 2 seconds per million rows to
+Parquet and half a second per million rows back, so on a table that is being written, name a few partitions per
+statement. Writes to other tables go on.
 
 Detached partitions survive restarts, backups and restores. New queries hide them, and cdb rejects writes into
 their time ranges until they are attached or dropped. TTL, `UPDATE`, `DELETE`, `TRUNCATE` and `DROP PARTITION`
-act on attached partitions only. After an attach, TTL applies at the next ordinary commit. `DROP TABLE` removes
-all of the table's partitions.
+act on attached partitions only. `DROP TABLE` removes all of the table's partitions.
+
+An attach puts the partition back under the table's TTL. When it lies before the TTL window, the next ordinary
+commit can drop it. To keep an old archived day, back it up or raise or clear the TTL (`SET TTL 0 DAYS`) before
+you attach it.
 
 `ADD COLUMN` works while partitions are detached; after an attach, their older rows read the new column's missing
-value. `DROP COLUMN` and `RENAME COLUMN` are refused while any partition is detached: attach or drop those first.
-`SHOW PARTITIONS` lists attached and detached partitions with their state ([§8](#8-watch-it)). The statements, their
-answers and the names they skip: [cdb SQL](cdb-sql.md#113-alter-truncate-drop).
+value (`false` for `BOOLEAN`). `DROP COLUMN` and `RENAME COLUMN` are refused while any partition is detached: attach
+or drop those first. `SHOW PARTITIONS` lists attached and detached partitions with their state and format
+([§8](#8-watch-it)). The statements, their answers and the names they skip:
+[cdb SQL](cdb-sql.md#113-alter-truncate-drop).
+
+Why Parquet: [a detached partition as one Parquet file](adr/0015-cdb-detached-parquet.md).
 
 ### 7.3 Replace a row instead of adding one
 
@@ -520,15 +557,23 @@ cdb copies every table into that folder while reads and writes go on. The answer
 - cdb builds the copy beside it, under a temporary name, and renames it when it is whole. The folder holds a
   complete backup or nothing.
 - Each table is copied at one committed moment. Two tables may be copied at slightly different moments.
-- A backup keeps detached partitions, detached ([§7.2](#72-remove-data-yourself)).
-- A backup costs a full rewrite of every table. Only the owner secret may run it.
+- A backup preserves partition membership and format ([§7.2](#72-remove-data-yourself)).
+- A backup rewrites the column files of every table. It copies each Parquet file byte for byte and reads every row
+  of it back. Only the owner secret may run it.
+- A damaged Parquet file fails the backup and leaves the target path absent.
+
+A data root or backup with a Parquet partition requires cdb 1.3.0 or later. To open the root with an older release,
+first attach every Parquet partition with cdb 1.3.0 or later. Find them with
+`SELECT name FROM table_partitions('rooms') WHERE format = 'parquet'`. Keep the disk space described in
+[§7.2](#72-remove-data-yourself) free, and take a fresh backup if it also needs to open on the older release.
 
 ### 7.5 Restore
 
 A backup is itself a cdb data root. To restore, stop the server and run:
 
 ```sh
-java -cp cdb-<version>.jar dev.marregui.cdb.CdbServe --restore /backups/2026-11-19 ~/data/lab
+java --enable-native-access=ALL-UNNAMED -cp cdb-<version>.jar dev.marregui.cdb.CdbServe \
+  --restore /backups/2026-11-19 ~/data/lab
 ```
 
 ```text
@@ -538,6 +583,9 @@ cdb restored [backup=/backups/2026-11-19, root=/Users/you/data/lab, tables=[clic
 The target root must be absent or an empty folder, and it must not lie inside the backup. cdb refuses a root that
 holds anything: `refuse to restore into a data root that is not empty`. Restore starts no server; start one on the
 new root after.
+
+A restore reads every row of each Parquet file back. A damaged one fails the restore, and an absent target root stays
+absent. A cdb older than 1.3.0 refuses a backup that holds a Parquet partition ([§7.4](#74-backup)).
 
 The reasons: [column changes, backup and IN subqueries](adr/0013-cdb-column-changes-backup-and-in-subqueries.md).
 

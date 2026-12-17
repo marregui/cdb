@@ -5,6 +5,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.store.PartitionAction;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -63,6 +64,20 @@ class ParserDestructiveTest {
         assertThat(errorPosition(trailing)).isEqualTo(trailing.length());
         final String nothing = "ALTER TABLE t DROP PARTITION WHERE";
         assertThat(errorPosition(nothing)).isEqualTo(nothing.length());
+    }
+
+    /// Only DETACH accepts a Parquet target, after the whole list.
+    @Test
+    void detachToParquet() {
+        assertThat(Parser.parse("ALTER TABLE trades DETACH PARTITION LIST '2026-10', '2026-09' TO Parquet"))
+                .isEqualTo(new Ast.DropPartition("trades", List.of("2026-10", "2026-09"), null, 0,
+                        PartitionAction.DETACH_PARQUET));
+        final String attach = "ALTER TABLE t ATTACH PARTITION LIST '2026-10' TO PARQUET";
+        assertThat(errorPosition(attach)).isEqualTo(at(attach, "TO"));
+        final String wrongFormat = "ALTER TABLE t DETACH PARTITION LIST '2026-10' TO NATIVE";
+        assertThat(errorPosition(wrongFormat)).isEqualTo(at(wrongFormat, "NATIVE"));
+        final String missingFormat = "ALTER TABLE t DETACH PARTITION LIST '2026-10' TO";
+        assertThat(errorPosition(missingFormat)).isEqualTo(missingFormat.length());
     }
 
     /// `EXPLAIN` takes any statement after it, another `EXPLAIN` included; its position is its own keyword's.

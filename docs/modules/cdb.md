@@ -5,9 +5,10 @@
 ## In one paragraph
 
 cdb is a database of tables of timestamped rows, stored by column, one folder per time slice. It speaks SQL, answers
-over HTTP and the PostgreSQL wire, and uses only the JDK. This page is for you if you change the engine: its
-packages, the path of a query, the path of a commit, the files, the threads and the tests. The whole engine is one
-Gradle project, package `dev.marregui.cdb` under `src/main/java/dev/marregui/cdb/`. To use cdb, read
+over HTTP and the PostgreSQL wire, and its published jar needs only a JDK to run. This page is for you if you change
+the engine: its packages, the path of a query, the path of a commit, the files, the threads, the dependencies and
+the tests. The engine is one Gradle project, with package `dev.marregui.cdb` under `src/main/java/dev/marregui/cdb/`.
+To use cdb, read
 [cdb](../cdb.md) and the [SQL guide](../cdb-sql.md). Why cdb exists:
 [ADR 0001](../adr/0001-cdb-comandos-own-database.md).
 
@@ -26,12 +27,16 @@ sub-folder. Rows sit in timestamp order, so "the last hour" is a short walk, not
 | `<column>.sym` | The dictionary of a `SYMBOL` column: each distinct text once. |
 | `<partition>.<txn>/<column>.d` | The values: 8 bytes for `LONG`, `TIMESTAMP`, `DOUBLE`; 1 for `BOOLEAN`; a 4-byte key for `SYMBOL`. |
 | `<partition>.<txn>/<column>.i` | For `VARCHAR` and `JSON`: 8-byte end offsets into the `.d` file, which holds the UTF-8 text. |
+| `<partition>.<txn>/data.parquet` | A detached partition kept as Parquet: the folder's only file, GZIP pages with checksums, cdb's column types in the file's key-value metadata. |
 
-A detached partition keeps its version folder, and `_txn` names it in an `@detached=` entry. The format is one-way
-([development §4](../development.md#4-the-coding-standard), G-15.9): cdb reads a `_txn` without such entries, and an
-engine without partition detachment refuses one with them.
+A detached partition keeps its version folder, and `_txn` names it in an `@detached=` entry. A detached partition
+kept as Parquet is named in an `@parquet=` entry instead, with its row count, its column count and its smallest and
+largest timestamps. Cdb reads the earlier partition records. An engine without Parquet support refuses an
+`@parquet=` entry before
+cleaning up that table's files. For opening a store on an older release, see [cdb §7.4](../cdb.md#74-backup).
 
-Every number is little-endian. `PartitionBy` offers `NONE`, `HOUR`, `DAY`, `WEEK`, `MONTH` and `YEAR`. A store
+Numbers in the native column files are little-endian. `PartitionBy` offers `NONE`, `HOUR`, `DAY`, `WEEK`, `MONTH`
+and `YEAR`. A store
 holds at most 1,000 tables, a table at most 1,024 columns, a name at most 127 characters.
 
 > **Learn: columnar storage.** A spreadsheet can be saved row by row or column by column. Row by row is good when you
@@ -71,7 +76,7 @@ more public types: `CdbResult`, `CdbAppender`, `CdbType`, `CdbCancel`, `CdbExcep
 | `exec.agg` | Aggregate functions | `Accumulator`, `Aggregates`, `VarianceAccumulator` and other implementations |
 | `exec.expr` | Expressions and functions | `Arithmetic`, `Comparison`, `Logic`, `Cast`, `InSet`, `Like`, `TimeFns`, `DateFormat`, `TextFns`, `JsonFns`, `GeneratorFns`, `Functions` |
 | `json` | JSON text over UTF-8 bytes | `Json` (the check and the path walk, one forward pass, no recursion), `JsonPath` |
-| `store` | Files, log, snapshots | `Store`, `TableState`, `Wal`, `Applier`, `ApplySchedule`, `LogForcer`, `DefaultWriter`, `IlpAppender`, `RowBlock`, `BlockArenas`, `Dedup`, `PartitionRewrite`, `Version`, `PartitionReader`, `Mappings`, `SymbolTable`, `ZoneMap`, `Retention` |
+| `store` | Files, log, snapshots | `Store`, `TableState`, `Wal`, `Applier`, `ApplySchedule`, `LogForcer`, `DefaultWriter`, `IlpAppender`, `RowBlock`, `BlockArenas`, `Dedup`, `PartitionRewrite`, `Version`, `PartitionReader`, `Mappings`, `SymbolTable`, `ZoneMap`, `Retention`, `ParquetPartition`, `ParquetPartitionCodec`, `ParquetInflate` |
 | `catalog` | Table, column, partition and write-ahead log listings | `Catalog`, `Listings` (`tables()`, `SHOW COLUMNS`, `show_wal()`) |
 | `serve` | The network listeners: the three doors | `CdbServer`, `PgServer`, `PgSession`, `PgSql`, `IlpParser`, `CommitQueue`, `JsonWriter`, `Access`, `Role`, `Secrets`, `Limits` |
 
@@ -136,12 +141,22 @@ A commit takes one of two paths.
 | Direct | At least 100,000 rows, an estimated log payload of at least 16 MiB, a definition change, a truncate, a table rewrite (`UPDATE` or `DELETE`), or a partition change | Apply the queued commits, write any changed column files, checkpoint, answer. |
 
 For `DETACH PARTITION`, `ATTACH PARTITION` and `DROP DETACHED PARTITION`, the direct path applies queued commits
-and then checkpoints membership using the retained column files.
+and then checkpoints membership. A native detach or attach keeps the partition's column files. `DETACH … TO PARQUET`
+first writes each named native partition, attached or detached, as one Parquet file in a new version folder, reads it back
+and compares every row before the file may be published (`ParquetPartitionCodec`). `ATTACH` of a Parquet partition
+first writes its column files in a new version folder (`ParquetInflate`). One statement converts every partition it
+needs to change, forces the new files and their folder entries, and then commits the whole list with one replacement of
+`_txn`. A failure before that rename deletes the new folders. A reader that already holds a snapshot keeps the old
+folders until it releases them, and a new snapshot leaves detached partitions out. Until then the disk holds both
+forms of every converted partition; how much space to keep free is in
+[cdb §7.2](../cdb.md#72-remove-data-yourself).
 
 The applier is one thread per store. It takes each table's queued commits in log order, up to 100,000 rows a
 batch. Its pause between rounds adapts between 100 ms and 5 s. Queued rows wait in native memory (`RowBlock`,
 `BlockArenas`); once the queued commits pass an estimated 64 MiB, a new commit waits up to 10 s for the applier.
-Three failures in a row suspend the table's applying ([ADR 0003](../adr/0003-cdb-applies-commits-from-its-log.md),
+The applier never waits for a table's apply lock: when a writer holds it (a direct commit, or a partition change
+that converts whole partitions for seconds), the applier skips that table and comes back to it 10 ms later, so the
+other tables' commits keep being applied. Three failures in a row suspend the table's applying ([ADR 0003](../adr/0003-cdb-applies-commits-from-its-log.md),
 [ADR 0008](../adr/0008-cdb-row-block-epochs.md)).
 
 A batch lands in one of three ways:
@@ -204,15 +219,16 @@ A writer takes locks in one fixed order, so two writers cannot deadlock:
 | `cdb-pg-startup-<id>`, `cdb-pg-deadline-<id>` | virtual | Watch a connection's startup and a query's deadline. |
 | `cdb-serve-shutdown` | platform | The shutdown hook of `CdbServe`: holds the exit until the store has closed. |
 
-Only `CdbServe`, `CdbServer`, `PgServer`, `Applier`, `QueryPool` and `LogForcer` create threads. A test reads
-that from bytecode ([ADR 0004](../adr/0004-cdb-threads.md)). Every 10 s the applier releases the mapped files of
+In cdb's own code, only `CdbServe`, `CdbServer`, `PgServer`, `Applier`, `QueryPool` and `LogForcer` create threads.
+A test checks cdb's own bytecode
+([ADR 0004](../adr/0004-cdb-threads.md)). Every 10 s the applier releases the mapped files of
 each version no read used for 60 s, so a version's files are released 60 to 70 s after its last read
 ([ADR 0007](../adr/0007-cdb-heap-reduction.md)).
 
 ## 6. The server
 
-`CdbServe` runs the engine as a process of its own: `java -cp cdb-<version>.jar dev.marregui.cdb.CdbServe <root>
-<port>`, or `./gradlew serve -Proot=<folder>` from the repository. It opens two listeners from `serve`, the three
+`CdbServe` runs the engine as a process of its own: `java --enable-native-access=ALL-UNNAMED -cp cdb-<version>.jar
+dev.marregui.cdb.CdbServe <root> <port>` (the flag keeps JDK 25 from warning when the bundled Hadoop code loads), or `./gradlew serve -Proot=<folder>` from the repository. It opens two listeners from `serve`, the three
 doors:
 
 | Listener | Speaks |
@@ -228,7 +244,19 @@ layout are in [cdb](../cdb.md). The reasons are in [ADR 0012](../adr/0012-cdb-de
 
 ## 7. Dependencies allowed
 
-- At run time cdb needs the JDK (25) and nothing else: the jar has no library in it.
+- At run time cdb needs JDK 25 and the libraries that write and read Parquet partitions: Apache Parquet Java
+  (`parquet-hadoop`), the Hadoop client API and runtime, and `slf4j-jdk14`, which sends their logging to the JDK's
+  logger. Parquet's native Snappy and Zstandard codecs are left out; cdb writes GZIP, which runs in Java. The
+  versions are in `gradle/libs.versions.toml` and the reasons in
+  [ADR 0015](../adr/0015-cdb-detached-parquet.md).
+- The published `cdb-<version>.jar` carries these libraries inside it, with the Parquet, Hadoop and SLF4J packages
+  moved under `dev.marregui.cdb.internal`, so they do not meet an embedder's own copies. The jar is about 61 MB,
+  42 MB of it Hadoop, against 0.86 MB for cdb 1.2.0. Some libraries they bring keep their package names: Commons
+  Logging, Commons Pool, aircompressor, JTS, `javax.annotation`, and the copies of Jackson, fastutil, Thrift and
+  OpenHFT that Parquet itself ships under `shaded.parquet`. The jar registers no JVM-wide service providers (StAX,
+  name service) for them.
+  `cdb-<version>-thin.jar` holds cdb's classes alone and needs the libraries on the classpath
+  ([development §2](../development.md#2-gradle-tasks)).
 - At compile time it adds JetBrains `annotations` (`compileOnly`), which never reach the jar.
 - The tests add JUnit 6, AssertJ, ArchUnit, Lincheck and the PostgreSQL JDBC driver, the client the wire tests
   connect with. The versions are in `gradle/libs.versions.toml`.

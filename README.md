@@ -4,8 +4,8 @@
 
 cdb is a small columnar database for timestamped measurements and events. It stores columns in separate files
 within each partition. A query for one day can skip the other days' partitions on a table partitioned by day.
-cdb runs in one Java process on the JDK alone. It serves SQL over HTTP (`GET /exec`), accepts line protocol over
-HTTP (`POST /write`) and supports PostgreSQL wire clients such as `psql` and pgjdbc.
+cdb runs in one Java process from one jar that needs only a JDK. It serves SQL over HTTP (`GET /exec`), accepts
+line protocol over HTTP (`POST /write`) and supports PostgreSQL wire clients such as `psql` and pgjdbc.
 [comando](https://github.com/marregui/comando) embeds it as a library.
 
 ## When it fits
@@ -20,11 +20,12 @@ HTTP (`POST /write`) and supports PostgreSQL wire clients such as `psql` and pgj
 ## Quick start
 
 You need JDK 25. Download the jar from the [latest release](https://github.com/marregui/cdb/releases/latest)
-(`cdb-<version>.jar`, with its `SHA256SUMS`), or build it with `./gradlew jar` (it lands in `build/libs/`).
+(`cdb-<version>.jar`, with its `SHA256SUMS`). To build it locally, run `./gradlew shadowJar` and find the jar in
+`build/libs/`. Other Gradle tasks are in [developing cdb](docs/development.md#2-gradle-tasks).
 
 ```sh
-curl -LO https://github.com/marregui/cdb/releases/download/v1.2.0/cdb-1.2.0.jar
-java -cp cdb-1.2.0.jar dev.marregui.cdb.CdbServe data 9100 --pg-port 8813
+curl -LO https://github.com/marregui/cdb/releases/download/v1.3.0/cdb-1.3.0.jar
+java --enable-native-access=ALL-UNNAMED -cp cdb-1.3.0.jar dev.marregui.cdb.CdbServe data 9100 --pg-port 8813
 ```
 
 `CdbServe` takes the data folder (made if absent), the HTTP port and, with `--pg-port`, the PostgreSQL port. When
@@ -68,7 +69,7 @@ working on the engine.
 
 ## Build, test, release
 
-- Build and test: `./gradlew build` (JDK 25) compiles, runs every test and the style checks, and makes the jar.
+- Build and test: `./gradlew build` (JDK 25) compiles, runs every test and the style checks, and makes the runnable jar.
 - Serve from the source tree: `./gradlew serve -Proot=<folder> -Pport=9100 -PpgPort=8813`.
 - Release: a tag `v<version>` publishes `cdb-<version>.jar` and its `SHA256SUMS` as a GitHub release.
 

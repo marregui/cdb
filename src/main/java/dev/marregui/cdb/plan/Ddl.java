@@ -303,7 +303,7 @@ final class Ddl {
         if (ts < 0 || def.partitionBy() == PartitionBy.NONE) {
             final String operation = switch (drop.action()) {
                 case DROP -> "drop partitions";
-                case DETACH -> "detach partitions";
+                case DETACH, DETACH_PARQUET -> "detach partitions";
                 case ATTACH -> "attach partitions";
                 case DROP_DETACHED -> "drop detached partitions";
             };

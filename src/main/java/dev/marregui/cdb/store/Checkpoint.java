@@ -85,7 +85,10 @@ final class Checkpoint {
             partitions.add(new TableFiles.Entry(v.folder, v.rowCount(), v.fileColumns));
         }
         for (final Version v : snapshot.detached()) {
-            partitions.add(new TableFiles.Entry(v.folder, v.rowCount(), v.fileColumns, true));
+            partitions.add(v.isParquet()
+                    ? new TableFiles.Entry(v.folder, v.rowCount(), v.fileColumns, true, true, v.minTimestamp(),
+                            v.maxTimestamp())
+                    : new TableFiles.Entry(v.folder, v.rowCount(), v.fileColumns, true));
         }
         store.beforeTxnReplace.run();
         final Path txnFile = state.dir.resolve(TableFiles.TXN);
