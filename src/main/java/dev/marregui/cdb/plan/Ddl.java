@@ -15,6 +15,7 @@ import java.util.regex.Pattern;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.json.JsonSchema;
 import dev.marregui.cdb.sql.Ast;
 import dev.marregui.cdb.store.ColumnDef;
 import dev.marregui.cdb.store.PartitionBy;
@@ -51,18 +52,25 @@ final class Ddl {
     private Ddl() {
     }
 
-    /** QuestDB's INT, SHORT and BYTE are LONG here, FLOAT DOUBLE, STRING and CHAR VARCHAR, DATE TIMESTAMP. */
+    /** Maps cdb types and compatible aliases, including the casts pgjdbc emits in simple-query mode. */
     static CdbType type(final String name, final int pos) {
         return switch (name.toUpperCase(Locale.ROOT)) {
-            case "LONG", "INT", "INTEGER", "SHORT", "BYTE" -> CdbType.LONG;
-            case "DOUBLE", "FLOAT" -> CdbType.DOUBLE;
-            case "BOOLEAN" -> CdbType.BOOLEAN;
-            case "TIMESTAMP", "DATE" -> CdbType.TIMESTAMP;
+            case "LONG", "INT", "INTEGER", "SHORT", "BYTE", "INT8", "INT4", "INT2" -> CdbType.LONG;
+            case "DOUBLE", "FLOAT", "FLOAT8", "FLOAT4", "REAL" -> CdbType.DOUBLE;
+            case "BOOLEAN", "BOOL" -> CdbType.BOOLEAN;
+            case "TIMESTAMP", "TIMESTAMPTZ", "DATE" -> CdbType.TIMESTAMP;
             case "SYMBOL" -> CdbType.SYMBOL;
             case "VARCHAR", "STRING", "CHAR" -> CdbType.VARCHAR;
             case "JSON" -> CdbType.JSON;
-            default -> throw new CdbException("cannot map unsupported type [type=" + name + ']', pos);
+            case "NUMERIC", "DECIMAL" -> throw unsupportedType(name, "DOUBLE or LONG", pos);
+            case "UUID", "TIME", "TIMETZ", "INTERVAL" -> throw unsupportedType(name, "VARCHAR", pos);
+            default -> throw unsupportedType(name, null, pos);
         };
+    }
+
+    private static CdbException unsupportedType(final String name, final String alternative, final int pos) {
+        final String hint = alternative == null ? "" : ", use=" + alternative;
+        return new CdbException("cannot map unsupported type [type=" + name + hint + ']', pos);
     }
 
     /**
@@ -119,7 +127,8 @@ final class Ddl {
 
     /**
      * {@code ALTER TABLE}: SET TTL as a CREATE reads it; ADD COLUMN refuses a column the table has, except under
-     * {@code IF NOT EXISTS} with the same type, which QuestDB skips.
+     * {@code IF NOT EXISTS} with the same type, which QuestDB skips. A supplied schema must also match the existing
+     * declaration structurally and have the same pending state.
      */
     static Plan alterTable(final Ast.AlterTable alter, final Function<String, TableDef> tables) {
         final int pos = alter.pos();
@@ -137,14 +146,21 @@ final class Ddl {
             final CdbType type = type(spec.type(), pos);
             final int existing = def.columnIndex(spec.name());
             if (existing >= 0) {
-                final CdbType current = def.columns().get(existing).type();
+                final ColumnDef current = def.columns().get(existing);
                 if (!add.ifNotExists()) {
                     throw new CdbException("cannot add existing column [table=" + def.name() + ", column="
                             + spec.name() + ']', pos);
                 }
-                if (current != type) {
+                if (current.type() != type) {
                     throw new CdbException("cannot add existing column of other type [table=" + def.name()
-                            + ", column=" + spec.name() + ", type=" + current + ", requested=" + type + ']', pos);
+                            + ", column=" + spec.name() + ", type=" + current.type() + ", requested=" + type + ']',
+                            pos);
+                }
+                if (spec.schema() != null && (current.schema() == null
+                        || spec.pending() != current.pending()
+                        || !current.schema().equivalentDefinition(JsonSchema.compile(spec.schema())))) {
+                    throw new CdbException("refuse schema mismatch for existing column [table=" + def.name()
+                            + ", column=" + spec.name() + ']', pos);
                 }
                 continue;
             }
@@ -154,6 +170,35 @@ final class Ddl {
             added.add(column(spec, type, pos));
         }
         return new Plan.AddColumns(def.name(), List.copyOf(added));
+    }
+
+    static Plan.SetJsonSchema setJsonSchema(final Ast.SetJsonSchema set, final Function<String, TableDef> tables) {
+        final TableDef def = tables.apply(set.table());
+        if (def == null) {
+            throw new CdbException("cannot find table [table=" + set.table() + ']', set.pos());
+        }
+        final int column = def.columnIndex(set.column());
+        if (column < 0) {
+            throw new CdbException("cannot find column [table=" + def.name() + ", column=" + set.column() + ']',
+                    set.pos());
+        }
+        final ColumnDef current = def.columns().get(column);
+        if (current.type() != CdbType.JSON) {
+            throw new CdbException("cannot change schema of a column other than JSON [table=" + def.name()
+                    + ", column=" + set.column() + ']', set.pos());
+        }
+        final JsonSchema schema = switch (set.action()) {
+            case SET, SET_PENDING -> JsonSchema.compile(set.schema());
+            case DROP -> null;
+            case VALIDATE -> {
+                if (current.schema() == null) {
+                    throw new CdbException("cannot validate absent JSON schema [table=" + def.name() + ", column="
+                            + current.name() + ']', set.pos());
+                }
+                yield current.schema();
+            }
+        };
+        return new Plan.SetJsonSchema(def.name(), current, schema, set.action() == Ast.JsonSchemaAction.SET_PENDING);
     }
 
     /**
@@ -443,6 +488,10 @@ final class Ddl {
      * {@link #MAX_SYMBOL_CAPACITY_CACHED}.
      */
     private static ColumnDef column(final Ast.ColumnSpec spec, final CdbType type, final int pos) {
+        if (spec.schema() != null) {
+            return new ColumnDef(spec.name(), type, 0, false, false, 0, JsonSchema.compile(spec.schema()),
+                    spec.pending());
+        }
         if (type != CdbType.SYMBOL) {
             return new ColumnDef(spec.name(), type);
         }

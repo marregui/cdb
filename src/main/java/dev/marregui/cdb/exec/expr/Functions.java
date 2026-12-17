@@ -152,7 +152,8 @@ public final class Functions {
             case "coalesce" -> Logic.coalesce(arity(call, 1, Integer.MAX_VALUE), t, nowMicros);
             case "like" -> Like.compile(arity(call, 2, 2), false, t, nowMicros);
             case "ilike" -> Like.compile(arity(call, 2, 2), true, t, nowMicros);
-            case "cast", "timestamp" -> Cast.exact(compile(arity(call, 1, 1).getFirst(), nowMicros), a.getFirst().type(), t);
+            case "cast", "timestamp" ->
+                    Cast.exact(compile(arity(call, 1, 1).getFirst(), nowMicros), a.getFirst().type(), t);
             case "||", "concat" -> TextFns.concat(arity(call, 1, Integer.MAX_VALUE), t, nowMicros);
             case "substring" -> TextFns.substring(arity(call, 3, 3), t, nowMicros);
             case "replace" -> TextFns.replace(arity(call, 3, 3), t, nowMicros);
@@ -162,6 +163,7 @@ public final class Functions {
             case "to_str" -> TextFns.toStr(arity(call, 2, 2), t, nowMicros);
             case "json_extract" -> JsonFns.extract(arity(call, 2, 2), t, nowMicros);
             case "json_exists" -> JsonFns.exists(arity(call, 2, 2), t, nowMicros);
+            case "json_any", "json_all" -> JsonFns.quantify(arity(call, 2, 2), f.equals("json_all"), nowMicros);
             case "->" -> JsonFns.field(arity(call, 2, 2), false, t, nowMicros);
             case "->>" -> JsonFns.field(arity(call, 2, 2), true, t, nowMicros);
             case "now" -> TimeFns.now(t, nowMicros);
@@ -200,17 +202,21 @@ public final class Functions {
     private static VectorFn constant(final Bound.Constant k) {
         final Vector v = Vector.of(k.type(), Page.CAPACITY);
         final Object value = k.value();
-        for (int i = 0; i < Page.CAPACITY; i++) {
-            if (value == null) {
+        if (value == null) {
+            for (int i = 0; i < Page.CAPACITY; i++) {
                 v.setNull(i);
-            } else {
-                switch (k.type()) {
-                    case LONG, TIMESTAMP -> v.setLong(i, (Long) value);
-                    case DOUBLE -> v.setDouble(i, (Double) value);
-                    case BOOLEAN -> v.setBoolean(i, (Boolean) value);
-                    case SYMBOL, VARCHAR, JSON -> v.setText(i, (String) value);
-                }
             }
+            return page -> v;
+        }
+        switch (k.type()) {
+            case LONG, TIMESTAMP -> v.setLong(0, (Long) value);
+            case DOUBLE -> v.setDouble(0, (Double) value);
+            case BOOLEAN -> v.setBoolean(0, (Boolean) value);
+            case SYMBOL, VARCHAR, JSON -> v.setText(0, (String) value);
+        }
+        // a copy within one vector shares the text's bytes: a text constant is encoded once, not once per row
+        for (int i = 1; i < Page.CAPACITY; i++) {
+            v.copy(v, 0, i);
         }
         return page -> v;
     }

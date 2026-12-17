@@ -65,6 +65,17 @@ public final class JsonPath {
         return new JsonPath(new byte[][]{null}, new int[]{at});
     }
 
+    @Override
+    public boolean equals(final Object other) {
+        return other instanceof JsonPath path && Arrays.deepEquals(keys, path.keys)
+                && Arrays.equals(indexes, path.indexes);
+    }
+
+    @Override
+    public int hashCode() {
+        return 31 * Arrays.deepHashCode(keys) + Arrays.hashCode(indexes);
+    }
+
     /** The number of steps. */
     int steps() {
         return indexes.length;

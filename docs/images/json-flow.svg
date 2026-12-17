@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 255" role="img" aria-labelledby="title">
+  <title id="title">JSON passes syntax and optional schema checks, then keeps its text for queries</title>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M1 1L7 4L1 7" fill="none" stroke="#E7C55A"/>
+    </marker>
+  </defs>
+  <rect width="920" height="255" fill="#171717"/>
+  <g font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+    <text x="34" y="35" fill="#E7C55A" font-size="15" letter-spacing="3">JSON IN CDB</text>
+    <text x="34" y="61" fill="#E8E8E8" font-size="19">Check the document on write. Read the text or a part of it.</text>
+    <g fill="#1E1E1E">
+      <rect x="34" y="92" width="211" height="76" rx="4" stroke="#AEB6C1"/>
+      <rect x="287" y="92" width="153" height="76" rx="4" stroke="#E7C55A"/>
+      <rect x="482" y="92" width="187" height="76" rx="4" stroke="#E7C55A"/>
+      <rect x="711" y="92" width="175" height="76" rx="4" stroke="#AEB6C1"/>
+    </g>
+    <g fill="#E8E8E8" font-size="16">
+      <text x="49" y="120">Document sent</text>
+      <text x="302" y="120">Write checks</text>
+      <text x="497" y="120">Text stored</text>
+      <text x="726" y="120">Read or filter</text>
+    </g>
+    <g fill="#AEB6C1" font-size="15">
+      <text x="49" y="147" font-family="Menlo, Consolas, monospace">{ "rpm": 1800.00 }</text>
+      <text x="302" y="147">Syntax and schema</text>
+      <text x="497" y="147" font-family="Menlo, Consolas, monospace">{ "rpm": 1800.00 }</text>
+      <text x="726" y="147">Whole text or fields</text>
+      <text x="379" y="201">A violation refuses the write.</text>
+      <text x="34" y="230">cdb · docs/json.md</text>
+    </g>
+    <g stroke="#E7C55A" fill="none" marker-end="url(#arrow)">
+      <path d="M252 130H280"/>
+      <path d="M447 130H475"/>
+      <path d="M676 130H704"/>
+      <path d="M363 170V196"/>
+    </g>
+  </g>
+</svg>

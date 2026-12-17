@@ -104,6 +104,7 @@ every overlap and every clipped text.
 |---|---|
 | `cdb-` | [cdb](cdb.md) |
 | `sql-` | [cdb SQL](cdb-sql.md) |
+| `json-` | [JSON in cdb](json.md) |
 | `mod-cdb-` | [cdb internals](modules/cdb.md) |
 | `dev-` | this page |
 
@@ -118,6 +119,7 @@ becomes a link.
 | the map of the pages and the reading paths | [docs/README.md](README.md) |
 | cdb for its user: running it, the three doors, access, storage, durability, retention, backup, limits and embedding | [cdb](cdb.md) |
 | cdb's SQL: statements, grammar, types and functions | [cdb SQL](cdb-sql.md) |
+| JSON examples, schema validation and changes, JSON path and array predicate behaviour | [JSON in cdb](json.md) |
 | the engine's internals: packages, a query's path, a commit's path, threads, the server, dependencies, tests | [cdb internals](modules/cdb.md) |
 | prerequisites, Gradle tasks, CI, release, the coding standard, these rules, the pictures | this page |
 | why a thing is the way it is | [Decisions](adr/README.md) |

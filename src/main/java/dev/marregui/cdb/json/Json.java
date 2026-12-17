@@ -1,5 +1,6 @@
 package dev.marregui.cdb.json;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 /**
@@ -37,6 +38,9 @@ public final class Json {
     private byte[] buffer = new byte[FIRST_BUFFER];
     // set by string(): whether the string it scanned last holds an escape
     private boolean escaped;
+    private JsonNameScope checkedNames;
+    private JsonInput input;
+    private JsonNumber.Cursor number;
 
     /** The value's first byte in a span {@link #find} returns. */
     public static int start(final long span) {
@@ -58,6 +62,49 @@ public final class Json {
         return a[start] == 'n';
     }
 
+    /** Finds the first unpaired UTF-16 code unit before encoding would turn it into a replacement. */
+    public static int invalidUtf16(final String text) {
+        for (int i = 0; i < text.length(); i++) {
+            final char c = text.charAt(i);
+            if (Character.isHighSurrogate(c)) {
+                if (i + 1 == text.length() || !Character.isLowSurrogate(text.charAt(i + 1))) {
+                    return i;
+                }
+                i++;
+            } else if (Character.isLowSurrogate(c)) {
+                return i;
+            }
+        }
+        return VALID;
+    }
+
+    /** Returns the UTF-16 end of a JSON object at the given SQL position, or -1 on invalid input. */
+    public int objectEnd(final String text, final int from) {
+        if (from < 0 || from >= text.length() || text.charAt(from) != '{') {
+            return -1;
+        }
+        int depth = 1;
+        boolean quoted = false;
+        for (int p = from + 1; p < text.length(); p++) {
+            final char c = text.charAt(p);
+            if (c == '"') {
+                quoted = !quoted;
+            } else if (quoted) {
+                if (c == '\\') {
+                    p++;
+                }
+            } else if (c == '{') {
+                depth++;
+            } else if (c == '}' && --depth == 0) {
+                // Find the boundary in the SQL string, then let the byte scanner validate just this object.
+                final int end = p + 1;
+                final byte[] utf8 = text.substring(from, end).getBytes(StandardCharsets.UTF_8);
+                return invalidAt(utf8, 0, utf8.length) == VALID ? end : -1;
+            }
+        }
+        return -1;
+    }
+
     /** The offset of the first byte of {@code a[from, to)} that breaks one JSON text, or {@link #VALID}. */
     public int invalidAt(final byte[] a, final int from, final int to) {
         final int end = value(a, whitespace(a, from, to), to);
@@ -66,6 +113,34 @@ public final class Json {
         }
         final int p = whitespace(a, end, to);
         return p == to ? VALID : p;
+    }
+
+    String schemaViolation(final byte[] a, final int from, final int to) {
+        if (checkedNames == null) {
+            checkedNames = new JsonNameScope();
+        }
+        checkedNames.reset();
+        final int end = value(a, whitespace(a, from, to), to, checkedNames);
+        final String duplicate = checkedNames.violation();
+        if (duplicate != null) {
+            return duplicate;
+        }
+        final int p = end < 0 ? failedAt(end) : whitespace(a, end, to);
+        return end >= 0 && p == to ? null : "$: invalid JSON at byte " + (p - from);
+    }
+
+    JsonInput input() {
+        if (input == null) {
+            input = new JsonInput(this);
+        }
+        return input;
+    }
+
+    JsonNumber.Cursor numericValue(final byte[] bytes, final int from, final int to) {
+        if (number == null) {
+            number = new JsonNumber.Cursor();
+        }
+        return number.read(bytes, from, to);
     }
 
     /**
@@ -154,6 +229,54 @@ public final class Json {
         };
     }
 
+    private static int unicodeEscape(final byte[] a, final int from, final int to) {
+        final int end = escape(a, from, to);
+        if (end < 0 || a[from + 1] != 'u') {
+            return end;
+        }
+        final char unit = (char) hex(a, from + 2);
+        if (!Character.isSurrogate(unit)) {
+            return end;
+        }
+        if (Character.isHighSurrogate(unit) && to - end >= ESCAPE_U_LENGTH && a[end] == '\\'
+                && a[end + 1] == 'u') {
+            final int pairEnd = escape(a, end, to);
+            if (pairEnd >= 0 && Character.isLowSurrogate((char) hex(a, end + 2))) {
+                return pairEnd;
+            }
+        }
+        return fail(from);
+    }
+
+    private static int unicodeBytes(final byte[] a, final int from, final int to, final int first) {
+        final int width;
+        if (first < 0xc2 || first > 0xf4) {
+            return fail(from);
+        } else if (first < 0xe0) {
+            width = 2;
+        } else if (first < 0xf0) {
+            width = 3;
+        } else {
+            width = 4;
+        }
+        if (to - from < width) {
+            return fail(from);
+        }
+        final int second = a[from + 1] & 0xff;
+        // Exclude overlong sequences, UTF-8 encoded surrogates and points above U+10FFFF.
+        if (first == 0xe0 && second < 0xa0 || first == 0xf0 && second < 0x90
+                || first == 0xed && second >= 0xa0 || first == 0xf4 && second >= 0x90) {
+            return fail(from);
+        }
+        final int end = from + width;
+        for (int i = from + 1; i < end; i++) {
+            if ((a[i] & 0xc0) != 0x80) {
+                return fail(i);
+            }
+        }
+        return end;
+    }
+
     private static int number(final byte[] a, final int from, final int to) {
         int p = from;
         if (a[p] == '-') {
@@ -222,19 +345,27 @@ public final class Json {
         return fail(q);
     }
 
-    private static int whitespace(final byte[] a, final int from, final int to) {
+    static int whitespace(final byte[] a, final int from, final int to) {
         if (from < 0) {
             return from;
         }
         int p = from;
-        while (p < to) {
-            final byte b = a[p];
-            if (b != ' ' && b != '\n' && b != '\r' && b != '\t') {
-                break;
-            }
+        while (p < to && isWhitespace(a[p])) {
             p++;
         }
         return p;
+    }
+
+    static int trimEnd(final byte[] a, final int from, final int to) {
+        int end = to;
+        while (end > from && isWhitespace(a[end - 1])) {
+            end--;
+        }
+        return end;
+    }
+
+    private static boolean isWhitespace(final byte b) {
+        return b == ' ' || b == '\n' || b == '\r' || b == '\t';
     }
 
     private static byte unescaped(final byte c) {
@@ -266,7 +397,11 @@ public final class Json {
     }
 
     // the offset past the value at a[from], or a failure; iterative: the open containers are on the stack
-    private int value(final byte[] a, final int from, final int to) {
+    int value(final byte[] a, final int from, final int to) {
+        return value(a, from, to, null);
+    }
+
+    private int value(final byte[] a, final int from, final int to, final JsonNameScope names) {
         int depth = 0;
         int p = from;
         while (true) {
@@ -281,9 +416,12 @@ public final class Json {
                 if (p < to && a[p] == close) {
                     p++;
                 } else {
+                    if (names != null) {
+                        names.open(depth, b == '{');
+                    }
                     push(depth++, b == '{' ? OBJECT : ARRAY);
                     if (b == '{') {
-                        p = key(a, p, to);
+                        p = key(a, p, to, names);
                         if (p < 0) {
                             return p;
                         }
@@ -291,7 +429,7 @@ public final class Json {
                     continue;
                 }
             } else {
-                p = scalar(a, p, to);
+                p = scalar(a, p, to, names != null);
                 if (p < 0) {
                     return p;
                 }
@@ -308,14 +446,19 @@ public final class Json {
                 if (c == ',') {
                     p++;
                     if (top == OBJECT) {
-                        p = key(a, whitespace(a, p, to), to);
+                        p = key(a, whitespace(a, p, to), to, names);
                         if (p < 0) {
                             return p;
                         }
+                    } else if (names != null) {
+                        names.nextElement(depth - 1);
                     }
                     next = true;
                 } else if (c == (top == OBJECT ? '}' : ']')) {
                     depth--;
+                    if (names != null && !names.close(depth)) {
+                        return fail(p);
+                    }
                     p++;
                 } else {
                     return fail(p);
@@ -328,9 +471,9 @@ public final class Json {
     }
 
     // the offset past a string, number or literal at a[p], or a failure
-    private int scalar(final byte[] a, final int p, final int to) {
+    private int scalar(final byte[] a, final int p, final int to, final boolean strict) {
         return switch (a[p]) {
-            case '"' -> string(a, p, to);
+            case '"' -> string(a, p, to, strict);
             case 't' -> literal(a, p, to, TRUE);
             case 'f' -> literal(a, p, to, FALSE);
             case 'n' -> literal(a, p, to, NULL);
@@ -339,21 +482,29 @@ public final class Json {
     }
 
     // a member's name and its colon at a[p]: the offset of the value's first byte, or a failure
-    private int key(final byte[] a, final int p, final int to) {
+    private int key(final byte[] a, final int p, final int to, final JsonNameScope names) {
         if (p >= to || a[p] != '"') {
             return fail(p);
         }
-        final int end = whitespace(a, string(a, p, to), to);
+        final int keyEnd = string(a, p, to, names != null);
+        final int end = whitespace(a, keyEnd, to);
         if (end < 0) {
             return end;
         }
         if (end >= to || a[end] != ':') {
             return fail(end);
         }
+        if (names != null) {
+            names.key(this, a, p + 1, keyEnd - 1);
+        }
         return end + 1;
     }
 
     private int string(final byte[] a, final int from, final int to) {
+        return string(a, from, to, false);
+    }
+
+    private int string(final byte[] a, final int from, final int to, final boolean strict) {
         escaped = false;
         int p = from + 1;
         while (p < to) {
@@ -363,12 +514,17 @@ public final class Json {
             }
             if (b == '\\') {
                 escaped = true;
-                p = escape(a, p, to);
+                p = strict ? unicodeEscape(a, p, to) : escape(a, p, to);
                 if (p < 0) {
                     return p;
                 }
             } else if (b < 0x20) {
                 return fail(p);
+            } else if (strict && b >= 0x80) {
+                p = unicodeBytes(a, p, to, b);
+                if (p < 0) {
+                    return p;
+                }
             } else {
                 p++;
             }
@@ -377,7 +533,7 @@ public final class Json {
     }
 
     // the member named key of the object at a[p]: the offset of its value, or a failure when absent or broken
-    private int member(final byte[] a, final int from, final int to, final byte[] key) {
+    int member(final byte[] a, final int from, final int to, final byte[] key) {
         if (from >= to || a[from] != '{') {
             return fail(from);
         }
@@ -402,7 +558,7 @@ public final class Json {
     }
 
     // element index of the array at a[p]: the offset of its value, or a failure when absent or broken
-    private int element(final byte[] a, final int from, final int to, final int index) {
+    int element(final byte[] a, final int from, final int to, final int index) {
         if (from >= to || a[from] != '[' || index < 0) {
             return fail(from);
         }

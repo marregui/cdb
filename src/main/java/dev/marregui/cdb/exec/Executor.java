@@ -223,7 +223,7 @@ public final class Executor {
             case Plan.Update _ -> throw new CdbException("cannot query an UPDATE", -1);
             case Plan.Insert _ -> throw new CdbException("cannot query an INSERT", -1);
             case Plan.AddColumns _ -> throw new CdbException("cannot query an ALTER TABLE", -1);
-            case Plan.SetTtl _ -> throw new CdbException("cannot query an ALTER TABLE", -1);
+            case Plan.SetTtl _, Plan.SetJsonSchema _ -> throw new CdbException("cannot query an ALTER TABLE", -1);
             case Plan.DropTable _, Plan.Truncate _, Plan.DropPartitions _, Plan.Delete _ ->
                     throw new CdbException("cannot query a DROP, TRUNCATE or DELETE", -1);
             case Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _ ->
@@ -305,6 +305,7 @@ public final class Executor {
             case Plan.Insert i -> InsertRunner.run(i, store, nowMicros);
             case Plan.AddColumns a -> AlterRunner.addColumns(a, store);
             case Plan.SetTtl t -> AlterRunner.setTtl(t, store);
+            case Plan.SetJsonSchema s -> AlterRunner.setJsonSchema(s, store);
             case Plan.DropTable d -> DropRunner.dropTable(d, store);
             case Plan.Truncate t -> DropRunner.truncate(t, store);
             case Plan.DropPartitions d -> DropRunner.dropPartitions(d, store);
@@ -324,7 +325,8 @@ public final class Executor {
                             where == null ? null : runSubqueries(where, store, nowMicros, ctx));
             case Plan.Delete(final String table, final Bound where) ->
                     where == null ? change : new Plan.Delete(table, runSubqueries(where, store, nowMicros, ctx));
-            case Plan.CreateTable _, Plan.Insert _, Plan.AddColumns _, Plan.SetTtl _, Plan.DropTable _,
+            case Plan.CreateTable _, Plan.Insert _, Plan.AddColumns _, Plan.SetTtl _, Plan.SetJsonSchema _,
+                 Plan.DropTable _,
                  Plan.Truncate _, Plan.DropPartitions _, Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _ ->
                     change;
         };

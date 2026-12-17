@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.json.Json;
 
 /**
  * Splits SQL text into tokens, ending with one {@link Kind#END} token at the text's length. Whitespace, line comments
@@ -13,9 +14,10 @@ import dev.marregui.cdb.CdbException;
  */
 final class Lexer {
 
-    private static final String ONE_CHARACTER_SYMBOLS = "=<>+-*/%(),.;";
-    private static final List<String> TWO_CHARACTER_SYMBOLS = List.of("<=", ">=", "!=", "<>", "||", "::", "->");
-    private static final String JSON_TEXT_OPERATOR = "->>";
+    private static final String ONE_CHARACTER_SYMBOLS = "=<>+-*/%(),.;[]!";
+    private static final List<String> TWO_CHARACTER_SYMBOLS =
+            List.of("<=", ">=", "!=", "<>", "||", "::", "->", "=>", "?.", "&&");
+    private static final List<String> THREE_CHARACTER_SYMBOLS = List.of("->>", "===", "!==");
 
     private final String sql;
     private final List<Token> tokens = new ArrayList<>();
@@ -83,6 +85,14 @@ final class Lexer {
     private Token next() {
         final int start = offset;
         final char c = sql.charAt(offset);
+        if (c == '{') {
+            final int end = new Json().objectEnd(sql, start);
+            if (end < 0) {
+                throw new CdbException("invalid JSON object [position=" + start + ']', start);
+            }
+            offset = end;
+            return new Token(Kind.JSON_OBJECT, sql.substring(start, end), start, end);
+        }
         if (c == '\'') {
             return quoted(Kind.STRING, '\'', "string");
         }
@@ -167,9 +177,12 @@ final class Lexer {
 
     private Token symbol() {
         final int start = offset;
-        if (sql.startsWith(JSON_TEXT_OPERATOR, offset)) {
-            offset += JSON_TEXT_OPERATOR.length();
-            return new Token(Kind.SYMBOL, JSON_TEXT_OPERATOR, start, offset);
+        for (int i = 0; i < THREE_CHARACTER_SYMBOLS.size(); i++) {
+            final String symbol = THREE_CHARACTER_SYMBOLS.get(i);
+            if (sql.startsWith(symbol, offset)) {
+                offset += symbol.length();
+                return new Token(Kind.SYMBOL, symbol, start, offset);
+            }
         }
         if (offset + 1 < sql.length()) {
             final String pair = sql.substring(offset, offset + 2);
@@ -198,6 +211,8 @@ final class Lexer {
         NUMBER,
         /** An operator or punctuation. */
         SYMBOL,
+        /** One inline JSON object. */
+        JSON_OBJECT,
         /** The end of the text. */
         END
     }

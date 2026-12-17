@@ -8,12 +8,13 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.json.Json;
 
 /**
  * The SQL text work of the PostgreSQL wire, done outside cdb's parser: a simple query split into statements, the
  * {@code $n} placeholders of an extended query counted and replaced by literals, and the session statements a driver
  * sends answered locally. Quoted strings ({@code '…'}), quoted identifiers ({@code "…"}) and comments ({@code --…},
- * {@code /*…*}{@code /}) are skipped: a {@code ;} or a {@code $1} inside them is text.
+ * {@code /*…*}{@code /}) and inline JSON objects are skipped. A {@code ;} or a {@code $1} inside them is text.
  */
 final class PgSql {
 
@@ -257,6 +258,10 @@ final class PgSql {
     // to the end of the text, where cdb's parser reports it
     private static int skip(final String sql, final int at) {
         final char c = sql.charAt(at);
+        if (c == '{') {
+            final int end = new Json().objectEnd(sql, at);
+            return end < 0 ? sql.length() : end;
+        }
         if (c == '\'' || c == '"') {
             int i = at + 1;
             while (i < sql.length()) {

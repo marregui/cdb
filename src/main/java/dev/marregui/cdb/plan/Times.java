@@ -19,8 +19,10 @@ final class Times {
     private static final long MICROS_PER_SECOND = 1_000_000L;
     // what a fraction of n digits covers, by n: QuestDB's parseInterval reads '.123' as its whole millisecond
     private static final long[] FRACTION_MICROS = {MICROS_PER_SECOND, 100_000L, 10_000L, 1_000L, 100L, 10L, 1L};
-    // the length of a zone offset suffix, ±HH:mm
-    private static final int OFFSET_LENGTH = 6;
+    // Lengths of the zone suffixes ISO clients and pgjdbc write: ±HH:mm, ±HHmm and ±HH.
+    private static final int OFFSET_COLON = 6;
+    private static final int OFFSET_COMPACT = 5;
+    private static final int OFFSET_HOURS = 3;
 
     private Times() {
     }
@@ -33,8 +35,7 @@ final class Times {
     /**
      * {@code [from, to)} the text covers at its precision: {@code '2026-11'} the month, {@code '2026-11-14T10'} the
      * hour, a timestamp the second, or the unit of its fraction's last digit ({@code .123} the millisecond). A time
-     * may end in {@code Z} or an offset {@code ±HH:mm}, as Python's {@code isoformat()} writes it; the bounds are then
-     * moved to UTC.
+     * may end in {@code Z} or an offset {@code ±HH:mm}, {@code ±HHmm} or {@code ±HH}. The bounds then move to UTC.
      */
     static long[] interval(final String text, final int pos) {
         final int zone = zoneAt(text);
@@ -110,17 +111,33 @@ final class Times {
         return new long[] {loMicros - offsetMicros, hiMicros - offsetMicros};
     }
 
-    // where a trailing ±HH:mm after a time of day (a 'T' or ' ' at 10) starts, else -1
+    // where the offset after a time of day (a 'T' or ' ' at 10) starts, else -1
     private static int zoneAt(final String text) {
-        final int at = text.length() - OFFSET_LENGTH;
-        final boolean signed = at > 10 && (text.charAt(at) == '+' || text.charAt(at) == '-');
-        return signed && text.charAt(at + 3) == ':' && (text.charAt(10) == 'T' || text.charAt(10) == ' ') ? at : -1;
+        if (text.length() <= 10 || text.charAt(10) != 'T' && text.charAt(10) != ' ') {
+            return -1;
+        }
+        final int colon = text.length() - OFFSET_COLON;
+        if (signedAt(text, colon) && text.charAt(colon + 3) == ':') {
+            return colon;
+        }
+        final int compact = text.length() - OFFSET_COMPACT;
+        if (signedAt(text, compact)) {
+            return compact;
+        }
+        final int hours = text.length() - OFFSET_HOURS;
+        return signedAt(text, hours) ? hours : -1;
     }
 
-    // micros east of UTC of the ±HH:mm at {@code at}
+    private static boolean signedAt(final String text, final int at) {
+        return at > 10 && (text.charAt(at) == '+' || text.charAt(at) == '-');
+    }
+
+    // micros east of UTC of the complete zone suffix starting at at
     private static long offsetMicros(final String text, final int at, final int pos) {
         final int hours = digits(text, at + 1, at + 3, text, pos);
-        final int minutes = digits(text, at + 4, at + OFFSET_LENGTH, text, pos);
+        final int width = text.length() - at;
+        final int minutes = width == OFFSET_HOURS ? 0
+                : digits(text, at + (width == OFFSET_COLON ? 4 : 3), text.length(), text, pos);
         if (hours > 23 || minutes > 59) {
             throw unparsable(text, pos);
         }

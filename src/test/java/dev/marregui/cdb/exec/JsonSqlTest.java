@@ -1,5 +1,7 @@
 package dev.marregui.cdb.exec;
 
+import com.sun.management.ThreadMXBean;
+import java.lang.management.ManagementFactory;
 import java.nio.file.Path;
 import java.util.List;
 
@@ -13,11 +15,17 @@ import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.exec.expr.Functions;
+import dev.marregui.cdb.exec.expr.VectorFn;
+import dev.marregui.cdb.json.JsonNumber;
+import dev.marregui.cdb.json.JsonPredicate;
+import dev.marregui.cdb.plan.Bound;
 
 import static dev.marregui.cdb.exec.SqlRows.columns;
 import static dev.marregui.cdb.exec.SqlRows.rows;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /// The JSON type end to end through SQL: its DDL and listings, the check of every write path (INSERT VALUES,
 /// INSERT SELECT, UPDATE, the appender's string fields, casts), `json_extract`, `json_exists`, `->` and `->>` with
@@ -65,6 +73,401 @@ class JsonSqlTest {
         }
         assertThat(CdbType.JSON.isText()).isTrue();
         assertThat(CdbType.JSON.isVarchar()).isTrue();
+    }
+
+    /// Whitespace around a root number cannot let it bypass a schema minimum.
+    @Test
+    void trailingWhitespaceNumberBelowMinimumIsRefused() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("create table t (doc json schema ({\"type\":\"integer\",\"minimum\":10}))");
+            assertThatThrownBy(() -> cdb.run("insert into t values ('5 ')")).isInstanceOf(CdbException.class);
+            assertThatThrownBy(() -> cdb.run("insert into t values (' 5\n')")).isInstanceOf(CdbException.class);
+            assertThat(cdb.run("select doc from t").rowCount()).isZero();
+        }
+    }
+
+    /// A valid number under the maximum keeps its whitespace when stored.
+    @Test
+    void trailingWhitespaceNumberWithinMaximumIsAccepted() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("create table t (doc json schema ({\"type\":\"integer\",\"maximum\":60}))");
+            cdb.run("insert into t values ('50'), (' 50 ')");
+            assertThat(rows(cdb.run("select doc from t"))).containsExactly("50", " 50 ");
+        }
+    }
+
+    /// String lengths count code points inside the value, with surrounding whitespace retained on disk.
+    @Test
+    void trailingWhitespaceStringWithinMaxLengthIsAccepted() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("create table t (doc json schema ({\"type\":\"string\",\"maxLength\":2}))");
+            cdb.run("insert into t values ('\"ab\"'), (' \"ab\"\t')");
+            assertThat(rows(cdb.run("select doc from t"))).containsExactly("\"ab\"", " \"ab\"\t");
+        }
+    }
+
+    /// DOUBLE PRECISION has the same meaning in a column declaration and a cast.
+    @Test
+    void doublePrecisionWorksInColumnDeclarations() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE t (d DOUBLE PRECISION)");
+            cdb.run("INSERT INTO t VALUES (CAST(2.5 AS DOUBLE PRECISION))");
+            final CdbResult result = cdb.run("SELECT d FROM t");
+            assertThat(result.type(0)).isEqualTo(CdbType.DOUBLE);
+            assertThat(result.getDouble(0, 0)).isEqualTo(2.5);
+        }
+    }
+
+    /// Text writes refuse a Java lone surrogate before UTF-8 encoding can replace it.
+    @ParameterizedTest
+    @ValueSource(strings = {"json", "json schema ({})", "varchar", "symbol"})
+    void textWritesRejectUnpairedUtf16(final String type) {
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("create table probe (doc " + type + ")");
+            final String quote = type.startsWith("json") ? "\"" : "";
+            for (final int prefix : new int[] {0, 9, 17, 33}) {
+                final String value = quote + "a".repeat(prefix) + (char) 0xd800 + quote;
+                assertThatThrownBy(() -> cdb.run("insert into probe values ('" + value + "')"))
+                        .isInstanceOf(CdbException.class).hasMessageContaining("unpaired surrogate");
+            }
+            assertThat(cdb.run("select doc from probe").rowCount()).isZero();
+            final String valid = quote + "a?😀" + quote;
+            cdb.run("insert into probe values ('" + valid + "')");
+            assertThat(cdb.run("select doc from probe").getText(0, 0)).isEqualTo(valid);
+        }
+    }
+
+    /// An actual JSON escape remains part of the stored bytes in a plain column.
+    @Test
+    void plainJsonKeepsAnEscapedLoneSurrogate() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            final String value = "\"\\ud800\"";
+            cdb.run("create table probe (doc json)");
+            cdb.run("insert into probe values ('" + value + "')");
+            assertThat(cdb.run("select doc from probe").getText(0, 0)).isEqualTo(value);
+        }
+    }
+
+    /// A declaration keeps its schema and original JSON across reopen, with SQL NULL distinct from JSON null.
+    @Test
+    void declaredSchemaSurvivesReopen() {
+        final String schema = """
+                {"type":"object","required":["device"],"properties":{
+                    "device":{"type":"string","default":"unknown"},
+                    "rpm":{"type":"number","minimum":9007199254740993}
+                }}""";
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("create table events (ts timestamp designated partition by day, payload json schema ("
+                    + schema + "))");
+            cdb.run("insert into events values (" + T1 + ", ' {\"device\":\"A\",\"rpm\":9007199254740993} ')");
+            cdb.run("insert into events values (" + T2 + ", null)");
+            assertThatThrownBy(() -> cdb.run("insert into events values (" + T3 + ", 'null')"))
+                    .isInstanceOf(CdbException.class);
+            assertThatThrownBy(() -> cdb.run("insert into events values (" + T3 + ", '{}')"))
+                    .isInstanceOf(CdbException.class);
+            assertThatThrownBy(() -> cdb.run("insert into events values (" + T3
+                    + ", '{\"device\":\"A\",\"rpm\":9007199254740992.9}')")).isInstanceOf(CdbException.class);
+        }
+        try (final Cdb cdb = Cdb.open(root)) {
+            final CdbResult payloads = cdb.run("select payload from events");
+            assertThat(payloads.getText(0, 0)).isEqualTo(" {\"device\":\"A\",\"rpm\":9007199254740993} ");
+            assertThat(payloads.isNull(1, 0)).isTrue();
+            final String definition = cdb.run("show create table events").getText(0, 0);
+            cdb.run(definition.replace("'events'", "schema_copy"));
+            assertThatThrownBy(() -> cdb.run("insert into schema_copy values (" + T1 + ", '{}')"))
+                    .isInstanceOf(CdbException.class);
+            assertThatThrownBy(() -> cdb.run("insert into events values (" + T3 + ", 'false')"))
+                    .isInstanceOf(CdbException.class);
+        }
+    }
+
+    /// SHOW CREATE can be run verbatim against a fresh store and retains a pending schema.
+    @Test
+    void showCreateRoundTripsPendingSchema() {
+        final String show = "show create table t";
+        try (final Cdb source = Cdb.open(root.resolve("source"));
+             final Cdb copy = Cdb.open(root.resolve("copy"))) {
+            source.run(CREATE);
+            source.run("alter table t alter column doc set schema ({\"type\":\"integer\"}) for new writes");
+            final String definition = source.run(show).getText(0, 0);
+            assertThat(definition).contains("FOR NEW WRITES");
+            copy.run(definition);
+            assertThat(copy.run(show).getText(0, 0)).isEqualTo(definition);
+            assertThatThrownBy(() -> copy.run("insert into t values ('{}', " + T1 + ")"))
+                    .isInstanceOf(CdbException.class);
+        }
+    }
+
+    /// Idempotent ADD compares schema values structurally and retains the original declaration and pending state.
+    @Test
+    void addIfNotExistsComparesSchemaValues() {
+        final String original = "{\"const\":{\"n\":1,\"values\":[\"é\",null]}}";
+        final String equivalent = "{ \"const\": {\"values\":[\"\\u00e9\",null],\"n\":1.0} }";
+        final String different = "{\"const\":{\"n\":1,\"values\":[null,\"é\"]}}";
+        final String add = "alter table t add column if not exists doc json schema (";
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("create table t (doc json schema (" + original + ") for new writes)");
+            final String before = cdb.run("show create table t").getText(0, 0);
+            cdb.run(add + equivalent + ") for new writes");
+            assertThatThrownBy(() -> cdb.run(add + different + ") for new writes"))
+                    .isInstanceOf(CdbException.class).hasMessageContaining("schema mismatch");
+            assertThatThrownBy(() -> cdb.run(add + equivalent + ")"))
+                    .isInstanceOf(CdbException.class).hasMessageContaining("schema mismatch");
+            assertThat(cdb.run("show create table t").getText(0, 0)).isEqualTo(before);
+        }
+    }
+
+    /// Definition comparison extends to annotations nested beyond the schema assertion depth limit.
+    @Test
+    void addIfNotExistsComparesDeepDefaults() {
+        final String open = "{\"default\":" + "[".repeat(80);
+        final String close = "]".repeat(80) + '}';
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("create table t (doc json schema (" + open + "1" + close + "))");
+            cdb.run("alter table t add column if not exists doc json schema (" + open + "1.0" + close + ")");
+        }
+    }
+
+    /// Numeric parser errors keep their source position and the failure from parsing the number.
+    @Test
+    void numericParserErrorsKeepTheirCause() {
+        final String number = "99999999999999999999";
+        final String index = "select json_any('[0]', x => x[" + number + "] === 1)";
+        final String literal = "select " + number;
+        try (final Cdb cdb = Cdb.open(root)) {
+            for (final String sql : List.of(index, literal)) {
+                assertThatThrownBy(() -> cdb.run(sql)).isInstanceOfSatisfying(CdbException.class, failure -> {
+                    assertThat(failure.position()).isEqualTo(sql.indexOf(number));
+                    assertThat(failure.getCause()).isInstanceOf(NumberFormatException.class);
+                });
+            }
+        }
+    }
+
+    /// A rejected attachment leaves the old definition active. A repaired table accepts the schema and rejects
+    /// invalid updates and multi-row inserts. Dropping the schema allows any JSON value again.
+    @Test
+    void schemaChangeChecksHistoryAtomically() {
+        final String change = "alter table t alter column doc set schema ({\"type\":\"integer\"})";
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run(CREATE);
+            cdb.run("insert into t values ('[]', " + T1 + ")");
+            assertThatThrownBy(() -> cdb.run(change)).isInstanceOf(CdbException.class);
+            cdb.run("insert into t values ('true', " + T2 + ")");
+            cdb.run("update t set doc = '3'");
+            cdb.run(change);
+            assertThatThrownBy(() -> cdb.run("update t set doc = '0.5'")).isInstanceOf(CdbException.class);
+            assertThatThrownBy(() -> cdb.run("insert into t values ('7', " + T3 + "), ('{}', " + T4 + ")"))
+                    .isInstanceOf(CdbException.class);
+            assertThat(rows(cdb.run("select doc from t"))).containsExactly("3", "3");
+        }
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThatThrownBy(() -> cdb.run("insert into t values ('{}', " + T3 + ")"))
+                    .isInstanceOf(CdbException.class);
+            cdb.run("alter table t alter column doc drop schema");
+            cdb.run("insert into t values ('{}', " + T3 + ")");
+            assertThat(rows(cdb.run("select doc from t"))).containsExactly("3", "3", "{}");
+        }
+    }
+
+    /// A staged schema checks new values and permits slow repairs, including a reopen before validation.
+    @Test
+    void stagedSchemaAllowsIncrementalRepair() {
+        final String validate = "alter table t alter column doc validate schema";
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run(CREATE);
+            cdb.run("insert into t values ('[]', " + T1 + "), ('{}', " + T2 + "), ('4', " + T3 + ")");
+            cdb.run("alter table t alter column doc set schema ({\"type\":\"integer\"}) for new writes");
+            assertThatThrownBy(() -> cdb.run(validate)).isInstanceOf(CdbException.class);
+            assertThatThrownBy(() -> cdb.run("insert into t values ('true', " + T4 + ")"))
+                    .isInstanceOf(CdbException.class);
+            cdb.run("update t set doc = '3' where ts = " + T1);
+            assertThat(rows(cdb.run("select doc from t"))).containsExactly("3", "{}", "4");
+        }
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThatThrownBy(() -> cdb.run(validate)).isInstanceOf(CdbException.class);
+            assertThatThrownBy(() -> cdb.run("update t set doc = '[]' where ts = " + T3))
+                    .isInstanceOf(CdbException.class);
+            cdb.run("delete from t where ts = " + T2);
+            cdb.run(validate);
+            assertThat(rows(cdb.run("select doc from t"))).containsExactly("3", "4");
+        }
+    }
+
+    /// Schema changes distinguish a missing column from an existing column of another type.
+    @Test
+    void schemaChangeReportsMissingColumn() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run(CREATE);
+            assertThatThrownBy(() -> cdb.run("alter table t alter column nope set schema ({})"))
+                    .isInstanceOf(CdbException.class).hasMessage("cannot find column [table=t, column=nope]");
+            assertThatThrownBy(() -> cdb.run("alter table t alter column ts set schema ({})"))
+                    .isInstanceOf(CdbException.class).hasMessageContaining("column other than JSON");
+        }
+    }
+
+    /// Adding an existing JSON column with a schema only succeeds when that declaration is already in force.
+    @Test
+    void addIfNotExistsChecksDeclaredSchema() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            final String add = "alter table t add column if not exists doc json schema ({\"type\":\"integer\"})";
+            cdb.run(CREATE);
+            assertThatThrownBy(() -> cdb.run(add)).isInstanceOf(CdbException.class);
+            cdb.run("alter table t alter column doc set schema ({\"type\":\"number\"})");
+            assertThatThrownBy(() -> cdb.run(add)).isInstanceOf(CdbException.class);
+            cdb.run("alter table t alter column doc set schema ({\"type\":\"integer\"}) for new writes");
+            assertThatThrownBy(() -> cdb.run(add)).isInstanceOf(CdbException.class);
+            cdb.run("alter table t alter column doc validate schema");
+            assertThat(cdb.run(add).updateCount()).isZero();
+        }
+    }
+
+    /// Array lambdas use typed predicates and preserve the distinction between absent paths and explicit JSON null.
+    @Test
+    void arrayLambdasCompareJsonValues() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            final CdbResult result = cdb.run("""
+                    select json_any('[{"rpm":9007199254740992.9},{"rpm":9007199254740993}]',
+                                    s => s.rpm >= 9007199254740993) a,
+                           json_all('[{"rpm":9007199254740992.9},{"rpm":9007199254740993}]',
+                                    s => s.rpm >= 9007199254740993) b,
+                           json_any('[{},{"rpm":null}]', s => s?.rpm === null) c,
+                           json_all('[{},{"rpm":null}]', s => s?.rpm === null) d,
+                           json_any('[{"rpm":"1700"}]', s => s.rpm >= 1700) e,
+                           json_any('[{"craft":["run"]}]', s => s.craft[0] === 'run') f,
+                           json_any('[{"rpm":0},{"rpm":2000,"ok":true}]',
+                                    s => s.rpm < 0 || (s.rpm >= 1700 && !(s.ok === false))) g,
+                           json_any('[]', n => n > 0) h,
+                           json_all('[]', n => n > 0) i,
+                           json_all(null, n => n > 0) j,
+                           json_all('[1,]', n => n > 0) k,
+                           json_any('[{}]', n => !(n?.x > 0)) l
+                    """);
+            assertThat(rows(result))
+                    .containsExactly("true|false|true|false|false|true|true|false|true|false|false|false");
+            assertThatThrownBy(() -> cdb.run("select json_any('[{}]', s => s.rpm >= 1700)"))
+                    .isInstanceOf(CdbException.class);
+            assertThatThrownBy(() -> cdb.run("select json_any('[1]', n => m > 0)"))
+                    .isInstanceOf(CdbException.class);
+            assertThatThrownBy(() -> cdb.run("select json_any(7, n => n > 0)")).isInstanceOf(CdbException.class);
+        }
+    }
+
+    /// Unary negation binds before comparisons, and parentheses still permit negating a whole predicate.
+    @Test
+    void arrayLambdaNegationBindsBeforeComparison() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            final CdbResult result = cdb.run("""
+                    select json_any('[{"a":0}]', x => !x.a === true) a,
+                           json_any('[{"a":0}]', x => !(x.a === 1)) b,
+                           json_any('[{"a":0}]', x => (!x.a) === true) c,
+                           json_any('[{"a":1}]', x => !!x.a === true) d,
+                           json_any('[{}]', x => !x?.a === true) e,
+                           json_all('[null,false,-0,""]', x => !x) f,
+                           json_any('[[],{},"a",2,true]', x => !x) g
+                    """);
+            assertThat(rows(result)).containsExactly("true|true|true|true|false|true|false");
+        }
+    }
+
+    /// Negating a path cannot silently turn a numeric comparison into a comparison with a BOOLEAN.
+    @ParameterizedTest
+    @ValueSource(strings = {"< 1", "<= 1", "> 1", ">= 1", "=== 1", "!== 'true'", "= null", "!= 1"})
+    void arrayLambdaRefusesAmbiguousNegation(final String comparison) {
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThatThrownBy(() -> cdb.run("select json_any('[{\"a\":0}]', x => !x.a " + comparison + ")"))
+                    .isInstanceOf(CdbException.class).hasMessageContaining("use !(...) to negate a comparison");
+            assertThat(cdb.run("select json_any('[{\"a\":0}]', x => !(x.a >= 1))").getBoolean(0, 0)).isTrue();
+        }
+    }
+
+    /// The quantifier runs on stored JSON reached through -> and can filter a table.
+    @Test
+    void arrayLambdasFilterStoredJson() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run(CREATE);
+            cdb.run("insert into t values ('{\"s\":[{\"rpm\":1700}]}', " + T1
+                    + "), ('{\"s\":[{\"rpm\":0}]}', " + T2 + "), ('{}', " + T3 + ")");
+            assertThat(rows(cdb.run("select doc from t where json_any(doc -> 's', s => s?.rpm >= 1700)")))
+                    .containsExactly("{\"s\":[{\"rpm\":1700}]}");
+        }
+    }
+
+    /// Predicate payloads reach the quantifier before the generic VARCHAR constant path can interpret them.
+    @Test
+    void predicateKernelDoesNotReadThePayloadTypeTag() {
+        final JsonPredicate predicate = JsonPredicate.comparison(List.of(), JsonPredicate.Operator.EQ, "on");
+        final String[] documents = {"[\"off\",\"on\"]", "[\"on\"]", "[]", "null", "[", null};
+        final boolean[] any = {true, true, false, false, false, false};
+        final boolean[] all = {false, true, true, false, false, false};
+        final Vector input = Vector.of(CdbType.VARCHAR, documents.length);
+        for (int i = 0; i < documents.length; i++) {
+            input.setText(i, documents[i]);
+        }
+        final Page page = new Page(new Vector[] {input}, documents.length);
+        for (final CdbType tag : List.of(CdbType.VARCHAR, CdbType.LONG)) {
+            assertQuantifier("json_any", predicate, tag, page, any);
+            assertQuantifier("json_all", predicate, tag, page, all);
+        }
+    }
+
+    /// Both quantifiers evaluate numeric arrays without allocating per page, row or element after warm-up.
+    @Test
+    void numericArrayQuantifiersAllocateNothingAfterWarmup() {
+        final ThreadMXBean memory = ManagementFactory.getPlatformMXBean(ThreadMXBean.class);
+        assumeTrue(memory != null && memory.isThreadAllocatedMemoryEnabled());
+        final JsonPredicate predicate = JsonPredicate.comparison(
+                List.of(), JsonPredicate.Operator.GE, JsonNumber.parse("2.5"));
+        final List<Bound> args = List.of(new Bound.Column(0, CdbType.JSON),
+                new Bound.Constant(predicate, CdbType.VARCHAR));
+        final VectorFn any = Functions.compile(new Bound.Call("json_any", args, CdbType.BOOLEAN), T1_MICROS);
+        final VectorFn all = Functions.compile(new Bound.Call("json_all", args, CdbType.BOOLEAN), T1_MICROS);
+        final Vector input = Vector.of(CdbType.JSON, Page.CAPACITY);
+        final String[] documents = {"[0,2,2.50]", "[2.500,3e0,4]", "[0,1e0,2]"};
+        final int completeGroups = Page.CAPACITY - Page.CAPACITY % documents.length;
+        for (int i = 0; i < completeGroups; i++) {
+            input.setText(i, documents[i % documents.length]);
+        }
+        final Page page = new Page(new Vector[] {input}, completeGroups);
+        final int passes = 200;
+        final int expected = passes * page.size;
+        assertThat(countNumericMatches(any, all, page, passes)).isEqualTo(expected);
+        assertThat(countNumericMatches(any, all, page, passes)).isEqualTo(expected);
+
+        final long before = memory.getCurrentThreadAllocatedBytes();
+        final int matches = countNumericMatches(any, all, page, passes);
+        final long allocated = memory.getCurrentThreadAllocatedBytes() - before;
+
+        assertThat(matches).isEqualTo(expected);
+        assertThat(allocated).as("bytes over %s rows for each quantifier", expected).isZero();
+    }
+
+    private static int countNumericMatches(final VectorFn any, final VectorFn all, final Page page, final int passes) {
+        int matches = 0;
+        for (int p = 0; p < passes; p++) {
+            final Vector some = any.eval(page);
+            final Vector every = all.eval(page);
+            for (int i = 0; i < page.size; i++) {
+                matches += (some.getBoolean(i) ? 1 : 0) + (every.getBoolean(i) ? 1 : 0);
+            }
+        }
+        return matches;
+    }
+
+    private static void assertQuantifier(
+            final String function,
+            final JsonPredicate predicate,
+            final CdbType tag,
+            final Page page,
+            final boolean[] expected
+    ) {
+        final Bound.Call call = new Bound.Call(function,
+                List.of(new Bound.Column(0, CdbType.VARCHAR), new Bound.Constant(predicate, tag)), CdbType.BOOLEAN);
+        final Vector result = Functions.compile(call, T1_MICROS).eval(page);
+        for (int i = 0; i < expected.length; i++) {
+            assertThat(result.getBoolean(i)).as("%s, predicate tag %s, row %d", function, tag, i)
+                    .isEqualTo(expected[i]);
+        }
     }
 
     /// INSERT VALUES takes any one JSON text, the whitespace around it kept, and NULL; the text is read back as

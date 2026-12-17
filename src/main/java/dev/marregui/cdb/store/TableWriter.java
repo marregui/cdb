@@ -1,5 +1,7 @@
 package dev.marregui.cdb.store;
 
+import dev.marregui.cdb.json.JsonSchema;
+
 /**
  * The one writer of a table: rows appended in any timestamp order, invisible to readers until {@link #commit()}, which
  * publishes them atomically (sorted into their partitions, deduplicated on the table's upsert keys, the last row of a
@@ -31,6 +33,11 @@ public interface TableWriter extends AutoCloseable {
      */
     void renameColumn(String from, String to);
 
+    /** Null drops the schema. A schema for new writes skips history; otherwise existing JSON must pass at commit. */
+    default void setJsonSchema(final String name, final JsonSchema schema, final boolean pending) {
+        throw new UnsupportedOperationException("JSON schema changes are unsupported");
+    }
+
     /** Starts a row whose designated timestamp is {@code micros}; every column not set reads as NULL. */
     void newRow(long micros);
 
@@ -43,6 +50,11 @@ public interface TableWriter extends AutoCloseable {
 
     /** SYMBOL, VARCHAR and JSON columns, a JSON value checked; null for NULL. */
     void putText(int column, String value);
+
+    /** Copies an unchanged JSON value from a snapshot during a rewrite or backup. */
+    default void copyJson(final int column, final String value) {
+        putText(column, value);
+    }
 
     /** Ends the row started by {@link #newRow}. */
     void endRow();

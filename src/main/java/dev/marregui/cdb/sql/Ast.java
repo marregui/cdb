@@ -13,7 +13,8 @@ public sealed interface Ast {
 
     /** A statement {@link Parser#parse} returns. */
     sealed interface Statement extends Ast permits Query, CreateTable, Update, Show, Insert,
-            AlterTable, DropTable, Truncate, DropPartition, Delete, Explain, DropColumn, RenameColumn, Backup {
+            AlterTable, DropTable, Truncate, DropPartition, Delete, Explain, DropColumn, RenameColumn,
+            SetJsonSchema, Backup {
     }
 
     /** A query: a select, a set operation, or a {@code WITH}. */
@@ -99,7 +100,27 @@ public sealed interface Ast {
      * ({@code noCache}), {@code INDEX} ({@code index}) and its {@code CAPACITY n} ({@code indexCapacity}, -1 when
      * absent).
      */
-    record ColumnSpec(String name, String type, long capacity, boolean noCache, boolean index, long indexCapacity) {
+    record ColumnSpec(
+            String name,
+            String type,
+            long capacity,
+            boolean noCache,
+            boolean index,
+            long indexCapacity,
+            String schema,
+            boolean pending
+    ) {
+
+        public ColumnSpec(
+                final String name,
+                final String type,
+                final long capacity,
+                final boolean noCache,
+                final boolean index,
+                final long indexCapacity
+        ) {
+            this(name, type, capacity, noCache, index, indexCapacity, null, false);
+        }
 
         /** A column written without options. */
         public ColumnSpec(final String name, final String type) {
@@ -146,6 +167,19 @@ public sealed interface Ast {
      * {@code ALTER TABLE t SET TTL n UNIT} ({@code addColumns} empty, {@code ttl} as written).
      */
     record AlterTable(String table, List<AddColumn> addColumns, String ttl, int pos) implements Statement {
+    }
+
+    /**
+     * SET checks history at commit, SET_PENDING ({@code FOR NEW WRITES}) checks new writes, VALIDATE checks history
+     * against the pending schema, and DROP removes it.
+     */
+    enum JsonSchemaAction {
+        SET, SET_PENDING, VALIDATE, DROP
+    }
+
+    /** {@code ALTER TABLE t ALTER COLUMN c} with a JSON schema action. {@code schema} is null for VALIDATE and DROP. */
+    record SetJsonSchema(String table, String column, JsonSchemaAction action, String schema, int pos)
+            implements Statement {
     }
 
     /** {@code DROP TABLE [IF EXISTS] t}. */

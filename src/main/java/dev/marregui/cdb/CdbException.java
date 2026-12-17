@@ -22,8 +22,13 @@ public final class CdbException extends RuntimeException {
 
     /** A failure with no position, caused by {@code cause} (an I/O failure of the store). */
     public CdbException(final String message, final Throwable cause) {
+        this(message, -1, cause);
+    }
+
+    /** A failure with its underlying cause and SQL position, or -1 when it has no position. */
+    public CdbException(final String message, final int position, final Throwable cause) {
         super(message, cause);
-        this.position = -1;
+        this.position = position;
     }
 
     /** The offset in the SQL text the failure is at, -1 when it has none. */

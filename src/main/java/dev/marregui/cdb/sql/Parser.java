@@ -6,6 +6,9 @@ import java.util.Locale;
 import java.util.Set;
 
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.json.JsonNumber;
+import dev.marregui.cdb.json.JsonPath;
+import dev.marregui.cdb.json.JsonPredicate;
 import dev.marregui.cdb.store.PartitionAction;
 
 /**
@@ -381,6 +384,9 @@ public final class Parser {
     }
 
     private String fillValue() {
+        if (acceptGroupedNull()) {
+            return "null";
+        }
         final Lexer.Token token = peek();
         if (token.kind() == Lexer.Kind.WORD) {
             return lower(next().text());
@@ -435,16 +441,37 @@ public final class Parser {
             expectWord("not");
             expectWord("exists");
         }
-        final String name = name();
+        final String name = peek().kind() == Lexer.Kind.STRING ? next().text() : name();
         expectSymbol("(");
         final List<Ast.ColumnSpec> columns = new ArrayList<>();
+        String timestamp = null;
+        String partitionBy = null;
         do {
-            columns.add(columnSpec());
+            final Ast.ColumnSpec column = columnSpec();
+            columns.add(column);
+            if (acceptWord("designated")) {
+                if (timestamp != null || !column.type().equals("TIMESTAMP")) {
+                    throw unexpected("one designated TIMESTAMP");
+                }
+                timestamp = column.name();
+                if (acceptPair("partition", "by")) {
+                    partitionBy = upper(expect(Lexer.Kind.WORD, "partition unit").text());
+                }
+            }
         } while (acceptSymbol(","));
         expectSymbol(")");
-        final String timestamp = acceptWord("timestamp") ? parenthesisedName() : null;
-        final String partitionBy = acceptPair("partition", "by") ? upper(expect(Lexer.Kind.WORD, "partition unit")
-                .text()) : null;
+        if (acceptWord("timestamp")) {
+            if (timestamp != null) {
+                throw unexpected("one designated TIMESTAMP");
+            }
+            timestamp = parenthesisedName();
+        }
+        if (acceptPair("partition", "by")) {
+            if (partitionBy != null) {
+                throw unexpected("one PARTITION BY clause");
+            }
+            partitionBy = upper(expect(Lexer.Kind.WORD, "partition unit").text());
+        }
         final String ttl = acceptWord("ttl") ? ttl() : null;
         if (acceptWord("bypass")) {
             expectWord("wal");
@@ -462,7 +489,11 @@ public final class Parser {
      */
     private Ast.ColumnSpec columnSpec() {
         final String name = name();
-        final String type = upper(expect(Lexer.Kind.WORD, "column type").text());
+        final String type = typeName("column type");
+        if (type.equals("JSON") && acceptWord("schema")) {
+            final String schema = schemaObject();
+            return new Ast.ColumnSpec(name, type, -1, false, false, -1, schema, forNewWrites());
+        }
         if (!type.equals("SYMBOL")) {
             return new Ast.ColumnSpec(name, type);
         }
@@ -476,6 +507,26 @@ public final class Parser {
                 ? integer(expect(Lexer.Kind.NUMBER, "capacity"))
                 : -1;
         return new Ast.ColumnSpec(name, type, capacity, noCache, index, indexCapacity);
+    }
+
+    private String schemaObject() {
+        expectSymbol("(");
+        final String schema = expect(Lexer.Kind.JSON_OBJECT, "JSON schema object").text();
+        expectSymbol(")");
+        return schema;
+    }
+
+    /**
+     * Reads the optional {@code FOR NEW WRITES} for a declaration or schema change. CREATE TABLE accepts it so
+     * replaying SHOW CREATE TABLE reproduces the pending state.
+     */
+    private boolean forNewWrites() {
+        if (!acceptWord("for")) {
+            return false;
+        }
+        expectWord("new");
+        expectWord("writes");
+        return true;
     }
 
     /** The {@code TTL} as written, from its number to the end of its unit ({@code 30 DAYS}, {@code 2w}). */
@@ -565,6 +616,23 @@ public final class Parser {
         if (acceptWord("set")) {
             expectWord("ttl");
             return new Ast.AlterTable(table, List.of(), ttl(), pos);
+        }
+        if (acceptWord("alter")) {
+            expectWord("column");
+            final String column = name();
+            if (acceptPair("drop", "schema")) {
+                return new Ast.SetJsonSchema(table, column, Ast.JsonSchemaAction.DROP, null, pos);
+            }
+            if (acceptPair("validate", "schema")) {
+                return new Ast.SetJsonSchema(table, column, Ast.JsonSchemaAction.VALIDATE, null, pos);
+            }
+            expectWord("set");
+            expectWord("schema");
+            final String schema = schemaObject();
+            final Ast.JsonSchemaAction action = forNewWrites()
+                    ? Ast.JsonSchemaAction.SET_PENDING
+                    : Ast.JsonSchemaAction.SET;
+            return new Ast.SetJsonSchema(table, column, action, schema, pos);
         }
         if (acceptWord("rename")) {
             expectWord("column");
@@ -716,7 +784,9 @@ public final class Parser {
             } else if (acceptWord("is")) {
                 deeper();
                 final boolean not = acceptWord("not");
-                expectWord("null");
+                if (!acceptGroupedNull()) {
+                    expectWord("null");
+                }
                 left = new Ast.IsNull(left, not, pos);
             } else {
                 final boolean not = isWord("not") && isNegatable(1);
@@ -835,7 +905,7 @@ public final class Parser {
             case QUOTED -> identifier();
             case WORD -> word(token);
             case SYMBOL -> parenthesisedOrStar(token);
-            case END -> throw unexpected("expression");
+            case JSON_OBJECT, END -> throw unexpected("expression");
         };
     }
 
@@ -870,7 +940,11 @@ public final class Parser {
             return caseExpression();
         }
         if (isSymbolAt(1, "(")) {
-            return word.equals("cast") ? castCall() : call();
+            return switch (word) {
+                case "cast" -> castCall();
+                case "json_any", "json_all" -> jsonArrayCall(word);
+                default -> call();
+            };
         }
         if (RESERVED.contains(word)) {
             throw unexpected("expression");
@@ -900,6 +974,178 @@ public final class Parser {
         expectSymbol(")");
         final Ast.Over over = acceptWord("over") ? over() : null;
         return new Ast.Call(lower(name.text()), args, distinct, star, over, name.start());
+    }
+
+    private Ast.Call jsonArrayCall(final String function) {
+        final Lexer.Token name = next();
+        expectSymbol("(");
+        final Ast.Expr array = expression();
+        expectSymbol(",");
+        final int start = peek().start();
+        final String parameter = expect(Lexer.Kind.WORD, "JSON lambda parameter").text();
+        expectSymbol("=>");
+        final JsonPredicate test = jsonOr(parameter).named(sql.substring(start, peek().start()).stripTrailing());
+        expectSymbol(")");
+        return new Ast.Call(function, List.of(array, new Ast.Literal(test, start)), false, false, null, name.start());
+    }
+
+    private JsonPredicate jsonOr(final String parameter) {
+        final JsonPredicate first = jsonAnd(parameter);
+        if (!acceptSymbol("||")) {
+            return first;
+        }
+        final List<JsonPredicate> operands = new ArrayList<>();
+        operands.add(first);
+        do {
+            operands.add(jsonAnd(parameter));
+        } while (acceptSymbol("||"));
+        return JsonPredicate.connective(operands, false);
+    }
+
+    private JsonPredicate jsonAnd(final String parameter) {
+        final JsonPredicate first = jsonTest(parameter);
+        if (!acceptSymbol("&&")) {
+            return first;
+        }
+        final List<JsonPredicate> operands = new ArrayList<>();
+        operands.add(first);
+        do {
+            operands.add(jsonTest(parameter));
+        } while (acceptSymbol("&&"));
+        return JsonPredicate.connective(operands, true);
+    }
+
+    private JsonPredicate jsonTest(final String parameter) {
+        boolean unary = false;
+        boolean invert = false;
+        while (acceptSymbol("!")) {
+            unary = true;
+            invert = !invert;
+        }
+        final JsonPredicate value;
+        final boolean grouped = acceptSymbol("(");
+        if (grouped) {
+            final int outer = deeper();
+            value = jsonOr(parameter);
+            expectSymbol(")");
+            depth = outer;
+        } else {
+            final List<JsonPredicate.Step> path = jsonOperand(parameter);
+            if (!unary) {
+                return jsonComparison(path, null, false);
+            }
+            value = JsonPredicate.truthy(path);
+        }
+        final JsonPredicate operand = invert ? JsonPredicate.not(value) : value;
+        if (peek().kind() == Lexer.Kind.SYMBOL && switch (peek().text()) {
+            case "=", "===", "!=", "!==", "<", "<=", ">", ">=" -> true;
+            default -> false;
+        }) {
+            return jsonComparison(null, operand, !grouped);
+        }
+        return operand;
+    }
+
+    private List<JsonPredicate.Step> jsonOperand(final String parameter) {
+        if (peek().kind() != Lexer.Kind.WORD || !peek().text().equals(parameter)) {
+            throw unexpected("JSON lambda parameter " + parameter);
+        }
+        next();
+        final List<JsonPredicate.Step> path = new ArrayList<>();
+        while (isSymbol(".") || isSymbol("?.") || isSymbol("[")) {
+            final boolean optional = acceptSymbol("?.");
+            if (acceptSymbol("[")) {
+                path.add(jsonIndex(optional));
+                expectSymbol("]");
+            } else {
+                if (!optional) {
+                    expectSymbol(".");
+                }
+                final String field = expect(Lexer.Kind.WORD, "JSON member name").text();
+                path.add(new JsonPredicate.Step(JsonPath.member(field), optional, field));
+            }
+        }
+        return path;
+    }
+
+    private JsonPredicate jsonComparison(
+            final List<JsonPredicate.Step> path,
+            final JsonPredicate booleanOperand,
+            final boolean unaryPath
+    ) {
+        final Lexer.Token operator = expect(Lexer.Kind.SYMBOL, "JSON comparison operator");
+        final JsonPredicate.Operator op = switch (operator.text()) {
+            case "=", "===" -> JsonPredicate.Operator.EQ;
+            case "!=", "!==" -> JsonPredicate.Operator.NE;
+            case "<" -> JsonPredicate.Operator.LT;
+            case "<=" -> JsonPredicate.Operator.LE;
+            case ">" -> JsonPredicate.Operator.GT;
+            case ">=" -> JsonPredicate.Operator.GE;
+            default -> throw new CdbException("invalid JSON comparison operator [operator=" + operator.text() + ']',
+                    operator.start());
+        };
+        final Object literal = jsonScalar();
+        final boolean ordering = op != JsonPredicate.Operator.EQ && op != JsonPredicate.Operator.NE;
+        if (unaryPath && (ordering || !(literal instanceof Boolean) && literal != JsonPredicate.SqlNull.VALUE)) {
+            throw new CdbException("use !(...) to negate a comparison [position=" + operator.start() + ']',
+                    operator.start());
+        }
+        if (ordering && !(literal instanceof JsonNumber) && literal != JsonPredicate.SqlNull.VALUE) {
+            throw new CdbException("JSON ordering operator requires a numeric literal [operator=" + operator.text()
+                    + ']', operator.start());
+        }
+        return booleanOperand == null ? JsonPredicate.comparison(path, op, literal)
+                : booleanOperand.compareBoolean(op, literal);
+    }
+
+    private JsonPredicate.Step jsonIndex(final boolean optional) {
+        if (peek().kind() == Lexer.Kind.STRING || peek().kind() == Lexer.Kind.QUOTED) {
+            final String key = next().text();
+            return new JsonPredicate.Step(JsonPath.member(key), optional, key);
+        }
+        final Lexer.Token index = expect(Lexer.Kind.NUMBER, "JSON array index or quoted member name");
+        try {
+            return new JsonPredicate.Step(JsonPath.element(Long.parseLong(index.text())), optional, index.text());
+        } catch (final NumberFormatException failure) {
+            throw new CdbException("invalid JSON array index [index=" + index.text() + ']', index.start(), failure);
+        }
+    }
+
+    /** A parenthesised number groups the literal, and {@code (null)} marks a bound SQL NULL. */
+    private Object jsonScalar() {
+        if (acceptSymbol("(")) {
+            final Object value = acceptWord("null") ? JsonPredicate.SqlNull.VALUE : jsonNumericScalar();
+            expectSymbol(")");
+            return value;
+        }
+        final Lexer.Token token = peek();
+        if (isSymbol("-") || token.kind() == Lexer.Kind.NUMBER) {
+            return jsonNumericScalar();
+        }
+        if (token.kind() == Lexer.Kind.STRING) {
+            return next().text();
+        }
+        if (acceptWord("null")) {
+            return null;
+        }
+        if (acceptWord("true")) {
+            return true;
+        }
+        if (acceptWord("false")) {
+            return false;
+        }
+        throw unexpected("JSON scalar literal");
+    }
+
+    private JsonNumber jsonNumericScalar() {
+        final boolean negative = acceptSymbol("-");
+        final Lexer.Token token = expect(Lexer.Kind.NUMBER, "JSON numeric literal");
+        try {
+            return JsonNumber.parse(negative ? "-" + token.text() : token.text());
+        } catch (final NumberFormatException failure) {
+            throw new CdbException("invalid JSON numeric literal [number=" + token.text() + ']', token.start(),
+                    failure);
+        }
     }
 
     private Ast.Over over() {
@@ -938,7 +1184,19 @@ public final class Parser {
     }
 
     private String typeName() {
-        return upper(expect(Lexer.Kind.WORD, "type name").text());
+        return typeName("type name");
+    }
+
+    private String typeName(final String expected) {
+        final String type = upper(expect(Lexer.Kind.WORD, expected).text());
+        if (type.equals("DOUBLE")) {
+            acceptWord("precision");
+        } else if ((type.equals("TIMESTAMP") || type.equals("TIME"))
+                && (acceptWord("with") || acceptWord("without"))) {
+            expectWord("time");
+            expectWord("zone");
+        }
+        return type;
     }
 
     private Ast.Literal number(final Lexer.Token token, final boolean negative, final int pos) {
@@ -948,8 +1206,8 @@ public final class Parser {
         }
         try {
             return new Ast.Literal(Long.parseLong(text), pos);
-        } catch (final NumberFormatException _) {
-            throw new CdbException("number out of range [number=" + text + ", position=" + pos + "]", pos);
+        } catch (final NumberFormatException failure) {
+            throw new CdbException("number out of range [number=" + text + ", position=" + pos + "]", pos, failure);
         }
     }
 
@@ -993,6 +1251,9 @@ public final class Parser {
 
     /** A name after {@code AS} or a dot, where a reserved word is a name too. */
     private String anyName() {
+        if (acceptGroupedNull()) {
+            return "null";
+        }
         final Lexer.Kind kind = peek().kind();
         if (kind != Lexer.Kind.WORD && kind != Lexer.Kind.QUOTED) {
             throw unexpected("name");
@@ -1048,6 +1309,15 @@ public final class Parser {
         }
         next();
         return true;
+    }
+
+    /** Accepts the pg bind spelling in a grammar position that previously received the bare NULL word. */
+    private boolean acceptGroupedNull() {
+        if (isSymbol("(") && isWordAt(1, "null") && isSymbolAt(2, ")")) {
+            index += 3;
+            return true;
+        }
+        return false;
     }
 
     /** Reads {@code first second} when {@code first} is next; {@code first} alone is an error. */

@@ -1,6 +1,8 @@
 package dev.marregui.cdb.json;
 
+import com.sun.management.ThreadMXBean;
 import java.io.ByteArrayOutputStream;
+import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -17,6 +19,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /// The JSON scanner against RFC 8259: each grammar rule's valid and breaking texts with the offset of the first byte
 /// that breaks them, a random differential against a recursive-descent reference written here (random valid texts
@@ -39,6 +42,31 @@ class JsonTest {
     private static final byte[] MUTANTS = bytes("{}[],:\" \t\n\r0123456789-+.eEtrufalsnbxAF/\\'\u0001\u007f");
 
     private final Json json = new Json();
+
+    /// Inline object boundaries count UTF-16 units and ignore braces inside JSON strings.
+    @Test
+    void objectEndOnlyScansTheInlineObject() {
+        final String object = "{\"a\":[{\"text\":\"😀\\\"};\"}]}";
+        assertThat(json.objectEnd(" " + object + " " + object, 1)).isEqualTo(object.length() + 1);
+        assertThat(json.objectEnd(" {\"a\":[}", 1)).isNegative();
+        assertThat(json.objectEnd(" {\"a\":\"\\", 1)).isNegative();
+    }
+
+    /// A large suffix must not be copied to locate the first small object.
+    @Test
+    void objectEndDoesNotAllocateFromTheSqlSuffix() {
+        final ThreadMXBean memory = ManagementFactory.getPlatformMXBean(ThreadMXBean.class);
+        assumeTrue(memory != null && memory.isThreadAllocatedMemoryEnabled());
+        // The suffix is large enough that one full copy alone would exceed the allocation allowance.
+        final String suffix = " ".repeat(1 << 20);
+        final String sql = "{}" + suffix;
+        assertThat(json.objectEnd("{}", 0)).isEqualTo(2);
+        final long before = memory.getCurrentThreadAllocatedBytes();
+        final int end = json.objectEnd(sql, 0);
+        final long allocated = memory.getCurrentThreadAllocatedBytes() - before;
+        assertThat(end).isEqualTo(2);
+        assertThat(allocated).isLessThan(suffix.length());
+    }
 
     static Stream<Arguments> breaking() {
         return Stream.of(

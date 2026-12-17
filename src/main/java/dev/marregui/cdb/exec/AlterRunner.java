@@ -1,5 +1,6 @@
 package dev.marregui.cdb.exec;
 
+import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.plan.Plan;
 import dev.marregui.cdb.store.ColumnDef;
 import dev.marregui.cdb.store.Store;
@@ -20,6 +21,21 @@ final class AlterRunner {
             for (final ColumnDef column : add.columns()) {
                 writer.addColumn(column);
             }
+            writer.commit();
+        }
+        return 0;
+    }
+
+    static long setJsonSchema(final Plan.SetJsonSchema set, final Store store) {
+        try (final TableWriter writer = store.writer(set.table(), UpdateRunner.WAIT_MILLIS)) {
+            final String name = set.column().name();
+            final int column = writer.def().columnIndex(name);
+            // Direct Executor callers do not necessarily have Cdb.run's planned definition guard.
+            if (column < 0 || !set.column().equals(writer.def().columns().get(column))) {
+                throw new CdbException("refuse schema change planned against another column definition [table="
+                        + set.table() + ", column=" + name + ']', -1);
+            }
+            writer.setJsonSchema(name, set.schema(), set.pending());
             writer.commit();
         }
         return 0;

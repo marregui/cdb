@@ -95,7 +95,7 @@ public final class Vector {
     }
 
     /** Empties the vector for a refill: text bytes let go, the dictionary unbound, the arrays kept. */
-    void clear() {
+    public void clear() {
         if (texts != null) {
             texts.clear();
         }

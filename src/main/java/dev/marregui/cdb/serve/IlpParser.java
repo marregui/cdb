@@ -2,6 +2,9 @@ package dev.marregui.cdb.serve;
 
 import java.io.Serial;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CharsetDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
@@ -20,8 +23,8 @@ import dev.marregui.cdb.CdbType;
  * without one takes the time the request arrived. Blank lines are skipped. One parser per body; not thread-safe.
  *
  * <p>The body is UTF-8 bytes, read in place: every byte the grammar looks at is ASCII, which UTF-8 never uses inside
- * a longer sequence, so names and strings are decoded only between those bytes, as decoding the whole body would
- * decode them, a malformed sequence included; an error's offset counts the line's characters, not its bytes.
+ * a longer sequence. Names and strings are decoded between those bytes and malformed sequences are refused.
+ * Error offsets count the line's UTF-16 code units.
  */
 final class IlpParser {
 
@@ -58,6 +61,7 @@ final class IlpParser {
     private final long nowMicros;
     // the name or string being unescaped; reused, as every value leaves it as a String of its own
     private final StringBuilder text = new StringBuilder();
+    private CharsetDecoder textDecoder;
     // the bytes being parsed, the whole body or one region of it; a region that does not end the body throws
     // INCOMPLETE at every look past its end, where the body's end would end the line
     private byte[] body;
@@ -436,7 +440,16 @@ final class IlpParser {
     private void decode(final int from, final int to) {
         for (int i = from; i < to; i++) {
             if (body[i] < 0) {
-                text.append(new String(body, i, to - i, StandardCharsets.UTF_8));
+                if (textDecoder == null) {
+                    textDecoder = StandardCharsets.UTF_8.newDecoder();
+                }
+                final ByteBuffer input = ByteBuffer.wrap(body, i, to - i);
+                try {
+                    text.append(textDecoder.decode(input));
+                } catch (final CharacterCodingException e) {
+                    position = input.position();
+                    throw error("invalid UTF-8", e);
+                }
                 return;
             }
             text.append((char) body[i]);
@@ -621,6 +634,10 @@ final class IlpParser {
 
     // the offset counts characters, as the line reads decoded: a byte offset would move past every non-ASCII one
     private IlpException error(final String reason) {
+        return error(reason, null);
+    }
+
+    private IlpException error(final String reason, final Throwable cause) {
         int offset = position - lineStart;
         for (int i = lineStart; i < position; i++) {
             if (body[i] < 0) {
@@ -628,7 +645,7 @@ final class IlpParser {
                 break;
             }
         }
-        return new IlpException(reason, line, offset);
+        return new IlpException(reason, line, offset, cause);
     }
 
     /** A look past the end of a region that does not end the body. One instance, without a stack trace. */

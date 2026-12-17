@@ -10,10 +10,12 @@ import java.io.OutputStreamWriter;
 import java.io.Writer;
 import java.lang.System.Logger.Level;
 import java.net.InetSocketAddress;
-import java.net.URLDecoder;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
@@ -312,9 +314,17 @@ public final class CdbServer implements AutoCloseable {
         if (refused(exchange, "/exec", "GET")) {
             return;
         }
-        final String query = parameter(exchange, "query");
-        final String limit = parameter(exchange, "limit");
-        final String lag = parameter(exchange, "max_lag_ms");
+        final String query;
+        final String limit;
+        final String lag;
+        try {
+            query = parameter(exchange, "query");
+            limit = parameter(exchange, "limit");
+            lag = parameter(exchange, "max_lag_ms");
+        } catch (final CdbException e) {
+            send(exchange, 400, JsonWriter.error("", e.getMessage(), -1));
+            return;
+        }
         if (query == null || query.isBlank()) {
             // QuestDB answers a request with no query text 200, the error in the body
             send(exchange, 200, JsonWriter.emptyQuery(query == null ? "" : query));
@@ -442,19 +452,21 @@ public final class CdbServer implements AutoCloseable {
             return;
         }
         final Precision precision;
+        final String durableValue;
+        final String createValue;
         try {
             precision = Precision.of(parameter(exchange, "precision"));
-        } catch (final IllegalArgumentException e) {
+            durableValue = parameter(exchange, "durable");
+            createValue = parameter(exchange, "create");
+        } catch (final CdbException | IllegalArgumentException e) {
             send(exchange, 400, JsonWriter.writeError(e.getMessage(), 0));
             return;
         }
-        final String durableValue = parameter(exchange, "durable");
         if (durableValue != null && !durableValue.equals("true") && !durableValue.equals("false")) {
             send(exchange, 400, JsonWriter.writeError("invalid durable [durable=" + durableValue + ']', 0));
             return;
         }
         final boolean durable = "true".equals(durableValue);
-        final String createValue = parameter(exchange, "create");
         if (createValue != null && !createValue.equals("true") && !createValue.equals("false")) {
             send(exchange, 400, JsonWriter.writeError("invalid create [create=" + createValue + ']', 0));
             return;
@@ -616,8 +628,7 @@ public final class CdbServer implements AutoCloseable {
         return false;
     }
 
-    // the first value of the parameter, form-decoded, or null; the server parsed the request line as a URI, so every
-    // escape left is a well-formed %HH pair and decoding cannot fail
+    // The first value of the parameter, form-decoded, or null if absent.
     private static String parameter(final HttpExchange exchange, final String name) {
         final String raw = exchange.getRequestURI().getRawQuery();
         if (raw == null) {
@@ -629,12 +640,37 @@ public final class CdbServer implements AutoCloseable {
             final int end = amp < 0 ? raw.length() : amp;
             final int equals = raw.indexOf('=', start);
             final int keyEnd = equals < 0 || equals > end ? end : equals;
-            if (URLDecoder.decode(raw.substring(start, keyEnd), StandardCharsets.UTF_8).equals(name)) {
-                return keyEnd == end ? "" : URLDecoder.decode(raw.substring(keyEnd + 1, end), StandardCharsets.UTF_8);
+            if (formText(raw.substring(start, keyEnd)).equals(name)) {
+                return keyEnd == end ? "" : formText(raw.substring(keyEnd + 1, end));
             }
             start = end + 1;
         }
         return null;
+    }
+
+    // The HTTP server has already parsed the URI, so every percent escape is a complete %HH.
+    private static String formText(final String raw) {
+        if (raw.indexOf('%') < 0) {
+            return raw.replace('+', ' ');
+        }
+        final byte[] bytes = raw.getBytes(StandardCharsets.UTF_8);
+        int length = 0;
+        for (int i = 0; i < bytes.length; i++) {
+            final byte value = bytes[i];
+            if (value == '%') {
+                bytes[length++] = (byte) (HexFormat.fromHexDigit(bytes[i + 1]) << 4
+                        | HexFormat.fromHexDigit(bytes[i + 2]));
+                i += 2;
+            } else {
+                bytes[length++] = value == '+' ? (byte) ' ' : value;
+            }
+        }
+        final ByteBuffer input = ByteBuffer.wrap(bytes, 0, length);
+        try {
+            return StandardCharsets.UTF_8.newDecoder().decode(input).toString();
+        } catch (final CharacterCodingException e) {
+            throw new CdbException("invalid UTF-8 [offset=" + input.position() + ']', e);
+        }
     }
 
     private static void send(final HttpExchange exchange, final int status, final String json) throws IOException {

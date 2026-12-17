@@ -83,7 +83,7 @@ final class ColumnRunner {
                     writer.newRow(timestamp < 0 ? Vector.NULL_LONG : page.columns[from[timestamp]].getLong(r));
                     for (int n = 0; n < from.length; n++) {
                         if (n != timestamp) {
-                            UpdateRunner.put(writer, n, next.columns().get(n).type(), page.columns[from[n]], r);
+                            UpdateRunner.copy(writer, n, next.columns().get(n).type(), page.columns[from[n]], r);
                         }
                     }
                     writer.endRow();

@@ -10,8 +10,8 @@ final class IlpException extends RuntimeException {
     private final int offset;
 
     /** A malformed line: {@code reason} with no values, the line and the offset are added to the message. */
-    IlpException(final String reason, final int line, final int offset) {
-        super(reason + " [line=" + line + ", offset=" + offset + ']');
+    IlpException(final String reason, final int line, final int offset, final Throwable cause) {
+        super(reason + " [line=" + line + ", offset=" + offset + ']', cause);
         this.line = line;
         this.offset = offset;
     }

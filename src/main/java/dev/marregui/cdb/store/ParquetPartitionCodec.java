@@ -48,6 +48,8 @@ import org.jetbrains.annotations.VisibleForTesting;
 
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.exec.Vector;
+import dev.marregui.cdb.json.Json;
+import dev.marregui.cdb.json.JsonSchema;
 
 /** The local detached-partition format. The caller owns staging, forcing and publishing the file. */
 final class ParquetPartitionCodec {
@@ -111,7 +113,7 @@ final class ParquetPartitionCodec {
                         + ", rows=" + rows + ", footerRows=" + footerRows + ", minMicros=" + minMicros
                         + ", maxMicros=" + maxMicros + ", lowerBoundMicros=" + lowerBoundMicros + ']');
             }
-            return new Rows(reader, file, stored, def.timestampIndex(), rows, minMicros, maxMicros);
+            return new Rows(reader, file, stored, def, rows, minMicros, maxMicros);
         } catch (final IOException | RuntimeException | Error failure) {
             try {
                 reader.close();
@@ -366,6 +368,9 @@ final class ParquetPartitionCodec {
 
         private final ColumnReader[] columns;
         private final Path file;
+        private final List<ColumnDef> definitions;
+        private final int[] jsonColumns;
+        private final Json json = new Json();
         private final long maxMicros;
         private final long minMicros;
         private final ParquetFileReader reader;
@@ -382,7 +387,7 @@ final class ParquetPartitionCodec {
                 final ParquetFileReader reader,
                 final Path file,
                 final MessageType schema,
-                final int timestamp,
+                final TableDef def,
                 final long rows,
                 final long minMicros,
                 final long maxMicros
@@ -391,7 +396,9 @@ final class ParquetPartitionCodec {
             this.file = file;
             this.schema = schema;
             this.columns = new ColumnReader[schema.getFieldCount()];
-            this.timestamp = timestamp;
+            this.definitions = def.columns();
+            this.jsonColumns = jsonColumns(definitions, columns.length);
+            this.timestamp = def.timestampIndex();
             this.rows = rows;
             this.minMicros = minMicros;
             this.maxMicros = maxMicros;
@@ -445,6 +452,43 @@ final class ParquetPartitionCodec {
             return hasValue(column) ? columns[column].getBinary() : null;
         }
 
+        private static int[] jsonColumns(final List<ColumnDef> definitions, final int storedColumns) {
+            final int[] indexes = new int[storedColumns];
+            int size = 0;
+            for (int c = 0; c < storedColumns; c++) {
+                if (definitions.get(c).type() == CdbType.JSON) {
+                    indexes[size++] = c;
+                }
+            }
+            return Arrays.copyOf(indexes, size);
+        }
+
+        private void checkJson() throws IOException {
+            for (final int c : jsonColumns) {
+                final Binary binary = binaryValue(c);
+                if (binary == null) {
+                    continue;
+                }
+                final byte[] utf8 = binary.getBytesUnsafe();
+                final ColumnDef column = definitions.get(c);
+                // Pending schemas preserve archived history, as they do for a native partition.
+                final JsonSchema rules = column.pending() ? null : column.schema();
+                if (rules == null) {
+                    final int invalid = json.invalidAt(utf8, 0, utf8.length);
+                    if (invalid != Json.VALID) {
+                        throw new IOException("refuse invalid detached Parquet JSON [file=" + file + ", row=" + seen
+                                + ", column=" + column.name() + ", at=" + invalid + ']');
+                    }
+                    continue;
+                }
+                final String violation = rules.violation(json, utf8, 0, utf8.length);
+                if (violation != null) {
+                    throw new IOException("refuse detached Parquet JSON value [file=" + file + ", row=" + seen
+                            + ", column=" + column.name() + ", violation=" + violation + ']');
+                }
+            }
+        }
+
         private boolean advance() throws IOException {
             if (pages != null) {
                 for (final ColumnReader column : columns) {
@@ -489,6 +533,7 @@ final class ParquetPartitionCodec {
                     || micros > maxMicros) {
                 throw invalidRows(micros);
             }
+            checkJson();
             groupRemaining--;
             previousMicros = micros;
             seen++;

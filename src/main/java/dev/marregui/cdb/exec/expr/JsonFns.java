@@ -9,6 +9,7 @@ import dev.marregui.cdb.exec.Page;
 import dev.marregui.cdb.exec.Vector;
 import dev.marregui.cdb.json.Json;
 import dev.marregui.cdb.json.JsonPath;
+import dev.marregui.cdb.json.JsonPredicate;
 import dev.marregui.cdb.plan.Bound;
 
 /**
@@ -16,8 +17,8 @@ import dev.marregui.cdb.plan.Bound;
  * VARCHAR, a string value's decoded contents or any other value's JSON text as the document holds it, NULL for JSON
  * {@code null}; {@code text -> key} gives the value's JSON text as JSON; {@code json_exists(text, path)} is true when
  * the path names a value, {@code null} included. A path that names nothing, NULL and a text that is not JSON up to
- * the value give NULL (false for {@code json_exists}). Each row is one forward scan of its bytes in place, which stops
- * at the value.
+ * the value give NULL (false for {@code json_exists}). These lookups scan the bytes in place, stopping at the value.
+ * {@code json_any} and {@code json_all} test array elements. Both give false for NULL, non-arrays and malformed text.
  */
 final class JsonFns {
 
@@ -73,6 +74,31 @@ final class JsonFns {
             }
             out.setText(i, a, from, to - from);
         }
+    }
+
+    /** Tests an entire valid array, leaving unknown element predicates unmatched. */
+    static VectorFn quantify(final List<Bound> args, final boolean all, final long nowMicros) {
+        final VectorFn source = Functions.compile(args.getFirst(), nowMicros);
+        if (!(args.getLast() instanceof Bound.Constant(final JsonPredicate predicate, final CdbType _))) {
+            throw new CdbException("cannot compile JSON quantifier without a predicate", -1);
+        }
+        final Json json = new Json();
+        final Vector out = Vector.of(CdbType.BOOLEAN, Page.CAPACITY);
+        return page -> {
+            final Vector in = source.eval(page);
+            final int size = page.size;
+            for (int i = 0; i < size; i++) {
+                byte[] bytes = in.utf8(i);
+                final int from = bytes == null ? 0 : in.utf8Start(i);
+                int to = bytes == null ? 0 : from + in.utf8Length(i);
+                if (bytes == null && !in.isNull(i)) {
+                    bytes = in.textAt(i).getBytes(StandardCharsets.UTF_8);
+                    to = bytes.length;
+                }
+                out.setBoolean(i, bytes != null && predicate.testArray(json, bytes, from, to, all));
+            }
+            return out;
+        };
     }
 
     private static JsonPath path(final Bound arg, final String function) {

@@ -21,7 +21,7 @@ sub-folder. Rows sit in timestamp order, so "the last hour" is a short walk, not
 
 | File | Holds |
 |---|---|
-| `_meta` | The table's definition: columns, types, the designated timestamp, the partition unit. |
+| `_meta` | The table's definition: columns, types, the designated timestamp, the partition unit, and any JSON schemas. |
 | `_txn` | The last checkpoint: each partition's folder, row count and membership. Replaced by a rename, never edited. |
 | `_wal` | The write-ahead log: every commit since that checkpoint. |
 | `<column>.sym` | The dictionary of a `SYMBOL` column: each distinct text once. |
@@ -75,15 +75,22 @@ more public types: `CdbResult`, `CdbAppender`, `CdbType`, `CdbCancel`, `CdbExcep
 | `exec` | Operators over pages of rows, and the runners of statements that change data | `Executor`, `Cursor`, `Page`, `Vector`, `ScanCursor`, `FilterCursor`, `GroupByCursor`, `SampleByCursor`, `LatestOnCursor`, `SortCursor`, `LateReadCursor`, `JoinCursor`, `WindowCursor`, `ExchangeCursor`, `QueryPool`, `Frames`; `InsertRunner`, `UpdateRunner`, `DeleteRunner`, `AlterRunner`, `ColumnRunner`, `DropRunner`, `BackupRunner` |
 | `exec.agg` | Aggregate functions | `Accumulator`, `Aggregates`, `VarianceAccumulator` and other implementations |
 | `exec.expr` | Expressions and functions | `Arithmetic`, `Comparison`, `Logic`, `Cast`, `InSet`, `Like`, `TimeFns`, `DateFormat`, `TextFns`, `JsonFns`, `GeneratorFns`, `Functions` |
-| `json` | JSON text over UTF-8 bytes | `Json` (the check and the path walk, one forward pass, no recursion), `JsonPath` |
+| `json` | Checks and predicates over UTF-8 JSON | `Json`, `JsonPath`, `JsonSchema`, `JsonPredicate`, `JsonNumber` |
 | `store` | Files, log, snapshots | `Store`, `TableState`, `Wal`, `Applier`, `ApplySchedule`, `LogForcer`, `DefaultWriter`, `IlpAppender`, `RowBlock`, `BlockArenas`, `Dedup`, `PartitionRewrite`, `Version`, `PartitionReader`, `Mappings`, `SymbolTable`, `ZoneMap`, `Retention`, `ParquetPartition`, `ParquetPartitionCodec`, `ParquetInflate` |
 | `catalog` | Table, column, partition and write-ahead log listings | `Catalog`, `Listings` (`tables()`, `SHOW COLUMNS`, `show_wal()`) |
 | `serve` | The network listeners: the three doors | `CdbServer`, `PgServer`, `PgSession`, `PgSql`, `IlpParser`, `CommitQueue`, `JsonWriter`, `Access`, `Role`, `Secrets`, `Limits` |
 
 `CdbType` has seven types: `BOOLEAN`, `LONG`, `DOUBLE`, `TIMESTAMP`, `SYMBOL`, `VARCHAR`, `JSON`. NULL is a
 reserved value of each type, not a separate flag. `JSON` is stored, read and compared as `VARCHAR`
-(`CdbType.isVarchar()`); the writer checks each value in `DefaultWriter.putText`, the one door every write path takes
-(SQL, line protocol, log replay), and drops the row when it is not JSON.
+(`CdbType.isVarchar()`). The schema lives once per column in `_meta` format 3, with a marker for pending history
+validation. cdb still reads definitions in formats 1 and 2. Schema rules compile when a definition is created or
+loaded. The row writer checks JSON grammar and, for new values, the compiled rules before copying the bytes into
+the pending row block. WAL replay restores values admitted under the definition in force at the time.
+
+A checked schema change holds the writer lease and apply lock. It drains queued WAL transactions, scans the
+column in bounded batches and publishes the definition through a checkpoint. `_meta.prev` keeps the prior
+definition recoverable until `_txn` names the schema change. Row files retain their layout.
+For the SQL forms and schema lifecycle from a user's perspective, see [JSON in cdb](../json.md).
 
 ## 3. How a query runs
 

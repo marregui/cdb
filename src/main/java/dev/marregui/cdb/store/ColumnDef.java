@@ -1,6 +1,7 @@
 package dev.marregui.cdb.store;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.json.JsonSchema;
 
 /**
  * One column of a table: its name, as written, its type and, for a SYMBOL, its dictionary
@@ -13,7 +14,9 @@ public record ColumnDef(
         int symbolCapacity,
         boolean symbolCached,
         boolean indexed,
-        int indexBlockCapacity
+        int indexBlockCapacity,
+        JsonSchema schema,
+        boolean pending
 ) {
 
     /** The inherited SQL compatibility default for SYMBOL dictionary capacity when CREATE TABLE names none. */
@@ -24,6 +27,27 @@ public record ColumnDef(
      * including a column created without {@code INDEX}. The value preserves the inherited SQL compatibility default.
      */
     public static final int DEFAULT_INDEX_BLOCK_CAPACITY = 256;
+
+    public ColumnDef {
+        if (schema == null && pending || schema != null && type != CdbType.JSON) {
+            throw new IllegalArgumentException("refuse JSON schema options [column=" + name + ", type=" + type + ']');
+        }
+    }
+
+    public ColumnDef(
+            final String name,
+            final CdbType type,
+            final int symbolCapacity,
+            final boolean symbolCached,
+            final boolean indexed,
+            final int indexBlockCapacity
+    ) {
+        this(name, type, symbolCapacity, symbolCached, indexed, indexBlockCapacity, null, false);
+    }
+
+    ColumnDef withSchema(final JsonSchema value, final boolean pending) {
+        return new ColumnDef(name, type, symbolCapacity, symbolCached, indexed, indexBlockCapacity, value, pending);
+    }
 
     /** A column created without options. A SYMBOL defaults to cached and unindexed. */
     public ColumnDef(final String name, final CdbType type) {

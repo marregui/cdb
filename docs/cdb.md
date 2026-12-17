@@ -203,6 +203,7 @@ A query answers with its columns, its rows and a count:
 
 An error names what is wrong and where. `SELECT nope FROM rooms` answers
 `"error":"cannot find column [column=nope]","position":7`.
+Malformed UTF-8 in the decoded query is refused with HTTP `400` and `invalid UTF-8 [offset=N]`.
 
 ### 3.2 `POST /write`: rows in, as line protocol
 
@@ -235,8 +236,10 @@ rooms,room=kitchen temperature=22 1795122400'
 A table that cdb creates this way gets a time column named `timestamp` and `PARTITION BY DAY`. A field cdb has not
 seen adds a column.
 
+For JSON column declarations and writes through either HTTP endpoint, see [JSON in cdb](json.md#1-create-a-column-and-write-a-document).
+
 cdb reads the whole body before it writes anything. One malformed line refuses the body with status `400`, and
-nothing is written:
+nothing is written. Malformed UTF-8 is a line error too:
 
 ```json
 {"code":"invalid","message":"could not parse field value [line=1, offset=13]","line":1}
@@ -342,7 +345,7 @@ and splits the table by it. Rows may arrive out of order; cdb sorts them into pl
 | `TIMESTAMP` | an instant, in microseconds, UTC | 8 bytes |
 | `SYMBOL` | a text that repeats: a room, a device, a status | a 4-byte key into the column's dictionary |
 | `VARCHAR` | any text | its UTF-8 bytes, plus an 8-byte offset |
-| `JSON` | one JSON text, checked when written | as `VARCHAR` |
+| `JSON` | one JSON text, optionally checked against a column schema | as `VARCHAR` |
 
 A `SYMBOL` column stores each distinct text once, in `<column>.sym`, and a small number per row. Ten million rows
 that say `kitchen` or `attic` cost four bytes each, and comparing them is comparing numbers.
@@ -522,6 +525,9 @@ or HTTP write that waits 30 seconds fails. On a laptop, a conversion takes about
 Parquet and half a second per million rows back, so on a table that is being written, name a few partitions per
 statement. Writes to other tables go on.
 
+Checked JSON schema changes also hold the table's writer and pause its WAL apply for the scan. See
+[Change a JSON schema](json.md#4-change-a-schema-on-an-existing-column) for the wait limit and measured scan cost.
+
 Detached partitions survive restarts, backups and restores. New queries hide them, and cdb rejects writes into
 their time ranges until they are attached or dropped. TTL, `UPDATE`, `DELETE`, `TRUNCATE` and `DROP PARTITION`
 act on attached partitions only. `DROP TABLE` removes all of the table's partitions.
@@ -531,8 +537,9 @@ commit can drop it. To keep an old archived day, back it up or raise or clear th
 you attach it.
 
 `ADD COLUMN` works while partitions are detached; after an attach, their older rows read the new column's missing
-value (`false` for `BOOLEAN`). `DROP COLUMN` and `RENAME COLUMN` are refused while any partition is detached: attach
-or drop those first. `SHOW PARTITIONS` lists attached and detached partitions with their state and format
+value (`false` for `BOOLEAN`). `DROP COLUMN`, `RENAME COLUMN` and JSON schema DDL (`SET SCHEMA`, including
+`FOR NEW WRITES`, `VALIDATE SCHEMA` and `DROP SCHEMA`) require all partitions to be attached. `SHOW PARTITIONS`
+lists attached and detached partitions with their state and format
 ([§8](#8-watch-it)). The statements, their answers and the names they skip:
 [cdb SQL](cdb-sql.md#113-alter-truncate-drop).
 

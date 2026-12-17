@@ -11,6 +11,7 @@ import org.jetbrains.annotations.TestOnly;
 
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.json.Json;
+import dev.marregui.cdb.json.JsonSchema;
 
 /**
  * Rows of one partition held in native memory by column while a commit merges them, NULL as in {@link CdbType}; {@link
@@ -203,32 +204,53 @@ final class RowBlock implements AutoCloseable {
     }
 
     /**
-     * Sets a JSON column's value as {@link #setText} does, when {@code value} is one JSON text: returns
+     * Sets a JSON column's value when {@code utf8} is one JSON text: returns
      * {@link Json#VALID}, else the UTF-8 offset that breaks it, the row's value left unset.
      */
-    int setJson(final int column, final int row, final String value) {
-        if (value == null) {
-            setText(column, row, null);
+    int setJson(final int column, final int row, final byte[] utf8, final int chars) {
+        if (utf8 == null) {
+            setText(column, row, null, 0);
             return Json.VALID;
         }
-        final byte[] utf8 = value.getBytes(StandardCharsets.UTF_8);
         if (json == null) {
             json = new Json();
         }
         final int invalidAt = json.invalidAt(utf8, 0, utf8.length);
         if (invalidAt == Json.VALID) {
-            setUtf8(column, row, utf8, value.length());
+            setUtf8(column, row, utf8, chars);
         }
         return invalidAt;
     }
 
+    String setCheckedJson(
+            final int column,
+            final int row,
+            final byte[] utf8,
+            final int chars,
+            final JsonSchema schema
+    ) {
+        if (json == null) {
+            json = new Json();
+        }
+        final String failure = schema.violation(json, utf8, 0, utf8.length);
+        if (failure == null) {
+            setUtf8(column, row, utf8, chars);
+        }
+        return failure;
+    }
+
     void setText(final int column, final int row, final String value) {
-        if (value == null) {
+        setText(column, row, value == null ? null : value.getBytes(StandardCharsets.UTF_8),
+                value == null ? 0 : value.length());
+    }
+
+    void setText(final int column, final int row, final byte[] utf8, final int chars) {
+        if (utf8 == null) {
             lengths[column].setAtIndex(ValueLayout.JAVA_INT, row, NULL_LENGTH);
-            chars[column].setAtIndex(ValueLayout.JAVA_INT, row, 0);
+            this.chars[column].setAtIndex(ValueLayout.JAVA_INT, row, 0);
             return;
         }
-        setUtf8(column, row, value.getBytes(StandardCharsets.UTF_8), value.length());
+        setUtf8(column, row, utf8, chars);
     }
 
     private void setUtf8(final int column, final int row, final byte[] utf8, final int chars) {

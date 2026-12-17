@@ -1,16 +1,19 @@
 package dev.marregui.cdb.store;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.temporal.IsoFields;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.json.JsonSchema;
 
 /**
  * The text files of a table folder. {@code _meta}: one {@code key=value} per line, {@code format} first (the version
@@ -48,6 +51,7 @@ final class TableFiles {
     /** The one file of a detached partition kept as Parquet. */
     static final String PARQUET_FILE = "data.parquet";
     static final int FORMAT = 2;
+    private static final int JSON_SCHEMA_FORMAT = 3;
 
     /** The format before {@link #FORMAT}, still read: its columns carry no options. */
     static final int PREVIOUS_FORMAT = 1;
@@ -107,7 +111,8 @@ final class TableFiles {
 
     static String encodeMeta(final TableDef def) {
         final StringBuilder sb = new StringBuilder(128);
-        sb.append("format=").append(FORMAT).append('\n');
+        final int format = def.columns().stream().anyMatch(c -> c.schema() != null) ? JSON_SCHEMA_FORMAT : FORMAT;
+        sb.append("format=").append(format).append('\n');
         sb.append("name=").append(def.name()).append('\n');
         sb.append("partitionBy=").append(def.partitionBy().name()).append('\n');
         sb.append("timestamp=").append(def.timestampIndex()).append('\n');
@@ -123,6 +128,10 @@ final class TableFiles {
                 if (column.indexed()) {
                     sb.append(":index=").append(column.indexBlockCapacity());
                 }
+            }
+            if (column.schema() != null) {
+                sb.append(column.pending() ? ":stagedSchema=" : ":schema=").append(Base64.getEncoder()
+                        .encodeToString(column.schema().text().getBytes(StandardCharsets.UTF_8)));
             }
             sb.append('\n');
         }
@@ -151,9 +160,9 @@ final class TableFiles {
                 switch (key) {
                     case "format" -> {
                         format = Integer.parseInt(value);
-                        if (format != FORMAT && format != PREVIOUS_FORMAT) {
+                        if (format < PREVIOUS_FORMAT || format > JSON_SCHEMA_FORMAT) {
                             throw new CdbException("refuse table of unknown format [file=" + source + ", format="
-                                    + value + ", supported=" + PREVIOUS_FORMAT + ".." + FORMAT + ']', -1);
+                                    + value + ", supported=" + PREVIOUS_FORMAT + ".." + JSON_SCHEMA_FORMAT + ']', -1);
                         }
                     }
                     case "name" -> name = value;
@@ -161,7 +170,7 @@ final class TableFiles {
                     case "timestamp" -> timestamp = Integer.parseInt(value);
                     case "ttl" -> ttlMicrosOrMonths = Long.parseLong(value);
                     case "dedup" -> dedup = value.isEmpty() ? List.of() : List.of(value.split(","));
-                    case "col" -> columns.add(column(value, format, source, line));
+                    case "col" -> columns.add(column(value, format, source, line, name));
                     default -> throw corrupt(source, line);
                 }
             }
@@ -383,7 +392,13 @@ final class TableFiles {
      * One {@code col} value: the name ends at the first {@code :} ({@link #checkName} refuses one in a name), then the
      * type, then, from format 2 and only on a SYMBOL, its options; one left out keeps QuestDB's default.
      */
-    private static ColumnDef column(final String value, final int format, final String source, final String line) {
+    private static ColumnDef column(
+            final String value,
+            final int format,
+            final String source,
+            final String line,
+            final String table
+    ) {
         final String[] parts = value.split(":", -1);
         if (parts.length < 2 || parts[0].isEmpty()) {
             throw corrupt(source, line);
@@ -391,6 +406,20 @@ final class TableFiles {
         final CdbType type = CdbType.valueOf(parts[1]);
         if (parts.length == 2) {
             return new ColumnDef(parts[0], type);
+        }
+        if (format == JSON_SCHEMA_FORMAT && type == CdbType.JSON && parts.length == 3) {
+            final String option = parts[2];
+            final boolean pending = option.startsWith("stagedSchema=");
+            if (pending || option.startsWith("schema=")) {
+                try {
+                    final byte[] schema = Base64.getDecoder().decode(option.substring(option.indexOf('=') + 1));
+                    return new ColumnDef(parts[0], type).withSchema(JsonSchema.compile(
+                            new String(schema, StandardCharsets.UTF_8)), pending);
+                } catch (final IllegalArgumentException | CdbException failure) {
+                    throw new CdbException("cannot read table JSON schema [file=" + source + ", table=" + table
+                            + ", column=" + parts[0] + ']', failure);
+                }
+            }
         }
         if (format < FORMAT || type != CdbType.SYMBOL) {
             throw corrupt(source, line);

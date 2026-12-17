@@ -1,8 +1,11 @@
 package dev.marregui.cdb.store;
 
 import java.io.IOException;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -12,7 +15,9 @@ import java.util.List;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.exec.Vector;
 import dev.marregui.cdb.json.Json;
+import dev.marregui.cdb.json.JsonSchema;
 
 /**
  * The writer of one table. Pending rows are held by column in a {@link RowBlock}. A commit appends them to the table's
@@ -30,6 +35,12 @@ import dev.marregui.cdb.json.Json;
  */
 final class DefaultWriter implements TableWriter {
 
+    private static final VarHandle BYTE_WORD =
+            MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.nativeOrder());
+    private static final long BYTE_ONES = 0x0101_0101_0101_0101L;
+    private static final long BYTE_HIGH_BITS = 0x8080_8080_8080_8080L;
+    private static final long BYTE_BIT_SIX = 0x4040_4040_4040_4040L;
+    private static final long QUESTION_MARKS = '?' * BYTE_ONES;
     private static final System.Logger LOG = System.getLogger(DefaultWriter.class.getName());
     private static final int INITIAL_ROWS = 1024;
     private static final long[] NO_DETACHED_STARTS = new long[0];
@@ -53,6 +64,8 @@ final class DefaultWriter implements TableWriter {
     private boolean inRow;
     // a column drop or rename since the last commit: for each column of def, its index in committedDef; else null
     private int[] sources;
+    // column to scan after draining the WAL, or -1 when no schema needs validation
+    private int schemaCheck = -1;
     private boolean closed;
     // the durability of the last answered commit: a logged commit's under the timed force, else done
     private ForceTicket ticket = ForceTicket.DONE;
@@ -165,14 +178,33 @@ final class DefaultWriter implements TableWriter {
             throw new CdbException("cannot rename to an existing column [table=" + def.name() + ", column=" + from
                     + ", to=" + to + ']', -1);
         }
-        final int[] same = new int[def.columns().size()];
-        for (int n = 0; n < same.length; n++) {
-            same[n] = n;
-        }
-        changeColumns(def.withColumnRenamed(c, to), same);
+        changeColumns(def.withColumnRenamed(c, to), sameSources());
     }
 
-    // the index of column name for a drop or rename: refused with rows pending or after another column change
+    @Override
+    public void setJsonSchema(final String name, final JsonSchema schema, final boolean pending) {
+        final int c = changeable(name);
+        final ColumnDef column = def.columns().get(c);
+        if (column.type() != CdbType.JSON) {
+            throw new CdbException("cannot change schema of a column other than JSON [table=" + def.name()
+                    + ", column=" + name + ']', -1);
+        }
+        final ColumnDef next = column.withSchema(schema, pending);
+        if (!column.equals(next)) {
+            changeColumns(def.withColumnSchema(c, next), sameSources());
+            schemaCheck = schema == null || pending ? -1 : c;
+        }
+    }
+
+    private int[] sameSources() {
+        final int[] same = new int[def.columns().size()];
+        for (int c = 0; c < same.length; c++) {
+            same[c] = c;
+        }
+        return same;
+    }
+
+    // Drop, rename and schema changes share the writer's checks for detached partitions, rows and column changes.
     private int changeable(final String name) {
         checkOpen();
         if (detachedStarts.length > 0) {
@@ -263,18 +295,82 @@ final class DefaultWriter implements TableWriter {
 
     @Override
     public void putText(final int column, final String value) {
+        putText(column, value, false);
+    }
+
+    @Override
+    public void copyJson(final int column, final String value) {
+        putText(column, value, true);
+    }
+
+    private void putText(final int column, final String value, final boolean copy) {
         check(column, CdbType.SYMBOL, CdbType.VARCHAR);
+        final byte[] utf8 = value == null ? null : value.getBytes(StandardCharsets.UTF_8);
+        final int chars = value == null ? 0 : value.length();
+        if (utf8 != null && hasQuestionMark(utf8)) {
+            final int invalid = Json.invalidUtf16(value);
+            if (invalid != Json.VALID) {
+                inRow = false;
+                throw new CdbException("refuse unpaired surrogate in text [table=" + def.name() + ", column="
+                        + def.columns().get(column).name() + ", character=" + invalid + ']', -1);
+            }
+        }
         if (pending.types[column] != CdbType.JSON) {
-            pending.setText(column, pending.size, value);
+            pending.setText(column, pending.size, utf8, chars);
             return;
         }
-        final int invalidAt = pending.setJson(column, pending.size, value);
+        final ColumnDef definition = def.columns().get(column);
+        final JsonSchema schema = definition.schema();
+        if (schema != null && value != null && !replay && !(copy && definition.pending())) {
+            final String violation = pending.setCheckedJson(column, pending.size, utf8, chars, schema);
+            if (violation != null) {
+                inRow = false;
+                throw new CdbException("refuse JSON schema violation [table=" + def.name() + ", column="
+                        + def.columns().get(column).name() + ", violation=" + violation + ']', -1);
+            }
+            return;
+        }
+        final int invalidAt = pending.setJson(column, pending.size, utf8, chars);
         if (invalidAt != Json.VALID) {
             // the row is dropped whole: a refused value leaves the writer as it was before the row began
             inRow = false;
             throw new CdbException("refuse invalid JSON [table=" + def.name() + ", column="
                     + def.columns().get(column).name() + ", at=" + invalidAt + ']', -1);
         }
+    }
+
+    // The JDK UTF-8 encoder replaces an unpaired surrogate with '?'. Look for that byte eight at a time.
+    private static boolean hasQuestionMark(final byte[] utf8) {
+        long hits = 0L;
+        int i = 0;
+        // ASCII letters have bit six set, while '?' does not. Such a block needs no exact comparisons.
+        for (; i <= utf8.length - 4 * Long.BYTES; i += 4 * Long.BYTES) {
+            final long a = (long) BYTE_WORD.get(utf8, i);
+            final long b = (long) BYTE_WORD.get(utf8, i + Long.BYTES);
+            final long c = (long) BYTE_WORD.get(utf8, i + 2 * Long.BYTES);
+            final long d = (long) BYTE_WORD.get(utf8, i + 3 * Long.BYTES);
+            if ((a & b & c & d & BYTE_BIT_SIX) != BYTE_BIT_SIX) {
+                hits |= questionBits(a) | questionBits(b) | questionBits(c) | questionBits(d);
+            }
+        }
+        for (; i <= utf8.length - Long.BYTES; i += Long.BYTES) {
+            hits |= questionBits((long) BYTE_WORD.get(utf8, i));
+        }
+        if ((hits & BYTE_HIGH_BITS) != 0L) {
+            return true;
+        }
+        for (; i < utf8.length; i++) {
+            if (utf8[i] == '?') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static long questionBits(final long bytes) {
+        final long word = bytes ^ QUESTION_MARKS;
+        // Subtracting one per byte sets a high bit where the original byte was zero.
+        return (word - BYTE_ONES) & ~word;
     }
 
     @Override
@@ -725,7 +821,11 @@ final class DefaultWriter implements TableWriter {
             store.applier().applyAllHeld(state, false);
             final long txn = committed().txn() + 1L;
             if (sources != null) {
+                if (schemaCheck >= 0 && !truncated) {
+                    checkCommittedJson(committed().partitions(), schemaCheck);
+                }
                 ticket = writeColumnChange(txn);
+                schemaCheck = -1;
             } else {
                 // a checkpoint that held made it durable; one whose folder force failed left it in doubt
                 ticket = write(txn, true) ? ForceTicket.DONE : inDoubt(def.name(), txn);
@@ -738,11 +838,42 @@ final class DefaultWriter implements TableWriter {
         }
     }
 
+    // Runs under the writer lease and apply lock, after all earlier WAL transactions become visible.
+    private void checkCommittedJson(final List<Version> partitions, final int c) {
+        final ColumnDef column = def.columns().get(c);
+        final Json scanner = new Json();
+        final Vector values = Vector.of(CdbType.JSON, INITIAL_ROWS);
+        for (final Version partition : partitions) {
+            if (dropped(partition.lowerBound())) {
+                continue;
+            }
+            for (long from = 0L; from < partition.rowCount(); from += values.capacity()) {
+                final int count = (int) Math.min(values.capacity(), partition.rowCount() - from);
+                values.clear();
+                partition.read(c, from, count, values, 0);
+                for (int r = 0; r < count; r++) {
+                    final byte[] bytes = values.utf8(r);
+                    if (bytes == null) {
+                        continue;
+                    }
+                    final int start = values.utf8Start(r);
+                    final String violation = column.schema().violation(scanner, bytes, start,
+                            start + values.utf8Length(r));
+                    if (violation != null) {
+                        throw new CdbException("refuse existing JSON schema violation [table=" + def.name()
+                                + ", column=" + column.name() + ", partition=" + partition.folder + ", row="
+                                + (from + r) + ", violation=" + violation + ']', -1);
+                    }
+                }
+            }
+        }
+    }
+
     /**
-     * Writes a column drop or rename as direct commit {@code txn}, the apply lock held and the queue applied. The
-     * checkpoint writes {@code _meta} before {@code _txn}, and the next open trims a {@code _meta} to the columns
-     * {@code _txn} counts, which a drop or rename breaks: {@code _meta.prev} keeps the definition before the change,
-     * forced first, so an open that finds {@code _txn} short of {@code txn} moves it back. The dictionaries follow the
+     * Writes a column drop, rename or schema change as direct commit {@code txn}, the apply lock held and the queue
+     * applied. The checkpoint writes {@code _meta} before {@code _txn}. Column counts alone cannot recover the old
+     * definition after any of these changes. The writer forces {@code _meta.prev} first so an open that finds
+     * {@code _txn} short of {@code txn} can restore the old definition. The dictionaries follow the
      * columns' names: a kept column keeps its own, a renamed one starts empty in a file of its new name; those the
      * change leaves behind are deleted once its {@code _txn} holds. A failure moves the old definition back, in memory
      * and on disk; a failure of that refuses further commits.
@@ -1480,6 +1611,7 @@ final class DefaultWriter implements TableWriter {
 
     private void discard() {
         sources = null;
+        schemaCheck = -1;
         pending.size = 0;
         inRow = false;
         truncated = false;

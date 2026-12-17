@@ -3,6 +3,7 @@ package dev.marregui.cdb.plan;
 import java.util.List;
 
 import dev.marregui.cdb.exec.Field;
+import dev.marregui.cdb.json.JsonSchema;
 import dev.marregui.cdb.store.ColumnDef;
 import dev.marregui.cdb.store.Compare;
 import dev.marregui.cdb.store.PartitionAction;
@@ -173,6 +174,13 @@ public sealed interface Plan {
 
     /** {@code ALTER TABLE SET TTL}: {@code ttlMicrosOrMonths} as {@link TableDef#ttlMicrosOrMonths} holds it. */
     record SetTtl(String table, long ttlMicrosOrMonths) implements Change {
+    }
+
+    /**
+     * Applies against the planned {@code column} definition. A null schema drops it, a pending schema checks new
+     * writes, and VALIDATE reuses the current schema with the pending flag cleared so the commit checks history.
+     */
+    record SetJsonSchema(String table, ColumnDef column, JsonSchema schema, boolean pending) implements Change {
     }
 
     /** {@code DROP TABLE}: {@code ifExists} makes an absent table no error. */

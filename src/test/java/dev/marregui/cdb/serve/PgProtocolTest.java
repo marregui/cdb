@@ -21,6 +21,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.Cdb;
 
@@ -69,6 +71,52 @@ class PgProtocolTest {
             client.query(SELECT);
             assertThat(client.untilReady()).containsExactly('T', 'D', 'C', 'Z');
         }
+    }
+
+    /// Simple queries and extended parameters reject a surrogate encoded as UTF-8 rather than silently replacing it.
+    @ParameterizedTest
+    @ValueSource(strings = {"json", "varchar", "symbol"})
+    void refusesInvalidUtf8OnBothTextWritePaths(final String type) throws IOException {
+        cdb.run("create table probe (doc " + type + ")");
+        final byte[] surrogate = {(byte) 0xed, (byte) 0xa0, (byte) 0x80};
+        final String quote = type.equals("json") ? "\"" : "";
+        final String prefix = "insert into probe values ('" + quote;
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            client.send('Q', body(out -> {
+                out.writeBytes(prefix);
+                out.write(surrogate);
+                cstring(out, quote + "')");
+            }));
+            assertThat(client.untilReady()).containsExactly('E', 'Z');
+            assertThat(client.errorMessage()).contains("invalid UTF-8 in PostgreSQL text [offset="
+                    + prefix.length() + ']');
+            client.send('P', body(out -> {
+                cstring(out, "");
+                cstring(out, "insert into probe values ($1)");
+                out.writeShort(1);
+                out.writeInt(PgTypes.TEXT);
+            }));
+            client.send('B', body(out -> {
+                cstring(out, "");
+                cstring(out, "");
+                out.writeShort(0);
+                out.writeShort(1);
+                out.writeInt(surrogate.length + 2 * quote.length());
+                out.writeBytes(quote);
+                out.write(surrogate);
+                out.writeBytes(quote);
+                out.writeShort(0);
+            }));
+            client.send('S', new byte[0]);
+            assertThat(client.untilReady()).containsExactly('1', 'E', 'Z');
+            assertThat(client.errorMessage()).contains("invalid UTF-8 in PostgreSQL text [offset="
+                    + quote.length() + ']');
+            client.query(SELECT);
+            assertThat(client.untilReady()).containsExactly('T', 'D', 'C', 'Z');
+        }
+        assertThat(cdb.run("select doc from probe").rowCount()).isZero();
     }
 
     /// A message type the server does not take (`F`, a function call) is answered with an error and ReadyForQuery
@@ -316,6 +364,10 @@ class PgProtocolTest {
 
         String errorCode() {
             return error.get('C');
+        }
+
+        String errorMessage() {
+            return error.get('M');
         }
 
         @Override

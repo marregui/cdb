@@ -7,6 +7,7 @@ import java.util.function.Function;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.json.JsonPredicate;
 import dev.marregui.cdb.sql.Ast;
 
 /**
@@ -290,6 +291,20 @@ final class Binder {
         }
         if (Signatures.isWindowOnly(c.name())) {
             throw new CdbException("cannot call window function without OVER [function=" + c.name() + ']', c.pos());
+        }
+        if (c.name().equals("json_any") || c.name().equals("json_all")) {
+            if (c.args().size() != 2 || !(c.args().getLast() instanceof Ast.Literal(
+                    final JsonPredicate predicate, final int _))) {
+                throw new CdbException("cannot bind JSON quantifier without a predicate [function=" + c.name()
+                        + ']', c.pos());
+            }
+            final Bound array = typed(bind(c.args().getFirst()), CdbType.JSON);
+            if (!array.type().isText()) {
+                throw new CdbException("cannot apply JSON quantifier to a non-text value [type=" + array.type() + ']',
+                        c.pos());
+            }
+            return new Bound.Call(c.name(), List.of(array, new Bound.Constant(predicate, CdbType.VARCHAR)),
+                    CdbType.BOOLEAN);
         }
         final List<Bound> args = new ArrayList<>(c.args().size());
         for (final Ast.Expr a : c.args()) {

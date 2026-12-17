@@ -166,6 +166,30 @@ class ParquetPartitionCodecTest {
         assertThatThrownBy(() -> drain(file, TABLE, 3, DAY_MICROS)).isInstanceOf(IOException.class);
     }
 
+    /// An archive with malformed JSON names the offending byte, row and column.
+    @Test
+    void malformedJsonNamesItsByteOffset(@TempDir final Path root) throws IOException {
+        final Path file = root.resolve("data.parquet");
+        final TableDef json = new TableDef("probe", List.of(
+                new ColumnDef("ts", CdbType.TIMESTAMP), new ColumnDef("note", CdbType.JSON)),
+                0, PartitionBy.DAY, List.of(), 0L);
+        try (final Store store = Store.open(root.resolve("store"))) {
+            store.create(TABLE, false);
+            // Fixture preparation owns its only writer. The timeout bounds fixture failures.
+            try (final TableWriter writer = store.writer(TABLE.name(), 5_000L)) {
+                writer.newRow(DAY_MICROS);
+                writer.putText(1, "[?]");
+                writer.endRow();
+                writer.commit();
+            }
+            try (final TableReader reader = store.backupReader(TABLE.name())) {
+                final PartitionReader source = reader.partitions().getFirst();
+                assertThatThrownBy(() -> ParquetPartitionCodec.write(file, json, source))
+                        .isInstanceOf(IOException.class).hasMessageContaining("row=0, column=note, at=1");
+            }
+        }
+    }
+
     /// Only SYMBOL uses a dictionary. Repeated symbols and missing values decode in their original row order.
     @Test
     void encodesSymbolsWithADictionary(@TempDir final Path root) throws IOException {

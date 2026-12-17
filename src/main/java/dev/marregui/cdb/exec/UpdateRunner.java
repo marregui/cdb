@@ -172,8 +172,12 @@ final class UpdateRunner {
         writer.newRow(timestamp < 0 ? Vector.NULL_LONG : page.columns[timestamp].getLong(r));
         for (int c = 0; c < fields.size(); c++) {
             if (c != timestamp) {
-                put(writer, c, fields.get(c).type(), values != null && values[c] != null ? values[c]
-                        : page.columns[c], r);
+                final CdbType type = fields.get(c).type();
+                if (values != null && values[c] != null) {
+                    put(writer, c, type, values[c], r);
+                } else {
+                    copy(writer, c, type, page.columns[c], r);
+                }
             }
         }
         writer.endRow();
@@ -231,6 +235,17 @@ final class UpdateRunner {
 
     private static boolean numeric(final CdbType type) {
         return type == CdbType.LONG || type == CdbType.TIMESTAMP || type == CdbType.DOUBLE;
+    }
+
+    /** Copies an unchanged row value. JSON already in the snapshot may predate a schema pending for new writes. */
+    static void copy(final TableWriter writer, final int column, final CdbType type, final Vector v, final int row) {
+        if (type == CdbType.JSON) {
+            if (!v.isNull(row)) {
+                writer.copyJson(column, v.textAt(row));
+            }
+        } else {
+            put(writer, column, type, v, row);
+        }
     }
 
     /** Writes value {@code row} of {@code v} to {@code column}; NULL is left unset, which reads as NULL. */

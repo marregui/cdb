@@ -2,6 +2,7 @@ package dev.marregui.cdb.serve;
 
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -20,6 +21,7 @@ import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -27,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -45,6 +48,7 @@ import org.postgresql.core.TransactionState;
 
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbAppender;
+import dev.marregui.cdb.CdbResult;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -76,6 +80,237 @@ class PgServerTest {
     void stop() {
         server.close();
         cdb.close();
+    }
+
+    /// Quotes, statement delimiters and comment markers inside an inline JSON schema belong to the schema.
+    @Test
+    void simpleQueryTreatsInlineSchemaAsJson() throws SQLException {
+        final String sql = "CREATE TABLE probe (payload JSON SCHEMA ({\"description\":\"a\\\"; -- /* π\"}))";
+        assertThat(PgSql.split(sql + "; SELECT 1")).containsExactly(sql, "SELECT 1");
+        try (final Connection connection = DriverManager.getConnection(url("?preferQueryMode=simple"), credentials());
+             final Statement statement = connection.createStatement()) {
+            statement.setEscapeProcessing(false);
+            assertThat(statement.executeUpdate(sql)).isZero();
+        }
+        assertThat(cdb.tables()).contains("probe");
+    }
+
+    /// The extended-query scanner counts and replaces placeholders outside inline schemas only.
+    @Test
+    void placeholdersInsideInlineSchemasStayLiteral() {
+        final String sql = "CREATE TABLE probe (payload JSON SCHEMA ({\"description\":\"a\\\" $1 ; --\"}))";
+        assertThat(PgSql.parameterCount(sql)).isZero();
+        assertThat(PgSql.bind(sql, new String[0])).isEqualTo(sql);
+        assertThat(PgSql.bind(sql + "; SELECT $1", new String[] {"7"})).isEqualTo(sql + "; SELECT 7");
+    }
+
+    /// Arrow predicates accept bound negative numbers and distinguish SQL NULL from JSON null.
+    @Test
+    void arrowPredicateBindsNegativeAndNullParameters() throws SQLException {
+        final String sql = "select json_any('[-5,null]', x => x === ?)";
+        try (final Connection connection = DriverManager.getConnection(url("?preferQueryMode=extended"), credentials());
+             final PreparedStatement query = connection.prepareStatement(sql)) {
+            query.setLong(1, -5L);
+            try (final ResultSet rows = query.executeQuery()) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getBoolean(1)).isTrue();
+            }
+            query.setNull(1, Types.BIGINT);
+            try (final ResultSet rows = query.executeQuery()) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getBoolean(1)).isFalse();
+            }
+            query.setDouble(1, Double.NaN);
+            try (final ResultSet rows = query.executeQuery()) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getBoolean(1)).isFalse();
+            }
+        }
+    }
+
+    /// The bound SQL NULL spelling still inserts SQL NULL in ordinary VARCHAR and LONG columns.
+    @Test
+    void insertBindsSqlNullIntoTextAndLongColumns() throws SQLException {
+        cdb.run("create table probe (v varchar, n long)");
+        try (final Connection connection = DriverManager.getConnection(url("?preferQueryMode=extended"), credentials());
+             final PreparedStatement insert = connection.prepareStatement("insert into probe values (?, ?)")) {
+            insert.setNull(1, Types.VARCHAR);
+            insert.setNull(2, Types.BIGINT);
+            assertThat(insert.executeUpdate()).isEqualTo(1);
+        }
+        final CdbResult result = cdb.run("select v, n from probe");
+        assertThat(result.rowCount()).isEqualTo(1);
+        assertThat(result.isNull(0, 0)).isTrue();
+        assertThat(result.isNull(0, 1)).isTrue();
+    }
+
+    /// Binding NULL preserves the bare NULL result in expressions and in grammar positions with a NULL keyword.
+    @Test
+    void boundNullMatchesBareNullOutsideJsonPredicates() throws SQLException {
+        cdb.run("create table nulls (ts timestamp designated partition by day, n long)");
+        cdb.run("insert into nulls values ('2026-06-01T10:00:00Z', 1), ('2026-06-01T12:00:00Z', 3)");
+        final List<String> queries = List.of(
+                "select cast(? as long) v, coalesce(?, 2) c, ? = 1 eq, 1 in (?) member, ? is null absent",
+                "select null is ? yes, 1 is not ? no",
+                "select 1 as ?",
+                "select ts, sum(n) from nulls sample by 1h fill(?)");
+        try (final Connection connection = DriverManager.getConnection(url("?preferQueryMode=extended"), credentials());
+             final Statement statement = connection.createStatement()) {
+            for (final String sql : queries) {
+                try (final ResultSet bare = statement.executeQuery(sql.replace("?", "null"));
+                     final PreparedStatement query = connection.prepareStatement(sql)) {
+                    final long parameters = sql.chars().filter(c -> c == '?').count();
+                    for (int i = 1; i <= parameters; i++) {
+                        query.setNull(i, Types.NULL);
+                    }
+                    try (final ResultSet bound = query.executeQuery()) {
+                        assertThat(table(bound)).as(sql).isEqualTo(table(bare));
+                    }
+                }
+            }
+        }
+    }
+
+    /// A bind preserves refusal where the grammar or planner requires a partition name or an integer limit.
+    @Test
+    void boundNullRemainsInvalidForPartitionNamesAndLimit() throws SQLException {
+        cdb.run("create table nulls (ts timestamp designated partition by day)");
+        try (final Connection connection = DriverManager.getConnection(url("?preferQueryMode=extended"), credentials());
+             final Statement statement = connection.createStatement()) {
+            for (final Map.Entry<String, String> test : Map.of(
+                    "select 1 limit ?", "cannot limit by non-constant value",
+                    "alter table nulls drop partition list ?", "expected=partition name").entrySet()) {
+                assertThatThrownBy(() -> statement.execute(test.getKey().replace("?", "null")))
+                        .isInstanceOf(SQLException.class).hasMessageContaining(test.getValue());
+                try (final PreparedStatement query = connection.prepareStatement(test.getKey())) {
+                    query.setNull(1, Types.NULL);
+                    assertThatThrownBy(query::execute).isInstanceOf(SQLException.class)
+                            .hasMessageContaining(test.getValue());
+                }
+            }
+        }
+    }
+
+    /// Simple-query prepared statements preserve the supported scalar bindings rendered as PostgreSQL casts.
+    @Test
+    void simpleQueryBindsSupportedScalarTypes() throws SQLException {
+        cdb.run("create table bindings (s long, i long, l long, f double, d double, b boolean, v varchar)");
+        try (final Connection connection = DriverManager.getConnection(url("?preferQueryMode=simple"), credentials());
+             final PreparedStatement insert = connection.prepareStatement(
+                     "insert into bindings values (?, ?, ?, ?, ?, ?, ?)")) {
+            insert.setShort(1, Short.MIN_VALUE);
+            insert.setInt(2, Integer.MIN_VALUE);
+            insert.setLong(3, Long.MAX_VALUE);
+            insert.setFloat(4, -1.25f);
+            insert.setDouble(5, 2.5);
+            insert.setBoolean(6, true);
+            insert.setString(7, "ñ's");
+            assertThat(insert.executeUpdate()).isEqualTo(1);
+        }
+        final CdbResult row = cdb.run("select * from bindings");
+        assertThat(row.rowCount()).isEqualTo(1);
+        assertThat(row.getLong(0, 0)).isEqualTo(Short.MIN_VALUE);
+        assertThat(row.getLong(0, 1)).isEqualTo(Integer.MIN_VALUE);
+        assertThat(row.getLong(0, 2)).isEqualTo(Long.MAX_VALUE);
+        assertThat(row.getDouble(0, 3)).isEqualTo(-1.25);
+        assertThat(row.getDouble(0, 4)).isEqualTo(2.5);
+        assertThat(row.getBoolean(0, 5)).isTrue();
+        assertThat(row.getText(0, 6)).isEqualTo("ñ's");
+    }
+
+    /// BOOLEAN casts follow QuestDB while simple-mode pgjdbc bindings retain both boolean values.
+    @Test
+    void questDbBooleanTextCastsAndSimpleBindings() throws SQLException {
+        try (final Connection connection = DriverManager.getConnection(url("?preferQueryMode=simple"), credentials());
+             final Statement statement = connection.createStatement();
+             final PreparedStatement query = connection.prepareStatement("select ?")) {
+            assertThat(single(statement, "select 'TrUe'::BOOL")).isEqualTo("t");
+            for (final String text : new String[] {"t", "yes", "1", "on", "false", "maybe"}) {
+                assertThat(single(statement, "select '" + text + "'::BOOL")).isEqualTo("f");
+            }
+            for (final boolean value : new boolean[] {true, false}) {
+                query.setBoolean(1, value);
+                try (final ResultSet row = query.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getBoolean(1)).isEqualTo(value);
+                }
+            }
+        }
+    }
+
+    /// Simple-query Java timestamp bindings accept local date-time and a zone whose offset moves the value to UTC.
+    @Test
+    void simpleQueryBindsTimestamps() throws SQLException {
+        try (final Connection connection = DriverManager.getConnection(url("?preferQueryMode=simple"), credentials());
+             final PreparedStatement query = connection.prepareStatement("select ?")) {
+            final LocalDateTime local = LocalDateTime.parse("2026-06-01T10:00:00");
+            query.setObject(1, local);
+            try (final ResultSet row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                assertThat(row.getObject(1, LocalDateTime.class)).isEqualTo(local);
+            }
+            query.setObject(1, OffsetDateTime.parse("2026-06-01T10:00:00+02:00"));
+            try (final ResultSet row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                assertThat(row.getObject(1, LocalDateTime.class)).isEqualTo(local.minusHours(2));
+            }
+        }
+    }
+
+    /// Unsupported simple-query input types name their supported SQL alternatives.
+    @Test
+    void simpleQueryExplainsUnsupportedCasts() throws SQLException {
+        try (final Connection connection = DriverManager.getConnection(url("?preferQueryMode=simple"), credentials());
+             final PreparedStatement query = connection.prepareStatement("select ?");
+             final Statement statement = connection.createStatement();
+             final PreparedStatement interval = connection.prepareStatement("select ?::interval")) {
+            query.setBigDecimal(1, new BigDecimal("1.5"));
+            assertThatThrownBy(query::executeQuery).isInstanceOf(SQLException.class)
+                    .hasMessageContaining("cannot map unsupported type [type=NUMERIC, use=DOUBLE or LONG]");
+            query.setObject(1, new UUID(0L, 1L));
+            assertThatThrownBy(query::executeQuery).isInstanceOf(SQLException.class)
+                    .hasMessageContaining("cannot map unsupported type [type=UUID, use=VARCHAR]");
+            query.setObject(1, LocalTime.parse("10:00:00"));
+            assertThatThrownBy(query::executeQuery).isInstanceOf(SQLException.class)
+                    .hasMessageContaining("cannot map unsupported type [type=TIME, use=VARCHAR]");
+            assertThatThrownBy(() -> statement.executeQuery("select '10:00:00+02:00'::timetz"))
+                    .isInstanceOf(SQLException.class)
+                    .hasMessageContaining("cannot map unsupported type [type=TIMETZ, use=VARCHAR]");
+            // A PGInterval instance needs a pg_catalog type lookup before the driver can render its cast.
+            interval.setString(1, "1 day");
+            assertThatThrownBy(interval::executeQuery).isInstanceOf(SQLException.class)
+                    .hasMessageContaining("cannot map unsupported type [type=INTERVAL, use=VARCHAR]");
+        }
+    }
+
+    /// DDL uses the same SQL-type diagnostic as a cast.
+    @Test
+    void createTableExplainsUnsupportedColumnType() throws SQLException {
+        try (final Connection connection = DriverManager.getConnection(url("?preferQueryMode=simple"), credentials());
+             final Statement statement = connection.createStatement()) {
+            assertThatThrownBy(() -> statement.execute("create table u (id uuid)"))
+                    .isInstanceOf(SQLException.class)
+                    .hasMessageContaining("cannot map unsupported type [type=UUID, use=VARCHAR]");
+        }
+    }
+
+    /// Each PostgreSQL spelling also works as an explicit cast in SQL text.
+    @Test
+    void postgresScalarCastsUseCdbTypes() throws SQLException {
+        try (final Connection connection = DriverManager.getConnection(url("?preferQueryMode=simple"), credentials());
+             final Statement statement = connection.createStatement();
+             final ResultSet row = statement.executeQuery(
+                     "select 2::int2, 4::int4, 8::int8, 4.5::float4, 8.5::float8, true::bool, 's'::varchar")) {
+            assertThat(row.next()).isTrue();
+            assertThat(row.getLong(1)).isEqualTo(2L);
+            assertThat(row.getLong(2)).isEqualTo(4L);
+            assertThat(row.getLong(3)).isEqualTo(8L);
+            assertThat(row.getDouble(4)).isEqualTo(4.5);
+            assertThat(row.getDouble(5)).isEqualTo(8.5);
+            assertThat(row.getBoolean(6)).isTrue();
+            assertThat(row.getString(7)).isEqualTo("s");
+            assertThat(row.next()).isFalse();
+        }
     }
 
     /// The default `sslmode` asks for SSL first; the server declines and the startup goes on in plain text, with

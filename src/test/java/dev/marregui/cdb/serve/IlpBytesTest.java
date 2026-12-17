@@ -10,19 +10,17 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
-/// The parser reads the body's UTF-8 bytes in place: names and strings, non-ASCII and malformed sequences included,
-/// read as the decoded body reads, an error's offset counts characters, and no byte past the given length is read.
+/// The parser decodes UTF-8 names and strings in place, refuses malformed sequences, reports the offset in UTF-16
+/// code units, and reads only the given length.
 /// Random tokens come from a seed printed and replayed through `cdb.serve.seed`.
 class IlpBytesTest {
 
     private static final long NOW_MICROS = 1_763_117_385_000_000L;
-    /// ASCII, two-, three- and four-byte characters, lone continuation bytes, truncated sequences, an overlong form,
-    /// and the escapes a tag value and a string take.
+    /// Valid ASCII and multi-byte characters, including the escapes a tag value and a string take.
     private static final byte[][] PIECES = {
             bytes(0x61), bytes(0x5a), bytes(0x37), bytes(0xc3, 0xa9), bytes(0xe2, 0x82, 0xac),
-            bytes(0xf0, 0x9f, 0x98, 0x80), bytes(0x80), bytes(0xbf), bytes(0xc3), bytes(0xe2, 0x82),
-            bytes(0xf0, 0x9f, 0x98), bytes(0xc0, 0xaf), bytes(0xed, 0xa0, 0x80), bytes(0xff), bytes(0x5c, 0x2c),
-            bytes(0x5c, 0x20), bytes(0x5c, 0x3d), bytes(0x5c, 0x5c), bytes(0x5c, 0xc3, 0xa9), bytes(0x5c, 0x80)};
+            bytes(0xf0, 0x9f, 0x98, 0x80), bytes(0x5c, 0x2c), bytes(0x5c, 0x20), bytes(0x5c, 0x3d),
+            bytes(0x5c, 0x5c), bytes(0x5c, 0xc3, 0xa9)};
 
     /// A tag value and a string field of random pieces: each reads as the escape-free text of the token decoded on
     /// its own, which is how the decoded body read it.
@@ -48,6 +46,38 @@ class IlpBytesTest {
             assertThat(sink.pending).as("seed=%d, line %d: %s", seed, i, Arrays.toString(body)).containsExactly(
                     "table(m)", "symbol(k=" + unescaped(tag) + ')', "string(s=" + unescaped(string) + ')', "at(1)");
         }
+    }
+
+    /// Malformed UTF-8 is refused in a tag or a quoted field, including after an escape and over a chunk boundary.
+    @Test
+    void malformedNamesAndStringsReportTheirLineOffset() {
+        final byte[][] malformed = {bytes(0x80), bytes(0xc3), bytes(0xe2, 0x82), bytes(0xf0, 0x9f, 0x98),
+                bytes(0xc0, 0xaf), bytes(0xed, 0xa0, 0x80), bytes(0xff)};
+        for (final byte[] bytes : malformed) {
+            assertInvalidUtf8("mé,k=\\", bytes, " f=1i 1");
+            assertInvalidUtf8("mé f=\"😀", bytes, "\" 1");
+        }
+    }
+
+    private static void assertInvalidUtf8(final String prefix, final byte[] invalid, final String suffix) {
+        final byte[] before = prefix.getBytes(StandardCharsets.UTF_8);
+        final ByteArrayOutputStream line = new ByteArrayOutputStream();
+        line.writeBytes(before);
+        line.writeBytes(invalid);
+        line.writeBytes(suffix.getBytes(StandardCharsets.UTF_8));
+        final byte[] body = line.toByteArray();
+        final int width = before.length;
+        final byte[][] chunks = new byte[Math.ceilDiv(body.length, width)][];
+        for (int i = 0; i < chunks.length; i++) {
+            chunks[i] = Arrays.copyOfRange(body, i * width, (i + 1) * width);
+        }
+        final IlpException single = catchThrowableOfType(IlpException.class,
+                () -> IlpParser.parse(body, body.length, new RecordingAppender(), Precision.MICROS, NOW_MICROS));
+        final IlpException chunked = catchThrowableOfType(IlpException.class,
+                () -> IlpParser.parse(chunks, body.length, new RecordingAppender(), Precision.MICROS, NOW_MICROS));
+        assertThat(single.line()).isEqualTo(1);
+        assertThat(single.offset()).isEqualTo(prefix.length());
+        assertThat(chunked).hasMessage(single.getMessage());
     }
 
     /// The offset of a refused value after two- and four-byte characters counts them as one and two characters.

@@ -685,7 +685,7 @@ final class PgSession {
             throw new CdbException("unterminated string in message [offset=" + start + ']', -1);
         }
         body.position(end + 1);
-        return new String(body.array(), start, end - start, StandardCharsets.UTF_8);
+        return PgTypes.decodeText(body.array(), start, end - start);
     }
 
     /** Where a cancel request goes: the server, which knows every started session by its process id. */

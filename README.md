@@ -24,8 +24,8 @@ You need JDK 25. Download the jar from the [latest release](https://github.com/m
 `build/libs/`. Other Gradle tasks are in [developing cdb](docs/development.md#2-gradle-tasks).
 
 ```sh
-curl -LO https://github.com/marregui/cdb/releases/download/v1.3.0/cdb-1.3.0.jar
-java --enable-native-access=ALL-UNNAMED -cp cdb-1.3.0.jar dev.marregui.cdb.CdbServe data 9100 --pg-port 8813
+curl -LO https://github.com/marregui/cdb/releases/download/v1.4.0/cdb-1.4.0.jar
+java --enable-native-access=ALL-UNNAMED -cp cdb-1.4.0.jar dev.marregui.cdb.CdbServe data 9100 --pg-port 8813
 ```
 
 `CdbServe` takes the data folder (made if absent), the HTTP port and, with `--pg-port`, the PostgreSQL port. When
@@ -64,6 +64,7 @@ working on the engine.
 |---|---|
 | [docs/cdb.md](docs/cdb.md) | how to run cdb, reach it, secure it, keep and back up its data |
 | [docs/cdb-sql.md](docs/cdb-sql.md) | the SQL: statements, grammar, types, functions |
+| [docs/json.md](docs/json.md) | write and query JSON, validate documents, change schemas and filter arrays |
 | [docs/modules/cdb.md](docs/modules/cdb.md) | how the engine works inside |
 | [docs/development.md](docs/development.md) | how to build, test and release cdb |
 

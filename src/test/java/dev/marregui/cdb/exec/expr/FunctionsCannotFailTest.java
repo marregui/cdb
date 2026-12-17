@@ -29,8 +29,8 @@ class FunctionsCannotFailTest {
             "replace", "length", "upper", "lower", "hour");
     private static final Set<String> ON_CONSTANT = Set.of("like", "ilike", "dateadd");
     private static final Set<String> CAN_FAIL = Set.of("=", "!=", "<", "<=", ">", ">=", "in", "not_in", "in_query",
-            "between", "substring", "to_str", "json_extract", "json_exists", "->", "->>", "datediff",
-            "timestamp_floor", "date_trunc", "rnd_symbol", "rnd_double", "timestamp_sequence");
+            "between", "substring", "to_str", "json_extract", "json_exists", "json_any", "json_all", "->", "->>",
+            "datediff", "timestamp_floor", "date_trunc", "rnd_symbol", "rnd_double", "timestamp_sequence");
 
     private static final Path SOURCE = Path.of("src/main/java/dev/marregui/cdb/exec/expr/Functions.java");
     private static final Pattern CASE = Pattern.compile("case (\"[^\"]+\"(?:, \"[^\"]+\")*) ->");
@@ -78,6 +78,13 @@ class FunctionsCannotFailTest {
     void callTypedJsonCanFail() {
         final Bound text = new Bound.Column(0, CdbType.VARCHAR);
         assertThat(Functions.cannotFail(new Bound.Call("cast", List.of(text), CdbType.JSON))).isFalse();
+    }
+
+    /// Converting any text to BOOLEAN returns a value.
+    @Test
+    void textCastToBooleanCannotFail() {
+        final Bound text = new Bound.Column(0, CdbType.VARCHAR);
+        assertThat(Functions.cannotFail(new Bound.Call("cast", List.of(text), CdbType.BOOLEAN))).isTrue();
     }
 
     // the case labels of Functions.call, the switch compile dispatches a call's name on

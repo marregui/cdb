@@ -7,6 +7,7 @@ import java.util.function.Function;
 
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.exec.Field;
+import dev.marregui.cdb.json.JsonSchema;
 import dev.marregui.cdb.store.ColumnDef;
 import dev.marregui.cdb.store.PartitionAction;
 import dev.marregui.cdb.store.TableDef;
@@ -215,6 +216,15 @@ public final class PlanText {
             case Plan.SetTtl(final String table, final long ttlMicrosOrMonths) -> {
                 sink.append("SetTtl ").append(table).append(ttlMicrosOrMonths < 0 ? " ttlMonths=" : " ttlMicros=")
                         .append(Math.abs(ttlMicrosOrMonths));
+                end(sink, plan, notes);
+            }
+            case Plan.SetJsonSchema(final String table, final ColumnDef column, final JsonSchema schema,
+                                    final boolean pending) -> {
+                sink.append(schema == null ? "DropJsonSchema " : "SetJsonSchema ").append(table).append('.')
+                        .append(column.name());
+                if (pending) {
+                    sink.append(" for new writes");
+                }
                 end(sink, plan, notes);
             }
             case Plan.DropTable(final String table, final boolean ifExists) -> {

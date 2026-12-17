@@ -2,6 +2,7 @@ package dev.marregui.cdb.serve;
 
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.time.DateTimeException;
 import java.time.LocalDate;
@@ -169,19 +170,19 @@ final class PgTypes {
 
     /**
      * The SQL literal cdb parses in place of a parameter of type {@code oid} sent as {@code value} in {@code format}
-     * (0 text, 1 binary); {@code null} for a NULL value. A timestamp becomes the UTC ISO text QuestDB takes
-     * ({@code '2026-11-15T10:00:00.000000Z'}); a number is checked and written as {@code BigDecimal} writes it (an exponent
-     * for a large or small one), a negative one in parentheses so a minus before it cannot make a comment; text is quoted with {@code ''} for each quote. An unspecified type
-     * sent as text that reads as a timestamp (a JDBC {@code setTimestamp}) is a timestamp, any other is text.
+     * (0 text, 1 binary). SQL NULL and floating-point NaN become {@code (null)}, the spelling the arrow grammar
+     * distinguishes from JSON {@code null}. Timestamps become quoted UTC ISO text. Negative numbers are grouped
+     * so a preceding minus cannot start a comment. Text is quoted and embedded quotes are doubled. An unspecified
+     * text parameter that matches the timestamp pattern is read as a timestamp.
      */
     static String literal(final int oid, final int format, final byte[] value) {
         if (value == null) {
-            return "null";
+            return "(null)";
         }
         if (format == 1) {
             return binaryLiteral(oid, value);
         }
-        final String text = new String(value, StandardCharsets.UTF_8);
+        final String text = decodeText(value, 0, value.length);
         try {
             return switch (oid) {
                 case INT2, INT4, INT8, OID -> number(Long.toString(Long.parseLong(text.strip())));
@@ -255,9 +256,19 @@ final class PgTypes {
                 final ByteBuffer uuid = fixed(buffer, 2 * Long.BYTES, oid);
                 yield quoted(new UUID(uuid.getLong(), uuid.getLong()).toString());
             }
-            case TEXT, VARCHAR, BPCHAR, NAME, UNSPECIFIED, JSON -> quoted(new String(value, StandardCharsets.UTF_8));
+            case TEXT, VARCHAR, BPCHAR, NAME, UNSPECIFIED, JSON -> quoted(decodeText(value, 0, value.length));
             default -> throw new CdbException("unsupported binary parameter [oid=" + oid + ']', -1);
         };
+    }
+
+    static String decodeText(final byte[] bytes, final int from, final int length) {
+        final ByteBuffer input = ByteBuffer.wrap(bytes, from, length);
+        try {
+            return StandardCharsets.UTF_8.newDecoder().decode(input).toString();
+        } catch (final CharacterCodingException failure) {
+            throw new CdbException(
+                    "refuse invalid UTF-8 in PostgreSQL text [offset=" + (input.position() - from) + ']', failure);
+        }
     }
 
     private static ByteBuffer fixed(final ByteBuffer buffer, final int width, final int oid) {
@@ -271,7 +282,7 @@ final class PgTypes {
     private static String decimal(final String text) {
         switch (text.toLowerCase(Locale.ROOT)) {
             case "nan" -> {
-                return "null";
+                return "(null)";
             }
             case "infinity", "-infinity" -> throw new CdbException("unsupported parameter value [value=" + text + ']',
                     -1);

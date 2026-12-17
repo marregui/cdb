@@ -86,6 +86,7 @@ public final class Planner {
             case Ast.Show show -> planner.show(show);
             case Ast.Insert insert -> planner.insert(insert);
             case Ast.AlterTable alter -> Ddl.alterTable(alter, tables);
+            case Ast.SetJsonSchema set -> Ddl.setJsonSchema(set, tables);
             case Ast.DropTable drop -> Ddl.dropTable(drop, tables);
             case Ast.Truncate truncate -> Ddl.truncate(truncate, tables);
             case Ast.DropPartition drop -> Ddl.dropPartition(drop, tables, nowMicros);

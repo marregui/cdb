@@ -382,6 +382,12 @@ final class Listings {
             if (column.indexed()) {
                 sb.append(" INDEX CAPACITY ").append(column.indexBlockCapacity());
             }
+            if (column.schema() != null) {
+                sb.append(" SCHEMA (").append(column.schema().text()).append(')');
+                if (column.pending()) {
+                    sb.append(" FOR NEW WRITES");
+                }
+            }
         }
         sb.append("\n)");
         if (def.timestampIndex() >= 0) {

@@ -58,12 +58,18 @@ public record TableDef(
         final ColumnDef old = columns.get(c);
         final List<ColumnDef> renamed = new ArrayList<>(columns);
         renamed.set(c, new ColumnDef(to, old.type(), old.symbolCapacity(), old.symbolCached(), old.indexed(),
-                old.indexBlockCapacity()));
+                old.indexBlockCapacity(), old.schema(), old.pending()));
         final List<String> keys = new ArrayList<>(dedupKeys.size());
         for (final String key : dedupKeys) {
             keys.add(key.equalsIgnoreCase(old.name()) ? to : key);
         }
         return new TableDef(name, renamed, timestampIndex, partitionBy, keys, ttlMicrosOrMonths);
+    }
+
+    TableDef withColumnSchema(final int c, final ColumnDef column) {
+        final List<ColumnDef> changed = new ArrayList<>(columns);
+        changed.set(c, column);
+        return new TableDef(name, changed, timestampIndex, partitionBy, dedupKeys, ttlMicrosOrMonths);
     }
 
     /** The same table with its TTL set to {@code ttlMicrosOrMonths}, as {@link #ttlMicrosOrMonths} holds it. */

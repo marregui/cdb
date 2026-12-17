@@ -5,6 +5,7 @@ import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -76,6 +77,29 @@ class CdbServerTest {
                         + "{\"name\":\"h\",\"type\":\"DOUBLE\"}],\"timestamp\":-1,\"dataset\":[[1,0.5],[2,1.0]],"
                         + "\"count\":2}");
         assertThat(backend.calls).containsExactly(query + " | maxRows=2");
+    }
+
+    /// The error names the first malformed byte's offset in the form-decoded parameter.
+    @Test
+    void execRefusesMalformedUtf8() throws IOException, InterruptedException {
+        final HttpResponse<String> response = http.get(server.port(), "/exec?query=select+%27%C3%A9%FF%27");
+
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(response.body()).contains("invalid UTF-8 [offset=10]");
+        assertThat(backend.calls).isEmpty();
+    }
+
+    /// A malformed string follows the normal line protocol error path and no row reaches the backend.
+    @Test
+    void writeRefusesMalformedUtf8() throws IOException, InterruptedException {
+        final byte[] body = "m n=1i 1\nm s=\"?\" 2".getBytes(StandardCharsets.UTF_8);
+        body[14] = (byte) 0xff;
+
+        final HttpResponse<String> response = http.post(server.port(), "/write?precision=u", body);
+
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(response.body()).contains("invalid UTF-8 [line=2, offset=5]");
+        assertThat(backend.appenders).isEmpty();
     }
 
     /// `limit=0,n`, the form the kit's `qdb` sends on every query, bounds the rows as `limit=n` does; `lo,hi` keeps

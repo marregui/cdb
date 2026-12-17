@@ -1,5 +1,7 @@
 package dev.marregui.cdb.store;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -45,9 +47,26 @@ class TableFilesTest {
     /// A format newer than this build is refused, naming the formats it reads.
     @Test
     void unknownFormatIsRefused() {
-        assertThatThrownBy(() -> TableFiles.decodeMeta(FORMAT_ONE.replace("format=1", "format=3"), "_meta"))
+        assertThatThrownBy(() -> TableFiles.decodeMeta(FORMAT_ONE.replace("format=1", "format=4"), "_meta"))
                 .isInstanceOf(CdbException.class)
-                .hasMessage("refuse table of unknown format [file=_meta, format=3, supported=1..2]");
+                .hasMessage("refuse table of unknown format [file=_meta, format=4, supported=1..3]");
+    }
+
+    /// Damaged schema encoding and an invalid stored schema name the affected table and column.
+    @Test
+    void corruptSchemasIdentifyTheColumn() {
+        final String prefix = FORMAT_ONE.replace("format=1", "format=3").replace("s:SYMBOL", "doc:JSON:schema=")
+                .stripTrailing();
+        final String unsupported = Base64.getEncoder().encodeToString(
+                "{\"type\":\"unsupported\"}".getBytes(StandardCharsets.UTF_8));
+        assertThatThrownBy(() -> TableFiles.decodeMeta(prefix + "!!!\n", "_meta"))
+                .isInstanceOf(CdbException.class)
+                .hasMessage("cannot read table JSON schema [file=_meta, table=t, column=doc]")
+                .hasCauseInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> TableFiles.decodeMeta(prefix + unsupported + '\n', "_meta"))
+                .isInstanceOf(CdbException.class)
+                .hasMessage("cannot read table JSON schema [file=_meta, table=t, column=doc]")
+                .hasCauseInstanceOf(CdbException.class);
     }
 
     /// Column options are refused in format 1, on a type other than SYMBOL, and when unknown.

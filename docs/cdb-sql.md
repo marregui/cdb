@@ -598,16 +598,11 @@ Choose `SYMBOL` for a column with few different values and `VARCHAR` for free te
 once; [cdb](cdb.md) shows how each type is stored. Other type names map onto the seven
 ([section 14.4](#144-types-and-casts)).
 
-A `JSON` column is a `VARCHAR` column that takes only JSON. cdb checks each value as it is written, by `INSERT`,
-`UPDATE` or a line-protocol string field, and refuses the statement or the line when a value is not JSON. It keeps
-the text as it was sent, spaces and key order included, and compares, sorts and groups it as text. Read inside it
-with `->`, `->>`, `json_extract` and `json_exists` ([section 14.6](#146-functions)):
+#### JSON columns with a schema
 
-```sql
-SELECT ts, payload ->> 'activity' AS activity
-FROM events
-WHERE payload ->> 'status' = 'ok';
-```
+Declare a schema with `payload JSON SCHEMA ({…})`. A timestamp column can be marked inline as
+`ts TIMESTAMP DESIGNATED PARTITION BY DAY`. Follow the [JSON guide](json.md#1-create-a-column-and-write-a-document)
+to create and write a table.
 
 The clauses after the columns:
 
@@ -688,6 +683,12 @@ and `DROP DETACHED`. A partition that does not exist is skipped the same way, an
 column changes is in [cdb §7.2](cdb.md#72-remove-data-yourself).
 
 cdb has no `CREATE TABLE … AS SELECT`. Create the table, then fill it with `INSERT INTO … SELECT`.
+
+#### Change a JSON schema
+
+After `ALTER TABLE table ALTER COLUMN column` use one of `SET SCHEMA ({…}) [FOR NEW WRITES]`,
+`VALIDATE SCHEMA` or `DROP SCHEMA`. `ADD COLUMN` accepts `JSON SCHEMA ({…})`.
+See [the JSON schema lifecycle](json.md#4-change-a-schema-on-an-existing-column) for when each form applies.
 
 Why these statements have this shape:
 [destructive SQL, EXPLAIN and access](adr/0012-cdb-destructive-sql-explain-and-access.md) and
@@ -841,7 +842,7 @@ is in [cdb §7.4](cdb.md#74-backup).
 |---|---|
 | `SELECT …`, `WITH …`, a set operation, a bare table name | rows |
 | `CREATE TABLE` | zero |
-| `ALTER TABLE … ADD COLUMN` \| `DROP COLUMN` \| `RENAME COLUMN` \| `SET TTL` | zero |
+| `ALTER TABLE … ADD COLUMN` \| `DROP COLUMN` \| `RENAME COLUMN` \| `SET TTL` \| `ALTER COLUMN … SET SCHEMA` \| `VALIDATE SCHEMA` \| `DROP SCHEMA` | zero |
 | `ALTER TABLE … DROP PARTITION LIST` \| `WHERE` | the partitions dropped |
 | `ALTER TABLE … DETACH PARTITION LIST [TO PARQUET]` \| `ATTACH PARTITION LIST` \| `DROP DETACHED PARTITION LIST` | the partitions detached, converted, attached or dropped; skipped names are not counted |
 | `DROP TABLE` | zero |
@@ -896,11 +897,14 @@ alias          ::= "AS" any_name | name
 order_item     ::= expr [ "ASC" | "DESC" ]
 limit          ::= expr [ "," expr ]                               -- n, -n (the last n), lo, hi
 
-create_table   ::= "CREATE" "TABLE" [ "IF" "NOT" "EXISTS" ] name "(" column_spec { "," column_spec } ")"
+create_table   ::= "CREATE" "TABLE" [ "IF" "NOT" "EXISTS" ] name "(" create_column { "," create_column } ")"
                    [ "TIMESTAMP" "(" name ")" ] [ "PARTITION" "BY" word ] [ "TTL" number word ]
                    [ "BYPASS" "WAL" | "WAL" ] [ "DEDUP" "UPSERT" "KEYS" "(" name { "," name } ")" ]
-column_spec    ::= name type [ "CAPACITY" integer ] [ "CACHE" | "NOCACHE" ] [ "INDEX" [ "CAPACITY" integer ] ]
-                                                   -- the options after the type only after SYMBOL
+create_column  ::= column_spec [ "DESIGNATED" [ "PARTITION" "BY" word ] ]  -- DESIGNATED only on TIMESTAMP
+column_spec    ::= name type [ symbol_options | json_schema [ "FOR" "NEW" "WRITES" ] ]
+symbol_options ::= [ "CAPACITY" integer ] [ "CACHE" | "NOCACHE" ] [ "INDEX" [ "CAPACITY" integer ] ]
+                                                   -- only for SYMBOL
+json_schema    ::= "SCHEMA" "(" json_object ")"   -- only for JSON, raw object text
 alter_table    ::= "ALTER" "TABLE" name ( "SET" "TTL" number word
                                         | "ADD" [ "COLUMN" ] [ "IF" "NOT" "EXISTS" ] column_spec
                                                    { "," [ "IF" "NOT" "EXISTS" ] column_spec }
@@ -909,7 +913,9 @@ alter_table    ::= "ALTER" "TABLE" name ( "SET" "TTL" number word
                                         | ( "ATTACH" | "DROP" "DETACHED" ) "PARTITION"
                                                    "LIST" string { "," string }
                                         | "DROP" "COLUMN" [ "IF" "EXISTS" ] name
-                                        | "RENAME" "COLUMN" name "TO" name )
+                                        | "RENAME" "COLUMN" name "TO" name
+                                        | "ALTER" "COLUMN" name ( json_set_schema | "VALIDATE" "SCHEMA" | "DROP" "SCHEMA" ) )
+json_set_schema ::= "SET" json_schema [ "FOR" "NEW" "WRITES" ]
 drop_table     ::= "DROP" "TABLE" [ "IF" "EXISTS" ] name
 truncate       ::= "TRUNCATE" "TABLE" name
 backup         ::= "BACKUP" [ "DATABASE" ] "TO" string
@@ -939,7 +945,23 @@ primary        ::= number | string | "NULL" | "TRUE" | "FALSE" | "*" | "(" query
                  | word "(" [ "*" | [ "DISTINCT" ] expr { "," expr } ] ")"
                    [ "OVER" "(" [ "PARTITION" "BY" expr { "," expr } ] [ "ORDER BY" order_item { "," order_item } ] ")" ]
                  | name { "." any_name } [ "." "*" ]
+                 | json_array_test
+json_array_test ::= ( "JSON_ANY" | "JSON_ALL" ) "(" expr "," word "=>" json_or ")"
+json_or        ::= json_and { "||" json_and }
+json_and       ::= json_test { "&&" json_test }
+json_test      ::= json_path json_comparison json_literal | json_boolean [ json_equality json_literal ]
+json_boolean   ::= "!" { "!" } json_path | { "!" } "(" json_or ")"
+json_path      ::= word { json_step }
+json_step      ::= ( "." | "?." ) word | [ "?." ] "[" ( integer | string | quoted_name ) "]"
+json_comparison ::= json_equality | "<" | "<=" | ">" | ">="
+json_equality  ::= "===" | "!==" | "=" | "!="
+json_literal   ::= [ "-" ] number | "(" ( [ "-" ] number | "NULL" ) ")" | string | "TRUE" | "FALSE" | "NULL"
 ```
+
+Only one `DESIGNATED` or `TIMESTAMP(…)` clause and one `PARTITION BY` clause may name the time column and unit.
+The `word` in a lambda test must be the parameter named before `=>`. Numeric ordering uses a numeric literal.
+Write `!(x.rpm >= 1700)` to negate an ordering test. In a PostgreSQL wire query a comparison literal can be a
+bound parameter. `(NULL)` represents SQL NULL, which makes the comparison unknown. Bare `NULL` represents JSON null.
 
 A statement that parses can still be refused later: for an unknown table, column or function, or for a form in
 [section 14.7](#147-what-cdb-does-not-run).
@@ -961,20 +983,23 @@ A statement that parses can still be refused later: for an unknown table, column
 | You write | cdb stores |
 |---|---|
 | `BOOLEAN`, `LONG`, `DOUBLE`, `TIMESTAMP`, `SYMBOL`, `VARCHAR`, `JSON` | the type itself |
-| `INT`, `INTEGER`, `SHORT`, `BYTE` | `LONG` |
-| `FLOAT` | `DOUBLE` |
+| `INT`, `INTEGER`, `SHORT`, `BYTE`, `INT8`, `INT4`, `INT2` | `LONG` |
+| `FLOAT`, `FLOAT8`, `FLOAT4`, `REAL`, `DOUBLE PRECISION` | `DOUBLE` |
+| `BOOL` | `BOOLEAN` |
 | `DATE` | `TIMESTAMP` |
 | `STRING`, `CHAR` | `VARCHAR` |
 | any other type, such as `UUID` | refused: `cannot map unsupported type [type=UUID]` |
 
-A cast changes a value's type. Write `x::TYPE` or `CAST(x AS TYPE)`.
+A cast changes a value's type. Write `x::TYPE` or `CAST(x AS TYPE)`. The aliases above work in column declarations
+and casts.
 
 | Cast | Answers |
 |---|---|
 | `'42'::LONG`, `'3.5'::DOUBLE` | `42`, `3.5` |
 | `'abc'::LONG` | `NULL`: a text that is no number |
 | `3.9::LONG` | `3`: the fraction is cut, not rounded |
-| `1::BOOLEAN`, `'true'::BOOLEAN` | `true` |
+| `1::BOOLEAN`, `'true'::BOOLEAN`, `'TRUE'::BOOL` | `true` |
+| `'false'::BOOLEAN`, `'yes'::BOOL` | `false` |
 | `42::VARCHAR` | `'42'` |
 | `'[1, 2]'::JSON`, `42::JSON` | the JSON text `[1, 2]`, `42` |
 | `'{oops'::JSON` | an error: `cannot cast value to JSON [type=VARCHAR, at=1]`, the byte where the text stops being JSON |
@@ -982,6 +1007,13 @@ A cast changes a value's type. Write `x::TYPE` or `CAST(x AS TYPE)`.
 | `'2026-06-01'::TIMESTAMP` | the instant |
 | `ts::LONG` | microseconds since 1970: `1780293600000000` |
 | `sum(rain)::DOUBLE / count(*)` | a division with a fraction: `0.9166666666666666` |
+
+Casts from text to `BOOLEAN` or `BOOL` return true for `true` in any case. They accept every other text value
+and return false.
+
+In pgjdbc simple query mode, a timestamp binding uses cdb's `TIMESTAMP` type. If pgjdbc emits a `NUMERIC`,
+`UUID`, `TIME` or `INTERVAL` cast, cdb refuses it and names a supported setter. For example, use `setDouble` or
+`setLong` for a `NUMERIC` binding that fits the chosen type.
 
 ### 14.5 Operators
 
@@ -1017,13 +1049,12 @@ From tightest to loosest. Brackets override the order.
 | `j ->> key` | `json_extract` of one step: `key` a member's name, or a whole number for an array's element | `'{"s":"ok"}' ->> 's'`: `ok` |
 | `j -> key` | the value at one step as `JSON`, a string with its quotes | `'{"s":"ok"}' -> 's'`: `"ok"` |
 | `json_exists(j, path)` | `true` when `path` names a value, JSON `null` included | `json_exists('{"n":null}', '.n')`: `true` |
+| `json_any(array, x => predicate)`, `json_all(array, x => predicate)` | whether any or all array elements satisfy the predicate | `json_any('[1,2]', x => x >= 2)`: `true` |
 | `now()`, `hour`, `date_trunc`, `timestamp_floor`, `dateadd`, `datediff`, `to_str` | time: [section 10.3](#103-time-functions) | |
 | `rnd_double()`, `rnd_symbol(a, b, …)`, `timestamp_sequence(start, step)` | practice data: [section 13.1](#131-show-and-the-catalogue-functions) | |
 
-A JSON path uses `.name` for a member, `["name"]` for a member whose name
-holds a dot, a bracket or an escape, `[n]` for an array's element from 0, after an optional `$`. A member that occurs
-twice answers its first value. The JSON functions take any text, so they also read JSON kept in a `VARCHAR`; the
-path is a constant. Each row's text is read once, from the start to the value, and nothing past it.
+For JSON paths, lambda operators, optional steps and how the functions handle missing values, see
+[Read fields and test arrays](json.md#2-read-fields-and-test-arrays).
 
 **Aggregate functions** answer one value per group.
 
