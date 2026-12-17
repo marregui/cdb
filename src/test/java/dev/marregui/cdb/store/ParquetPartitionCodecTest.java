@@ -36,17 +36,28 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /// Apache Parquet files produced by CDB, with data spanning row groups and safety checks against corrupt archives.
 class ParquetPartitionCodecTest {
 
-    private static final long DAY = micros("2026-11-14T00:00:00Z");
+    private static final long DAY_MICROS = micros("2026-11-14T00:00:00Z");
+    private static final int PAYLOAD_BYTES = 6144;
+    // The high-entropy fixture spans many row groups and exercises page decoding across them.
+    private static final int ROWS = 4096;
+    private static final long SEED = Long.getLong("cdb.parquet.codec.seed", 74L);
     private static final TableDef TABLE = new TableDef("probe", List.of(
             new ColumnDef("ts", CdbType.TIMESTAMP), new ColumnDef("note", CdbType.VARCHAR)),
             0, PartitionBy.DAY, List.of(), 0L);
-    // The 32 MiB of high-entropy text remains large after GZIP, crossing the 8 MiB row-group target.
-    private static final int ROWS = 4096;
-    private static final int PAYLOAD_BYTES = 6144;
-    private static final long SEED = Long.getLong("cdb.parquet.codec.seed", 74L);
     // At 2 MiB per row, the full partition is larger than the child's heap.
     private static final int WIDE_BYTES = 2 * 1024 * 1024;
     private static final int WIDE_ROWS = 110;
+
+    /// Entry point of the constrained JVM in [#wideRowsFitInAConstrainedJvm(Path)].
+    public static void main(final String[] args) {
+        try (final Cdb cdb = Cdb.open(Path.of(args[0]))) {
+            assertThat(cdb.run("ALTER TABLE probe DETACH PARTITION LIST '2026-11-14' TO PARQUET").updateCount())
+                    .isEqualTo(1);
+            assertThat(cdb.run("SELECT count() FROM probe").getLong(0, 0)).isZero();
+            assertThat(cdb.run("ALTER TABLE probe ATTACH PARTITION LIST '2026-11-14'").updateCount()).isEqualTo(1);
+            assertThat(cdb.run("SELECT count() FROM probe").getLong(0, 0)).isEqualTo(WIDE_ROWS);
+        }
+    }
 
     /// Converts the same wide partition in both directions inside a heap smaller than its native files.
     @Test
@@ -58,7 +69,7 @@ class ParquetPartitionCodecTest {
             // Only this test owns the writer. The timeout bounds fixture failures.
             try (final TableWriter writer = store.writer(TABLE.name(), 5_000L)) {
                 for (int i = 0; i < WIDE_ROWS; i++) {
-                    writer.newRow(DAY + i);
+                    writer.newRow(DAY_MICROS + i);
                     writer.putText(1, text);
                     writer.endRow();
                     if ((i + 1) % 8 == 0) {
@@ -98,22 +109,10 @@ class ParquetPartitionCodecTest {
         }
     }
 
-    /// Entry point of the constrained JVM in [#wideRowsFitInAConstrainedJvm(Path)].
-    public static void main(final String[] args) {
-        try (final Cdb cdb = Cdb.open(Path.of(args[0]))) {
-            assertThat(cdb.run("ALTER TABLE probe DETACH PARTITION LIST '2026-11-14' TO PARQUET").updateCount())
-                    .isEqualTo(1);
-            assertThat(cdb.run("SELECT count() FROM probe").getLong(0, 0)).isZero();
-            assertThat(cdb.run("ALTER TABLE probe ATTACH PARTITION LIST '2026-11-14'").updateCount()).isEqualTo(1);
-            assertThat(cdb.run("SELECT count() FROM probe").getLong(0, 0)).isEqualTo(WIDE_ROWS);
-        }
-    }
-
     /// Reads all rows across row groups, then detects a changed checksum even though the compressed bytes are intact.
     @Test
     void streamsAcrossRowGroupsAndDetectsDamagedPage(@TempDir final Path root) throws IOException {
         final Path file = root.resolve("data.parquet");
-        System.out.println("ParquetPartitionCodecTest seed=" + SEED + " (replay with CDB_PARQUET_CODEC_SEED)");
         write(file, root.resolve("store"), ROWS);
         final long pageOffset;
         try (final ParquetFileReader reader = ParquetFileReader.open(new LocalInputFile(file),
@@ -121,24 +120,24 @@ class ParquetPartitionCodecTest {
             assertThat(reader.getRowGroups().size()).isGreaterThan(1);
             pageOffset = reader.getRowGroups().getLast().getColumns().getFirst().getFirstDataPageOffset();
         }
-        try (final ParquetPartitionCodec.Rows rows = open(file, TABLE, ROWS, DAY)) {
+        try (final ParquetPartitionCodec.Rows rows = open(file, TABLE, ROWS, DAY_MICROS)) {
             final Random random = new Random(SEED);
             final byte[] payload = new byte[PAYLOAD_BYTES];
             assertThat(rows.columnCount()).isEqualTo(2);
             for (int i = 0; i < ROWS; i++) {
                 assertThat(rows.next()).isTrue();
-                assertThat(rows.longValue(0)).isEqualTo(DAY + i);
+                assertThat(rows.longValue(0)).isEqualTo(DAY_MICROS + i);
                 assertThat(rows.textValue(1)).isEqualTo(nextText(random, payload));
             }
             assertThat(rows.next()).isFalse();
         }
-        try (final FileChannel channel = FileChannel.open(file, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+        try (final FileChannel channel = FileChannel.open(file, StandardOpenOption.READ, StandardOpenOption.WRITE);
+             final ByteArrayOutputStream changed = new ByteArrayOutputStream()) {
             channel.position(pageOffset);
             final PageHeader header = Util.readPageHeader(Channels.newInputStream(channel));
             assertThat(header.isSetCrc()).isTrue();
             final long headerBytes = channel.position() - pageOffset;
             header.setCrc(header.getCrc() ^ 1);
-            final ByteArrayOutputStream changed = new ByteArrayOutputStream();
             Util.writePageHeader(header, changed);
             assertThat(headerBytes).isEqualTo(changed.size());
             final ByteBuffer buffer = ByteBuffer.wrap(changed.toByteArray());
@@ -147,7 +146,7 @@ class ParquetPartitionCodecTest {
                 channel.write(buffer);
             }
         }
-        assertThatThrownBy(() -> drain(file, TABLE, ROWS, DAY)).isInstanceOf(IOException.class);
+        assertThatThrownBy(() -> drain(file, TABLE, ROWS, DAY_MICROS)).isInstanceOf(IOException.class);
     }
 
     /// The file alone cannot override the expected table schema, row count or observed timestamp range.
@@ -158,13 +157,13 @@ class ParquetPartitionCodecTest {
         final TableDef different = new TableDef("probe", List.of(
                 new ColumnDef("ts", CdbType.TIMESTAMP), new ColumnDef("other", CdbType.VARCHAR)),
                 0, PartitionBy.DAY, List.of(), 0L);
-        assertThatThrownBy(() -> drain(file, different, 3, DAY)).isInstanceOf(IOException.class);
-        assertThatThrownBy(() -> drain(file, TABLE, 4, DAY)).isInstanceOf(IOException.class);
-        assertThatThrownBy(() -> drain(file, TABLE, 3, DAY + 1)).isInstanceOf(IOException.class);
+        assertThatThrownBy(() -> drain(file, different, 3, DAY_MICROS)).isInstanceOf(IOException.class);
+        assertThatThrownBy(() -> drain(file, TABLE, 4, DAY_MICROS)).isInstanceOf(IOException.class);
+        assertThatThrownBy(() -> drain(file, TABLE, 3, DAY_MICROS + 1)).isInstanceOf(IOException.class);
         try (final FileChannel channel = FileChannel.open(file, StandardOpenOption.WRITE)) {
             channel.truncate(channel.size() - 1);
         }
-        assertThatThrownBy(() -> drain(file, TABLE, 3, DAY)).isInstanceOf(IOException.class);
+        assertThatThrownBy(() -> drain(file, TABLE, 3, DAY_MICROS)).isInstanceOf(IOException.class);
     }
 
     /// Only SYMBOL uses a dictionary. Repeated symbols and missing values decode in their original row order.
@@ -181,7 +180,7 @@ class ParquetPartitionCodecTest {
             // Fixture preparation owns its only writer. The timeout bounds fixture failures.
             try (final TableWriter writer = store.writer(def.name(), 5_000L)) {
                 for (int i = 0; i < count; i++) {
-                    writer.newRow(DAY + i);
+                    writer.newRow(DAY_MICROS + i);
                     writer.putText(1, stations[i % stations.length]);
                     writer.putText(2, "repeat");
                     writer.endRow();
@@ -200,7 +199,7 @@ class ParquetPartitionCodecTest {
                 assertThat(group.getColumns().get(2).hasDictionaryPage()).isFalse();
             }
         }
-        try (final ParquetPartitionCodec.Rows rows = open(file, def, count, DAY)) {
+        try (final ParquetPartitionCodec.Rows rows = open(file, def, count, DAY_MICROS)) {
             for (int i = 0; i < count; i++) {
                 assertThat(rows.next()).isTrue();
                 assertThat(rows.textValue(1)).isEqualTo(stations[i % stations.length]);
@@ -247,8 +246,12 @@ class ParquetPartitionCodecTest {
         assertThat(closed.get()).isTrue();
     }
 
-    private static void drain(final Path file, final TableDef table, final int count, final long minMicros)
-            throws IOException {
+    private static void drain(
+            final Path file,
+            final TableDef table,
+            final int count,
+            final long minMicros
+    ) throws IOException {
         try (final ParquetPartitionCodec.Rows rows = open(file, table, count, minMicros)) {
             while (rows.next()) {
                 // Validation includes the final timestamp at EOF.
@@ -262,7 +265,7 @@ class ParquetPartitionCodecTest {
             final int count,
             final long minMicros
     ) throws IOException {
-        return ParquetPartitionCodec.open(file, table, DAY, count, minMicros, DAY + count - 1);
+        return ParquetPartitionCodec.open(file, table, DAY_MICROS, count, minMicros, DAY_MICROS + count - 1);
     }
 
     private static String nextText(final Random random, final byte[] payload) {
@@ -274,8 +277,13 @@ class ParquetPartitionCodecTest {
         write(file, root, count, new LocalOutputFile(file));
     }
 
-    private static void write(final Path file, final Path root, final int count, final OutputFile output)
-            throws IOException {
+    private static void write(
+            final Path file,
+            final Path root,
+            final int count,
+            final OutputFile output
+    ) throws IOException {
+        System.out.println("ParquetPartitionCodecTest seed=" + SEED + " (replay with CDB_PARQUET_CODEC_SEED)");
         try (final Store store = Store.open(root)) {
             store.create(TABLE, false);
             // A single writer owns this test table. The timeout bounds fixture failures.
@@ -283,7 +291,7 @@ class ParquetPartitionCodecTest {
                 final Random random = new Random(SEED);
                 final byte[] payload = new byte[PAYLOAD_BYTES];
                 for (int i = 0; i < count; i++) {
-                    writer.newRow(DAY + i);
+                    writer.newRow(DAY_MICROS + i);
                     writer.putText(1, nextText(random, payload));
                     writer.endRow();
                 }

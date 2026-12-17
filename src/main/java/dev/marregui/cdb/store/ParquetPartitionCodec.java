@@ -1,5 +1,6 @@
 package dev.marregui.cdb.store;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -43,43 +44,39 @@ import org.apache.parquet.schema.PrimitiveType;
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName;
 import org.apache.parquet.schema.Type;
 import org.apache.parquet.schema.Types;
+import org.jetbrains.annotations.VisibleForTesting;
 
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.exec.Vector;
 
 /** The local detached-partition format. The caller owns staging, forcing and publishing the file. */
 final class ParquetPartitionCodec {
+    // Keep the logger referenced because JUL retains loggers weakly.
+    private static final Logger CODEC_POOL_LOG = logger(CodecPool.class.getName(), Level.WARNING);
     private static final String COLUMN_TYPE = "cdb.type.";
     private static final String FORMAT = "cdb.partition.format";
     private static final String FORMAT_VERSION = "1";
+    private static final Logger NATIVE_LOADER_LOG = logger(NativeCodeLoader.class.getName(), Level.SEVERE);
     // Keep normal page, compression and read buffers below a 512 KiB G1 humongous allocation.
     private static final int PAGE_BYTES = 128 * 1024;
-    // Cap narrow pages independently of the payload byte target.
+    // A conservative unbenchmarked cap on the values in a narrow page.
     private static final int PAGE_ROWS = 4_096;
     private static final String PARTITION_START = "cdb.partition.start";
-    // Budget uncompressed values. A single value can take the row group over this target.
+    // The JFR allocation check stays below 512 KiB with this raw-value budget, except for individual wide rows.
     private static final long ROW_GROUP_BYTES = 384L * 1024;
+    // A conservative unbenchmarked cap on narrow rows within a row group.
     private static final int ROW_GROUP_ROWS = 65_536;
     private static final String SCHEMA_NAME = "cdb_partition";
     private static final String TIMESTAMP_INDEX = "cdb.timestamp.index";
-    // Keep references because JUL retains loggers weakly. Class names follow relocation in the release jar.
-    private static final Logger CODEC_POOL_LOG = logger(CodecPool.class.getName(), Level.WARNING);
-    private static final Logger NATIVE_LOADER_LOG = logger(NativeCodeLoader.class.getName(), Level.SEVERE);
 
     private ParquetPartitionCodec() {
-    }
-
-    private static Logger logger(final String name, final Level level) {
-        final Logger log = Logger.getLogger(name);
-        log.setLevel(level);
-        return log;
     }
 
     /** Opens the original file once and validates the independent CDB catalogue data against its footer. */
     static Rows open(
             final Path file,
             final TableDef def,
-            final long lowerBound,
+            final long lowerBoundMicros,
             final long rows,
             final long minMicros,
             final long maxMicros
@@ -98,17 +95,21 @@ final class ParquetPartitionCodec {
             final MessageType stored = reader.getFileMetaData().getSchema();
             final Map<String, String> metadata = reader.getFileMetaData().getKeyValueMetaData();
             final int columns = stored.getFieldCount();
-            if (columns <= def.timestampIndex() || columns > def.columns().size()
-                    || !metadata(def, columns, lowerBound).entrySet().stream()
+            final int tableColumns = def.columns().size();
+            if (columns <= def.timestampIndex() || columns > tableColumns
+                    || !metadata(def, columns, lowerBoundMicros).entrySet().stream()
                             .allMatch(entry -> Objects.equals(entry.getValue(), metadata.get(entry.getKey())))
                     || !stored.equals(schema(def, columns))) {
-                throw new IOException("invalid detached Parquet schema [file=" + file + ']');
+                throw new IOException("invalid detached Parquet schema [file=" + file + ", footerColumns=" + columns
+                        + ", tableColumns=" + tableColumns + ", timestampIndex=" + def.timestampIndex() + ']');
             }
-            if (rows <= 0L || reader.getRecordCount() != rows || minMicros > maxMicros
-                    || minMicros == Long.MIN_VALUE || Retention.floor(minMicros, def.partitionBy()) != lowerBound
-                    || Retention.floor(maxMicros, def.partitionBy()) != lowerBound) {
+            final long footerRows = reader.getRecordCount();
+            if (rows <= 0L || footerRows != rows || minMicros > maxMicros || minMicros == Long.MIN_VALUE
+                    || Retention.floor(minMicros, def.partitionBy()) != lowerBoundMicros
+                    || Retention.floor(maxMicros, def.partitionBy()) != lowerBoundMicros) {
                 throw new IOException("invalid detached Parquet catalogue range [file=" + file
-                        + ", rows=" + rows + ']');
+                        + ", rows=" + rows + ", footerRows=" + footerRows + ", minMicros=" + minMicros
+                        + ", maxMicros=" + maxMicros + ", lowerBoundMicros=" + lowerBoundMicros + ']');
             }
             return new Rows(reader, file, stored, def.timestampIndex(), rows, minMicros, maxMicros);
         } catch (final IOException | RuntimeException | Error failure) {
@@ -126,8 +127,14 @@ final class ParquetPartitionCodec {
         write(file, def, source, new LocalOutputFile(file));
     }
 
-    static void write(final Path file, final TableDef def, final PartitionReader source, final OutputFile output)
-            throws IOException {
+    /** The supplied output must create {@code file}, which the round-trip check reopens. */
+    @VisibleForTesting
+    static void write(
+            final Path file,
+            final TableDef def,
+            final PartitionReader source,
+            final OutputFile output
+    ) throws IOException {
         final int columns = def.columns().size();
         final MessageType schema = schema(def, columns);
         final SourceRows input = new SourceRows(def, source);
@@ -178,7 +185,8 @@ final class ParquetPartitionCodec {
         final List<ColumnDescriptor> descriptors = schema.getColumns();
         final ColumnWriter[] columns = new ColumnWriter[descriptors.size()];
         final CompressionCodecFactory codecs = new CodecFactory(new PlainParquetConfiguration(), PAGE_BYTES);
-        try (final OwnedOutput owned = new OwnedOutput(output);
+        try (final Closeable _ = codecs::release;
+             final OwnedOutput owned = new OwnedOutput(output);
              final ParquetFileWriter writer = new ParquetFileWriter(owned, schema,
                      ParquetFileWriter.Mode.CREATE, ROW_GROUP_BYTES, 0, null, properties)) {
             final BytesInputCompressor gzip = codecs.getCompressor(CompressionCodecName.GZIP);
@@ -215,9 +223,50 @@ final class ParquetPartitionCodec {
                 }
             }
             writer.end(metadata);
-        } finally {
-            codecs.release();
         }
+    }
+
+    private static Logger logger(final String name, final Level level) {
+        final Logger log = Logger.getLogger(name);
+        log.setLevel(level);
+        return log;
+    }
+
+    private static Map<String, String> metadata(final TableDef def, final int columns, final long lowerBoundMicros) {
+        final Map<String, String> metadata = new HashMap<>();
+        metadata.put(FORMAT, FORMAT_VERSION);
+        metadata.put(PARTITION_START, Long.toString(lowerBoundMicros));
+        metadata.put(TIMESTAMP_INDEX, Integer.toString(def.timestampIndex()));
+        for (int c = 0; c < columns; c++) {
+            metadata.put(COLUMN_TYPE + c, def.columns().get(c).type().name());
+        }
+        return metadata;
+    }
+
+    private static MessageType schema(final TableDef def, final int columns) {
+        final List<Type> fields = new ArrayList<>(columns);
+        for (int c = 0; c < columns; c++) {
+            final ColumnDef column = def.columns().get(c);
+            final Type.Repetition repetition = c == def.timestampIndex() || column.type() == CdbType.BOOLEAN
+                    ? Type.Repetition.REQUIRED : Type.Repetition.OPTIONAL;
+            final PrimitiveTypeName physical = switch (column.type()) {
+                case BOOLEAN -> PrimitiveTypeName.BOOLEAN;
+                case LONG, TIMESTAMP -> PrimitiveTypeName.INT64;
+                case DOUBLE -> PrimitiveTypeName.DOUBLE;
+                case SYMBOL, VARCHAR, JSON -> PrimitiveTypeName.BINARY;
+            };
+            final Types.PrimitiveBuilder<PrimitiveType> field = Types.primitive(physical, repetition);
+            switch (column.type()) {
+                case TIMESTAMP -> field.as(LogicalTypeAnnotation.timestampType(true,
+                        LogicalTypeAnnotation.TimeUnit.MICROS));
+                case SYMBOL, VARCHAR -> field.as(LogicalTypeAnnotation.stringType());
+                case JSON -> field.as(LogicalTypeAnnotation.jsonType());
+                case BOOLEAN, LONG, DOUBLE -> {
+                }
+            }
+            fields.add(field.named(column.name()));
+        }
+        return new MessageType(SCHEMA_NAME, fields);
     }
 
     /** Retains the stream because Parquet skips closing it after a file-writing failure. */
@@ -231,12 +280,14 @@ final class ParquetPartitionCodec {
 
         @Override
         public PositionOutputStream create(final long blockSizeHint) throws IOException {
+            checkAvailable();
             stream = file.create(blockSizeHint);
             return this;
         }
 
         @Override
         public PositionOutputStream createOrOverwrite(final long blockSizeHint) throws IOException {
+            checkAvailable();
             stream = file.createOrOverwrite(blockSizeHint);
             return this;
         }
@@ -284,43 +335,12 @@ final class ParquetPartitionCodec {
                 opened.close();
             }
         }
-    }
 
-    private static Map<String, String> metadata(final TableDef def, final int columns, final long lowerBound) {
-        final Map<String, String> metadata = new HashMap<>();
-        metadata.put(FORMAT, FORMAT_VERSION);
-        metadata.put(PARTITION_START, Long.toString(lowerBound));
-        metadata.put(TIMESTAMP_INDEX, Integer.toString(def.timestampIndex()));
-        for (int c = 0; c < columns; c++) {
-            metadata.put(COLUMN_TYPE + c, def.columns().get(c).type().name());
-        }
-        return metadata;
-    }
-
-    private static MessageType schema(final TableDef def, final int columns) {
-        final List<Type> fields = new ArrayList<>(columns);
-        for (int c = 0; c < columns; c++) {
-            final ColumnDef column = def.columns().get(c);
-            final Type.Repetition repetition = c == def.timestampIndex() || column.type() == CdbType.BOOLEAN
-                    ? Type.Repetition.REQUIRED : Type.Repetition.OPTIONAL;
-            final PrimitiveTypeName physical = switch (column.type()) {
-                case BOOLEAN -> PrimitiveTypeName.BOOLEAN;
-                case LONG, TIMESTAMP -> PrimitiveTypeName.INT64;
-                case DOUBLE -> PrimitiveTypeName.DOUBLE;
-                case SYMBOL, VARCHAR, JSON -> PrimitiveTypeName.BINARY;
-            };
-            final Types.PrimitiveBuilder<PrimitiveType> field = Types.primitive(physical, repetition);
-            switch (column.type()) {
-                case TIMESTAMP -> field.as(LogicalTypeAnnotation.timestampType(true,
-                        LogicalTypeAnnotation.TimeUnit.MICROS));
-                case SYMBOL, VARCHAR -> field.as(LogicalTypeAnnotation.stringType());
-                case JSON -> field.as(LogicalTypeAnnotation.jsonType());
-                case BOOLEAN, LONG, DOUBLE -> {
-                }
+        private void checkAvailable() {
+            if (stream != null) {
+                throw new IllegalStateException("Parquet output stream is already open [file=" + file.getPath() + ']');
             }
-            fields.add(field.named(column.name()));
         }
-        return new MessageType(SCHEMA_NAME, fields);
     }
 
     /** Sequential access in original row order. Consume through EOF before committing a reconstruction. */
@@ -358,8 +378,15 @@ final class ParquetPartitionCodec {
         private long previousMicros;
         private long seen;
 
-        private Rows(final ParquetFileReader reader, final Path file, final MessageType schema, final int timestamp,
-                final long rows, final long minMicros, final long maxMicros) {
+        private Rows(
+                final ParquetFileReader reader,
+                final Path file,
+                final MessageType schema,
+                final int timestamp,
+                final long rows,
+                final long minMicros,
+                final long maxMicros
+        ) {
             this.reader = reader;
             this.file = file;
             this.schema = schema;
@@ -435,21 +462,24 @@ final class ParquetPartitionCodec {
                 pages = reader.readNextRowGroup();
                 if (pages == null) {
                     if (seen != rows || previousMicros != maxMicros) {
-                        throw invalidRows();
+                        throw invalidRows(previousMicros);
                     }
                     return false;
                 }
                 groupRemaining = pages.getRowCount();
                 if (groupRemaining <= 0L || groupRemaining > rows - seen) {
-                    throw invalidRows();
+                    throw new IOException("invalid detached Parquet row group [file=" + file + ", row=" + seen
+                            + ", groupRows=" + groupRemaining + ", remainingRows=" + (rows - seen) + ']');
                 }
                 final ColumnReadStoreImpl store = new ColumnReadStoreImpl(pages, FLAT, schema,
                         reader.getFileMetaData().getCreatedBy());
                 final List<ColumnDescriptor> descriptors = schema.getColumns();
                 for (int c = 0; c < columns.length; c++) {
                     final ColumnDescriptor descriptor = descriptors.get(c);
-                    if (pages.getPageReader(descriptor).getTotalValueCount() != groupRemaining) {
-                        throw invalidRows();
+                    final long values = pages.getPageReader(descriptor).getTotalValueCount();
+                    if (values != groupRemaining) {
+                        throw new IOException("invalid detached Parquet column length [file=" + file + ", column="
+                                + schema.getFieldName(c) + ", values=" + values + ", expected=" + groupRemaining + ']');
                     }
                     columns[c] = store.getColumnReader(descriptor);
                 }
@@ -457,7 +487,7 @@ final class ParquetPartitionCodec {
             final long micros = longValue(timestamp);
             if (micros == Long.MIN_VALUE || (seen == 0L ? micros != minMicros : micros < previousMicros)
                     || micros > maxMicros) {
-                throw invalidRows();
+                throw invalidRows(micros);
             }
             groupRemaining--;
             previousMicros = micros;
@@ -473,8 +503,10 @@ final class ParquetPartitionCodec {
             return value.getCurrentDefinitionLevel() == value.getDescriptor().getMaxDefinitionLevel();
         }
 
-        private IOException invalidRows() {
-            return new IOException("invalid detached Parquet rows [file=" + file + ", row=" + seen + ']');
+        private IOException invalidRows(final long actualMicros) {
+            return new IOException("invalid detached Parquet rows [file=" + file + ", row=" + seen
+                    + ", expectedRows=" + rows + ", actualMicros=" + actualMicros + ", previousMicros="
+                    + previousMicros + ", minMicros=" + minMicros + ", maxMicros=" + maxMicros + ']');
         }
 
         private void releasePages() {
@@ -489,8 +521,8 @@ final class ParquetPartitionCodec {
 
     private static final class SourceRows {
         // Avoid re-encoding common symbols without retaining a partition's whole symbol dictionary.
-        private static final int CACHED_SYMBOLS = 1_024;
         private static final int CACHEABLE_SYMBOL_CHARS = 128;
+        private static final int CACHED_SYMBOLS = 1_024;
 
         private final boolean[] booleans = new boolean[1];
         private final List<ColumnDef> columns;
