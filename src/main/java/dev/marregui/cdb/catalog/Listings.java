@@ -26,6 +26,10 @@ import dev.marregui.cdb.store.WalStatus;
  */
 final class Listings {
 
+    /** The catalogue and schema {@code information_schema.columns} puts every table in, as PostgreSQL's defaults. */
+    private static final String CATALOG_NAME = "cdb";
+    private static final String SCHEMA_NAME = "public";
+
     static final List<Field> TABLES = List.of(
             new Field("id", CdbType.LONG),
             new Field("table_name", CdbType.VARCHAR),
@@ -122,6 +126,21 @@ final class Listings {
             new Field("upsertKey", CdbType.BOOLEAN),
             new Field("indexType", CdbType.VARCHAR),
             new Field("indexInclude", CdbType.VARCHAR)
+    );
+
+    /**
+     * {@code information_schema.columns}: the columns PostgreSQL's view has that a client reads to learn a schema, its
+     * {@code ordinal_position} as LONG; every table is in the catalogue {@code cdb} and the schema {@code public}.
+     */
+    static final List<Field> INFORMATION_SCHEMA_COLUMNS = List.of(
+            new Field("table_catalog", CdbType.VARCHAR),
+            new Field("table_schema", CdbType.VARCHAR),
+            new Field("table_name", CdbType.VARCHAR),
+            new Field("column_name", CdbType.VARCHAR),
+            new Field("ordinal_position", CdbType.LONG),
+            new Field("column_default", CdbType.VARCHAR),
+            new Field("is_nullable", CdbType.VARCHAR),
+            new Field("data_type", CdbType.VARCHAR)
     );
 
     /** The columns returned by {@code SHOW PARTITIONS}. */
@@ -359,6 +378,51 @@ final class Listings {
             }
         }
         return new PagesCursor(COLUMNS, rows.finish());
+    }
+
+    /**
+     * {@code information_schema.columns}: one row per column of every table, tables in name order and columns in
+     * table order, {@code ordinal_position} from 1. {@code data_type} is the name PostgreSQL gives the type the wire
+     * describes the column as ({@code PgTypes.oid}), so a client sees one type for a column in both; every column is
+     * nullable, as cdb has no NOT NULL. A table dropped while the listing is made is left out.
+     */
+    static Cursor informationSchemaColumns(final Store store) {
+        final PageBuilder rows = new PageBuilder(INFORMATION_SCHEMA_COLUMNS);
+        for (final String name : store.tables()) {
+            final TableReader reader = readerOrNull(store, name);
+            if (reader == null) {
+                continue;
+            }
+            try (reader) {
+                final TableDef def = reader.def();
+                final List<ColumnDef> columns = def.columns();
+                for (int i = 0; i < columns.size(); i++) {
+                    final ColumnDef column = columns.get(i);
+                    rows.text(0, CATALOG_NAME);
+                    rows.text(1, SCHEMA_NAME);
+                    rows.text(2, def.name());
+                    rows.text(3, column.name());
+                    rows.integer(4, i + 1);
+                    rows.text(5, null);
+                    rows.text(6, "YES");
+                    rows.text(7, postgresTypeName(column.type()));
+                    rows.endRow();
+                }
+            }
+        }
+        return new PagesCursor(INFORMATION_SCHEMA_COLUMNS, rows.finish());
+    }
+
+    /** PostgreSQL's {@code information_schema} name of the type a column of {@code type} goes on the wire as. */
+    static String postgresTypeName(final CdbType type) {
+        return switch (type) {
+            case BOOLEAN -> "boolean";
+            case LONG -> "bigint";
+            case DOUBLE -> "double precision";
+            case TIMESTAMP -> "timestamp without time zone";
+            case SYMBOL, VARCHAR -> "character varying";
+            case JSON -> "json";
+        };
     }
 
     /**

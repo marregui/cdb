@@ -780,6 +780,17 @@ weather     ts                   DAY
 | `wal_tables()`, `show_wal()`, `show_wal('weather')`, `wal_apply_stats()` | the write log's state and counters |
 | `long_sequence(n)` | the numbers 1 to `n` in a column `x` |
 
+A PostgreSQL client learns a schema from `information_schema.columns`, and cdb answers it: one row per column of
+every table, with `table_catalog` (`cdb`), `table_schema` (`public`), `table_name`, `column_name`, `ordinal_position`
+(from 1), `column_default` (NULL), `is_nullable` (`YES`) and `data_type`, PostgreSQL's name for the type the wire sends
+the column as (`bigint`, `double precision`, `boolean`, `timestamp without time zone`, `character varying`, `json`).
+It is the only schema-qualified name a `FROM` reads:
+
+```sql
+SELECT table_name, column_name, data_type FROM information_schema.columns
+WHERE table_schema NOT IN ('pg_catalog', 'information_schema') ORDER BY table_name, ordinal_position;
+```
+
 `long_sequence` makes practice data together with three generators:
 
 ```sql
@@ -891,7 +902,8 @@ unit           ::= "U" | "T" | "s" | "m" | "h" | "d" | "M" | "y"   -- case-sensi
 fill           ::= word | [ "-" ] number                            -- NONE, NULL, PREV, LINEAR or a constant
 from           ::= from_item { join_kind from_item [ "ON" expr ] } -- ON required except for CROSS
 join_kind      ::= "JOIN" | "INNER" "JOIN" | "LEFT" [ "OUTER" ] "JOIN" | "CROSS" "JOIN"
-from_item      ::= ( "(" query ")" | string | name "(" [ expr { "," expr } ] ")" | name ) from_suffix
+from_item      ::= ( "(" query ")" | string | name "(" [ expr { "," expr } ] ")" | name "." name | name ) from_suffix
+                   -- name "." name: only information_schema.columns
 from_suffix    ::= [ "TIMESTAMP" "(" name ")" ] [ alias ] [ "TIMESTAMP" "(" name ")" ]   -- read and ignored
 alias          ::= "AS" any_name | name
 order_item     ::= expr [ "ASC" | "DESC" ]
@@ -1087,6 +1099,7 @@ value.
 
 **Table functions**: `tables`, `show_tables`, `table_columns`, `show_columns`, `show_create_table`,
 `table_partitions`, `wal_tables`, `show_wal`, `wal_apply_stats`, `long_sequence` ([section 13.1](#131-show-and-the-catalogue-functions)). Their arguments are constants.
+PostgreSQL's `information_schema.columns` is read as a table (same section).
 
 ### 14.7 What cdb does not run
 

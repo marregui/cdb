@@ -163,6 +163,16 @@ public final class Planner {
                 }
                 yield Rel.of(scan(def), alias == null ? def.name() : alias, def.timestampIndex());
             }
+            case Ast.TableFunction(final String name, final List<Ast.Expr> _, final String alias, final int pos)
+                    when name.indexOf('.') >= 0 -> {
+                // a schema-qualified name: information_schema.columns is the one cdb reads
+                if (!Catalog.INFORMATION_SCHEMA_COLUMNS.equals(name)) {
+                    throw new CdbException("cannot find table [table=" + name + ']', pos);
+                }
+                // qualified by the view's own name, as PostgreSQL qualifies information_schema.columns
+                yield Rel.of(new Plan.Source(name, List.of(), sourceFields.apply(name, List.of())),
+                        alias == null ? "columns" : alias, -1);
+            }
             case Ast.TableFunction(final String name, final List<Ast.Expr> args, final String alias, final int pos) -> {
                 final List<String> texts = new ArrayList<>(args.size());
                 for (final Ast.Expr a : args) {

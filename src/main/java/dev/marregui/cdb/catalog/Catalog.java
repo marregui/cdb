@@ -20,9 +20,16 @@ import dev.marregui.cdb.store.Store;
  * Other listings include {@code SHOW CREATE TABLE t} (column {@code ddl}), {@code SHOW TABLES},
  * {@code show_wal([t])} and
  * {@code SHOW WAL [FROM t]} (the columns of {@code wal_tables()} and the pending rows and transactions),
- * {@code long_sequence(n)} (column {@code x}, 1 to n) and {@code one_row}.
+ * {@code long_sequence(n)} (column {@code x}, 1 to n) and {@code one_row}. PostgreSQL's
+ * {@code information_schema.columns}, the one qualified name a FROM reads, lists every table's columns.
  */
 public final class Catalog {
+
+    /**
+     * The source the planner makes of the unquoted {@code FROM information_schema.columns}; no call can name it, as a
+     * table function's name is one word.
+     */
+    public static final String INFORMATION_SCHEMA_COLUMNS = "information_schema.columns";
 
     private Catalog() {
     }
@@ -62,6 +69,10 @@ public final class Catalog {
                 requireWalArgs(function, args);
                 yield Listings.SHOW_WAL;
             }
+            case INFORMATION_SCHEMA_COLUMNS -> {
+                requireArgs(function, args, 0);
+                yield Listings.INFORMATION_SCHEMA_COLUMNS;
+            }
             case "long_sequence" -> {
                 sequenceLength(args);
                 yield SequenceCursor.FIELDS;
@@ -97,6 +108,7 @@ public final class Catalog {
             case "show_create_table" -> Listings.showCreateTable(store, args.get(0));
             case "table_partitions" -> Listings.tablePartitions(store, args.get(0));
             case "show_wal" -> Listings.showWal(store, args.isEmpty() ? null : args.get(0));
+            case INFORMATION_SCHEMA_COLUMNS -> Listings.informationSchemaColumns(store);
             case "long_sequence" -> new SequenceCursor(sequenceLength(args), ctx);
             default -> Listings.oneRow();
         };

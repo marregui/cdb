@@ -325,6 +325,12 @@ public final class Parser {
             return new Ast.TableName(next().text(), fromSuffix(), first.start());
         }
         final String name = name();
+        if (acceptSymbol(".")) {
+            // a schema-qualified name is a catalogue source, lower case as a table function's name is; the planner
+            // knows the one it reads, information_schema.columns. A quoted or string name with a dot stays a table's
+            final String qualified = lower(name) + '.' + lower(name());
+            return new Ast.TableFunction(qualified, List.of(), fromSuffix(), first.start());
+        }
         if (first.kind() == Lexer.Kind.WORD && acceptSymbol("(")) {
             final List<Ast.Expr> args = isSymbol(")") ? List.of() : expressions();
             expectSymbol(")");
