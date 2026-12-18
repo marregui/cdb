@@ -103,6 +103,9 @@ final class TableState {
     private final Map<String, Integer> holders = new HashMap<>();
     // guarded by lock
     private boolean writerOpen;
+    // guarded by lock: threads waiting in leaseUnlessClosed. A thread that asks while others wait joins them, so a
+    // holder that lets the lease go and asks again at once cannot take it from a waiter every time.
+    private int leaseWaiters;
     // guarded by lock: set once the table is dropped, and once its folder's delete is claimed, by the last to let go
     private boolean dropped;
     private boolean folderDeleted;
@@ -796,7 +799,11 @@ final class TableState {
         }
     }
 
-    /** Takes the writer lease, waiting up to {@code waitMillis} for the holder to let it go. */
+    /**
+     * Takes the writer lease, waiting up to {@code waitMillis} for the holder to let it go. With a positive wait, a
+     * caller that finds others waiting waits behind them even when the lease is free, and can time out then; a zero
+     * wait takes a free lease at once.
+     */
     void lease(final long waitMillis) {
         if (!leaseUnlessClosed(waitMillis)) {
             throw new CdbException("refuse writer of closed table [table=" + key + ']', -1);
@@ -811,12 +818,23 @@ final class TableState {
         lock.lock();
         try {
             long remainingNanos = TimeUnit.MILLISECONDS.toNanos(Math.max(0L, waitMillis));
-            while (writerOpen) {
-                if (remainingNanos <= 0L) {
-                    throw new CdbException("cannot open writer held by another [table=" + key + ", waitMillis="
-                            + waitMillis + ']', -1);
+            if (writerOpen || (leaseWaiters > 0 && remainingNanos > 0L)) {
+                leaseWaiters++;
+                try {
+                    do {
+                        if (remainingNanos <= 0L) {
+                            throw new CdbException("cannot open writer held by another [table=" + key
+                                    + ", waitMillis=" + waitMillis + ']', -1);
+                        }
+                        remainingNanos = writerFree.awaitNanos(remainingNanos);
+                    } while (writerOpen);
+                } finally {
+                    leaseWaiters--;
+                    if (!writerOpen && leaseWaiters > 0) {
+                        // a waiter that leaves without the lease, refused or interrupted, passes the wake-up on
+                        writerFree.signalAll();
+                    }
                 }
-                remainingNanos = writerFree.awaitNanos(remainingNanos);
             }
             if (current == null) {
                 return false;

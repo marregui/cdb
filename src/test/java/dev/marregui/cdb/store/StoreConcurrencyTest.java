@@ -167,4 +167,38 @@ class StoreConcurrencyTest {
             return entries.filter(Files::isDirectory).map(p -> p.getFileName().toString()).toList();
         }
     }
+
+    /// A holder that closes its writer and asks for it again at once does not overtake a writer already waiting: the
+    /// waiter gets the lease first, and the holder's second open waits for the waiter to close.
+    @Test
+    void aWaitingWriterIsNotOvertakenByTheHolder(@TempDir final Path root) throws Exception {
+        final AtomicReference<String> first = new AtomicReference<>();
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
+        try (final Store store = Store.open(root)) {
+            store.create(new TableDef("m", List.of(new ColumnDef("n", CdbType.LONG),
+                    new ColumnDef("ts", CdbType.TIMESTAMP)), 1, PartitionBy.DAY, List.of(), 0L), false);
+            final TableWriter held = store.writer("m", 1_000L);
+            final Thread waiter = Thread.ofPlatform().name("store-concurrency-test-waiter").start(() -> {
+                try (final TableWriter _ = store.writer("m", 10_000L)) {
+                    first.compareAndSet(null, "waiter");
+                } catch (final Throwable t) {
+                    failure.compareAndSet(null, t);
+                }
+            });
+            // The waiter parks in the lease's timed wait. The bound is on a hang, not on speed.
+            final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10L);
+            while (waiter.getState() != Thread.State.TIMED_WAITING && System.nanoTime() - deadline < 0L) {
+                Thread.onSpinWait();
+            }
+            assertThat(waiter.getState()).isEqualTo(Thread.State.TIMED_WAITING);
+            held.close();
+            try (final TableWriter _ = store.writer("m", 10_000L)) {
+                first.compareAndSet(null, "holder");
+            }
+            waiter.join(10_000L);
+            assertThat(waiter.isAlive()).as("waiter finished").isFalse();
+            assertThat(failure.get()).isNull();
+            assertThat(first.get()).isEqualTo("waiter");
+        }
+    }
 }

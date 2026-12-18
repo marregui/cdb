@@ -195,8 +195,9 @@ class StoreDropTest {
             };
             try {
                 write(store, "m", DAY1, DAY2);
-                assertEventually(() -> suspended(store), "table m suspended");
-                assertThat(store.applier().queuedBytes()).isZero();
+                // The applier marks the table suspended, then takes its bytes off the budget.
+                assertEventually(() -> suspended(store) && store.applier().queuedBytes() == 0L,
+                        "table m suspended, its bytes off the budget");
                 assertThat(store.dropTable("m", WAIT_MILLIS)).isTrue();
                 assertThat(store.applier().queuedBytes()).isZero();
             } finally {
