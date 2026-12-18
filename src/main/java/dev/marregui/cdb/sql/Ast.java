@@ -231,8 +231,12 @@ public sealed interface Ast {
     record Show(String what, String table, int pos) implements Statement {
     }
 
-    /** A Long, Double, Boolean or String; null for {@code NULL}. */
+    /** A Long, Double, Boolean, String or JsonLiteral; null for {@code NULL}. */
     record Literal(Object value, int pos) implements Expr {
+    }
+
+    /** Inline JSON as written, with its outer whitespace and any SQL prefix left out. */
+    record JsonLiteral(String text) {
     }
 
     /** {@code a} or {@code t.a}. */

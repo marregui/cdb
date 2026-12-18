@@ -7,6 +7,8 @@ import java.io.Writer;
 
 import org.jetbrains.annotations.TestOnly;
 
+import dev.marregui.cdb.json.Json;
+
 /**
  * QuestDB's HTTP JSON, written by hand into a buffer: no value becomes a {@code String} of its own, and a result goes
  * to its {@link Writer} a chunk at a time, so no answer is held whole. Doubles print as
@@ -18,7 +20,6 @@ final class JsonWriter {
 
     /** A sizing hint: the characters buffered before a result's next chunk goes out, and its longest write. */
     static final int CHUNK_CHARS = 8_192;
-    private static final char[] HEX = "0123456789abcdef".toCharArray();
     private static final long MICROS_PER_DAY = 86_400_000_000L;
     private static final long MICROS_PER_HOUR = 3_600_000_000L;
     private static final long MICROS_PER_MINUTE = 60_000_000L;
@@ -74,14 +75,14 @@ final class JsonWriter {
         final char[] chunk = new char[CHUNK_CHARS];
         final int columns = rows.columnCount();
         json.append("{\"query\":");
-        string(json, query);
+        Json.appendQuoted(json, query);
         json.append(",\"columns\":[");
         for (int column = 0; column < columns; column++) {
             if (column > 0) {
                 json.append(',');
             }
             json.append("{\"name\":");
-            string(json, rows.columnName(column));
+            Json.appendQuoted(json, rows.columnName(column));
             json.append(",\"type\":\"").append(rows.type(column).sqlName()).append("\"}");
         }
         json.append("],\"timestamp\":").append(rows.timestampIndex()).append(",\"dataset\":[");
@@ -107,9 +108,9 @@ final class JsonWriter {
     static String error(final String query, final String message, final int position) {
         final StringBuilder json = new StringBuilder(64 + query.length() + message.length());
         json.append("{\"query\":");
-        string(json, query);
+        Json.appendQuoted(json, query);
         json.append(",\"error\":");
-        string(json, message);
+        Json.appendQuoted(json, message);
         return json.append(",\"position\":").append(position).append('}').toString();
     }
 
@@ -117,7 +118,7 @@ final class JsonWriter {
     static String emptyQuery(final String query) {
         final StringBuilder json = new StringBuilder(48 + query.length());
         json.append("{\"error\":\"empty query\",\"query\":");
-        string(json, query);
+        Json.appendQuoted(json, query);
         return json.append(",\"position\":\"0\"}").toString();
     }
 
@@ -125,7 +126,7 @@ final class JsonWriter {
     static String writeError(final String message, final int line) {
         final StringBuilder json = new StringBuilder(64 + message.length());
         json.append("{\"code\":\"invalid\",\"message\":");
-        string(json, message);
+        Json.appendQuoted(json, message);
         return json.append(",\"line\":").append(line).append('}').toString();
     }
 
@@ -158,7 +159,7 @@ final class JsonWriter {
             }
             case TIMESTAMP -> dateTime(json.append('"'), rows.getLong(row, column), 'T').append("Z\"");
             case BOOLEAN -> json.append(rows.getBoolean(row, column));
-            case SYMBOL, VARCHAR, JSON -> string(json, rows.getText(row, column));
+            case SYMBOL, VARCHAR, JSON -> Json.appendQuoted(json, rows.getText(row, column));
         }
     }
 
@@ -210,30 +211,5 @@ final class JsonWriter {
             rest %= scale;
         }
         return sink;
-    }
-
-    private static void string(final StringBuilder json, final String value) {
-        json.append('"');
-        final int length = value.length();
-        for (int i = 0; i < length; i++) {
-            final char c = value.charAt(i);
-            switch (c) {
-                case '"' -> json.append("\\\"");
-                case '\\' -> json.append("\\\\");
-                case '\b' -> json.append("\\b");
-                case '\f' -> json.append("\\f");
-                case '\n' -> json.append("\\n");
-                case '\r' -> json.append("\\r");
-                case '\t' -> json.append("\\t");
-                default -> {
-                    if (c < 0x20) {
-                        json.append("\\u00").append(HEX[c >> 4]).append(HEX[c & 0xf]);
-                    } else {
-                        json.append(c);
-                    }
-                }
-            }
-        }
-        json.append('"');
     }
 }

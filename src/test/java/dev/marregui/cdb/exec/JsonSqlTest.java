@@ -75,6 +75,76 @@ class JsonSqlTest {
         assertThat(CdbType.JSON.isVarchar()).isTrue();
     }
 
+    /// Inline documents are typed SQL values and keep their original spelling through writes and lookups.
+    @Test
+    void inlineJsonValues() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("create table docs (id long, doc json schema ({\"type\":\"object\"}))");
+            cdb.run("insert into docs values (1, {\"samples\":[{\"rpm\":1800.00}]}), (2, NULL)");
+            cdb.run("update docs set doc = {\"samples\":[{\"rpm\":1900.00}]} where id = 1");
+            assertThat(cdb.run("select doc from docs where id = 1").getText(0, 0))
+                    .isEqualTo("{\"samples\":[{\"rpm\":1900.00}]}");
+            final CdbResult literals = cdb.run("""
+                    select {"a":[1,{"b":"x"}]} as obj, [true, null] as arr, JSON: null as jnull,
+                           JSON: "a\\\"; $1" as str, JSON: -1.50e3 as num, JSON: false as flag, NULL as missing
+                    """);
+            assertThat(columns(literals)).containsExactly("obj:JSON", "arr:JSON", "jnull:JSON", "str:JSON",
+                    "num:JSON", "flag:JSON", "missing:VARCHAR");
+            assertThat(literals.getText(0, 2)).isEqualTo("null");
+            assertThat(literals.getText(0, 3)).isEqualTo("\"a\\\"; $1\"");
+            assertThat(literals.getText(0, 4)).isEqualTo("-1.50e3");
+            assertThat(literals.isNull(0, 6)).isTrue();
+            assertThat(rows(cdb.run("select json_any([{\"a\":[\"x\"]}], x => x.a[0] === 'x') as hit")))
+                    .containsExactly("true");
+            cdb.run("create table json (json long)");
+            cdb.run("insert into json values (42)");
+            final CdbResult identifiers = cdb.run("select json -1 as n, json \"a\\\", t.json \"n2\" from json \"t\"");
+            assertThat(columns(identifiers)).containsExactly("n:LONG", "a\\:LONG", "n2:LONG");
+            assertThat(rows(identifiers)).containsExactly("41|42|42");
+            cdb.run("delete from json where json -1 != 41");
+            assertThat(rows(cdb.run("select json from json"))).containsExactly("42");
+            for (final String malformed : List.of("[1,]", "[{}] {}", "JSON: 01", "JSON: 1e", "JSON: 1L",
+                    "JSON: \"a\\q\"", "JSON:", "JSON: [1]", "[{\"x\":1}}]")) {
+                assertThatThrownBy(() -> cdb.run("select " + malformed)).isInstanceOf(CdbException.class);
+            }
+        }
+    }
+
+    /// Builders keep JSON values typed; lookups and inspection distinguish missing values from JSON null.
+    @Test
+    void buildAndInspectJsonValues() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("create table input (label varchar, rpm long)");
+            cdb.run("insert into input values ('a\"b', 1800), ('other', 1200)");
+            final CdbResult docs = cdb.run("""
+                    select json_object('label', label, 'samples', json_array(rpm, null, [true])) as doc
+                    from input order by rpm desc
+                    """);
+            assertThat(columns(docs)).containsExactly("doc:JSON");
+            assertThat(docs.getText(0, 0)).isEqualTo("{\"label\":\"a\\\"b\",\"samples\":[1800,null,[true]]}");
+            assertThat(docs.getText(1, 0)).isEqualTo("{\"label\":\"other\",\"samples\":[1200,null,[true]]}");
+            assertThat(rows(cdb.run("""
+                    select json_type(json_extract_json({"a":null}, '$.a')),
+                           json_type(json_extract_json({"a":null}, '$.missing')),
+                           json_array_length('[[],{},1,null]'), json_array_length([]),
+                           json_array_length(JSON: null), json_type('[1,]'), json_type('true trailing'),
+                           json_type(JSON: "abc"), json_type(true::json), json_type(JSON: 1)
+                    """))).containsExactly("null||4|0||||string|boolean|number");
+            assertThat(rows(cdb.run("""
+                    select json_any(json_extract_json({"samples":[{"rpm":1800}]}, '$.samples'), x => x.rpm >= 1700)
+                    """))).containsExactly("true");
+            assertThat(rows(cdb.run("select json_array(), json_object()"))).containsExactly("[]|{}");
+            assertThat(rows(cdb.run("select json_array(NULL, true), json_array(false, NULL)")))
+                    .containsExactly("[null,true]|[false,null]");
+            assertThat(rows(cdb.run("select json_array('2026-06-01T10:00:00Z'::TIMESTAMP, false, 1.5)")))
+                    .containsExactly("[\"2026-06-01T10:00:00.000000Z\",false,1.5]");
+            assertThat(rows(cdb.run("select json_object('a', NULL, 'a', 1)"))).containsExactly("{\"a\":null,\"a\":1}");
+            assertThat(cdb.run("select json_extract_json({\"a\":null}, '$.a')").type(0)).isEqualTo(CdbType.JSON);
+            assertThatThrownBy(() -> cdb.run("select json_object('key')")).isInstanceOf(CdbException.class);
+            assertThatThrownBy(() -> cdb.run("select json_object(NULL, 1)")).isInstanceOf(CdbException.class);
+        }
+    }
+
     /// Whitespace around a root number cannot let it bypass a schema minimum.
     @Test
     void trailingWhitespaceNumberBelowMinimumIsRefused() {

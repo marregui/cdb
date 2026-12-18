@@ -63,7 +63,16 @@ final class Names {
 
     private static void put(final StringBuilder sink, final Ast.Expr expr, final boolean canonical) {
         switch (expr) {
-            case Ast.Literal(final Object value, final int _) -> literal(sink, value);
+            case Ast.Literal(final Object value, final int _) -> {
+                if (value instanceof Ast.JsonLiteral(final String json)) {
+                    if (json.charAt(0) != '{' && json.charAt(0) != '[') {
+                        sink.append("JSON: ");
+                    }
+                    sink.append(json);
+                } else {
+                    literal(sink, value);
+                }
+            }
             case Ast.Ident(final List<String> parts, final int _) -> {
                 final String joined = String.join(".", parts);
                 sink.append(canonical ? joined.toLowerCase(Locale.ROOT) : joined);

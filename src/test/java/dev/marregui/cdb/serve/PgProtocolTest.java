@@ -73,6 +73,18 @@ class PgProtocolTest {
         }
     }
 
+    /// Simple-query delimiters inside JSON strings stay in the value, including after an escaped quote.
+    @Test
+    void simpleQueryKeepsInlineJsonTogether() throws IOException {
+        final String sql = "select [\"a\\\"; -- $1\", {\"x\":[1]}], JSON: \"b\\\"; /* $2\"; select 7";
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            client.query(sql);
+            assertThat(client.untilReady()).containsExactly('T', 'D', 'C', 'T', 'D', 'C', 'Z');
+        }
+    }
+
     /// Simple queries and extended parameters reject a surrogate encoded as UTF-8 rather than silently replacing it.
     @ParameterizedTest
     @ValueSource(strings = {"json", "varchar", "symbol"})

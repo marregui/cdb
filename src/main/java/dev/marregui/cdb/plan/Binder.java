@@ -134,7 +134,9 @@ final class Binder {
         }
         final boolean coerce = timestamp && (Signatures.isComparison(function) || "between".equals(function)
                 || "in".equals(function) || "not_in".equals(function));
-        final CdbType nullType = first == null ? CdbType.VARCHAR : first;
+        // A constructor preserves each argument's type. A bare NULL must stay nullable even next to BOOLEAN.
+        final boolean constructor = "json_array".equals(function) || "json_object".equals(function);
+        final CdbType nullType = first == null || constructor ? CdbType.VARCHAR : first;
         final List<Bound> out = new ArrayList<>(args.size());
         for (final Bound a : args) {
             final Bound t = typed(a, nullType);
@@ -263,6 +265,7 @@ final class Binder {
             case Double _ -> new Bound.Constant(value, CdbType.DOUBLE);
             case Boolean _ -> new Bound.Constant(value, CdbType.BOOLEAN);
             case String _ -> new Bound.Constant(value, CdbType.VARCHAR);
+            case Ast.JsonLiteral(final String text) -> new Bound.Constant(text, CdbType.JSON);
             default -> throw new CdbException("cannot bind literal [value=" + value + ']', -1);
         };
     }

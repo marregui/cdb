@@ -43,26 +43,33 @@ class JsonTest {
 
     private final Json json = new Json();
 
-    /// Inline object boundaries count UTF-16 units and ignore braces inside JSON strings.
+    /// Inline container boundaries count UTF-16 units and ignore punctuation inside JSON strings.
     @Test
-    void objectEndOnlyScansTheInlineObject() {
+    void containerEndOnlyScansTheInlineObject() {
         final String object = "{\"a\":[{\"text\":\"😀\\\"};\"}]}";
-        assertThat(json.objectEnd(" " + object + " " + object, 1)).isEqualTo(object.length() + 1);
-        assertThat(json.objectEnd(" {\"a\":[}", 1)).isNegative();
-        assertThat(json.objectEnd(" {\"a\":\"\\", 1)).isNegative();
+        assertThat(json.containerEnd(" " + object + " " + object, 1)).isEqualTo(object.length() + 1);
+        for (final String container : List.of("[" + object + ", [true, null]]", "[\"['\\\"😀]\\n\", []]", "[]")) {
+            for (final String suffix : List.of("", "; SELECT 7", ", [0]", " -> 0")) {
+                assertThat(json.containerEnd(" " + container + suffix, 1)).isEqualTo(container.length() + 1);
+            }
+        }
+        assertThat(json.containerEnd(" [1,]", 1)).isNegative();
+        assertThat(json.containerEnd(" [1}", 1)).isNegative();
+        assertThat(json.containerEnd(" {\"a\":[}", 1)).isNegative();
+        assertThat(json.containerEnd(" {\"a\":\"\\", 1)).isNegative();
     }
 
     /// A large suffix must not be copied to locate the first small object.
     @Test
-    void objectEndDoesNotAllocateFromTheSqlSuffix() {
+    void containerEndDoesNotAllocateFromTheSqlSuffix() {
         final ThreadMXBean memory = ManagementFactory.getPlatformMXBean(ThreadMXBean.class);
         assumeTrue(memory != null && memory.isThreadAllocatedMemoryEnabled());
         // The suffix is large enough that one full copy alone would exceed the allocation allowance.
         final String suffix = " ".repeat(1 << 20);
         final String sql = "{}" + suffix;
-        assertThat(json.objectEnd("{}", 0)).isEqualTo(2);
+        assertThat(json.containerEnd("{}", 0)).isEqualTo(2);
         final long before = memory.getCurrentThreadAllocatedBytes();
-        final int end = json.objectEnd(sql, 0);
+        final int end = json.containerEnd(sql, 0);
         final long allocated = memory.getCurrentThreadAllocatedBytes() - before;
         assertThat(end).isEqualTo(2);
         assertThat(allocated).isLessThan(suffix.length());

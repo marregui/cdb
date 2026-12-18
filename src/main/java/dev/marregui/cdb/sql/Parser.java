@@ -517,7 +517,10 @@ public final class Parser {
 
     private String schemaObject() {
         expectSymbol("(");
-        final String schema = expect(Lexer.Kind.JSON_OBJECT, "JSON schema object").text();
+        if (peek().kind() != Lexer.Kind.JSON_LITERAL || sql.charAt(peek().start()) != '{') {
+            throw unexpected("JSON schema object");
+        }
+        final String schema = next().text();
         expectSymbol(")");
         return schema;
     }
@@ -911,7 +914,8 @@ public final class Parser {
             case QUOTED -> identifier();
             case WORD -> word(token);
             case SYMBOL -> parenthesisedOrStar(token);
-            case JSON_OBJECT, END -> throw unexpected("expression");
+            case JSON_LITERAL -> new Ast.Literal(new Ast.JsonLiteral(next().text()), token.start());
+            case END -> throw unexpected("expression");
         };
     }
 

@@ -104,6 +104,50 @@ class PgServerTest {
         assertThat(PgSql.bind(sql + "; SELECT $1", new String[] {"7"})).isEqualTo(sql + "; SELECT 7");
     }
 
+    /// The server binds arguments next to an inline JSON literal and preserves placeholders inside its strings.
+    @Test
+    void preparedJsonExpressionsKeepBoundAndLiteralValuesSeparate() throws SQLException {
+        final String sql = "select json_array([\"\\u0022; -- $1\"], ?, ?::JSON, json_type(JSON: null))";
+        try (final Connection connection = DriverManager.getConnection(url("?preferQueryMode=extended"), credentials());
+             final PreparedStatement query = connection.prepareStatement(sql)) {
+            query.setString(1, "a\"b");
+            query.setString(2, "{\"k\":true}");
+            try (final ResultSet row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                assertThat(row.getString(1)).isEqualTo("[[\"\\u0022; -- $1\"],\"a\\\"b\",{\"k\":true},\"null\"]");
+            }
+        }
+        final String escaped = "select [\"a\\\"; $9\"], JSON: \"b\\\"; $8\", $1";
+        assertThat(PgSql.parameterCount(escaped)).isEqualTo(1);
+        assertThat(PgSql.bind(escaped, new String[] {"7"}))
+                .isEqualTo("select [\"a\\\"; $9\"], JSON: \"b\\\"; $8\", 7");
+    }
+
+    /// Binding preserves the distinction between an SQL expression and a raw JSON document.
+    @Test
+    void preparedJsonExpressionsKeepSqlSyntax() throws SQLException {
+        final String brackets = "select json_any([{ \"a\":[1] }], x => x.a[$1] === $2)";
+        assertThat(PgSql.parameterCount(brackets)).isEqualTo(2);
+        assertThat(PgSql.bind(brackets, new String[] {"0", "1"}))
+                .isEqualTo("select json_any([{ \"a\":[1] }], x => x.a[0] === 1)");
+        final String malformed = "select [$1, 2]";
+        assertThat(PgSql.bind(malformed, new String[] {"5"})).isEqualTo(malformed);
+        final String alias = "select doc::json \"a\\\", $1 from t";
+        assertThat(PgSql.split(alias + "; select 2")).containsExactly(alias, "select 2");
+        assertThat(PgSql.parameterCount(alias)).isEqualTo(1);
+        for (final String mode : List.of("extended", "simple")) {
+            final String jdbcUrl = url("?preferQueryMode=" + mode);
+            try (final Connection connection = DriverManager.getConnection(jdbcUrl, credentials());
+                 final PreparedStatement query = connection.prepareStatement("select json_array(?, true)")) {
+                query.setNull(1, Types.BOOLEAN);
+                try (final ResultSet row = query.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getString(1)).isEqualTo("[null,true]");
+                }
+            }
+        }
+    }
+
     /// Arrow predicates accept bound negative numbers and distinguish SQL NULL from JSON null.
     @Test
     void arrowPredicateBindsNegativeAndNullParameters() throws SQLException {

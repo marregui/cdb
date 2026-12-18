@@ -25,7 +25,7 @@ public final class Functions {
     /** The functions {@link #compile} compiles to an evaluation with no failing path, whatever the row holds. */
     private static final Set<String> CANNOT_FAIL = Set.of("now", "neg", "+", "-", "*", "/", "%", "abs", "round", "and",
             "or", "not", "is_null", "is_not_null", "case", "coalesce", "cast", "timestamp", "||", "concat", "replace",
-            "length", "upper", "lower", "hour");
+            "length", "upper", "lower", "hour", "json_type", "json_array_length");
 
     private Functions() {
     }
@@ -161,7 +161,9 @@ public final class Functions {
             case "upper" -> TextFns.changeCase(arity(call, 1, 1).getFirst(), true, t, nowMicros);
             case "lower" -> TextFns.changeCase(arity(call, 1, 1).getFirst(), false, t, nowMicros);
             case "to_str" -> TextFns.toStr(arity(call, 2, 2), t, nowMicros);
-            case "json_extract" -> JsonFns.extract(arity(call, 2, 2), t, nowMicros);
+            case "json_extract", "json_extract_json" -> JsonFns.extract(arity(call, 2, 2), f, t, nowMicros);
+            case "json_type", "json_array_length" -> JsonFns.inspect(arity(call, 1, 1).getFirst(), t, nowMicros);
+            case "json_array", "json_object" -> JsonFns.construct(a, "json_object".equals(f), nowMicros);
             case "json_exists" -> JsonFns.exists(arity(call, 2, 2), t, nowMicros);
             case "json_any", "json_all" -> JsonFns.quantify(arity(call, 2, 2), f.equals("json_all"), nowMicros);
             case "->" -> JsonFns.field(arity(call, 2, 2), false, t, nowMicros);

@@ -957,7 +957,7 @@ primary        ::= number | string | "NULL" | "TRUE" | "FALSE" | "*" | "(" query
                  | word "(" [ "*" | [ "DISTINCT" ] expr { "," expr } ] ")"
                    [ "OVER" "(" [ "PARTITION" "BY" expr { "," expr } ] [ "ORDER BY" order_item { "," order_item } ] ")" ]
                  | name { "." any_name } [ "." "*" ]
-                 | json_array_test
+                 | json_object | json_array | "JSON:" json_scalar | json_array_test
 json_array_test ::= ( "JSON_ANY" | "JSON_ALL" ) "(" expr "," word "=>" json_or ")"
 json_or        ::= json_and { "||" json_and }
 json_and       ::= json_test { "&&" json_test }
@@ -972,8 +972,8 @@ json_literal   ::= [ "-" ] number | "(" ( [ "-" ] number | "NULL" ) ")" | string
 
 Only one `DESIGNATED` or `TIMESTAMP(…)` clause and one `PARTITION BY` clause may name the time column and unit.
 The `word` in a lambda test must be the parameter named before `=>`. Numeric ordering uses a numeric literal.
-Write `!(x.rpm >= 1700)` to negate an ordering test. In a PostgreSQL wire query a comparison literal can be a
-bound parameter. `(NULL)` represents SQL NULL, which makes the comparison unknown. Bare `NULL` represents JSON null.
+Write `!(x.rpm >= 1700)` to negate an ordering test. In PostgreSQL extended query mode, a comparison literal can
+be a bound parameter. `(NULL)` represents SQL NULL, which makes the comparison unknown. Bare `NULL` represents JSON null.
 
 A statement that parses can still be refused later: for an unknown table, column or function, or for a form in
 [section 14.7](#147-what-cdb-does-not-run).
@@ -987,6 +987,7 @@ A statement that parses can still be refused later: for an unknown table, column
 | Reserved words as names | allowed after `AS` and after a dot, or in double quotes; a table cannot be named `latest` bare |
 | Text | `'single quoted'`; write `''` for a quote inside |
 | Numbers | digits are a `LONG` (`1L` is accepted too); a decimal point or an exponent makes a `DOUBLE` |
+| JSON | bare objects and arrays use standard JSON. Prefix a JSON scalar with `JSON:`, for example `JSON: "motor-7"` or `JSON: null`. The grammar's `json_literal` is a separate rule for lambda comparisons |
 | Comments | `-- to the end of the line` and `/* between the marks */` |
 | Case | keywords and names ignore case; text values do not |
 
@@ -1045,7 +1046,8 @@ From tightest to loosest. Brackets override the order.
 
 ### 14.6 Functions
 
-**Scalar functions** answer one value per row.
+**Scalar functions** answer one value per row. JSON objects and arrays can be written directly in expressions.
+See [write a document in SQL](json.md#11-sql) for scalar literals and examples.
 
 | Function | Answers | Example |
 |---|---|---|
@@ -1058,6 +1060,10 @@ From tightest to loosest. Brackets override the order.
 | `replace(s, old, new)` | every `old` swapped for `new` | `replace('aaa', 'a', 'bb')`: `bbbbbb` |
 | `concat(a, b, …)` | all arguments as one text, of any type | `concat('x', 1, 2.5, true)`: `x12.5true` |
 | `json_extract(j, path)` | the value at `path` as `VARCHAR`, decoded for strings and as JSON text for other values. Returns `NULL` for JSON `null`, a missing path, or malformed input encountered before it has read the value | `json_extract('{"a":{"b":[1,"x"]}}', '.a.b[1]')`: `x` |
+| `json_extract_json(j, path)` | the value at `path` as JSON | `json_extract_json({"a":[1,2]}, '.a')`: `[1,2]` |
+| `json_object(k, v, …)`, `json_array(v, …)` | a JSON object or array from SQL values | `json_object('rpm', 1800)`: `{"rpm":1800}` |
+| `json_type(j)` | the root JSON kind as `VARCHAR` | `json_type(JSON: null)`: `null` |
+| `json_array_length(j)` | the number of top-level array elements as `LONG` | `json_array_length([1,2])`: `2` |
 | `j ->> key` | `json_extract` of one step: `key` a member's name, or a whole number for an array's element | `'{"s":"ok"}' ->> 's'`: `ok` |
 | `j -> key` | the value at one step as `JSON`, a string with its quotes | `'{"s":"ok"}' -> 's'`: `"ok"` |
 | `json_exists(j, path)` | `true` when `path` names a value, JSON `null` included | `json_exists('{"n":null}', '.n')`: `true` |

@@ -25,9 +25,15 @@ final class JsonFns {
     private JsonFns() {
     }
 
-    /** {@code json_extract(text, path)}. */
-    static VectorFn extract(final List<Bound> args, final CdbType type, final long nowMicros) {
-        return compile(args.get(0), path(args.get(1), "json_extract"), Result.TEXT, type, nowMicros);
+    /** A multi-step lookup as decoded text or JSON. */
+    static VectorFn extract(
+            final List<Bound> args,
+            final String function,
+            final CdbType type,
+            final long nowMicros
+    ) {
+        final Result result = "json_extract_json".equals(function) ? Result.JSON : Result.TEXT;
+        return compile(args.getFirst(), path(args.getLast(), function), result, type, nowMicros);
     }
 
     /** {@code json_exists(text, path)}. */
@@ -99,6 +105,98 @@ final class JsonFns {
             }
             return out;
         };
+    }
+
+    /** Inspects a complete document. Malformed input, and non-arrays for length, yield SQL NULL. */
+    static VectorFn inspect(final Bound arg, final CdbType type, final long nowMicros) {
+        final VectorFn source = Functions.compile(arg, nowMicros);
+        final Vector out = Vector.of(type, Page.CAPACITY);
+        final Json json = new Json();
+        return page -> {
+            final Vector in = source.eval(page);
+            for (int i = 0; i < page.size; i++) {
+                if (in.isNull(i)) {
+                    out.setNull(i);
+                    continue;
+                }
+                byte[] bytes = in.utf8(i);
+                final int from = bytes == null ? 0 : in.utf8Start(i);
+                final int to;
+                if (bytes == null) {
+                    bytes = in.textAt(i).getBytes(StandardCharsets.UTF_8);
+                    to = bytes.length;
+                } else {
+                    to = from + in.utf8Length(i);
+                }
+                if (type == CdbType.LONG) {
+                    final int length = json.arrayLength(bytes, from, to);
+                    out.setLong(i, length < 0 ? Vector.NULL_LONG : length);
+                } else {
+                    out.setText(i, json.typeOf(bytes, from, to));
+                }
+            }
+            return out;
+        };
+    }
+
+    /** Builds a JSON document from SQL values, writing SQL NULL values as JSON null. */
+    static VectorFn construct(final List<Bound> args, final boolean object, final long nowMicros) {
+        final VectorFn[] sources = new VectorFn[args.size()];
+        final Vector[] inputs = new Vector[sources.length];
+        for (int j = 0; j < sources.length; j++) {
+            sources[j] = Functions.compile(args.get(j), nowMicros);
+        }
+        final Vector out = Vector.of(CdbType.JSON, Page.CAPACITY);
+        final StringBuilder document = new StringBuilder();
+        final Json json = new Json();
+        return page -> {
+            for (int j = 0; j < sources.length; j++) {
+                inputs[j] = sources[j].eval(page);
+            }
+            for (int i = 0; i < page.size; i++) {
+                document.setLength(0);
+                document.append(object ? '{' : '[');
+                for (int j = 0; j < inputs.length; j++) {
+                    if (j > 0) {
+                        document.append(',');
+                    }
+                    if (object) {
+                        final String key = inputs[j++].textAt(i);
+                        if (key == null) {
+                            throw new CdbException("cannot use a NULL key [function=json_object]", -1);
+                        }
+                        Json.appendQuoted(document, key);
+                        document.append(':');
+                    }
+                    appendValue(document, inputs[j], i);
+                }
+                document.append(object ? '}' : ']');
+                final byte[] bytes = document.toString().getBytes(StandardCharsets.UTF_8);
+                final int invalid = json.invalidAt(bytes, 0, bytes.length);
+                if (invalid != Json.VALID) {
+                    throw new CdbException("cannot construct JSON [function=" + (object ? "json_object" : "json_array")
+                            + ", at=" + invalid + ']', -1);
+                }
+                out.setText(i, bytes, 0, bytes.length);
+            }
+            return out;
+        };
+    }
+
+    private static void appendValue(final StringBuilder document, final Vector input, final int row) {
+        if (input.isNull(row)) {
+            document.append("null");
+            return;
+        }
+        switch (input.type) {
+            case VARCHAR, SYMBOL -> Json.appendQuoted(document, input.textAt(row));
+            case TIMESTAMP -> {
+                document.append('"');
+                Cast.appendText(document, input, row);
+                document.append('"');
+            }
+            case JSON, LONG, DOUBLE, BOOLEAN -> Cast.appendText(document, input, row);
+        }
     }
 
     private static JsonPath path(final Bound arg, final String function) {

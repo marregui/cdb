@@ -6,7 +6,7 @@
 
 Use a JSON column when an event carries a document alongside its timestamp. cdb checks the JSON syntax on write
 and keeps the original text, including whitespace, member order and number spelling. You can enforce a schema
-on the column, extract fields in SQL and filter rows by conditions on array elements.
+on the column, build documents from SQL values, extract fields and filter rows by conditions on array elements.
 
 ## 1. Create a column and write a document
 
@@ -23,8 +23,13 @@ Run the examples in order on a disposable [local server](cdb.md#2-run-it). The s
 
 ### 1.1 SQL
 
-The parentheses after `SCHEMA` hold a JSON object directly. `DESIGNATED PARTITION BY DAY` makes `ts` the timestamp
-for partitioning and line protocol. The table-level spelling `TIMESTAMP(ts) PARTITION BY DAY` also works.
+The parentheses after `SCHEMA` hold a JSON object directly. Write a document as `{...}` or `[...]` wherever
+SQL takes a value, including in `SELECT`, `INSERT`, `UPDATE` and function arguments. For a top-level scalar,
+write `JSON: "motor-7"`, `JSON: -1.50e3`, `JSON: true`, `JSON: false` or `JSON: null`. Use lowercase for the JSON
+words. Inside an object or array, write standard JSON, with double quotes for member names and strings.
+
+`DESIGNATED PARTITION BY DAY` makes `ts` the timestamp for partitioning and line protocol. The table-level spelling
+`TIMESTAMP(ts) PARTITION BY DAY` also works.
 
 ```sql
 CREATE TABLE motor_events (
@@ -47,7 +52,7 @@ CREATE TABLE motor_events (
 
 INSERT INTO motor_events VALUES (
     '2026-06-01T10:00:00Z',
-    '{ "device": "motor-7", "samples": [{"rpm":1800.00},{}] }'
+    { "device": "motor-7", "samples": [{"rpm":1800.00},{}] }
 );
 
 ALTER TABLE motor_events ADD COLUMN labels JSON SCHEMA ({"type":"array","items":{"type":"string"}});
@@ -56,7 +61,8 @@ SELECT payload::VARCHAR AS original_text, labels FROM motor_events;
 ```
 
 The result keeps the spaces and `1800.00` in `payload`. The existing row reads its new `labels` column as SQL
-`NULL`. SQL strings use single quotes. Double any single quote in the document when putting it inside a SQL string.
+`NULL`. You can also supply JSON text in a SQL string. Double any single quote in the document when using
+that form.
 If you repeat `ADD COLUMN IF NOT EXISTS` with an explicit schema, its text and validation state must match
 the existing column.
 
@@ -84,9 +90,12 @@ same column schema. Omitting `SCHEMA` on a JSON column leaves syntax checking in
 
 ### 1.3 PostgreSQL JDBC
 
-pgjdbc 42.7.13 can refuse an inline schema containing the JSON escape `\"` during client-side SQL parsing.
-Use `\u0022` for the same double quote inside the JSON string. Send the schema as an inline object. JDBC
-parameters can bind document values in statements such as `INSERT … VALUES (?)`.
+pgjdbc 42.7.13 can refuse inline JSON containing the JSON escape `\"` during client-side SQL parsing.
+Use `\u0022` for the same double quote inside the JSON string. JDBC parameters can bind the whole document
+in statements such as `INSERT … VALUES (?)`. Build a document with dynamic values using `json_array(?, 2)`
+or `json_object('reading', ?)`. Raw JSON literals follow JSON syntax throughout, so placeholders go in SQL
+expressions outside those literals. In a constructor, bind text with `?::JSON` to embed it as JSON. An ordinary
+text parameter becomes a JSON string.
 
 ```sql
 CREATE TABLE jdbc_example (payload JSON SCHEMA ({"description":"a\u0022; -- $1"}));
@@ -121,6 +130,7 @@ pgjdbc's `setBoolean` binds both Java boolean values. In simple mode the driver 
 | `doc -> key` | One member or array element as JSON, including quotes on a JSON string and the text `null` on JSON null |
 | `doc ->> key` | One member or array element as `VARCHAR`, with strings decoded and JSON null returned as SQL `NULL` |
 | `json_extract(doc, path)` | The same `VARCHAR` result at a path that can have several steps |
+| `json_extract_json(doc, path)` | The value at that path as `JSON`, preserving quotes, number spelling and JSON null |
 | `json_exists(doc, path)` | True if the path selects a value, including JSON null |
 
 Use a string constant for an arrow member name or an integer constant for a zero-based array index. A constant
@@ -141,7 +151,8 @@ ORDER BY ts;
 
 `json_any(array, x => predicate)` is true when at least one element matches.
 `json_all(array, x => predicate)` is true when every element matches. Use an extraction expression such as
-`payload -> 'samples'` to pass a nested array. The variable before `=>` names the current element.
+`payload -> 'samples'` or `json_extract_json(payload, '$.samples')` to pass a nested array. The variable before
+`=>` names the current element.
 
 ```sql
 SELECT payload ->> 'device' AS device
@@ -201,6 +212,31 @@ Removing the `?` from a path makes that step required. This query fails at `rpm`
 ```sql
 SELECT json_any('[{}]', x => x.rpm >= 1700);
 ```
+
+### 2.2 Build and inspect documents
+
+`json_object(key, value, ...)` takes alternating text keys and values. `json_array(value, ...)` takes values
+in array order. Both return `JSON`. Calls without arguments produce `{}` or `[]`. A key must be non-NULL.
+If a key repeats, the constructor keeps both members. A schema-bound column refuses repeated names on write.
+
+A JSON value goes into the result as JSON. SQL text and timestamps become JSON strings, numbers and booleans
+keep their kinds, and SQL `NULL` becomes JSON `null`. An infinite floating-point value raises an error.
+A value already converted to cdb's `BOOLEAN` follows that type's two-valued rules, so `NULL::BOOLEAN` is `false`.
+
+```sql
+SELECT json_object('device', payload ->> 'device', 'samples', payload -> 'samples') AS event
+FROM motor_events
+ORDER BY ts;
+
+SELECT json_array('motor-7', 1800, NULL, {"running":true}) AS sample,
+       json_type(JSON: null) AS null_type,
+       json_array_length([1, [2, 3], null]) AS length;
+```
+
+`json_type(doc)` returns `object`, `array`, `string`, `number`, `boolean` or `null` as `VARCHAR`.
+`json_array_length(doc)` returns a `LONG` counting the top-level elements, including JSON nulls. Both
+inspect the whole document and accept JSON or text. SQL `NULL` and malformed text give SQL `NULL`.
+`json_array_length` also gives SQL `NULL` for a valid non-array.
 
 ## 3. Schema rules, precision and errors
 
@@ -402,7 +438,7 @@ Use SQL expressions and predicates to query the stored documents.
 
 | Situation | Behaviour | What to do |
 |---|---|---|
-| pgjdbc and `\"` inside an inline schema | pgjdbc 42.7.13 can refuse the statement while it parses it on the client | Write `\u0022` instead ([1.3](#13-postgresql-jdbc)) |
+| pgjdbc and `\"` inside inline JSON | pgjdbc 42.7.13 can refuse the statement while it parses it on the client | Write `\u0022` instead ([1.3](#13-postgresql-jdbc)) |
 | pgjdbc and `?.` in a `PreparedStatement` | pgjdbc reads `?` as a parameter marker | Write `??.`; the driver sends `?.` ([1.3](#13-postgresql-jdbc)) |
 | An unpaired surrogate in a Java string sent through pgjdbc | The driver replaces it with `?` before cdb sees it, so cdb cannot refuse it | Check strings on the client if the difference matters |
 | A raw unpaired surrogate or malformed UTF-8 | Refused on every write path: SQL, HTTP, line protocol and PostgreSQL wire | Send well-formed UTF-8 |

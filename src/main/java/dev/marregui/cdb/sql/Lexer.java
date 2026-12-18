@@ -4,7 +4,6 @@ import java.util.ArrayList;
 import java.util.List;
 
 import dev.marregui.cdb.CdbException;
-import dev.marregui.cdb.json.Json;
 
 /**
  * Splits SQL text into tokens, ending with one {@link Kind#END} token at the text's length. Whitespace, line comments
@@ -20,11 +19,13 @@ final class Lexer {
     private static final List<String> THREE_CHARACTER_SYMBOLS = List.of("->>", "===", "!==");
 
     private final String sql;
+    private final SqlJson json;
     private final List<Token> tokens = new ArrayList<>();
     private int offset;
 
     private Lexer(final String sql) {
         this.sql = sql;
+        json = new SqlJson(sql);
     }
 
     /** The tokens of {@code sql}; the last is {@link Kind#END}. */
@@ -43,7 +44,7 @@ final class Lexer {
         return Character.isLetter(c) || c == '_';
     }
 
-    private static boolean isIdentifierPart(final char c) {
+    static boolean isIdentifierPart(final char c) {
         return Character.isLetterOrDigit(c) || c == '_' || c == '$';
     }
 
@@ -58,7 +59,11 @@ final class Lexer {
                 tokens.add(new Token(Kind.END, "", sql.length(), sql.length()));
                 return;
             }
-            tokens.add(next());
+            final Token token = next();
+            tokens.add(token);
+            if (token.kind() == Kind.SYMBOL) {
+                json.punctuation(token.start());
+            }
         }
     }
 
@@ -85,13 +90,9 @@ final class Lexer {
     private Token next() {
         final int start = offset;
         final char c = sql.charAt(offset);
-        if (c == '{') {
-            final int end = new Json().objectEnd(sql, start);
-            if (end < 0) {
-                throw new CdbException("invalid JSON object [position=" + start + ']', start);
-            }
-            offset = end;
-            return new Token(Kind.JSON_OBJECT, sql.substring(start, end), start, end);
+        final int value = json.start(start);
+        if (value >= 0) {
+            return jsonLiteral(start, value, json.end(start, value));
         }
         if (c == '\'') {
             return quoted(Kind.STRING, '\'', "string");
@@ -110,6 +111,14 @@ final class Lexer {
             return number();
         }
         return symbol();
+    }
+
+    private Token jsonLiteral(final int start, final int value, final int end) {
+        if (end < 0) {
+            throw new CdbException("invalid JSON literal [position=" + value + ']', value);
+        }
+        offset = end;
+        return new Token(Kind.JSON_LITERAL, sql.substring(value, end), start, end);
     }
 
     private Token quoted(final Kind kind, final char quote, final String what) {
@@ -211,8 +220,8 @@ final class Lexer {
         NUMBER,
         /** An operator or punctuation. */
         SYMBOL,
-        /** One inline JSON object. */
-        JSON_OBJECT,
+        /** One inline JSON value. */
+        JSON_LITERAL,
         /** The end of the text. */
         END
     }

@@ -27,6 +27,7 @@ public final class Json {
     private static final byte[] TRUE = {'t', 'r', 'u', 'e'};
     private static final byte[] FALSE = {'f', 'a', 'l', 's', 'e'};
     private static final byte[] NULL = {'n', 'u', 'l', 'l'};
+    private static final char[] HEX = "0123456789abcdef".toCharArray();
     private static final int HEX_DIGITS = 4;
     private static final int MAX_ARRAY_SIZE = Integer.MAX_VALUE - 8; // the largest array size every JVM allocates
     private static final int ESCAPE_U_LENGTH = 6; // a backslash, a u and four hex digits
@@ -78,31 +79,83 @@ public final class Json {
         return VALID;
     }
 
-    /** Returns the UTF-16 end of a JSON object at the given SQL position, or -1 on invalid input. */
-    public int objectEnd(final String text, final int from) {
-        if (from < 0 || from >= text.length() || text.charAt(from) != '{') {
+    /** The UTF-16 end of a JSON object or array starting at {@code from}, or -1 on invalid input. */
+    public int containerEnd(final String text, final int from) {
+        if (from < 0 || from >= text.length() || (text.charAt(from) != '{' && text.charAt(from) != '[')) {
             return -1;
         }
         int depth = 1;
-        boolean quoted = false;
         for (int p = from + 1; p < text.length(); p++) {
             final char c = text.charAt(p);
             if (c == '"') {
-                quoted = !quoted;
-            } else if (quoted) {
-                if (c == '\\') {
-                    p++;
+                final int end = quotedEnd(text, p);
+                if (end < 0) {
+                    return -1;
                 }
-            } else if (c == '{') {
+                p = end - 1;
+            } else if (c == '{' || c == '[') {
                 depth++;
-            } else if (c == '}' && --depth == 0) {
-                // Find the boundary in the SQL string, then let the byte scanner validate just this object.
-                final int end = p + 1;
-                final byte[] utf8 = text.substring(from, end).getBytes(StandardCharsets.UTF_8);
-                return invalidAt(utf8, 0, utf8.length) == VALID ? end : -1;
+            } else if ((c == '}' || c == ']') && --depth == 0) {
+                return checkInline(text, from, p + 1);
             }
         }
         return -1;
+    }
+
+    /** The UTF-16 end of a JSON scalar at {@code from}, or -1 on invalid input. */
+    public int scalarEnd(final String sql, final int from) {
+        if (from < 0 || from >= sql.length()) {
+            return -1;
+        }
+        final int end = switch (sql.charAt(from)) {
+            case '"' -> quotedEnd(sql, from);
+            case 'n', 't' -> from + 4;
+            case 'f' -> from + 5;
+            default -> numberEnd(sql, from);
+        };
+        return end <= from || end > sql.length() ? -1 : checkInline(sql, from, end);
+    }
+
+    private int checkInline(final String sql, final int from, final int end) {
+        final String text = sql.substring(from, end);
+        if (invalidUtf16(text) != VALID) {
+            return -1;
+        }
+        final byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
+        return invalidAt(utf8, 0, utf8.length) == VALID ? end : -1;
+    }
+
+    private static int quotedEnd(final String text, final int from) {
+        for (int i = from + 1; i < text.length(); i++) {
+            final char c = text.charAt(i);
+            if (c == '\\') {
+                i++;
+            } else if (c == '"') {
+                return i + 1;
+            }
+        }
+        return -1;
+    }
+
+    private static int numberEnd(final String text, final int from) {
+        int p = text.charAt(from) == '-' ? from + 1 : from;
+        while (p < text.length() && (digit(text.charAt(p)) || text.charAt(p) == '.')) {
+            p++;
+        }
+        if (p < text.length() && (text.charAt(p) == 'e' || text.charAt(p) == 'E')) {
+            p++;
+            if (p < text.length() && (text.charAt(p) == '+' || text.charAt(p) == '-')) {
+                p++;
+            }
+            while (p < text.length() && digit(text.charAt(p))) {
+                p++;
+            }
+        }
+        return p;
+    }
+
+    private static boolean digit(final char c) {
+        return c >= '0' && c <= '9';
     }
 
     /** The offset of the first byte of {@code a[from, to)} that breaks one JSON text, or {@link #VALID}. */
@@ -113,6 +166,75 @@ public final class Json {
         }
         final int p = whitespace(a, end, to);
         return p == to ? VALID : p;
+    }
+
+    /** Writes a JSON string, escaping the characters that cannot occur verbatim inside it. */
+    public static void appendQuoted(final StringBuilder json, final CharSequence value) {
+        json.append('"');
+        final int length = value.length();
+        for (int i = 0; i < length; i++) {
+            final char c = value.charAt(i);
+            switch (c) {
+                case '"' -> json.append("\\\"");
+                case '\\' -> json.append("\\\\");
+                case '\b' -> json.append("\\b");
+                case '\f' -> json.append("\\f");
+                case '\n' -> json.append("\\n");
+                case '\r' -> json.append("\\r");
+                case '\t' -> json.append("\\t");
+                default -> {
+                    if (c < 0x20) {
+                        json.append("\\u00").append(HEX[c >> 4]).append(HEX[c & 0xf]);
+                    } else {
+                        json.append(c);
+                    }
+                }
+            }
+        }
+        json.append('"');
+    }
+
+    /** The root type of a complete JSON text, or null on invalid input. */
+    public String typeOf(final byte[] bytes, final int from, final int to) {
+        if (invalidAt(bytes, from, to) != VALID) {
+            return null;
+        }
+        return switch (bytes[whitespace(bytes, from, to)]) {
+            case '{' -> "object";
+            case '[' -> "array";
+            case '"' -> "string";
+            case 't', 'f' -> "boolean";
+            case 'n' -> "null";
+            default -> "number";
+        };
+    }
+
+    /** The number of root array elements, or -1 for a non-array or an invalid document. */
+    public int arrayLength(final byte[] bytes, final int from, final int to) {
+        final int start = whitespace(bytes, from, to);
+        if (start == to || bytes[start] != '[') {
+            return -1;
+        }
+        int p = whitespace(bytes, start + 1, to);
+        if (p < to && bytes[p] == ']') {
+            return whitespace(bytes, p + 1, to) == to ? 0 : -1;
+        }
+        int count = 0;
+        while (p < to) {
+            p = whitespace(bytes, value(bytes, p, to), to);
+            if (p < 0 || p == to) {
+                return -1;
+            }
+            count++;
+            if (bytes[p] == ']') {
+                return whitespace(bytes, p + 1, to) == to ? count : -1;
+            }
+            if (bytes[p] != ',') {
+                return -1;
+            }
+            p = whitespace(bytes, p + 1, to);
+        }
+        return -1;
     }
 
     String schemaViolation(final byte[] a, final int from, final int to) {

@@ -8,13 +8,13 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import dev.marregui.cdb.CdbException;
-import dev.marregui.cdb.json.Json;
+import dev.marregui.cdb.sql.SqlJson;
 
 /**
  * The SQL text work of the PostgreSQL wire, done outside cdb's parser: a simple query split into statements, the
  * {@code $n} placeholders of an extended query counted and replaced by literals, and the session statements a driver
  * sends answered locally. Quoted strings ({@code '…'}), quoted identifiers ({@code "…"}) and comments ({@code --…},
- * {@code /*…*}{@code /}) and inline JSON objects are skipped. A {@code ;} or a {@code $1} inside them is text.
+ * {@code /*…*}{@code /}) and inline JSON values are skipped. A {@code ;} or a {@code $1} inside them is text.
  */
 final class PgSql {
 
@@ -45,10 +45,11 @@ final class PgSql {
     /** The statements of {@code sql}, split on {@code ;} outside quotes and comments, stripped, empty ones dropped. */
     static List<String> split(final String sql) {
         final List<String> statements = new ArrayList<>();
+        final SqlJson json = new SqlJson(sql);
         int start = 0;
         int at = 0;
         while (at < sql.length()) {
-            final int skipped = skip(sql, at);
+            final int skipped = skip(sql, at, json);
             if (skipped > at) {
                 at = skipped;
             } else if (sql.charAt(at) == ';') {
@@ -64,10 +65,11 @@ final class PgSql {
 
     /** The highest {@code $n} placeholder of {@code sql}, 0 when it has none. */
     static int parameterCount(final String sql) {
+        final SqlJson json = new SqlJson(sql);
         int highest = 0;
         int at = 0;
         while (at < sql.length()) {
-            final int skipped = skip(sql, at);
+            final int skipped = skip(sql, at, json);
             if (skipped > at) {
                 at = skipped;
                 continue;
@@ -86,9 +88,10 @@ final class PgSql {
     /** {@code sql} with each {@code $n} replaced by {@code literals[n - 1]}; a placeholder past them is refused. */
     static String bind(final String sql, final String[] literals) {
         final StringBuilder out = new StringBuilder(sql.length() + 16 * literals.length);
+        final SqlJson json = new SqlJson(sql);
         int at = 0;
         while (at < sql.length()) {
-            final int skipped = skip(sql, at);
+            final int skipped = skip(sql, at, json);
             if (skipped > at) {
                 out.append(sql, at, skipped);
                 at = skipped;
@@ -254,14 +257,21 @@ final class PgSql {
         return true;
     }
 
+    private static int skip(final String sql, final int at, final SqlJson json) {
+        final int value = json.start(at);
+        if (value >= 0) {
+            final int end = json.end(at, value);
+            // Let the lexer report the malformed literal once, without retrying at nested openers.
+            return end < 0 ? sql.length() : end;
+        }
+        json.punctuation(at);
+        return skip(sql, at);
+    }
+
     // the end of the quoted text or comment that starts at `at`, or `at` when none starts there; an unclosed one runs
     // to the end of the text, where cdb's parser reports it
     private static int skip(final String sql, final int at) {
         final char c = sql.charAt(at);
-        if (c == '{') {
-            final int end = new Json().objectEnd(sql, at);
-            return end < 0 ? sql.length() : end;
-        }
         if (c == '\'' || c == '"') {
             int i = at + 1;
             while (i < sql.length()) {

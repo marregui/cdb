@@ -72,7 +72,11 @@ public final class Signatures {
             case "length" -> text(function, args, CdbType.LONG);
             case "upper", "lower" -> text(function, args, CdbType.VARCHAR);
             case "json_extract", "->>" -> json(function, args, CdbType.VARCHAR);
-            case "->" -> json(function, args, CdbType.JSON);
+            case "->", "json_extract_json" -> json(function, args, CdbType.JSON);
+            case "json_type" -> text(function, args, CdbType.VARCHAR);
+            case "json_array_length" -> text(function, args, CdbType.LONG);
+            case "json_array" -> CdbType.JSON;
+            case "json_object" -> jsonObject(function, args);
             case "json_exists" -> json(function, args, CdbType.BOOLEAN);
             case "lag", "lead" -> windowValue(function, args);
             case "first_value", "last_value" -> unary(function, args, null);
@@ -381,6 +385,18 @@ public final class Signatures {
             throw mismatch(function, args);
         }
         return out;
+    }
+
+    private static CdbType jsonObject(final String function, final List<CdbType> args) {
+        if ((args.size() & 1) != 0) {
+            throw mismatch(function, args);
+        }
+        for (int i = 0; i < args.size(); i += 2) {
+            if (!args.get(i).isText() || args.get(i) == CdbType.JSON) {
+                throw mismatch(function, args);
+            }
+        }
+        return CdbType.JSON;
     }
 
     /** QuestDB's {@code rnd_symbol(s1, ...)}: one or more texts, a SYMBOL. */
