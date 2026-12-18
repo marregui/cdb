@@ -12,7 +12,8 @@ import dev.marregui.cdb.store.Compare;
  * The pre-filter terms of a scan, read from its filter's top-level AND terms that compare a scan column with a value
  * known at plan time, in the domain the filter's comparison uses: a LONG or TIMESTAMP column with a LONG or TIMESTAMP
  * value ({@link Pruning#fold}), a DOUBLE column with a DOUBLE or LONG constant, a SYMBOL or VARCHAR column with a text
- * constant whose UTF-8 bytes decode back to it ({@code =} and {@code !=} only); {@code BETWEEN} as two terms, its
+ * constant whose UTF-8 bytes decode back to it ({@code =} and {@code !=} only, and not a JSON column met by a JSON
+ * value, which compares by value); {@code BETWEEN} as two terms, its
  * bounds swapped when reversed. Left out: a NULL or NaN value, a DOUBLE zero (a scan may compare doubles by {@link Double#compare}, which orders -0.0 below 0.0
  * where the filter finds them equal), OR, NOT, functions of a column, and the designated timestamp's bounds, which
  * the scan's time range already holds.
@@ -93,7 +94,7 @@ final class ScanTerms {
                 }
             }
             case SYMBOL, VARCHAR, JSON -> {
-                final String text = exactText(value);
+                final String text = exactText(fields.get(column).type(), value);
                 if ((op == Compare.EQ || op == Compare.NE) && text != null) {
                     out.add(new Plan.ScanTerm(column, op, Long.MIN_VALUE, Double.NaN, text));
                 }
@@ -126,16 +127,17 @@ final class ScanTerms {
         final Bound column = args.getFirst() instanceof Bound.Column ? args.getFirst() : args.getLast();
         final Bound value = column == args.getFirst() ? args.getLast() : args.getFirst();
         return column instanceof Bound.Column(final int index, final CdbType _)
-                && fields.get(index).type().isText() && exactText(value) != null;
+                && fields.get(index).type().isText() && exactText(fields.get(index).type(), value) != null;
     }
 
     /**
      * {@code value}'s text when it is a non-NULL text constant whose UTF-8 bytes decode back to it, else null: the scan
      * compares bytes, the filter Strings, and a lone surrogate encodes as {@code ?}, which a stored {@code ?} would
-     * then equal.
+     * then equal. Null too for a JSON constant meeting a JSON column: the two compare by value, not by bytes.
      */
-    private static String exactText(final Bound value) {
+    private static String exactText(final CdbType column, final Bound value) {
         return value instanceof Bound.Constant(final String text, final CdbType type) && type.isText()
+                && !(column == CdbType.JSON && type == CdbType.JSON)
                 && text.equals(new String(text.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8)) ? text : null;
     }
 

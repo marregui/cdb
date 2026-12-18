@@ -132,6 +132,15 @@ class PgServerTest {
                 .isEqualTo("select json_any([{ \"a\":[1] }], x => x.a[0] === 1)");
         final String malformed = "select [$1, 2]";
         assertThat(PgSql.bind(malformed, new String[] {"5"})).isEqualTo(malformed);
+        // a malformed literal counts its placeholders, keeps them unbound and lets the statements after it split
+        final String later = "select [$1, 'x'], $2; select {\"a\": $3}; select $4";
+        assertThat(PgSql.parameterCount(later)).isEqualTo(4);
+        assertThat(PgSql.bind(later, new String[] {"1", "2", "3", "4"}))
+                .isEqualTo("select [$1, 'x'], 2; select {\"a\": $3}; select 4");
+        assertThat(PgSql.split(later)).containsExactly("select [$1, 'x'], $2", "select {\"a\": $3}", "select $4");
+        final String unclosed = "select [[[[$1";
+        assertThat(PgSql.parameterCount(unclosed)).isEqualTo(1);
+        assertThat(PgSql.bind(unclosed, new String[] {"1"})).isEqualTo(unclosed);
         final String alias = "select doc::json \"a\\\", $1 from t";
         assertThat(PgSql.split(alias + "; select 2")).containsExactly(alias, "select 2");
         assertThat(PgSql.parameterCount(alias)).isEqualTo(1);

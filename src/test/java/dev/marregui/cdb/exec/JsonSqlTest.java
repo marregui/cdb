@@ -104,7 +104,7 @@ class JsonSqlTest {
             cdb.run("delete from json where json -1 != 41");
             assertThat(rows(cdb.run("select json from json"))).containsExactly("42");
             for (final String malformed : List.of("[1,]", "[{}] {}", "JSON: 01", "JSON: 1e", "JSON: 1L",
-                    "JSON: \"a\\q\"", "JSON:", "JSON: [1]", "[{\"x\":1}}]")) {
+                    "JSON: \"a\\q\"", "JSON:", "JSON: [1", "[{\"x\":1}}]")) {
                 assertThatThrownBy(() -> cdb.run("select " + malformed)).isInstanceOf(CdbException.class);
             }
         }
@@ -142,6 +142,70 @@ class JsonSqlTest {
             assertThat(cdb.run("select json_extract_json({\"a\":null}, '$.a')").type(0)).isEqualTo(CdbType.JSON);
             assertThatThrownBy(() -> cdb.run("select json_object('key')")).isInstanceOf(CdbException.class);
             assertThatThrownBy(() -> cdb.run("select json_object(NULL, 1)")).isInstanceOf(CdbException.class);
+        }
+    }
+
+    /// The edges of inline JSON and its functions: a JSON `coalesce` stays JSON inside a builder, an infinite double
+    /// becomes JSON null, `JSON:` also takes a container, a table function prints a literal as SQL spells it, DISTINCT
+    /// is refused outside an aggregate, and a lookup gives NULL for a text that is not one JSON text.
+    @Test
+    void jsonValueEdges() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThat(cdb.run("select coalesce(NULL, {\"a\":1})").type(0)).isEqualTo(CdbType.JSON);
+            assertThat(rows(cdb.run("select json_array(coalesce(NULL, {\"a\":1}), coalesce(NULL, 'x'))")))
+                    .containsExactly("[{\"a\":1},\"x\"]");
+            assertThat(rows(cdb.run("select json_array(1e308 * 10, -1e308 * 10, 1.0 / 0, 2.5)")))
+                    .containsExactly("[null,null,null,2.5]");
+            assertThat(rows(cdb.run("select json_object('inf', 1e308 * 10)"))).containsExactly("{\"inf\":null}");
+            final CdbResult tagged = cdb.run("select JSON: {\"a\":1} as obj, JSON:[1, 2] as arr");
+            assertThat(columns(tagged)).containsExactly("obj:JSON", "arr:JSON");
+            assertThat(rows(tagged)).containsExactly("{\"a\":1}|[1, 2]");
+            assertThatThrownBy(() -> cdb.run("select * from long_sequence(JSON: 2)"))
+                    .isInstanceOf(CdbException.class).hasMessageContaining("count=JSON: 2]");
+            assertThatThrownBy(() -> cdb.run("select json_array(distinct 1)"))
+                    .isInstanceOf(CdbException.class).hasMessageContaining("DISTINCT");
+            assertThatThrownBy(() -> cdb.run("select upper(distinct 'a')")).isInstanceOf(CdbException.class);
+            assertThatThrownBy(() -> cdb.run("select sum(distinct x) over () from long_sequence(3)"))
+                    .isInstanceOf(CdbException.class).hasMessageContaining("window");
+            assertThat(rows(cdb.run("select count(distinct x) from long_sequence(3)"))).containsExactly("3");
+            assertThat(rows(cdb.run("""
+                    select json_extract('{"a":1', '$.a'), json_extract_json('{"a":1', '$.a'), '{"a":1' ->> 'a',
+                           '{"a":1' -> 'a', json_exists('{"a":1', '$.a'), json_extract('{"a":1} x', '$.a'),
+                           json_extract('{"a":1}', '$.a')
+                    """))).containsExactly("||||false||1");
+        }
+    }
+
+    /// Two JSON values meet by value in `=`, `!=`, IN, IN (subquery) and a join, as jsonb compares them: numbers by
+    /// value, members in any order, a repeated name by its last value; a number never equals a string; a JSON value
+    /// meeting a VARCHAR still compares as text, and ordering, grouping and DISTINCT stay textual.
+    @Test
+    void jsonEqualityIsByValue() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThat(rows(cdb.run("""
+                    select JSON: 1 = JSON: 1.0, JSON: 1 = JSON: 1e0, JSON: 1 != JSON: 1.0, JSON: 0 = JSON: -0,
+                           {"a":1,"b":[1,{"c":"x"}]} = {"b":[1.0,{"c":"\\u0078"}],"a":1e0},
+                           {"a":2,"a":1} = {"a":1}, {"a":1} = {"a":1,"b":null}, [1,2] = [2,1], JSON: "1" = JSON: 1,
+                           JSON: null = JSON: null, JSON: 1e99999999999 = JSON: 1e99999999999,
+                           JSON: 1e123456789 = JSON: "1e123456789", [1e123456789] in (["1e123456789"])
+                    """))).containsExactly("true|true|false|true|true|true|false|false|false|true|true|false|false");
+            cdb.run("create table d (doc json, ts timestamp) timestamp(ts) partition by day");
+            cdb.run("insert into d values ('{\"a\": 1}', " + T1 + "), ('{\"a\":1.0}', " + T2 + "), ('{\"a\":2}', "
+                    + T3 + "), (NULL, " + T4 + ")");
+            assertThat(cdb.run("select count() from d where doc = {\"a\":1}").getLong(0, 0)).isEqualTo(2);
+            assertThat(cdb.run("select count() from d where doc != {\"a\":1}").getLong(0, 0)).isEqualTo(2);
+            assertThat(cdb.run("select count() from d where doc in ({\"a\":2}, {\"a\":1e0})").getLong(0, 0))
+                    .isEqualTo(3);
+            assertThat(cdb.run("select count() from d where doc = '{\"a\":1.0}'").getLong(0, 0)).isEqualTo(1);
+            assertThat(cdb.run("select count() from d where doc = NULL").getLong(0, 0)).isEqualTo(1);
+            cdb.run("create table e (key json, label varchar)");
+            cdb.run("insert into e values ('{\"a\":1}', 'one'), ('{\"a\":3}', 'three')");
+            assertThat(rows(cdb.run("select d.doc, e.label from d join e on d.doc = e.key order by d.ts")))
+                    .containsExactly("{\"a\": 1}|one", "{\"a\":1.0}|one");
+            assertThat(cdb.run("select count() from d where doc in (select key from e)").getLong(0, 0)).isEqualTo(2);
+            assertThat(cdb.run("select count() from d where doc not in (select key from e)").getLong(0, 0))
+                    .isEqualTo(2);
+            assertThat(cdb.run("select distinct doc from d").rowCount()).isEqualTo(4);
         }
     }
 

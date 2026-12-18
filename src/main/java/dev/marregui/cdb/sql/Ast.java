@@ -237,6 +237,16 @@ public sealed interface Ast {
 
     /** Inline JSON as written, with its outer whitespace and any SQL prefix left out. */
     record JsonLiteral(String text) {
+
+        /** The literal as SQL spells it: a container as written, a scalar after {@code JSON: }. */
+        public String sql() {
+            return text.charAt(0) == '{' || text.charAt(0) == '[' ? text : "JSON: " + text;
+        }
+
+        @Override
+        public String toString() {
+            return sql();
+        }
     }
 
     /** {@code a} or {@code t.a}. */

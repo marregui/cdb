@@ -295,6 +295,9 @@ final class Binder {
         if (Signatures.isWindowOnly(c.name())) {
             throw new CdbException("cannot call window function without OVER [function=" + c.name() + ']', c.pos());
         }
+        if (c.distinct()) {
+            throw new CdbException("cannot use DISTINCT outside an aggregate [function=" + c.name() + ']', c.pos());
+        }
         if (c.name().equals("json_any") || c.name().equals("json_all")) {
             if (c.args().size() != 2 || !(c.args().getLast() instanceof Ast.Literal(
                     final JsonPredicate predicate, final int _))) {

@@ -1,7 +1,10 @@
 package dev.marregui.cdb.exec.expr;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.exec.Page;
@@ -16,7 +19,9 @@ import dev.marregui.cdb.plan.Bound;
  * value, so -0.0 equals 0.0. {@code between} is false when any operand
  * is NULL and swaps reversed bounds. A text constant meeting a text column is matched against each row's value in
  * place, without decoding the row; for {@code =}, {@code !=} and {@code in}, a SYMBOL row that carries a dictionary
- * key is matched by that key against the constant's key in the same dictionary, resolved once per dictionary.
+ * key is matched by that key against the constant's key in the same dictionary, resolved once per dictionary. Two
+ * JSON operands meet by value in {@code =}, {@code !=} and {@code in} ({@link JsonKeys}); ordering compares their
+ * text.
  */
 final class Comparison {
 
@@ -46,6 +51,9 @@ final class Comparison {
         final CdbType domain = Cast.common(args);
         final VectorFn a = Cast.operand(args.get(0), domain, nowMicros);
         final VectorFn b = Cast.operand(args.get(1), domain, nowMicros);
+        if (domain == CdbType.JSON && (op == EQ || op == NE)) {
+            return jsonEquality(op, args, a, b, type);
+        }
         final String right = textConstant(args.get(1), domain);
         final String left = right == null ? textConstant(args.get(0), domain) : null;
         final boolean equality = op == EQ || op == NE;
@@ -93,6 +101,9 @@ final class Comparison {
         final CdbType domain = Cast.common(args);
         final VectorFn operand = Cast.operand(args.get(0), domain, nowMicros);
         final VectorFn[] values = Cast.operands(args, 1, domain, nowMicros);
+        if (domain == CdbType.JSON) {
+            return jsonIn(args, operand, values, negated, type);
+        }
         if ((domain == CdbType.LONG || domain == CdbType.TIMESTAMP) && allConstant(args)) {
             return Cast.exact(new LongSet(operand, values, negated), CdbType.BOOLEAN, type);
         }
@@ -150,6 +161,87 @@ final class Comparison {
             }
             return out;
         }, CdbType.BOOLEAN, type);
+    }
+
+    private static VectorFn jsonEquality(
+            final int op,
+            final List<Bound> args,
+            final VectorFn a,
+            final VectorFn b,
+            final CdbType type
+    ) {
+        final JsonKeys keys = new JsonKeys();
+        // a constant side is keyed once, not per row
+        final String right = jsonConstant(args.get(1), keys);
+        final String left = right == null ? jsonConstant(args.get(0), keys) : null;
+        final Vector out = Vector.of(CdbType.BOOLEAN, Page.CAPACITY);
+        return Cast.exact(page -> {
+            final Vector x = right != null ? a.eval(page) : left != null ? b.eval(page) : a.eval(page);
+            final Vector y = right == null && left == null ? b.eval(page) : null;
+            final String constant = right != null ? right : left;
+            for (int i = 0, n = page.size; i < n; i++) {
+                final String key = keys.of(x, i);
+                final String other = y == null ? constant : keys.of(y, i);
+                out.setBoolean(i, outcome(op, jsonOrder(key, other)));
+            }
+            return out;
+        }, CdbType.BOOLEAN, type);
+    }
+
+    private static VectorFn jsonIn(
+            final List<Bound> args,
+            final VectorFn operand,
+            final VectorFn[] values,
+            final boolean negated,
+            final CdbType type
+    ) {
+        final JsonKeys keys = new JsonKeys();
+        final Set<String> constants = new HashSet<>();
+        boolean nullListed = false;
+        final List<VectorFn> rowValues = new ArrayList<>();
+        for (int j = 0; j < values.length; j++) {
+            if (args.get(1 + j) instanceof Bound.Constant(final Object value, final CdbType _)) {
+                if (value == null) {
+                    nullListed = true;
+                } else {
+                    constants.add(keys.of(value.toString()));
+                }
+            } else {
+                rowValues.add(values[j]);
+            }
+        }
+        final boolean listsNull = nullListed;
+        final Vector[] evaluated = new Vector[rowValues.size()];
+        final Vector out = Vector.of(CdbType.BOOLEAN, Page.CAPACITY);
+        return Cast.exact(page -> {
+            final Vector x = operand.eval(page);
+            for (int j = 0; j < evaluated.length; j++) {
+                evaluated[j] = rowValues.get(j).eval(page);
+            }
+            for (int i = 0, n = page.size; i < n; i++) {
+                final String key = keys.of(x, i);
+                boolean found = key == null ? listsNull : constants.contains(key);
+                for (int j = 0; j < evaluated.length && !found; j++) {
+                    found = outcome(EQ, jsonOrder(key, keys.of(evaluated[j], i)));
+                }
+                out.setBoolean(i, found != negated);
+            }
+            return out;
+        }, CdbType.BOOLEAN, type);
+    }
+
+    /** The key of {@code arg} when it is a non-NULL constant, else null. */
+    private static String jsonConstant(final Bound arg, final JsonKeys keys) {
+        return arg instanceof Bound.Constant(final Object value, final CdbType _) && value != null
+                ? keys.of(value.toString()) : null;
+    }
+
+    /** {@link #order} of two JSON keys, null for NULL, as far as equality goes: 0, 1 or a NULL code. */
+    private static int jsonOrder(final String x, final String y) {
+        if (x == null || y == null) {
+            return x == null && y == null ? BOTH_NULL : ONE_NULL;
+        }
+        return x.equals(y) ? 0 : 1;
     }
 
     private static boolean outcome(final int op, final int order) {

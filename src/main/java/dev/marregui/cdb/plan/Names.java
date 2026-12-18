@@ -64,11 +64,8 @@ final class Names {
     private static void put(final StringBuilder sink, final Ast.Expr expr, final boolean canonical) {
         switch (expr) {
             case Ast.Literal(final Object value, final int _) -> {
-                if (value instanceof Ast.JsonLiteral(final String json)) {
-                    if (json.charAt(0) != '{' && json.charAt(0) != '[') {
-                        sink.append("JSON: ");
-                    }
-                    sink.append(json);
+                if (value instanceof final Ast.JsonLiteral json) {
+                    sink.append(json.sql());
                 } else {
                     literal(sink, value);
                 }

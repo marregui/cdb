@@ -281,7 +281,8 @@ public final class Signatures {
 
     /**
      * QuestDB's {@code coalesce}: two or more arguments of one family, typed as {@link #unify} types two, text of any
-     * kind VARCHAR (QuestDB's STRING, SYMBOL included); a TIMESTAMP does not mix with text or numbers.
+     * kind VARCHAR (QuestDB's STRING, SYMBOL included) except JSON throughout, which stays JSON; a TIMESTAMP does not
+     * mix with text or numbers.
      */
     private static CdbType coalesce(final String function, final List<CdbType> args) {
         if (args.size() < 2) {
@@ -294,7 +295,7 @@ public final class Signatures {
         if (out == null) {
             throw mismatch(function, args);
         }
-        return out.isText() ? CdbType.VARCHAR : out;
+        return out.isText() && out != CdbType.JSON ? CdbType.VARCHAR : out;
     }
 
     private static CdbType dateadd(final String function, final List<CdbType> args) {

@@ -326,6 +326,10 @@ final class SelectPlanner {
             if (texts.contains(text)) {
                 continue;
             }
+            if (c.distinct()) {
+                throw new CdbException("cannot use DISTINCT in a window function [function=" + c.name() + ']',
+                        c.pos());
+            }
             final List<Bound> args = new ArrayList<>();
             final List<CdbType> types = new ArrayList<>();
             if (!c.star()) {

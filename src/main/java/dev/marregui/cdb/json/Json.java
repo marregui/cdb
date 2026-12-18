@@ -81,6 +81,15 @@ public final class Json {
 
     /** The UTF-16 end of a JSON object or array starting at {@code from}, or -1 on invalid input. */
     public int containerEnd(final String text, final int from) {
+        final int end = containerSpan(text, from);
+        return end < 0 ? -1 : checkInline(text, from, end);
+    }
+
+    /**
+     * The UTF-16 end of the brackets of an object or array starting at {@code from}, matched across quoted strings,
+     * whatever lies between them; -1 when they or a string do not close.
+     */
+    public static int containerSpan(final String text, final int from) {
         if (from < 0 || from >= text.length() || (text.charAt(from) != '{' && text.charAt(from) != '[')) {
             return -1;
         }
@@ -96,7 +105,7 @@ public final class Json {
             } else if (c == '{' || c == '[') {
                 depth++;
             } else if ((c == '}' || c == ']') && --depth == 0) {
-                return checkInline(text, from, p + 1);
+                return p + 1;
             }
         }
         return -1;

@@ -15,8 +15,8 @@ import dev.marregui.cdb.plan.Bound;
  * The values of an IN subquery, read once into a set in the type its operand meets them in ({@link Cast#common}), so
  * that {@code in_query} answers as {@code in} over the same values written out: a NULL operand is in the set only when
  * the set holds a NULL, as two NULLs compare equal; doubles are equal by value, so -0.0 is 0.0; texts are equal by
- * their characters, a SYMBOL's and a VARCHAR's alike. Not changed once read, so the functions compiled over it on
- * several threads share it.
+ * their characters, a SYMBOL's and a VARCHAR's alike; JSON values are equal by value, held as their
+ * {@link JsonKeys}. Not changed once read, so the functions compiled over it on several threads share it.
  */
 public final class InSet {
 
@@ -62,6 +62,7 @@ public final class InSet {
         final VectorFn values = Cast.operand(new Bound.Column(0, valueType), domain, nowMicros);
         final boolean text = domain.isText();
         final Set<String> texts = new HashSet<>();
+        final JsonKeys keys = domain == CdbType.JSON ? new JsonKeys() : null;
         long[] longs = new long[text || domain == CdbType.DOUBLE ? 0 : Page.CAPACITY];
         double[] doubles = new double[domain == CdbType.DOUBLE ? Page.CAPACITY : 0];
         boolean nullListed = false;
@@ -76,6 +77,8 @@ public final class InSet {
             for (int i = 0; i < page.size; i++) {
                 if (v.isNull(i)) {
                     nullListed = true;
+                } else if (keys != null) {
+                    texts.add(keys.of(v, i));
                 } else if (text) {
                     texts.add(v.textAt(i));
                 } else if (domain == CdbType.DOUBLE) {
@@ -105,10 +108,12 @@ public final class InSet {
     VectorFn membership(final Bound operand, final long nowMicros) {
         final VectorFn x = Cast.operand(operand, domain, nowMicros);
         final Vector out = Vector.of(CdbType.BOOLEAN, Page.CAPACITY);
+        final JsonKeys keys = domain == CdbType.JSON ? new JsonKeys() : null;
         return page -> {
             final Vector v = x.eval(page);
             for (int i = 0, n = page.size; i < n; i++) {
-                out.setBoolean(i, contains(v, i));
+                final boolean json = keys != null && !v.isNull(i);
+                out.setBoolean(i, json ? texts.contains(keys.of(v, i)) : contains(v, i));
             }
             return out;
         };

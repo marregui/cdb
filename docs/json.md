@@ -25,8 +25,9 @@ Run the examples in order on a disposable [local server](cdb.md#2-run-it). The s
 
 The parentheses after `SCHEMA` hold a JSON object directly. Write a document as `{...}` or `[...]` wherever
 SQL takes a value, including in `SELECT`, `INSERT`, `UPDATE` and function arguments. For a top-level scalar,
-write `JSON: "motor-7"`, `JSON: -1.50e3`, `JSON: true`, `JSON: false` or `JSON: null`. Use lowercase for the JSON
-words. Inside an object or array, write standard JSON, with double quotes for member names and strings.
+write `JSON: "motor-7"`, `JSON: -1.50e3`, `JSON: true`, `JSON: false` or `JSON: null`. `JSON:` also accepts an
+object or array, `JSON: [1, 2]` being the same as `[1, 2]`. Use lowercase for the JSON words. Inside an object or
+array, write standard JSON, with double quotes for member names and strings.
 
 `DESIGNATED PARTITION BY DAY` makes `ts` the timestamp for partitioning and line protocol. The table-level spelling
 `TIMESTAMP(ts) PARTITION BY DAY` also works.
@@ -135,8 +136,9 @@ pgjdbc's `setBoolean` binds both Java boolean values. In simple mode the driver 
 
 Use a string constant for an arrow member name or an integer constant for a zero-based array index. A constant
 path can use `.name`, `["member.name"]` and `[0]` after an optional `$`. You can use these lookups on JSON or
-text columns. A missing path gives SQL `NULL` for extraction and `false` for existence. A lookup can finish
-before the end of the document. Cast text to JSON if you need to check the whole document's syntax.
+text columns. A missing path gives SQL `NULL` for extraction and `false` for existence. Text that is not one
+complete JSON document, such as `'{"a":1'` or `'{"a":1} x'`, gives SQL `NULL` and `false` too: a text argument is
+checked whole before the lookup, as a `JSON` value was checked when it was written.
 
 ```sql
 SELECT payload ->> 'device' AS device,
@@ -220,7 +222,8 @@ in array order. Both return `JSON`. Calls without arguments produce `{}` or `[]`
 If a key repeats, the constructor keeps both members. A schema-bound column refuses repeated names on write.
 
 A JSON value goes into the result as JSON. SQL text and timestamps become JSON strings, numbers and booleans
-keep their kinds, and SQL `NULL` becomes JSON `null`. An infinite floating-point value raises an error.
+keep their kinds, and SQL `NULL` becomes JSON `null`. JSON has no infinity, so an infinite floating-point value
+also becomes JSON `null`, as NaN does.
 A value already converted to cdb's `BOOLEAN` follows that type's two-valued rules, so `NULL::BOOLEAN` is `false`.
 
 ```sql
@@ -237,6 +240,25 @@ SELECT json_array('motor-7', 1800, NULL, {"running":true}) AS sample,
 `json_array_length(doc)` returns a `LONG` counting the top-level elements, including JSON nulls. Both
 inspect the whole document and accept JSON or text. SQL `NULL` and malformed text give SQL `NULL`.
 `json_array_length` also gives SQL `NULL` for a valid non-array.
+
+### 2.3 Compare documents
+
+`=`, `!=`, `<>` and `IN` compare two `JSON` values by value, as PostgreSQL compares `jsonb`. Numbers compare by
+numeric value, so `1`, `1.0` and `1e0` are equal. Strings compare after decoding escapes. Object members can be in
+any order, and array elements must match in order. A repeated member name counts once, with its last value, as
+`jsonb` keeps it; the lookups `->`, `->>` and `json_extract` read its first value. Numbers of any length and
+exponent compare by value.
+
+```sql
+SELECT {"a":1,"b":[1,2]} = {"b":[1.0,2],"a":1e0};   -- true
+SELECT count() FROM motor_events WHERE payload = {"device":"motor-7","samples":[]};
+```
+
+Both sides must be `JSON`. A JSON column compared with a SQL string, as in `payload = '{"a":1}'`, compares the text
+as written. Cast the string with `::JSON` or write the document inline to compare by value. `<`, `<=`, `>` and `>=`,
+`ORDER BY`, `GROUP BY`, `DISTINCT`, `UNION`, `INTERSECT` and `EXCEPT` compare the text as written, so `{"a":1}`
+and `{"a": 1}` form two groups.
+A join `ON` an equality between two JSON columns compares by value, without a hash join.
 
 ## 3. Schema rules, precision and errors
 

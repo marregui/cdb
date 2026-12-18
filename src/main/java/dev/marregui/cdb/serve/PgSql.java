@@ -14,7 +14,9 @@ import dev.marregui.cdb.sql.SqlJson;
  * The SQL text work of the PostgreSQL wire, done outside cdb's parser: a simple query split into statements, the
  * {@code $n} placeholders of an extended query counted and replaced by literals, and the session statements a driver
  * sends answered locally. Quoted strings ({@code '…'}), quoted identifiers ({@code "…"}) and comments ({@code --…},
- * {@code /*…*}{@code /}) and inline JSON values are skipped. A {@code ;} or a {@code $1} inside them is text.
+ * {@code /*…*}{@code /}) and inline JSON values are skipped. A {@code ;} or a {@code $1} inside them is text. A
+ * malformed JSON literal is scanned as SQL, so the statements after it split and its placeholders count, but they
+ * are left unbound: cdb's parser then reports the literal, whatever the arguments.
  */
 final class PgSql {
 
@@ -100,6 +102,11 @@ final class PgSql {
             final int end = placeholderEnd(sql, at);
             if (end > at) {
                 final int n = index(sql, at, end);
+                if (json.inMalformed(at)) {
+                    out.append(sql, at, end);
+                    at = end;
+                    continue;
+                }
                 if (n < 1 || n > literals.length) {
                     throw new CdbException("unbound parameter [parameter=$" + n + ", bound=" + literals.length + ']',
                             at);
@@ -261,8 +268,10 @@ final class PgSql {
         final int value = json.start(at);
         if (value >= 0) {
             final int end = json.end(at, value);
-            // Let the lexer report the malformed literal once, without retrying at nested openers.
-            return end < 0 ? sql.length() : end;
+            if (end >= 0) {
+                return end;
+            }
+            json.malformed(at, value);
         }
         json.punctuation(at);
         return skip(sql, at);

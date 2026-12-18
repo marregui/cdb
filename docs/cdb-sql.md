@@ -987,7 +987,7 @@ A statement that parses can still be refused later: for an unknown table, column
 | Reserved words as names | allowed after `AS` and after a dot, or in double quotes; a table cannot be named `latest` bare |
 | Text | `'single quoted'`; write `''` for a quote inside |
 | Numbers | digits are a `LONG` (`1L` is accepted too); a decimal point or an exponent makes a `DOUBLE` |
-| JSON | bare objects and arrays use standard JSON. Prefix a JSON scalar with `JSON:`, for example `JSON: "motor-7"` or `JSON: null`. The grammar's `json_literal` is a separate rule for lambda comparisons |
+| JSON | bare objects and arrays use standard JSON. Prefix a JSON scalar with `JSON:`, for example `JSON: "motor-7"` or `JSON: null`; the prefix is optional before an object or array. Two JSON values compare by value in `=`, `!=`, `IN` and `IN (subquery)` ([JSON guide](json.md#23-compare-documents)). The grammar's `json_literal` is a separate rule for lambda comparisons |
 | Comments | `-- to the end of the line` and `/* between the marks */` |
 | Case | keywords and names ignore case; text values do not |
 
@@ -1098,7 +1098,8 @@ Variance and standard deviation take `LONG` or `DOUBLE` and return `DOUBLE`. The
 statistics return `NULL` below two values. Population statistics return `NULL` for no values and zero for one finite
 value.
 
-`DISTINCT` inside an aggregate works for `count` only.
+`DISTINCT` inside an aggregate works for `count` only. Inside any other function, window functions included, it is
+refused.
 
 **Window functions**: `row_number`, `lag`, `lead`, `first_value`, `last_value`, and the aggregates `sum`, `avg`,
 `count`, `min`, `max`, `first`, `last` with `OVER` ([section 9](#9-window-functions-compute-without-folding)).

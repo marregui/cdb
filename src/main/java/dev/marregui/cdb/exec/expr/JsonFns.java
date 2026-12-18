@@ -16,8 +16,9 @@ import dev.marregui.cdb.plan.Bound;
  * The JSON functions, over any text read as JSON: {@code json_extract(text, path)} and {@code text ->> key} give
  * VARCHAR, a string value's decoded contents or any other value's JSON text as the document holds it, NULL for JSON
  * {@code null}; {@code text -> key} gives the value's JSON text as JSON; {@code json_exists(text, path)} is true when
- * the path names a value, {@code null} included. A path that names nothing, NULL and a text that is not JSON up to
- * the value give NULL (false for {@code json_exists}). These lookups scan the bytes in place, stopping at the value.
+ * the path names a value, {@code null} included. A path that names nothing, NULL and a text that is not one JSON
+ * text give NULL (false for {@code json_exists}). These lookups scan the bytes in place, stopping at the value; a
+ * text that is not of type JSON is first checked whole, as a JSON value was checked when it was made.
  * {@code json_any} and {@code json_all} test array elements. Both give false for NULL, non-arrays and malformed text.
  */
 final class JsonFns {
@@ -139,7 +140,7 @@ final class JsonFns {
         };
     }
 
-    /** Builds a JSON document from SQL values, writing SQL NULL values as JSON null. */
+    /** Builds a JSON document from SQL values, writing SQL NULL values and infinite doubles as JSON null. */
     static VectorFn construct(final List<Bound> args, final boolean object, final long nowMicros) {
         final VectorFn[] sources = new VectorFn[args.size()];
         final Vector[] inputs = new Vector[sources.length];
@@ -184,7 +185,8 @@ final class JsonFns {
     }
 
     private static void appendValue(final StringBuilder document, final Vector input, final int row) {
-        if (input.isNull(row)) {
+        // JSON has no infinity; NaN is already SQL NULL
+        if (input.isNull(row) || input.type == CdbType.DOUBLE && Double.isInfinite(input.getDouble(row))) {
             document.append("null");
             return;
         }
@@ -218,6 +220,7 @@ final class JsonFns {
         };
         final Vector out = Vector.of(produced, Page.CAPACITY);
         final Json json = new Json();
+        final boolean checked = text.type() == CdbType.JSON;
         return Cast.exact(page -> {
             final Vector in = source.eval(page);
             for (int i = 0, n = page.size; i < n; i++) {
@@ -229,7 +232,8 @@ final class JsonFns {
                     a = in.textAt(i).getBytes(StandardCharsets.UTF_8);
                     to = a.length;
                 }
-                final long span = a == null ? Json.ABSENT : json.find(a, from, to, path);
+                final boolean readable = a != null && (checked || json.invalidAt(a, from, to) == Json.VALID);
+                final long span = readable ? json.find(a, from, to, path) : Json.ABSENT;
                 if (result == Result.EXISTS) {
                     out.setBoolean(i, span != Json.ABSENT);
                 } else if (span == Json.ABSENT || result == Result.TEXT && Json.isNull(a, Json.start(span))) {

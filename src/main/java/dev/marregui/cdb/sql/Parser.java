@@ -517,7 +517,7 @@ public final class Parser {
 
     private String schemaObject() {
         expectSymbol("(");
-        if (peek().kind() != Lexer.Kind.JSON_LITERAL || sql.charAt(peek().start()) != '{') {
+        if (peek().kind() != Lexer.Kind.JSON_LITERAL || peek().text().charAt(0) != '{') {
             throw unexpected("JSON schema object");
         }
         final String schema = next().text();

@@ -221,7 +221,7 @@ final class JoinCursor implements Cursor {
 
     /**
      * The left's and the right's key column of a hash join when {@code on} is one {@code =} between a column of each
-     * side whose values are stored alike; else null.
+     * side whose values are stored alike and are not JSON, which compares by value; else null.
      */
     private static int[] hashKeys(final List<Field> leftFields, final List<Field> rightFields, final Bound on) {
         final int width = leftFields.size();
@@ -232,7 +232,8 @@ final class JoinCursor implements Cursor {
                 && (a < width) != (b < width)) {
             final int l = Math.min(a, b);
             final int r = Math.max(a, b) - width;
-            if (r < rightFields.size() && Rows.sameStorage(leftFields.get(l).type(), rightFields.get(r).type())) {
+            if (r < rightFields.size() && Rows.sameStorage(leftFields.get(l).type(), rightFields.get(r).type())
+                    && leftFields.get(l).type() != CdbType.JSON) {
                 return new int[] {l, r};
             }
         }
