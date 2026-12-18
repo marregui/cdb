@@ -15,4 +15,16 @@ public record ParquetPartition(
         long maxTimestampMicros,
         int columns
 ) {
+
+    /** Who wrote a Parquet file, which decides whether its JSON values are checked when it is read. */
+    public enum Origin {
+        /**
+         * Written by a table of this definition, which checked its rows against the same schema (or held them under a
+         * pending one) when they were written, or a copy of such a file. A table refuses schema changes while it holds
+         * detached partitions, so those checks still hold.
+         */
+        CDB,
+        /** Supplied from outside, as a restored backup is: every JSON value is checked against the table's schema. */
+        IMPORTED
+    }
 }

@@ -6,6 +6,7 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
@@ -74,6 +75,29 @@ class CdbServeRestoreTest {
         assertThat(names(data)).containsExactly("kept");
         assertThat(Files.size(file)).isEqualTo(4L);
         assertThat(siblings()).containsExactlyInAnyOrder("backup", "data", "file", "source");
+    }
+
+    /// Restore checks every JSON value of a detached Parquet file it did not write: a backup whose file holds a
+    /// document the column's schema refuses is refused.
+    @Test
+    void refusesABackupWhoseParquetBreaksItsSchema() throws IOException {
+        final Path plain = root.resolve("plain");
+        final Path strict = root.resolve("strict");
+        try (final Cdb cdb = Cdb.open(plain)) {
+            cdb.run("CREATE TABLE docs (ts TIMESTAMP, doc JSON) TIMESTAMP(ts) PARTITION BY DAY");
+            cdb.run("INSERT INTO docs VALUES ('2026-11-14T10:00:00.000000Z', '{\"id\":\"x\"}')");
+            cdb.run("ALTER TABLE docs DETACH PARTITION LIST '2026-11-14' TO PARQUET");
+        }
+        try (final Cdb cdb = Cdb.open(strict)) {
+            cdb.run("CREATE TABLE docs (ts TIMESTAMP,"
+                    + " doc JSON SCHEMA ({\"properties\":{\"id\":{\"type\":\"integer\"}}}))"
+                    + " TIMESTAMP(ts) PARTITION BY DAY");
+            cdb.run("INSERT INTO docs VALUES ('2026-11-14T10:00:00.000000Z', '{\"id\":1}')");
+            cdb.run("ALTER TABLE docs DETACH PARTITION LIST '2026-11-14' TO PARQUET");
+        }
+        Files.copy(parquetFile(plain), parquetFile(strict), StandardCopyOption.REPLACE_EXISTING);
+        assertThatThrownBy(() -> CdbServe.restore(strict, root.resolve("data")))
+                .isInstanceOf(CdbException.class).hasMessageContaining("column=doc, violation=");
     }
 
     /// A backup that is not a folder is refused, and no root is made.
@@ -241,6 +265,12 @@ class CdbServeRestoreTest {
             return entries.map(p -> p.getFileName().toString()).sorted().toList();
         } catch (final IOException e) {
             throw new AssertionError("cannot list folder [folder=" + folder + ']', e);
+        }
+    }
+
+    private static Path parquetFile(final Path store) throws IOException {
+        try (final Stream<Path> files = Files.walk(store)) {
+            return files.filter(file -> file.getFileName().toString().equals("data.parquet")).findFirst().orElseThrow();
         }
     }
 }

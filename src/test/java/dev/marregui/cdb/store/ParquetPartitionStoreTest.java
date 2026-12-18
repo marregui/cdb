@@ -25,6 +25,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.json.JsonSchema;
 
 import static dev.marregui.cdb.store.StoreRows.micros;
 import static dev.marregui.cdb.store.StoreRows.rows;
@@ -391,15 +392,45 @@ class ParquetPartitionStoreTest {
                     final ParquetPartition wrongColumns = new ParquetPartition(parquet.lowerBoundMicros(),
                             parquet.file(), parquet.rows(), parquet.minTimestampMicros(), parquet.maxTimestampMicros(),
                             parquet.columns() - 1);
-                    assertThatThrownBy(() -> w.importDetachedParquet(wrongColumns)).isInstanceOf(CdbException.class);
-                    assertThat(w.importDetachedParquet(parquet)).isEqualTo(30L);
-                    assertThatThrownBy(() -> w.importDetachedParquet(parquet)).isInstanceOf(CdbException.class);
+                    assertThatThrownBy(() -> w.importDetachedParquet(wrongColumns, ParquetPartition.Origin.IMPORTED))
+                            .isInstanceOf(CdbException.class);
+                    assertThat(w.importDetachedParquet(parquet, ParquetPartition.Origin.IMPORTED)).isEqualTo(30L);
+                    assertThatThrownBy(() -> w.importDetachedParquet(parquet, ParquetPartition.Origin.IMPORTED))
+                            .isInstanceOf(CdbException.class);
                     w.changePartitionMembership(PartitionAction.ATTACH, new long[] {DAY1});
                 }
                 assertThat(parquetFiles(target)).isEmpty();
                 assertThat(allRows(to)).isEqualTo(before.subList(0, 30));
             }
             assertThat(parquetFiles(source)).isEmpty();
+        }
+    }
+
+    /// An import checks JSON against the target's schema only for a file from outside: the same file, with a value the
+    /// target's schema refuses, is refused as `IMPORTED` and taken as `CDB`.
+    @Test
+    void anImportChecksJsonOnlyFromOutside(@TempDir final Path scratch) throws IOException {
+        final TableDef plain = new TableDef("docs", List.of(new ColumnDef("ts", CdbType.TIMESTAMP),
+                new ColumnDef("doc", CdbType.JSON)), 0, PartitionBy.DAY, List.of(), 0L);
+        final TableDef strict = plain.withColumnSchema(1, plain.columns().get(1)
+                .withSchema(JsonSchema.compile("{\"properties\":{\"id\":{\"type\":\"integer\"}}}"), false));
+        try (Store from = Store.open(Files.createDirectory(scratch.resolve("source")));
+             Store to = Store.open(Files.createDirectory(scratch.resolve("target")))) {
+            from.create(plain, false);
+            try (TableWriter w = from.writer("docs", WAIT_MILLIS)) {
+                w.newRow(DAY1);
+                w.putText(1, "{\"id\":\"x\"}");
+                w.endRow();
+                w.commit();
+                w.changePartitionMembership(PartitionAction.DETACH_PARQUET, new long[] {DAY1});
+            }
+            to.create(strict, false);
+            try (TableReader backup = from.backupReader("docs"); TableWriter w = to.writer("docs", WAIT_MILLIS)) {
+                final ParquetPartition parquet = backup.parquetPartitions().getFirst();
+                assertThatThrownBy(() -> w.importDetachedParquet(parquet, ParquetPartition.Origin.IMPORTED))
+                        .isInstanceOf(CdbException.class).hasMessageContaining("column=doc, violation=");
+                assertThat(w.importDetachedParquet(parquet, ParquetPartition.Origin.CDB)).isEqualTo(1L);
+            }
         }
     }
 
@@ -456,7 +487,7 @@ class ParquetPartitionStoreTest {
             try (Store to = Store.open(target); TableReader backup = from.backupReader("all")) {
                 to.create(ALL, false);
                 try (TableWriter w = to.writer("all", WAIT_MILLIS)) {
-                    w.importDetachedParquet(backup.parquetPartitions().getFirst());
+                    w.importDetachedParquet(backup.parquetPartitions().getFirst(), ParquetPartition.Origin.IMPORTED);
                     failWrites.set(true);
                     assertThatThrownBy(() -> w.changePartitionMembership(PartitionAction.ATTACH, new long[] {DAY1}))
                             .isInstanceOf(UncheckedIOException.class);

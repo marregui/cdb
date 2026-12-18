@@ -19,6 +19,7 @@ import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.plan.Plan;
 import dev.marregui.cdb.store.DestructiveStressTest;
+import dev.marregui.cdb.store.ParquetPartition;
 import dev.marregui.cdb.store.Store;
 import dev.marregui.cdb.store.TableWriter;
 import dev.marregui.cdb.store.WalStatus;
@@ -84,7 +85,8 @@ class BackupRunnerTest {
         final Path source = root.resolve("source");
         final Path folder = root.resolve("backup");
         try (final Store store = Store.open(source)) {
-            assertThat(BackupRunner.run(new Plan.Backup(folder.toString()), store)).isZero();
+            assertThat(BackupRunner.run(new Plan.Backup(folder.toString()), store,
+                    ParquetPartition.Origin.CDB)).isZero();
         }
         try (final Store copy = Store.open(folder)) {
             assertThat(copy.tables()).isEmpty();
@@ -103,7 +105,8 @@ class BackupRunnerTest {
         }
         try (final Store store = Store.open(source)) {
             fill(store, "w", 0, rows);
-            assertThat(BackupRunner.run(new Plan.Backup(folder.toString()), store)).isEqualTo(1);
+            assertThat(BackupRunner.run(new Plan.Backup(folder.toString()), store,
+                    ParquetPartition.Origin.CDB)).isEqualTo(1);
         }
         assertThat(select(folder, "SELECT count(), sum(n), min(ts), max(ts) FROM w"))
                 .isEqualTo(select(source, "SELECT count(), sum(n), min(ts), max(ts) FROM w"))
@@ -150,12 +153,15 @@ class BackupRunnerTest {
         final Path folder = root.resolve("backup");
         try (final Store store = Store.open(source)) {
             for (final Path existing : List.of(dir, file)) {
-                assertThatThrownBy(() -> BackupRunner.run(new Plan.Backup(existing.toString()), store))
+                assertThatThrownBy(() -> BackupRunner.run(new Plan.Backup(existing.toString()), store,
+                        ParquetPartition.Origin.CDB))
                         .isInstanceOf(CdbException.class)
                         .hasMessage("cannot back up into a folder that exists [folder=" + existing + ']');
             }
-            assertThat(BackupRunner.run(new Plan.Backup(folder.toString()), store)).isEqualTo(1);
-            assertThatThrownBy(() -> BackupRunner.run(new Plan.Backup(folder.toString()), store))
+            assertThat(BackupRunner.run(new Plan.Backup(folder.toString()), store,
+                    ParquetPartition.Origin.CDB)).isEqualTo(1);
+            assertThatThrownBy(() -> BackupRunner.run(new Plan.Backup(folder.toString()), store,
+                    ParquetPartition.Origin.CDB))
                     .isInstanceOf(CdbException.class)
                     .hasMessage("cannot back up into a folder that exists [folder=" + folder + ']');
         }
@@ -183,7 +189,8 @@ class BackupRunnerTest {
             final Queue<String> byHand = new ConcurrentLinkedQueue<>();
             final DestructiveStressTest.Task backup = () -> {
                 try {
-                    answer.set(BackupRunner.run(new Plan.Backup(folder.toString()), store));
+                    answer.set(BackupRunner.run(new Plan.Backup(folder.toString()), store,
+                            ParquetPartition.Origin.CDB));
                 } finally {
                     done.set(true);
                 }
@@ -222,10 +229,11 @@ class BackupRunnerTest {
         }
         final Path inside = source.resolve("backup");
         try (final Store store = Store.open(source)) {
-            assertThatThrownBy(() -> BackupRunner.run(new Plan.Backup("backup"), store))
+            assertThatThrownBy(() -> BackupRunner.run(new Plan.Backup("backup"), store, ParquetPartition.Origin.CDB))
                     .isInstanceOf(CdbException.class)
                     .hasMessage("cannot back up into a relative folder [folder=backup]");
-            assertThatThrownBy(() -> BackupRunner.run(new Plan.Backup(inside.toString()), store))
+            assertThatThrownBy(() -> BackupRunner.run(new Plan.Backup(inside.toString()), store,
+                    ParquetPartition.Origin.CDB))
                     .isInstanceOf(CdbException.class)
                     .hasMessage("cannot back up into the store's own folder [folder=" + inside + ", root=" + source
                             + ']');
@@ -249,7 +257,8 @@ class BackupRunnerTest {
         try (final Store open = Store.open(source)) {
             store = open;
         }
-        assertThatThrownBy(() -> BackupRunner.run(new Plan.Backup(folder.toString()), store))
+        assertThatThrownBy(() -> BackupRunner.run(new Plan.Backup(folder.toString()), store,
+                ParquetPartition.Origin.CDB))
                 .isInstanceOf(CdbException.class);
         assertThat(Files.exists(folder)).isFalse();
         assertThat(siblings()).containsExactly("source");
@@ -271,7 +280,8 @@ class BackupRunnerTest {
                 final Queue<CdbException> refusals = new ConcurrentLinkedQueue<>();
                 final DestructiveStressTest.Task backup = () -> {
                     try {
-                        answers.add(BackupRunner.run(new Plan.Backup(folder.toString()), store));
+                        answers.add(BackupRunner.run(new Plan.Backup(folder.toString()), store,
+                                ParquetPartition.Origin.CDB));
                     } catch (final CdbException e) {
                         refusals.add(e);
                     }
@@ -323,7 +333,8 @@ class BackupRunnerTest {
                 }
                 final DestructiveStressTest.Task backup = () -> {
                     try {
-                        answer.set(BackupRunner.run(new Plan.Backup(folder.toString()), store));
+                        answer.set(BackupRunner.run(new Plan.Backup(folder.toString()), store,
+                                ParquetPartition.Origin.CDB));
                     } finally {
                         done.set(true);
                     }

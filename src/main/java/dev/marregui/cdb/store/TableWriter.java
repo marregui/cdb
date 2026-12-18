@@ -89,9 +89,10 @@ public interface TableWriter extends AutoCloseable {
      * Commits a copy of {@code source}, a detached Parquet partition of another table of this definition (a backup's
      * source), as a detached Parquet partition of this table, after reading every row of it back. Refused when this
      * table has a partition at its lower bound or the file holds more columns than this definition. The writer must
-     * have no other pending changes. Returns its row count.
+     * have no other pending changes. JSON values are checked only when {@code origin} is
+     * {@link ParquetPartition.Origin#IMPORTED}. Returns its row count.
      */
-    default long importDetachedParquet(final ParquetPartition source) {
+    default long importDetachedParquet(final ParquetPartition source, final ParquetPartition.Origin origin) {
         throw new UnsupportedOperationException("Parquet partition imports are unsupported");
     }
 

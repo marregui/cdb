@@ -28,6 +28,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.json.JsonSchema;
 
 import static dev.marregui.cdb.store.StoreRows.micros;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -166,7 +167,7 @@ class ParquetPartitionCodecTest {
         assertThatThrownBy(() -> drain(file, TABLE, 3, DAY_MICROS)).isInstanceOf(IOException.class);
     }
 
-    /// An archive with malformed JSON names the offending byte, row and column.
+    /// An imported archive with malformed JSON names the offending byte, row and column.
     @Test
     void malformedJsonNamesItsByteOffset(@TempDir final Path root) throws IOException {
         final Path file = root.resolve("data.parquet");
@@ -184,10 +185,38 @@ class ParquetPartitionCodecTest {
             }
             try (final TableReader reader = store.backupReader(TABLE.name())) {
                 final PartitionReader source = reader.partitions().getFirst();
-                assertThatThrownBy(() -> ParquetPartitionCodec.write(file, json, source))
-                        .isInstanceOf(IOException.class).hasMessageContaining("row=0, column=note, at=1");
+                ParquetPartitionCodec.write(file, json, source);
             }
         }
+        assertThatThrownBy(() -> drain(file, json, 1, DAY_MICROS)).isInstanceOf(IOException.class)
+                .hasMessageContaining("row=0, column=note, at=1");
+    }
+
+    /// A file the table wrote is read back without a JSON check; the same file imported from outside is checked.
+    @Test
+    void checksJsonOnlyInImportedFiles(@TempDir final Path root) throws IOException {
+        final Path file = root.resolve("data.parquet");
+        final TableDef plain = new TableDef("probe", List.of(
+                new ColumnDef("ts", CdbType.TIMESTAMP), new ColumnDef("note", CdbType.JSON)),
+                0, PartitionBy.DAY, List.of(), 0L);
+        try (final Store store = Store.open(root.resolve("store"))) {
+            store.create(plain, false);
+            // Fixture preparation owns its only writer. The timeout bounds fixture failures.
+            try (final TableWriter writer = store.writer(plain.name(), 5_000L)) {
+                writer.newRow(DAY_MICROS);
+                writer.putText(1, "{\"id\":\"x\"}");
+                writer.endRow();
+                writer.commit();
+            }
+            try (final TableReader reader = store.backupReader(plain.name())) {
+                ParquetPartitionCodec.write(file, plain, reader.partitions().getFirst());
+            }
+        }
+        final JsonSchema integerId = JsonSchema.compile("{\"properties\":{\"id\":{\"type\":\"integer\"}}}");
+        final TableDef strict = plain.withColumnSchema(1, plain.columns().get(1).withSchema(integerId, false));
+        drain(file, strict, 1, DAY_MICROS, ParquetPartition.Origin.CDB);
+        assertThatThrownBy(() -> drain(file, strict, 1, DAY_MICROS, ParquetPartition.Origin.IMPORTED))
+                .isInstanceOf(IOException.class).hasMessageContaining("row=0, column=note, violation=");
     }
 
     /// Only SYMBOL uses a dictionary. Repeated symbols and missing values decode in their original row order.
@@ -276,7 +305,18 @@ class ParquetPartitionCodecTest {
             final int count,
             final long minMicros
     ) throws IOException {
-        try (final ParquetPartitionCodec.Rows rows = open(file, table, count, minMicros)) {
+        drain(file, table, count, minMicros, ParquetPartition.Origin.IMPORTED);
+    }
+
+    private static void drain(
+            final Path file,
+            final TableDef table,
+            final int count,
+            final long minMicros,
+            final ParquetPartition.Origin origin
+    ) throws IOException {
+        try (final ParquetPartitionCodec.Rows rows = ParquetPartitionCodec.open(file, table, DAY_MICROS, count,
+                minMicros, DAY_MICROS + count - 1, origin)) {
             while (rows.next()) {
                 // Validation includes the final timestamp at EOF.
             }
@@ -289,7 +329,8 @@ class ParquetPartitionCodecTest {
             final int count,
             final long minMicros
     ) throws IOException {
-        return ParquetPartitionCodec.open(file, table, DAY_MICROS, count, minMicros, DAY_MICROS + count - 1);
+        return ParquetPartitionCodec.open(file, table, DAY_MICROS, count, minMicros, DAY_MICROS + count - 1,
+                ParquetPartition.Origin.IMPORTED);
     }
 
     private static String nextText(final Random random, final byte[] payload) {

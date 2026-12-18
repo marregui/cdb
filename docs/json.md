@@ -363,9 +363,12 @@ partition to be attached. Reattach or drop detached partitions before using `SET
 checks reattached rows along with the rest of the table. You can add a new JSON column with a schema while a
 partition is detached. Its old rows read SQL `NULL` for that column after attach.
 
-Detaching to Parquet preserves the original JSON text. Parquet verification checks JSON syntax and schemas whose
-existing rows have been validated. A pending schema permits historical documents through backup and attach so you
-can repair them after reattaching. Backups preserve the column schema, pending state, partition membership and
+Detaching to Parquet preserves the original JSON text. A Parquet file imported from outside the table, as a
+backup restore does, is checked for JSON syntax and against schemas whose existing rows have been validated. A
+pending schema permits historical documents through that check so you can repair them after reattaching. Attaching
+a partition the table detached itself, and copying it into a backup, do not check its JSON again: the table checked
+those documents against the same schema, or held them under a pending one, and its schemas cannot change while the
+partition is detached. Backups preserve the column schema, pending state, partition membership and
 format. Use a cdb version that supports these schemas to open the backup. See [back up and restore](cdb.md#74-backup).
 
 ```sql
@@ -391,11 +394,23 @@ ALTER TABLE motor_events ATTACH PARTITION LIST '2026-06-01';
 SELECT count() FROM motor_events;
 ```
 
-## 6. Limits
+## 6. Limits and known behaviour
 
 Schema subschemas can nest 64 levels below the root. Schema counts and lengths range from zero to 2,147,483,647.
 The ordinary [server and storage limits](cdb.md#9-limits) also apply. The schema checks shape and values on writes.
 Use SQL expressions and predicates to query the stored documents.
+
+| Situation | Behaviour | What to do |
+|---|---|---|
+| pgjdbc and `\"` inside an inline schema | pgjdbc 42.7.13 can refuse the statement while it parses it on the client | Write `\u0022` instead ([1.3](#13-postgresql-jdbc)) |
+| pgjdbc and `?.` in a `PreparedStatement` | pgjdbc reads `?` as a parameter marker | Write `??.`; the driver sends `?.` ([1.3](#13-postgresql-jdbc)) |
+| An unpaired surrogate in a Java string sent through pgjdbc | The driver replaces it with `?` before cdb sees it, so cdb cannot refuse it | Check strings on the client if the difference matters |
+| A raw unpaired surrogate or malformed UTF-8 | Refused on every write path: SQL, HTTP, line protocol and PostgreSQL wire | Send well-formed UTF-8 |
+| An escaped unpaired surrogate such as `\ud83d` | Refused in a schema and in a column with a schema; kept as written in a column without one ([3.4](#34-unpaired-surrogate-escapes)) | Escape both halves of the pair |
+| Text cast to `BOOLEAN` | Only `true`, in any case, gives true; `yes`, `on`, `1` and `t` give false, as in QuestDB | Compare the text yourself for other spellings |
+| PostgreSQL casts in simple-mode queries | `INT2`/`INT4`/`INT8`, `FLOAT4`/`FLOAT8`, `REAL`, `DOUBLE PRECISION`, `BOOL` and `TIMESTAMP`/`TIMESTAMPTZ` map to cdb types. `NUMERIC`, `UUID`, `TIME` and `INTERVAL` are refused with `cannot map unsupported type` | Cast to a supported type |
+| Schema changes on an existing column with a detached partition | Refused; adding a new JSON column is allowed ([5](#5-archive-and-back-up-json)) | Attach or drop the partition first |
+| A schema change while writes continue | The change holds the table's writer; a write that waits 30 seconds fails ([4](#4-change-a-schema-on-an-existing-column)) | Run large checks when the table is quiet |
 
 ## Where next
 

@@ -74,14 +74,18 @@ final class ParquetPartitionCodec {
     private ParquetPartitionCodec() {
     }
 
-    /** Opens the original file once and validates the independent CDB catalogue data against its footer. */
+    /**
+     * Opens the original file once and validates the independent CDB catalogue data against its footer. JSON values
+     * are checked against {@code def} only for an {@link ParquetPartition.Origin#IMPORTED} file.
+     */
     static Rows open(
             final Path file,
             final TableDef def,
             final long lowerBoundMicros,
             final long rows,
             final long minMicros,
-            final long maxMicros
+            final long maxMicros,
+            final ParquetPartition.Origin origin
     ) throws IOException {
         final ParquetReadOptions options = ParquetReadOptions.builder(new PlainParquetConfiguration())
                 .withMaxAllocationInBytes(PAGE_BYTES)
@@ -113,7 +117,7 @@ final class ParquetPartitionCodec {
                         + ", rows=" + rows + ", footerRows=" + footerRows + ", minMicros=" + minMicros
                         + ", maxMicros=" + maxMicros + ", lowerBoundMicros=" + lowerBoundMicros + ']');
             }
-            return new Rows(reader, file, stored, def, rows, minMicros, maxMicros);
+            return new Rows(reader, file, stored, def, rows, minMicros, maxMicros, origin);
         } catch (final IOException | RuntimeException | Error failure) {
             try {
                 reader.close();
@@ -158,7 +162,7 @@ final class ParquetPartitionCodec {
         }
         writeColumns(output, schema, builder.build(), input, metadata(def, columns, source.lowerBound()));
         try (final Rows actual = open(file, def, source.lowerBound(), source.rowCount(), source.minTimestamp(),
-                source.maxTimestamp())) {
+                source.maxTimestamp(), ParquetPartition.Origin.CDB)) {
             long row = 0;
             long nextGroup = 0;
             while (actual.next()) {
@@ -390,14 +394,17 @@ final class ParquetPartitionCodec {
                 final TableDef def,
                 final long rows,
                 final long minMicros,
-                final long maxMicros
+                final long maxMicros,
+                final ParquetPartition.Origin origin
         ) {
             this.reader = reader;
             this.file = file;
             this.schema = schema;
             this.columns = new ColumnReader[schema.getFieldCount()];
             this.definitions = def.columns();
-            this.jsonColumns = jsonColumns(definitions, columns.length);
+            this.jsonColumns = origin == ParquetPartition.Origin.IMPORTED
+                    ? jsonColumns(definitions, columns.length)
+                    : new int[0];
             this.timestamp = def.timestampIndex();
             this.rows = rows;
             this.minMicros = minMicros;

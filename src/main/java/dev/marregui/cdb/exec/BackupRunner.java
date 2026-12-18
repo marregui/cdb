@@ -56,8 +56,10 @@ public final class BackupRunner {
     /**
      * Backs every table of {@code store} up into {@code backup}'s folder, an absolute path outside the store's root;
      * answers the tables copied. A folder that exists is refused; one made by hand during the copy is refused its name.
+     * The JSON of {@code store}'s detached Parquet files is checked only when {@code origin} is
+     * {@link ParquetPartition.Origin#IMPORTED}, as for a restore from a backup folder.
      */
-    public static long run(final Plan.Backup backup, final Store store) {
+    public static long run(final Plan.Backup backup, final Store store, final ParquetPartition.Origin origin) {
         final Path folder = folderOf(backup.folder());
         final Path root = store.root().toAbsolutePath().normalize();
         if (folder.startsWith(root)) {
@@ -91,7 +93,7 @@ public final class BackupRunner {
             try (Store copy = Store.open(temp)) {
                 final List<String> names = store.tables();
                 for (final String table : names) {
-                    final long copied = copy(store, copy, table);
+                    final long copied = copy(store, copy, table, origin);
                     if (copied >= 0) {
                         tables++;
                         rows += copied;
@@ -129,7 +131,12 @@ public final class BackupRunner {
      * Copies {@code table} of {@code store} into {@code copy} at one snapshot; answers its rows, -1 when a drop removed
      * the table before the snapshot was taken.
      */
-    private static long copy(final Store store, final Store copy, final String table) {
+    private static long copy(
+            final Store store,
+            final Store copy,
+            final String table,
+            final ParquetPartition.Origin origin
+    ) {
         final TableReader reader;
         try {
             reader = store.backupReader(table);
@@ -174,7 +181,7 @@ public final class BackupRunner {
                 writer.changePartitionMembership(PartitionAction.DETACH, detach);
             }
             for (final ParquetPartition partition : reader.parquetPartitions()) {
-                rows += writer.importDetachedParquet(partition);
+                rows += writer.importDetachedParquet(partition, origin);
             }
             if (attach != null) {
                 writer.setTtl(ttl);

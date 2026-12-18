@@ -484,7 +484,7 @@ final class DefaultWriter implements TableWriter {
     }
 
     @Override
-    public long importDetachedParquet(final ParquetPartition source) {
+    public long importDetachedParquet(final ParquetPartition source, final ParquetPartition.Origin origin) {
         checkOpen();
         if (replay || source == null) {
             throw new CdbException("refuse invalid Parquet partition import [table=" + def.name() + ", replay=" + replay
@@ -515,7 +515,7 @@ final class DefaultWriter implements TableWriter {
         try {
             committed();
             store.applier().applyAllHeld(state, false);
-            return importHeld(source);
+            return importHeld(source, origin);
         } finally {
             state.applyLock.unlock();
             if (interrupted) {
@@ -524,7 +524,7 @@ final class DefaultWriter implements TableWriter {
         }
     }
 
-    private long importHeld(final ParquetPartition source) {
+    private long importHeld(final ParquetPartition source, final ParquetPartition.Origin origin) {
         final TableState.Snapshot current = committed();
         for (final Version v : current.orderedVersions()) {
             if (v.lowerBound() == source.lowerBoundMicros()) {
@@ -542,7 +542,7 @@ final class DefaultWriter implements TableWriter {
             StoreFiles.copyNew(source.file(), file);
             StoreFiles.force(file);
             try (ParquetPartitionCodec.Rows rows = ParquetPartitionCodec.open(file, def, source.lowerBoundMicros(),
-                    source.rows(), source.minTimestampMicros(), source.maxTimestampMicros())) {
+                    source.rows(), source.minTimestampMicros(), source.maxTimestampMicros(), origin)) {
                 if (rows.columnCount() != source.columns()) {
                     throw new CdbException("refuse Parquet partition whose columns differ from its record [table="
                             + def.name() + ", file=" + source.file() + ", columns=" + rows.columnCount()
@@ -745,7 +745,7 @@ final class DefaultWriter implements TableWriter {
     private Version toNative(final Version p, final long txn, final List<Path> written) throws IOException {
         final Path dir = newFolder(p.lowerBound(), txn, written);
         try (ParquetPartitionCodec.Rows rows = ParquetPartitionCodec.open(p.parquetFile, def, p.lowerBound(),
-                p.rowCount(), p.minTimestamp(), p.maxTimestamp())) {
+                p.rowCount(), p.minTimestamp(), p.maxTimestamp(), ParquetPartition.Origin.CDB)) {
             if (rows.columnCount() != p.fileColumns) {
                 throw new CdbException("refuse Parquet partition whose columns differ from its record [table="
                         + def.name() + ", folder=" + p.folder + ", columns=" + rows.columnCount() + ", expected="

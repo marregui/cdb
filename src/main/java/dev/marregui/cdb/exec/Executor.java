@@ -18,6 +18,7 @@ import dev.marregui.cdb.plan.Bound;
 import dev.marregui.cdb.plan.ColumnUse;
 import dev.marregui.cdb.plan.Plan;
 import dev.marregui.cdb.plan.PlanText;
+import dev.marregui.cdb.store.ParquetPartition;
 import dev.marregui.cdb.store.Store;
 
 /** Builds the cursor tree of a query plan, and runs the plans that change the store. */
@@ -312,7 +313,7 @@ public final class Executor {
             case Plan.Delete d -> DeleteRunner.run(d, store, nowMicros);
             case Plan.DropColumn d -> ColumnRunner.dropColumn(d, store);
             case Plan.RenameColumn r -> ColumnRunner.renameColumn(r, store);
-            case Plan.Backup b -> BackupRunner.run(b, store);
+            case Plan.Backup b -> BackupRunner.run(b, store, ParquetPartition.Origin.CDB);
         };
     }
 

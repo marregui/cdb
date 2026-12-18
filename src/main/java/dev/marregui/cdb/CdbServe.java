@@ -18,6 +18,7 @@ import dev.marregui.cdb.plan.Plan;
 import dev.marregui.cdb.serve.CdbServer;
 import dev.marregui.cdb.serve.PgServer;
 import dev.marregui.cdb.serve.Secrets;
+import dev.marregui.cdb.store.ParquetPartition;
 import dev.marregui.cdb.store.Store;
 import dev.marregui.cdb.store.StoreOptions;
 
@@ -189,7 +190,7 @@ public final class CdbServe {
             } catch (final IOException e) {
                 throw new CdbException("refuse to restore into a data root that is not empty [root=" + to + ']', e);
             }
-            BackupRunner.run(new Plan.Backup(to.toString()), store);
+            BackupRunner.run(new Plan.Backup(to.toString()), store, ParquetPartition.Origin.IMPORTED);
             return tables;
         }
     }
