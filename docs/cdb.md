@@ -119,7 +119,7 @@ try (Cdb cdb = Cdb.open(Path.of("/Users/you/data/lab"))) {
 |---|---|
 | `open(root)`, `open(root, new StoreOptions(logForceMillis))` | opens the data root, creating the folder when it is missing; the second form is `--log-force-ms` |
 | `run(sql)`, `run(sql, maxRows)` | runs one statement; a query keeps at most `maxRows` rows when it is positive |
-| `run(sql, offset, maxRows, cancel)` | skips the first `offset` rows, and gives up once the `CdbCancel` says so |
+| `run(sql, offset, maxRows, cancel)` | skips the first `offset` query rows and checks `CdbCancel` during query execution, including a change's source queries |
 | `run(sql, maxRows, maxLagMillis)` | lets this query's reads lag by up to `maxLagMillis` ms |
 | `readMaxLagMillis(ms)` | the default lag of every read, as `--read-max-lag-ms` |
 | `describe(sql)` | the columns `sql` would answer, without running it |
@@ -127,6 +127,12 @@ try (Cdb cdb = Cdb.open(Path.of("/Users/you/data/lab"))) {
 | `appender()` | a line-protocol writer: `table(…)`, `symbol(…)`, `doubleColumn(…)`, `at(micros)`, then `flush()` |
 | `tables()` | the tables' names, sorted |
 | `close()` | checkpoints every table and lets the folder go |
+
+A SQL change waiting for a table's writer lease checks for cancellation before taking the lease. An INSERT checks
+while reading its sources and immediately before starting its commit.
+If a check stops it, all staged rows are discarded. UPDATE and DELETE check cancellation while running their
+IN subqueries, before rewriting the target table. A commit already in progress runs to its normal outcome.
+If a committed INSERT is waiting for its durable write, it reports the outcome of that wait even if a cancel arrives.
 
 A `CdbResult` gives `columnCount()`, `columnName(c)`, `type(c)`, `rowCount()`, `updateCount()` (the statement's
 change count or `-1` for a query), `truncated()`, and the values through `isNull`, `getLong`, `getDouble`, `getBoolean` and
@@ -632,7 +638,7 @@ Every limit refuses loudly. cdb never cuts a result short in silence.
 | Body of one `/write` | 16 MiB | the request is refused |
 | `/write` bodies held at once | 64 MiB | `503` after 5 s of waiting |
 | HTTP requests in flight | 64 | the connection is closed |
-| PostgreSQL wire connections | 64 | cdb serves no further connection |
+| PostgreSQL wire connections | 64 | up to 4 more may send a cancel request within 1 s each |
 | An idle PostgreSQL wire connection | 300 s | cdb closes it |
 | Prepared statements on one connection | 1,024 | the statement is refused |
 | Tables in one data root | 1,000 | `CREATE TABLE` is refused |

@@ -198,6 +198,18 @@ public final class ScalarFunctions {
         return TIMESTAMP;
     }
 
+    /**
+     * A function's arity bounds, type rule and vector factory, and two flags the planner trusts without checking.
+     * {@code rowLocal}: the value at a row depends only on that row and the statement, so the rows may be computed
+     * in any split and order ({@link Functions#rowLocal}). A random value, a row number or state kept across pages is
+     * not. Marked true by mistake, the planner splits a scan's rows into frames run apart and evaluates the function
+     * in each, so a {@code timestamp_sequence} counts its rows per frame instead of per result; false by mistake
+     * costs only speed. {@code cannotFail}: neither the call's compilation nor any row can make it fail where its
+     * arguments do not ({@link Functions#cannotFail}). Marked true by mistake, a filter term with it is moved below
+     * a join ({@code Pushdown}), and a statement that succeeds fails on a row it would never have evaluated; false by
+     * mistake costs only speed. Every name is classified for both in {@code ScalarFunctionsFlagsTest} and
+     * {@code FunctionsCannotFailTest}, so a new entry or a swapped pair fails there.
+     */
     record Definition(int min, int max, TypeRule type, Compiler compiler, boolean rowLocal, boolean cannotFail) {
     }
 

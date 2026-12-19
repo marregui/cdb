@@ -296,14 +296,29 @@ public final class Executor {
      * statement takes the table's writer: a commit between the two is not in the subquery's set.
      */
     public static long execute(final Plan.Change plan, final Store store, final long nowMicros) {
-        final Plan.Change ran = runSubqueries(plan, store, nowMicros);
+        return execute(plan, store, nowMicros, QueryContext.uncancellable());
+    }
+
+    /**
+     * As {@link #execute(Plan.Change, Store, long)}, with cancellation checked around the change's subqueries and
+     * during INSERT through its final check before commit.
+     */
+    public static long execute(
+            final Plan.Change plan,
+            final Store store,
+            final long nowMicros,
+            final QueryContext ctx
+    ) {
+        ctx.check();
+        final Plan.Change ran = runSubqueries(plan, store, nowMicros, ctx);
+        ctx.check();
         return switch (ran) {
             case Plan.CreateTable c -> {
                 store.create(c.def(), c.ifNotExists());
                 yield 0;
             }
             case Plan.Update u -> UpdateRunner.run(u, store, nowMicros);
-            case Plan.Insert i -> InsertRunner.run(i, store, nowMicros);
+            case Plan.Insert i -> InsertRunner.run(i, store, nowMicros, ctx);
             case Plan.AddColumns a -> AlterRunner.addColumns(a, store);
             case Plan.SetTtl t -> AlterRunner.setTtl(t, store);
             case Plan.SetJsonSchema s -> AlterRunner.setJsonSchema(s, store);
@@ -318,8 +333,12 @@ public final class Executor {
     }
 
     /** {@code change} with the IN subqueries of an {@code UPDATE}'s or {@code DELETE}'s expressions run. */
-    private static Plan.Change runSubqueries(final Plan.Change change, final Store store, final long nowMicros) {
-        final QueryContext ctx = QueryContext.uncancellable();
+    private static Plan.Change runSubqueries(
+            final Plan.Change change,
+            final Store store,
+            final long nowMicros,
+            final QueryContext ctx
+    ) {
         return switch (change) {
             case Plan.Update(final String table, final int[] columns, final List<Bound> values, final Bound where) ->
                     new Plan.Update(table, columns, runSubqueries(values, store, nowMicros, ctx),

@@ -1,12 +1,16 @@
 package dev.marregui.cdb.serve;
 
+import com.sun.management.HotSpotDiagnosticMXBean;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.lang.management.ManagementFactory;
 import java.math.BigDecimal;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.BatchUpdateException;
 import java.sql.Connection;
@@ -863,8 +867,7 @@ class PgServerTest {
     void aCancelRequestStopsTheRunningStatement() throws Exception {
         try (Connection connection = connect("");
              Statement statement = connection.createStatement()) {
-            final ExecutorService runner = Executors.newSingleThreadExecutor();
-            try {
+            withRunner(runner -> {
                 final Future<?> running = runner.submit(() -> {
                     try (ResultSet rows = statement.executeQuery(LONG_QUERY)) {
                         return rows.next();
@@ -874,10 +877,7 @@ class PgServerTest {
                 assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - cancelledAt)).isLessThan(1_000L);
                 assertThatThrownBy(running::get).hasCauseInstanceOf(SQLException.class)
                         .cause().extracting(e -> ((SQLException) e).getSQLState()).isEqualTo("57014");
-            } finally {
-                runner.shutdownNow();
-                assertThat(runner.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
-            }
+            });
             try (ResultSet rows = statement.executeQuery("select 1 x from long_sequence(1)")) {
                 assertThat(rows.next()).isTrue();
                 assertThat(rows.getLong(1)).isEqualTo(1);
@@ -892,8 +892,7 @@ class PgServerTest {
         try (Connection connection = connect("");
              Statement statement = connection.createStatement()) {
             final int processId = connection.unwrap(PGConnection.class).getBackendPID();
-            final ExecutorService runner = Executors.newSingleThreadExecutor();
-            try {
+            withRunner(runner -> {
                 final Future<?> running = runner.submit(() -> {
                     try (ResultSet rows = statement.executeQuery(LONG_QUERY)) {
                         return rows.next();
@@ -906,16 +905,13 @@ class PgServerTest {
                         .isInstanceOf(TimeoutException.class);
                 cancelUntilDone(statement, running);
                 assertThatThrownBy(running::get).hasCauseInstanceOf(SQLException.class);
-            } finally {
-                runner.shutdownNow();
-                assertThat(runner.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
-            }
+            });
         }
     }
 
     // a cancel sent before the statement reached the server reaches nothing, so it is repeated until one stops it;
     // returns when the effective cancel was sent
-    private static long cancelUntilDone(final Statement statement, final Future<?> running) throws Exception {
+    private long cancelUntilDone(final Statement statement, final Future<?> running) throws Exception {
         final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (System.nanoTime() - deadline < 0) {
             final long sentAt = System.nanoTime();
@@ -929,7 +925,50 @@ class PgServerTest {
                 // not stopped yet: the cancel went out before the statement started, or was ignored
             }
         }
-        throw new AssertionError("statement still running 10 s after the first cancel");
+        throw new AssertionError("statement still running after cancels [cancelSeconds=10, threads=\n" + threadDump()
+                + ']');
+    }
+
+    // runs body with a runner thread for the statement; the runner's shutdown after it never hides body's own failure,
+    // and a runner still blocked 10 s after the shutdown (its statement never stopped) fails with every thread's stack
+    private void withRunner(final RunnerBody body) throws Exception {
+        final ExecutorService runner = Executors.newSingleThreadExecutor(
+                Thread.ofPlatform().name("pg-server-test-statement-runner").factory());
+        Throwable primary = null;
+        try {
+            body.run(runner);
+        } catch (final Exception | Error e) {
+            primary = e;
+            throw e;
+        } finally {
+            runner.shutdownNow();
+            try {
+                if (!runner.awaitTermination(10, TimeUnit.SECONDS)) {
+                    throw new AssertionError("statement runner blocked after shutdown [waitedSeconds=10, threads=\n"
+                            + threadDump() + ']');
+                }
+            } catch (final Exception | Error stuck) {
+                if (primary == null) {
+                    throw stuck;
+                }
+                if (stuck instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                }
+                primary.addSuppressed(stuck);
+            }
+        }
+    }
+
+    // every thread's stack, virtual threads included, so a cancel that never lands names the thread that holds it
+    private String threadDump() {
+        final Path dump = root.resolve("threads-" + System.nanoTime() + ".txt");
+        try {
+            ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean.class)
+                    .dumpThreads(dump.toString(), HotSpotDiagnosticMXBean.ThreadDumpFormat.TEXT_PLAIN);
+            return Files.readString(dump);
+        } catch (final IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     // a CancelRequest packet (length 16, code 80877102, process id, secret key) on a connection of its own
@@ -1156,5 +1195,10 @@ class PgServerTest {
                 at++;
             }
         }
+    }
+
+    @FunctionalInterface
+    private interface RunnerBody {
+        void run(ExecutorService runner) throws Exception;
     }
 }

@@ -34,7 +34,7 @@ public final class InsertRunner {
     }
 
     /** The number of rows inserted. */
-    static long run(final Plan.Insert insert, final Store store, final long nowMicros) {
+    static long run(final Plan.Insert insert, final Store store, final long nowMicros, final QueryContext ctx) {
         final long count;
         final ForceTicket ticket;
         try (TableWriter writer = store.writer(insert.table(), UpdateRunner.WAIT_MILLIS)) {
@@ -42,10 +42,12 @@ public final class InsertRunner {
             final int timestamp = timestampField(columns, writer.def().timestampIndex());
             long inserted = 0;
             for (final Plan source : insert.sources()) {
-                try (Cursor cursor = Executor.open(source, store, nowMicros)) {
+                ctx.check();
+                try (Cursor cursor = Executor.open(source, store, nowMicros, ctx)) {
                     final List<Field> fields = cursor.fields();
                     Page page;
                     while ((page = cursor.next()) != null) {
+                        ctx.check();
                         for (int r = 0; r < page.size; r++) {
                             writer.newRow(timestamp < 0 ? Vector.NULL_LONG : page.columns[timestamp].getLong(r));
                             for (int i = 0; i < columns.length; i++) {
@@ -59,6 +61,7 @@ public final class InsertRunner {
                     }
                 }
             }
+            ctx.check();
             writer.commit();
             count = inserted;
             ticket = writer.ticket();

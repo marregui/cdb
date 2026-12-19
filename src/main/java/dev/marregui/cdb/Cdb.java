@@ -62,8 +62,10 @@ public final class Cdb implements AutoCloseable {
     }
 
     /**
-     * Runs {@code sql} as {@link #run(String, int)} does, skipping a query's first {@code offset} rows and giving up
-     * with a {@link CdbException} once {@code cancel} is cancelled ({@code cancel} may be null).
+     * Runs {@code sql} as {@link #run(String, int)} does, skipping a query's first {@code offset} rows.
+     * Cancellation is checked during query execution, before changes begin, while waiting for a writer lease, and
+     * during an INSERT's source scan through the check immediately before commit. A change that has begun committing
+     * reports its normal outcome, including any durability error. {@code cancel} may be null.
      */
     public CdbResult run(final String sql, final long offset, final int maxRows, final CdbCancel cancel) {
         beforeQuery.run();
@@ -76,6 +78,7 @@ public final class Cdb implements AutoCloseable {
             final Planner.Planned planned = Planner.planned(statement, defs, now);
             try {
                 return ScopedValue.where(Store.PLANNED_UNDER, defs)
+                        .where(Store.READ_CANCEL, cancel)
                         .call(() -> runPlanned(planned, now, offset, maxRows, cancel));
             } catch (final Store.DefinitionChanged e) {
                 if (attempt == PLAN_ATTEMPTS) {
@@ -88,11 +91,11 @@ public final class Cdb implements AutoCloseable {
 
     private CdbResult runPlanned(final Planner.Planned planned, final long now, final long offset, final int maxRows,
             final CdbCancel cancel) {
+        final QueryContext ctx = new QueryContext(cancel, QueryPool.shared());
         if (planned.plan() instanceof Plan.Change change) {
-            return CdbResult.updated(Executor.execute(change, store, now));
+            return CdbResult.updated(Executor.execute(change, store, now, ctx));
         }
-        return CdbResult.drain(Executor.open(planned.plan(), store, now, new QueryContext(cancel, QueryPool.shared())),
-                        offset, maxRows, cancel)
+        return CdbResult.drain(Executor.open(planned.plan(), store, now, ctx), offset, maxRows, cancel)
                 .withTimestampIndex(planned.timestamp());
     }
 
@@ -105,8 +108,8 @@ public final class Cdb implements AutoCloseable {
     }
 
     /**
-     * Runs {@code sql} as {@link #run(String, int, long)} does, giving up with a {@link CdbException} once
-     * {@code cancel} is cancelled ({@code cancel} may be null).
+     * Runs {@code sql} as {@link #run(String, int, long)} does, with the cancellation checks of
+     * {@link #run(String, long, int, CdbCancel)}.
      */
     public CdbResult run(final String sql, final int maxRows, final long maxLagMillis, final CdbCancel cancel) {
         if (maxLagMillis < 0L) {

@@ -15,6 +15,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 
+import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 
@@ -28,6 +29,8 @@ import dev.marregui.cdb.CdbType;
  */
 final class TableState {
 
+    // Both waits poll a statement's cancel flag at the freshness wait's 50 ms interval.
+    private static final long CANCEL_POLL_NANOS = TimeUnit.MILLISECONDS.toNanos(50);
     private static final System.Logger LOG = System.getLogger(TableState.class.getName());
 
     final Path dir;
@@ -421,21 +424,25 @@ final class TableState {
 
     /**
      * Waits up to {@code timeoutNanos} for transaction {@code txn} to be published; false when it was not: the wait
-     * ran out, the table closed or its applier gave up.
+     * ran out, the table closed or its applier gave up. A read stopped by cancellation throws a
+     * {@link CdbException#queryCancelled() cancellation failure}.
      */
-    boolean awaitApplied(final long txn, final long timeoutNanos) {
+    boolean awaitApplied(final long txn, final long timeoutNanos, final CdbCancel cancel) {
         lock.lock();
         try {
-            long remainingNanos = timeoutNanos;
+            final long startNanos = System.nanoTime();
             while (current != null && current.txn() < txn && !suspended) {
+                final long remainingNanos = timeoutNanos - (System.nanoTime() - startNanos);
+                checkCancellation(cancel);
                 if (remainingNanos <= 0L) {
                     return false;
                 }
-                remainingNanos = applied.awaitNanos(remainingNanos);
+                applied.awaitNanos(cancel == null ? remainingNanos : Math.min(remainingNanos, CANCEL_POLL_NANOS));
             }
             return current != null && current.txn() >= txn;
         } catch (final InterruptedException e) {
             Thread.currentThread().interrupt();
+            checkCancellation(cancel);
             throw new CdbException("cannot read table, interrupted waiting for its commits [table=" + key + ", txn="
                     + txn + ']', e);
         } finally {
@@ -805,28 +812,32 @@ final class TableState {
      * wait takes a free lease at once.
      */
     void lease(final long waitMillis) {
-        if (!leaseUnlessClosed(waitMillis)) {
+        if (!leaseUnlessClosed(waitMillis, null)) {
             throw new CdbException("refuse writer of closed table [table=" + key + ']', -1);
         }
     }
 
     /**
      * Takes the writer lease as {@link #lease} does; false, without the lease, when the table is closed, or dropped,
-     * once the holder let it go.
+     * once the holder lets it go. Throws a cancellation failure if the token is set before taking the lease.
      */
-    boolean leaseUnlessClosed(final long waitMillis) {
+    boolean leaseUnlessClosed(final long waitMillis, final CdbCancel cancel) {
         lock.lock();
         try {
-            long remainingNanos = TimeUnit.MILLISECONDS.toNanos(Math.max(0L, waitMillis));
-            if (writerOpen || (leaseWaiters > 0 && remainingNanos > 0L)) {
+            final long waitNanos = TimeUnit.MILLISECONDS.toNanos(Math.max(0L, waitMillis));
+            if (writerOpen || (leaseWaiters > 0 && waitNanos > 0L)) {
+                final long startNanos = System.nanoTime();
                 leaseWaiters++;
                 try {
                     do {
+                        checkCancellation(cancel);
+                        final long remainingNanos = waitNanos - (System.nanoTime() - startNanos);
                         if (remainingNanos <= 0L) {
                             throw new CdbException("cannot open writer held by another [table=" + key
                                     + ", waitMillis=" + waitMillis + ']', -1);
                         }
-                        remainingNanos = writerFree.awaitNanos(remainingNanos);
+                        writerFree.awaitNanos(cancel == null ? remainingNanos
+                                : Math.min(remainingNanos, CANCEL_POLL_NANOS));
                     } while (writerOpen);
                 } finally {
                     leaseWaiters--;
@@ -836,6 +847,7 @@ final class TableState {
                     }
                 }
             }
+            checkCancellation(cancel);
             if (current == null) {
                 return false;
             }
@@ -843,9 +855,16 @@ final class TableState {
             return true;
         } catch (final InterruptedException e) {
             Thread.currentThread().interrupt();
+            checkCancellation(cancel);
             throw new CdbException("cannot open writer, interrupted [table=" + key + ']', e);
         } finally {
             lock.unlock();
+        }
+    }
+
+    private static void checkCancellation(final CdbCancel cancel) {
+        if (cancel != null && cancel.cancelled()) {
+            throw CdbException.queryCancelled();
         }
     }
 

@@ -20,6 +20,7 @@ import java.util.function.Function;
 import org.jetbrains.annotations.TestOnly;
 
 import dev.marregui.cdb.CdbAppender;
+import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 
@@ -145,6 +146,9 @@ public final class Store implements AutoCloseable {
      * than that is not yet applied. Unbound, the store's {@link #readMaxLagMillis(long)} holds.
      */
     public static final ScopedValue<Long> READ_MAX_LAG_MILLIS = ScopedValue.newInstance();
+
+    /** The statement's cancellation token, checked during snapshot and writer acquisition. */
+    public static final ScopedValue<CdbCancel> READ_CANCEL = ScopedValue.newInstance();
 
     /**
      * The definitions a statement was planned under, bound for the statement's run: a snapshot or a writer of a table
@@ -370,7 +374,7 @@ public final class Store implements AutoCloseable {
     public boolean dropTable(final String table, final long waitMillis) {
         checkOpen();
         final TableState state = tables.get(TableState.key(table));
-        if (state == null || !state.leaseUnlessClosed(waitMillis)) {
+        if (state == null || !state.leaseUnlessClosed(waitMillis, statementCancel())) {
             return false;
         }
         synchronized (createLock) {
@@ -503,7 +507,8 @@ public final class Store implements AutoCloseable {
 
     /**
      * The table's writer, waiting up to {@code waitMillis} for another to be closed; a table that is absent, or that a
-     * drop removes before its writer is taken, is refused as one that cannot be found.
+     * drop removes before its writer is taken, is refused as one that cannot be found. A SQL statement waiting for
+     * the lease checks its cancellation token.
      */
     public TableWriter writer(final String table, final long waitMillis) {
         final TableWriter writer = writerUnlessDropped(table, waitMillis);
@@ -519,7 +524,7 @@ public final class Store implements AutoCloseable {
     TableWriter writerUnlessDropped(final String table, final long waitMillis) {
         checkOpen();
         final TableState state = tables.get(TableState.key(table));
-        if (state == null || !state.leaseUnlessClosed(waitMillis)) {
+        if (state == null || !state.leaseUnlessClosed(waitMillis, statementCancel())) {
             return null;
         }
         final DefaultWriter writer;
@@ -567,6 +572,10 @@ public final class Store implements AutoCloseable {
         return READ_MAX_LAG_MILLIS.isBound() ? READ_MAX_LAG_MILLIS.get() : readMaxLagMillis;
     }
 
+    private static CdbCancel statementCancel() {
+        return READ_CANCEL.isBound() ? READ_CANCEL.get() : null;
+    }
+
     // the read's wait for the queued commits its lag does not allow
     private void awaitFresh(final TableState state, final long lagMillis) {
         final long logged = state.loggedTxn();
@@ -583,7 +592,7 @@ public final class Store implements AutoCloseable {
         // the demand is counted before the wake, so the woken applier sees a reader waiting
         state.demand();
         applier.wake();
-        if (!state.awaitApplied(logged, readWaitNanos)) {
+        if (!state.awaitApplied(logged, readWaitNanos, statementCancel())) {
             throw Applier.notApplied(state, logged);
         }
     }

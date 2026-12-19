@@ -1,11 +1,14 @@
 package dev.marregui.cdb.serve;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import org.jetbrains.annotations.TestOnly;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.sql.SqlJson;
@@ -45,8 +48,14 @@ final class PgSql {
     }
 
     /** The statements of {@code sql}, split on {@code ;} outside quotes and comments, stripped, empty ones dropped. */
+    @TestOnly
     static List<String> split(final String sql) {
-        final List<String> statements = new ArrayList<>();
+        return statements(sql).stream().map(Located::sql).toList();
+    }
+
+    /** {@link #split}'s statements, each with where it starts in {@code sql}. */
+    static List<Located> statements(final String sql) {
+        final List<Located> statements = new ArrayList<>();
         final SqlJson json = new SqlJson(sql);
         int start = 0;
         int at = 0;
@@ -55,13 +64,13 @@ final class PgSql {
             if (skipped > at) {
                 at = skipped;
             } else if (sql.charAt(at) == ';') {
-                add(statements, sql.substring(start, at));
+                add(statements, sql, start, at);
                 start = ++at;
             } else {
                 at++;
             }
         }
-        add(statements, sql.substring(start));
+        add(statements, sql, start, sql.length());
         return statements;
     }
 
@@ -88,9 +97,17 @@ final class PgSql {
     }
 
     /** {@code sql} with each {@code $n} replaced by {@code literals[n - 1]}; a placeholder past them is refused. */
+    @TestOnly
     static String bind(final String sql, final String[] literals) {
+        return bound(sql, literals).sql();
+    }
+
+    /** {@link #bind}'s text, with where each literal sits in it and its placeholder in {@code sql}. */
+    static Located bound(final String sql, final String[] literals) {
         final StringBuilder out = new StringBuilder(sql.length() + 16 * literals.length);
         final SqlJson json = new SqlJson(sql);
+        int[] spans = new int[0];
+        int count = 0;
         int at = 0;
         while (at < sql.length()) {
             final int skipped = skip(sql, at, json);
@@ -109,15 +126,22 @@ final class PgSql {
                 }
                 if (n < 1 || n > literals.length) {
                     throw new CdbException("unbound parameter [parameter=$" + n + ", bound=" + literals.length + ']',
-                            at);
+                            characters(sql, at));
                 }
+                if (count == spans.length) {
+                    spans = Arrays.copyOf(spans, Math.max(16, 2 * count));
+                }
+                spans[count++] = out.length();
                 out.append(literals[n - 1]);
+                spans[count++] = out.length();
+                spans[count++] = at;
+                spans[count++] = end;
                 at = end;
             } else {
                 out.append(sql.charAt(at++));
             }
         }
-        return out.toString();
+        return new Located(out.toString(), sql, 0, Arrays.copyOf(spans, count));
     }
 
     /** The first word of {@code sql}, upper-cased; leading spaces, comments and parentheses are passed over. */
@@ -241,10 +265,12 @@ final class PgSql {
         return sql.strip().toLowerCase(Locale.ROOT).replaceAll("\\s+", " ").replace(" (", "(");
     }
 
-    private static void add(final List<String> statements, final String statement) {
+    private static void add(final List<Located> statements, final String sql, final int from, final int to) {
+        final String statement = sql.substring(from, to);
         final String stripped = statement.strip();
         if (!stripped.isEmpty() && !onlyComments(stripped)) {
-            statements.add(stripped);
+            final int start = from + statement.length() - statement.stripLeading().length();
+            statements.add(new Located(stripped, sql, start, new int[0]));
         }
     }
 
@@ -330,13 +356,19 @@ final class PgSql {
             n = Integer.parseInt(sql, at + 1, end, 10);
         } catch (final NumberFormatException _) {
             throw new CdbException("refuse parameter over the limit [parameter=" + sql.substring(at, end) + ", limit="
-                    + MAX_PARAMETERS + ']', at);
+                    + MAX_PARAMETERS + ']', characters(sql, at));
         }
         if (n > MAX_PARAMETERS) {
             throw new CdbException("refuse parameter over the limit [parameter=$" + n + ", limit=" + MAX_PARAMETERS
-                    + ']', at);
+                    + ']', characters(sql, at));
         }
         return n;
+    }
+
+    // a PostgreSQL error position counts characters, so a character outside the BMP (two chars) counts once; -1 for
+    // an offset past the text
+    private static int characters(final String text, final int offset) {
+        return offset <= text.length() ? text.codePointCount(0, offset) : -1;
     }
 
     private static boolean isDigit(final char c) {
@@ -370,6 +402,38 @@ final class PgSql {
 
         boolean hasRow() {
             return column != null;
+        }
+    }
+
+    /**
+     * A statement cdb runs and where it came from, so a position cdb reports in it is told to the client in the text
+     * the client sent: {@code client}, the statement starting at its offset {@code start}, and {@code spans}, four
+     * offsets per bound literal (its start and end in {@code sql}, its placeholder's start and end in {@code client}).
+     */
+    record Located(String sql, String client, int start, int[] spans) {
+
+        /** {@code sql} as the client sent it, whole. */
+        static Located of(final String sql) {
+            return new Located(sql, sql, 0, new int[0]);
+        }
+
+        /**
+         * The position in {@code client} of offset {@code at} in {@code sql}, counted in characters (code points) as
+         * PostgreSQL counts it, not in {@code char}s; -1 for none or one past the statement's end. An offset inside a
+         * bound literal is its placeholder's.
+         */
+        int offset(final int at) {
+            if (at < 0 || at > sql.length()) {
+                return -1;
+            }
+            int shift = 0;
+            for (int i = 0; i < spans.length && at >= spans[i]; i += 4) {
+                if (at < spans[i + 1]) {
+                    return characters(client, start + spans[i + 2]);
+                }
+                shift = spans[i + 3] - spans[i + 1];
+            }
+            return characters(client, start + at + shift);
         }
     }
 

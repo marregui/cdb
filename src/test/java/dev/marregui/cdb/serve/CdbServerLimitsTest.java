@@ -88,6 +88,16 @@ class CdbServerLimitsTest {
         assertThat(backend.cancels.get(1).cancelled()).isFalse();
     }
 
+    /// An execution failure keeps its error response when the cancellation flag is also set.
+    @Test
+    void aLateCancelPreservesAnExecutionFailure() throws IOException {
+        backend.failAfterCancel = true;
+        final CdbServerAccessTest.Answer answer = exec("insert into t values (1)");
+        assertThat(answer.status()).isEqualTo(400);
+        assertThat(answer.body()).isEqualTo(JsonWriter.error(
+                "insert into t values (1)", "commit in doubt [table=t]", -1));
+    }
+
     /// A query asking for every row reads one past the bound: a result of more rows than the bound is answered 400
     /// rather than cut short, one of the bound's rows is answered whole; a `limit` under the bound passes as asked; a
     /// statement that changes the store is not counted.
@@ -247,9 +257,10 @@ class CdbServerLimitsTest {
 
         final List<Integer> asked = new CopyOnWriteArrayList<>();
         final List<CdbCancel> cancels = new CopyOnWriteArrayList<>();
-        // the four below: written by the test thread between requests, read by the request's virtual thread
+        // the fields below: written by the test thread between requests, read by the request's virtual thread
         volatile boolean stuck;
         volatile boolean updated;
+        volatile boolean failAfterCancel;
         volatile int rows = 1;
         volatile RuntimeException crash;
 
@@ -266,6 +277,10 @@ class CdbServerLimitsTest {
             if (crash != null) {
                 throw crash;
             }
+            if (failAfterCancel) {
+                cancel.cancel();
+                throw new CdbException("commit in doubt [table=t]", -1);
+            }
             if (stuck) {
                 // the engine's drain checks its cancel at each page; this one at each millisecond
                 final long startNanos = System.nanoTime();
@@ -273,7 +288,7 @@ class CdbServerLimitsTest {
                         && System.nanoTime() - startNanos < TimeUnit.MILLISECONDS.toNanos(STUCK_MILLIS)) {
                     LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
                 }
-                throw new CdbException("query cancelled", -1);
+                throw CdbException.queryCancelled();
             }
             if (updated) {
                 return FakeRows.updated(1);

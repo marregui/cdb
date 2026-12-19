@@ -2,12 +2,22 @@ package dev.marregui.cdb.store;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
@@ -16,9 +26,14 @@ import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
+import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.serve.PgServer;
 
 import static dev.marregui.cdb.store.StoreRows.micros;
 import static dev.marregui.cdb.store.StoreRows.rows;
@@ -458,6 +473,212 @@ class StoreApplyTest {
         }
     }
 
+    /// CancelRequest and server close both stop a freshness wait, including reads before a change commits.
+    @ParameterizedTest
+    @CsvSource({
+            "false, select max(x) from readings",
+            "true, select max(x) from readings",
+            "false, insert into target select x from readings",
+            "true, insert into target select x from readings",
+            "false, update target set x = 2 where x in (select x from readings)",
+            "false, delete from target where x in (select x from readings)"
+    })
+    @SuppressWarnings("try") // close is the operation under test in one case
+    void pgCancellationStopsAFreshnessWait(final boolean close, final String sql, @TempDir final Path root)
+            throws Exception {
+        final CountDownLatch applying = new CountDownLatch(1);
+        final CountDownLatch resume = new CountDownLatch(1);
+        try (final Cdb cdb = Cdb.open(root);
+             final PgServer server = PgServer.start(cdb, new InetSocketAddress("127.0.0.1", 0));
+             final ExecutorService client = Executors.newSingleThreadExecutor(
+                     Thread.ofPlatform().name("test-lag-pg-client").factory());
+             final Connection connection = DriverManager.getConnection("jdbc:postgresql://127.0.0.1:"
+                     + server.port() + "/cdb?user=probe&sslmode=disable&socketTimeout=8&cancelSignalTimeout=1");
+             final Statement statement = connection.createStatement()) {
+            cdb.run("create table readings (x long, ts timestamp) timestamp(ts) partition by day");
+            cdb.run("create table target (x long)");
+            cdb.run("insert into target values (1)");
+            assertThat(cdb.run("select x from target").rowCount()).isEqualTo(1);
+            StoreFiles.recorder = new Silent() {
+                @Override
+                public void wrote(final Path file, final long position, final ByteBuffer bytes) {
+                    if (file.startsWith(root) && file.getFileName().toString().endsWith(".d")
+                            && Thread.currentThread().getName().startsWith("cdb-applier-")) {
+                        applying.countDown();
+                        try {
+                            if (!resume.await(10, TimeUnit.SECONDS)) {
+                                throw new IllegalStateException("test did not release applier");
+                            }
+                        } catch (final InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException("applier interrupted", e);
+                        }
+                    }
+                }
+            };
+            try {
+                cdb.run("insert into readings values (1, '2026-11-01T00:00:00Z'::timestamp)");
+                statement.execute("set cdb.max_lag_ms = 0");
+                final Future<String> result = client.submit(() -> {
+                    try {
+                        statement.execute(sql);
+                        return "completed";
+                    } catch (final SQLException e) {
+                        return e.getSQLState();
+                    }
+                });
+                assertThat(applying.await(5, TimeUnit.SECONDS)).isTrue();
+                final String sessionPrefix = "cdb-pg-session-" + server.port() + '-';
+                assertEventually(() -> Thread.getAllStackTraces().entrySet().stream()
+                                .filter(entry -> entry.getKey().getName().startsWith(sessionPrefix))
+                                .anyMatch(entry -> Arrays.stream(entry.getValue())
+                                        .anyMatch(frame -> frame.getMethodName().equals("awaitApplied"))),
+                        "the statement is waiting for a source commit");
+                if (close) {
+                    final long startNanos = System.nanoTime();
+                    server.close();
+                    assertThat(System.nanoTime() - startNanos).isLessThan(TimeUnit.SECONDS.toNanos(3));
+                    assertThat(result.get(2, TimeUnit.SECONDS)).startsWith("08");
+                } else {
+                    statement.cancel();
+                    assertThat(result.get(2, TimeUnit.SECONDS)).isEqualTo("57014");
+                }
+                assertThat(resume.getCount()).isEqualTo(1);
+                final CdbResult target = cdb.run("select x from target");
+                assertThat(target.rowCount()).isEqualTo(1);
+                assertThat(target.getLong(0, 0)).isEqualTo(1);
+            } finally {
+                resume.countDown();
+                StoreFiles.recorder = null;
+            }
+        }
+    }
+
+    /// Once the INSERT is committed, CancelRequest leaves its durability error and rows intact.
+    @Test
+    void pgCancellationPreservesAFailedForceAfterCommit(@TempDir final Path root) throws Exception {
+        final CountDownLatch forcing = new CountDownLatch(1);
+        final CountDownLatch failForce = new CountDownLatch(1);
+        // A minute rules out a periodic log force during the test; the durable INSERT requests one immediately.
+        try (final Cdb cdb = Cdb.open(root, new StoreOptions(60_000L));
+             final PgServer server = PgServer.start(cdb, new InetSocketAddress("127.0.0.1", 0));
+             final ExecutorService client = Executors.newSingleThreadExecutor(
+                     Thread.ofPlatform().name("test-durable-pg-client").factory());
+             final Connection connection = DriverManager.getConnection("jdbc:postgresql://127.0.0.1:"
+                     + server.port() + "/cdb?user=probe&sslmode=disable&socketTimeout=8&cancelSignalTimeout=1");
+             final Statement statement = connection.createStatement()) {
+            cdb.run("create table readings (x long, ts timestamp) timestamp(ts) partition by day");
+            statement.execute("set cdb.durable = on");
+            final Path log = root.resolve("readings").resolve(Wal.FILE);
+            final AtomicBoolean failNext = new AtomicBoolean(true);
+            StoreFiles.recorder = new Silent() {
+                @Override
+                public void forcing(final Path file) throws IOException {
+                    if (file.equals(log) && Thread.currentThread().getName().startsWith("cdb-log-force-")
+                            && failNext.getAndSet(false)) {
+                        forcing.countDown();
+                        try {
+                            if (!failForce.await(5, TimeUnit.SECONDS)) {
+                                throw new IOException("test did not release log force");
+                            }
+                        } catch (final InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new IOException("log force interrupted", e);
+                        }
+                        throw new IOException("injected log force failure");
+                    }
+                }
+            };
+            try {
+                final Future<String> result = client.submit(() -> {
+                    try {
+                        statement.executeUpdate("insert into readings values (1, '2026-11-01T00:00:00Z'::timestamp)");
+                        return "completed";
+                    } catch (final SQLException e) {
+                        return e.getSQLState();
+                    }
+                });
+                assertThat(forcing.await(5, TimeUnit.SECONDS)).as("force requested after INSERT committed").isTrue();
+                statement.cancel();
+                failForce.countDown();
+                assertThat(result.get(2, TimeUnit.SECONDS)).isEqualTo("42000");
+                final CdbResult rows = cdb.run("select x from readings");
+                assertThat(rows.rowCount()).isEqualTo(1);
+                assertThat(rows.getLong(0, 0)).isEqualTo(1);
+            } finally {
+                failForce.countDown();
+                StoreFiles.recorder = null;
+            }
+        }
+    }
+
+    /// CancelRequest stops a change waiting for a writer, while the other writer still holds the lease.
+    @ParameterizedTest
+    @CsvSource({"'insert into readings values (2, ''2026-11-01T00:00:00Z''::timestamp)'", "drop table readings"})
+    void pgCancellationStopsAWriterLeaseWait(final String sql, @TempDir final Path root) throws Exception {
+        final CountDownLatch forcing = new CountDownLatch(1);
+        final CountDownLatch resume = new CountDownLatch(1);
+        try (final Cdb cdb = Cdb.open(root);
+             final PgServer server = PgServer.start(cdb, new InetSocketAddress("127.0.0.1", 0));
+             final ExecutorService clients = Executors.newThreadPerTaskExecutor(
+                     Thread.ofPlatform().name("test-writer-lease-client-", 0).factory());
+             final Connection connection = DriverManager.getConnection("jdbc:postgresql://127.0.0.1:"
+                     + server.port() + "/cdb?user=probe&sslmode=disable&socketTimeout=8&cancelSignalTimeout=1");
+             final Statement statement = connection.createStatement()) {
+            cdb.run("create table readings (x long, ts timestamp) timestamp(ts) partition by day");
+            final Path log = root.resolve("readings").resolve(Wal.FILE);
+            StoreFiles.recorder = new Silent() {
+                @Override
+                public void forcing(final Path file) throws IOException {
+                    if (file.equals(log) && Thread.currentThread().getName().startsWith("test-writer-lease-client-")) {
+                        forcing.countDown();
+                        try {
+                            // Bounds fixture cleanup if the test cannot release the writer.
+                            if (!resume.await(10, TimeUnit.SECONDS)) {
+                                throw new IOException("test did not release writer");
+                            }
+                        } catch (final InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new IOException("writer interrupted", e);
+                        }
+                    }
+                }
+            };
+            final Future<CdbResult> holder = clients.submit(() ->
+                    cdb.run("insert into readings values (1, '2026-11-01T00:00:00Z'::timestamp)"));
+            try {
+                assertThat(forcing.await(5, TimeUnit.SECONDS)).as("first writer holds its lease during force").isTrue();
+                final Future<String> result = clients.submit(() -> {
+                    try {
+                        statement.execute(sql);
+                        return "completed";
+                    } catch (final SQLException e) {
+                        return e.getSQLState();
+                    }
+                });
+                final String prefix = "cdb-pg-session-" + server.port() + '-';
+                assertEventually(() -> Thread.getAllStackTraces().entrySet().stream()
+                                .filter(entry -> entry.getKey().getName().startsWith(prefix))
+                                .anyMatch(entry -> Arrays.stream(entry.getValue())
+                                        .anyMatch(frame -> frame.getMethodName().equals("leaseUnlessClosed"))),
+                        "the statement waits for the lease");
+                statement.cancel();
+                // The holder is still blocked, so the second statement can finish only by aborting its wait.
+                assertThat(result.get(2, TimeUnit.SECONDS)).isEqualTo("57014");
+                assertThat(holder).isNotDone();
+            } finally {
+                resume.countDown();
+                StoreFiles.recorder = null;
+            }
+            assertThat(holder.get(5, TimeUnit.SECONDS).updateCount()).isEqualTo(1);
+            final CdbResult rows = cdb.run("select x from readings");
+            assertThat(rows.rowCount()).isEqualTo(1);
+            assertThat(rows.getLong(0, 0)).isEqualTo(1);
+            assertThat(statement.executeUpdate("insert into readings values (3, '2026-11-01T00:00:01Z'::timestamp)"))
+                    .isEqualTo(1);
+        }
+    }
+
     private static TableState stateOf(final Store store, final String table) {
         for (final TableState state : store.states()) {
             if (state.key.equals(table)) {
@@ -590,7 +811,7 @@ class StoreApplyTest {
         }
 
         @Override
-        public void forcing(final Path file) {
+        public void forcing(final Path file) throws IOException {
         }
 
         @Override

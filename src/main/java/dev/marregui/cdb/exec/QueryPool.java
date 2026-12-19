@@ -470,12 +470,14 @@ public final class QueryPool implements AutoCloseable {
             waiter = Thread.currentThread();
             try {
                 while ((int) STATE.getVolatile(states, frame) != DONE && !failedAt(frame)) {
-                    if (Thread.currentThread().isInterrupted()) {
+                    // Shutdown sets the query token before it interrupts the consumer.
+                    final boolean interrupted = Thread.currentThread().isInterrupted();
+                    ctx.check();
+                    if (interrupted) {
                         fail(CONSUMER, new CdbException("cannot read query frame, interrupted waiting for it [frame="
                                 + frame + ']', -1));
                         return;
                     }
-                    ctx.check();
                     LockSupport.parkNanos(this, WAIT_NANOS);
                 }
             } catch (final RuntimeException e) {

@@ -55,7 +55,7 @@ public final class CdbResult {
             Page page;
             while ((page = cursor.next()) != null) {
                 if (cancel != null && cancel.cancelled()) {
-                    throw new CdbException("query cancelled", -1);
+                    throw CdbException.queryCancelled();
                 }
                 if (skipped < offset) {
                     final int drop = (int) Math.min(offset - skipped, page.size);

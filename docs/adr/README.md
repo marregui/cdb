@@ -10,7 +10,7 @@ record takes the next number.
 | [0001](0001-cdb-comandos-own-database.md) | 2026-11-14 | cdb, comando's own database |
 | [0002](0002-cdb-write-ahead-log.md) | 2026-11-15 | cdb commits through a write-ahead log |
 | [0003](0003-cdb-applies-commits-from-its-log.md) | 2026-11-15 | cdb applies commits from its log, on a thread of its own |
-| [0004](0004-cdb-threads.md) | 2026-11-15 | cdb's threads: one owner per kind of work, virtual for sockets, platform for file work |
+| [0004](0004-cdb-threads.md) | 2026-11-15 | cdb's threads: one owner per kind of work. The 2026-12-19 amendment chooses platform threads for PostgreSQL connections. |
 | [0005](0005-cdb-parallel-queries.md) | 2026-11-16 | cdb runs a query's scan-based operators over frames on a shared pool, merged in frame order |
 | [0006](0006-cdb-timed-log-force.md) | 2026-11-16 | cdb's timed log force: an opt-in bound on what a power cut loses, with a per-request durable flag |
 | [0007](0007-cdb-heap-reduction.md) | 2026-11-16 | cdb holds less on the heap |

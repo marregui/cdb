@@ -326,12 +326,18 @@ final class Binder {
         return call(c.name(), args, c.pos());
     }
 
-    /** The argument of {@code function} that takes a timestamp, -1 when none does. */
+    /**
+     * The argument of {@code function} that takes a timestamp, -1 when none does. For {@code dateadd}, {@code datediff}
+     * and {@code to_str}, whose earlier arguments are a unit or a pattern, also -1 when the call is too short to have
+     * it, so that the signature check refuses the short call rather than the conversion of its unit or pattern; for the
+     * others the index may lie past a short call's arguments, and the caller skips the conversion then.
+     */
     private static int timestampArg(final String function, final int arity) {
         return switch (function) {
-            case "dateadd", "datediff" -> arity - 1;
+            case "dateadd", "datediff" -> arity == 3 ? 2 : -1;
             case "timestamp_floor", "date_trunc" -> 1;
-            case "to_str", "hour" -> 0;
+            case "to_str" -> arity == 2 ? 0 : -1;
+            case "hour" -> 0;
             default -> -1;
         };
     }

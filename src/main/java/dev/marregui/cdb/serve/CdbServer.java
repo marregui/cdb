@@ -17,12 +17,15 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -63,7 +66,8 @@ import dev.marregui.cdb.store.Store;
  * {@code localhost} or {@code [::1]} with the server's port is answered 403, so a page that renamed its host to the
  * loopback address reaches nothing; a request with an {@code Origin}, which only a browser sends, is answered 403
  * wherever the server is bound. Each refusal keeps the endpoint's JSON error shape. A query runs at most
- * {@link Limits#QUERY_DEADLINE_MILLIS}, then is cancelled and answered 408; a query result over {@link Limits#MAX_ROWS}
+ * {@link Limits#QUERY_DEADLINE_MILLIS}, then is cancelled by a platform scheduler and answered 408. A query
+ * result over {@link Limits#MAX_ROWS}
  * rows, however many {@code limit} asked for, is answered 400 rather than cut short; the {@code /write} bodies being
  * read and written at once hold at most {@link Limits#BODY_BUDGET_BYTES}, and a body that cannot get its share within
  * {@link Limits#BODY_WAIT_MILLIS} is answered 503. A log line names a request by its path, never by its query. A
@@ -185,22 +189,25 @@ public final class CdbServer implements AutoCloseable {
     /** Serves {@code backend} to a client with one of {@code secrets} (any client when null) within {@code bounds}. */
     static CdbServer start(final Backend backend, final InetSocketAddress address, final Secrets secrets,
             final Bounds bounds) {
-        final Admission admission = new Admission();
         final CommitQueue commits = new CommitQueue(backend::appender);
         final BodyBuffers bodies = new BodyBuffers();
         // fair, so a large body waiting for its share is not passed over by smaller ones until its wait runs out
         final Semaphore budget = new Semaphore(Math.toIntExact(bounds.bodyBudgetBytes()), true);
         HttpServer server = null;
+        Admission admission = null;
         try {
             server = HttpServer.create(address, 0);
             final InetSocketAddress bound = server.getAddress();
+            final Admission requests = new Admission(bound.getPort());
+            admission = requests;
             final Gate gate = new Gate(secrets, bound.getAddress().isLoopbackAddress(), bound.getPort());
-            server.setExecutor(admission);
+            server.setExecutor(requests);
             server.createContext("/exec",
-                    exchange -> handle(exchange, gate, role -> exec(backend, admission, bounds, role, exchange)));
+                    exchange -> handle(exchange, gate, role -> exec(backend, requests, bounds, role, exchange)));
             server.createContext("/write",
                     exchange -> handle(exchange, gate,
                             role -> write(backend, commits, bodies, budget, bounds, role, exchange)));
+            requests.deadlines.prestartCoreThread();
             server.start();
             LOG.log(Level.INFO, "serving cdb [address=" + server.getAddress() + ']');
             return new CdbServer(server, admission, commits, bodies);
@@ -219,7 +226,9 @@ public final class CdbServer implements AutoCloseable {
                 server.stop(0);
             }
         } finally {
-            admission.close();
+            if (admission != null) {
+                admission.close();
+            }
         }
     }
 
@@ -350,7 +359,7 @@ public final class CdbServer implements AutoCloseable {
         try {
             rows = backend.run(query, offset(limit), maxRows, ReadLag.parse("max_lag_ms", lag), cancel);
         } catch (final CdbException e) {
-            if (cancel.cancelled()) {
+            if (e.isCancellation()) {
                 cancelled(exchange, query, bounds, startNanos);
             } else {
                 send(exchange, 400, JsonWriter.error(query, e.getMessage(), e.position()));
@@ -844,9 +853,18 @@ public final class CdbServer implements AutoCloseable {
         /** Not measured: queries of the corpus answer in milliseconds; five seconds outlasts any of them. */
         private static final long DRAIN_MILLIS = 5_000L;
 
+        private final ScheduledThreadPoolExecutor deadlines;
         private final Semaphore permits = new Semaphore(MAX_REQUESTS);
+        private final Set<CdbCancel> queries = ConcurrentHashMap.newKeySet();
         private final ExecutorService threads =
                 Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("cdb-http-", 0).factory());
+
+        private Admission(final int port) {
+            deadlines = new ScheduledThreadPoolExecutor(1,
+                    Thread.ofPlatform().daemon().name("cdb-http-deadline-" + port).factory());
+            deadlines.setRemoveOnCancelPolicy(true);
+            deadlines.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+        }
 
         @Override
         public void execute(final Runnable exchange) {
@@ -870,39 +888,47 @@ public final class CdbServer implements AutoCloseable {
 
         /**
          * Cancels {@code cancel} once {@code deadlineMillis} pass, unless the returned action, the query's end, runs
-         * first. A virtual thread waits for either; a request runs one query, so the watches are bounded by the
-         * requests' permits. Once the server is closing, the query is cancelled at once rather than run past the close.
+         * first. One platform scheduler sets the flag even if queries occupy every carrier. Each admitted request
+         * schedules at most one deadline. Registration precedes scheduling so close can cancel every active query:
+         * a registration after scheduler shutdown is rejected and cancels its own query.
          */
         Runnable watch(final CdbCancel cancel, final long deadlineMillis) {
-            final CountDownLatch ended = new CountDownLatch(1);
+            queries.add(cancel);
+            final ScheduledFuture<?> deadline;
             try {
-                threads.execute(() -> {
-                    Thread.currentThread().setName("cdb-http-deadline");
-                    try {
-                        if (!ended.await(deadlineMillis, TimeUnit.MILLISECONDS)) {
-                            cancel.cancel();
-                        }
-                    } catch (final InterruptedException _) {
-                        // the close stops the watch; its request ends with the close
-                        Thread.currentThread().interrupt();
-                    }
-                });
-            } catch (final RejectedExecutionException _) {
+                deadline = deadlines.schedule(cancel::cancel, deadlineMillis, TimeUnit.MILLISECONDS);
+            } catch (final RuntimeException | Error e) {
                 cancel.cancel();
+                queries.remove(cancel);
+                if (!(e instanceof RejectedExecutionException)) {
+                    throw e;
+                }
+                return () -> { };
             }
-            return ended::countDown;
+            return () -> {
+                deadline.cancel(false);
+                queries.remove(cancel);
+            };
         }
 
         void close() {
             threads.shutdown();
+            deadlines.shutdown();
+            queries.forEach(CdbCancel::cancel);
+            final long drainNanos = TimeUnit.MILLISECONDS.toNanos(DRAIN_MILLIS);
+            final long startNanos = System.nanoTime();
             try {
-                if (!threads.awaitTermination(DRAIN_MILLIS, TimeUnit.MILLISECONDS)) {
+                final boolean drained = threads.awaitTermination(drainNanos, TimeUnit.NANOSECONDS);
+                final boolean stopped = deadlines.awaitTermination(
+                        Math.max(0L, drainNanos - (System.nanoTime() - startNanos)), TimeUnit.NANOSECONDS);
+                if (!drained || !stopped) {
                     LOG.log(Level.WARNING, "requests still running at close [waitedMillis=" + DRAIN_MILLIS + ']');
-                    threads.shutdownNow();
                 }
             } catch (final InterruptedException _) {
-                threads.shutdownNow();
                 Thread.currentThread().interrupt();
+            } finally {
+                threads.shutdownNow();
+                deadlines.shutdownNow();
             }
         }
     }

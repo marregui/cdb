@@ -52,6 +52,10 @@ final class PgSession {
     private static final int SSL_REQUEST = 80_877_103;
     private static final int GSSENC_REQUEST = 80_877_104;
     private static final int CANCEL_REQUEST = 80_877_102;
+    /** Length and request code, the whole packet for SSL or GSSENC negotiation. */
+    private static final int STARTUP_HEADER_BYTES = 2 * Integer.BYTES;
+    /** Length, request code, process id and secret key, each four bytes. */
+    private static final int CANCEL_REQUEST_BYTES = 4 * Integer.BYTES;
     /** A startup packet holds a few parameters; PostgreSQL refuses one over 10,000 bytes. */
     private static final int MAX_STARTUP_BYTES = 10_000;
     /** PostgreSQL's {@code AuthenticationCleartextPassword} request code. */
@@ -156,18 +160,32 @@ final class PgSession {
 
     /**
      * Reads the startup packet and greets the client: true when the session goes on to {@link #run()}, false when
-     * it ends here (a cancel request, a refused packet).
+     * it ends here (a cancel request, a refused packet). At capacity, {@code cancelOnly} accepts a cancel request
+     * and replies {@code N} to SSL or GSSENC negotiation. Any other startup packet ends the connection.
      */
-    boolean startup() throws IOException {
+    boolean startup(final boolean cancelOnly) throws IOException {
         while (true) {
             final int length = in.readInt();
-            if (length < 8 || length > MAX_STARTUP_BYTES) {
+            if (cancelOnly && length != STARTUP_HEADER_BYTES && length != CANCEL_REQUEST_BYTES) {
+                return false;
+            }
+            if (length < STARTUP_HEADER_BYTES || length > MAX_STARTUP_BYTES) {
                 fatal(PROTOCOL_VIOLATION, "refuse startup packet [length=" + length + ", limit=" + MAX_STARTUP_BYTES
                         + ']');
                 return false;
             }
             final int code = in.readInt();
-            final ByteBuffer body = ByteBuffer.wrap(read(length - 8));
+            if (cancelOnly) {
+                final boolean allowed = switch (code) {
+                    case SSL_REQUEST, GSSENC_REQUEST -> length == STARTUP_HEADER_BYTES;
+                    case CANCEL_REQUEST -> length == CANCEL_REQUEST_BYTES;
+                    default -> false;
+                };
+                if (!allowed) {
+                    return false;
+                }
+            }
+            final ByteBuffer body = ByteBuffer.wrap(read(length - STARTUP_HEADER_BYTES));
             switch (code) {
                 case SSL_REQUEST, GSSENC_REQUEST -> {
                     out.int8('N').flush();
@@ -269,23 +287,23 @@ final class PgSession {
     }
 
     private void query(final String sql) throws IOException {
-        final List<String> parts = PgSql.split(sql);
+        final List<PgSql.Located> parts = PgSql.statements(sql);
         if (parts.isEmpty()) {
             out.begin('I').end();
         }
-        for (final String part : parts) {
+        for (final PgSql.Located part : parts) {
             try {
-                simple(part);
+                simple(part.sql());
             } catch (final Refused e) {
                 error(e.code, e.getMessage(), -1);
                 break;
             } catch (final CdbException e) {
-                error(SYNTAX_ERROR, e.getMessage(), e.position());
+                error(SYNTAX_ERROR, e.getMessage(), part.offset(e.position()));
                 break;
             } catch (final RuntimeException e) {
                 // the statement's text stays out of the log: it may carry data or a secret
                 LOG.log(Level.WARNING, "could not run statement [process=" + processId + ", statement="
-                        + PgSql.keyword(part) + ']', e);
+                        + PgSql.keyword(part.sql()) + ']', e);
                 error(INTERNAL_ERROR, "could not run statement [error=" + e + ']', -1);
                 break;
             }
@@ -338,7 +356,7 @@ final class PgSession {
             result = maxLagMillis == null ? cdb.run(sql, 0L, policy.maxRows(), cancel)
                     : cdb.run(sql, policy.maxRows(), maxLagMillis, cancel);
         } catch (final CdbException e) {
-            if (cancel.cancelled()) {
+            if (e.isCancellation()) {
                 final long ranMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
                 throw ranMillis >= policy.deadlineMillis()
                         ? new Refused(QUERY_CANCELED, "cancel statement past its deadline [deadlineMillis="
@@ -395,7 +413,8 @@ final class PgSession {
             literals[i] = PgTypes.literal(oid, format(formats, i), value);
         }
         final short[] results = shorts(body);
-        final String sql = statement.local() == null ? PgSql.bind(statement.sql(), literals) : statement.sql();
+        final PgSql.Located sql = statement.local() == null ? PgSql.bound(statement.sql(), literals)
+                : PgSql.Located.of(statement.sql());
         admit(portals, portal, "portal");
         portals.put(portal, new Portal(statement, sql, results));
         out.begin('2').end();
@@ -430,7 +449,15 @@ final class PgSession {
         if (portal.statement.local() != null) {
             localDescription(portal.statement.local(), portal.formats);
         } else {
-            description(portal.result != null ? portal.result : cdb.describe(portal.sql), portal.formats);
+            description(portal.result != null ? portal.result : describe(portal.sql), portal.formats);
+        }
+    }
+
+    private CdbResult describe(final PgSql.Located sql) {
+        try {
+            return cdb.describe(sql.sql());
+        } catch (final CdbException e) {
+            throw located(e, sql);
         }
     }
 
@@ -442,9 +469,11 @@ final class PgSession {
         for (int i = 0; i < oids.length; i++) {
             typed[i] = PgTypes.placeholder(oids[i]);
         }
+        final PgSql.Located sql = PgSql.bound(statement.sql(), typed);
         try {
-            return cdb.describe(PgSql.bind(statement.sql(), typed));
-        } catch (final CdbException first) {
+            return cdb.describe(sql.sql());
+        } catch (final CdbException e) {
+            final CdbException first = located(e, sql);
             boolean other = false;
             for (int i = 0; i < oids.length; i++) {
                 if (oids[i] == PgTypes.UNSPECIFIED) {
@@ -456,7 +485,7 @@ final class PgSession {
                 throw first;
             }
             try {
-                return cdb.describe(PgSql.bind(statement.sql(), typed));
+                return cdb.describe(PgSql.bound(statement.sql(), typed).sql());
             } catch (final CdbException _) {
                 throw first;
             }
@@ -475,12 +504,16 @@ final class PgSession {
             return;
         }
         if (portal.result == null) {
-            allow(portal.sql);
-            portal.result = runQuery(portal.sql);
+            allow(portal.sql.sql());
+            try {
+                portal.result = runQuery(portal.sql.sql());
+            } catch (final CdbException e) {
+                throw located(e, portal.sql);
+            }
         }
         final CdbResult result = portal.result;
         if (!isQuery(result)) {
-            complete(tag(portal.sql, result));
+            complete(tag(portal.sql.sql(), result));
             return;
         }
         final int end = maxRows > 0 ? (int) Math.min(result.rowCount(), (long) portal.next + maxRows)
@@ -589,6 +622,8 @@ final class PgSession {
         }
     }
 
+    // `position` is an offset in characters (code points) in the text the client sent (its query, or its parsed
+    // statement), -1 for none; the P field counts from 1
     private void error(final String code, final String message, final int position) throws IOException {
         if (transaction != 'I') {
             transaction = 'E';
@@ -621,6 +656,11 @@ final class PgSession {
             throw new CdbException("refuse " + what + " over the limit [name=" + name + ", limit=" + MAX_PREPARED
                     + ']', -1);
         }
+    }
+
+    // cdb's failure with its position moved from the bound text it ran to the statement the client parsed
+    private static CdbException located(final CdbException e, final PgSql.Located sql) {
+        return new CdbException(e.getMessage(), sql.offset(e.position()), e);
     }
 
     private static boolean isQuery(final CdbResult result) {
@@ -731,16 +771,19 @@ final class PgSession {
         }
     }
 
-    /** A bound statement: the SQL cdb runs, the result formats asked, and, once run, its rows and the next to send. */
+    /**
+     * A bound statement: the SQL cdb runs, located in the parsed one, the result formats asked, and, once run, its
+     * rows and the next to send.
+     */
     private static final class Portal {
 
         private final short[] formats;
-        private final String sql;
+        private final PgSql.Located sql;
         private final Prepared statement;
         private int next;
         private CdbResult result;
 
-        Portal(final Prepared statement, final String sql, final short[] formats) {
+        Portal(final Prepared statement, final PgSql.Located sql, final short[] formats) {
             this.statement = statement;
             this.sql = sql;
             this.formats = formats;

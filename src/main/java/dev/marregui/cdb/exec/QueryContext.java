@@ -20,7 +20,7 @@ public record QueryContext(CdbCancel cancel, QueryPool pool) {
     /** Throws the drain's own "query cancelled" failure once the cancel is cancelled. */
     public void check() {
         if (cancel != null && cancel.cancelled()) {
-            throw new CdbException("query cancelled", -1);
+            throw CdbException.queryCancelled();
         }
     }
 }

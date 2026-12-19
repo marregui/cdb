@@ -211,8 +211,14 @@ table. One force then pays for many writers. Tables commit in parallel.
 ## 5. Readers, writers and threads
 
 A reader holds its snapshot and never blocks a writer. It waits only when it asks for rows fresher than
-the applier has published, and then at most 10 s. The read-lag settings are in
+the applier has published, and then at most 10 s. A cancellation can end that wait early, including a wait for
+source rows within a change statement. The read-lag settings are in
 [cdb §6.1](../cdb.md#61-two-dials-how-safe-how-fresh).
+
+A change waiting for a table's writer lease checks the statement's token at intervals of at most 50 ms while
+waiting on the lease condition. Its source queries also check the token. INSERT checks it between source pages and
+immediately before commit, releasing its writer and discarding staged rows if cancelled. A commit already in
+progress and its subsequent durability wait report their own outcomes.
 
 A writer takes locks in one fixed order, so two writers cannot deadlock:
 
@@ -228,10 +234,10 @@ A writer takes locks in one fixed order, so two writers cannot deadlock:
 | `cdb-query-<n>` | platform | Runs the frames of parallel queries. |
 | `cdb-log-force-<root>` | platform | Forces the log on a timer, when that option is on. |
 | `cdb-http-<n>` | virtual | One per HTTP request. |
-| `cdb-http-deadline` | virtual | Cancels an HTTP request's query at its deadline. |
-| `cdb-pg-accept-<port>` | virtual | Accepts PostgreSQL connections. |
-| `cdb-pg-session-<id>` | virtual | One per PostgreSQL connection. |
-| `cdb-pg-startup-<id>`, `cdb-pg-deadline-<id>` | virtual | Watch a connection's startup and a query's deadline. |
+| `cdb-http-deadline-<port>` | platform | One scheduler for HTTP statement deadlines. |
+| `cdb-pg-accept-<port>` | platform | Accepts PostgreSQL connections. |
+| `cdb-pg-session-<port>-<n>` | platform | One per admitted PostgreSQL connection, up to 64 plus four cancel-only connections per listener. |
+| `cdb-pg-deadline-<port>` | platform | One scheduler for PostgreSQL startup and statement deadlines. |
 | `cdb-serve-shutdown` | platform | The shutdown hook of `CdbServe`: holds the exit until the store has closed. |
 
 In cdb's own code, only `CdbServe`, `CdbServer`, `PgServer`, `Applier`, `QueryPool` and `LogForcer` create threads.
@@ -252,7 +258,8 @@ doors:
 | `PgServer` | A subset of the PostgreSQL wire protocol 3.0, with `--pg-port` |
 
 `Limits`, `CdbServer` and `PgServer` hold the bounds a request meets; their values are in
-[cdb §9](../cdb.md#9-limits). `PgServer` also gives a new connection 10 s to finish its startup. With
+[cdb §9](../cdb.md#9-limits). `PgServer` gives a new connection 10 s to finish its startup. At capacity, up to four
+more connections may send a cancel request within one second each, including any preceding SSL or GSSENC negotiation. With
 `--auth-dir`, `Secrets` reads two files there, `secret` and `secret.readonly`; `Role` is `OWNER`, `READ_ONLY` or
 `NONE`. `Access` lets a read-only caller run queries, `SHOW` and `EXPLAIN` only. Ports, flags and the folder
 layout are in [cdb](../cdb.md). The reasons are in [ADR 0012](../adr/0012-cdb-destructive-sql-explain-and-access.md).

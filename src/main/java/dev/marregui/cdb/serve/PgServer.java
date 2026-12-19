@@ -11,15 +11,20 @@ import java.net.Socket;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.security.SecureRandom;
+import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+
+import org.jetbrains.annotations.TestOnly;
 
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbCancel;
@@ -27,15 +32,19 @@ import dev.marregui.cdb.CdbException;
 
 /**
  * cdb over the PostgreSQL wire (protocol 3.0), with session behaviour defined by {@link PgSession}.
- * Each connection runs on a virtual thread
- * of its own; past {@link #MAX_CONNECTIONS} open at once, a new connection is closed unanswered. A connection that
- * has not ended its startup, its startup packet and password, within {@link #STARTUP_TIMEOUT_MILLIS} of its start,
- * however it spreads the bytes, or sends nothing for {@link #IDLE_TIMEOUT_MILLIS} once started, is closed and its
- * place freed. A cancel request naming a started session's process id and secret key cancels the statement that
+ * The listener, each admitted connection and one scheduler for startup and statement deadlines use platform
+ * threads. They can accept and cancel queries while virtual-thread carriers are busy. Once all
+ * {@link #MAX_CONNECTIONS} connection permits are in use, up to {@link #MAX_CANCEL_CONNECTIONS} extra connections
+ * can each send a cancel request within {@link #CANCEL_STARTUP_TIMEOUT_MILLIS}, including any preceding SSL or
+ * GSSENC negotiation. A connection that has not finished sending its startup packet and password within
+ * {@link #STARTUP_TIMEOUT_MILLIS}, however it spreads the bytes, or sends nothing for
+ * {@link #IDLE_TIMEOUT_MILLIS} once started, is closed and its place freed. A cancel request naming a started
+ * session's process id and secret key cancels the statement that
  * session runs, as PostgreSQL's does. Served with {@link Secrets}, a client's password is the owner's or the
  * read-only secret, else it is refused; served without, any client is the owner. A query is cancelled at
- * {@link Limits#QUERY_DEADLINE_MILLIS} (a change takes no cancel and runs to its end) and a result refused past
- * {@link Limits#MAX_ROWS} rows. Started and stopped by its owner, beside {@link CdbServer}; one per Cdb.
+ * {@link Limits#QUERY_DEADLINE_MILLIS}. The same deadline can stop a change reading its sources before commit.
+ * A result is refused past {@link Limits#MAX_ROWS} rows. Started and stopped by its owner, beside {@link CdbServer};
+ * one per Cdb.
  */
 public final class PgServer implements AutoCloseable {
 
@@ -49,24 +58,36 @@ public final class PgServer implements AutoCloseable {
     /** QuestDB's {@code pg.net.connection.timeout} default: a started connection silent this long is closed. */
     static final int IDLE_TIMEOUT_MILLIS = 300_000;
     private static final System.Logger LOG = System.getLogger(PgServer.class.getName());
+    /** A small reserve for overlapping cancels and silent clients without admitting another regular session. */
+    private static final int MAX_CANCEL_CONNECTIONS = 4;
+    /** A cancel and any preceding negotiation take a few short packets. Allow one second before freeing its slot. */
+    private static final int CANCEL_STARTUP_TIMEOUT_MILLIS = 1_000;
     /** Not measured: a query of the corpus runs in milliseconds; five seconds outlasts any of them. */
     private static final long DRAIN_MILLIS = 5_000L;
 
+    private final ExecutorService acceptor;
+    // At saturation use the cancel-only reserve. Close further arrivals unanswered when that reserve is full.
+    private final Semaphore cancelPermits = new Semaphore(MAX_CANCEL_CONNECTIONS);
     private final Cdb cdb;
+    private final ExecutorService connections;
+    private final ScheduledThreadPoolExecutor deadlines;
     private final int idleTimeoutMillis;
     // the secret key of each session's BackendKeyData, which a cancel request must repeat
     private final SecureRandom keys = new SecureRandom();
     // the started sessions by process id: added and removed by each session's thread, read by a cancel request's
     private final ConcurrentHashMap<Integer, PgSession> live = new ConcurrentHashMap<>();
-    private final Set<Socket> open = ConcurrentHashMap.newKeySet();
+    // Admission and the close transition use this monitor so no connection can escape the shutdown sweep.
+    private final Set<Socket> open = new HashSet<>();
     private final Semaphore permits = new Semaphore(MAX_CONNECTIONS);
     private final PgSession.Policy policy;
     private final int port;
+    private final Set<CdbCancel> queries = ConcurrentHashMap.newKeySet();
     private final AtomicInteger sessions = new AtomicInteger();
     private final ServerSocket socket;
     private final int startupTimeoutMillis;
-    private final ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor();
-    // written by the owner's close, read by the accepting thread to tell a close from a failure
+    // Consecutive thread allocation failures, counted only by the listener.
+    private long failedAdmissions;
+    // Written by close, read by the listener, connection admission and statement deadline registration.
     private volatile boolean closed;
 
     private PgServer(
@@ -74,13 +95,24 @@ public final class PgServer implements AutoCloseable {
             final ServerSocket socket,
             final int startupTimeoutMillis,
             final int idleTimeoutMillis,
-            final PgSession.Policy policy) {
+            final PgSession.Policy policy,
+            final ThreadFactory connectionFactory) {
         this.cdb = cdb;
         this.socket = socket;
         this.port = socket.getLocalPort();
         this.startupTimeoutMillis = startupTimeoutMillis;
         this.idleTimeoutMillis = idleTimeoutMillis;
         this.policy = policy;
+        acceptor = Executors.newThreadPerTaskExecutor(Thread.ofPlatform().daemon()
+                .name("cdb-pg-accept-" + port).factory());
+        final ThreadFactory factory = connectionFactory == null
+                ? Thread.ofPlatform().daemon().name("cdb-pg-session-" + port + '-', 1).factory()
+                : connectionFactory;
+        connections = Executors.newThreadPerTaskExecutor(factory);
+        deadlines = new ScheduledThreadPoolExecutor(1,
+                Thread.ofPlatform().daemon().name("cdb-pg-deadline-" + port).factory());
+        deadlines.setRemoveOnCancelPolicy(true);
+        deadlines.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
     }
 
     /** Serves {@code cdb} on {@code address} until {@link #close()}, to any client, as the owner. */
@@ -106,23 +138,52 @@ public final class PgServer implements AutoCloseable {
             final int idleTimeoutMillis,
             final long deadlineMillis,
             final int maxRows) {
-        final PgSession.Policy policy = new PgSession.Policy(secrets, deadlineMillis, maxRows);
         final ServerSocket socket;
         try {
             socket = new ServerSocket();
             try {
                 socket.setReuseAddress(true);
                 socket.bind(address);
-            } catch (final IOException | RuntimeException e) {
-                socket.close();
+            } catch (final IOException | RuntimeException | Error e) {
+                closeListener(socket);
                 throw e;
             }
         } catch (final IOException e) {
             throw new CdbException("could not serve cdb over pg wire [address=" + address + ']', e);
         }
-        final PgServer server = new PgServer(cdb, socket, startupTimeoutMillis, idleTimeoutMillis, policy);
+        return startBound(cdb, socket, secrets, startupTimeoutMillis, idleTimeoutMillis, deadlineMillis, maxRows, null);
+    }
+
+    /** Takes ownership of a bound socket and lets tests control connection thread creation. */
+    @TestOnly
+    static PgServer start(
+            final Cdb cdb,
+            final ServerSocket socket,
+            final ThreadFactory connectionFactory) {
+        return startBound(cdb, socket, null, STARTUP_TIMEOUT_MILLIS, IDLE_TIMEOUT_MILLIS, Limits.QUERY_DEADLINE_MILLIS,
+                Limits.MAX_ROWS, connectionFactory);
+    }
+
+    private static PgServer startBound(
+            final Cdb cdb,
+            final ServerSocket socket,
+            final Secrets secrets,
+            final int startupTimeoutMillis,
+            final int idleTimeoutMillis,
+            final long deadlineMillis,
+            final int maxRows,
+            final ThreadFactory connectionFactory) {
+        final PgServer server;
         try {
-            server.threads.execute(server::accept);
+            final PgSession.Policy policy = new PgSession.Policy(secrets, deadlineMillis, maxRows);
+            server = new PgServer(cdb, socket, startupTimeoutMillis, idleTimeoutMillis, policy, connectionFactory);
+        } catch (final RuntimeException | Error e) {
+            closeListener(socket);
+            throw e;
+        }
+        try {
+            server.deadlines.prestartCoreThread();
+            server.acceptor.execute(server::accept);
         } catch (final RuntimeException | Error e) {
             server.close();
             throw e;
@@ -139,93 +200,153 @@ public final class PgServer implements AutoCloseable {
     /** Stops serving; idempotent. Open connections are closed; their threads get a bounded time to end. */
     @Override
     public synchronized void close() {
-        if (closed) {
-            return;
+        final Socket[] closing;
+        synchronized (open) {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            closing = open.toArray(Socket[]::new);
         }
-        closed = true;
-        try {
-            socket.close();
-        } catch (final IOException e) {
-            LOG.log(Level.WARNING, "could not close the pg listener [port=" + port + ']', e);
-        }
-        for (final Socket connection : open) {
+        closeListener(socket);
+        acceptor.shutdown();
+        connections.shutdown();
+        deadlines.shutdown();
+        queries.forEach(CdbCancel::cancel);
+        for (final Socket connection : closing) {
             quietly(connection);
         }
-        threads.shutdown();
+        final long drainNanos = TimeUnit.MILLISECONDS.toNanos(DRAIN_MILLIS);
+        final long startNanos = System.nanoTime();
         try {
-            if (!threads.awaitTermination(DRAIN_MILLIS, TimeUnit.MILLISECONDS)) {
-                LOG.log(Level.WARNING, "pg sessions still running at close [waitedMillis=" + DRAIN_MILLIS + ']');
-                threads.shutdownNow();
+            final boolean accepted = acceptor.awaitTermination(drainNanos, TimeUnit.NANOSECONDS);
+            final boolean drained = connections.awaitTermination(
+                    Math.max(0L, drainNanos - (System.nanoTime() - startNanos)), TimeUnit.NANOSECONDS);
+            final boolean stopped = deadlines.awaitTermination(
+                    Math.max(0L, drainNanos - (System.nanoTime() - startNanos)), TimeUnit.NANOSECONDS);
+            if (!accepted || !drained || !stopped) {
+                LOG.log(Level.WARNING, "pg threads still running at close [port=" + port
+                        + ", waitedMillis=" + DRAIN_MILLIS + ']');
             }
         } catch (final InterruptedException _) {
-            threads.shutdownNow();
             Thread.currentThread().interrupt();
+        } finally {
+            acceptor.shutdownNow();
+            connections.shutdownNow();
+            deadlines.shutdownNow();
         }
         LOG.log(Level.INFO, "stopped serving cdb over pg wire [port=" + port + ']');
     }
 
     private void accept() {
-        Thread.currentThread().setName("cdb-pg-accept-" + port);
-        while (!closed) {
-            final Socket connection;
-            try {
-                connection = socket.accept();
-            } catch (final IOException e) {
-                if (!closed) {
-                    LOG.log(Level.WARNING, "stopped accepting pg connections [port=" + port + ']', e);
+        try {
+            while (!closed) {
+                final Socket connection;
+                try {
+                    connection = socket.accept();
+                } catch (final IOException e) {
+                    if (!closed) {
+                        LOG.log(Level.WARNING, "stopped accepting pg connections [port=" + port + ']', e);
+                    }
+                    return;
                 }
-                return;
+                try {
+                    admit(connection);
+                } catch (final RuntimeException | Error e) {
+                    closeListener(socket);
+                    LOG.log(Level.ERROR, "stopped accepting pg connections after admission failed [port=" + port + ']',
+                            e);
+                    return;
+                }
             }
-            admit(connection);
+        } finally {
+            if (failedAdmissions > 1L) {
+                LOG.log(Level.INFO, "ended pg admission after thread allocation failures [port=" + port
+                        + ", suppressed=" + (failedAdmissions - 1L) + ']');
+            }
         }
     }
 
     // the permit is taken before the connection's thread exists and released when the thread ends, on every path
     private void admit(final Socket connection) {
-        if (!permits.tryAcquire()) {
-            LOG.log(Level.DEBUG, "refuse pg connection over the limit [limit=" + MAX_CONNECTIONS + ']');
+        final Semaphore admission;
+        if (permits.tryAcquire()) {
+            admission = permits;
+        } else if (cancelPermits.tryAcquire()) {
+            admission = cancelPermits;
+        } else {
+            LOG.log(Level.DEBUG, "refuse pg connection over the limit [sessionLimit=" + MAX_CONNECTIONS
+                    + ", cancelLimit=" + MAX_CANCEL_CONNECTIONS + ']');
             quietly(connection);
             return;
         }
-        final int id = sessions.incrementAndGet();
+        boolean submitted = false;
         try {
-            open.add(connection);
-            threads.execute(() -> {
-                try {
-                    serve(connection, id);
-                } finally {
-                    open.remove(connection);
-                    quietly(connection);
-                    permits.release();
+            synchronized (open) {
+                if (!closed) {
+                    open.add(connection);
                 }
-            });
+            }
+            if (closed) {
+                return;
+            }
+            final int id = sessions.incrementAndGet();
+            final Runnable task = () -> {
+                try {
+                    serve(connection, id, admission == cancelPermits);
+                } finally {
+                    release(connection, admission);
+                }
+            };
+            try {
+                connections.execute(task);
+            } catch (final OutOfMemoryError e) {
+                if (failedAdmissions++ == 0L) {
+                    LOG.log(Level.WARNING, "could not start pg connection thread [port=" + port + ']', e);
+                }
+                return;
+            }
+            submitted = true;
+            if (failedAdmissions != 0L) {
+                final long suppressed = failedAdmissions - 1L;
+                failedAdmissions = 0L;
+                LOG.log(Level.INFO, "resumed admitting pg connections [port=" + port + ", suppressed="
+                        + suppressed + ']');
+            }
         } catch (final RejectedExecutionException e) {
-            open.remove(connection);
-            quietly(connection);
-            permits.release();
             if (!closed) {
                 throw e;
             }
-        } catch (final RuntimeException | Error e) {
-            open.remove(connection);
-            quietly(connection);
-            permits.release();
-            throw e;
+        } finally {
+            if (!submitted) {
+                release(connection, admission);
+            }
         }
     }
 
-    private void serve(final Socket connection, final int id) {
-        Thread.currentThread().setName("cdb-pg-session-" + id);
+    private void release(final Socket connection, final Semaphore admission) {
+        try {
+            quietly(connection);
+        } finally {
+            synchronized (open) {
+                open.remove(connection);
+            }
+            admission.release();
+        }
+    }
+
+    private void serve(final Socket connection, final int id, final boolean cancelOnly) {
+        final int timeoutMillis = cancelOnly ? CANCEL_STARTUP_TIMEOUT_MILLIS : startupTimeoutMillis;
         try {
             connection.setTcpNoDelay(true);
-            connection.setSoTimeout(startupTimeoutMillis);
+            connection.setSoTimeout(timeoutMillis);
             final DataInputStream in = new DataInputStream(new BufferedInputStream(connection.getInputStream()));
             final PgSession session = new PgSession(cdb, in, new PgOutput(connection.getOutputStream()), id,
-                    keys.nextInt(), policy, this::cancel, cancel -> watch(id, cancel));
-            final Runnable started = startupDeadline(connection, id);
+                    cancelOnly ? 0 : keys.nextInt(), policy, this::cancel, this::watch);
+            final Runnable started = startupDeadline(connection, id, timeoutMillis);
             final boolean isStarted;
             try {
-                isStarted = session.startup();
+                isStarted = session.startup(cancelOnly);
             } finally {
                 started.run();
             }
@@ -240,7 +361,7 @@ public final class PgServer implements AutoCloseable {
             }
         } catch (final SocketTimeoutException _) {
             LOG.log(Level.DEBUG, () -> "close silent pg connection [session=" + id + ", startupTimeoutMillis="
-                    + startupTimeoutMillis + ", idleTimeoutMillis=" + idleTimeoutMillis + ']');
+                    + timeoutMillis + ", idleTimeoutMillis=" + idleTimeoutMillis + ']');
         } catch (final SocketException | EOFException e) {
             LOG.log(Level.DEBUG, () -> "pg connection ended [session=" + id + ", reason=" + e.getMessage() + ']');
         } catch (final IOException e) {
@@ -257,53 +378,54 @@ public final class PgServer implements AutoCloseable {
         }
     }
 
-    // a statement's deadline: a virtual thread waits for the statement to end and cancels it when the deadline comes
-    // first; a session runs one statement at a time, so the watches are bounded by the connections' permits. Once the
-    // server is closing, a new statement is cancelled at once rather than run past the close.
-    private Runnable watch(final int id, final CdbCancel cancel) {
-        final CountDownLatch ended = new CountDownLatch(1);
-        try {
-            threads.execute(() -> {
-                Thread.currentThread().setName("cdb-pg-deadline-" + id);
-                try {
-                    if (!ended.await(policy.deadlineMillis(), TimeUnit.MILLISECONDS)) {
-                        cancel.cancel();
-                    }
-                } catch (final InterruptedException _) {
-                    // the close stops the watch; the statement's session ends with the close
-                    Thread.currentThread().interrupt();
-                }
-            });
-        } catch (final RejectedExecutionException _) {
+    // Register before checking close. A statement either sees close here or its cancel is in the shutdown sweep.
+    private Runnable watch(final CdbCancel cancel) {
+        queries.add(cancel);
+        if (closed) {
             cancel.cancel();
+            queries.remove(cancel);
+            return () -> { };
         }
-        return ended::countDown;
+        final ScheduledFuture<?> deadline;
+        try {
+            deadline = deadlines.schedule(cancel::cancel, policy.deadlineMillis(), TimeUnit.MILLISECONDS);
+        } catch (final RuntimeException | Error e) {
+            cancel.cancel();
+            queries.remove(cancel);
+            if (!(e instanceof RejectedExecutionException)) {
+                throw e;
+            }
+            return () -> { };
+        }
+        return () -> {
+            deadline.cancel(false);
+            queries.remove(cancel);
+        };
     }
 
     // the startup's deadline, from the connection's start: the socket's timeout bounds each read only, so a client
     // trickling its startup packet and password a byte at a time would hold its place for as many reads as it has
-    // bytes; a virtual thread closes the connection when the startup has not ended by then, its read failing at
-    // once. Bounded by the connections' permits, as the statement watches are.
-    private Runnable startupDeadline(final Socket connection, final int id) {
-        final CountDownLatch ended = new CountDownLatch(1);
+    // bytes. Each connection has at most one scheduled deadline, for startup or a statement.
+    private Runnable startupDeadline(final Socket connection, final int id, final int timeoutMillis) {
         try {
-            threads.execute(() -> {
-                Thread.currentThread().setName("cdb-pg-startup-" + id);
-                try {
-                    if (!ended.await(startupTimeoutMillis, TimeUnit.MILLISECONDS)) {
-                        LOG.log(Level.DEBUG, () -> "close pg connection past its startup deadline [session=" + id
-                                + ", startupTimeoutMillis=" + startupTimeoutMillis + ']');
-                        quietly(connection);
-                    }
-                } catch (final InterruptedException _) {
-                    // the close stops the watch; the connection is closed with the server
-                    Thread.currentThread().interrupt();
-                }
-            });
+            final ScheduledFuture<?> deadline = deadlines.schedule(() -> {
+                quietly(connection);
+                LOG.log(Level.DEBUG, () -> "close pg connection past its startup deadline [session=" + id
+                        + ", startupTimeoutMillis=" + timeoutMillis + ']');
+            }, timeoutMillis, TimeUnit.MILLISECONDS);
+            return () -> deadline.cancel(false);
         } catch (final RejectedExecutionException _) {
-            // the server is closing: its close closes the connection
+            quietly(connection);
+            return () -> { };
         }
-        return ended::countDown;
+    }
+
+    private static void closeListener(final ServerSocket socket) {
+        try {
+            socket.close();
+        } catch (final IOException e) {
+            LOG.log(Level.WARNING, "could not close the pg listener [port=" + socket.getLocalPort() + ']', e);
+        }
     }
 
     private static void quietly(final Socket connection) {

@@ -1,5 +1,6 @@
 package dev.marregui.cdb.exec;
 
+import java.lang.reflect.Field;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -17,6 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 
 import org.junit.jupiter.api.Test;
@@ -376,36 +378,53 @@ class QueryPoolTest {
         }
     }
 
-    /// An interrupt of a consumer waiting for a worker's frame fails the job with the store's failure and keeps the
-    /// consumer's interrupt status.
-    @Test
-    void anInterruptedAwaitFailsTheJobAndKeepsTheInterrupt() throws InterruptedException {
+    /// An interrupted await keeps the interrupt status and reports cancellation if the statement was cancelled.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anInterruptedAwaitFailsTheJobAndKeepsTheInterrupt(final boolean cancelled) throws Exception {
         final CountDownLatch first = new CountDownLatch(1);
         final CountDownLatch gate = new CountDownLatch(1);
-        final AtomicReference<Throwable> thrown = new AtomicReference<>();
+        final CdbCancel cancel = new CdbCancel();
+        final AtomicReference<CdbException> thrown = new AtomicReference<>();
         final AtomicBoolean interruptKept = new AtomicBoolean();
         try (QueryPool pool = QueryPool.of(1);
              Job<Integer> job = pool.submit(1, f -> {
                  first.countDown();
                  awaitLatch(gate);
                  return f;
-             }, context(pool, null))) {
+             }, context(pool, cancel))) {
             try {
                 assertThat(first.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue();
-                final Thread consumer = Thread.ofPlatform().name("query-pool-test-consumer").start(() -> {
+                final Field field = QueryPool.class.getDeclaredField("lock");
+                field.setAccessible(true);
+                final ReentrantLock advance = (ReentrantLock) field.get(pool);
+                final Thread consumer = Thread.ofPlatform().name("query-pool-test-consumer").unstarted(() -> {
                     try {
                         job.await(0);
-                    } catch (final RuntimeException e) {
+                    } catch (final CdbException e) {
                         thrown.set(e);
                         interruptKept.set(Thread.currentThread().isInterrupted());
                     }
                 });
-                consumer.interrupt();
+                // Hold the consumer in advanced(), after its first token check and before its frame wait.
+                advance.lock();
+                try {
+                    consumer.start();
+                    assertEventually(() -> advance.hasQueuedThread(consumer), "the consumer passed its first check");
+                    if (cancelled) {
+                        cancel.cancel();
+                    }
+                    consumer.interrupt();
+                } finally {
+                    advance.unlock();
+                }
                 assertThat(consumer.join(Duration.ofSeconds(TIMEOUT_SECONDS))).isTrue();
             } finally {
                 gate.countDown();
             }
-            assertThat(thrown.get()).isInstanceOf(CdbException.class);
+            final CdbException failure = thrown.get();
+            assertThat(failure).isNotNull();
+            assertThat(failure.isCancellation()).isEqualTo(cancelled);
             assertThat(interruptKept).isTrue();
             assertThatThrownBy(() -> job.await(0)).isSameAs(thrown.get());
         }
