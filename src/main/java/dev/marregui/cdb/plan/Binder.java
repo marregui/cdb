@@ -317,7 +317,7 @@ final class Binder {
             args.add(bind(a));
         }
         final int ts = timestampArg(c.name(), args.size());
-        if (ts >= 0) {
+        if (ts >= 0 && ts < args.size()) {
             args.set(ts, toTimestamp(args.get(ts), c.pos()));
         }
         if ("datediff".equals(c.name()) && args.size() == 3) {

@@ -74,7 +74,7 @@ more public types: `CdbResult`, `CdbAppender`, `CdbType`, `CdbCancel`, `CdbExcep
 | `plan` | Names, types and the shape of the work | `Planner`, `SelectPlanner`, `Binder`, `Bound`, `Plan`, `Ddl`, `Signatures`, `Pruning`, `ScanTerms`, `Pushdown`, `ColumnUse`, `Times`, `PlanText` |
 | `exec` | Operators over pages of rows, and the runners of statements that change data | `Executor`, `Cursor`, `Page`, `Vector`, `ScanCursor`, `FilterCursor`, `GroupByCursor`, `SampleByCursor`, `LatestOnCursor`, `SortCursor`, `LateReadCursor`, `JoinCursor`, `WindowCursor`, `ExchangeCursor`, `QueryPool`, `Frames`; `InsertRunner`, `UpdateRunner`, `DeleteRunner`, `AlterRunner`, `ColumnRunner`, `DropRunner`, `BackupRunner` |
 | `exec.agg` | Aggregate functions | `Accumulator`, `Aggregates`, `VarianceAccumulator` and other implementations |
-| `exec.expr` | Expressions and functions | `Arithmetic`, `Comparison`, `Logic`, `Cast`, `InSet`, `Like`, `TimeFns`, `DateFormat`, `TextFns`, `JsonFns`, `GeneratorFns`, `Functions` |
+| `exec.expr` | Expressions and functions | `Arithmetic`, `Comparison`, `Logic`, `Cast`, `InSet`, `Like`, `TimeFns`, `DateFormat`, `TextFns`, `JsonFns`, `GeneratorFns`, `Functions`, `ScalarFunctions` |
 | `json` | Checks and predicates over UTF-8 JSON | `Json`, `JsonPath`, `JsonSchema`, `JsonPredicate`, `JsonNumber` |
 | `store` | Files, log, snapshots | `Store`, `TableState`, `Wal`, `Applier`, `ApplySchedule`, `LogForcer`, `DefaultWriter`, `IlpAppender`, `RowBlock`, `BlockArenas`, `Dedup`, `PartitionRewrite`, `Version`, `PartitionReader`, `Mappings`, `SymbolTable`, `ZoneMap`, `Retention`, `ParquetPartition`, `ParquetPartitionCodec`, `ParquetInflate` |
 | `catalog` | Table, column, partition and write-ahead log listings | `Catalog`, `Listings` (`tables()`, `SHOW COLUMNS`, `show_wal()`) |
@@ -111,6 +111,14 @@ For the SQL forms and schema lifecycle from a user's perspective, see [JSON in c
    the one below. A `Vector` holds one column of the page as a primitive array.
 5. **Read.** The scan takes a snapshot with one `Version` per attached partition. A column file is mapped into
    memory on its first read, through the JDK's `MemorySegment`.
+
+Add a built-in that uses ordinary `name(args)` syntax to `ScalarFunctions`. Each declaration gives the binder
+its argument and return type rules, and the executor its vector factory and evaluation properties.
+`round` uses one declaration for both arities. The factory compiles a typed call once for its cursor, then the
+resulting `VectorFn` evaluates each page. To accept quoted literals for `TIMESTAMP` parameters, add coercion
+before the signature check in `Binder.function`. Its `timestampArg` helper supplies one position.
+`datediff` also converts its other timestamp argument in the binder. Add the function to the appropriate
+evaluation-safety list in `FunctionsCannotFailTest`.
 
 The scan avoids work in five ways:
 

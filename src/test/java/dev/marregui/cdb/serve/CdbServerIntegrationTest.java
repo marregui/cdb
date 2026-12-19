@@ -4,13 +4,17 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.List;
 
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.Cdb;
+import dev.marregui.cdb.json.Json;
+import dev.marregui.cdb.json.JsonPath;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -54,6 +58,29 @@ class CdbServerIntegrationTest {
             assertThat(updated.body()).isEqualTo("{\"dml\":\"OK\",\"updated\":1}");
 
             assertThat(http.exec(port, "select nosuch from probe", "").statusCode()).isEqualTo(400);
+        }
+    }
+
+    /// A missing timestamp argument returns a client error positioned at the function name.
+    @Test
+    void execRefusesMissingTimestampArguments() throws IOException, InterruptedException {
+        try (final Cdb cdb = Cdb.open(root);
+             final CdbServer server = CdbServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+             final Http http = new Http()) {
+            final Json json = new Json();
+            final JsonPath position = JsonPath.member("position");
+            final String select = "select ";
+            for (final String call : List.of("hour()", "to_str()", "timestamp_floor()", "timestamp_floor('d')",
+                    "date_trunc()", "date_trunc('d')")) {
+                final HttpResponse<String> response = http.exec(server.port(), select + call, "");
+                assertThat(response.statusCode()).as(call).isEqualTo(400);
+                final byte[] body = response.body().getBytes(StandardCharsets.UTF_8);
+                final long span = json.find(body, 0, body.length, position);
+                assertThat(span).as(call).isNotEqualTo(Json.ABSENT);
+                final String offset = new String(body, Json.start(span), Json.end(span) - Json.start(span),
+                        StandardCharsets.UTF_8);
+                assertThat(Integer.parseInt(offset)).as(call).isEqualTo(select.length());
+            }
         }
     }
 

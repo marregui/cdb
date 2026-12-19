@@ -5,6 +5,7 @@ import java.util.Set;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.exec.expr.ScalarFunctions;
 
 /**
  * The result types of scalar functions, operators and aggregates. For example, {@code count} and {@code sum} of
@@ -36,12 +37,14 @@ public final class Signatures {
      * an unknown function or arguments it does not take.
      */
     public static CdbType returnType(final String function, final List<CdbType> args) {
+        final CdbType scalar = ScalarFunctions.returnType(function, args);
+        if (scalar != null) {
+            return scalar;
+        }
         return switch (function) {
             case "+", "-" -> additive(function, args);
             case "*", "/", "%" -> numeric(function, args, 2);
             case "neg" -> negation(function, args);
-            case "abs" -> numeric(function, args, 1);
-            case "||", "concat" -> concat(function, args);
             case "=", "!=", "<", "<=", ">", ">=" -> comparison(function, args);
             case "and", "or" -> logical(function, args, 2);
             case "not" -> logical(function, args, 1);
@@ -59,34 +62,40 @@ public final class Signatures {
             case "approx_percentile" -> approxPercentile(function, args);
             case "percentile_disc" -> percentileDisc(function, args);
             case "percentile_cont" -> percentileCont(function, args);
-            case "coalesce" -> coalesce(function, args);
-            case "now" -> arity(function, args, 0, CdbType.TIMESTAMP);
-            case "dateadd" -> dateadd(function, args);
-            case "datediff" -> datediff(function, args);
-            case "timestamp_floor", "date_trunc" -> unitAndTimestamp(function, args);
-            case "to_str" -> toStr(function, args);
-            case "hour" -> hour(function, args);
-            case "round" -> round(function, args);
-            case "substring" -> substring(function, args);
-            case "replace" -> replace(function, args);
-            case "length" -> text(function, args, CdbType.LONG);
-            case "upper", "lower" -> text(function, args, CdbType.VARCHAR);
-            case "json_extract", "->>" -> json(function, args, CdbType.VARCHAR);
-            case "->", "json_extract_json" -> json(function, args, CdbType.JSON);
-            case "json_type" -> text(function, args, CdbType.VARCHAR);
-            case "json_array_length" -> text(function, args, CdbType.LONG);
-            case "json_array" -> CdbType.JSON;
-            case "json_object" -> jsonObject(function, args);
-            case "json_exists" -> json(function, args, CdbType.BOOLEAN);
+            case "->>" -> json(function, args, CdbType.VARCHAR);
+            case "->" -> json(function, args, CdbType.JSON);
             case "lag", "lead" -> windowValue(function, args);
             case "first_value", "last_value" -> unary(function, args, null);
             case "row_number" -> arity(function, args, 0, CdbType.LONG);
-            case "rnd_symbol" -> rndSymbol(function, args);
-            case "rnd_double" -> arity(function, args, 0, CdbType.DOUBLE);
-            case "timestamp_sequence" -> timestampSequence(function, args);
             default -> throw new CdbException(
                     "cannot type unknown function [function=" + function + ", args=" + args + ']', -1);
         };
+    }
+
+    /**
+     * The common type of two values of a set operation's column or a CASE's branches, as QuestDB widens them (LONG and
+     * DOUBLE to DOUBLE, SYMBOL and VARCHAR to VARCHAR); null when they have none.
+     */
+    public static CdbType unify(final CdbType a, final CdbType b) {
+        if (a == b) {
+            return a;
+        }
+        if (isNumeric(a) && isNumeric(b)) {
+            return CdbType.DOUBLE;
+        }
+        if (a.isText() && b.isText()) {
+            return CdbType.VARCHAR;
+        }
+        return null;
+    }
+
+    public static boolean isNumeric(final CdbType t) {
+        return t == CdbType.LONG || t == CdbType.DOUBLE;
+    }
+
+    public static CdbException mismatch(final String function, final List<CdbType> args) {
+        return new CdbException("cannot apply function to argument types [function=" + function + ", args=" + args
+                + ']', -1);
     }
 
     /** True when {@code function} is a comparison, {@code = != < <= > >=}. */
@@ -113,23 +122,6 @@ public final class Signatures {
             case "first_value", "last_value" -> unary(function, args, null);
             default -> throw new CdbException("cannot type unknown window function [function=" + function + ']', -1);
         };
-    }
-
-    /**
-     * The common type of two values of a set operation's column or a CASE's branches, as QuestDB widens them (LONG and
-     * DOUBLE to DOUBLE, SYMBOL and VARCHAR to VARCHAR); null when they have none.
-     */
-    static CdbType unify(final CdbType a, final CdbType b) {
-        if (a == b) {
-            return a;
-        }
-        if (isNumeric(a) && isNumeric(b)) {
-            return CdbType.DOUBLE;
-        }
-        if (a.isText() && b.isText()) {
-            return CdbType.VARCHAR;
-        }
-        return null;
     }
 
     /** TIMESTAMP - TIMESTAMP is LONG, TIMESTAMP ± LONG is TIMESTAMP, as in QuestDB. */
@@ -169,13 +161,6 @@ public final class Signatures {
     private static CdbType negation(final String function, final List<CdbType> args) {
         expect(function, args, 1);
         return numeric(function, args, 1);
-    }
-
-    private static CdbType concat(final String function, final List<CdbType> args) {
-        if (args.isEmpty()) {
-            throw mismatch(function, args);
-        }
-        return CdbType.VARCHAR;
     }
 
     private static CdbType comparison(final String function, final List<CdbType> args) {
@@ -279,148 +264,14 @@ public final class Signatures {
         return CdbType.DOUBLE;
     }
 
-    /**
-     * QuestDB's {@code coalesce}: two or more arguments of one family, typed as {@link #unify} types two, text of any
-     * kind VARCHAR (QuestDB's STRING, SYMBOL included) except JSON throughout, which stays JSON; a TIMESTAMP does not
-     * mix with text or numbers.
-     */
-    private static CdbType coalesce(final String function, final List<CdbType> args) {
-        if (args.size() < 2) {
-            throw mismatch(function, args);
-        }
-        CdbType out = args.getFirst();
-        for (int i = 1; i < args.size() && out != null; i++) {
-            out = unify(out, args.get(i));
-        }
-        if (out == null) {
-            throw mismatch(function, args);
-        }
-        return out.isText() && out != CdbType.JSON ? CdbType.VARCHAR : out;
-    }
-
-    private static CdbType dateadd(final String function, final List<CdbType> args) {
-        expect(function, args, 3);
-        if (!args.get(0).isText() || args.get(1) != CdbType.LONG || args.get(2) != CdbType.TIMESTAMP) {
-            throw mismatch(function, args);
-        }
-        return CdbType.TIMESTAMP;
-    }
-
-    private static CdbType datediff(final String function, final List<CdbType> args) {
-        expect(function, args, 3);
-        if (!args.get(0).isText() || args.get(1) != CdbType.TIMESTAMP || args.get(2) != CdbType.TIMESTAMP) {
-            throw mismatch(function, args);
-        }
-        return CdbType.LONG;
-    }
-
-    private static CdbType unitAndTimestamp(final String function, final List<CdbType> args) {
-        expect(function, args, 2);
-        if (!args.getFirst().isText() || args.getLast() != CdbType.TIMESTAMP) {
-            throw mismatch(function, args);
-        }
-        return CdbType.TIMESTAMP;
-    }
-
-    private static CdbType toStr(final String function, final List<CdbType> args) {
-        expect(function, args, 2);
-        if (args.getFirst() != CdbType.TIMESTAMP || !args.getLast().isText()) {
-            throw mismatch(function, args);
-        }
-        return CdbType.VARCHAR;
-    }
-
-    private static CdbType hour(final String function, final List<CdbType> args) {
-        expect(function, args, 1);
-        if (args.getFirst() != CdbType.TIMESTAMP) {
-            throw mismatch(function, args);
-        }
-        return CdbType.LONG;
-    }
-
-    /** QuestDB's {@code round} is DOUBLE whatever its argument. */
-    private static CdbType round(final String function, final List<CdbType> args) {
-        if (args.isEmpty() || args.size() > 2 || args.size() == 2 && args.getLast() != CdbType.LONG) {
-            throw mismatch(function, args);
-        }
-        numeric(function, args.subList(0, 1), 1);
-        return CdbType.DOUBLE;
-    }
-
-    private static CdbType substring(final String function, final List<CdbType> args) {
-        expect(function, args, 3);
-        if (!args.get(0).isText() || args.get(1) != CdbType.LONG || args.get(2) != CdbType.LONG) {
-            throw mismatch(function, args);
-        }
-        return CdbType.VARCHAR;
-    }
-
-    private static CdbType replace(final String function, final List<CdbType> args) {
-        expect(function, args, 3);
-        for (final CdbType t : args) {
-            if (!t.isText()) {
-                throw mismatch(function, args);
-            }
-        }
-        return CdbType.VARCHAR;
-    }
-
-    /** QuestDB's {@code length} (INT, LONG here), {@code upper} and {@code lower}: one text of any kind. */
-    private static CdbType text(final String function, final List<CdbType> args, final CdbType out) {
-        expect(function, args, 1);
-        if (!args.getFirst().isText()) {
-            throw mismatch(function, args);
-        }
-        return out;
-    }
-
-    /**
-     * A JSON function: a text and a path text, or for {@code ->} and {@code ->>} a member's name or an element's LONG
-     * index.
-     */
+    /** A JSON field operator accepts a member's name or an element's LONG index. */
     private static CdbType json(final String function, final List<CdbType> args, final CdbType out) {
         expect(function, args, 2);
         final CdbType key = args.get(1);
-        final boolean operator = function.startsWith("-");
-        if (!args.getFirst().isText() || !key.isText() && !(operator && key == CdbType.LONG)) {
+        if (!args.getFirst().isText() || !key.isText() && key != CdbType.LONG) {
             throw mismatch(function, args);
         }
         return out;
-    }
-
-    private static CdbType jsonObject(final String function, final List<CdbType> args) {
-        if ((args.size() & 1) != 0) {
-            throw mismatch(function, args);
-        }
-        for (int i = 0; i < args.size(); i += 2) {
-            if (!args.get(i).isText() || args.get(i) == CdbType.JSON) {
-                throw mismatch(function, args);
-            }
-        }
-        return CdbType.JSON;
-    }
-
-    /** QuestDB's {@code rnd_symbol(s1, ...)}: one or more texts, a SYMBOL. */
-    private static CdbType rndSymbol(final String function, final List<CdbType> args) {
-        if (args.isEmpty()) {
-            throw mismatch(function, args);
-        }
-        for (final CdbType t : args) {
-            if (!t.isText()) {
-                throw mismatch(function, args);
-            }
-        }
-        return CdbType.SYMBOL;
-    }
-
-    /** {@code timestamp_sequence(start, step)}: a TIMESTAMP, a LONG or a text start and a LONG step, a TIMESTAMP. */
-    private static CdbType timestampSequence(final String function, final List<CdbType> args) {
-        expect(function, args, 2);
-        final CdbType start = args.getFirst();
-        if (start != CdbType.TIMESTAMP && start != CdbType.LONG && !start.isText() || args.getLast() != CdbType.LONG) {
-            throw mismatch(function, args);
-        }
-        return CdbType.TIMESTAMP;
     }
 
     /** {@code lag(x[, offset[, default]])} and {@code lead}: the type of {@code x}. */
@@ -452,18 +303,9 @@ public final class Signatures {
                 || b == CdbType.TIMESTAMP && (a.isText() || a == CdbType.LONG);
     }
 
-    static boolean isNumeric(final CdbType t) {
-        return t == CdbType.LONG || t == CdbType.DOUBLE;
-    }
-
     private static void expect(final String function, final List<CdbType> args, final int arity) {
         if (args.size() != arity) {
             throw mismatch(function, args);
         }
-    }
-
-    private static CdbException mismatch(final String function, final List<CdbType> args) {
-        return new CdbException("cannot apply function to argument types [function=" + function + ", args=" + args
-                + ']', -1);
     }
 }

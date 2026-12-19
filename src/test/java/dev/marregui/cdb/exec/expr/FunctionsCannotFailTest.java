@@ -19,8 +19,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /// Every function [Functions#compile] knows is sorted into exactly one of three lists: cannot fail, cannot fail on a
 /// constant argument it checks, or can fail; and [Functions#cannotFail] answers each as its list says. The names
-/// `compile` knows are read from its source and probed, so a function added there fails this test until it is put in
-/// one of the lists, where its answer is decided on purpose. Rows chosen to break the true answers are in
+/// `compile` knows come from the scalar registry and the switch for SQL syntax and operators. A new function
+/// fails this test until it is put in one of the lists. Rows chosen to break the true answers are in
 /// `dev.marregui.cdb.plan.CannotFailTest`.
 class FunctionsCannotFailTest {
 
@@ -34,7 +34,7 @@ class FunctionsCannotFailTest {
             "datediff", "timestamp_floor", "date_trunc", "rnd_symbol", "rnd_double", "timestamp_sequence");
 
     private static final Path SOURCE = Path.of("src/main/java/dev/marregui/cdb/exec/expr/Functions.java");
-    private static final Pattern CASE = Pattern.compile("case (\"[^\"]+\"(?:, \"[^\"]+\")*) ->");
+    private static final Pattern CASE = Pattern.compile("case\\s+(\"[^\"]+\"(?:,\\s+\"[^\"]+\")*)\\s+->");
     private static final Pattern NAME = Pattern.compile("\"([^\"]+)\"");
 
     /// The three lists are disjoint and together are exactly the names `compile` dispatches on, each of which it knows
@@ -88,7 +88,6 @@ class FunctionsCannotFailTest {
         assertThat(Functions.cannotFail(new Bound.Call("cast", List.of(text), CdbType.BOOLEAN))).isTrue();
     }
 
-    // the case labels of Functions.call, the switch compile dispatches a call's name on
     private static Set<String> compiledNames() throws IOException {
         final String source = Files.readString(SOURCE);
         final int from = source.indexOf("private static VectorFn call(");
@@ -102,6 +101,8 @@ class FunctionsCannotFailTest {
                 names.add(name.group(1));
             }
         }
+        assertThat(names).doesNotContainAnyElementsOf(ScalarFunctions.names());
+        names.addAll(ScalarFunctions.names());
         return names;
     }
 

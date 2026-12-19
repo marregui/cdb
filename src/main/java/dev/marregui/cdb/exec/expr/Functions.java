@@ -20,12 +20,9 @@ import dev.marregui.cdb.plan.Bound;
  */
 public final class Functions {
 
-    /** The functions whose value at a row is not the row's own: random values and row counters. */
-    private static final Set<String> NOT_ROW_LOCAL = Set.of("rnd_symbol", "rnd_double", "timestamp_sequence");
-    /** The functions {@link #compile} compiles to an evaluation with no failing path, whatever the row holds. */
-    private static final Set<String> CANNOT_FAIL = Set.of("now", "neg", "+", "-", "*", "/", "%", "abs", "round", "and",
-            "or", "not", "is_null", "is_not_null", "case", "coalesce", "cast", "timestamp", "||", "concat", "replace",
-            "length", "upper", "lower", "hour", "json_type", "json_array_length");
+    // Operators and syntax compiled by the switch whose evaluation is safe for any row.
+    private static final Set<String> CANNOT_FAIL = Set.of("neg", "+", "-", "*", "/", "%", "and", "or", "not",
+            "is_null", "is_not_null", "case", "cast", "timestamp");
 
     private Functions() {
     }
@@ -51,7 +48,7 @@ public final class Functions {
     public static boolean rowLocal(final Bound expr) {
         return switch (expr) {
             case Bound.Column _, Bound.Constant _ -> true;
-            case Bound.Call c -> !NOT_ROW_LOCAL.contains(c.function()) && rowLocal(c.args());
+            case Bound.Call c -> rowLocal(c.function()) && rowLocal(c.args());
             case Bound.Agg _, Bound.WindowCall _ -> false;
         };
     }
@@ -65,7 +62,7 @@ public final class Functions {
     public static boolean splittable(final Bound expr) {
         return switch (expr) {
             case Bound.Column _, Bound.Constant _ -> true;
-            case Bound.Call c -> !NOT_ROW_LOCAL.contains(c.function()) && splittable(c.args());
+            case Bound.Call c -> rowLocal(c.function()) && splittable(c.args());
             case Bound.Agg a -> splittable(a.args());
             case Bound.WindowCall w -> splittable(w.args()) && splittable(w.partitionBy());
         };
@@ -98,7 +95,10 @@ public final class Functions {
             case "dateadd" -> args.size() == 3
                     && args.getFirst() instanceof Bound.Constant(final Object value, final CdbType _)
                     && value instanceof final String unit && TimeFns.isUnit(unit, TimeFns.DATEADD_UNITS);
-            default -> CANNOT_FAIL.contains(call.function());
+            default -> {
+                final ScalarFunctions.Definition definition = ScalarFunctions.get(call.function());
+                yield definition == null ? CANNOT_FAIL.contains(call.function()) : definition.cannotFail();
+            }
         };
     }
 
@@ -122,6 +122,11 @@ public final class Functions {
 
     private static VectorFn call(final Bound.Call call, final long nowMicros) {
         final String f = call.function();
+        final ScalarFunctions.Definition definition = ScalarFunctions.get(f);
+        if (definition != null) {
+            arity(call, definition.min(), definition.max());
+            return definition.compiler().compile(call, nowMicros);
+        }
         final List<Bound> a = call.args();
         final CdbType t = call.type();
         return switch (f) {
@@ -131,8 +136,6 @@ public final class Functions {
             case "/" -> Arithmetic.binary(Arithmetic.DIV, arity(call, 2, 2), t, nowMicros);
             case "%" -> Arithmetic.binary(Arithmetic.MOD, arity(call, 2, 2), t, nowMicros);
             case "neg" -> Arithmetic.negate(arity(call, 1, 1).getFirst(), t, nowMicros);
-            case "abs" -> Arithmetic.abs(arity(call, 1, 1).getFirst(), t, nowMicros);
-            case "round" -> Arithmetic.round(arity(call, 1, 2), t, nowMicros);
             case "=" -> Comparison.compare(Comparison.EQ, arity(call, 2, 2), t, nowMicros);
             case "!=" -> Comparison.compare(Comparison.NE, arity(call, 2, 2), t, nowMicros);
             case "<" -> Comparison.compare(Comparison.LT, arity(call, 2, 2), t, nowMicros);
@@ -149,39 +152,20 @@ public final class Functions {
             case "is_null" -> Logic.isNull(arity(call, 1, 1).getFirst(), false, t, nowMicros);
             case "is_not_null" -> Logic.isNull(arity(call, 1, 1).getFirst(), true, t, nowMicros);
             case "case" -> Logic.choose(arity(call, 2, Integer.MAX_VALUE), t, nowMicros);
-            case "coalesce" -> Logic.coalesce(arity(call, 1, Integer.MAX_VALUE), t, nowMicros);
             case "like" -> Like.compile(arity(call, 2, 2), false, t, nowMicros);
             case "ilike" -> Like.compile(arity(call, 2, 2), true, t, nowMicros);
             case "cast", "timestamp" ->
                     Cast.exact(compile(arity(call, 1, 1).getFirst(), nowMicros), a.getFirst().type(), t);
-            case "||", "concat" -> TextFns.concat(arity(call, 1, Integer.MAX_VALUE), t, nowMicros);
-            case "substring" -> TextFns.substring(arity(call, 3, 3), t, nowMicros);
-            case "replace" -> TextFns.replace(arity(call, 3, 3), t, nowMicros);
-            case "length" -> TextFns.length(arity(call, 1, 1).getFirst(), t, nowMicros);
-            case "upper" -> TextFns.changeCase(arity(call, 1, 1).getFirst(), true, t, nowMicros);
-            case "lower" -> TextFns.changeCase(arity(call, 1, 1).getFirst(), false, t, nowMicros);
-            case "to_str" -> TextFns.toStr(arity(call, 2, 2), t, nowMicros);
-            case "json_extract", "json_extract_json" -> JsonFns.extract(arity(call, 2, 2), f, t, nowMicros);
-            case "json_type", "json_array_length" -> JsonFns.inspect(arity(call, 1, 1).getFirst(), t, nowMicros);
-            case "json_array", "json_object" -> JsonFns.construct(a, "json_object".equals(f), nowMicros);
-            case "json_exists" -> JsonFns.exists(arity(call, 2, 2), t, nowMicros);
             case "json_any", "json_all" -> JsonFns.quantify(arity(call, 2, 2), f.equals("json_all"), nowMicros);
             case "->" -> JsonFns.field(arity(call, 2, 2), false, t, nowMicros);
             case "->>" -> JsonFns.field(arity(call, 2, 2), true, t, nowMicros);
-            case "now" -> TimeFns.now(t, nowMicros);
-            case "dateadd" -> TimeFns.dateAdd(arity(call, 3, 3), t, nowMicros);
-            case "datediff" -> TimeFns.dateDiff(arity(call, 3, 3), t, nowMicros);
-            case "timestamp_floor" -> TimeFns.timestampFloor(arity(call, 2, 2), t, nowMicros);
-            case "date_trunc" -> TimeFns.dateTrunc(arity(call, 2, 2), t, nowMicros);
-            case "hour" -> TimeFns.hour(arity(call, 1, 1).getFirst(), t, nowMicros);
-            case "rnd_symbol" -> GeneratorFns.rndSymbol(arity(call, 1, Integer.MAX_VALUE), t);
-            case "rnd_double" -> {
-                arity(call, 0, 0);
-                yield GeneratorFns.rndDouble(t);
-            }
-            case "timestamp_sequence" -> GeneratorFns.timestampSequence(arity(call, 2, 2), t, nowMicros);
             default -> throw new CdbException("unknown function [function=" + f + "]", -1);
         };
+    }
+
+    private static boolean rowLocal(final String name) {
+        final ScalarFunctions.Definition definition = ScalarFunctions.get(name);
+        return definition == null || definition.rowLocal();
     }
 
     /** {@code in_query} over the set its subquery gave; its executor runs the subquery before compiling the call. */
