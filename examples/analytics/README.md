@@ -29,11 +29,12 @@ the host, only HTTP is reachable, on `127.0.0.1:9100`. On its first start cdb wr
 ## 2. Load the data and run the benchmark
 
 ```sh
+until [ -s "$DEMO/auth/secret" ]; do sleep 1; done
 export CDB_SECRET="$(cat "$DEMO/auth/secret")"
 node benchmark.mjs http://127.0.0.1:9100 3600
 ```
 
-The server's URL is required. The script creates `cdb_analytics_demo` and stops if the table already exists, so use a
+The first line waits until cdb has written its secret. The server's URL is required. The script creates `cdb_analytics_demo` and stops if the table already exists, so use a
 fresh data folder for each run. The row count defaults to 3,600 and accepts up to 1,000,000; the rows have
 one-second timestamps from midnight UTC on 1 June 2026. Each row goes in as one JSON line through
 `POST /ingest/cdb_analytics_demo`, and each query goes through `POST /query`.
@@ -68,5 +69,15 @@ describes the provisioning fields.
 ```sh
 docker rm -f cdb-demo-grafana cdb-demo-db
 docker network rm cdb-demo
-rm -r "$DEMO"
+rm -r "$DEMO" cdb-1.9.0.jar
+```
+
+## 5. How CI runs this page
+
+`smoke.sh` runs the four blocks above in order, with `DEMO` set to `SMOKE_DIR`, and between steps 3 and 4 runs
+`grafana-check.mjs`, which asks Grafana for both panels and checks that each counts every row. CI sets `CDB_JAR` to
+the jar it built, which replaces the download, so each commit is checked with its own build:
+
+```text
+SMOKE_DIR="$HOME/cdb-demo" CDB_JAR=../../build/libs/cdb-ci.jar ./smoke.sh
 ```

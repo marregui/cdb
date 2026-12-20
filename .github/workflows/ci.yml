@@ -19,3 +19,22 @@ jobs:
           java-version: 25
       - uses: gradle/actions/setup-gradle@v4
       - run: ./gradlew build
+  # examples/analytics/README.md run as written (Docker, Node, Grafana), against this commit's jar
+  example:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew shadowJar -Pversion=ci
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: examples/analytics/smoke.sh
+        env:
+          SMOKE_DIR: ${{ runner.temp }}/cdb-demo
+          CDB_JAR: ${{ github.workspace }}/build/libs/cdb-ci.jar

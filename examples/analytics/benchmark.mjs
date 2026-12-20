@@ -35,6 +35,19 @@ async function query(sql) {
     return JSON.parse(text);
 }
 
+// A server started a moment ago may not listen yet: retry refused or reset connections for up to 60 seconds
+for (const deadline = Date.now() + 60_000; ;) {
+    try {
+        await query('SELECT 1');
+        break;
+    } catch (error) {
+        if (!(error instanceof TypeError) || Date.now() > deadline) {
+            throw error;
+        }
+        await new Promise(resolve => setTimeout(resolve, 500));
+    }
+}
+
 await query('CREATE TABLE cdb_analytics_demo (ts TIMESTAMP, latency DOUBLE, payload JSON) TIMESTAMP(ts) PARTITION BY DAY');
 
 // POST /ingest/<table>: one JSON object per line; `ts` is the row's time, in seconds here
