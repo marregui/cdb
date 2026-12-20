@@ -779,7 +779,7 @@ weather     ts                   DAY
 | `table_partitions('weather')` | the rows of `SHOW PARTITIONS FROM weather` |
 | `wal_tables()`, `show_wal()`, `show_wal('weather')`, `wal_apply_stats()` | the write log's state and counters |
 | `long_sequence(n)` | the numbers 1 to `n` in a column `x` |
-| `json_each(doc)` | one row per element or member of a JSON value, its argument a column of a table to the left, or of the row around a [subquery over one row's array](json.md#24-compute-over-the-array-of-each-row) ([JSON guide](json.md#23-turn-arrays-into-rows-and-rows-into-arrays)) |
+| `json_each(doc)`, `json_each(doc COLUMNS(name TYPE, …))` | one row per element or member of a JSON value, its members as typed columns with `COLUMNS`, its argument a column of a table to the left, or of the row around a [subquery over one row's array](json.md#24-compute-over-the-array-of-each-row) ([JSON guide](json.md#23-turn-arrays-into-rows-and-rows-into-arrays)) |
 
 A PostgreSQL client learns a schema from `information_schema.columns`, and cdb answers it: one row per column of
 every table, with `table_catalog` (`cdb`), `table_schema` (`public`), `table_name`, `column_name`, `ordinal_position`

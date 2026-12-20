@@ -284,6 +284,27 @@ ORDER BY e.ts, s.pos;
 malformed text. `LEFT JOIN json_each(…) ON true` keeps it, with `NULL` in the three columns. A second `json_each` can read
 the `value` of the first.
 
+`COLUMNS(name TYPE, …)` after the document names the members to read and their types, once, instead of an expression
+over `value` at every use:
+
+```sql
+SELECT e.payload ->> 'device' AS device, s.pos, s.rpm
+FROM motor_events e
+CROSS JOIN json_each(e.payload -> 'samples' COLUMNS(rpm DOUBLE, at TIMESTAMP)) s
+WHERE s.rpm > 1000
+ORDER BY e.ts, s.pos;
+```
+
+| Part | Rule |
+|---|---|
+| a name | the member's key, its case counted. In double quotes it may hold any character: `"ship.to"` is the member `ship.to`, not a path |
+| a type | any type of a table's column. `JSON` is `value -> 'name'`, `VARCHAR` is `value ->> 'name'`, another type is `(value ->> 'name')::TYPE`. The query gives what it gives with these written out |
+| a missing member, a JSON `null`, a value that does not convert | `NULL`, for `BOOLEAN` `false`: `1.5` and `"x"` as `LONG` are `NULL` |
+| one column only | an element that is no object is taken itself: `json_each([1, 2, 3] COLUMNS(n LONG))` gives three numbers |
+| `*` and `s.*` | the named columns, in the order written |
+| `pos`, `key`, `value` | still there by name; a named column called like one of them hides it |
+| refused | a name given twice, `LATEST ON` and the `ORDER BY` of a window on a named column: select it in a subquery first |
+
 `json_array_agg(x)` is the way back: the values of a group as one array, in the order of the rows, which is time order
 for a table. SQL `NULL` becomes JSON `null`, and a group without rows gives `NULL`. `json_object_agg(name, x)` makes one
 object of a group: a member per row, in the same order, its name a text that is not `NULL`. A name that repeats is kept
@@ -331,7 +352,7 @@ WHERE json_array_length(payload -> 'samples') > 0;
 | `FROM` | `json_each(…)`, and more of them with `CROSS JOIN`, `JOIN … ON` or `LEFT JOIN … ON true`. No table |
 | `WHERE` | a condition on the elements and the row |
 | a row without elements | the aggregate of no rows: `count` and `count_if` are 0, `first` and `last` of a condition `false`, the others `NULL`: `coalesce((SELECT json_array_agg(…) …), [])` gives an empty array |
-| a name | first a column of `json_each` (`pos`, `key`, `value`), then a column of the row. Write the table's alias where both have it |
+| a name | first a column of `json_each` (`pos`, `key`, `value` and those of its `COLUMNS`), then a column of the row. Write the table's alias where both have it |
 | refused | `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT`, `DISTINCT` after `SELECT`, `WITH`, `UNION`, window functions, `IN (SELECT …)`, random values, an aggregate of the query around it |
 
 A subquery can hold another one, over an array inside its element. The elements keep the order of the document.

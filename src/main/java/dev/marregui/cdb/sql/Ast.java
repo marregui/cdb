@@ -68,8 +68,16 @@ public sealed interface Ast {
     record TableName(String name, String alias, int pos) implements From {
     }
 
-    /** {@code tables()}, {@code table_columns('t')}, {@code long_sequence(10)}. */
-    record TableFunction(String name, List<Expr> args, String alias, int pos) implements From {
+    /**
+     * {@code tables()}, {@code table_columns('t')}, {@code long_sequence(10)}; {@code columns} those
+     * {@code json_each(x COLUMNS(…))} names, empty when it names none.
+     */
+    record TableFunction(String name, List<Expr> args, List<EachColumn> columns, String alias, int pos)
+            implements From {
+    }
+
+    /** One column of {@code json_each(x COLUMNS(name TYPE, …))}, its type as written, upper case. */
+    record EachColumn(String name, String type, int pos) {
     }
 
     record Subquery(QueryBody body, String alias, int pos) implements From {

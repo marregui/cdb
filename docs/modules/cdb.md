@@ -113,6 +113,9 @@ For the SQL forms and schema lifecycle from a user's perspective, see [JSON in c
    `EachQueryBinder` binds it with the row's columns it reads as arguments, and `EachRows` computes a page of rows
    at once, walking their elements in one pass and aggregating them by row number. It runs per frame like any other
    expression, and checks the query's cancel at each page of elements.
+   The columns of a [`json_each(… COLUMNS(…))`](../json.md#23-turn-arrays-into-rows-and-rows-into-arrays) are no
+   columns of its rows: `Rel` holds each as an expression over `value`, and `Binder` puts it where the name stands, so
+   every later step sees the query written out.
 5. **Read.** The scan takes a snapshot with one `Version` per attached partition. A column file is mapped into
    memory on its first read, through the JDK's `MemorySegment`.
 

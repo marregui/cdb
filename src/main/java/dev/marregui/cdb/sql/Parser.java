@@ -337,14 +337,29 @@ public final class Parser {
             // a schema-qualified name is a catalogue source, lower case as a table function's name is; the planner
             // knows the one it reads, information_schema.columns. A quoted or string name with a dot stays a table's
             final String qualified = lower(name) + '.' + lower(name());
-            return new Ast.TableFunction(qualified, List.of(), fromSuffix(), first.start());
+            return new Ast.TableFunction(qualified, List.of(), List.of(), fromSuffix(), first.start());
         }
         if (first.kind() == Lexer.Kind.WORD && acceptSymbol("(")) {
             final List<Ast.Expr> args = isSymbol(")") ? List.of() : expressions();
+            final List<Ast.EachColumn> columns = "json_each".equals(lower(name)) && !args.isEmpty()
+                    && acceptWord("columns") ? eachColumns() : List.of();
             expectSymbol(")");
-            return new Ast.TableFunction(lower(name), args, fromSuffix(), first.start());
+            return new Ast.TableFunction(lower(name), args, columns, fromSuffix(), first.start());
         }
         return new Ast.TableName(name, fromSuffix(), first.start());
+    }
+
+    /** {@code (name TYPE, …)} after {@code COLUMNS}, one column at least. */
+    private List<Ast.EachColumn> eachColumns() {
+        expectSymbol("(");
+        final List<Ast.EachColumn> columns = new ArrayList<>();
+        do {
+            final int pos = peek().start();
+            final String name = name();
+            columns.add(new Ast.EachColumn(name, typeName("column type"), pos));
+        } while (acceptSymbol(","));
+        expectSymbol(")");
+        return List.copyOf(columns);
     }
 
     /** A from item's alias, with QuestDB's designated-timestamp clause before or after it read and dropped. */

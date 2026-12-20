@@ -166,8 +166,8 @@ public final class Planner {
                 }
                 yield Rel.of(scan(def), alias == null ? def.name() : alias, def.timestampIndex());
             }
-            case Ast.TableFunction(final String name, final List<Ast.Expr> _, final String alias, final int pos)
-                    when name.indexOf('.') >= 0 -> {
+            case Ast.TableFunction(final String name, final List<Ast.Expr> _, final List<Ast.EachColumn> _,
+                                   final String alias, final int pos) when name.indexOf('.') >= 0 -> {
                 // a schema-qualified name: information_schema.columns is the one cdb reads
                 if (!Catalog.INFORMATION_SCHEMA_COLUMNS.equals(name)) {
                     throw new CdbException("cannot find table [table=" + name + ']', pos);
@@ -179,7 +179,8 @@ public final class Planner {
             case Ast.TableFunction each when JSON_EACH.equals(each.name()) ->
                     jsonEach(new Rel(new Plan.Source("one_row", List.of(), List.of()), List.of(), -1), each, "cross",
                             null, each.pos());
-            case Ast.TableFunction(final String name, final List<Ast.Expr> args, final String alias, final int pos) -> {
+            case Ast.TableFunction(final String name, final List<Ast.Expr> args, final List<Ast.EachColumn> _,
+                                   final String alias, final int pos) -> {
                 final List<String> texts = new ArrayList<>(args.size());
                 for (final Ast.Expr a : args) {
                     if (!(a instanceof Ast.Literal(final Object value, final int _)) || value == null) {
@@ -252,12 +253,13 @@ public final class Planner {
         final boolean outer = eachKeepsEmpty(kind, on, pos);
         final List<Rel.Col> cols = eachColumns(left.cols(), each);
         final Plan plan = new Plan.JsonEach(left.plan(), array, outer, joinedFields(cols, pos));
-        final Rel rel = new Rel(plan, cols, left.timestamp());
+        final List<Rel.Typed> typed = new ArrayList<>(left.typed());
+        typed.addAll(eachTyped(left.width(), each));
+        final Rel rel = new Rel(plan, cols, left.timestamp(), typed);
         if (on == null || outer) {
             return rel;
         }
-        return new Rel(new Plan.Filter(plan, eachCondition(new Binder(rel, null), kind, on, pos)), cols,
-                left.timestamp());
+        return rel.with(new Plan.Filter(plan, eachCondition(new Binder(rel, null), kind, on, pos)));
     }
 
     /** The argument of {@code each}, a JSON value or text, bound by {@code binder}. */
@@ -287,12 +289,63 @@ public final class Planner {
 
     /** {@code left}, then the {@link #EACH_COLUMNS} columns of {@code each} under its alias. */
     static List<Rel.Col> eachColumns(final List<Rel.Col> left, final Ast.TableFunction each) {
-        final String qualifier = each.alias() == null ? JSON_EACH : each.alias();
+        final String qualifier = eachQualifier(each);
         final List<Rel.Col> cols = new ArrayList<>(left);
         cols.add(new Rel.Col(qualifier, "pos", CdbType.LONG));
         cols.add(new Rel.Col(qualifier, "key", CdbType.VARCHAR));
         cols.add(new Rel.Col(qualifier, "value", CdbType.JSON));
         return cols;
+    }
+
+    private static String eachQualifier(final Ast.TableFunction each) {
+        return each.alias() == null ? JSON_EACH : each.alias();
+    }
+
+    /**
+     * The columns {@code each}'s COLUMNS names, as expressions over its {@code value}; {@code at} is the index of its
+     * {@code pos}. Each is bound as the same expression written out is, so it plans, runs and fails as that one does.
+     */
+    static List<Rel.Typed> eachTyped(final int at, final Ast.TableFunction each) {
+        final Bound element = new Bound.Column(at + EACH_COLUMNS - 1, CdbType.JSON);
+        final boolean alone = each.columns().size() == 1;
+        final List<Rel.Typed> typed = new ArrayList<>(each.columns().size());
+        for (final Ast.EachColumn c : each.columns()) {
+            for (final Rel.Typed t : typed) {
+                // compared as Rel.find compares, so that every column accepted can be named
+                if (t.col().name().equalsIgnoreCase(c.name())) {
+                    throw new CdbException("cannot repeat column name [name=" + c.name() + ']', c.pos());
+                }
+            }
+            final CdbType type = Ddl.type(c.type(), c.pos());
+            typed.add(new Rel.Typed(new Rel.Col(eachQualifier(each), c.name(), type),
+                    eachValue(element, c, type, alone), at));
+        }
+        return typed;
+    }
+
+    /**
+     * {@code element -> 'name'} for JSON, {@code (element ->> 'name')::type} for the rest. A column {@code alone} in
+     * its COLUMNS takes an element that is no object itself, so that it reads an array of plain values:
+     * {@code case when json_type(element) = 'object' then … else element end}.
+     */
+    private static Bound eachValue(
+            final Bound element,
+            final Ast.EachColumn column,
+            final CdbType type,
+            final boolean alone
+    ) {
+        final int pos = column.pos();
+        final boolean json = type == CdbType.JSON;
+        final Bound name = new Bound.Constant(column.name(), CdbType.VARCHAR);
+        final Bound member = Binder.cast(Binder.call(json ? "->" : "->>", List.of(element, name), pos), type, pos);
+        if (!alone) {
+            return member;
+        }
+        final Bound whole = json ? element : Binder.cast(Binder.call("json_extract",
+                List.of(element, new Bound.Constant("$", CdbType.VARCHAR)), pos), type, pos);
+        final Bound object = Binder.call("=", List.of(Binder.call("json_type", List.of(element), pos),
+                new Bound.Constant("object", CdbType.VARCHAR)), pos);
+        return new Bound.Call("case", List.of(object, member, whole), type);
     }
 
     /** The condition of a join with {@code json_each}, bound by {@code binder}. */
@@ -322,13 +375,14 @@ public final class Planner {
         final List<Rel.Col> cols = new ArrayList<>(left.cols());
         cols.addAll(right.cols());
         final List<Field> fields = joinedFields(cols, pos);
-        final Rel both = new Rel(left.plan(), cols, -1);
+        // only the left side has typed columns, over its own: a json_each on the right is a step of its own
+        final Rel both = new Rel(left.plan(), cols, -1, left.typed());
         final Bound predicate = on == null ? null : new Binder(both, null).bindValue(on);
         if (predicate != null && predicate.type() != CdbType.BOOLEAN) {
             throw new CdbException("cannot join on non-boolean condition [kind=" + kind + ']', pos);
         }
         final Plan.Join join = new Plan.Join(left.plan(), right.plan(), kind, predicate, fields);
-        return new Rel(join, cols, left.timestamp());
+        return new Rel(join, cols, left.timestamp(), left.typed());
     }
 
     /** Both sides' columns widened to a common type, the right cast where it differs; then ORDER BY and LIMIT. */

@@ -88,23 +88,32 @@ final class SelectPlanner {
             throw new CdbException("cannot filter by non-boolean condition [type=" + predicate.type() + ']',
                     select.pos());
         }
-        return new Rel(Pushdown.filter(planner, in.plan(), predicate, in.timestamp()), in.cols(), in.timestamp());
+        return in.with(Pushdown.filter(planner, in.plan(), predicate, in.timestamp()));
     }
 
     private Rel latestOn(final Rel in) {
         final Ast.LatestOn latest = select.latestOn();
-        final int ts = in.resolve(List.of(latest.timestamp()), select.pos());
+        final int ts = latestColumn(in, latest.timestamp());
         if (in.cols().get(ts).type() != CdbType.TIMESTAMP) {
             throw new CdbException("cannot take latest on non-timestamp column [column=" + latest.timestamp() + ']',
                     select.pos());
         }
         final int[] partition = new int[latest.partitionBy().size()];
         for (int i = 0; i < partition.length; i++) {
-            partition[i] = in.resolve(List.of(latest.partitionBy().get(i)), select.pos());
+            partition[i] = latestColumn(in, latest.partitionBy().get(i));
         }
         final Plan newest = ts == in.timestamp() && planner.scanShortcuts() ? newestFirst(in.plan()) : null;
-        return new Rel(new Plan.LatestOn(newest == null ? in.plan() : newest, ts, partition, newest != null),
-                in.cols(), in.timestamp());
+        return in.with(new Plan.LatestOn(newest == null ? in.plan() : newest, ts, partition, newest != null));
+    }
+
+    /** The index of the column {@code name}, which LATEST ON reads from its input as it is: no expression. */
+    private int latestColumn(final Rel in, final String name) {
+        final int i = in.resolve(List.of(name), select.pos());
+        if (i >= in.width()) {
+            throw new CdbException("cannot take latest on a column of json_each's COLUMNS; select it in a subquery"
+                    + " first [column=" + name + ']', select.pos());
+        }
+        return i;
     }
 
     /** HAVING uses the group keys and aggregate columns, before projection binds output names. */
@@ -117,7 +126,7 @@ final class SelectPlanner {
                     expr.pos());
         }
         final Plan filter = new Plan.Filter(grouped.plan(), predicate);
-        return new Stage(new Rel(filter, grouped.cols(), grouped.timestamp()), stage.hook());
+        return new Stage(grouped.with(filter), stage.hook());
     }
 
     /** A scan, or a filter of one, read newest first; null for any other plan. */
@@ -145,7 +154,7 @@ final class SelectPlanner {
         for (final Ast.SelectItem s : select.items()) {
             if (s.expr() instanceof Ast.Star(final String qualifier, final int pos)) {
                 final int before = items.size();
-                for (final Rel.Col c : in.cols()) {
+                for (final Rel.Col c : in.starred()) {
                     if (qualifier == null || qualifier.equalsIgnoreCase(c.qualifier())) {
                         final List<String> parts = c.qualifier() == null ? List.of(c.name())
                                 : List.of(c.qualifier(), c.name());
@@ -227,10 +236,9 @@ final class SelectPlanner {
                 if (sample != null && j == in.timestamp()) {
                     return new Bound.Column(0, CdbType.TIMESTAMP);
                 }
-                for (int i = 0; i < keys.size(); i++) {
-                    if (keys.get(i) instanceof Bound.Column(final int index, final CdbType type) && index == j) {
-                        return new Bound.Column(offset + i, type);
-                    }
+                final int key = j < 0 ? -1 : keys.indexOf(in.bound(j));
+                if (key >= 0) {
+                    return new Bound.Column(offset + key, keys.get(key).type());
                 }
                 throw new CdbException("cannot select column outside GROUP BY [column=" + String.join(".", parts)
                         + ']', pos);
@@ -379,7 +387,7 @@ final class SelectPlanner {
             cols.add(new Rel.Col(null, Names.text(c, false), type));
         }
         final Rel out = new Rel(new Plan.Window(in.plan(), List.copyOf(bound), List.copyOf(fields)), cols,
-                in.timestamp());
+                in.timestamp(), in.typed());
         final int width = in.width();
         final Function<Ast.Expr, Bound> hook = expr -> {
             if (expr instanceof Ast.Call c && WINDOW.test(c)) {

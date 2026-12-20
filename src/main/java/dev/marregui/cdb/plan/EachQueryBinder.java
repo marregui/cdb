@@ -30,6 +30,7 @@ final class EachQueryBinder {
     private final Binder outer;
     private final int pos;
     private final List<Step> steps = new ArrayList<>();
+    private final List<Rel.Typed> typed = new ArrayList<>();
     private List<Rel.Col> cols = List.of();
 
     private EachQueryBinder(final Binder outer, final int pos) {
@@ -65,7 +66,7 @@ final class EachQueryBinder {
                 texts.add(text);
             }
         }
-        final Bound value = new Binder(rel(List.of()), aggregated(texts, aggs)).bindValue(item);
+        final Bound value = new Binder(rel(List.of(), List.of()), aggregated(texts, aggs)).bindValue(item);
         final Plan rows = rows(where);
         final IntUnaryOperator toRows = this::rowColumn;
         final List<Bound.Agg> placed = new ArrayList<>(aggs.size());
@@ -139,6 +140,7 @@ final class EachQueryBinder {
     private void step(final Ast.TableFunction each, final String kind, final Ast.Expr on, final int at) {
         final Bound array = Planner.eachArray(inner(), each);
         final boolean keepsEmpty = Planner.eachKeepsEmpty(kind, on, at);
+        typed.addAll(Planner.eachTyped(cols.size(), each));
         cols = Planner.eachColumns(cols, each);
         steps.add(new Step(array, keepsEmpty,
                 on == null || keepsEmpty ? null : Planner.eachCondition(inner(), kind, on, at)));
@@ -146,14 +148,14 @@ final class EachQueryBinder {
 
     /** A binder of the subquery's rows as they are so far, a name they lack captured from the row around them. */
     private Binder inner() {
-        final Rel rel = rel(cols);
+        final Rel rel = rel(cols, typed);
         return new Binder(rel, expr -> expr instanceof Ast.Ident(final List<String> parts, final int at)
                 && rel.find(parts, at) < 0 ? capture(expr) : null);
     }
 
     /** Above the aggregates: each aggregate's result by its text, and the row around the subquery. */
     private Function<Ast.Expr, Bound> aggregated(final List<String> texts, final List<Bound.Agg> aggs) {
-        final Rel rel = rel(cols);
+        final Rel rel = rel(cols, typed);
         return expr -> {
             if (expr instanceof final Ast.Call call && SelectPlanner.isAggregate(call)) {
                 final int a = texts.indexOf(Names.text(call, true));
@@ -222,8 +224,8 @@ final class EachQueryBinder {
         return b;
     }
 
-    private static Rel rel(final List<Rel.Col> cols) {
-        return new Rel(new Plan.Source("one_row", List.of(), List.of()), cols, -1);
+    private static Rel rel(final List<Rel.Col> cols, final List<Rel.Typed> typed) {
+        return new Rel(new Plan.Source("one_row", List.of(), List.of()), cols, -1, typed);
     }
 
     private static List<Bound> remap(final List<Bound> bounds, final IntUnaryOperator place) {

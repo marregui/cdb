@@ -9,12 +9,20 @@ import dev.marregui.cdb.exec.Field;
 
 /**
  * A plan with what name resolution needs: each output column's qualifier (the table name or alias it came from, null
- * when it has none) and name, and the index of the designated timestamp among them, -1 when there is none.
+ * when it has none) and name, the index of the designated timestamp among them, -1 when there is none, and the columns
+ * {@code json_each(x COLUMNS(…))} names, which are expressions over the plan's columns and none of them themselves.
+ * {@link #find} numbers these after the plan's columns, so a name's index is only good for {@link #bound} of the same
+ * Rel.
  */
-record Rel(Plan plan, List<Col> cols, int timestamp) {
+record Rel(Plan plan, List<Col> cols, int timestamp, List<Typed> typed) {
 
     Rel {
         cols = List.copyOf(cols);
+        typed = List.copyOf(typed);
+    }
+
+    Rel(final Plan plan, final List<Col> cols, final int timestamp) {
+        this(plan, cols, timestamp, List.of());
     }
 
     /** The plan's fields, all qualified by {@code qualifier}. */
@@ -26,7 +34,12 @@ record Rel(Plan plan, List<Col> cols, int timestamp) {
         return new Rel(plan, cols, timestamp);
     }
 
-    /** The same columns under {@code qualifier}, when it is not null. */
+    /** The same names over {@code other}, a plan with the same columns. */
+    Rel with(final Plan other) {
+        return new Rel(other, cols, timestamp, typed);
+    }
+
+    /** A query's columns under {@code qualifier}, when it is not null. */
     Rel qualified(final String qualifier) {
         if (qualifier == null) {
             return this;
@@ -42,19 +55,49 @@ record Rel(Plan plan, List<Col> cols, int timestamp) {
         return cols.size();
     }
 
+    /** What {@code *} covers: the columns in order, the typed ones of a {@code json_each} in place of its own. */
+    List<Col> starred() {
+        if (typed.isEmpty()) {
+            return cols;
+        }
+        final List<Col> out = new ArrayList<>();
+        int i = 0;
+        while (i < cols.size()) {
+            final int before = out.size();
+            for (final Typed t : typed) {
+                if (t.each() == i) {
+                    out.add(t.col());
+                }
+            }
+            if (out.size() > before) {
+                i += Planner.EACH_COLUMNS;
+            } else {
+                out.add(cols.get(i));
+                i++;
+            }
+        }
+        return out;
+    }
+
+    /** The value of the column {@link #find} numbered {@code i}. */
+    Bound bound(final int i) {
+        return i < cols.size() ? new Bound.Column(i, cols.get(i).type()) : typed.get(i - cols.size()).value();
+    }
+
     /**
      * The index of the column {@code parts} names ({@code a} or {@code t.a}), matched without regard to case; -1 when
-     * none does; an error when an unqualified name matches columns of two qualifiers.
+     * none does; an error when an unqualified name matches columns of two qualifiers. A typed column hides the
+     * {@code pos}, {@code key} or {@code value} of its own {@code json_each}.
      */
     int find(final List<String> parts, final int pos) {
         final String name = parts.getLast();
         final String qualifier = parts.size() > 1 ? parts.get(parts.size() - 2) : null;
         int found = -1;
-        for (int i = 0; i < cols.size(); i++) {
-            final Col c = cols.get(i);
+        for (int i = 0; i < cols.size() + typed.size(); i++) {
+            final Col c = i < cols.size() ? cols.get(i) : typed.get(i - cols.size()).col();
             final boolean match = c.name().equalsIgnoreCase(name)
                     && (qualifier == null || qualifier.equalsIgnoreCase(c.qualifier()));
-            if (!match) {
+            if (!match || i < cols.size() && hidden(i)) {
                 continue;
             }
             if (found >= 0) {
@@ -74,7 +117,21 @@ record Rel(Plan plan, List<Col> cols, int timestamp) {
         return i;
     }
 
+    private boolean hidden(final int i) {
+        for (final Typed t : typed) {
+            if (t.each() <= i && i < t.each() + Planner.EACH_COLUMNS
+                    && t.col().name().equalsIgnoreCase(cols.get(i).name())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** One output column of a {@link Rel}. */
     record Col(String qualifier, String name, CdbType type) {
+    }
+
+    /** A column of a {@code json_each}'s COLUMNS: its value, and the index of that {@code json_each}'s {@code pos}. */
+    record Typed(Col col, Bound value, int each) {
     }
 }

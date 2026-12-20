@@ -361,7 +361,7 @@ class PlannerTest {
     /// An unaliased expression is named by its text, `x + 1`; beside an aggregate it is an implicit key.
     @Test
     void expressionNamedByItsText() {
-        final Ast.Select s = select(new Ast.TableFunction("long_sequence", List.of(lit(3L)), null, 0),
+        final Ast.Select s = select(new Ast.TableFunction("long_sequence", List.of(lit(3L)), List.of(), null, 0),
                 item(bin("+", id("x"), lit(1L))), item(call("count_distinct", id("x"))));
         assertPlan(query(s), """
                 Aggregate keys=[x + 1:LONG=+($0, 1)] aggs=[count_distinct(x):LONG=count_distinct($0)]
@@ -372,7 +372,8 @@ class PlannerTest {
     /// `LIMIT -2` keeps the last two rows; `LIMIT 1, 3` rows one and two.
     @Test
     void limits() {
-        final Ast.Select s = select(new Ast.TableFunction("long_sequence", List.of(lit(5L)), null, 0), item(id("x")));
+        final Ast.Select s = select(new Ast.TableFunction("long_sequence", List.of(lit(5L)), List.of(), null, 0),
+                item(id("x")));
         assertPlan(query(limit(s, new Ast.Unary("-", lit(2L), 0), null)), """
                 Limit -2, 0
                   Source long_sequence[5]
@@ -412,7 +413,8 @@ class PlannerTest {
     /// `tables()` is a source with the catalog's fields.
     @Test
     void tablesFunction() {
-        assertPlan(query(select(new Ast.TableFunction("tables", List.of(), null, 0), item(id("table_name")))), """
+        assertPlan(query(select(new Ast.TableFunction("tables", List.of(), List.of(), null, 0),
+                item(id("table_name")))), """
                 Project [table_name:VARCHAR=$1]
                   Source tables[]
                 """);

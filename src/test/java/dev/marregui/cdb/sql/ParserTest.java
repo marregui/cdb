@@ -227,9 +227,47 @@ class ParserTest {
     void tableFunctions() {
         final String sql = "select * from long_sequence(3) ls";
         assertQuery(sql, select(List.of(item(new Ast.Star(null, at(sql, "*")))), new Ast.TableFunction(
-                "long_sequence", List.of(literal(3L, at(sql, "3"))), "ls", at(sql, "long")), null, 0));
+                "long_sequence", List.of(literal(3L, at(sql, "3"))), List.of(), "ls", at(sql, "long")), null, 0));
         assertQuery("tables()", select(List.of(item(new Ast.Star(null, 0))),
-                new Ast.TableFunction("tables", List.of(), null, 0), null, 0));
+                new Ast.TableFunction("tables", List.of(), List.of(), null, 0), null, 0));
+    }
+
+    /// `json_each(x COLUMNS(…))`: each name as written, quoted or not, with its type upper case and its position; a
+    /// name is still an ordinary one elsewhere, `columns` included.
+    @Test
+    void eachColumns() {
+        final String sql = "select * from json_each(doc columns(Price double precision, \"ship.to\" varchar)) t";
+        assertQuery(sql, select(List.of(item(new Ast.Star(null, at(sql, "*")))), new Ast.TableFunction("json_each",
+                List.of(ident(at(sql, "doc"), "doc")), List.of(
+                        new Ast.EachColumn("Price", "DOUBLE", at(sql, "Price")),
+                        new Ast.EachColumn("ship.to", "VARCHAR", at(sql, "\"ship"))), "t", at(sql, "json_each")),
+                null, 0));
+        final String named = "select * from json_each(columns COLUMNS(columns long)) columns";
+        assertQuery(named, select(List.of(item(new Ast.Star(null, at(named, "*")))), new Ast.TableFunction("json_each",
+                List.of(ident(at(named, "columns COL"), "columns")), List.of(
+                        new Ast.EachColumn("columns", "LONG", at(named, "columns long"))), "columns",
+                at(named, "json_each")), null, 0));
+    }
+
+    /// No column, a column without a type, a trailing comma, a second list and `COLUMNS` of another table function are
+    /// refused, each at the token that is wrong.
+    @Test
+    void eachColumnsRefused() {
+        refusedAt("select * from json_each(x columns())", "))");
+        refusedAt("select * from json_each(x columns)", ")");
+        refusedAt("select * from json_each(x columns(a))", "))");
+        refusedAt("select * from json_each(x columns(a long,))", "))");
+        refusedAt("select * from json_each(x columns(a long b long))", "b long");
+        refusedAt("select * from json_each(x columns(a.b long))", ".b");
+        refusedAt("select * from json_each(x columns(a 'long'))", "'long'");
+        refusedAt("select * from json_each(x columns(a long) columns(b long))", "columns(b");
+        refusedAt("select * from json_each(x columns(a long), 1)", ", 1");
+        refusedAt("select * from long_sequence(3 columns(x long))", "columns");
+    }
+
+    private static void refusedAt(final String sql, final String token) {
+        assertThatThrownBy(() -> Parser.parse(sql)).as(sql).isInstanceOfSatisfying(CdbException.class,
+                e -> assertThat(e.position()).as(sql).isEqualTo(sql.indexOf(token)));
     }
 
     /// A subquery in a from clause keeps its alias; the designated-timestamp clause is read and dropped.

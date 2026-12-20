@@ -21,6 +21,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.util.PGobject;
 
 import dev.marregui.cdb.Cdb;
@@ -141,6 +143,41 @@ class JsonWireTest {
         }
     }
 
+    /// The typed columns of `json_each(x COLUMNS(…))` are described by their own types, in the order written, with the
+    /// document and a value they meet bound as parameters, in pgjdbc's extended and simple modes.
+    @ParameterizedTest
+    @ValueSource(strings = {"extended", "simple"})
+    void pgDescribesJsonEachColumns(final String mode) throws SQLException {
+        final String sql = "select * from json_each(? columns(n long, s varchar, d double, b boolean, t timestamp,"
+                + " j json)) where n > ?";
+        try (Connection connection = connect("?preferQueryMode=" + mode);
+             PreparedStatement read = connection.prepareStatement(sql)) {
+            read.setString(1, "[{\"n\":1},{\"n\":2,\"s\":\"it's\",\"d\":1.5,\"b\":true,\"t\":\"2026-06-01\",\"j\":[1]},"
+                    + "{\"n\":3}]");
+            read.setLong(2, 1L);
+            try (ResultSet rows = read.executeQuery()) {
+                final ResultSetMetaData meta = rows.getMetaData();
+                final List<String> described = new ArrayList<>();
+                for (int c = 1; c <= meta.getColumnCount(); c++) {
+                    described.add(meta.getColumnLabel(c) + ':' + meta.getColumnTypeName(c));
+                }
+                assertThat(described).containsExactly("n:int8", "s:varchar", "d:float8", "b:bool", "t:timestamp",
+                        "j:json");
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getLong(1)).isEqualTo(2L);
+                assertThat(rows.getString(2)).isEqualTo("it's");
+                assertThat(rows.getDouble(3)).isEqualTo(1.5);
+                assertThat(rows.getBoolean(4)).isTrue();
+                assertThat(rows.getString(5)).startsWith("2026-06-01 00:00:00");
+                assertThat(rows.getString(6)).isEqualTo("[1]");
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getLong(1)).isEqualTo(3L);
+                assertThat(rows.getString(2)).isNull();
+                assertThat(rows.next()).isFalse();
+            }
+        }
+    }
+
     /// A text bound over the PostgreSQL wire into a JSON column is checked: a JSON text is written, anything else
     /// is refused with an error and writes nothing.
     @Test
@@ -172,9 +209,13 @@ class JsonWireTest {
     }
 
     private Connection connect() throws SQLException {
+        return connect("");
+    }
+
+    private Connection connect(final String options) throws SQLException {
         final Properties properties = new Properties();
         properties.setProperty("user", "admin");
         properties.setProperty("password", "quest");
-        return DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + pg.port() + "/qdb", properties);
+        return DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + pg.port() + "/qdb" + options, properties);
     }
 }

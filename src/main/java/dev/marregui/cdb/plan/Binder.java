@@ -71,8 +71,7 @@ final class Binder {
                     throw new CdbException("cannot plan a correlated IN subquery [column=" + String.join(".", parts)
                             + ']', pos);
                 }
-                final int i = rel.resolve(parts, pos);
-                yield new Bound.Column(i, rel.cols().get(i).type());
+                yield rel.bound(rel.resolve(parts, pos));
             }
             case Ast.Star(final String _, final int pos) ->
                     throw new CdbException("cannot use * in an expression", pos);
