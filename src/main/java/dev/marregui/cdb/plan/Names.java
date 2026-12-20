@@ -7,6 +7,7 @@ import java.util.Locale;
 import java.util.Set;
 
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.exec.expr.ScalarFunctions;
 import dev.marregui.cdb.json.JsonPredicate;
 import dev.marregui.cdb.sql.Ast;
 
@@ -27,10 +28,19 @@ final class Names {
         if (expr instanceof Ast.Ident(final List<String> parts, final int _)) {
             return parts.getLast();
         }
+        if (expr instanceof Ast.ScalarQuery(final Ast.QueryBody body, final String _, final int _)
+                && body instanceof final Ast.Select select) {
+            // as PostgreSQL names it: by the subquery's one column
+            final Ast.SelectItem item = select.items().getFirst();
+            return item.alias() == null ? of(item.expr()) : item.alias();
+        }
         return text(expr, false);
     }
 
-    /** The expression's text, identifiers lower-cased when {@code canonical}: equal texts are the same expression. */
+    /**
+     * The expression's text, identifiers lower-cased when {@code canonical}: equal texts are the same expression. A
+     * subquery's canonical text is its tokens as written, so the same subquery in another case of letters differs.
+     */
     static String text(final Ast.Expr expr, final boolean canonical) {
         final StringBuilder sink = new StringBuilder();
         put(sink, expr, canonical);
@@ -87,7 +97,8 @@ final class Names {
             case Ast.Call(final String name, final List<Ast.Expr> args, final boolean distinct,
                           final boolean star, final Ast.Over over, final int _) -> {
                 final boolean counted = distinct && "count".equals(name);
-                sink.append(counted ? "count_distinct" : name).append('(');
+                final boolean absent = ScalarFunctions.JSON_OBJECT_ABSENT.equals(name);
+                sink.append(counted ? "count_distinct" : absent ? "json_object" : name).append('(');
                 // the name QuestDB derives drops DISTINCT and OVER; the canonical text keeps them, so that calls
                 // which differ only there stay apart
                 if (canonical && distinct && !counted) {
@@ -100,6 +111,7 @@ final class Names {
                             && body instanceof JsonPredicate;
                     list(sink, lambda && !canonical ? args.subList(0, 2) : args, canonical);
                 }
+                sink.append(absent ? " absent on null" : "");
                 sink.append(')');
                 if (canonical && over != null) {
                     over(sink, over);
@@ -111,12 +123,15 @@ final class Names {
             }
             case Ast.Case(final Ast.Expr operand, final List<Ast.When> whens, final Ast.Expr otherwise, final int _) ->
                     caseOf(sink, operand, whens, otherwise, canonical);
-            case Ast.In(final Ast.Expr operand, final List<Ast.Expr> values, final Ast.QueryBody _,
-                        final boolean not, final int _) -> {
+            case Ast.In(final Ast.Expr operand, final List<Ast.Expr> values, final Ast.QueryBody query,
+                        final String text, final boolean not, final int _) -> {
                 negated(sink, not);
                 operand(sink, operand, precedence("="), canonical);
                 sink.append(" in (");
                 list(sink, values, canonical);
+                if (canonical && query != null) {
+                    sink.append(text);
+                }
                 sink.append(')');
                 closeNegated(sink, not);
             }
@@ -143,7 +158,8 @@ final class Names {
                 operand(sink, pattern, precedence("="), canonical);
                 closeNegated(sink, not);
             }
-            case Ast.ScalarQuery _ -> sink.append("(select)");
+            case Ast.ScalarQuery(final Ast.QueryBody _, final String text, final int _) ->
+                    sink.append('(').append(canonical ? text : "select").append(')');
         }
     }
 

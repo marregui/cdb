@@ -19,8 +19,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class CdbArchitectureTest {
 
     // the operators that may borrow: each reads a lent page whole, or copies what it keeps, before its next call
-    private static final List<String> BORROWERS = Stream.of("DistinctCursor", "FilterCursor", "GroupByCursor",
-            "LatestOnCursor", "ProjectCursor", "SampleByCursor", "SortCursor")
+    private static final List<String> BORROWERS = Stream.of("DistinctCursor", "EachRows", "FilterCursor",
+            "GroupByCursor", "JsonEachCursor", "LatestOnCursor", "ProjectCursor", "SampleByCursor", "SortCursor")
             .map(name -> "dev.marregui.cdb.exec." + name)
             .toList();
     private static final DescribedPredicate<JavaClass> BORROWER = DescribedPredicate.describe(

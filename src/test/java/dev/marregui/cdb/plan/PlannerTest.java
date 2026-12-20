@@ -285,7 +285,7 @@ class PlannerTest {
     /// `ts IN '2026-11'` is the month's range, and bounds the scan to it.
     @Test
     void timeRangePruningFromInterval() {
-        final Ast.Expr p = new Ast.In(id("ts"), List.of(lit("2026-11")), null, false, 0);
+        final Ast.Expr p = new Ast.In(id("ts"), List.of(lit("2026-11")), false, 0);
         assertPlan(query(where(select(table("trades"), item(id("price"))), p)), """
                 Project [price:DOUBLE=$2]
                   Filter and(>=($0, 2026-11-01T00:00:00Z), <($0, 2026-12-01T00:00:00Z))

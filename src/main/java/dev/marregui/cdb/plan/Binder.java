@@ -8,6 +8,7 @@ import java.util.function.Function;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.exec.expr.ScalarFunctions;
 import dev.marregui.cdb.json.Json;
 import dev.marregui.cdb.json.JsonPredicate;
 import dev.marregui.cdb.sql.Ast;
@@ -92,8 +93,7 @@ final class Binder {
             case Ast.Like(final Ast.Expr operand, final Ast.Expr pattern, final boolean not,
                           final boolean caseInsensitive, final int pos) ->
                     negate(call(caseInsensitive ? "ilike" : "like", List.of(bind(operand), bind(pattern)), pos), not);
-            case Ast.ScalarQuery(final Ast.QueryBody _, final int pos) ->
-                    throw new CdbException("cannot plan unsupported scalar subquery", pos);
+            case Ast.ScalarQuery query -> EachQueryBinder.bind(query, this);
         };
     }
 
@@ -138,7 +138,8 @@ final class Binder {
         final boolean coerce = timestamp && (Signatures.isComparison(function) || "between".equals(function)
                 || "in".equals(function) || "not_in".equals(function));
         // A constructor preserves each argument's type. A bare NULL must stay nullable even next to BOOLEAN.
-        final boolean constructor = "json_array".equals(function) || "json_object".equals(function);
+        final boolean constructor = "json_array".equals(function) || "json_object".equals(function)
+                || ScalarFunctions.JSON_OBJECT_ABSENT.equals(function);
         final CdbType nullType = first == null || constructor ? CdbType.VARCHAR : first;
         final List<Bound> out = new ArrayList<>(args.size());
         for (final Bound a : args) {

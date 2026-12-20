@@ -12,6 +12,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbException;
 
+import static dev.marregui.cdb.exec.SqlRows.columns;
 import static dev.marregui.cdb.exec.SqlRows.rows;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -126,6 +127,10 @@ class JsonValuesTest {
             "json_set('[1,2]', '$[2]', 3) | [1,2,3]",
             "json_set('[]', '$[0]', 3) | [3]",
             "json_set('{\"a\":1}', '$', 5) | 5",
+            "json_set('{}', '$.a.b', 1) | {\"a\":{\"b\":1}}",
+            "json_set('{\"x\": 1}', '$.a[\"b.c\"].d', JSON: [2]) | {\"x\": 1,\"a\":{\"b.c\":{\"d\":[2]}}}",
+            "json_set('{\"a\":{\"z\":0}}', '$.a.b.c', null) | {\"a\":{\"z\":0,\"b\":{\"c\":null}}}",
+            "json_set('[{\"z\":0}]', '$[0].b.c', 'v') | [{\"z\":0,\"b\":{\"c\":\"v\"}}]",
             "json_set('{\"a\":1,\"b\":2,\"a\":3}', '$.a', 4) | {\"a\":4,\"b\":2}",
             "json_set('{\"\\u0061\":1}', '$.a', 4) | {\"\\u0061\":4}",
             "json_remove('{\"a\":1,\"b\":2,\"a\":3}', '$.a') | {\"b\":2}",
@@ -141,9 +146,23 @@ class JsonValuesTest {
         }
     }
 
+    /// A missing array and a missing element of one that is there are told apart.
+    @Test
+    void missingArrayAndMissingElement() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThatThrownBy(() -> cdb.run("select json_set('{}', '$.a[0]', 1)"))
+                    .hasMessageContaining("its array is missing");
+            assertThatThrownBy(() -> cdb.run("select json_set('{\"a\":[1]}', '$.a[1].b', 1)"))
+                    .hasMessageContaining("its array element is missing");
+        }
+    }
+
     /// An edit that has no place to happen fails rather than leaving the document as it was.
     @ParameterizedTest
-    @ValueSource(strings = {"json_set('{}', '$.a.b', 1)", "json_set('[1]', '$[2]', 1)", "json_set('[1]', '$.a', 1)",
+    @ValueSource(strings = {"json_set('{}', '$.a[0]', 1)", "json_set('{}', '$.a[0].b', 1)",
+            "json_set('[]', '$[0].b', 1)", "json_set('{\"a\":null}', '$.a.b', 1)",
+            "json_set('{\"a\":[]}', '$.a.b.c', 1)", "json_set('7', '$.a.b', 1)",
+            "json_set('[1]', '$[2]', 1)", "json_set('[1]', '$.a', 1)",
             "json_set('{\"a\":1}', '$.a.b', 1)", "json_set('{', '$.a', 1)", "json_remove('{}', '$')",
             "json_set('{}', 'a', 1)", "JSON: {\"a\":1} = '{\"a\":1}'",
             "JSON: {\"a\":1} = ' {\"a\":1}\n'", "json_contains(JSON: {}, '{}')",
@@ -173,6 +192,72 @@ class JsonValuesTest {
                     + " from long_sequence(5000)").getLong(0, 0)).isEqualTo(5000);
             final List<String> sampled = rows(cdb.run("select json_array_agg(n) x from e sample by 2d"));
             assertThat(String.join("", sampled)).contains("1", "2", "3", "9", "null");
+        }
+    }
+
+    /// `json_object_agg` gathers a group's members in time order across frames: a repeated name stays twice, as
+    /// `json_object` keeps it, NULL is JSON `null`, and no row is NULL.
+    @Test
+    void objectAggGathersMembers() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("create table e (k symbol, name varchar, n double, ts timestamp) timestamp(ts) partition by day");
+            cdb.run("""
+                    insert into e values ('a', 'z', 3.5, '2026-06-03T00:00:00Z'),
+                      ('a', 'x"', 1, '2026-06-01T00:00:00Z'),
+                      ('b', 'q', null, '2026-06-01T12:00:00Z'), ('a', 'z', 2, '2026-06-04T00:00:00Z')""");
+            assertThat(rows(cdb.run("select k, json_object_agg(name, n) o from e group by k order by k")))
+                    .containsExactly("a|{\"x\\\"\":1.0,\"z\":3.5,\"z\":2.0}", "b|{\"q\":null}");
+            assertThat(rows(cdb.run("select json_object_agg(k, json_array(n)) o from e where name = 'q'")))
+                    .containsExactly("{\"b\":[null]}");
+            assertThat(rows(cdb.run("select json_object_agg(k, ts) o from e where name = 'q'")))
+                    .containsExactly("{\"b\":\"2026-06-01T12:00:00.000000Z\"}");
+            assertThat(cdb.run("select json_object_agg(name, n) x from e where n > 100").isNull(0, 0)).isTrue();
+            assertThat(cdb.run("select json_object_agg(x::varchar, x) -> '4999' = 4999 z from long_sequence(5000)")
+                    .getBoolean(0, 0)).isTrue();
+            for (final String call : List.of("json_object_agg(null, n)", "json_object_agg(n, name)",
+                    "json_object_agg(name)", "json_object_agg(name, n, n)", "json_object_agg(distinct name, n)",
+                    "json_object_agg(json_array(1), n)", "json_object_agg(name, n) over ()",
+                    "json_member(name, n)")) {
+                assertThatThrownBy(() -> cdb.run("select " + call + " x from e")).as(call)
+                        .isInstanceOf(CdbException.class);
+            }
+        }
+    }
+
+    /// `ABSENT ON NULL` leaves out the members whose value is SQL NULL, a missing path among them, and keeps a JSON
+    /// `null`; without it every member stays.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "json_object('a', null, 'b', 2 absent on null) | {\"b\":2}",
+            "json_object('a', 1, 'b', null ABSENT ON NULL) | {\"a\":1}",
+            "json_object('a', 1, 'b', null, 'c', 'x' absent on null) | {\"a\":1,\"c\":\"x\"}",
+            "json_object('a', null absent on null) | {}",
+            "json_object(absent on null) | {}",
+            "json_object('a', JSON: {\"x\":null} -> 'x', 'b', JSON: {} -> 'x' absent on null) | {\"a\":null}",
+            "json_object('a', null, 'b', false) | {\"a\":null,\"b\":false}",
+            "json_object('o', json_object('p', null absent on null) absent on null) | {\"o\":{}}",
+    })
+    void absentOnNull(final String call, final String expected) {
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThat(cdb.run("select " + call + " x").getText(0, 0)).isEqualTo(expected);
+        }
+    }
+
+    /// The clause belongs to `json_object` alone, is written whole, and tells two calls of one query apart.
+    @Test
+    void absentOnNullIsPartOfTheCall() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            for (final String call : List.of("json_array(null absent on null)", "json_object('a', 1 absent)",
+                    "json_object('a', 1 absent on)", "json_object(null, null absent on null)",
+                    "json_object('a' absent on null)")) {
+                assertThatThrownBy(() -> cdb.run("select " + call + " x")).as(call)
+                        .isInstanceOf(CdbException.class);
+            }
+            assertThat(rows(cdb.run("select max(json_object('a', x)), max(json_object('a', null absent on null)),"
+                    + " max(json_object('a', null)) from long_sequence(1)")))
+                    .containsExactly("{\"a\":1}|{}|{\"a\":null}");
+            assertThat(columns(cdb.run("select json_object('a', x absent on null) from long_sequence(1)")))
+                    .containsExactly("json_object('a', x absent on null):JSON");
         }
     }
 

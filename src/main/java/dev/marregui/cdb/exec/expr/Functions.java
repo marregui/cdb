@@ -5,6 +5,7 @@ import java.util.Set;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.exec.EachRows;
 import dev.marregui.cdb.exec.Page;
 import dev.marregui.cdb.exec.Vector;
 import dev.marregui.cdb.plan.Bound;
@@ -150,6 +151,7 @@ public final class Functions {
             case "in" -> Comparison.in(arity(call, 2, Integer.MAX_VALUE), false, t, nowMicros);
             case "not_in" -> Comparison.in(arity(call, 2, Integer.MAX_VALUE), true, t, nowMicros);
             case "in_query" -> inQuery(arity(call, 2, 2), nowMicros);
+            case "each_query" -> eachQuery(arity(call, 1, Integer.MAX_VALUE), t, nowMicros);
             case "between" -> Comparison.between(arity(call, 3, 3), t, nowMicros);
             case "and" -> Logic.connective(true, arity(call, 2, 2), t, nowMicros);
             case "or" -> Logic.connective(false, arity(call, 2, 2), t, nowMicros);
@@ -164,6 +166,7 @@ public final class Functions {
             case "json_any", "json_all" -> JsonFns.quantify(arity(call, 2, Integer.MAX_VALUE), f.equals("json_all"),
                     nowMicros);
             case "json_filter" -> JsonFns.filter(arity(call, 2, Integer.MAX_VALUE), nowMicros);
+            case "json_member" -> JsonFns.member(arity(call, 2, 2), nowMicros);
             case "->" -> JsonFns.field(arity(call, 2, 2), false, t, nowMicros);
             case "->>" -> JsonFns.field(arity(call, 2, 2), true, t, nowMicros);
             default -> throw new CdbException("unknown function [function=" + f + "]", -1);
@@ -181,6 +184,14 @@ public final class Functions {
             return set.membership(args.getFirst(), nowMicros);
         }
         throw new CdbException("cannot evaluate an IN subquery that has not run", -1);
+    }
+
+    /** {@code each_query}, which its executor has given the query it runs in. */
+    private static VectorFn eachQuery(final List<Bound> args, final CdbType type, final long nowMicros) {
+        if (args.getFirst() instanceof Bound.Constant(final EachRows rows, final CdbType _)) {
+            return rows.compile(args.subList(1, args.size()), type, nowMicros);
+        }
+        throw new CdbException("cannot evaluate a scalar subquery outside a query", -1);
     }
 
     private static List<Bound> arity(final Bound.Call call, final int min, final int max) {

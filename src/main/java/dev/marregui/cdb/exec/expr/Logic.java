@@ -74,6 +74,7 @@ final class Logic {
                 results[b] = values[b].eval(page);
             }
             final Vector fallback = otherwise == null ? null : otherwise.eval(page);
+            out.clear();
             for (int i = 0, n = page.size; i < n; i++) {
                 int b = 0;
                 while (b < branches && !tests[b].getBoolean(i)) {
@@ -102,6 +103,7 @@ final class Logic {
             for (int j = 0; j < values.length; j++) {
                 evaluated[j] = values[j].eval(page);
             }
+            out.clear();
             for (int i = 0, n = page.size; i < n; i++) {
                 int j = 0;
                 while (j < evaluated.length - 1 && evaluated[j].isNull(i)) {

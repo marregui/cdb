@@ -10,7 +10,8 @@ import dev.marregui.cdb.CdbType;
  * are both {@link Call}s by lower-case name: {@code + - * / % || = != < <= > >= and or not neg in not_in between
  * is_null is_not_null like ilike case cast} and every scalar function of the corpus. {@code case} takes its arguments
  * as {@code cond1, value1, cond2, value2, …[, else]}; {@code cast} has the target as its type; {@code in} has the
- * operand first, then the values; {@code in_query} has the operand, then a constant holding a {@link Subquery}.
+ * operand first, then the values; {@code in_query} has the operand, then a constant holding a {@link Subquery};
+ * {@code each_query} has a constant holding an {@link EachQuery}, then the values of the row it reads.
  * String literals compared with or added to a TIMESTAMP are TIMESTAMP constants by the time they get here.
  */
 public sealed interface Bound {
@@ -70,6 +71,15 @@ public sealed interface Bound {
     }
 
     record Call(String function, List<Bound> args, CdbType type) implements Bound {
+    }
+
+    /**
+     * A scalar subquery over the JSON of the row around it: {@code rows} is a chain of {@link Plan.JsonEach} and
+     * {@link Plan.Filter} over a {@link Plan.Source} {@code each_rows}, whose columns are the row's number in its page
+     * and the call's other arguments. {@code aggs} read its output and are grouped by that number; {@code value} reads
+     * their results, then the call's other arguments again. A row without elements has the aggregates of no row.
+     */
+    record EachQuery(Plan rows, List<Agg> aggs, Bound value) {
     }
 
     /** An aggregate ({@code count}, {@code sum}, {@code count_distinct}, …); {@code count(*)} has no args. */

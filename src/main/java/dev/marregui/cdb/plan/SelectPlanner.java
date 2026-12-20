@@ -173,7 +173,7 @@ final class SelectPlanner {
             throw new CdbException("cannot sample without designated timestamp", select.pos());
         }
         final Binder binder = new Binder(in, null);
-        final List<Ast.Expr> keyExprs = keyExprs(items);
+        final List<Ast.Expr> keyExprs = keyExprs(items, in);
         final List<Bound> keys = new ArrayList<>();
         final List<String> keyTexts = new ArrayList<>();
         final List<Field> fields = new ArrayList<>();
@@ -241,11 +241,11 @@ final class SelectPlanner {
     }
 
     /** GROUP BY's items by alias, position or expression; without GROUP BY, the selected column expressions. */
-    private List<Ast.Expr> keyExprs(final List<Item> items) {
+    private List<Ast.Expr> keyExprs(final List<Item> items, final Rel in) {
         final List<Ast.Expr> keys = new ArrayList<>();
         if (select.groupBy().isEmpty()) {
             for (final Item i : items) {
-                if (calls(List.of(i.expr()), AGGREGATE).isEmpty() && readsColumn(i.expr())) {
+                if (calls(List.of(i.expr()), AGGREGATE).isEmpty() && readsColumn(i.expr(), in)) {
                     keys.add(i.expr());
                 }
             }
@@ -274,7 +274,17 @@ final class SelectPlanner {
         return g;
     }
 
-    private static Bound.Agg agg(final Binder binder, final Ast.Call c) {
+    /** The aggregate calls of {@code expr}, outermost first. */
+    static List<Ast.Call> aggregates(final Ast.Expr expr) {
+        return calls(List.of(expr), AGGREGATE);
+    }
+
+    static boolean isAggregate(final Ast.Call call) {
+        return AGGREGATE.test(call);
+    }
+
+    /** The aggregate {@code c}, its arguments bound by {@code binder}. */
+    static Bound.Agg agg(final Binder binder, final Ast.Call c) {
         if ("count_if".equals(c.name())) {
             return countIf(binder, c);
         }
@@ -296,6 +306,11 @@ final class SelectPlanner {
             type = Signatures.returnType(function, types);
         } catch (final CdbException e) {
             throw new CdbException(e.getMessage(), c.pos());
+        }
+        if ("json_object_agg".equals(function)) {
+            // an aggregate reads one value per row: the member, its name and value as one text
+            final Bound member = new Bound.Call("json_member", List.copyOf(args), CdbType.VARCHAR);
+            return new Bound.Agg(function, List.of(member), c.distinct(), type);
         }
         final boolean distinct = c.distinct() && !"count_distinct".equals(function);
         return new Bound.Agg(function, List.copyOf(args), distinct, type);
@@ -556,12 +571,17 @@ final class SelectPlanner {
         }
     }
 
-    private static boolean readsColumn(final Ast.Expr expr) {
+    private static boolean readsColumn(final Ast.Expr expr, final Rel in) {
         if (expr instanceof Ast.Ident) {
             return true;
         }
+        if (expr instanceof final Ast.ScalarQuery query) {
+            // the call's arguments after the subquery are the values of this row it reads
+            return EachQueryBinder.bind(query, new Binder(in, null))
+                    instanceof Bound.Call(final String _, final List<Bound> args, final CdbType _) && args.size() > 1;
+        }
         for (final Ast.Expr child : children(expr)) {
-            if (readsColumn(child)) {
+            if (readsColumn(child, in)) {
                 return true;
             }
         }
@@ -592,7 +612,7 @@ final class SelectPlanner {
                 yield out;
             }
             case Ast.In(final Ast.Expr operand, final List<Ast.Expr> values, final Ast.QueryBody _,
-                        final boolean _, final int _) -> {
+                        final String _, final boolean _, final int _) -> {
                 final List<Ast.Expr> out = new ArrayList<>(values);
                 out.add(operand);
                 yield out;

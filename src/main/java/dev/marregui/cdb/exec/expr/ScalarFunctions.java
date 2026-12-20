@@ -24,6 +24,11 @@ public final class ScalarFunctions {
 
     private static final Definition CONCAT = new Definition(1, Integer.MAX_VALUE, (_, _) -> VARCHAR,
             (call, now) -> TextFns.concat(call.args(), call.type(), now), true, true);
+    /**
+     * The name the parser gives {@code json_object(… ABSENT ON NULL)}; its spaces keep a statement from calling it by
+     * that name.
+     */
+    public static final String JSON_OBJECT_ABSENT = "json_object absent on null";
     private static final Argument ANY = _ -> true;
     private static final Argument DOCUMENT = type -> type == JSON;
     private static final Argument INTEGER = type -> type == LONG;
@@ -43,6 +48,8 @@ public final class ScalarFunctions {
                     (call, now) -> TextFns.substring(call.args(), call.type(), now), false, TEXT, INTEGER, INTEGER)),
             entry("replace", fixedRowLocal(VARCHAR,
                     (call, now) -> TextFns.replace(call.args(), call.type(), now), true, TEXT, TEXT, TEXT)),
+            entry("split_part", fixedRowLocal(VARCHAR,
+                    (call, now) -> TextFns.splitPart(call.args(), call.type(), now), false, TEXT, TEXT, INTEGER)),
             entry("length", fixedRowLocal(LONG,
                     (call, now) -> TextFns.length(call.args().getFirst(), call.type(), now), true, TEXT)),
             entry("upper", fixedRowLocal(VARCHAR,
@@ -56,9 +63,11 @@ public final class ScalarFunctions {
             entry("json_type", fixedRowLocal(VARCHAR, ScalarFunctions::inspect, true, TEXT)),
             entry("json_array_length", fixedRowLocal(LONG, ScalarFunctions::inspect, true, TEXT)),
             entry("json_array", new Definition(0, Integer.MAX_VALUE, (_, _) -> JSON,
-                    (call, now) -> JsonFns.construct(call.args(), false, now), true, false)),
+                    (call, now) -> JsonFns.construct(call.args(), false, false, now), true, false)),
             entry("json_object", new Definition(0, Integer.MAX_VALUE, ScalarFunctions::jsonObject,
-                    (call, now) -> JsonFns.construct(call.args(), true, now), true, false)),
+                    (call, now) -> JsonFns.construct(call.args(), true, false, now), true, false)),
+            entry(JSON_OBJECT_ABSENT, new Definition(0, Integer.MAX_VALUE, ScalarFunctions::jsonObject,
+                    (call, now) -> JsonFns.construct(call.args(), true, true, now), true, false)),
             entry("json_exists", fixedRowLocal(BOOLEAN,
                     (call, now) -> JsonFns.exists(call.args(), call.type(), now), false, TEXT, TEXT)),
             entry("json_contains", fixedRowLocal(BOOLEAN,

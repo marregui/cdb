@@ -106,6 +106,7 @@ final class Cast {
                 }
                 case SYMBOL, VARCHAR, JSON -> {
                     // JSON returned above
+                    out.clear();
                     for (int i = 0; i < n; i++) {
                         out.setText(i, asText(in, i, sink));
                     }

@@ -66,6 +66,7 @@ final class JsonFns {
 
     /** {@code CAST(text AS JSON)}: each value checked as one JSON text, else an error. */
     static void castInto(final Vector in, final Vector out, final int n, final Json json, final StringBuilder sink) {
+        out.clear();
         for (int i = 0; i < n; i++) {
             if (in.isNull(i)) {
                 out.setNull(i);
@@ -117,6 +118,7 @@ final class JsonFns {
         return page -> {
             final Vector in = source.eval(page);
             row.open(page);
+            out.clear();
             for (int i = 0, n = page.size; i < n; i++) {
                 if (!array.of(in, i)) {
                     out.setNull(i);
@@ -146,6 +148,7 @@ final class JsonFns {
         return page -> {
             final Vector in = source.eval(page);
             final Vector values = value == null ? null : value.eval(page);
+            out.clear();
             for (int i = 0, n = page.size; i < n; i++) {
                 if (!document.of(in, i)) {
                     out.setNull(i);
@@ -198,6 +201,7 @@ final class JsonFns {
         final Vector out = Vector.of(CdbType.JSON, Page.CAPACITY);
         return page -> {
             final Vector in = source.eval(page);
+            out.clear();
             for (int i = 0, n = page.size; i < n; i++) {
                 if (in.isNull(i)) {
                     out.setNull(i);
@@ -240,6 +244,7 @@ final class JsonFns {
         final Json json = new Json();
         return page -> {
             final Vector in = source.eval(page);
+            out.clear();
             for (int i = 0; i < page.size; i++) {
                 if (in.isNull(i)) {
                     out.setNull(i);
@@ -265,8 +270,36 @@ final class JsonFns {
         };
     }
 
-    /** Builds a JSON document from SQL values, writing SQL NULL values and infinite doubles as JSON null. */
-    static VectorFn construct(final List<Bound> args, final boolean object, final long nowMicros) {
+    /** The text {@code "name":value} of an object's member, the value as {@code json_object} writes it. */
+    static VectorFn member(final List<Bound> args, final long nowMicros) {
+        final VectorFn name = Functions.compile(args.getFirst(), nowMicros);
+        final VectorFn value = Functions.compile(args.getLast(), nowMicros);
+        final StringBuilder text = new StringBuilder();
+        final Vector out = Vector.of(CdbType.VARCHAR, Page.CAPACITY);
+        return page -> {
+            final Vector names = name.eval(page);
+            final Vector values = value.eval(page);
+            out.clear();
+            for (int i = 0, n = page.size; i < n; i++) {
+                text.setLength(0);
+                appendName(text, names, i, "json_object_agg");
+                appendValue(text, values, i);
+                out.setText(i, text.toString());
+            }
+            return out;
+        };
+    }
+
+    /**
+     * Builds a JSON document from SQL values, writing SQL NULL values and infinite doubles as JSON null; an object
+     * with {@code absentOnNull} leaves a member out whose value is SQL NULL.
+     */
+    static VectorFn construct(
+            final List<Bound> args,
+            final boolean object,
+            final boolean absentOnNull,
+            final long nowMicros
+    ) {
         final VectorFn[] sources = new VectorFn[args.size()];
         final Vector[] inputs = new Vector[sources.length];
         for (int j = 0; j < sources.length; j++) {
@@ -279,20 +312,21 @@ final class JsonFns {
             for (int j = 0; j < sources.length; j++) {
                 inputs[j] = sources[j].eval(page);
             }
+            out.clear();
             for (int i = 0; i < page.size; i++) {
                 document.setLength(0);
                 document.append(object ? '{' : '[');
                 for (int j = 0; j < inputs.length; j++) {
-                    if (j > 0) {
+                    final int before = document.length();
+                    if (before > 1) {
                         document.append(',');
                     }
                     if (object) {
-                        final String key = inputs[j++].textAt(i);
-                        if (key == null) {
-                            throw new CdbException("cannot use a NULL key [function=json_object]", -1);
+                        appendName(document, inputs[j++], i, "json_object");
+                        if (absentOnNull && inputs[j].isNull(i)) {
+                            document.setLength(before);
+                            continue;
                         }
-                        Json.appendQuoted(document, key);
-                        document.append(':');
                     }
                     appendValue(document, inputs[j], i);
                 }
@@ -307,6 +341,20 @@ final class JsonFns {
             }
             return out;
         };
+    }
+
+    private static void appendName(
+            final StringBuilder document,
+            final Vector names,
+            final int row,
+            final String function
+    ) {
+        final String name = names.textAt(row);
+        if (name == null) {
+            throw new CdbException("cannot use a NULL key [function=" + function + ']', -1);
+        }
+        Json.appendQuoted(document, name);
+        document.append(':');
     }
 
     static void appendValue(final StringBuilder document, final Vector input, final int row) {
@@ -348,6 +396,7 @@ final class JsonFns {
         final boolean checked = text.type() == CdbType.JSON;
         return Cast.exact(page -> {
             final Vector in = source.eval(page);
+            out.clear();
             for (int i = 0, n = page.size; i < n; i++) {
                 byte[] a = in.utf8(i);
                 final int from = a == null ? 0 : in.utf8Start(i);

@@ -11,8 +11,8 @@ import dev.marregui.cdb.plan.Bound;
 /**
  * The text functions, with QuestDB's results: {@code concat} and {@code ||} read NULL as empty; {@code substring} is
  * 1-based over {@code [start, start + length)} clipped to the text, a negative length an error; {@code replace} with an
- * empty target returns the text; {@code length} of NULL is -1; {@code upper} and {@code lower} map each character on
- * its own, so {@code ß} stays {@code ß}.
+ * empty target returns the text; {@code split_part} counts from 1, or from the end below 0; {@code length} of NULL is
+ * -1; {@code upper} and {@code lower} map each character on its own, so {@code ß} stays {@code ß}.
  */
 final class TextFns {
 
@@ -31,6 +31,7 @@ final class TextFns {
             for (int j = 0; j < parts.length; j++) {
                 evaluated[j] = parts[j].eval(page);
             }
+            out.clear();
             for (int i = 0, n = page.size; i < n; i++) {
                 sink.setLength(0);
                 for (final Vector part : evaluated) {
@@ -51,6 +52,7 @@ final class TextFns {
             final Vector texts = text.eval(page);
             final Vector starts = start.eval(page);
             final Vector counts = count.eval(page);
+            out.clear();
             for (int i = 0, n = page.size; i < n; i++) {
                 final String s = texts.textAt(i);
                 if (s == null || starts.getLong(i) == Vector.NULL_LONG || counts.getLong(i) == Vector.NULL_LONG) {
@@ -79,6 +81,7 @@ final class TextFns {
             final Vector texts = text.eval(page);
             final Vector targets = target.eval(page);
             final Vector replacements = replacement.eval(page);
+            out.clear();
             for (int i = 0, n = page.size; i < n; i++) {
                 final String s = texts.textAt(i);
                 final String t = targets.textAt(i);
@@ -87,6 +90,34 @@ final class TextFns {
                     out.setText(i, null);
                 } else {
                     out.setText(i, t.isEmpty() ? s : s.replace(t, r));
+                }
+            }
+            return out;
+        }, CdbType.VARCHAR, type);
+    }
+
+    /** {@code split_part(text, separator, n)} as PostgreSQL's: empty past either end, {@code n} = 0 an error. */
+    static VectorFn splitPart(final List<Bound> args, final CdbType type, final long nowMicros) {
+        final VectorFn text = Cast.arg(args.get(0), CdbType.VARCHAR, nowMicros);
+        final VectorFn separator = Cast.arg(args.get(1), CdbType.VARCHAR, nowMicros);
+        final VectorFn number = Cast.arg(args.get(2), CdbType.LONG, nowMicros);
+        final Vector out = Vector.of(CdbType.VARCHAR, Page.CAPACITY);
+        return Cast.exact(page -> {
+            final Vector texts = text.eval(page);
+            final Vector separators = separator.eval(page);
+            final Vector numbers = number.eval(page);
+            out.clear();
+            for (int i = 0, n = page.size; i < n; i++) {
+                final String s = texts.textAt(i);
+                final String by = separators.textAt(i);
+                final long part = numbers.getLong(i);
+                if (s == null || by == null || part == Vector.NULL_LONG) {
+                    out.setText(i, null);
+                } else if (part == 0) {
+                    throw new CdbException("cannot take part 0 of a split text; parts count from 1, or from the end"
+                            + " from -1 [function=split_part]", -1);
+                } else {
+                    out.setText(i, part(s, by, part));
                 }
             }
             return out;
@@ -112,6 +143,7 @@ final class TextFns {
         final char[][] buffer = {new char[64]};
         return Cast.exact(page -> {
             final Vector texts = text.eval(page);
+            out.clear();
             for (int i = 0, n = page.size; i < n; i++) {
                 final String s = texts.textAt(i);
                 int first = 0;
@@ -144,6 +176,7 @@ final class TextFns {
         final Vector out = Vector.of(CdbType.VARCHAR, Page.CAPACITY);
         return Cast.exact(page -> {
             final Vector micros = timestamps.eval(page);
+            out.clear();
             for (int i = 0, n = page.size; i < n; i++) {
                 if (micros.getLong(i) == Vector.NULL_LONG) {
                     out.setText(i, null);
@@ -155,6 +188,34 @@ final class TextFns {
             }
             return out;
         }, CdbType.VARCHAR, type);
+    }
+
+    // separators are found from the left for a negative part too, so that both ways count the same parts
+    private static String part(final String text, final String separator, final long part) {
+        if (separator.isEmpty()) {
+            return part == 1 || part == -1 ? text : "";
+        }
+        long wanted = part;
+        if (part < 0) {
+            wanted++;
+            for (int at = 0; at >= 0; wanted++) {
+                at = text.indexOf(separator, at);
+                at += at < 0 ? 0 : separator.length();
+            }
+            if (wanted < 1) {
+                return "";
+            }
+        }
+        int from = 0;
+        for (long p = 1; p < wanted; p++) {
+            final int at = text.indexOf(separator, from);
+            if (at < 0) {
+                return "";
+            }
+            from = at + separator.length();
+        }
+        final int to = text.indexOf(separator, from);
+        return to < 0 ? text.substring(from) : text.substring(from, to);
     }
 
     private static char map(final char c, final boolean upper) {

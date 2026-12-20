@@ -19,7 +19,8 @@ public final class Signatures {
     private static final Set<String> AGGREGATES = Set.of(
             "count", "count_distinct", "count_if", "sum", "avg", "min", "max", "first", "last",
             "approx_percentile", "approx_median", "percentile_disc", "percentile_cont",
-            "stddev", "stddev_samp", "stddev_pop", "variance", "var_samp", "var_pop", "json_array_agg"
+            "stddev", "stddev_samp", "stddev_pop", "variance", "var_samp", "var_pop", "json_array_agg",
+            "json_object_agg"
     );
     private static final Set<String> COMPARISONS = Set.of("=", "!=", "<", "<=", ">", ">=");
     private static final Set<String> WINDOW_ONLY = Set.of("lag", "lead", "row_number", "first_value", "last_value");
@@ -63,6 +64,7 @@ public final class Signatures {
             case "percentile_disc" -> percentileDisc(function, args);
             case "percentile_cont" -> percentileCont(function, args);
             case "json_array_agg" -> unary(function, args, CdbType.JSON);
+            case "json_object_agg" -> jsonObjectAgg(function, args);
             case "->>" -> json(function, args, CdbType.VARCHAR);
             case "->" -> json(function, args, CdbType.JSON);
             case "lag", "lead" -> windowValue(function, args);
@@ -273,6 +275,15 @@ public final class Signatures {
             throw mismatch(function, args);
         }
         return out;
+    }
+
+    /** A member's name, a text as {@code json_object} takes it, and its value. */
+    private static CdbType jsonObjectAgg(final String function, final List<CdbType> args) {
+        expect(function, args, 2);
+        if (!args.getFirst().isText() || args.getFirst() == CdbType.JSON) {
+            throw mismatch(function, args);
+        }
+        return CdbType.JSON;
     }
 
     /** {@code lag(x[, offset[, default]])} and {@code lead}: the type of {@code x}. */

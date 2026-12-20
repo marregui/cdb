@@ -76,9 +76,8 @@ public final class JsonPath {
         return 31 * Arrays.deepHashCode(keys) + Arrays.hashCode(indexes);
     }
 
-    /** The path without its last step; the empty path for the empty path. */
-    JsonPath parent() {
-        final int steps = Math.max(0, indexes.length - 1);
+    /** The path of the first {@code steps} steps. */
+    JsonPath prefix(final int steps) {
         return new JsonPath(Arrays.copyOf(keys, steps), Arrays.copyOf(indexes, steps));
     }
 

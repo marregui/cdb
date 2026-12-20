@@ -29,8 +29,11 @@ class FunctionsCannotFailTest {
             "replace", "length", "upper", "lower", "hour", "json_type", "json_array_length");
     private static final Set<String> ON_CONSTANT = Set.of("like", "ilike", "dateadd");
     private static final Set<String> CAN_FAIL = Set.of("=", "!=", "<", "<=", ">", ">=", "in", "not_in", "in_query",
+            "each_query",
             "between", "substring", "to_str", "json_extract", "json_extract_json", "json_exists", "json_any",
-            "json_all", "json_filter", "json_array", "json_object", "json_contains", "json_remove", "json_scalar",
+            "json_all", "json_filter", "json_array", "json_object",
+            "json_object absent on null", "json_member", "split_part",
+            "json_contains", "json_remove", "json_scalar",
             "json_set", "->", "->>",
             "datediff", "timestamp_floor", "date_trunc", "rnd_symbol", "rnd_double", "timestamp_sequence");
 

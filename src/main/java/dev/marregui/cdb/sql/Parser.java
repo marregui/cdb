@@ -6,6 +6,7 @@ import java.util.Locale;
 import java.util.Set;
 
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.exec.expr.ScalarFunctions;
 import dev.marregui.cdb.json.JsonNumber;
 import dev.marregui.cdb.json.JsonOperand;
 import dev.marregui.cdb.json.JsonPath;
@@ -839,16 +840,18 @@ public final class Parser {
 
     private Ast.In in(final Ast.Expr operand, final boolean not, final int pos) {
         if (!acceptSymbol("(")) {
-            return new Ast.In(operand, List.of(concat()), null, not, pos);
+            return new Ast.In(operand, List.of(concat()), not, pos);
         }
         if (isWord("select") || isWord("with")) {
+            final int from = index;
             final Ast.QueryBody query = query();
+            final String text = text(from);
             expectSymbol(")");
-            return new Ast.In(operand, List.of(), query, not, pos);
+            return new Ast.In(operand, List.of(), query, text, not, pos);
         }
         final List<Ast.Expr> values = expressions();
         expectSymbol(")");
-        return new Ast.In(operand, values, null, not, pos);
+        return new Ast.In(operand, values, not, pos);
     }
 
     private Ast.Expr concat() {
@@ -934,9 +937,11 @@ public final class Parser {
             throw unexpected("expression");
         }
         if (isWord("select") || isWord("with")) {
+            final int from = index;
             final Ast.QueryBody body = query();
+            final String text = text(from);
             expectSymbol(")");
-            return new Ast.ScalarQuery(body, token.start());
+            return new Ast.ScalarQuery(body, text, token.start());
         }
         final Ast.Expr inner = expression();
         expectSymbol(")");
@@ -987,10 +992,22 @@ public final class Parser {
         expectSymbol("(");
         final boolean star = acceptSymbol("*");
         final boolean distinct = !star && acceptWord("distinct");
-        final List<Ast.Expr> args = star || isSymbol(")") ? List.of() : expressions();
+        final List<Ast.Expr> args = star || isSymbol(")") || isAbsentClause(name) ? List.of() : expressions();
+        String function = lower(name.text());
+        if (isAbsentClause(name)) {
+            next();
+            next();
+            expectWord("null");
+            function = ScalarFunctions.JSON_OBJECT_ABSENT;
+        }
         expectSymbol(")");
         final Ast.Over over = acceptWord("over") ? over() : null;
-        return new Ast.Call(lower(name.text()), args, distinct, star, over, name.start());
+        return new Ast.Call(function, args, distinct, star, over, name.start());
+    }
+
+    /** True at the {@code ABSENT ON NULL} of a call of {@code function}, which only {@code json_object} takes. */
+    private boolean isAbsentClause(final Lexer.Token function) {
+        return function.text().equalsIgnoreCase("json_object") && isWord("absent") && isWordAt(1, "on");
     }
 
     private Ast.Call jsonArrayCall(final String function) {
@@ -1458,6 +1475,21 @@ public final class Parser {
             throw unexpected("name");
         }
         return next().text();
+    }
+
+    /** The tokens from {@code from} to the next one, a space between two, spelled so that none reads as another. */
+    private String text(final int from) {
+        final StringBuilder text = new StringBuilder();
+        for (final Lexer.Token token : tokens.subList(from, index)) {
+            text.append(text.isEmpty() ? "" : " ");
+            switch (token.kind()) {
+                case STRING -> text.append('\'').append(token.text().replace("'", "''")).append('\'');
+                case QUOTED -> text.append('"').append(token.text().replace("\"", "\"\"")).append('"');
+                case JSON_LITERAL -> text.append("JSON: ").append(token.text());
+                case WORD, NUMBER, SYMBOL, END -> text.append(token.text());
+            }
+        }
+        return text.toString();
     }
 
     private Lexer.Token peek() {

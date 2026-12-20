@@ -71,8 +71,8 @@ more public types: `CdbResult`, `CdbAppender`, `CdbType`, `CdbCancel`, `CdbExcep
 |---|---|---|
 | `dev.marregui.cdb` | The facade and the server's entry point | `Cdb`, `CdbAppender`, `CdbResult`, `CdbType`, `CdbCancel`, `CdbException`, `CdbServe` |
 | `sql` | Text to a syntax tree | `Lexer`, `Parser`, `Ast` |
-| `plan` | Names, types and the shape of the work | `Planner`, `SelectPlanner`, `Binder`, `Bound`, `Plan`, `Ddl`, `Signatures`, `Pruning`, `ScanTerms`, `Pushdown`, `ColumnUse`, `Times`, `PlanText` |
-| `exec` | Operators over pages of rows, and the runners of statements that change data | `Executor`, `Cursor`, `Page`, `Vector`, `ScanCursor`, `FilterCursor`, `GroupByCursor`, `SampleByCursor`, `LatestOnCursor`, `SortCursor`, `LateReadCursor`, `JoinCursor`, `JsonEachCursor`, `WindowCursor`, `ExchangeCursor`, `QueryPool`, `Frames`; `InsertRunner`, `UpdateRunner`, `DeleteRunner`, `AlterRunner`, `ColumnRunner`, `DropRunner`, `BackupRunner` |
+| `plan` | Names, types and the shape of the work | `Planner`, `SelectPlanner`, `Binder`, `EachQueryBinder`, `Bound`, `Plan`, `Ddl`, `Signatures`, `Pruning`, `ScanTerms`, `Pushdown`, `ColumnUse`, `Times`, `PlanText` |
+| `exec` | Operators over pages of rows, and the runners of statements that change data | `Executor`, `Cursor`, `Page`, `Vector`, `ScanCursor`, `FilterCursor`, `GroupByCursor`, `SampleByCursor`, `LatestOnCursor`, `SortCursor`, `LateReadCursor`, `JoinCursor`, `JsonEachCursor`, `EachRows`, `WindowCursor`, `ExchangeCursor`, `QueryPool`, `Frames`; `InsertRunner`, `UpdateRunner`, `DeleteRunner`, `AlterRunner`, `ColumnRunner`, `DropRunner`, `BackupRunner` |
 | `exec.agg` | Aggregate functions | `Accumulator`, `Aggregates`, `VarianceAccumulator` and other implementations |
 | `exec.expr` | Expressions and functions | `Arithmetic`, `Comparison`, `Logic`, `Cast`, `InSet`, `Like`, `TimeFns`, `DateFormat`, `TextFns`, `JsonFns`, `GeneratorFns`, `Functions`, `ScalarFunctions` |
 | `json` | Checks and predicates over UTF-8 JSON | `Json`, `JsonPath`, `JsonSchema`, `JsonPredicate`, `JsonOperand`, `JsonEvaluator`, `JsonValue`, `JsonNumber`, `JsonEquality`, `JsonContainment`, `JsonEdit`, `JsonChildren`, `TextPattern` |
@@ -98,8 +98,8 @@ For the SQL forms and schema lifecycle from a user's perspective, see [JSON in c
 
 1. **Parse.** `Lexer` and `Parser` turn the text into an `Ast`.
 2. **Plan.** `Planner` and `Binder` resolve names and types and build a `Plan`, a sealed tree: `Scan`, `Filter`,
-   `Project`, `Aggregate`, `SampleBy`, `LatestOn`, `Distinct`, `Sort`, `Limit`, `SetOp`, `Join`, `Window`, `Source`
-   and `Explain`. A statement that changes data is a `Plan.Change`, such as `Insert`, `Update` or `DropTable`.
+   `Project`, `Aggregate`, `SampleBy`, `LatestOn`, `Distinct`, `Sort`, `Limit`, `SetOp`, `Join`, `JsonEach`, `Window`,
+   `Source` and `Explain`. A statement that changes data is a `Plan.Change`, such as `Insert`, `Update` or `DropTable`.
    `Pruning` narrows the time range from `WHERE`. `ScanTerms` turns each top-level `column <op> constant` into a
    scan term, unless another `AND` term could fail on a row (text read as a time, `substring` with a negative
    length): then the whole `WHERE` stays one filter, so a query fails on the same rows whatever the scan skips. Over
@@ -109,6 +109,10 @@ For the SQL forms and schema lifecycle from a user's perspective, see [JSON in c
 3. **Prune.** `ColumnUse` keeps only the columns the plan names, on each side of a join too.
 4. **Execute.** `Executor` builds one `Cursor` per plan node. Each cursor pulls a `Page` of up to 1,024 rows from
    the one below. A `Vector` holds one column of the page as a primitive array.
+   A [subquery over the JSON of one row](../json.md#24-compute-over-the-array-of-each-row) is an expression:
+   `EachQueryBinder` binds it with the row's columns it reads as arguments, and `EachRows` computes a page of rows
+   at once, walking their elements in one pass and aggregating them by row number. It runs per frame like any other
+   expression, and checks the query's cancel at each page of elements.
 5. **Read.** The scan takes a snapshot with one `Version` per attached partition. A column file is mapped into
    memory on its first read, through the JDK's `MemorySegment`.
 
@@ -130,7 +134,7 @@ The scan avoids work in five ways:
 | Late read | `ORDER BY … LIMIT` of at most 10,000 rows reads the sort columns first, the rest for kept rows only. |
 | Newest first | `LATEST ON` and `ORDER BY ts DESC` scan from the newest partition. |
 
-A cursor may lend its page instead of handing over a new one (`Cursor.borrow()`). Only seven operators may
+A cursor may lend its page instead of handing over a new one (`Cursor.borrow()`). Only nine operators may
 borrow, and a test holds the list ([ADR 0009](../adr/0009-cdb-page-borrow.md)).
 
 **Parallel queries.** A scan with its filters and projections is cut into frames of 65,536 rows. Each frame is a
@@ -311,7 +315,7 @@ lists every one, `CDB_<NAME>_SEED` for most.
 | `TutorialFunctionsTest` | The tutorial's data generators and the `L` suffix on integer literals. | |
 | `VarianceTest` | Sample and population statistics, nulls, extreme values and merges across partitions. | |
 | `CorpusParseTest` | A corpus of query shapes parses; skipped unless `CDB_CORPUS` names the corpus. | |
-| `CdbArchitectureTest` | Only the seven operators of section 3 call `Cursor.borrow()`. | |
+| `CdbArchitectureTest` | Only the nine operators of section 3 call `Cursor.borrow()`. | |
 | `CdbThreadConfinementTest` | Only the six owners of section 5 create threads. | |
 
 Each package has its own suites beside these: one per cursor in `exec`, the parser in `sql`, the planner in `plan`.

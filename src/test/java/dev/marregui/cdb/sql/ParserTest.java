@@ -99,10 +99,11 @@ class ParserTest {
     void inListAndSubquery() {
         final String sql = "select x from t where x in (1, 2) and y not in (select y from u)";
         final Ast.Expr inList = new Ast.In(ident(at(sql, "x in"), "x"),
-                List.of(literal(1L, at(sql, "1")), literal(2L, at(sql, "2"))), null, false, at(sql, "x in"));
+                List.of(literal(1L, at(sql, "1")), literal(2L, at(sql, "2"))), false, at(sql, "x in"));
         final Ast.Select sub = select(List.of(item(ident(at(sql, "y from"), "y"))), table("u", null, at(sql, "u)")),
                 null, at(sql, "select y"));
-        final Ast.Expr notIn = new Ast.In(ident(at(sql, "y not"), "y"), List.of(), sub, true, at(sql, "y not"));
+        final Ast.Expr notIn = new Ast.In(ident(at(sql, "y not"), "y"), List.of(), sub, "select y from u", true,
+                at(sql, "y not"));
         assertQuery(sql, select(List.of(item(ident(at(sql, "x "), "x"))), table("t", null, after(sql, "from ")),
                 new Ast.Binary("and", inList, notIn, at(sql, "x in")), 0));
     }
@@ -112,7 +113,7 @@ class ParserTest {
     void inInterval() {
         final String sql = "select x from t where ts in '2024-01'";
         assertQuery(sql, select(List.of(item(ident(at(sql, "x"), "x"))), table("t", null, after(sql, "from ")),
-                new Ast.In(ident(at(sql, "ts"), "ts"), List.of(literal("2024-01", at(sql, "'"))), null, false,
+                new Ast.In(ident(at(sql, "ts"), "ts"), List.of(literal("2024-01", at(sql, "'"))), false,
                         at(sql, "ts")), 0));
     }
 
@@ -194,7 +195,8 @@ class ParserTest {
         final String sql = "select (select max(x) from t) m";
         final Ast.Select inner = select(List.of(item(new Ast.Call("max", List.of(ident(at(sql, "x)"), "x")), false,
                 false, null, at(sql, "max")))), table("t", null, at(sql, "t)")), null, at(sql, "select max"));
-        assertQuery(sql, select(List.of(item(new Ast.ScalarQuery(inner, at(sql, "(")), "m")), null, null, 0));
+        assertQuery(sql, select(List.of(item(new Ast.ScalarQuery(inner, "select max ( x ) from t",
+                at(sql, "(")), "m")), null, null, 0));
     }
 
     /// Dotted names are one identifier of several parts; `t.*` is a qualified star.

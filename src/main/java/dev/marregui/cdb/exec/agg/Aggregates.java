@@ -11,7 +11,8 @@ import dev.marregui.cdb.plan.Bound;
  * The aggregate functions of the corpus ({@code count}, {@code sum}, {@code avg}, {@code min}, {@code max},
  * {@code first}, {@code last}, {@code count_distinct}, {@code approx_percentile}, {@code percentile_disc},
  * {@code percentile_cont}, {@code approx_median}, {@code variance}, {@code stddev},
- * {@code json_array_agg}, …) as accumulators the grouping operators use. Each produces the type chosen by
+ * {@code json_array_agg}, {@code json_object_agg}, …) as
+ * accumulators the grouping operators use. Each produces the type chosen by
  * {@link dev.marregui.cdb.plan.Signatures}.
  */
 public final class Aggregates {
@@ -61,7 +62,8 @@ public final class Aggregates {
             };
             case "min", "max" -> minMax(function, in);
             case "first", "last" -> new FirstLastAccumulator(in, "last".equals(function));
-            case "json_array_agg" -> new JsonArrayAccumulator();
+            case "json_array_agg" -> new JsonAccumulator(false);
+            case "json_object_agg" -> new JsonAccumulator(true);
             case "approx_percentile" -> percentile(function, in, fraction(function, args, 1),
                     precision(function, args, 2), true);
             case "approx_median" -> percentile(function, in, 0.5, precision(function, args, 1), true);

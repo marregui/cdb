@@ -128,7 +128,8 @@ public final class ColumnUse {
         }
     }
 
-    private static void mark(final Bound bound, final boolean[] need) {
+    /** Sets {@code need} at the index of every column {@code bound} reads. */
+    public static void mark(final Bound bound, final boolean[] need) {
         switch (bound) {
             case Bound.Column(final int index, final CdbType _) -> need[index] = true;
             case Bound.Constant _ -> {

@@ -157,7 +157,8 @@ val testPageReuse = tasks.register<Test>("testPageReuse") {
     filter {
         listOf("PageBorrowTest", "FilterCursorTest", "ProjectCursorTest", "GroupByCursorTest", "SampleByCursorTest",
             "DistinctCursorTest", "SortCursorTest", "SortCursorTopKTest", "LatestOnCursorTest", "ParallelEquivalenceTest",
-            "ParallelGroupByTest", "AggSymbolKeyTest", "TutorialFunctionsTest", "ScanCursorTest")
+            "ParallelGroupByTest", "AggSymbolKeyTest", "TutorialFunctionsTest", "ScanCursorTest", "JsonEachTest",
+            "JsonSubqueryTest")
             .forEach { includeTestsMatching("dev.marregui.cdb.exec.$it") }
     }
 }

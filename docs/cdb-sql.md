@@ -779,7 +779,7 @@ weather     ts                   DAY
 | `table_partitions('weather')` | the rows of `SHOW PARTITIONS FROM weather` |
 | `wal_tables()`, `show_wal()`, `show_wal('weather')`, `wal_apply_stats()` | the write log's state and counters |
 | `long_sequence(n)` | the numbers 1 to `n` in a column `x` |
-| `json_each(doc)` | one row per element or member of a JSON value, its argument a column of a table to the left ([JSON guide](json.md#23-turn-arrays-into-rows-and-rows-into-arrays)) |
+| `json_each(doc)` | one row per element or member of a JSON value, its argument a column of a table to the left, or of the row around a [subquery over one row's array](json.md#24-compute-over-the-array-of-each-row) ([JSON guide](json.md#23-turn-arrays-into-rows-and-rows-into-arrays)) |
 
 A PostgreSQL client learns a schema from `information_schema.columns`, and cdb answers it: one row per column of
 every table, with `table_catalog` (`cdb`), `table_schema` (`public`), `table_name`, `column_name`, `ordinal_position`
@@ -955,6 +955,7 @@ cast           ::= primary { "::" type }
 primary        ::= number | string | "NULL" | "TRUE" | "FALSE" | "*" | "(" query ")" | "(" expr ")"
                  | "CASE" [ expr ] "WHEN" expr "THEN" expr { "WHEN" expr "THEN" expr } [ "ELSE" expr ] "END"
                  | "CAST" "(" expr "AS" type ")"
+                 | "JSON_OBJECT" "(" [ expr "," expr { "," expr "," expr } ] [ "ABSENT" "ON" "NULL" ] ")"
                  | word "(" [ "*" | [ "DISTINCT" ] expr { "," expr } ] ")"
                    [ "OVER" "(" [ "PARTITION" "BY" expr { "," expr } ] [ "ORDER BY" order_item { "," order_item } ] ")" ]
                  | name { "." any_name } [ "." "*" ]
@@ -996,7 +997,7 @@ A statement that parses can still be refused later: for an unknown table, column
 | Reserved words as names | allowed after `AS` and after a dot, or in double quotes; a table cannot be named `latest` bare |
 | Text | `'single quoted'`; write `''` for a quote inside |
 | Numbers | digits are a `LONG` (`1L` is accepted too); a decimal point or an exponent makes a `DOUBLE` |
-| JSON | bare objects and arrays use standard JSON. Prefix a JSON scalar with `JSON:`, for example `JSON: "motor-7"` or `JSON: null`; the prefix is optional before an object or array. JSON compares by value in `=`, `!=`, `IN` and `IN (subquery)`, with JSON or with a SQL value ([JSON guide](json.md#25-compare-documents)). The grammar's `json_literal` is a separate rule for lambda comparisons |
+| JSON | bare objects and arrays use standard JSON. Prefix a JSON scalar with `JSON:`, for example `JSON: "motor-7"` or `JSON: null`; the prefix is optional before an object or array. JSON compares by value in `=`, `!=`, `IN` and `IN (subquery)`, with JSON or with a SQL value ([JSON guide](json.md#26-compare-documents)). The grammar's `json_literal` is a separate rule for lambda comparisons |
 | Comments | `-- to the end of the line` and `/* between the marks */` |
 | Case | keywords and names ignore case; text values do not |
 
@@ -1067,10 +1068,12 @@ See [write a document in SQL](json.md#11-sql) for scalar literals and examples.
 | `upper(s)`, `lower(s)` | the text in capitals, or in small letters | `upper('Oslo')`: `OSLO` |
 | `substring(s, start, n)` | `n` characters from position `start`, counted from 1 | `substring('weather', 2, 3)`: `eat` |
 | `replace(s, old, new)` | every `old` swapped for `new` | `replace('aaa', 'a', 'bb')`: `bbbbbb` |
+| `split_part(s, sep, n)` | part `n` of `s` cut at every `sep`, counted from 1, or from the end with `-1`, `-2`, …; an empty text past either end; `0` fails | `split_part('plant/line4/rpm', '/', -1)`: `rpm` |
 | `concat(a, b, …)` | all arguments as one text, of any type | `concat('x', 1, 2.5, true)`: `x12.5true` |
 | `json_extract(j, path)` | the value at `path` as `VARCHAR`, decoded for strings and as JSON text for other values. Returns `NULL` for JSON `null`, a missing path, or malformed input encountered before it has read the value | `json_extract('{"a":{"b":[1,"x"]}}', '.a.b[1]')`: `x` |
 | `json_extract_json(j, path)` | the value at `path` as JSON | `json_extract_json({"a":[1,2]}, '.a')`: `[1,2]` |
 | `json_object(k, v, …)`, `json_array(v, …)` | a JSON object or array from SQL values | `json_object('rpm', 1800)`: `{"rpm":1800}` |
+| `json_object(k, v, … ABSENT ON NULL)` | the same without the members whose value is `NULL` | `json_object('a', 1, 'b', NULL ABSENT ON NULL)`: `{"a":1}` |
 | `json_type(j)` | the root JSON kind as `VARCHAR` | `json_type(JSON: null)`: `null` |
 | `json_array_length(j)` | the number of top-level array elements as `LONG` | `json_array_length([1,2])`: `2` |
 | `j ->> key` | `json_extract` of one step: `key` a member's name, or a whole number for an array's element | `'{"s":"ok"}' ->> 's'`: `ok` |
@@ -1079,7 +1082,7 @@ See [write a document in SQL](json.md#11-sql) for scalar literals and examples.
 | `json_any(array, x => test)`, `json_all(array, x => test)` | whether any or all array elements satisfy the test | `json_any('[1,2]', x => x >= 2)`: `true` |
 | `json_filter(array, x => test)` | the array of the elements that satisfy the test | `json_filter('[1,2]', x => x >= 2)`: `[2]` |
 | `json_contains(j, part)` | whether `j` has every member and element of `part` | `json_contains([1,2], [2])`: `true` |
-| `json_set(j, path, value)`, `json_remove(j, path)` | `j` with the value at `path` set, or taken out | `json_set({"a":1}, '.b', 2)`: `{"a":1,"b":2}` |
+| `json_set(j, path, value)`, `json_remove(j, path)` | `j` with the value at `path` set, the missing objects on the way made, or taken out | `json_set({"a":1}, '.b', 2)`: `{"a":1,"b":2}` |
 | `now()`, `hour`, `date_trunc`, `timestamp_floor`, `dateadd`, `datediff`, `to_str` | time: [section 10.3](#103-time-functions) | |
 | `rnd_double()`, `rnd_symbol(a, b, …)`, `timestamp_sequence(start, step)` | practice data: [section 13.1](#131-show-and-the-catalogue-functions) | |
 
@@ -1098,6 +1101,7 @@ For JSON paths, lambda operators, optional steps and how the functions handle mi
 | `min(x)`, `max(x)` | the smallest and largest: numbers, texts and timestamps |
 | `first(x)`, `last(x)` | `x` of the first and of the last row in time |
 | `json_array_agg(x)` | every `x` of the group as one JSON array, in time order, `NULL` as JSON `null` |
+| `json_object_agg(name, x)` | the group as one JSON object, a member per row in time order; a `NULL` name fails |
 | `percentile_cont(x, p)` | the value below which the share `p` (0 to 1) of the values lies, interpolated |
 | `percentile_disc(x, p)` | the same, answered with a value that occurs |
 | `approx_percentile(x, p)`, `approx_percentile(x, p, precision)` | a percentile; exact over a `DOUBLE` column |
@@ -1114,6 +1118,9 @@ value.
 `DISTINCT` inside an aggregate works for `count` only. Inside any other function, window functions included, it is
 refused.
 
+An aggregate also answers for the JSON array of a single row, in a subquery over `json_each`:
+[compute over the array of each row](json.md#24-compute-over-the-array-of-each-row).
+
 **Window functions**: `row_number`, `lag`, `lead`, `first_value`, `last_value`, and the aggregates `sum`, `avg`,
 `count`, `min`, `max`, `first`, `last` with `OVER` ([section 9](#9-window-functions-compute-without-folding)).
 
@@ -1129,8 +1136,8 @@ cdb refuses these with a clear error. Each has a way round.
 |---|---|
 | `RIGHT JOIN`, `FULL JOIN`, `FROM a, b` | swap the tables and use `LEFT JOIN`; `CROSS JOIN` |
 | `LIMIT n OFFSET m` | `LIMIT m, m + n` |
-| a subquery that answers one value, as in `WHERE temp > (SELECT avg(temp) …)` | join with the one-row subquery: `CROSS JOIN (SELECT avg(temp) AS a FROM weather)` |
-| a subquery that names a column of the outer query | a join |
+| a subquery over a table that answers one value, as in `WHERE temp > (SELECT avg(temp) …)` | join with the one-row subquery: `CROSS JOIN (SELECT avg(temp) AS a FROM weather)` |
+| a subquery over a table that names a column of the outer query | a join; over the row's own JSON, [`(SELECT … FROM json_each(doc))`](json.md#24-compute-over-the-array-of-each-row) |
 | `IN (SELECT …)` outside `WHERE`, or with several columns | a join |
 | window frames, `rank()`, `dense_rank()` | `row_number()` |
 | window functions beside plain aggregates in one `SELECT` | fold in a subquery, then apply the window |

@@ -285,8 +285,17 @@ public sealed interface Ast {
     record When(Expr condition, Expr value) {
     }
 
-    /** {@code x [NOT] IN (a, b)} or {@code x IN (SELECT …)} ({@code query} non-null, {@code values} empty). */
-    record In(Expr operand, List<Expr> values, QueryBody query, boolean not, int pos) implements Expr {
+    /**
+     * {@code x [NOT] IN (a, b)} or {@code x IN (SELECT …)} ({@code query} non-null with its tokens in
+     * {@code queryText}, {@code values} empty).
+     */
+    record In(Expr operand, List<Expr> values, QueryBody query, String queryText, boolean not, int pos)
+            implements Expr {
+
+        /** The form with a list of values. */
+        public In(final Expr operand, final List<Expr> values, final boolean not, final int pos) {
+            this(operand, values, null, null, not, pos);
+        }
     }
 
     record Between(Expr operand, Expr low, Expr high, boolean not, int pos) implements Expr {
@@ -299,7 +308,7 @@ public sealed interface Ast {
     record Like(Expr operand, Expr pattern, boolean not, boolean caseInsensitive, int pos) implements Expr {
     }
 
-    /** {@code (SELECT …)} as a value. */
-    record ScalarQuery(QueryBody body, int pos) implements Expr {
+    /** {@code (SELECT …)} as a value; {@code text} its tokens as written, a space between two. */
+    record ScalarQuery(QueryBody body, String text, int pos) implements Expr {
     }
 }

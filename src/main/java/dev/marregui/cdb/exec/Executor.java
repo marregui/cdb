@@ -45,7 +45,7 @@ public final class Executor {
      * As {@link #open(Plan, Store, long)}, the query's frames running in {@code ctx}: on its pool, given up once its
      * cancel is cancelled. An operator whose input is a segment ({@link FrameSource#isSegment}) works per frame; over
      * any other input it runs as before, on the calling thread. The query's IN subqueries run here, each once, before
-     * the cursor is returned.
+     * the cursor is returned, and its scalar subqueries are given {@code ctx}.
      */
     public static Cursor open(final Plan plan, final Store store, final long nowMicros, final QueryContext ctx) {
         final Plan ran = runSubqueries(plan, store, nowMicros, ctx);
@@ -55,7 +55,8 @@ public final class Executor {
     /**
      * {@code plan} with the IN subquery of each of its filters run and replaced by the set of its values
      * ({@link InSet}), which every frame's compiled filter shares; {@code plan} itself when it has none. A subquery
-     * runs in {@code ctx}, and runs its own subqueries first; past {@link #IN_SUBQUERY_MAX_ROWS} rows it fails.
+     * runs in {@code ctx}, and runs its own subqueries first; past {@link #IN_SUBQUERY_MAX_ROWS} rows it fails. A
+     * scalar subquery over a row's JSON, in any expression, is given {@code ctx} ({@link EachRows}).
      */
     private static Plan runSubqueries(
             final Plan plan,
@@ -72,18 +73,24 @@ public final class Executor {
             }
             case Plan.Project(final Plan child, final List<Bound> exprs, final List<Field> fields) -> {
                 final Plan c = runSubqueries(child, store, nowMicros, ctx);
-                yield c == child ? plan : new Plan.Project(c, exprs, fields);
+                final List<Bound> e = runSubqueries(exprs, store, nowMicros, ctx);
+                yield c == child && e == exprs ? plan : new Plan.Project(c, e, fields);
             }
             case Plan.Aggregate(final Plan child, final List<Bound> keys, final List<Bound.Agg> aggs,
                                 final List<Field> fields) -> {
                 final Plan c = runSubqueries(child, store, nowMicros, ctx);
-                yield c == child ? plan : new Plan.Aggregate(c, keys, aggs, fields);
+                final List<Bound> k = runSubqueries(keys, store, nowMicros, ctx);
+                final List<Bound.Agg> a = runSubqueries(aggs, store, nowMicros, ctx);
+                yield c == child && k == keys && a == aggs ? plan : new Plan.Aggregate(c, k, a, fields);
             }
             case Plan.SampleBy(final Plan child, final int timestampColumn, final long count, final String unit,
                                final List<Bound> keys, final List<Bound.Agg> aggs, final List<String> fill,
                                final List<Field> fields) -> {
                 final Plan c = runSubqueries(child, store, nowMicros, ctx);
-                yield c == child ? plan : new Plan.SampleBy(c, timestampColumn, count, unit, keys, aggs, fill, fields);
+                final List<Bound> k = runSubqueries(keys, store, nowMicros, ctx);
+                final List<Bound.Agg> a = runSubqueries(aggs, store, nowMicros, ctx);
+                yield c == child && k == keys && a == aggs ? plan
+                        : new Plan.SampleBy(c, timestampColumn, count, unit, k, a, fill, fields);
             }
             case Plan.LatestOn(final Plan child, final int timestampColumn, final int[] partitionColumns,
                                final boolean newestFirst) -> {
@@ -111,24 +118,58 @@ public final class Executor {
                            final List<Field> fields) -> {
                 final Plan l = runSubqueries(left, store, nowMicros, ctx);
                 final Plan r = runSubqueries(right, store, nowMicros, ctx);
-                yield l == left && r == right ? plan : new Plan.Join(l, r, kind, on, fields);
+                final Bound o = on == null ? null : runSubqueries(on, store, nowMicros, ctx);
+                yield l == left && r == right && o == on ? plan : new Plan.Join(l, r, kind, o, fields);
             }
             case Plan.JsonEach(final Plan child, final Bound array, final boolean outer, final List<Field> fields) -> {
                 final Plan c = runSubqueries(child, store, nowMicros, ctx);
-                yield c == child ? plan : new Plan.JsonEach(c, array, outer, fields);
+                final Bound a = runSubqueries(array, store, nowMicros, ctx);
+                yield c == child && a == array ? plan : new Plan.JsonEach(c, a, outer, fields);
             }
             case Plan.Window(final Plan child, final List<Bound.WindowCall> calls, final List<Field> fields) -> {
                 final Plan c = runSubqueries(child, store, nowMicros, ctx);
-                yield c == child ? plan : new Plan.Window(c, calls, fields);
+                final List<Bound.WindowCall> w = runSubqueries(calls, store, nowMicros, ctx);
+                yield c == child && w == calls ? plan : new Plan.Window(c, w, fields);
             }
         };
     }
 
-    /** {@code b} with each {@code in_query} call's subquery run into its set; {@code b} itself when it has none. */
+    /**
+     * {@code b} with each {@code in_query} call's subquery run into its set and each {@code each_query} call's given
+     * {@code ctx}; {@code b} itself when it has neither.
+     */
     private static Bound runSubqueries(final Bound b, final Store store, final long nowMicros, final QueryContext ctx) {
-        if (!(b instanceof Bound.Call(final String function, final List<Bound> args, final CdbType type))) {
-            return b;
-        }
+        return switch (b) {
+            case Bound.Column _ -> b;
+            case Bound.Constant(final Object value, final CdbType type) -> value instanceof Bound.EachQuery(
+                    final Plan rows, final List<Bound.Agg> aggs, final Bound result
+            ) ? new Bound.Constant(new EachRows(new Bound.EachQuery(runSubqueries(rows, store, nowMicros, ctx),
+                    runSubqueries(aggs, store, nowMicros, ctx), runSubqueries(result, store, nowMicros, ctx)), ctx),
+                    type) : b;
+            case Bound.Call call -> runSubqueries(call, store, nowMicros, ctx);
+            case Bound.Agg(final String function, final List<Bound> args, final boolean distinct,
+                           final CdbType type) -> {
+                final List<Bound> ran = runSubqueries(args, store, nowMicros, ctx);
+                yield ran == args ? b : new Bound.Agg(function, ran, distinct, type);
+            }
+            case Bound.WindowCall(final String function, final List<Bound> args, final List<Bound> partitionBy,
+                                  final List<Plan.SortKey> orderBy, final CdbType type) -> {
+                final List<Bound> a = runSubqueries(args, store, nowMicros, ctx);
+                final List<Bound> p = runSubqueries(partitionBy, store, nowMicros, ctx);
+                yield a == args && p == partitionBy ? b : new Bound.WindowCall(function, a, p, orderBy, type);
+            }
+        };
+    }
+
+    private static Bound runSubqueries(
+            final Bound.Call call,
+            final Store store,
+            final long nowMicros,
+            final QueryContext ctx
+    ) {
+        final String function = call.function();
+        final List<Bound> args = call.args();
+        final CdbType type = call.type();
         if ("in_query".equals(function)
                 && args.getLast() instanceof Bound.Constant(final Bound.Subquery query, final CdbType valueType)) {
             // the operand may hold an IN subquery of its own
@@ -140,19 +181,20 @@ public final class Executor {
             return new Bound.Call(function, List.of(operand, new Bound.Constant(set, valueType)), type);
         }
         final List<Bound> ran = runSubqueries(args, store, nowMicros, ctx);
-        return ran == args ? b : new Bound.Call(function, ran, type);
+        return ran == args ? call : new Bound.Call(function, ran, type);
     }
 
     /** {@code bs} with each one's subqueries run; {@code bs} itself when none had any. */
-    private static List<Bound> runSubqueries(
-            final List<Bound> bs,
+    @SuppressWarnings("unchecked") // runSubqueries(Bound) returns the kind of Bound it is given
+    private static <B extends Bound> List<B> runSubqueries(
+            final List<B> bs,
             final Store store,
             final long nowMicros,
             final QueryContext ctx
     ) {
-        List<Bound> out = null;
+        List<B> out = null;
         for (int i = 0; i < bs.size(); i++) {
-            final Bound ran = runSubqueries(bs.get(i), store, nowMicros, ctx);
+            final B ran = (B) runSubqueries((Bound) bs.get(i), store, nowMicros, ctx);
             if (ran != bs.get(i) && out == null) {
                 out = new ArrayList<>(bs);
             }
@@ -222,7 +264,7 @@ public final class Executor {
                             src -> JoinCursor.parallel(src, r, j.kind(), j.on(), nowMicros, j.fields()),
                             l -> JoinCursor.open(l, r, j.kind(), j.on(), nowMicros, j.fields())));
             case Plan.JsonEach e -> over(build(e.child(), store, nowMicros, reads, ctx),
-                    c -> new JsonEachCursor(c, e, nowMicros));
+                    c -> new JsonEachCursor(c, e, nowMicros, ctx));
             case Plan.Window w -> parallel(w.child(), Functions.splittable(w.calls()), store, nowMicros, reads, ctx,
                     src -> WindowCursor.parallel(src, w, nowMicros),
                     c -> new WindowCursor(c, w, nowMicros));
@@ -338,7 +380,10 @@ public final class Executor {
         };
     }
 
-    /** {@code change} with the IN subqueries of an {@code UPDATE}'s or {@code DELETE}'s expressions run. */
+    /**
+     * {@code change} with the IN subqueries of an {@code UPDATE}'s or {@code DELETE}'s expressions run and their scalar
+     * subqueries given {@code ctx}.
+     */
     private static Plan.Change runSubqueries(
             final Plan.Change change,
             final Store store,

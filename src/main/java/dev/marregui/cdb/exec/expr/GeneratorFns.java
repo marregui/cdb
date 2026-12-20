@@ -30,6 +30,7 @@ final class GeneratorFns {
         final RandomGenerator random = new SplittableRandom();
         final Vector out = Vector.of(CdbType.SYMBOL, Page.CAPACITY);
         return Cast.exact(page -> {
+            out.clear();
             for (int i = 0, n = page.size; i < n; i++) {
                 out.setText(i, symbols[random.nextInt(symbols.length)]);
             }

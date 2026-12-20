@@ -30,7 +30,9 @@ public final class Planner {
 
     /** The single output column of EXPLAIN. */
     private static final String EXPLAIN_COLUMN = "QUERY PLAN";
-    private static final String JSON_EACH = "json_each";
+    static final String JSON_EACH = "json_each";
+    /** The columns a {@code json_each} adds: {@code pos}, {@code key} and {@code value}. */
+    static final int EACH_COLUMNS = 3;
 
     private final Function<String, TableDef> tables;
     private final long nowMicros;
@@ -246,34 +248,60 @@ public final class Planner {
             final Ast.Expr on,
             final int pos
     ) {
-        if (each.args().size() != 1) {
-            throw new CdbException("cannot call json_each with other than one argument [args=" + each.args().size()
-                    + ']', each.pos());
-        }
-        final Bound array = Binder.typed(new Binder(left, null).bind(each.args().getFirst()), CdbType.JSON);
-        if (!array.type().isText()) {
-            throw new CdbException("cannot apply json_each to a non-text value [type=" + array.type() + ']',
-                    each.pos());
-        }
-        final boolean outer = "left".equals(kind);
-        if (outer && !(on instanceof Ast.Literal(final Object value, final int _) && Boolean.TRUE.equals(value))) {
-            throw new CdbException("cannot left join json_each on a condition other than true", pos);
-        }
-        final String qualifier = each.alias() == null ? JSON_EACH : each.alias();
-        final List<Rel.Col> cols = new ArrayList<>(left.cols());
-        cols.add(new Rel.Col(qualifier, "pos", CdbType.LONG));
-        cols.add(new Rel.Col(qualifier, "key", CdbType.VARCHAR));
-        cols.add(new Rel.Col(qualifier, "value", CdbType.JSON));
+        final Bound array = eachArray(new Binder(left, null), each);
+        final boolean outer = eachKeepsEmpty(kind, on, pos);
+        final List<Rel.Col> cols = eachColumns(left.cols(), each);
         final Plan plan = new Plan.JsonEach(left.plan(), array, outer, joinedFields(cols, pos));
         final Rel rel = new Rel(plan, cols, left.timestamp());
         if (on == null || outer) {
             return rel;
         }
-        final Bound predicate = new Binder(rel, null).bindValue(on);
+        return new Rel(new Plan.Filter(plan, eachCondition(new Binder(rel, null), kind, on, pos)), cols,
+                left.timestamp());
+    }
+
+    /** The argument of {@code each}, a JSON value or text, bound by {@code binder}. */
+    static Bound eachArray(final Binder binder, final Ast.TableFunction each) {
+        if (each.args().size() != 1) {
+            throw new CdbException("cannot call json_each with other than one argument [args=" + each.args().size()
+                    + ']', each.pos());
+        }
+        final Bound array = Binder.typed(binder.bind(each.args().getFirst()), CdbType.JSON);
+        if (!array.type().isText()) {
+            throw new CdbException("cannot apply json_each to a non-text value [type=" + array.type() + ']',
+                    each.pos());
+        }
+        return array;
+    }
+
+    /** True for a left join, which keeps a row without elements and takes only {@code ON true}. */
+    static boolean eachKeepsEmpty(final String kind, final Ast.Expr on, final int pos) {
+        if (!"left".equals(kind)) {
+            return false;
+        }
+        if (!(on instanceof Ast.Literal(final Object value, final int _) && Boolean.TRUE.equals(value))) {
+            throw new CdbException("cannot left join json_each on a condition other than true", pos);
+        }
+        return true;
+    }
+
+    /** {@code left}, then the {@link #EACH_COLUMNS} columns of {@code each} under its alias. */
+    static List<Rel.Col> eachColumns(final List<Rel.Col> left, final Ast.TableFunction each) {
+        final String qualifier = each.alias() == null ? JSON_EACH : each.alias();
+        final List<Rel.Col> cols = new ArrayList<>(left);
+        cols.add(new Rel.Col(qualifier, "pos", CdbType.LONG));
+        cols.add(new Rel.Col(qualifier, "key", CdbType.VARCHAR));
+        cols.add(new Rel.Col(qualifier, "value", CdbType.JSON));
+        return cols;
+    }
+
+    /** The condition of a join with {@code json_each}, bound by {@code binder}. */
+    static Bound eachCondition(final Binder binder, final String kind, final Ast.Expr on, final int pos) {
+        final Bound predicate = binder.bindValue(on);
         if (predicate.type() != CdbType.BOOLEAN) {
             throw new CdbException("cannot join on non-boolean condition [kind=" + kind + ']', pos);
         }
-        return new Rel(new Plan.Filter(plan, predicate), cols, left.timestamp());
+        return predicate;
     }
 
     /** A join's output fields: its columns, a repeated name made unique. */

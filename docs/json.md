@@ -243,6 +243,8 @@ If a key repeats, the constructor keeps both members. A schema-bound column refu
 A JSON value goes into the result as JSON. SQL text and timestamps become JSON strings, numbers and booleans
 keep their kinds, and SQL `NULL` becomes JSON `null`. JSON has no infinity, so an infinite floating-point value
 also becomes JSON `null`, as NaN does.
+`ABSENT ON NULL` after the last pair of `json_object` leaves out every member whose value is SQL `NULL`. A field the
+document lacks reads as SQL `NULL`, so its member goes; a field that holds JSON `null` keeps its member.
 A value already converted to cdb's `BOOLEAN` follows that type's two-valued rules, so `NULL::BOOLEAN` is `false`.
 
 ```sql
@@ -250,10 +252,15 @@ SELECT json_object('device', payload ->> 'device', 'samples', payload -> 'sample
 FROM motor_events
 ORDER BY ts;
 
+SELECT json_object('rpm', 1800, 'temp', {} -> 'temp' ABSENT ON NULL) AS missing_left_out,
+       json_object('temp', {"temp":null} -> 'temp' ABSENT ON NULL) AS json_null_kept;
+
 SELECT json_array('motor-7', 1800, NULL, {"running":true}) AS sample,
        json_type(JSON: null) AS null_type,
        json_array_length([1, [2, 3], null]) AS length;
 ```
+
+The second query gives `{"rpm":1800}` and `{"temp":null}`.
 
 `json_type(doc)` returns `object`, `array`, `string`, `number`, `boolean` or `null` as `VARCHAR`.
 `json_array_length(doc)` returns a `LONG` counting the top-level elements, including JSON nulls. Both
@@ -278,7 +285,9 @@ malformed text. `LEFT JOIN json_each(…) ON true` keeps it, with `NULL` in the 
 the `value` of the first.
 
 `json_array_agg(x)` is the way back: the values of a group as one array, in the order of the rows, which is time order
-for a table. SQL `NULL` becomes JSON `null`, and a group without rows gives `NULL`.
+for a table. SQL `NULL` becomes JSON `null`, and a group without rows gives `NULL`. `json_object_agg(name, x)` makes one
+object of a group: a member per row, in the same order, its name a text that is not `NULL`. A name that repeats is kept
+each time, as in `json_object`.
 
 ```sql
 SELECT payload ->> 'device' AS device,
@@ -286,27 +295,68 @@ SELECT payload ->> 'device' AS device,
 FROM motor_events
 GROUP BY device
 ORDER BY device;
+
+SELECT json_object_agg(payload ->> 'device', json_array_length(payload -> 'samples')) AS samples_by_device
+FROM motor_events;
 ```
 
-### 2.4 Change a document
+### 2.4 Compute over the array of each row
+
+To rebuild, filter or fold an array and keep one row per document, put the query over `json_each` in round brackets and
+use it as a value. It runs for each row and reads that row's columns:
+
+```sql
+SELECT payload ->> 'device' AS device,
+       (SELECT json_array_agg(json_object('at', s.pos, 'rpm', s.value -> 'rpm'))
+        FROM json_each(payload -> 'samples') s
+        WHERE s.value -> 'rpm' > 1000) AS fast,
+       (SELECT max((s.value ->> 'rpm')::DOUBLE) FROM json_each(payload -> 'samples') s) AS top_rpm
+FROM motor_events
+ORDER BY ts;
+```
+
+The subquery goes wherever an expression goes: `SELECT`, `WHERE`, `GROUP BY`, `ORDER BY`, inside an aggregate, in the
+`SET` and `WHERE` of an `UPDATE`, in an `INSERT`. This `UPDATE` adds a member to every element of an array:
+
+```sql
+UPDATE motor_events
+SET payload = json_set(payload, '$.samples',
+        (SELECT json_array_agg(json_set(s.value, '$.unit', 'rpm')) FROM json_each(payload -> 'samples') s))
+WHERE json_array_length(payload -> 'samples') > 0;
+```
+
+| Part | Rule |
+|---|---|
+| `SELECT` | one expression with at least one [aggregate](cdb-sql.md#146-functions): `sum(…)`, `max(…) - min(…)`. For the first element's value write `first(s.value)` |
+| `FROM` | `json_each(…)`, and more of them with `CROSS JOIN`, `JOIN … ON` or `LEFT JOIN … ON true`. No table |
+| `WHERE` | a condition on the elements and the row |
+| a row without elements | `count()` is 0 and every other aggregate is `NULL`: `coalesce((SELECT json_array_agg(…) …), [])` gives an empty array |
+| a name | first a column of `json_each` (`pos`, `key`, `value`), then a column of the row. Write the table's alias where both have it |
+| refused | `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT`, `DISTINCT` after `SELECT`, `WITH`, `UNION`, window functions, `IN (SELECT …)`, random values, an aggregate of the query around it |
+
+A subquery can hold another one, over an array inside its element. The elements keep the order of the document.
+
+### 2.5 Change a document
 
 | Expression | Result |
 |---|---|
-| `json_set(doc, path, value)` | The document with `value` at `path`: replaced where there is one, else added as the last member of its object or the element after its array's last |
+| `json_set(doc, path, value)` | The document with `value` at `path`: replaced where there is one, else added as the last member of its object or the element after its array's last. The objects on the way that are missing are made |
 | `json_remove(doc, path)` | The document without the value at `path`, unchanged when there is none |
 
 `path` is a constant, as in `json_extract`. A SQL value becomes JSON as in `json_array`, so text becomes a JSON string
-and `JSON: [1,2]` goes in as an array. `json_set` fails when the container of the path is missing or of another kind,
-and on an array position past the end. The rest of the document keeps its spelling. If an object repeats the name, one
+and `JSON: [1,2]` goes in as an array. `json_set` fails where the path meets a value of another kind, JSON `null`
+included, where an array on the path is missing, and on an array position past the end. A misspelt name therefore makes
+a new object: use `json_exists` in the `WHERE` to change only the documents that have the place. The rest of the document keeps its spelling. If an object repeats the name, one
 member is left after a set and none after a removal. A SQL `NULL` document stays `NULL`, and malformed text fails.
 
 ```sql
 SELECT json_set('{"a":1}', '$.gift', true) AS added,
        json_set('{"a":[1,2]}', '$.a[2]', 3) AS appended,
+       json_set('{"a":1}', '$.pay.method', 'card') AS nested,
        json_remove('{"a":1,"b":2}', '$.b') AS removed;
 ```
 
-The result is `{"a":1,"gift":true}`, `{"a":[1,2,3]}` and `{"a":1}`. Use them in an `UPDATE`. Its `SET` is computed only for
+The result is `{"a":1,"gift":true}`, `{"a":[1,2,3]}`, `{"a":1,"pay":{"method":"card"}}` and `{"a":1}`. Use them in an `UPDATE`. Its `SET` is computed only for
 the rows its `WHERE` keeps, so a condition can exclude the documents an edit would fail on:
 
 ```sql
@@ -314,7 +364,7 @@ UPDATE motor_events SET payload = json_set(payload, '$.checked', true) WHERE pay
 UPDATE motor_events SET payload = json_remove(payload, '$.checked') WHERE json_exists(payload, '$.checked');
 ```
 
-### 2.5 Compare documents
+### 2.6 Compare documents
 
 `=`, `!=`, `<>` and `IN` compare two `JSON` values by value, as PostgreSQL compares `jsonb`. Numbers compare by
 numeric value, so `1`, `1.0` and `1e0` are equal. Strings compare after decoding escapes. Object members can be in

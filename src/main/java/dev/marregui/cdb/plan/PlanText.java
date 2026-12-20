@@ -17,7 +17,8 @@ import dev.marregui.cdb.store.TableDef;
  * assert. Columns print as {@code $i}, TIMESTAMP constants as ISO instants, scan bounds {@code -inf} and {@code +inf}
  * when open; a scan's and a join's fields are left out, a projection's and an aggregate's shown beside each
  * expression. An IN subquery prints as {@code subquery} in its expression, its plan under a {@code Subquery} line
- * below the node that holds it, before the node's child.
+ * below the node that holds it, before the node's child. A scalar subquery over the row's JSON prints in its
+ * expression: its value, {@code from} and its rows, each {@code json_each} and filter in the order they run.
  */
 public final class PlanText {
 
@@ -386,12 +387,32 @@ public final class PlanText {
             sink.append("NULL:").append(type);
         } else if (value instanceof Bound.Subquery) {
             sink.append("subquery");
+        } else if (value instanceof Bound.EachQuery(final Plan rows, final List<Bound.Agg> aggs, final Bound result)) {
+            put(sink, result);
+            sink.append(" of [");
+            list(sink, List.copyOf(aggs));
+            sink.append("] from");
+            eachRows(sink, rows);
         } else if (type == CdbType.TIMESTAMP && value instanceof final Long micros) {
             sink.append(instant(micros));
         } else if (value instanceof final String s) {
             sink.append('\'').append(s).append('\'');
         } else {
             sink.append(value);
+        }
+    }
+
+    private static void eachRows(final StringBuilder sink, final Plan rows) {
+        if (rows instanceof Plan.Filter(final Plan child, final Bound predicate)) {
+            eachRows(sink, child);
+            sink.append(" filter ");
+            put(sink, predicate);
+        } else if (rows instanceof Plan.JsonEach(final Plan child, final Bound array, final boolean outer,
+                                                 final List<Field> _)) {
+            eachRows(sink, child);
+            sink.append(outer ? " left json_each(" : " json_each(");
+            put(sink, array);
+            sink.append(')');
         }
     }
 
