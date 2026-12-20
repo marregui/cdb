@@ -1,0 +1,54 @@
+{
+  "uid": "cdb-analytics-demo",
+  "title": "cdb analytics demo",
+  "schemaVersion": 39,
+  "timezone": "utc",
+  "time": { "from": "2026-06-01T00:00:00Z", "to": "2026-06-01T01:00:00Z" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Average latency by minute",
+      "gridPos": { "x": 0, "y": 0, "w": 24, "h": 9 },
+      "datasource": { "type": "postgres", "uid": "cdb-analytics" },
+      "fieldConfig": {
+        "defaults": { "unit": "ms" },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "events" },
+            "properties": [
+              { "id": "custom.hideFrom", "value": { "viz": true, "legend": true, "tooltip": true } }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "postgres", "uid": "cdb-analytics" },
+          "format": "time_series",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "SELECT ts AS time, avg(latency) AS latency_ms, count(*) AS events FROM cdb_analytics_demo SAMPLE BY 1m ORDER BY time"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Events by service from JSON",
+      "gridPos": { "x": 0, "y": 9, "w": 24, "h": 6 },
+      "datasource": { "type": "postgres", "uid": "cdb-analytics" },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "postgres", "uid": "cdb-analytics" },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "SELECT payload ->> 'service' AS service, count(*) AS events FROM cdb_analytics_demo GROUP BY service ORDER BY service"
+        }
+      ]
+    }
+  ]
+}

@@ -18,6 +18,7 @@ lives on one page; the others link to it. Start with the path that matches what 
 | [cdb internals](modules/cdb.md) | How the engine works inside: its packages, a query's path, a commit's path, readers, writers and threads, the server, the dependencies allowed, the tests |
 | [Developing cdb](development.md) | The prerequisites, the Gradle tasks, CI, releases, the coding standard, the rules these pages follow and how their pictures are drawn |
 | [Decision records](adr/README.md) | Why cdb is the way it is: one record per decision |
+| [Analytics example](../examples/analytics/README.md) | cdb behind Grafana over the PostgreSQL wire, loaded through `POST /ingest` and checked through `POST /query`, all in Docker |
 
 ## 2. Reading paths
 
@@ -28,6 +29,7 @@ You want a database to run and send data to.
 1. The [quick start](../README.md#quick-start): run the jar, write a row, read it back.
 2. [cdb](cdb.md), from "When to use it" through the three doors.
 3. The same page's sections on access, durability, retention and backup, before you keep data you care about.
+4. The [analytics example](../examples/analytics/README.md) for a dashboard over cdb, end to end.
 
 ### 2.2 Write SQL
 
