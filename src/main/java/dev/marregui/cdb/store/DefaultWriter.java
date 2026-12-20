@@ -64,6 +64,8 @@ final class DefaultWriter implements TableWriter {
     private boolean inRow;
     // a column drop or rename since the last commit: for each column of def, its index in committedDef; else null
     private int[] sources;
+    // the column replacements since the last commit, in call order; each owns its rows until the commit or a discard
+    private final List<Replacement> replacements = new ArrayList<>();
     // column to scan after draining the WAL, or -1 when no schema needs validation
     private int schemaCheck = -1;
     private boolean closed;
@@ -134,7 +136,8 @@ final class DefaultWriter implements TableWriter {
 
     /**
      * Refused with rows pending, after another column change in the transaction, for the designated timestamp, a dedup
-     * key or the last column. The commit rewrites no rows: the caller truncates and appends every row again.
+     * key or the last column. The commit writes no rows: each partition gets a version of the kept columns' files,
+     * shared, unless the caller truncates and appends every row again.
      */
     @Override
     public void dropColumn(final String name) {
@@ -163,8 +166,9 @@ final class DefaultWriter implements TableWriter {
 
     /**
      * Refused with rows pending, after another column change in the transaction, or for a name {@code to} another
-     * column has in any case, the column's own included. The commit rewrites no rows: the caller truncates and appends
-     * every row again, a SYMBOL column's values interned anew in a dictionary under its new name.
+     * column has in any case, the column's own included. The commit writes no rows: each partition gets a version of
+     * the same files under the new name, shared, a SYMBOL column's dictionary copied under its new name with its keys;
+     * unless the caller truncates and appends every row again, the values interned anew in an empty dictionary.
      */
     @Override
     public void renameColumn(final String from, final String to) {
@@ -210,7 +214,7 @@ final class DefaultWriter implements TableWriter {
         if (detachedStarts.length > 0) {
             throw new CdbException("refuse column change with detached partitions [table=" + def.name() + ']', -1);
         }
-        if (pending.size > 0 || inRow) {
+        if (pending.size > 0 || inRow || !replacements.isEmpty()) {
             throw new CdbException("refuse column change with rows pending [table=" + def.name() + ']', -1);
         }
         if (sources != null || !def.columns().equals(committedDef.columns())) {
@@ -432,6 +436,67 @@ final class DefaultWriter implements TableWriter {
         final RowBlock old = pending;
         pending = rows;
         old.close();
+    }
+
+    @Override
+    public void dropPartition(final long lowerBound) {
+        dropPartitions(lowerBound, Retention.next(lowerBound, def.partitionBy()));
+    }
+
+    @Override
+    public void replaceColumns(final long lowerBound, final int[] columns) {
+        checkOpen();
+        if (inRow || replay || def.timestampIndex() < 0) {
+            throw new CdbException("refuse column replacement inside a row, a replay or without a designated timestamp"
+                    + " [table=" + def.name() + ']', -1);
+        }
+        if (truncated || dropCount > 0 || sources != null || def != committedDef) {
+            throw new CdbException("refuse column replacement with another change pending [table=" + def.name()
+                    + ']', -1);
+        }
+        Version old = null;
+        for (final Version v : committed().partitions()) {
+            if (v.lowerBound() == lowerBound) {
+                old = v;
+            }
+        }
+        for (final Replacement replacement : replacements) {
+            if (replacement.lowerBound() == lowerBound) {
+                old = null;
+            }
+        }
+        if (old == null) {
+            throw new CdbException("cannot replace columns of a partition the table lacks or replaces already [table="
+                    + def.name() + ", lowerBound=" + lowerBound + ']', -1);
+        }
+        final int ts = def.timestampIndex();
+        if (pending.size != old.rowCount() || pending.size == 0 || pending.getLong(ts, 0) != old.minTimestamp()
+                || pending.getLong(ts, pending.size - 1) != old.maxTimestamp()) {
+            throw new CdbException("refuse column replacement whose rows are not the partition's [table=" + def.name()
+                    + ", partition=" + old.folder + ", rows=" + pending.size + ", expected=" + old.rowCount() + ']',
+                    -1);
+        }
+        final int[] keys = keyColumns();
+        for (final int c : columns) {
+            boolean key = false;
+            for (final int k : keys) {
+                key |= k == c;
+            }
+            if (c < 0 || c >= def.columns().size() || c == ts || key) {
+                throw new CdbException("refuse column replacement of the designated timestamp, a dedup key or an"
+                        + " unknown column [table=" + def.name() + ", column=" + c + ']', -1);
+            }
+        }
+        // the new block first: a failed allocation leaves pending as it was, owned once
+        final RowBlock fresh = new RowBlock(def.name(), def.columns(), INITIAL_ROWS);
+        try {
+            replacements.add(new Replacement(lowerBound, columns.clone(), pending));
+        } catch (final Throwable t) {
+            fresh.close();
+            throw t;
+        }
+        pending = fresh;
+        capacity = INITIAL_ROWS;
     }
 
     // true when the partition starting at lowerBound lies wholly in one of the ranges dropped since the last commit
@@ -793,8 +858,15 @@ final class DefaultWriter implements TableWriter {
             throw new CdbException("refuse commit inside a row [table=" + def.name() + ']', -1);
         }
         final boolean defChanged = def != committedDef;
-        if (!truncated && dropCount == 0 && pending.size == 0 && !defChanged) {
+        if (!truncated && dropCount == 0 && pending.size == 0 && !defChanged && replacements.isEmpty()) {
             return;
+        }
+        if (!replacements.isEmpty() && pending.size > 0) {
+            throw new CdbException("refuse rows appended after a column replacement [table=" + def.name() + ']', -1);
+        }
+        if (relinks() && pending.size > 0 && !truncated) {
+            throw new CdbException("refuse rows with a column drop or rename that keeps the rows [table=" + def.name()
+                    + ']', -1);
         }
         if (replay) {
             // the applier publishes the commits a poisoned table answered before its poison: they are in the log
@@ -806,7 +878,7 @@ final class DefaultWriter implements TableWriter {
         }
         // definition changes stay off the log: rare, and a checkpoint writes _meta before the _txn that needs it; a
         // truncate and a partition drop are checkpoints too, so no record left in the log can bring a dropped row back
-        if (pending.size < store.directRows && !defChanged && !truncated && dropCount == 0
+        if (pending.size < store.directRows && !defChanged && !truncated && dropCount == 0 && replacements.isEmpty()
                 && !logBytesAtLeast(store.checkpointBytes)) {
             logged();
             return;
@@ -874,7 +946,8 @@ final class DefaultWriter implements TableWriter {
      * applied. The checkpoint writes {@code _meta} before {@code _txn}. Column counts alone cannot recover the old
      * definition after any of these changes. The writer forces {@code _meta.prev} first so an open that finds
      * {@code _txn} short of {@code txn} can restore the old definition. The dictionaries follow the
-     * columns' names: a kept column keeps its own, a renamed one starts empty in a file of its new name; those the
+     * columns' names: a kept column keeps its own, a renamed one gets a file of its new name, holding the old one's
+     * values under the same keys when the rows keep their files, else empty; those the
      * change leaves behind are deleted once its {@code _txn} holds. A failure moves the old definition back, in memory
      * and on disk; a failure of that refuses further commits.
      */
@@ -899,7 +972,17 @@ final class DefaultWriter implements TableWriter {
                     // a file of that name is an orphan: a failed change's, or a dropped column's of another case
                     final Path file = state.dir.resolve(column.name() + ".sym");
                     StoreFiles.delete(file);
-                    next.add(SymbolTable.open(file, -1L));
+                    final SymbolTable renamed = SymbolTable.open(file, -1L);
+                    if (!truncated) {
+                        // the rows keep their files, so their keys: the values go to the new name in key order,
+                        // the checkpoint's sync writing them
+                        final SymbolTable kept = committedSymbols.get(sources[n]);
+                        final String[] values = kept.values();
+                        for (int key = 0; key < kept.size(); key++) {
+                            renamed.intern(values[key]);
+                        }
+                    }
+                    next.add(renamed);
                 }
             }
         } catch (final IOException e) {
@@ -1096,6 +1179,10 @@ final class DefaultWriter implements TableWriter {
         final TableState.Snapshot snapshot;
         final boolean held;
         try {
+            if (!truncated && relinks()) {
+                relink(txn, next, written);
+            }
+            replace(txn, next, written);
             if (pending.size > 0) {
                 writePartitions(txn, next, written, appended);
             }
@@ -1125,7 +1212,144 @@ final class DefaultWriter implements TableWriter {
         pending.size = 0;
         truncated = false;
         dropCount = 0;
+        freeReplacements();
         return held;
+    }
+
+    // true when a column drop or rename is pending: the committed files keep their old names until relinked
+    private boolean relinks() {
+        if (sources == null) {
+            return false;
+        }
+        final List<ColumnDef> before = committedDef.columns();
+        final List<ColumnDef> after = def.columns();
+        if (before.size() != after.size()) {
+            return true;
+        }
+        for (int n = 0; n < after.size(); n++) {
+            if (sources[n] != n || !before.get(n).name().equals(after.get(n).name())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Gives each partition of {@code next} a version {@code txn} under the changed definition whose files are those of
+     * its committed version under their new names, shared: a column drop or rename writes no row. A failure deletes
+     * the folder being made before it leaves; those made before are in {@code written}, for the caller to drop.
+     */
+    private void relink(final long txn, final List<Version> next, final List<Version> written) throws IOException {
+        final List<ColumnDef> before = committedDef.columns();
+        final List<ColumnDef> after = def.columns();
+        for (int i = 0; i < next.size(); i++) {
+            final Version old = next.get(i);
+            final Path dir = state.dir.resolve(TableFiles.folder(old.lowerBound(), def.partitionBy(), txn));
+            final Version v;
+            try {
+                // a folder of this name is an orphan of a commit that crashed before naming it in _txn
+                StoreFiles.deleteFolder(dir);
+                StoreFiles.createFolder(dir);
+                for (int n = 0; n < after.size(); n++) {
+                    if (sources[n] < old.fileColumns) {
+                        linkColumn(old.dir, before.get(sources[n]), dir, after.get(n));
+                    }
+                }
+                v = Version.open(dir, def, old.rowCount(), state.symbols(), state.mappings);
+            } catch (final IOException | RuntimeException | Error e) {
+                deleteFailed(dir, e);
+                throw e;
+            }
+            written.add(v);
+            next.set(i, v);
+        }
+    }
+
+    /**
+     * Gives each partition a column replacement names a version {@code txn}: the replaced columns written from the
+     * replacement's rows, the other columns' files those of the committed version, shared. A column with no file there
+     * that comes before a replaced one is written too, as the NULLs the rows hold, so the files stay a leading run of
+     * the definition's columns. A failure deletes the folder being made, as {@link #relink} does.
+     */
+    private void replace(final long txn, final List<Version> next, final List<Version> written) throws IOException {
+        final List<ColumnDef> columns = def.columns();
+        for (final Replacement replacement : replacements) {
+            int at = -1;
+            for (int i = 0; i < next.size(); i++) {
+                if (next.get(i).lowerBound() == replacement.lowerBound()) {
+                    at = i;
+                }
+            }
+            if (at < 0) {
+                throw new CdbException("cannot replace columns of a partition the commit drops [table=" + def.name()
+                        + ", lowerBound=" + replacement.lowerBound() + ']', -1);
+            }
+            final Version old = next.get(at);
+            final boolean[] write = new boolean[columns.size()];
+            int last = -1;
+            for (final int c : replacement.columns()) {
+                write[c] = true;
+                last = Math.max(last, c);
+            }
+            int count = 0;
+            for (int c = 0; c < write.length; c++) {
+                write[c] |= c >= old.fileColumns && c <= last;
+                count += write[c] ? 1 : 0;
+            }
+            final int[] writes = new int[count];
+            for (int c = 0, w = 0; c < write.length; c++) {
+                if (write[c]) {
+                    writes[w++] = c;
+                }
+            }
+            final Path dir = state.dir.resolve(TableFiles.folder(old.lowerBound(), def.partitionBy(), txn));
+            final Version v;
+            try {
+                StoreFiles.deleteFolder(dir);
+                StoreFiles.createFolder(dir);
+                for (int c = 0; c < old.fileColumns; c++) {
+                    if (!write[c]) {
+                        linkColumn(old.dir, columns.get(c), dir, columns.get(c));
+                    }
+                }
+                PartitionRewrite.writeColumns(dir, def, state.symbols(), replacement.rows(), writes);
+                v = Version.open(dir, def, old.rowCount(), state.symbols(), state.mappings);
+            } catch (final IOException | RuntimeException | Error e) {
+                deleteFailed(dir, e);
+                throw e;
+            }
+            written.add(v);
+            next.set(at, v);
+        }
+    }
+
+    // the files of column from in folder source, named for column to in folder target
+    private static void linkColumn(final Path source, final ColumnDef from, final Path target, final ColumnDef to)
+            throws IOException {
+        StoreFiles.link(source.resolve(from.name() + ".d"), target.resolve(to.name() + ".d"));
+        if (from.type().isVarchar()) {
+            StoreFiles.link(source.resolve(from.name() + ".i"), target.resolve(to.name() + ".i"));
+        }
+    }
+
+    // a version folder a failure left half made: deleted, a failure to delete added to failure
+    private static void deleteFailed(final Path dir, final Throwable failure) {
+        try {
+            StoreFiles.deleteFolder(dir);
+        } catch (final IOException | RuntimeException cleanup) {
+            failure.addSuppressed(cleanup);
+        }
+    }
+
+    private void freeReplacements() {
+        for (final Replacement replacement : replacements) {
+            replacement.rows().close();
+        }
+        replacements.clear();
+    }
+
+    /** A partition's columns replaced at the next commit, by the values of {@code rows}, its rows in its order. */
+    private record Replacement(long lowerBound, int[] columns, RowBlock rows) {
     }
 
     // a failed write's versions: unmapped, the new folders deleted; each cleanup failure added to failure
@@ -1610,6 +1834,7 @@ final class DefaultWriter implements TableWriter {
     }
 
     private void discard() {
+        freeReplacements();
         sources = null;
         schemaCheck = -1;
         pending.size = 0;

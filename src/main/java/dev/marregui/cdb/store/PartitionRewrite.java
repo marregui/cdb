@@ -100,6 +100,29 @@ final class PartitionRewrite {
         return (int) rewrite.mergedRows;
     }
 
+    /**
+     * Writes into the existing folder {@code dir} the files of the columns {@code columns} alone, each holding the
+     * values of {@code rows} in their order, SYMBOL values interned in the table's dictionaries: a partition whose
+     * other columns keep the files they had.
+     */
+    static void writeColumns(final Path dir, final TableDef def, final List<SymbolTable> symbols, final RowBlock rows,
+            final int[] columns) throws IOException {
+        final int[] order = new int[rows.size];
+        for (int r = 0; r < order.length; r++) {
+            order[r] = r;
+        }
+        final PartitionRewrite rewrite = new PartitionRewrite(def, symbols, null, rows, order, new int[0]);
+        rewrite.plan();
+        for (final int c : columns) {
+            final String name = def.columns().get(c).name();
+            if (rows.types[c].isVarchar()) {
+                rewrite.text(c, dir.resolve(name + ".d"), dir.resolve(name + ".i"));
+            } else {
+                rewrite.fixed(c, dir.resolve(name + ".d"));
+            }
+        }
+    }
+
     private void plan() {
         final int k = order.length;
         if (ts < 0 || oldRows == 0L) {

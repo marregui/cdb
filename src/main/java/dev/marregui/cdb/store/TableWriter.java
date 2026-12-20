@@ -24,12 +24,15 @@ public interface TableWriter extends AutoCloseable {
     /**
      * Drops the column {@code name} as the table names it (any case), not the designated timestamp: from the next
      * commit, one direct transaction, the table has no such column; a reader holding an older snapshot reads it on.
+     * Without a truncate, the commit gives each partition a new version whose files are the kept columns' files,
+     * shared: no row is written.
      */
     void dropColumn(String name);
 
     /**
      * Renames the column {@code from} (any case) to {@code to}, a name no other column has: from the next commit, one
-     * direct transaction; a reader holding an older snapshot reads the old name.
+     * direct transaction; a reader holding an older snapshot reads the old name. Without a truncate, the commit gives
+     * each partition a new version whose files are the old ones under the new name, shared: no row is written.
      */
     void renameColumn(String from, String to);
 
@@ -75,6 +78,26 @@ public interface TableWriter extends AutoCloseable {
      * and the pending rows that fall in such a range: the rows appended after the call stay, in new partitions.
      */
     void dropPartitions(long fromMicros, long toMicros);
+
+    /**
+     * Drops, at the next commit, the committed partition starting at {@code lowerBound} and the pending rows that fall
+     * in it, as {@link #dropPartitions} over that partition's range: the rows appended after the call stay.
+     */
+    default void dropPartition(final long lowerBound) {
+        throw new UnsupportedOperationException("partition drops by lower bound are unsupported");
+    }
+
+    /**
+     * Replaces, at the next commit, the values of {@code columns} in the committed partition starting at
+     * {@code lowerBound} with those of the rows pending: exactly that partition's rows, in its order, each with its
+     * designated timestamp; their other columns are ignored. The partition's other columns keep their files, shared
+     * with the version before, so the commit writes the replaced columns alone. Refused for the designated timestamp, a
+     * dedup key, rows of another count, or with another change pending; the rows pending move into the replacement,
+     * and the commit refuses rows appended after it. The commit is direct.
+     */
+    default void replaceColumns(final long lowerBound, final int[] columns) {
+        throw new UnsupportedOperationException("column replacement is unsupported");
+    }
 
     /**
      * Commits a change to the named partitions, identified by their exact lower bounds. Only matching source

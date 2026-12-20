@@ -33,12 +33,13 @@ import static dev.marregui.cdb.store.StoreRows.micros;
 import static dev.marregui.cdb.store.StoreRows.rows;
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// A power cut after any operation of `ALTER TABLE DROP COLUMN` or `RENAME COLUMN` leaves a disk that opens to the
-/// table as before the change or as after it, never between: its definition and its rows from one answered commit. One
-/// seeded workload runs once under a [DiskModel], as in [StorePowerCutTest]; every cut point is then checked on the
-/// images the model builds of it. The changes run as SQL through the executor, the path a client takes. The class sets
-/// [StoreFiles#recorder], a static: cdb's tests run no two classes at once in one JVM, and every test that sets it
-/// resets it.
+/// A power cut after any operation of `ALTER TABLE DROP COLUMN` or `RENAME COLUMN`, of an `UPDATE` that replaces one
+/// day's columns in place or of a `DELETE` of a day, each sharing the files it keeps with the version before, leaves a
+/// disk that opens to the table as before the change or as after it, never between: its definition and its rows from
+/// one answered commit. One seeded workload runs once under a [DiskModel], as in [StorePowerCutTest]; every cut point
+/// is then checked on the images the model builds of it. The changes run as SQL through the executor, the path a client
+/// takes. The class sets [StoreFiles#recorder], a static: cdb's tests run no two classes at once in one JVM, and every
+/// test that sets it resets it.
 class ColumnChangePowerCutTest {
 
     // ANSWERED.get(j): the store's state once answer j returned, 0 the empty store; ANSWERED_AT.get(j): the number of
@@ -333,6 +334,22 @@ class ColumnChangePowerCutTest {
                 mRow(m, random, DAY3 + random.nextLong(Retention.DAY_MICROS));
                 m.commit();
                 answer(store);
+            }
+            // under a held reader: one day's columns replaced in place, k among them though that day has no file of
+            // it; a row appended after that day's last, into files the held snapshot shares; the first day deleted
+            try (final TableReader held = store.reader(M.name())) {
+                final List<String> heldRows = rows(held);
+                assertThat(change(store,
+                        "UPDATE m SET d = d + 1, k = 'u' WHERE ts >= '2026-11-02' AND ts < '2026-11-03'")).isPositive();
+                answer(store);
+                try (final TableWriter m = store.writer(M.name(), WAIT_MILLIS)) {
+                    mRow(m, random, DAY3 - 1L);
+                    m.commit();
+                    answer(store);
+                }
+                assertThat(change(store, "DELETE FROM m WHERE ts < '2026-11-02'")).isPositive();
+                answer(store);
+                assertThat(rows(held)).as("a held snapshot keeps its rows").isEqualTo(heldRows);
             }
         }
     }

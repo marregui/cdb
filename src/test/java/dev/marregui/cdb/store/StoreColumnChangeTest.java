@@ -20,10 +20,11 @@ import static dev.marregui.cdb.store.StoreRows.rows;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/// [TableWriter#dropColumn] and [TableWriter#renameColumn] on a store in a temporary folder, driven as the SQL runner
-/// drives them: the writer, a snapshot, the change, a truncate, every row appended again under the new definition, one
-/// commit. A reader opened before reads the old definition on; one opened after, and every later open of the folder,
-/// the new one; a failure or a power cut before the commit's `_txn` leaves the table as before.
+/// [TableWriter#dropColumn] and [TableWriter#renameColumn] on a store in a temporary folder, through the truncate
+/// route: the writer, a snapshot, the change, a truncate, every row appended again under the new definition, one
+/// commit. SQL takes the route without a truncate, which [ColumnShareTest] covers. A reader opened before reads the
+/// old definition on; one opened after, and every later open of the folder, the new one; a failure or a power cut
+/// before the commit's `_txn` leaves the table as before.
 class StoreColumnChangeTest {
 
     private static final long DAY1 = micros("2026-11-01T00:00:00Z");

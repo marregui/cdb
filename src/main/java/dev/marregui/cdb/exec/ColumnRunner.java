@@ -4,18 +4,15 @@ import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.plan.Plan;
 import dev.marregui.cdb.store.Store;
 import dev.marregui.cdb.store.TableDef;
-import dev.marregui.cdb.store.TableReader;
 import dev.marregui.cdb.store.TableWriter;
 
 /**
- * Runs {@code ALTER TABLE DROP COLUMN} and {@code RENAME COLUMN} as UPDATE runs: the table's writer first, then its
- * snapshot, the change, then every row of the snapshot appended again under the new definition and committed as one
- * direct transaction. Each costs a rewrite of the whole table, O(rows), for a change a power cut leaves done or undone;
- * a reader holding an older snapshot reads on under the old definition.
+ * Runs {@code ALTER TABLE DROP COLUMN} and {@code RENAME COLUMN} through the table's writer as one direct transaction:
+ * each partition gets a new version whose files are the kept columns' files, shared with the version before under
+ * their new names, so no row is written and the cost grows with the partitions, not the rows. A power cut leaves the
+ * change done or undone; a reader holding an older snapshot reads on under the old definition.
  */
 final class ColumnRunner {
-
-    private static final String STATEMENT = "ALTER TABLE";
 
     private ColumnRunner() {
     }
@@ -26,9 +23,9 @@ final class ColumnRunner {
      */
     static long dropColumn(final Plan.DropColumn drop, final Store store) {
         try (TableWriter writer = store.writer(drop.table(), UpdateRunner.WAIT_MILLIS)) {
-            final int dropped = writer.def().columnIndex(drop.column());
-            if (dropped >= 0) {
-                rewrite(drop.table(), store, writer, () -> writer.dropColumn(drop.column()), dropped);
+            if (writer.def().columnIndex(drop.column()) >= 0) {
+                writer.dropColumn(drop.column());
+                writer.commit();
             }
         }
         return 0L;
@@ -43,52 +40,9 @@ final class ColumnRunner {
                 throw new CdbException("cannot rename the designated timestamp [table=" + def.name() + ", column="
                         + def.columns().get(c).name() + ']', -1);
             }
-            rewrite(rename.table(), store, writer, () -> writer.renameColumn(rename.from(), rename.to()), -1);
+            writer.renameColumn(rename.from(), rename.to());
+            writer.commit();
         }
         return 0L;
-    }
-
-    /**
-     * Applies {@code change} to {@code writer}, then rewrites the table's snapshot through it: column {@code n} of the
-     * new definition is column {@code n} of the snapshot, or {@code n + 1} from {@code dropped} on (-1: none dropped).
-     */
-    private static void rewrite(
-            final String table,
-            final Store store,
-            final TableWriter writer,
-            final Runnable change,
-            final int dropped
-    ) {
-        // the writer is held: no commit lands between this snapshot and the rewrite
-        final TableReader reader = store.freshReader(table);
-        try {
-            change.run();
-        } catch (final RuntimeException | Error e) {
-            try {
-                reader.close();
-            } catch (final RuntimeException suppressed) {
-                e.addSuppressed(suppressed);
-            }
-            throw e;
-        }
-        UpdateRunner.rewriteAll(STATEMENT, table, reader, writer, (_, _) -> {
-            final TableDef next = writer.def();
-            final int[] from = new int[next.columns().size()];
-            for (int n = 0; n < from.length; n++) {
-                from[n] = dropped >= 0 && n >= dropped ? n + 1 : n;
-            }
-            final int timestamp = next.timestampIndex();
-            return (page, _) -> {
-                for (int r = 0; r < page.size; r++) {
-                    writer.newRow(timestamp < 0 ? Vector.NULL_LONG : page.columns[from[timestamp]].getLong(r));
-                    for (int n = 0; n < from.length; n++) {
-                        if (n != timestamp) {
-                            UpdateRunner.copy(writer, n, next.columns().get(n).type(), page.columns[from[n]], r);
-                        }
-                    }
-                    writer.endRow();
-                }
-            };
-        });
     }
 }

@@ -1,12 +1,15 @@
 package dev.marregui.cdb.exec;
 
+import java.util.Arrays;
+
 import dev.marregui.cdb.plan.Plan;
 import dev.marregui.cdb.store.Store;
 import dev.marregui.cdb.store.TableReader;
 import dev.marregui.cdb.store.TableWriter;
 
 /**
- * DELETE: rewrites the table in one transaction without the rows where the condition is TRUE. A condition is never
+ * DELETE: rewrites, in one transaction, the partitions holding a row where the condition is TRUE, without those rows;
+ * the other partitions keep their files (a table without partitions is rewritten whole). A condition is never
  * NULL, as in QuestDB: where x is NULL, {@code x > 3} is FALSE while {@code x != 3} and {@code NOT (x > 3)} are TRUE,
  * so those two delete the rows where x is NULL. A delete that matches no row commits nothing.
  */
@@ -33,14 +36,16 @@ final class DeleteRunner {
                 }
                 return rows;
             }
-            return UpdateRunner.rewrite("DELETE", delete.table(), delete.where(), reader, writer, nowMicros,
+            final boolean[] reads = new boolean[reader.def().columns().size()];
+            Arrays.fill(reads, true);
+            return UpdateRunner.rewritePartitions("DELETE", delete.table(), delete.where(), reader, writer, nowMicros,
                     (fields, timestamp) -> (page, hit) -> {
                         for (int r = 0; r < page.size; r++) {
                             if (!hit[r]) {
                                 UpdateRunner.append(writer, fields, timestamp, page, r, null, 0);
                             }
                         }
-                    });
+                    }, null, reads);
         }
     }
 }

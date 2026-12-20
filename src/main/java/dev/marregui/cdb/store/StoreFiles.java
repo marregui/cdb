@@ -11,7 +11,9 @@ import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -61,6 +63,13 @@ final class StoreFiles {
 
         /** {@code from} was renamed to {@code to}, replacing it. */
         void moved(Path from, Path to);
+
+        /**
+         * {@code target}, a new name, was given to the file {@code source}: both name one file from now on. A
+         * recorder that models no names, only forces or failures, has nothing to do.
+         */
+        default void linked(final Path source, final Path target) {
+        }
 
         /** {@code path}, a file or an empty folder, was deleted. */
         void deleted(Path path);
@@ -221,6 +230,31 @@ final class StoreFiles {
                 }
                 buffer.clear();
             }
+        }
+    }
+
+    /**
+     * Gives the existing file {@code source} the new name {@code target}, unforced: a hard link, so both names share
+     * one file and its bytes are written once; the name is durable once its folder is forced. Where the file system
+     * refuses hard links, a copy through {@link #copyNew}, the target unforced as well. Either way the bytes under
+     * {@code target} are those of {@code source} up to its end, and nothing writes below a committed end, so sharing
+     * them is safe: a column file grows only past its committed end and is cut only on open.
+     */
+    static void link(final Path source, final Path target) throws IOException {
+        try {
+            Files.createLink(target, source);
+        } catch (final UnsupportedOperationException | FileSystemException e) {
+            if (e instanceof FileAlreadyExistsException || e instanceof NoSuchFileException) {
+                throw (FileSystemException) e;
+            }
+            LOG.log(System.Logger.Level.DEBUG, "cannot link file, copying it [source=" + source + ", target="
+                    + target + ']', e);
+            copyNew(source, target);
+            return;
+        }
+        final Recorder r = recorder;
+        if (r != null) {
+            r.linked(source, target);
         }
     }
 

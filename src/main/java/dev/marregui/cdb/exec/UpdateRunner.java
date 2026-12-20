@@ -9,19 +9,24 @@ import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.exec.expr.Functions;
 import dev.marregui.cdb.exec.expr.VectorFn;
 import dev.marregui.cdb.plan.Bound;
+import dev.marregui.cdb.plan.ColumnUse;
 import dev.marregui.cdb.plan.Plan;
 import dev.marregui.cdb.store.ColumnDef;
+import dev.marregui.cdb.store.PartitionBy;
+import dev.marregui.cdb.store.PartitionReader;
 import dev.marregui.cdb.store.Store;
 import dev.marregui.cdb.store.TableDef;
 import dev.marregui.cdb.store.TableReader;
 import dev.marregui.cdb.store.TableWriter;
 
 /**
- * UPDATE: rewrites the table in one transaction, the assigned columns replaced where the filter holds and
- * computed for no other row. The column
- * indexes of the update and of its expressions are the table's. A value of LONG or TIMESTAMP is assigned to a DOUBLE
- * column as a number and the other way round truncated, NULL staying NULL. The designated timestamp cannot be assigned.
- * An update that matches no row commits nothing.
+ * UPDATE: changes the assigned columns where the filter holds, computing them for no other row, in one transaction.
+ * On a partitioned table only the partitions where a row matches change, and in them only the assigned columns: the
+ * others keep their files, shared with the version before. A table without partitions is rewritten whole. The planner
+ * refuses an assignment to a dedup key, which could make two rows one. The column indexes of the update and of its
+ * expressions are the table's. A value of LONG or TIMESTAMP is assigned to a DOUBLE column as a number and the
+ * other way round truncated, NULL staying NULL. The designated timestamp cannot be assigned. An update that matches no
+ * row commits nothing.
  */
 final class UpdateRunner {
 
@@ -42,17 +47,36 @@ final class UpdateRunner {
         }
     }
 
-    /**
-     * Rewrites every row of {@code reader}'s snapshot through {@code writer} and commits, or rolls back when no row
-     * matched; closes {@code reader}. Returns the rows changed.
-     */
+    /** Runs {@code update} on {@code reader}'s snapshot through {@code writer}; closes {@code reader}. */
     static long rewrite(
             final Plan.Update update,
             final TableReader reader,
             final TableWriter writer,
             final long nowMicros
     ) {
-        return rewrite("UPDATE", update.table(), update.where(), reader, writer, nowMicros, (fields, timestamp) -> {
+        final TableDef def = reader.def();
+        final int[] columns = update.columns();
+        // a table without partitions is rewritten whole, every column copied; the planner refuses a dedup key, which
+        // could make two rows one
+        final boolean partitioned = def.timestampIndex() >= 0 && def.partitionBy() != null
+                && def.partitionBy() != PartitionBy.NONE;
+        final int[] inPlace = partitioned ? columns : null;
+        // in place, the rows carry their timestamp, the assigned columns and what the values read; else every column
+        final boolean[] copied = new boolean[def.columns().size()];
+        if (inPlace == null) {
+            Arrays.fill(copied, true);
+        } else {
+            for (final int c : columns) {
+                if (c >= 0 && c < copied.length) {
+                    copied[c] = true;
+                }
+            }
+        }
+        final boolean[] reads = copied.clone();
+        for (final Bound value : update.values()) {
+            ColumnUse.mark(value, reads);
+        }
+        final PageEdits edits = (fields, timestamp) -> {
             final VectorFn[] assigned = assignments(update, fields, timestamp, nowMicros);
             final Vector[] values = new Vector[fields.size()];
             final RowsPacker packer = new RowsPacker(fields);
@@ -64,13 +88,132 @@ final class UpdateRunner {
                 }
                 int next = 0;
                 for (int r = 0; r < page.size; r++) {
-                    append(writer, fields, timestamp, page, r, hit[r] ? values : null, hit[r] ? next++ : 0);
+                    append(writer, fields, timestamp, page, r, hit[r] ? values : null, hit[r] ? next++ : 0, copied);
                 }
                 if (changed != null && changed != page) {
                     packer.giveBack(changed);
                 }
             };
-        });
+        };
+        return rewritePartitions("UPDATE", update.table(), update.where(), reader, writer, nowMicros, edits, inPlace,
+                reads);
+    }
+
+    /**
+     * The partitions of {@code reader}'s snapshot where {@code where} holds for a row (every partition when it is null)
+     * rewritten through {@code edits}, then one commit, or a rollback when no row was hit; closes {@code reader}.
+     * {@code inPlace} null: each such partition is dropped and its rows appended again as the edit makes them. Else
+     * the edit appends each such partition's every row, in order, and only columns {@code inPlace} are replaced. The
+     * pages read hold the columns {@code reads} marks, and those {@code where} reads. A table without partitions is
+     * rewritten whole. Returns the rows hit; {@code statement} names the statement in its errors.
+     */
+    static long rewritePartitions(
+            final String statement,
+            final String table,
+            final Bound where,
+            final TableReader reader,
+            final TableWriter writer,
+            final long nowMicros,
+            final PageEdits edits,
+            final int[] inPlace,
+            final boolean[] reads
+    ) {
+        final TableDef def = reader.def();
+        if (def.timestampIndex() < 0 || def.partitionBy() == null || def.partitionBy() == PartitionBy.NONE) {
+            return rewrite(statement, table, where, reader, writer, nowMicros, edits);
+        }
+        try (reader) {
+            final Plan.Scan all = scanOf(table, def);
+            final int timestamp = def.timestampIndex();
+            final boolean[] probed = new boolean[def.columns().size()];
+            final boolean[] read = reads.clone();
+            read[timestamp] = true;
+            if (where != null) {
+                ColumnUse.mark(where, probed);
+                ColumnUse.mark(where, read);
+            }
+            final VectorFn condition = where == null ? null : Functions.compile(where, nowMicros);
+            final PageEdit edit = edits.of(all.fields(), timestamp);
+            final boolean[] hit = new boolean[Page.CAPACITY];
+            final List<PartitionReader> partitions = reader.partitions();
+            // a generator in the condition keeps state across rows: evaluated once a row, it skips no partition
+            final boolean probe = condition != null && Functions.rowLocal(where);
+            long hits = 0;
+            for (int i = 0; i < partitions.size(); i++) {
+                final PartitionReader p = partitions.get(i);
+                final Frames.Frame frame = new Frames.Frame(i, 0L, p.rowCount());
+                if (probe && !matches(all, reader, probed, frame, condition, hit, statement, table)) {
+                    continue;
+                }
+                if (inPlace == null) {
+                    writer.dropPartition(p.lowerBound());
+                }
+                try (Cursor scan = new ScanCursor(all, reader, read, frame)) {
+                    Page page;
+                    while ((page = scan.next()) != null) {
+                        hits += mark(condition, page, hit, statement, table);
+                        edit.apply(page, hit);
+                    }
+                }
+                if (inPlace != null) {
+                    writer.replaceColumns(p.lowerBound(), inPlace);
+                }
+            }
+            if (hits == 0) {
+                writer.rollback();
+            } else {
+                writer.commit();
+            }
+            return hits;
+        }
+    }
+
+    // true when condition holds for a row of frame, reading only the columns it reads
+    private static boolean matches(
+            final Plan.Scan all,
+            final TableReader reader,
+            final boolean[] probed,
+            final Frames.Frame frame,
+            final VectorFn condition,
+            final boolean[] hit,
+            final String statement,
+            final String table
+    ) {
+        try (Cursor scan = new ScanCursor(all, reader, probed, frame)) {
+            Page page;
+            while ((page = scan.next()) != null) {
+                if (mark(condition, page, hit, statement, table) > 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // hit[r] for each row of page where condition is TRUE, every row when it is null; returns the rows hit
+    private static long mark(
+            final VectorFn condition,
+            final Page page,
+            final boolean[] hit,
+            final String statement,
+            final String table
+    ) {
+        final int size = page.size;
+        if (condition == null) {
+            Arrays.fill(hit, 0, size, true);
+            return size;
+        }
+        final Vector mask = condition.eval(page);
+        if (mask.type != CdbType.BOOLEAN) {
+            throw new CdbException("cannot " + statement + " where a condition is not BOOLEAN [table=" + table
+                    + ", type=" + mask.type + "]", -1);
+        }
+        long hits = 0;
+        for (int r = 0; r < size; r++) {
+            hit[r] = mask.getBoolean(r);
+            hits += hit[r] ? 1 : 0;
+        }
+        return hits;
     }
 
     /**
@@ -87,35 +230,6 @@ final class UpdateRunner {
             final TableWriter writer,
             final long nowMicros,
             final PageEdits edits
-    ) {
-        return rewrite(statement, table, where, reader, writer, nowMicros, edits, false);
-    }
-
-    /**
-     * Truncates {@code writer} and re-appends every row of {@code reader}'s snapshot through the page edit
-     * {@code edits} makes, then commits, an empty table included: a column change commits its definition with no row
-     * to write. Closes {@code reader}. Returns the rows read. {@code statement} names the statement in its errors.
-     */
-    static long rewriteAll(
-            final String statement,
-            final String table,
-            final TableReader reader,
-            final TableWriter writer,
-            final PageEdits edits
-    ) {
-        return rewrite(statement, table, null, reader, writer, 0L, edits, true);
-    }
-
-    // rewrite's body; commitEmpty commits when no row was hit, rather than roll back
-    private static long rewrite(
-            final String statement,
-            final String table,
-            final Bound where,
-            final TableReader reader,
-            final TableWriter writer,
-            final long nowMicros,
-            final PageEdits edits,
-            final boolean commitEmpty
     ) {
         final Plan.Scan all;
         try {
@@ -136,27 +250,10 @@ final class UpdateRunner {
             long hits = 0;
             Page page;
             while ((page = scan.next()) != null) {
-                final int size = page.size;
-                if (condition == null) {
-                    Arrays.fill(hit, 0, size, true);
-                } else {
-                    final Vector mask = condition.eval(page);
-                    if (mask.type != CdbType.BOOLEAN) {
-                        throw new CdbException("cannot " + statement + " where a condition is not BOOLEAN [table="
-                                + table + ", type=" + mask.type + "]", -1);
-                    }
-                    for (int r = 0; r < size; r++) {
-                        hit[r] = mask.getBoolean(r);
-                    }
-                }
-                for (int r = 0; r < size; r++) {
-                    if (hit[r]) {
-                        hits++;
-                    }
-                }
+                hits += mark(condition, page, hit, statement, table);
                 edit.apply(page, hit);
             }
-            if (hits == 0 && !commitEmpty) {
+            if (hits == 0) {
                 writer.rollback();
             } else {
                 writer.commit();
@@ -178,9 +275,23 @@ final class UpdateRunner {
             final Vector[] values,
             final int valueRow
     ) {
+        append(writer, fields, timestamp, page, r, values, valueRow, null);
+    }
+
+    // append, the columns copied limited to those copied marks (null: all)
+    private static void append(
+            final TableWriter writer,
+            final List<Field> fields,
+            final int timestamp,
+            final Page page,
+            final int r,
+            final Vector[] values,
+            final int valueRow,
+            final boolean[] copied
+    ) {
         writer.newRow(timestamp < 0 ? Vector.NULL_LONG : page.columns[timestamp].getLong(r));
         for (int c = 0; c < fields.size(); c++) {
-            if (c != timestamp) {
+            if (c != timestamp && (copied == null || copied[c])) {
                 final CdbType type = fields.get(c).type();
                 if (values != null && values[c] != null) {
                     put(writer, c, type, values[c], valueRow);

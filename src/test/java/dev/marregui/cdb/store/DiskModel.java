@@ -20,7 +20,9 @@ import java.util.function.Predicate;
 /// - A file is an inode with durable and volatile bytes. `wrote` and `truncated` change the volatile bytes (a write or
 ///   a truncation past the end extends the file with zeros); `forcing` copies the volatile bytes to the durable ones.
 ///   Forcing a file does not make its name durable.
-/// - A folder is an inode with durable and volatile maps of names to inodes. `created`, `moved` and `deleted` change its
+/// - A folder is an inode with durable and volatile maps of names to inodes. `linked` names an existing file's inode
+///   again, a hard link: writes and forces through either name reach the one inode.
+///   `created`, `moved` and `deleted` change its
 ///   volatile map (a rename within one folder is one change, so a crash keeps the old name or the new, never neither);
 ///   `folderForcing` copies the volatile map to the durable one. Forcing a folder does not make its files' bytes
 ///   durable. An inode lives while a map names it, so a file deleted or renamed over keeps its durable bytes under its
@@ -137,6 +139,15 @@ final class DiskModel implements StoreFiles.Recorder {
         }
     }
 
+    @Override
+    public synchronized void linked(final Path source, final Path target) {
+        final Path relativeSource = relative(source);
+        final Path relativeTarget = relative(target);
+        if (relativeSource != null && relativeTarget != null) {
+            record(new Linked(relativeSource, relativeTarget));
+        }
+    }
+
     /// Runs after a rename is visible and before its folder force.
     synchronized void afterMove(final Consumer<Path> action) {
         afterMove = action;
@@ -216,6 +227,7 @@ final class DiskModel implements StoreFiles.Recorder {
             case Forced(Path file) -> "forced " + file;
             case FolderForced(Path folder) -> "forced folder " + (folder.toString().isEmpty() ? "." : folder);
             case Moved(Path from, Path to) -> "moved " + from + " to " + to;
+            case Linked(Path source, Path target) -> "linked " + target + " to " + source;
             case Deleted(Path path) -> "deleted " + path;
         };
     }
@@ -349,6 +361,8 @@ final class DiskModel implements StoreFiles.Recorder {
                     change(to.getParent(), new Change(name(to), node, null));
                 }
             }
+            case Linked(Path source, Path target) -> change(target.getParent(), new Change(name(target), node(source),
+                    null));
             case Deleted(Path path) -> change(path.getParent(), new Change(name(path), null, null));
         }
     }
@@ -403,7 +417,7 @@ final class DiskModel implements StoreFiles.Recorder {
     private sealed interface Node permits FileNode, FolderNode {
     }
 
-    private sealed interface Op permits Created, DataOp, Forced, FolderForced, Moved, Deleted {
+    private sealed interface Op permits Created, DataOp, Forced, FolderForced, Moved, Linked, Deleted {
     }
 
     /// An operation on a file's bytes.
@@ -428,6 +442,9 @@ final class DiskModel implements StoreFiles.Recorder {
     }
 
     private record Moved(Path from, Path to) implements Op {
+    }
+
+    private record Linked(Path source, Path target) implements Op {
     }
 
     private record Deleted(Path path) implements Op {
