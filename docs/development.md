@@ -36,7 +36,7 @@ Both jars carry `Implementation-Version` in the manifest. `SELECT version()` rea
 
 | Workflow | When | What |
 |---|---|---|
-| `.github/workflows/ci.yml` | a push to `main`, a pull request | `./gradlew build` on Ubuntu and macOS, Temurin 25 |
+| `.github/workflows/ci.yml` | a push to `main`, a pull request | `./gradlew build` on Ubuntu and macOS, Temurin 25; on Ubuntu, job `example` runs the [analytics example](../examples/analytics/README.md) as written (`smoke.sh`, Docker, Node 22, Grafana) against the commit's jar |
 | `.github/workflows/release.yml` | a tag `v<version>` | `./gradlew shadowJar -Pversion=<version>`, then a GitHub release with the runnable `cdb-<version>.jar` and its `SHA256SUMS` |
 
 A release is a tag on a `main` commit whose CI is green: `git tag v<version> && git push origin v<version>`.
