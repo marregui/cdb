@@ -7,8 +7,10 @@ import java.util.Set;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.json.JsonNumber;
+import dev.marregui.cdb.json.JsonOperand;
 import dev.marregui.cdb.json.JsonPath;
 import dev.marregui.cdb.json.JsonPredicate;
+import dev.marregui.cdb.json.TextPattern;
 import dev.marregui.cdb.store.PartitionAction;
 
 /**
@@ -42,6 +44,11 @@ import dev.marregui.cdb.store.PartitionAction;
 public final class Parser {
 
     private static final Set<String> COMPARISONS = Set.of("=", "!=", "<>", "<", "<=", ">", ">=");
+    private static final Set<String> JSON_COMPARISONS = Set.of("=", "===", "!=", "!==", "<>", "<", "<=", ">", ">=");
+    private static final Set<String> JSON_TEST_SYMBOLS =
+            Set.of("=", "===", "!=", "!==", "<>", "<", "<=", ">", ">=", "!", "&&", "||");
+    private static final Set<String> JSON_TEST_WORDS =
+            Set.of("and", "or", "not", "in", "like", "ilike", "json_any", "json_all");
     private static final Set<String> NEGATABLE = Set.of("in", "between", "like", "ilike");
     private static final Set<String> RESERVED = Set.of(
             "all", "and", "as", "between", "by", "case", "cross", "distinct", "else", "end", "except", "false",
@@ -952,7 +959,7 @@ public final class Parser {
         if (isSymbolAt(1, "(")) {
             return switch (word) {
                 case "cast" -> castCall();
-                case "json_any", "json_all" -> jsonArrayCall(word);
+                case "json_any", "json_all", "json_filter" -> jsonArrayCall(word);
                 default -> call();
             };
         }
@@ -992,40 +999,61 @@ public final class Parser {
         final Ast.Expr array = expression();
         expectSymbol(",");
         final int start = peek().start();
-        final String parameter = expect(Lexer.Kind.WORD, "JSON lambda parameter").text();
-        expectSymbol("=>");
-        final JsonPredicate test = jsonOr(parameter).named(sql.substring(start, peek().start()).stripTrailing());
+        final Lambda lambda = new Lambda();
+        final JsonPredicate test = jsonLambda(lambda).named(sql.substring(start, peek().start()).stripTrailing());
         expectSymbol(")");
-        return new Ast.Call(function, List.of(array, new Ast.Literal(test, start)), false, false, null, name.start());
+        final List<Ast.Expr> args = new ArrayList<>(2 + lambda.columns.size());
+        args.add(array);
+        args.add(new Ast.Literal(test, start));
+        args.addAll(lambda.columns);
+        return new Ast.Call(function, List.copyOf(args), false, false, null, name.start());
     }
 
-    private JsonPredicate jsonOr(final String parameter) {
-        final JsonPredicate first = jsonAnd(parameter);
-        if (!acceptSymbol("||")) {
+    private JsonPredicate jsonLambda(final Lambda lambda) {
+        lambda.parameters.add(expect(Lexer.Kind.WORD, "JSON lambda parameter").text());
+        expectSymbol("=>");
+        final JsonPredicate body = jsonOr(lambda);
+        lambda.parameters.removeLast();
+        return body;
+    }
+
+    private JsonPredicate jsonOr(final Lambda lambda) {
+        final JsonPredicate first = jsonAnd(lambda);
+        if (!isSymbol("||") && !isWord("or")) {
             return first;
         }
         final List<JsonPredicate> operands = new ArrayList<>();
         operands.add(first);
-        do {
-            operands.add(jsonAnd(parameter));
-        } while (acceptSymbol("||"));
+        while (acceptSymbol("||") || acceptWord("or")) {
+            operands.add(jsonAnd(lambda));
+        }
         return JsonPredicate.connective(operands, false);
     }
 
-    private JsonPredicate jsonAnd(final String parameter) {
-        final JsonPredicate first = jsonTest(parameter);
-        if (!acceptSymbol("&&")) {
+    private JsonPredicate jsonAnd(final Lambda lambda) {
+        final JsonPredicate first = jsonNot(lambda);
+        if (!isSymbol("&&") && !isWord("and")) {
             return first;
         }
         final List<JsonPredicate> operands = new ArrayList<>();
         operands.add(first);
-        do {
-            operands.add(jsonTest(parameter));
-        } while (acceptSymbol("&&"));
+        while (acceptSymbol("&&") || acceptWord("and")) {
+            operands.add(jsonNot(lambda));
+        }
         return JsonPredicate.connective(operands, true);
     }
 
-    private JsonPredicate jsonTest(final String parameter) {
+    /** {@code not} negates the comparison after it, as in SQL; {@code !} binds to the operand, as in JavaScript. */
+    private JsonPredicate jsonNot(final Lambda lambda) {
+        boolean invert = false;
+        while (acceptWord("not")) {
+            invert = !invert;
+        }
+        final JsonPredicate test = jsonTest(lambda);
+        return invert ? JsonPredicate.not(test) : test;
+    }
+
+    private JsonPredicate jsonTest(final Lambda lambda) {
         boolean unary = false;
         boolean invert = false;
         while (acceptSymbol("!")) {
@@ -1033,35 +1061,188 @@ public final class Parser {
             invert = !invert;
         }
         final JsonPredicate value;
-        final boolean grouped = acceptSymbol("(");
-        if (grouped) {
+        boolean unaryOperand = false;
+        if (isJsonTestGroup()) {
+            next();
             final int outer = deeper();
-            value = jsonOr(parameter);
+            value = jsonOr(lambda);
             expectSymbol(")");
             depth = outer;
+        } else if (isSymbolAt(1, "(") && (isWord("json_any") || isWord("json_all"))) {
+            value = jsonQuantifier(lambda);
+        } else if (unary) {
+            value = jsonTruthy(jsonAtom(lambda));
+            unaryOperand = true;
         } else {
-            final List<JsonPredicate.Step> path = jsonOperand(parameter);
-            if (!unary) {
-                return jsonComparison(path, null, false);
-            }
-            value = JsonPredicate.truthy(path);
+            return jsonRelation(lambda);
         }
         final JsonPredicate operand = invert ? JsonPredicate.not(value) : value;
-        if (peek().kind() == Lexer.Kind.SYMBOL && switch (peek().text()) {
-            case "=", "===", "!=", "!==", "<", "<=", ">", ">=" -> true;
-            default -> false;
-        }) {
-            return jsonComparison(null, operand, !grouped);
+        return isJsonComparison() ? jsonBooleanComparison(operand, unaryOperand) : operand;
+    }
+
+    /** True at a parenthesis around a test, which holds an operator of its own, not around a value. */
+    private boolean isJsonTestGroup() {
+        if (!isSymbol("(")) {
+            return false;
         }
+        int open = 1;
+        for (int i = 1; open > 0; i++) {
+            final Lexer.Token token = peekAt(i);
+            switch (token.kind()) {
+                case END -> {
+                    return false;
+                }
+                case SYMBOL -> {
+                    if (JSON_TEST_SYMBOLS.contains(token.text())) {
+                        return true;
+                    }
+                    open += token.text().equals("(") ? 1 : token.text().equals(")") ? -1 : 0;
+                }
+                case WORD -> {
+                    final boolean member = isSymbolAt(i - 1, ".") || isSymbolAt(i - 1, "?.");
+                    if (!member && JSON_TEST_WORDS.contains(lower(token.text()))) {
+                        return true;
+                    }
+                }
+                default -> {
+                }
+            }
+        }
+        return false;
+    }
+
+    private JsonPredicate jsonQuantifier(final Lambda lambda) {
+        final boolean all = lower(next().text()).equals("json_all");
+        expectSymbol("(");
+        final int outer = deeper();
+        final int pos = peek().start();
+        final JsonOperand array = jsonAtom(lambda);
+        if (!array.isReference()) {
+            throw new CdbException("cannot test a JSON lambda array that is no path or column [position=" + pos + ']',
+                    pos);
+        }
+        expectSymbol(",");
+        final int level = lambda.parameters.size();
+        final JsonPredicate body = jsonLambda(lambda);
+        expectSymbol(")");
+        depth = outer;
+        return JsonPredicate.quantified(array, body, all, level);
+    }
+
+    /** A value alone, compared, listed or matched against a pattern. */
+    private JsonPredicate jsonRelation(final Lambda lambda) {
+        final JsonOperand left = jsonSum(lambda);
+        if (isJsonComparison()) {
+            final Lexer.Token operator = next();
+            final JsonPredicate.Operator op = jsonOperator(operator);
+            final JsonOperand right = jsonSum(lambda);
+            if (op != JsonPredicate.Operator.EQ && op != JsonPredicate.Operator.NE
+                    && !(left.isOrderable() && right.isOrderable())) {
+                throw unordered(operator);
+            }
+            return JsonPredicate.comparison(left, op, right);
+        }
+        final boolean not = isWord("not") && (isWordAt(1, "in") || isWordAt(1, "like") || isWordAt(1, "ilike"));
+        if (not) {
+            next();
+        }
+        final JsonPredicate test;
+        if (acceptWord("in")) {
+            expectSymbol("(");
+            final List<JsonPredicate> listed = new ArrayList<>();
+            do {
+                listed.add(JsonPredicate.comparison(left, JsonPredicate.Operator.EQ, jsonSum(lambda)));
+            } while (acceptSymbol(","));
+            expectSymbol(")");
+            test = JsonPredicate.connective(listed, false);
+        } else if (isWord("like") || isWord("ilike")) {
+            test = jsonLike(left);
+        } else {
+            return jsonTruthy(left);
+        }
+        return not ? JsonPredicate.not(test) : test;
+    }
+
+    private JsonPredicate jsonLike(final JsonOperand operand) {
+        final boolean ignoreCase = lower(next().text()).equals("ilike");
+        if (acceptGroupedNull()) {
+            return JsonPredicate.comparison(operand, JsonPredicate.Operator.EQ,
+                    JsonOperand.literal(JsonOperand.SqlNull.VALUE));
+        }
+        final Lexer.Token text = expect(Lexer.Kind.STRING, "LIKE pattern");
+        final TextPattern pattern = new TextPattern();
+        if (!pattern.of(text.text(), ignoreCase)) {
+            throw new CdbException("LIKE pattern must not end with escape character [pattern=" + text.text() + ']',
+                    text.start());
+        }
+        return JsonPredicate.like(operand, text.text(), pattern, ignoreCase);
+    }
+
+    private JsonPredicate jsonTruthy(final JsonOperand operand) {
+        if (!operand.isReference()) {
+            throw unexpected("JSON comparison operator");
+        }
+        return JsonPredicate.truthy(operand);
+    }
+
+    private JsonOperand jsonSum(final Lambda lambda) {
+        final int outer = depth;
+        JsonOperand left = jsonProduct(lambda);
+        while (isSymbol("+") || isSymbol("-")) {
+            deeper();
+            final char operator = next().text().charAt(0);
+            left = JsonOperand.arithmetic(operator, left, jsonProduct(lambda));
+        }
+        depth = outer;
+        return left;
+    }
+
+    private JsonOperand jsonProduct(final Lambda lambda) {
+        final int outer = depth;
+        JsonOperand left = jsonAtom(lambda);
+        while (acceptSymbol("*")) {
+            deeper();
+            left = JsonOperand.arithmetic('*', left, jsonAtom(lambda));
+        }
+        depth = outer;
+        return left;
+    }
+
+    /** A path from a lambda's parameter, a literal, a value in parentheses, or else a column of the row. */
+    private JsonOperand jsonAtom(final Lambda lambda) {
+        final Lexer.Token token = peek();
+        if (token.kind() == Lexer.Kind.WORD) {
+            final int level = lambda.parameters.lastIndexOf(token.text());
+            if (level >= 0) {
+                next();
+                return JsonOperand.path(level, jsonSteps());
+            }
+        }
+        if (token.kind() == Lexer.Kind.NUMBER || token.kind() == Lexer.Kind.STRING || isSymbol("-")
+                && peekAt(1).kind() == Lexer.Kind.NUMBER || isWord("null") || isWord("true") || isWord("false")) {
+            return JsonOperand.literal(jsonScalar());
+        }
+        if (acceptGroupedNull()) {
+            return JsonOperand.literal(JsonOperand.SqlNull.VALUE);
+        }
+        final int outer = deeper();
+        final JsonOperand operand;
+        if (acceptSymbol("-")) {
+            operand = JsonOperand.arithmetic('-', JsonOperand.literal(JsonNumber.parse("0")), jsonAtom(lambda));
+        } else if (acceptSymbol("(")) {
+            operand = jsonSum(lambda);
+            expectSymbol(")");
+        } else if (isName() && !isSymbolAt(1, "(")) {
+            operand = JsonOperand.column(lambda.column(identifier()));
+        } else {
+            throw unexpected("JSON lambda value");
+        }
+        depth = outer;
         return operand;
     }
 
-    private List<JsonPredicate.Step> jsonOperand(final String parameter) {
-        if (peek().kind() != Lexer.Kind.WORD || !peek().text().equals(parameter)) {
-            throw unexpected("JSON lambda parameter " + parameter);
-        }
-        next();
-        final List<JsonPredicate.Step> path = new ArrayList<>();
+    private List<JsonOperand.Step> jsonSteps() {
+        final List<JsonOperand.Step> path = new ArrayList<>();
         while (isSymbol(".") || isSymbol("?.") || isSymbol("[")) {
             final boolean optional = acceptSymbol("?.");
             if (acceptSymbol("[")) {
@@ -1072,21 +1253,20 @@ public final class Parser {
                     expectSymbol(".");
                 }
                 final String field = expect(Lexer.Kind.WORD, "JSON member name").text();
-                path.add(new JsonPredicate.Step(JsonPath.member(field), optional, field));
+                path.add(new JsonOperand.Step(JsonPath.member(field), optional, field));
             }
         }
         return path;
     }
 
-    private JsonPredicate jsonComparison(
-            final List<JsonPredicate.Step> path,
-            final JsonPredicate booleanOperand,
-            final boolean unaryPath
-    ) {
-        final Lexer.Token operator = expect(Lexer.Kind.SYMBOL, "JSON comparison operator");
-        final JsonPredicate.Operator op = switch (operator.text()) {
+    private boolean isJsonComparison() {
+        return peek().kind() == Lexer.Kind.SYMBOL && JSON_COMPARISONS.contains(peek().text());
+    }
+
+    private static JsonPredicate.Operator jsonOperator(final Lexer.Token operator) {
+        return switch (operator.text()) {
             case "=", "===" -> JsonPredicate.Operator.EQ;
-            case "!=", "!==" -> JsonPredicate.Operator.NE;
+            case "!=", "!==", "<>" -> JsonPredicate.Operator.NE;
             case "<" -> JsonPredicate.Operator.LT;
             case "<=" -> JsonPredicate.Operator.LE;
             case ">" -> JsonPredicate.Operator.GT;
@@ -1094,28 +1274,37 @@ public final class Parser {
             default -> throw new CdbException("invalid JSON comparison operator [operator=" + operator.text() + ']',
                     operator.start());
         };
+    }
+
+    private static CdbException unordered(final Lexer.Token operator) {
+        return new CdbException("JSON ordering operator requires a number or string [operator=" + operator.text() + ']',
+                operator.start());
+    }
+
+    private JsonPredicate jsonBooleanComparison(final JsonPredicate operand, final boolean unaryOperand) {
+        final Lexer.Token operator = next();
+        final JsonPredicate.Operator op = jsonOperator(operator);
         final Object literal = jsonScalar();
         final boolean ordering = op != JsonPredicate.Operator.EQ && op != JsonPredicate.Operator.NE;
-        if (unaryPath && (ordering || !(literal instanceof Boolean) && literal != JsonPredicate.SqlNull.VALUE)) {
+        final boolean sqlNull = literal == JsonOperand.SqlNull.VALUE;
+        if (unaryOperand && (ordering || !(literal instanceof Boolean) && !sqlNull)) {
             throw new CdbException("use !(...) to negate a comparison [position=" + operator.start() + ']',
                     operator.start());
         }
-        if (ordering && !(literal instanceof JsonNumber) && literal != JsonPredicate.SqlNull.VALUE) {
-            throw new CdbException("JSON ordering operator requires a numeric literal [operator=" + operator.text()
-                    + ']', operator.start());
+        if (ordering && !(literal instanceof JsonNumber) && !sqlNull) {
+            throw unordered(operator);
         }
-        return booleanOperand == null ? JsonPredicate.comparison(path, op, literal)
-                : booleanOperand.compareBoolean(op, literal);
+        return operand.compareBoolean(op, literal);
     }
 
-    private JsonPredicate.Step jsonIndex(final boolean optional) {
+    private JsonOperand.Step jsonIndex(final boolean optional) {
         if (peek().kind() == Lexer.Kind.STRING || peek().kind() == Lexer.Kind.QUOTED) {
             final String key = next().text();
-            return new JsonPredicate.Step(JsonPath.member(key), optional, key);
+            return new JsonOperand.Step(JsonPath.member(key), optional, key);
         }
         final Lexer.Token index = expect(Lexer.Kind.NUMBER, "JSON array index or quoted member name");
         try {
-            return new JsonPredicate.Step(JsonPath.element(Long.parseLong(index.text())), optional, index.text());
+            return new JsonOperand.Step(JsonPath.element(Long.parseLong(index.text())), optional, index.text());
         } catch (final NumberFormatException failure) {
             throw new CdbException("invalid JSON array index [index=" + index.text() + ']', index.start(), failure);
         }
@@ -1124,7 +1313,7 @@ public final class Parser {
     /** A parenthesised number groups the literal, and {@code (null)} marks a bound SQL NULL. */
     private Object jsonScalar() {
         if (acceptSymbol("(")) {
-            final Object value = acceptWord("null") ? JsonPredicate.SqlNull.VALUE : jsonNumericScalar();
+            final Object value = acceptWord("null") ? JsonOperand.SqlNull.VALUE : jsonNumericScalar();
             expectSymbol(")");
             return value;
         }
@@ -1383,5 +1572,26 @@ public final class Parser {
         }
         return new CdbException("unexpected token [expected=" + expected + ", found=" + printable(token.text())
                 + ", position=" + token.start() + "]", token.start());
+    }
+
+    /** The names in scope in a JSON lambda: its parameters, the outermost first, and the row's columns it reads. */
+    private static final class Lambda {
+
+        private final List<Ast.Expr> columns = new ArrayList<>();
+        private final List<String> parameters = new ArrayList<>();
+
+        private int column(final Ast.Expr column) {
+            for (int i = 0; i < columns.size(); i++) {
+                if (columns.get(i) instanceof Ast.Ident(final List<String> parts, final int _)
+                        && column instanceof Ast.Ident(final List<String> other, final int _) && parts.equals(other)) {
+                    return i;
+                }
+            }
+            if (!(column instanceof Ast.Ident)) {
+                throw new CdbException("cannot use * in a JSON lambda", column.pos());
+            }
+            columns.add(column);
+            return columns.size() - 1;
+        }
     }
 }

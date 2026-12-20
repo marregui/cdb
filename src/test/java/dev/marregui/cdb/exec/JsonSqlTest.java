@@ -18,6 +18,7 @@ import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.exec.expr.Functions;
 import dev.marregui.cdb.exec.expr.VectorFn;
 import dev.marregui.cdb.json.JsonNumber;
+import dev.marregui.cdb.json.JsonOperand;
 import dev.marregui.cdb.json.JsonPredicate;
 import dev.marregui.cdb.plan.Bound;
 
@@ -196,7 +197,8 @@ class JsonSqlTest {
             assertThat(cdb.run("select count() from d where doc != {\"a\":1}").getLong(0, 0)).isEqualTo(2);
             assertThat(cdb.run("select count() from d where doc in ({\"a\":2}, {\"a\":1e0})").getLong(0, 0))
                     .isEqualTo(3);
-            assertThat(cdb.run("select count() from d where doc = '{\"a\":1.0}'").getLong(0, 0)).isEqualTo(1);
+            assertThat(cdb.run("select count() from d where doc::varchar = '{\"a\":1.0}'").getLong(0, 0))
+                    .isEqualTo(1);
             assertThat(cdb.run("select count() from d where doc = NULL").getLong(0, 0)).isEqualTo(1);
             cdb.run("create table e (key json, label varchar)");
             cdb.run("insert into e values ('{\"a\":1}', 'one'), ('{\"a\":3}', 'three')");
@@ -479,8 +481,9 @@ class JsonSqlTest {
                     """);
             assertThat(rows(result))
                     .containsExactly("true|false|true|false|false|true|true|false|true|false|false|false");
-            assertThatThrownBy(() -> cdb.run("select json_any('[{}]', s => s.rpm >= 1700)"))
-                    .isInstanceOf(CdbException.class);
+            assertThat(cdb.run("select json_any('[{}]', s => s.rpm >= 1700)").getBoolean(0, 0)).isFalse();
+            assertThatThrownBy(() -> cdb.run("select json_any('[{}]', s => s.engine.rpm >= 1700)"))
+                    .isInstanceOf(CdbException.class).hasMessageContaining("lambda path [step=engine]");
             assertThatThrownBy(() -> cdb.run("select json_any('[1]', n => m > 0)"))
                     .isInstanceOf(CdbException.class);
             assertThatThrownBy(() -> cdb.run("select json_any(7, n => n > 0)")).isInstanceOf(CdbException.class);
@@ -530,7 +533,8 @@ class JsonSqlTest {
     /// Predicate payloads reach the quantifier before the generic VARCHAR constant path can interpret them.
     @Test
     void predicateKernelDoesNotReadThePayloadTypeTag() {
-        final JsonPredicate predicate = JsonPredicate.comparison(List.of(), JsonPredicate.Operator.EQ, "on");
+        final JsonPredicate predicate = JsonPredicate.comparison(JsonOperand.path(0, List.of()),
+                JsonPredicate.Operator.EQ, JsonOperand.literal("on"));
         final String[] documents = {"[\"off\",\"on\"]", "[\"on\"]", "[]", "null", "[", null};
         final boolean[] any = {true, true, false, false, false, false};
         final boolean[] all = {false, true, true, false, false, false};
@@ -550,8 +554,8 @@ class JsonSqlTest {
     void numericArrayQuantifiersAllocateNothingAfterWarmup() {
         final ThreadMXBean memory = ManagementFactory.getPlatformMXBean(ThreadMXBean.class);
         assumeTrue(memory != null && memory.isThreadAllocatedMemoryEnabled());
-        final JsonPredicate predicate = JsonPredicate.comparison(
-                List.of(), JsonPredicate.Operator.GE, JsonNumber.parse("2.5"));
+        final JsonPredicate predicate = JsonPredicate.comparison(JsonOperand.path(0, List.of()),
+                JsonPredicate.Operator.GE, JsonOperand.literal(JsonNumber.parse("2.5")));
         final List<Bound> args = List.of(new Bound.Column(0, CdbType.JSON),
                 new Bound.Constant(predicate, CdbType.VARCHAR));
         final VectorFn any = Functions.compile(new Bound.Call("json_any", args, CdbType.BOOLEAN), T1_MICROS);
@@ -887,10 +891,10 @@ class JsonSqlTest {
         }
     }
 
-    /// A JSON value compares, groups, sorts and is distinct as its text: two texts of one meaning but other
-    /// whitespace are two values.
+    /// A JSON value compares by value, and groups, sorts and is distinct as its text: two texts of one meaning but
+    /// other whitespace are two groups. A document in quotes is a string, which no document equals, so it is refused.
     @Test
-    void jsonComparesGroupsAndSortsAsText() {
+    void jsonComparesByValueAndGroupsAndSortsAsText() {
         try (final Cdb cdb = Cdb.open(root)) {
             cdb.run(CREATE);
             cdb.run("insert into t values ('{\"b\":1}', " + T1 + "), ('{\"a\":1}', " + T2 + "),"
@@ -899,9 +903,11 @@ class JsonSqlTest {
                     .containsExactly("[]|1", "{\"a\": 1}|1", "{\"a\":1}|2", "{\"b\":1}|1");
             assertThat(rows(cdb.run("select doc from t order by doc desc limit 2")))
                     .containsExactly("{\"b\":1}", "{\"a\":1}");
-            assertThat(cdb.run("select count() from t where doc = '{\"a\":1}'").getLong(0, 0)).isEqualTo(2);
-            assertThat(cdb.run("select count() from t where doc != '{\"a\":1}'").getLong(0, 0)).isEqualTo(3);
-            assertThat(cdb.run("select count() from t where doc < '{'").getLong(0, 0)).isEqualTo(1);
+            assertThat(cdb.run("select count() from t where doc = JSON: {\"a\":1}").getLong(0, 0)).isEqualTo(3);
+            assertThat(cdb.run("select count() from t where doc != JSON: {\"a\":1}").getLong(0, 0)).isEqualTo(2);
+            assertThatThrownBy(() -> cdb.run("select count() from t where doc = '{\"a\":1}'"))
+                    .isInstanceOf(CdbException.class).hasMessageContaining("write it as JSON: ");
+            assertThat(cdb.run("select count() from t where doc < '{'").getLong(0, 0)).isZero();
             assertThat(cdb.run("select distinct doc from t").rowCount()).isEqualTo(4);
             assertThat(rows(cdb.run("select doc ->> 'a' a, count() from t group by doc ->> 'a' order by a")))
                     .containsExactly("|2", "1|3");

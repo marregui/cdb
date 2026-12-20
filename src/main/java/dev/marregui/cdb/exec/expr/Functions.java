@@ -102,6 +102,11 @@ public final class Functions {
         };
     }
 
+    /** Appends value {@code row} of {@code input} as JSON: text quoted, NULL and an infinity as {@code null}. */
+    public static void appendJson(final StringBuilder json, final Vector input, final int row) {
+        JsonFns.appendValue(json, input, row);
+    }
+
     /** True when every one of {@code exprs} is {@link #rowLocal(Bound)}. */
     public static boolean rowLocal(final List<Bound> exprs) {
         for (final Bound e : exprs) {
@@ -156,7 +161,9 @@ public final class Functions {
             case "ilike" -> Like.compile(arity(call, 2, 2), true, t, nowMicros);
             case "cast", "timestamp" ->
                     Cast.exact(compile(arity(call, 1, 1).getFirst(), nowMicros), a.getFirst().type(), t);
-            case "json_any", "json_all" -> JsonFns.quantify(arity(call, 2, 2), f.equals("json_all"), nowMicros);
+            case "json_any", "json_all" -> JsonFns.quantify(arity(call, 2, Integer.MAX_VALUE), f.equals("json_all"),
+                    nowMicros);
+            case "json_filter" -> JsonFns.filter(arity(call, 2, Integer.MAX_VALUE), nowMicros);
             case "->" -> JsonFns.field(arity(call, 2, 2), false, t, nowMicros);
             case "->>" -> JsonFns.field(arity(call, 2, 2), true, t, nowMicros);
             default -> throw new CdbException("unknown function [function=" + f + "]", -1);

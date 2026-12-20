@@ -34,6 +34,7 @@ final class Pushdown {
         return switch (child) {
             case Plan.Scan scan -> scan(planner, scan, predicate, timestamp);
             case Plan.Join join -> join(planner, join, predicate);
+            case Plan.JsonEach each -> jsonEach(planner, each, predicate);
             case Plan.Source _, Plan.Filter _, Plan.Project _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _,
                  Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _, Plan.Window _, Plan.Explain _,
                  Plan.Change _ -> new Plan.Filter(child, predicate);
@@ -99,6 +100,29 @@ final class Pushdown {
     }
 
     /**
+     * Over a {@code json_each}, the terms that cannot fail and read only the input's columns run on the input, so a
+     * time range prunes its scan and a dropped row's document is not walked; the rest stay above.
+     */
+    private static Plan jsonEach(final Planner planner, final Plan.JsonEach each, final Bound predicate) {
+        final List<Bound> terms = new ArrayList<>();
+        conjuncts(predicate, terms);
+        final int width = each.child().fields().size();
+        final List<Bound> below = new ArrayList<>();
+        final List<Bound> above = new ArrayList<>();
+        for (final Bound t : terms) {
+            final int[] span = {Integer.MAX_VALUE, -1};
+            columns(t, span);
+            (span[1] >= 0 && span[1] < width && safe(t, true) ? below : above).add(t);
+        }
+        if (below.isEmpty()) {
+            return new Plan.Filter(each, predicate);
+        }
+        final Plan child = filter(planner, each.child(), and(below), timestamp(planner, each.child()));
+        final Plan pushed = new Plan.JsonEach(child, each.array(), each.outer(), each.fields());
+        return above.isEmpty() ? pushed : new Plan.Filter(pushed, and(above));
+    }
+
+    /**
      * True when no row {@code plan} reads or produces can make it fail where it would not have: a scan, or a filter, a
      * projection, a join or an aggregate whose predicate, expressions, condition, keys and aggregates are
      * {@link #safe(Bound, boolean)}, over such. An aggregate with keys fails past its group limit, so it qualifies only
@@ -119,7 +143,7 @@ final class Pushdown {
                                 final List<Field> _) ->
                     (read || keys.isEmpty()) && safe(keys, false) && aggregates(aggs) && cannotFail(child, read);
             case Plan.Source _, Plan.SampleBy _, Plan.LatestOn _, Plan.Distinct _, Plan.Sort _, Plan.Limit _,
-                 Plan.SetOp _, Plan.Window _, Plan.Explain _, Plan.Change _ -> false;
+                 Plan.JsonEach _, Plan.SetOp _, Plan.Window _, Plan.Explain _, Plan.Change _ -> false;
         };
     }
 
@@ -139,6 +163,7 @@ final class Pushdown {
             case Plan.Scan scan -> planner.timestamp(scan);
             case Plan.Join(final Plan left, final Plan _, final String _, final Bound _, final List<Field> _) ->
                     timestamp(planner, left);
+            case Plan.JsonEach each -> timestamp(planner, each.child());
             case Plan.Source _, Plan.Filter _, Plan.Project _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _,
                  Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _, Plan.Window _, Plan.Explain _,
                  Plan.Change _ -> -1;

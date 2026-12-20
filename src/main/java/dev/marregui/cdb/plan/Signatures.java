@@ -19,7 +19,7 @@ public final class Signatures {
     private static final Set<String> AGGREGATES = Set.of(
             "count", "count_distinct", "count_if", "sum", "avg", "min", "max", "first", "last",
             "approx_percentile", "approx_median", "percentile_disc", "percentile_cont",
-            "stddev", "stddev_samp", "stddev_pop", "variance", "var_samp", "var_pop"
+            "stddev", "stddev_samp", "stddev_pop", "variance", "var_samp", "var_pop", "json_array_agg"
     );
     private static final Set<String> COMPARISONS = Set.of("=", "!=", "<", "<=", ">", ">=");
     private static final Set<String> WINDOW_ONLY = Set.of("lag", "lead", "row_number", "first_value", "last_value");
@@ -62,6 +62,7 @@ public final class Signatures {
             case "approx_percentile" -> approxPercentile(function, args);
             case "percentile_disc" -> percentileDisc(function, args);
             case "percentile_cont" -> percentileCont(function, args);
+            case "json_array_agg" -> unary(function, args, CdbType.JSON);
             case "->>" -> json(function, args, CdbType.VARCHAR);
             case "->" -> json(function, args, CdbType.JSON);
             case "lag", "lead" -> windowValue(function, args);

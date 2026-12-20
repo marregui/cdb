@@ -1,7 +1,11 @@
 package dev.marregui.cdb.json;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+
+import dev.marregui.cdb.CdbException;
 
 /** An immutable exact decimal. A scanner reuses its own cursor to compare incoming numeric tokens. */
 public final class JsonNumber implements Comparable<JsonNumber> {
@@ -37,11 +41,18 @@ public final class JsonNumber implements Comparable<JsonNumber> {
         return value.valueHash();
     }
 
+    Cursor cursor() {
+        return value;
+    }
+
     static final class Cursor {
 
         // An exponent of at most eighteen digits can add an int-sized decimal position without overflow.
         private static final int COMPACT_EXPONENT_DIGITS = 18;
         private static final int INITIAL_DIGITS = 24;
+        // Aligning two exponents writes out the zeros between them, so arithmetic bounds how far apart they can be.
+        // A chosen bound, not a measured one: past the 309 digits a double can need, small enough to compute at once.
+        private static final int MAX_ARITHMETIC_DIGITS = 1_000;
         private byte[] digits = new byte[INITIAL_DIGITS];
         private byte[] wide = new byte[INITIAL_DIGITS];
         private int size;
@@ -170,7 +181,21 @@ public final class JsonNumber implements Comparable<JsonNumber> {
             return true;
         }
 
-        private int compare(final Cursor other) {
+        /** The exact value, refused when writing it out takes more than {@link #MAX_ARITHMETIC_DIGITS} digits. */
+        BigDecimal toDecimal() {
+            if (sign == 0) {
+                return BigDecimal.ZERO;
+            }
+            if (wideTo != 0 || size > MAX_ARITHMETIC_DIGITS || magnitude > MAX_ARITHMETIC_DIGITS
+                    || magnitude < -MAX_ARITHMETIC_DIGITS) {
+                throw new CdbException("cannot compute with a JSON number of so many digits [limit="
+                        + MAX_ARITHMETIC_DIGITS + ']', -1);
+            }
+            final BigInteger unscaled = new BigInteger(new String(digits, 0, size, StandardCharsets.US_ASCII));
+            return new BigDecimal(sign < 0 ? unscaled.negate() : unscaled, (int) (size - magnitude));
+        }
+
+        int compare(final Cursor other) {
             if (sign != other.sign || sign == 0) {
                 return Integer.compare(sign, other.sign);
             }

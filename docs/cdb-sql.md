@@ -779,6 +779,7 @@ weather     ts                   DAY
 | `table_partitions('weather')` | the rows of `SHOW PARTITIONS FROM weather` |
 | `wal_tables()`, `show_wal()`, `show_wal('weather')`, `wal_apply_stats()` | the write log's state and counters |
 | `long_sequence(n)` | the numbers 1 to `n` in a column `x` |
+| `json_each(doc)` | one row per element or member of a JSON value, its argument a column of a table to the left ([JSON guide](json.md#23-turn-arrays-into-rows-and-rows-into-arrays)) |
 
 A PostgreSQL client learns a schema from `information_schema.columns`, and cdb answers it: one row per column of
 every table, with `table_catalog` (`cdb`), `table_schema` (`public`), `table_name`, `column_name`, `ordinal_position`
@@ -958,21 +959,29 @@ primary        ::= number | string | "NULL" | "TRUE" | "FALSE" | "*" | "(" query
                    [ "OVER" "(" [ "PARTITION" "BY" expr { "," expr } ] [ "ORDER BY" order_item { "," order_item } ] ")" ]
                  | name { "." any_name } [ "." "*" ]
                  | json_object | json_array | "JSON:" json_scalar | json_array_test
-json_array_test ::= ( "JSON_ANY" | "JSON_ALL" ) "(" expr "," word "=>" json_or ")"
-json_or        ::= json_and { "||" json_and }
-json_and       ::= json_test { "&&" json_test }
-json_test      ::= json_path json_comparison json_literal | json_boolean [ json_equality json_literal ]
-json_boolean   ::= "!" { "!" } json_path | { "!" } "(" json_or ")"
-json_path      ::= word { json_step }
+json_array_test ::= ( "JSON_ANY" | "JSON_ALL" | "JSON_FILTER" ) "(" expr "," word "=>" json_or ")"
+json_or        ::= json_and { ( "||" | "OR" ) json_and }
+json_and       ::= json_not { ( "&&" | "AND" ) json_not }
+json_not       ::= { "NOT" } json_test
+json_test      ::= json_sum json_comparison json_sum | json_reference
+                 | json_sum [ "NOT" ] ( "IN" "(" json_sum { "," json_sum } ")" | ( "LIKE" | "ILIKE" ) string )
+                 | json_boolean [ json_comparison json_literal ]
+json_boolean   ::= "!" { "!" } json_reference | { "!" } ( "(" json_or ")" | json_inner )
+json_inner     ::= ( "JSON_ANY" | "JSON_ALL" ) "(" json_reference "," word "=>" json_or ")"
+json_sum       ::= json_product { ( "+" | "-" ) json_product }
+json_product   ::= json_value { "*" json_value }
+json_value     ::= json_literal | json_reference | "-" json_value | "(" json_sum ")"
+json_reference ::= json_path | name { "." any_name }       -- the second, a column of the row
+json_path      ::= word { json_step }                      -- the word a lambda's parameter
 json_step      ::= ( "." | "?." ) word | [ "?." ] "[" ( integer | string | quoted_name ) "]"
-json_comparison ::= json_equality | "<" | "<=" | ">" | ">="
-json_equality  ::= "===" | "!==" | "=" | "!="
+json_comparison ::= "===" | "!==" | "=" | "!=" | "<>" | "<" | "<=" | ">" | ">="
 json_literal   ::= [ "-" ] number | "(" ( [ "-" ] number | "NULL" ) ")" | string | "TRUE" | "FALSE" | "NULL"
 ```
 
 Only one `DESIGNATED` or `TIMESTAMP(…)` clause and one `PARTITION BY` clause may name the time column and unit.
-The `word` in a lambda test must be the parameter named before `=>`. Numeric ordering uses a numeric literal.
-Write `!(x.rpm >= 1700)` to negate an ordering test. In PostgreSQL extended query mode, a comparison literal can
+In a lambda test, a word named before a `=>` around it is that element and any other name is a column of the row.
+Ordering takes no boolean or `NULL` literal. Write `not x.rpm >= 1700` or `!(x.rpm >= 1700)` to negate an ordering
+test. In PostgreSQL extended query mode, a comparison literal can
 be a bound parameter. `(NULL)` represents SQL NULL, which makes the comparison unknown. Bare `NULL` represents JSON null.
 
 A statement that parses can still be refused later: for an unknown table, column or function, or for a form in
@@ -987,7 +996,7 @@ A statement that parses can still be refused later: for an unknown table, column
 | Reserved words as names | allowed after `AS` and after a dot, or in double quotes; a table cannot be named `latest` bare |
 | Text | `'single quoted'`; write `''` for a quote inside |
 | Numbers | digits are a `LONG` (`1L` is accepted too); a decimal point or an exponent makes a `DOUBLE` |
-| JSON | bare objects and arrays use standard JSON. Prefix a JSON scalar with `JSON:`, for example `JSON: "motor-7"` or `JSON: null`; the prefix is optional before an object or array. Two JSON values compare by value in `=`, `!=`, `IN` and `IN (subquery)` ([JSON guide](json.md#23-compare-documents)). The grammar's `json_literal` is a separate rule for lambda comparisons |
+| JSON | bare objects and arrays use standard JSON. Prefix a JSON scalar with `JSON:`, for example `JSON: "motor-7"` or `JSON: null`; the prefix is optional before an object or array. JSON compares by value in `=`, `!=`, `IN` and `IN (subquery)`, with JSON or with a SQL value ([JSON guide](json.md#25-compare-documents)). The grammar's `json_literal` is a separate rule for lambda comparisons |
 | Comments | `-- to the end of the line` and `/* between the marks */` |
 | Case | keywords and names ignore case; text values do not |
 
@@ -1067,7 +1076,10 @@ See [write a document in SQL](json.md#11-sql) for scalar literals and examples.
 | `j ->> key` | `json_extract` of one step: `key` a member's name, or a whole number for an array's element | `'{"s":"ok"}' ->> 's'`: `ok` |
 | `j -> key` | the value at one step as `JSON`, a string with its quotes | `'{"s":"ok"}' -> 's'`: `"ok"` |
 | `json_exists(j, path)` | `true` when `path` names a value, JSON `null` included | `json_exists('{"n":null}', '.n')`: `true` |
-| `json_any(array, x => predicate)`, `json_all(array, x => predicate)` | whether any or all array elements satisfy the predicate | `json_any('[1,2]', x => x >= 2)`: `true` |
+| `json_any(array, x => test)`, `json_all(array, x => test)` | whether any or all array elements satisfy the test | `json_any('[1,2]', x => x >= 2)`: `true` |
+| `json_filter(array, x => test)` | the array of the elements that satisfy the test | `json_filter('[1,2]', x => x >= 2)`: `[2]` |
+| `json_contains(j, part)` | whether `j` has every member and element of `part` | `json_contains([1,2], [2])`: `true` |
+| `json_set(j, path, value)`, `json_remove(j, path)` | `j` with the value at `path` set, or taken out | `json_set({"a":1}, '.b', 2)`: `{"a":1,"b":2}` |
 | `now()`, `hour`, `date_trunc`, `timestamp_floor`, `dateadd`, `datediff`, `to_str` | time: [section 10.3](#103-time-functions) | |
 | `rnd_double()`, `rnd_symbol(a, b, …)`, `timestamp_sequence(start, step)` | practice data: [section 13.1](#131-show-and-the-catalogue-functions) | |
 
@@ -1085,6 +1097,7 @@ For JSON paths, lambda operators, optional steps and how the functions handle mi
 | `sum(x)`, `avg(x)` | the total (in the type of `x`) and the mean (a `DOUBLE`) |
 | `min(x)`, `max(x)` | the smallest and largest: numbers, texts and timestamps |
 | `first(x)`, `last(x)` | `x` of the first and of the last row in time |
+| `json_array_agg(x)` | every `x` of the group as one JSON array, in time order, `NULL` as JSON `null` |
 | `percentile_cont(x, p)` | the value below which the share `p` (0 to 1) of the values lies, interpolated |
 | `percentile_disc(x, p)` | the same, answered with a value that occurs |
 | `approx_percentile(x, p)`, `approx_percentile(x, p, precision)` | a percentile; exact over a `DOUBLE` column |
@@ -1105,7 +1118,7 @@ refused.
 `count`, `min`, `max`, `first`, `last` with `OVER` ([section 9](#9-window-functions-compute-without-folding)).
 
 **Table functions**: `tables`, `show_tables`, `table_columns`, `show_columns`, `show_create_table`,
-`table_partitions`, `wal_tables`, `show_wal`, `wal_apply_stats`, `long_sequence` ([section 13.1](#131-show-and-the-catalogue-functions)). Their arguments are constants.
+`table_partitions`, `wal_tables`, `show_wal`, `wal_apply_stats`, `long_sequence`, `json_each` ([section 13.1](#131-show-and-the-catalogue-functions)). Their arguments are constants, but `json_each`'s.
 PostgreSQL's `information_schema.columns` is read as a table (same section).
 
 ### 14.7 What cdb does not run

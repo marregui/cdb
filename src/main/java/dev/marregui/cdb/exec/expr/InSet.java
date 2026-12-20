@@ -58,8 +58,12 @@ public final class InSet {
             final int pos
     ) {
         final CdbType valueType = rows.fields().getFirst().type();
-        final CdbType domain = Cast.common(operandType, valueType);
-        final VectorFn values = Cast.operand(new Bound.Column(0, valueType), domain, nowMicros);
+        // the binder made the operand JSON where either side is, but left JSON against a TIMESTAMP as it was
+        final boolean json = operandType == CdbType.JSON && valueType != CdbType.TIMESTAMP;
+        final CdbType domain = json ? CdbType.JSON : Cast.common(operandType, valueType);
+        final Bound column = new Bound.Column(0, valueType);
+        final VectorFn values = json && valueType != CdbType.JSON ? JsonFns.scalar(column, nowMicros)
+                : Cast.operand(column, domain, nowMicros);
         final boolean text = domain.isText();
         final Set<String> texts = new HashSet<>();
         final JsonKeys keys = domain == CdbType.JSON ? new JsonKeys() : null;

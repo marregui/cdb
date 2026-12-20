@@ -268,7 +268,7 @@ public final class BackupRunner {
         @Override
         public void apply(final Page page, final boolean[] hit) {
             for (int r = 0; r < page.size; r++) {
-                UpdateRunner.append(writer, fields, timestamp, page, r, null);
+                UpdateRunner.append(writer, fields, timestamp, page, r, null, 0);
             }
             pending += page.size;
             if (pending >= BATCH_ROWS) {

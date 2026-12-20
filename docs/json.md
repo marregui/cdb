@@ -151,51 +151,76 @@ ORDER BY ts;
 
 ### 2.1 Find matching array elements
 
-`json_any(array, x => predicate)` is true when at least one element matches.
-`json_all(array, x => predicate)` is true when every element matches. Use an extraction expression such as
-`payload -> 'samples'` or `json_extract_json(payload, '$.samples')` to pass a nested array. The variable before
-`=>` names the current element.
+`json_any(array, x => test)` is true when at least one element matches. `json_all(array, x => test)` is true when
+every element matches. `json_filter(array, x => test)` gives the matching elements as an array, each as the document
+spells it. Use an extraction expression such as `payload -> 'samples'` or
+`json_extract_json(payload, '$.samples')` to pass a nested array. The variable before `=>` names the current element.
 
 ```sql
 SELECT payload ->> 'device' AS device
 FROM motor_events
-WHERE json_any(payload -> 'samples', sample => sample?.rpm >= 1700)
+WHERE json_any(payload -> 'samples', s => s.rpm >= 1700 and s.rpm < 5000)
 ORDER BY ts;
 
-SELECT json_all('[{"tags":["run"]},{"tags":["run","warm"]}]',
-                sample => sample['tags'][0] === 'run') AS all_running,
-       json_any('[{"tags":[]}]', sample => !(sample.tags?.[0] === 'run')) AS unknown_match;
+SELECT json_all('[{"tags":["run"]},{"tags":["run","warm"]}]', s => s['tags'][0] = 'run') AS all_running,
+       json_filter('[{"rpm":900},{"rpm":1800}]', s => s.rpm > 1000) AS fast;
 ```
 
-The first query returns `motor-7` and `motor-9`. The second returns `true` and `false`. Use `.rpm` or `['rpm']`
-for an object member and `[0]` for an array index. A missing required step raises an error when evaluated.
-Use `?.rpm`, `?.['rpm']` or `?.[0]` at a step that can be absent.
+The second query returns `true` and `[{"rpm":1800}]`. Use `.rpm` or `['rpm']` for an object member and `[0]` for an
+array index.
 
-| Predicate syntax | Meaning |
+A test is written as in SQL or as in JavaScript, and the two mix.
+
+| Syntax | Meaning |
 |---|---|
-| `===`, `!==` | Strict equality and inequality. `=` and `!=` also work |
-| `<`, `<=`, `>`, `>=` | Exact numeric ordering, with a numeric literal on the right |
-| `!`, `&&`, `||` | Negation, conjunction and disjunction. `!` binds to the operand after it, and `&&` binds more tightly than `||` |
+| `=`, `===` | Equality by value. A string never equals a number or a boolean: `"1800"` is not `1800` |
+| `<>`, `!=`, `!==` | Inequality |
+| `<`, `<=`, `>`, `>=` | Two numbers ordered exactly, or two strings by their characters |
+| `x.a IN (1, 2)`, `NOT IN` | Equal to one of the values |
+| `x.a LIKE 'run%'`, `ILIKE`, `NOT LIKE` | A string matched against a constant pattern, with SQL's `%` and `_` |
+| `+`, `-`, `*` | Exact decimal arithmetic: `x.qty * x.price > 100`. Anything but numbers makes the test unknown |
+| `and`, `&&` / `or`, `||` | `and` binds more tightly than `or` |
+| `not` | Negates the comparison after it: `not x.rpm > 5` |
+| `!` | Negates the operand after it: `!x.ok`, `!(x.rpm > 5)` |
+| `x.ok` | A path alone is true unless it is JSON `null`, `false`, zero or the empty string |
+| `json_any(x.tags, t => …)`, `json_all(…)` | A test inside a test. The inner one may name the outer element |
 
-`!x.flag` tests the truthiness of the field and negates it. JSON `null`, `false`, zero and the empty string
-are false in a truthiness test. Write `!(x.rpm >= 1700)` to negate the whole test. The parser refuses
-`!x.rpm >= 1700` and points to `!(…)`. Use `(x.rpm >= 1700) === true` to compare a grouped test to a boolean.
+Values are numbers, strings in SQL single quotes, `true`, `false`, `null`, paths, and columns of the row. A name that is
+no lambda parameter is a column: `s => s.rpm > limit_rpm`. A column of type `TIMESTAMP` is refused.
 
-Compare with string, number, boolean or `null` literals. Write strings with SQL single quotes. Numeric strings
-such as `"1800"` are distinct from numbers. A missing optional step or a numeric comparison on a non-number
-gives unknown. Only true matches. `!` preserves unknown. `&&` returns false if either side is false, and `||`
-returns true if either side is true. Otherwise an unknown operand leaves the result unknown. `&&` skips its
-right side when the left is false, and `||` skips it when the left is true.
+```sql
+SELECT json_any('[{"tags":["hot","new"],"qty":2}]', i => json_any(i.tags, t => t = 'hot') and i.qty in (1, 2)) AS found,
+       json_filter('[{"n":1},{"n":2},{"n":3}]', i => i.n = x) AS mine
+FROM long_sequence(2);
+```
 
-Over the PostgreSQL wire a comparison literal can be a bound parameter, as in `x => x === ?`. SQL `NULL` and
+A field that an element lacks, a SQL `NULL` column and an order between two values of different kinds make a test
+unknown. Only true matches, and `not` and `!` keep unknown, so neither `x.rpm > 5` nor `not x.rpm > 5` matches an element
+without `rpm`. An inner `json_any` or `json_all` over a missing array is `false`, as over `NULL` outside a lambda,
+so `not json_any(x.tags, …)` matches an element without `tags`. `and` is false if either side is false, and `or` is true if either side is true. A misspelt field name
+therefore matches nothing. A path that goes on past a missing step fails: `x.engine.rpm` fails on an element without
+`engine`. Write `x?.engine.rpm` where the step can be absent.
+
+```sql
+SELECT json_any('[{}]', x => x.rpm >= 1700) AS missing_field,
+       json_any('[{}]', x => x?.engine.rpm >= 1700) AS missing_step;
+```
+
+Both are `false`. The same query without the `?` fails at `engine`.
+
+`!` before a path does not reach past a comparison: the parser refuses `!x.rpm >= 1700` and points to `!(…)`. Use
+`(x.rpm >= 1700) = true` to compare a grouped test to a boolean. A number so large or so precise that writing it out
+takes more than 1,000 digits still compares exactly, and arithmetic on it is refused.
+
+Over the PostgreSQL wire a value in a comparison can be a bound parameter, as in `x => x = ?`. SQL `NULL` and
 numeric `NaN` bindings give unknown. `(null)` has the same meaning when written directly. Bare `null` matches
-JSON null. A numeric literal can also be grouped, as in `x => x === (-5)`.
+JSON null.
 
-| Input | `json_any` | `json_all` |
-|---|---|---|
-| SQL `NULL`, a non-array including JSON `null`, or malformed array text | `false` | `false` |
-| `[]` | `false` | `true` |
-| At least one unknown element and all other elements true | True if there is at least one true element | `false` |
+| Input | `json_any` | `json_all` | `json_filter` |
+|---|---|---|---|
+| SQL `NULL`, a non-array including JSON `null`, or malformed array text | `false` | `false` | `NULL` |
+| `[]` | `false` | `true` | `[]` |
+| At least one unknown element and all other elements true | True if there is at least one true element | `false` | the true elements |
 
 ```sql
 SELECT json_any('[]', x => x > 0) AS any_empty,
@@ -203,17 +228,11 @@ SELECT json_any('[]', x => x > 0) AS any_empty,
        json_all(NULL, x => x > 0) AS all_missing,
        json_all('null', x => x > 0) AS all_json_null,
        json_all('[1,]', x => x > 0) AS all_malformed,
-       json_any('[{},{"rpm":null}]', x => x?.rpm === null) AS any_explicit_null;
+       json_any('[{},{"rpm":null}]', x => x.rpm = null) AS any_explicit_null;
 ```
 
 The result is `false`, `true`, `false`, `false`, `false`, `true`, in that order. The explicit JSON null matches.
 The missing member gives unknown.
-
-Removing the `?` from a path makes that step required. This query fails at `rpm`.
-
-```sql
-SELECT json_any('[{}]', x => x.rpm >= 1700);
-```
 
 ### 2.2 Build and inspect documents
 
@@ -241,7 +260,61 @@ SELECT json_array('motor-7', 1800, NULL, {"running":true}) AS sample,
 inspect the whole document and accept JSON or text. SQL `NULL` and malformed text give SQL `NULL`.
 `json_array_length` also gives SQL `NULL` for a valid non-array.
 
-### 2.3 Compare documents
+### 2.3 Turn arrays into rows and rows into arrays
+
+`json_each(doc)` in a join gives one row per element of an array, or per member of an object, with three columns:
+`pos`, the position from 0; `key`, the member's name, `NULL` in an array; and `value`, as JSON. Its argument reads the
+columns of the tables to its left.
+
+```sql
+SELECT e.payload ->> 'device' AS device, s.pos, (s.value ->> 'rpm')::DOUBLE AS rpm
+FROM motor_events e
+CROSS JOIN json_each(e.payload -> 'samples') s
+ORDER BY e.ts, s.pos;
+```
+
+`CROSS JOIN` and `JOIN … ON condition` drop a row whose document has no children: an empty array, a scalar, `NULL` or
+malformed text. `LEFT JOIN json_each(…) ON true` keeps it, with `NULL` in the three columns. A second `json_each` can read
+the `value` of the first.
+
+`json_array_agg(x)` is the way back: the values of a group as one array, in the order of the rows, which is time order
+for a table. SQL `NULL` becomes JSON `null`, and a group without rows gives `NULL`.
+
+```sql
+SELECT payload ->> 'device' AS device,
+       json_array_agg(json_object('at', ts, 'samples', payload -> 'samples')) AS history
+FROM motor_events
+GROUP BY device
+ORDER BY device;
+```
+
+### 2.4 Change a document
+
+| Expression | Result |
+|---|---|
+| `json_set(doc, path, value)` | The document with `value` at `path`: replaced where there is one, else added as the last member of its object or the element after its array's last |
+| `json_remove(doc, path)` | The document without the value at `path`, unchanged when there is none |
+
+`path` is a constant, as in `json_extract`. A SQL value becomes JSON as in `json_array`, so text becomes a JSON string
+and `JSON: [1,2]` goes in as an array. `json_set` fails when the container of the path is missing or of another kind,
+and on an array position past the end. The rest of the document keeps its spelling. If an object repeats the name, one
+member is left after a set and none after a removal. A SQL `NULL` document stays `NULL`, and malformed text fails.
+
+```sql
+SELECT json_set('{"a":1}', '$.gift', true) AS added,
+       json_set('{"a":[1,2]}', '$.a[2]', 3) AS appended,
+       json_remove('{"a":1,"b":2}', '$.b') AS removed;
+```
+
+The result is `{"a":1,"gift":true}`, `{"a":[1,2,3]}` and `{"a":1}`. Use them in an `UPDATE`. Its `SET` is computed only for
+the rows its `WHERE` keeps, so a condition can exclude the documents an edit would fail on:
+
+```sql
+UPDATE motor_events SET payload = json_set(payload, '$.checked', true) WHERE payload ->> 'device' = 'motor-7';
+UPDATE motor_events SET payload = json_remove(payload, '$.checked') WHERE json_exists(payload, '$.checked');
+```
+
+### 2.5 Compare documents
 
 `=`, `!=`, `<>` and `IN` compare two `JSON` values by value, as PostgreSQL compares `jsonb`. Numbers compare by
 numeric value, so `1`, `1.0` and `1e0` are equal. Strings compare after decoding escapes. Object members can be in
@@ -254,11 +327,39 @@ SELECT {"a":1,"b":[1,2]} = {"b":[1.0,2],"a":1e0};   -- true
 SELECT count() FROM motor_events WHERE payload = {"device":"motor-7","samples":[]};
 ```
 
-Both sides must be `JSON`. A JSON column compared with a SQL string, as in `payload = '{"a":1}'`, compares the text
-as written. Cast the string with `::JSON` or write the document inline to compare by value. `<`, `<=`, `>` and `>=`,
-`ORDER BY`, `GROUP BY`, `DISTINCT`, `UNION`, `INTERSECT` and `EXCEPT` compare the text as written, so `{"a":1}`
-and `{"a": 1}` form two groups.
-A join `ON` an equality between two JSON columns compares by value, without a hash join.
+A SQL number, boolean or text on the other side compares as the JSON value it spells, without a cast. A text is a JSON
+string, so it never equals a number or a boolean.
+
+```sql
+SELECT payload ->> 'device' AS device
+FROM motor_events
+WHERE payload -> 'samples' -> 0 -> 'rpm' > 1000 AND payload -> 'device' IN ('motor-7', 'motor-9');
+
+SELECT JSON: 5 = 5.0 AS number, JSON: "5" = 5 AS text_and_number, JSON: true = 'true' AS boolean_and_text;
+```
+
+The second query gives `true`, `false`, `false`. `<`, `<=`, `>`, `>=` and `BETWEEN` order two numbers by value and two
+strings by their characters. Any other pair, such as a string and a number, has no order and gives `false`.
+
+A text that itself holds an object or an array is refused in a comparison, as in `payload = '{"a":1}'`: as a string it
+would equal no document. Write the document inline or with `JSON:`, cast the text with `::JSON`, or compare the text
+as written with `payload::VARCHAR = '{"a":1}'`.
+
+`json_contains(doc, part)` is true when `doc` has everything in `part`, as PostgreSQL's `@>`: every member of an object,
+at any depth `part` names, and every element of an array, in any order. An array also contains a scalar that is one of
+its elements. Of a repeated member name the last counts, as in `=`. `NULL` and a malformed document give `false`. `part` may nest 256 levels.
+
+```sql
+SELECT json_contains({"pay":{"method":"card","fee":1},"gift":true}, {"pay":{"method":"card"}}) AS card,
+       json_contains([1, 2, 3], [3, 1]) AS both,
+       json_contains(["hot", "new"], 'hot') AS hot;
+```
+
+All three are `true`.
+
+`ORDER BY`, `GROUP BY`, `DISTINCT`, `UNION`, `INTERSECT` and `EXCEPT` use the text as written, so `{"a":1}` and
+`{"a": 1}` form two groups.
+A join `ON` an equality between two JSON values compares by value, without a hash join.
 
 ## 3. Schema rules, precision and errors
 

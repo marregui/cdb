@@ -51,7 +51,7 @@ class ScanTermsTest {
                 case Plan.Aggregate(final Plan child, final List<Bound> _, final List<Bound.Agg> _, final List<?> _) ->
                         child;
                 case Plan.Scan _, Plan.Source _, Plan.SampleBy _, Plan.Distinct _, Plan.SetOp _,
-                     Plan.Join _, Plan.CreateTable _, Plan.Update _, Plan.Insert _, Plan.AddColumns _,
+                     Plan.Join _, Plan.JsonEach _, Plan.CreateTable _, Plan.Update _, Plan.Insert _, Plan.AddColumns _,
                      Plan.SetTtl _, Plan.SetJsonSchema _, Plan.Explain _, Plan.DropTable _, Plan.Truncate _,
                      Plan.DropPartitions _,
                      Plan.Delete _, Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _ ->

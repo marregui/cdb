@@ -134,6 +134,13 @@ public sealed interface Plan {
     record Join(Plan left, Plan right, String kind, Bound on, List<Field> fields) implements Plan {
     }
 
+    /**
+     * {@code json_each}: the child's rows, each once per child of its JSON value {@code array}; output the child's
+     * columns, then {@code pos}, {@code key} and {@code value}. {@code outer} keeps a row without any, those NULL.
+     */
+    record JsonEach(Plan child, Bound array, boolean outer, List<Field> fields) implements Plan {
+    }
+
     /** The input's columns, then one per window call. */
     record Window(Plan child, List<Bound.WindowCall> calls, List<Field> fields) implements Plan {
     }

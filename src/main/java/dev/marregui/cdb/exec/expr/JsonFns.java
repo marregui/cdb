@@ -8,8 +8,12 @@ import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.exec.Page;
 import dev.marregui.cdb.exec.Vector;
 import dev.marregui.cdb.json.Json;
+import dev.marregui.cdb.json.JsonContainment;
+import dev.marregui.cdb.json.JsonEdit;
+import dev.marregui.cdb.json.JsonEvaluator;
 import dev.marregui.cdb.json.JsonPath;
 import dev.marregui.cdb.json.JsonPredicate;
+import dev.marregui.cdb.json.JsonValue;
 import dev.marregui.cdb.plan.Bound;
 
 /**
@@ -19,7 +23,8 @@ import dev.marregui.cdb.plan.Bound;
  * the path names a value, {@code null} included. A path that names nothing, NULL and a text that is not one JSON
  * text give NULL (false for {@code json_exists}). These lookups scan the bytes in place, stopping at the value; a
  * text that is not of type JSON is first checked whole, as a JSON value was checked when it was made.
- * {@code json_any} and {@code json_all} test array elements. Both give false for NULL, non-arrays and malformed text.
+ * {@code json_any} and {@code json_all} test array elements, {@code json_filter} keeps those that match. The tests give
+ * false, and the filter NULL, for NULL, non-arrays and malformed text.
  */
 final class JsonFns {
 
@@ -83,29 +88,149 @@ final class JsonFns {
         }
     }
 
-    /** Tests an entire valid array, leaving unknown element predicates unmatched. */
+    /** {@code json_any} or {@code json_all}: the array, the lambda, then the columns of the row the lambda reads. */
     static VectorFn quantify(final List<Bound> args, final boolean all, final long nowMicros) {
         final VectorFn source = Functions.compile(args.getFirst(), nowMicros);
-        if (!(args.getLast() instanceof Bound.Constant(final JsonPredicate predicate, final CdbType _))) {
-            throw new CdbException("cannot compile JSON quantifier without a predicate", -1);
-        }
-        final Json json = new Json();
+        final LambdaRow row = new LambdaRow(args, nowMicros);
+        final Utf8Span array = new Utf8Span();
         final Vector out = Vector.of(CdbType.BOOLEAN, Page.CAPACITY);
         return page -> {
             final Vector in = source.eval(page);
-            final int size = page.size;
-            for (int i = 0; i < size; i++) {
-                byte[] bytes = in.utf8(i);
-                final int from = bytes == null ? 0 : in.utf8Start(i);
-                int to = bytes == null ? 0 : from + in.utf8Length(i);
-                if (bytes == null && !in.isNull(i)) {
-                    bytes = in.textAt(i).getBytes(StandardCharsets.UTF_8);
-                    to = bytes.length;
+            row.open(page);
+            for (int i = 0, n = page.size; i < n; i++) {
+                final boolean present = array.of(in, i);
+                if (present) {
+                    row.at(i);
                 }
-                out.setBoolean(i, bytes != null && predicate.testArray(json, bytes, from, to, all));
+                out.setBoolean(i, present && row.evaluator.test(array.bytes, array.from, array.to, all));
             }
             return out;
         };
+    }
+
+    /** {@code json_filter}, with the arguments of {@link #quantify}: NULL for NULL, a non-array and malformed text. */
+    static VectorFn filter(final List<Bound> args, final long nowMicros) {
+        final VectorFn source = Functions.compile(args.getFirst(), nowMicros);
+        final LambdaRow row = new LambdaRow(args, nowMicros);
+        final Utf8Span array = new Utf8Span();
+        final Vector out = Vector.of(CdbType.JSON, Page.CAPACITY);
+        return page -> {
+            final Vector in = source.eval(page);
+            row.open(page);
+            for (int i = 0, n = page.size; i < n; i++) {
+                if (!array.of(in, i)) {
+                    out.setNull(i);
+                    continue;
+                }
+                row.at(i);
+                if (row.evaluator.filter(array.bytes, array.from, array.to)) {
+                    out.setText(i, row.evaluator.kept(), 0, row.evaluator.keptLength());
+                } else {
+                    out.setNull(i);
+                }
+            }
+            return out;
+        };
+    }
+
+    /** {@code json_set(doc, path, value)}, or {@code json_remove(doc, path)} when there is no value. */
+    static VectorFn edit(final List<Bound> args, final String function, final long nowMicros) {
+        final VectorFn source = Functions.compile(args.getFirst(), nowMicros);
+        final JsonEdit edit = new JsonEdit(Functions.constantText(args.get(1), function));
+        final VectorFn value = args.size() == 3 ? Functions.compile(args.get(2), nowMicros) : null;
+        final boolean checked = args.getFirst().type() == CdbType.JSON;
+        final Json json = new Json();
+        final Utf8Span document = new Utf8Span();
+        final StringBuilder text = new StringBuilder();
+        final Vector out = Vector.of(CdbType.JSON, Page.CAPACITY);
+        return page -> {
+            final Vector in = source.eval(page);
+            final Vector values = value == null ? null : value.eval(page);
+            for (int i = 0, n = page.size; i < n; i++) {
+                if (!document.of(in, i)) {
+                    out.setNull(i);
+                    continue;
+                }
+                if (!checked && json.invalidAt(document.bytes, document.from, document.to) != Json.VALID) {
+                    throw new CdbException("cannot edit malformed JSON [function=" + function + ']', -1);
+                }
+                if (values == null) {
+                    edit.remove(document.bytes, document.from, document.to);
+                } else {
+                    text.setLength(0);
+                    appendValue(text, values, i);
+                    edit.set(document.bytes, document.from, document.to,
+                            text.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                out.setText(i, edit.bytes(), 0, edit.length());
+            }
+            return out;
+        };
+    }
+
+    /** {@code json_contains(doc, part)}: false for NULL on either side and for a malformed document. */
+    static VectorFn contains(final List<Bound> args, final long nowMicros) {
+        final VectorFn source = Functions.compile(args.getFirst(), nowMicros);
+        final VectorFn part = Functions.compile(args.getLast(), nowMicros);
+        final boolean checked = args.getFirst().type() == CdbType.JSON;
+        final JsonContainment containment = new JsonContainment();
+        final Json json = new Json();
+        final Utf8Span document = new Utf8Span();
+        final Utf8Span wanted = new Utf8Span();
+        final Vector out = Vector.of(CdbType.BOOLEAN, Page.CAPACITY);
+        return page -> {
+            final Vector in = source.eval(page);
+            final Vector parts = part.eval(page);
+            for (int i = 0, n = page.size; i < n; i++) {
+                out.setBoolean(i, document.of(in, i) && wanted.of(parts, i)
+                        && (checked || json.invalidAt(document.bytes, document.from, document.to) == Json.VALID)
+                        && containment.contains(document.bytes, document.from, document.to, wanted.bytes, wanted.from,
+                                wanted.to));
+            }
+            return out;
+        };
+    }
+
+    /** A SQL value as the JSON value it compares as; NULL stays NULL. */
+    static VectorFn scalar(final Bound arg, final long nowMicros) {
+        final VectorFn source = Functions.compile(arg, nowMicros);
+        final StringBuilder text = new StringBuilder();
+        final Vector out = Vector.of(CdbType.JSON, Page.CAPACITY);
+        return page -> {
+            final Vector in = source.eval(page);
+            for (int i = 0, n = page.size; i < n; i++) {
+                if (in.isNull(i)) {
+                    out.setNull(i);
+                } else {
+                    text.setLength(0);
+                    appendValue(text, in, i);
+                    out.setText(i, text.toString());
+                }
+            }
+            return out;
+        };
+    }
+
+    /** Sets {@code value} to row {@code i} of {@code in}; NULL is absent, and a TIMESTAMP never gets here. */
+    static void load(final JsonValue value, final Vector in, final int i, final Utf8Span text, final Json json) {
+        if (in.isNull(i)) {
+            value.setAbsent();
+            return;
+        }
+        switch (in.type) {
+            case LONG -> value.setLong(in.getLong(i));
+            case DOUBLE -> value.setDouble(in.getDouble(i));
+            case BOOLEAN -> value.setBoolean(in.getBoolean(i));
+            case SYMBOL, VARCHAR -> {
+                text.of(in, i);
+                value.setText(text.bytes, text.from, text.to);
+            }
+            case JSON -> {
+                text.of(in, i);
+                value.read(json, text.bytes, text.from, text.to);
+            }
+            case TIMESTAMP -> throw new CdbException("cannot compare a TIMESTAMP with JSON", -1);
+        }
     }
 
     /** Inspects a complete document. Malformed input, and non-arrays for length, yield SQL NULL. */
@@ -184,7 +309,7 @@ final class JsonFns {
         };
     }
 
-    private static void appendValue(final StringBuilder document, final Vector input, final int row) {
+    static void appendValue(final StringBuilder document, final Vector input, final int row) {
         // JSON has no infinity; NaN is already SQL NULL
         if (input.isNull(row) || input.type == CdbType.DOUBLE && Double.isInfinite(input.getDouble(row))) {
             document.append("null");
@@ -264,6 +389,39 @@ final class JsonFns {
             out.setText(i, a, start + 1, end - start - 2);
         } else {
             out.setText(i, json.buffer(), 0, n);
+        }
+    }
+
+    /** A lambda and the columns of the row it reads. */
+    private static final class LambdaRow {
+
+        private final VectorFn[] columns;
+        private final JsonEvaluator evaluator;
+        private final Vector[] inputs;
+        private final Utf8Span text = new Utf8Span();
+
+        private LambdaRow(final List<Bound> args, final long nowMicros) {
+            if (!(args.get(1) instanceof Bound.Constant(final JsonPredicate predicate, final CdbType _))) {
+                throw new CdbException("cannot compile a JSON array function without a lambda", -1);
+            }
+            columns = new VectorFn[args.size() - 2];
+            for (int j = 0; j < columns.length; j++) {
+                columns[j] = Functions.compile(args.get(2 + j), nowMicros);
+            }
+            evaluator = new JsonEvaluator(predicate, columns.length);
+            inputs = new Vector[columns.length];
+        }
+
+        private void open(final Page page) {
+            for (int j = 0; j < columns.length; j++) {
+                inputs[j] = columns[j].eval(page);
+            }
+        }
+
+        private void at(final int i) {
+            for (int j = 0; j < inputs.length; j++) {
+                load(evaluator.column(j), inputs[j], i, text, evaluator.json());
+            }
         }
     }
 

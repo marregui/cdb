@@ -30,6 +30,7 @@ public final class Planner {
 
     /** The single output column of EXPLAIN. */
     private static final String EXPLAIN_COLUMN = "QUERY PLAN";
+    private static final String JSON_EACH = "json_each";
 
     private final Function<String, TableDef> tables;
     private final long nowMicros;
@@ -173,6 +174,9 @@ public final class Planner {
                 yield Rel.of(new Plan.Source(name, List.of(), sourceFields.apply(name, List.of())),
                         alias == null ? "columns" : alias, -1);
             }
+            case Ast.TableFunction each when JSON_EACH.equals(each.name()) ->
+                    jsonEach(new Rel(new Plan.Source("one_row", List.of(), List.of()), List.of(), -1), each, "cross",
+                            null, each.pos());
             case Ast.TableFunction(final String name, final List<Ast.Expr> args, final String alias, final int pos) -> {
                 final List<String> texts = new ArrayList<>(args.size());
                 for (final Ast.Expr a : args) {
@@ -187,6 +191,9 @@ public final class Planner {
             }
             case Ast.Subquery(final Ast.QueryBody body, final String alias, final int _) ->
                     query(body, ctes).qualified(alias);
+            case Ast.Join(final Ast.From left, final Ast.TableFunction each, final String kind, final Ast.Expr on,
+                          final int pos) when JSON_EACH.equals(each.name()) ->
+                    jsonEach(from(left, ctes), each, kind, on, pos);
             case Ast.Join(final Ast.From left, final Ast.From right, final String kind, final Ast.Expr on,
                           final int pos) -> join(from(left, ctes), from(right, ctes), kind, on, pos);
         };
@@ -228,9 +235,49 @@ public final class Planner {
         return -1;
     }
 
-    private static Rel join(final Rel left, final Rel right, final String kind, final Ast.Expr on, final int pos) {
+    /**
+     * {@code left}'s rows joined with the children of a JSON value of each: {@code json_each}'s argument reads the
+     * columns of {@code left}. An inner join's condition filters the pairs; a left join takes only {@code ON true}.
+     */
+    private static Rel jsonEach(
+            final Rel left,
+            final Ast.TableFunction each,
+            final String kind,
+            final Ast.Expr on,
+            final int pos
+    ) {
+        if (each.args().size() != 1) {
+            throw new CdbException("cannot call json_each with other than one argument [args=" + each.args().size()
+                    + ']', each.pos());
+        }
+        final Bound array = Binder.typed(new Binder(left, null).bind(each.args().getFirst()), CdbType.JSON);
+        if (!array.type().isText()) {
+            throw new CdbException("cannot apply json_each to a non-text value [type=" + array.type() + ']',
+                    each.pos());
+        }
+        final boolean outer = "left".equals(kind);
+        if (outer && !(on instanceof Ast.Literal(final Object value, final int _) && Boolean.TRUE.equals(value))) {
+            throw new CdbException("cannot left join json_each on a condition other than true", pos);
+        }
+        final String qualifier = each.alias() == null ? JSON_EACH : each.alias();
         final List<Rel.Col> cols = new ArrayList<>(left.cols());
-        cols.addAll(right.cols());
+        cols.add(new Rel.Col(qualifier, "pos", CdbType.LONG));
+        cols.add(new Rel.Col(qualifier, "key", CdbType.VARCHAR));
+        cols.add(new Rel.Col(qualifier, "value", CdbType.JSON));
+        final Plan plan = new Plan.JsonEach(left.plan(), array, outer, joinedFields(cols, pos));
+        final Rel rel = new Rel(plan, cols, left.timestamp());
+        if (on == null || outer) {
+            return rel;
+        }
+        final Bound predicate = new Binder(rel, null).bindValue(on);
+        if (predicate.type() != CdbType.BOOLEAN) {
+            throw new CdbException("cannot join on non-boolean condition [kind=" + kind + ']', pos);
+        }
+        return new Rel(new Plan.Filter(plan, predicate), cols, left.timestamp());
+    }
+
+    /** A join's output fields: its columns, a repeated name made unique. */
+    private static List<Field> joinedFields(final List<Rel.Col> cols, final int pos) {
         final List<String> names = new ArrayList<>(cols.size());
         for (final Rel.Col c : cols) {
             names.add(c.name());
@@ -240,12 +287,19 @@ public final class Planner {
         for (int i = 0; i < cols.size(); i++) {
             fields.add(new Field(unique.get(i), cols.get(i).type()));
         }
+        return List.copyOf(fields);
+    }
+
+    private static Rel join(final Rel left, final Rel right, final String kind, final Ast.Expr on, final int pos) {
+        final List<Rel.Col> cols = new ArrayList<>(left.cols());
+        cols.addAll(right.cols());
+        final List<Field> fields = joinedFields(cols, pos);
         final Rel both = new Rel(left.plan(), cols, -1);
         final Bound predicate = on == null ? null : new Binder(both, null).bindValue(on);
         if (predicate != null && predicate.type() != CdbType.BOOLEAN) {
             throw new CdbException("cannot join on non-boolean condition [kind=" + kind + ']', pos);
         }
-        final Plan.Join join = new Plan.Join(left.plan(), right.plan(), kind, predicate, List.copyOf(fields));
+        final Plan.Join join = new Plan.Join(left.plan(), right.plan(), kind, predicate, fields);
         return new Rel(join, cols, left.timestamp());
     }
 

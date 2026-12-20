@@ -37,7 +37,7 @@ final class DeleteRunner {
                     (fields, timestamp) -> (page, hit) -> {
                         for (int r = 0; r < page.size; r++) {
                             if (!hit[r]) {
-                                UpdateRunner.append(writer, fields, timestamp, page, r, null);
+                                UpdateRunner.append(writer, fields, timestamp, page, r, null, 0);
                             }
                         }
                     });

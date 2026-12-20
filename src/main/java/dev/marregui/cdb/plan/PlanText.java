@@ -162,6 +162,11 @@ public final class PlanText {
                 put(sink, left, depth + 1, notes);
                 put(sink, right, depth + 1, notes);
             }
+            case Plan.JsonEach(final Plan child, final Bound array, final boolean outer, final List<Field> _) -> {
+                sink.append(outer ? "JsonEach left " : "JsonEach ");
+                put(sink, array);
+                child(sink, plan, child, depth, notes);
+            }
             case Plan.Window(final Plan child, final List<Bound.WindowCall> calls, final List<Field> fields) -> {
                 sink.append("Window ");
                 named(sink, List.copyOf(calls), fields, fields.size() - calls.size());

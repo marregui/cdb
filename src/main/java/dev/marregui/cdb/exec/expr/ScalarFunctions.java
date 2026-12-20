@@ -24,6 +24,8 @@ public final class ScalarFunctions {
 
     private static final Definition CONCAT = new Definition(1, Integer.MAX_VALUE, (_, _) -> VARCHAR,
             (call, now) -> TextFns.concat(call.args(), call.type(), now), true, true);
+    private static final Argument ANY = _ -> true;
+    private static final Argument DOCUMENT = type -> type == JSON;
     private static final Argument INTEGER = type -> type == LONG;
     private static final Argument TEXT = CdbType::isText;
     private static final Argument TIME = type -> type == TIMESTAMP;
@@ -59,6 +61,15 @@ public final class ScalarFunctions {
                     (call, now) -> JsonFns.construct(call.args(), true, now), true, false)),
             entry("json_exists", fixedRowLocal(BOOLEAN,
                     (call, now) -> JsonFns.exists(call.args(), call.type(), now), false, TEXT, TEXT)),
+            entry("json_contains", fixedRowLocal(BOOLEAN,
+                    (call, now) -> JsonFns.contains(call.args(), now), false, TEXT, DOCUMENT)),
+            entry("json_remove", fixedRowLocal(JSON,
+                    (call, now) -> JsonFns.edit(call.args(), call.function(), now), false, TEXT, TEXT)),
+            // What the binder wraps a SQL value in where it meets JSON.
+            entry("json_scalar", fixedRowLocal(JSON,
+                    (call, now) -> JsonFns.scalar(call.args().getFirst(), now), false, ANY)),
+            entry("json_set", fixedRowLocal(JSON,
+                    (call, now) -> JsonFns.edit(call.args(), call.function(), now), false, TEXT, TEXT, ANY)),
             // SQL requires zero arguments. The vector factory reads the statement time independently of its arguments.
             entry("now", new Definition(0, Integer.MAX_VALUE, (name, args) -> {
                 if (!args.isEmpty()) {

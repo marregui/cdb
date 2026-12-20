@@ -19,7 +19,8 @@ class ScalarFunctionsFlagsTest {
     private static final Set<String> NOT_ROW_LOCAL = Set.of("rnd_symbol", "rnd_double", "timestamp_sequence");
     private static final Set<String> ROW_LOCAL = Set.of("abs", "round", "coalesce", "concat", "||", "substring",
             "replace", "length", "upper", "lower", "to_str", "json_extract", "json_extract_json", "json_type",
-            "json_array_length", "json_array", "json_object", "json_exists", "now", "dateadd", "datediff",
+            "json_array_length", "json_array", "json_object", "json_exists", "json_contains", "json_remove",
+            "json_scalar", "json_set", "now", "dateadd", "datediff",
             "timestamp_floor", "date_trunc", "hour");
 
     /// The two lists are disjoint and together are exactly the registry's names.

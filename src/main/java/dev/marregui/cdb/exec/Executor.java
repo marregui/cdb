@@ -113,6 +113,10 @@ public final class Executor {
                 final Plan r = runSubqueries(right, store, nowMicros, ctx);
                 yield l == left && r == right ? plan : new Plan.Join(l, r, kind, on, fields);
             }
+            case Plan.JsonEach(final Plan child, final Bound array, final boolean outer, final List<Field> fields) -> {
+                final Plan c = runSubqueries(child, store, nowMicros, ctx);
+                yield c == child ? plan : new Plan.JsonEach(c, array, outer, fields);
+            }
             case Plan.Window(final Plan child, final List<Bound.WindowCall> calls, final List<Field> fields) -> {
                 final Plan c = runSubqueries(child, store, nowMicros, ctx);
                 yield c == child ? plan : new Plan.Window(c, calls, fields);
@@ -217,6 +221,8 @@ public final class Executor {
                             ctx,
                             src -> JoinCursor.parallel(src, r, j.kind(), j.on(), nowMicros, j.fields()),
                             l -> JoinCursor.open(l, r, j.kind(), j.on(), nowMicros, j.fields())));
+            case Plan.JsonEach e -> over(build(e.child(), store, nowMicros, reads, ctx),
+                    c -> new JsonEachCursor(c, e, nowMicros));
             case Plan.Window w -> parallel(w.child(), Functions.splittable(w.calls()), store, nowMicros, reads, ctx,
                     src -> WindowCursor.parallel(src, w, nowMicros),
                     c -> new WindowCursor(c, w, nowMicros));
@@ -392,7 +398,7 @@ public final class Executor {
             }
             case Plan.Scan _, Plan.Source _, Plan.Filter _, Plan.Project _, Plan.Aggregate _, Plan.SampleBy _,
                  Plan.LatestOn _, Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _, Plan.Join _,
-                 Plan.Window _ -> noteQuery(plan, ColumnUse.of(plan), notes);
+                 Plan.JsonEach _, Plan.Window _ -> noteQuery(plan, ColumnUse.of(plan), notes);
         }
     }
 
@@ -444,6 +450,10 @@ public final class Executor {
                 noteOperator(j, j.left(), j.on() == null || Functions.splittable(j.on()),
                         ", build side right: read whole first, the left streams", reads, notes);
                 noteQuery(j.right(), reads, notes);
+            }
+            case Plan.JsonEach e -> {
+                notes.put(e, "serial");
+                noteQuery(e.child(), reads, notes);
             }
             case Plan.Window w -> noteOperator(w, w.child(), Functions.splittable(w.calls()), "", reads, notes);
             case Plan.Explain _, Plan.Change _ -> {

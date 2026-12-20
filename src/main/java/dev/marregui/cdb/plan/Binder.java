@@ -3,22 +3,25 @@ package dev.marregui.cdb.plan;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.json.Json;
 import dev.marregui.cdb.json.JsonPredicate;
 import dev.marregui.cdb.sql.Ast;
 
 /**
  * Binds an expression over a {@link Rel}: names to column indexes, types through {@link Signatures}, string literals
- * compared with a TIMESTAMP to TIMESTAMP constants and with a LONG or DOUBLE to numbers as QuestDB reads them, NULL
- * to the type of what it meets. A {@code hook} binds first, for
+ * compared with a TIMESTAMP to TIMESTAMP constants and with a LONG or DOUBLE to numbers as QuestDB reads them, SQL
+ * values compared with JSON to JSON values, NULL to the type of what it meets. A {@code hook} binds first, for
  * the expressions an aggregate or a window below already computed; it returns null for the rest. A binder given a
  * {@code planner} plans {@code x IN (SELECT …)} into an {@code in_query} call; one given none refuses it.
  */
 final class Binder {
 
+    private static final Set<String> LAMBDA_FUNCTIONS = Set.of("json_any", "json_all", "json_filter");
     /**
      * The inputs of the binders whose IN subqueries are being planned, the innermost last: a name inside a subquery
      * that its own input lacks and one of these has makes the subquery correlated.
@@ -142,10 +145,54 @@ final class Binder {
             final Bound t = typed(a, nullType);
             out.add(coerce ? toTimestamp(t, pos) : t);
         }
-        if (Signatures.isComparison(function) || "in".equals(function) || "not_in".equals(function)) {
+        final boolean listed = "in".equals(function) || "not_in".equals(function);
+        if (!timestamp && (Signatures.isComparison(function) || listed || "between".equals(function))) {
+            jsonValues(out, pos);
+        }
+        if (Signatures.isComparison(function) || listed) {
             textsAsNumbers(function, out, pos);
         }
         return new Bound.Call(function, List.copyOf(out), type(function, out, pos));
+    }
+
+    /** Where one of {@code args} is JSON, the others as JSON values, so that they meet by value. */
+    private static void jsonValues(final List<Bound> args, final int pos) {
+        boolean json = false;
+        for (final Bound a : args) {
+            json |= a.type() == CdbType.JSON;
+        }
+        if (json) {
+            args.replaceAll(a -> jsonValue(a, pos));
+        }
+    }
+
+    /**
+     * {@code b} as the JSON value it compares as: a text is a JSON string. A text constant that is itself a JSON object
+     * or array is refused: as a string it would equal no document, which is hardly what its writer meant.
+     */
+    private static Bound jsonValue(final Bound b, final int pos) {
+        if (b.type() == CdbType.JSON || b.type() == null) {
+            return b;
+        }
+        if (b instanceof Bound.Constant(final Object value, final CdbType type)) {
+            if (value == null) {
+                return new Bound.Constant(null, CdbType.JSON);
+            }
+            if (value instanceof final String text) {
+                final String document = text.strip();
+                if (new Json().containerEnd(document, 0) == document.length()) {
+                    throw new CdbException("cannot compare JSON with a text that holds a document; write it as JSON: "
+                            + text, pos);
+                }
+                final StringBuilder quoted = new StringBuilder();
+                Json.appendQuoted(quoted, text);
+                return new Bound.Constant(quoted.toString(), CdbType.JSON);
+            }
+            if (type == CdbType.LONG || type == CdbType.BOOLEAN) {
+                return new Bound.Constant(value.toString(), CdbType.JSON);
+            }
+        }
+        return new Bound.Call("json_scalar", List.of(b), CdbType.JSON);
     }
 
     /** The string constants of {@code args} replaced by numbers where the first number among {@code args} asks. */
@@ -298,19 +345,8 @@ final class Binder {
         if (c.distinct()) {
             throw new CdbException("cannot use DISTINCT outside an aggregate [function=" + c.name() + ']', c.pos());
         }
-        if (c.name().equals("json_any") || c.name().equals("json_all")) {
-            if (c.args().size() != 2 || !(c.args().getLast() instanceof Ast.Literal(
-                    final JsonPredicate predicate, final int _))) {
-                throw new CdbException("cannot bind JSON quantifier without a predicate [function=" + c.name()
-                        + ']', c.pos());
-            }
-            final Bound array = typed(bind(c.args().getFirst()), CdbType.JSON);
-            if (!array.type().isText()) {
-                throw new CdbException("cannot apply JSON quantifier to a non-text value [type=" + array.type() + ']',
-                        c.pos());
-            }
-            return new Bound.Call(c.name(), List.of(array, new Bound.Constant(predicate, CdbType.VARCHAR)),
-                    CdbType.BOOLEAN);
+        if (LAMBDA_FUNCTIONS.contains(c.name())) {
+            return lambdaCall(c);
         }
         final List<Bound> args = new ArrayList<>(c.args().size());
         for (final Ast.Expr a : c.args()) {
@@ -320,10 +356,40 @@ final class Binder {
         if (ts >= 0 && ts < args.size()) {
             args.set(ts, toTimestamp(args.get(ts), c.pos()));
         }
+        if ("json_contains".equals(c.name()) && args.size() == 2) {
+            args.set(1, jsonValue(args.get(1), c.pos()));
+        }
         if ("datediff".equals(c.name()) && args.size() == 3) {
             args.set(1, toTimestamp(args.get(1), c.pos()));
         }
         return call(c.name(), args, c.pos());
+    }
+
+    /** The array, the lambda, then the columns of the row the lambda's body names. */
+    private Bound lambdaCall(final Ast.Call c) {
+        final List<Ast.Expr> given = c.args();
+        if (given.size() < 2
+                || !(given.get(1) instanceof Ast.Literal(final JsonPredicate predicate, final int _))) {
+            throw new CdbException("cannot bind a JSON array function without a lambda [function=" + c.name() + ']',
+                    c.pos());
+        }
+        final Bound array = typed(bind(given.getFirst()), CdbType.JSON);
+        if (!array.type().isText()) {
+            throw new CdbException("cannot apply a JSON array function to a non-text value [function=" + c.name()
+                    + ", type=" + array.type() + ']', c.pos());
+        }
+        final List<Bound> args = new ArrayList<>(given.size());
+        args.add(array);
+        args.add(new Bound.Constant(predicate, CdbType.VARCHAR));
+        for (int i = 2; i < given.size(); i++) {
+            final Bound column = typed(bind(given.get(i)), CdbType.VARCHAR);
+            if (column.type() == CdbType.TIMESTAMP) {
+                throw new CdbException("cannot use a TIMESTAMP column in a JSON lambda", given.get(i).pos());
+            }
+            args.add(column);
+        }
+        return new Bound.Call(c.name(), List.copyOf(args),
+                c.name().equals("json_filter") ? CdbType.JSON : CdbType.BOOLEAN);
     }
 
     /**

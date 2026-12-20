@@ -10,6 +10,8 @@ import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.exec.Page;
 import dev.marregui.cdb.exec.SymbolDictionary;
 import dev.marregui.cdb.exec.Vector;
+import dev.marregui.cdb.json.Json;
+import dev.marregui.cdb.json.JsonValue;
 import dev.marregui.cdb.plan.Bound;
 
 /**
@@ -20,8 +22,8 @@ import dev.marregui.cdb.plan.Bound;
  * is NULL and swaps reversed bounds. A text constant meeting a text column is matched against each row's value in
  * place, without decoding the row; for {@code =}, {@code !=} and {@code in}, a SYMBOL row that carries a dictionary
  * key is matched by that key against the constant's key in the same dictionary, resolved once per dictionary. Two
- * JSON operands meet by value in {@code =}, {@code !=} and {@code in} ({@link JsonKeys}); ordering compares their
- * text.
+ * JSON operands meet by value in {@code =}, {@code !=} and {@code in} ({@link JsonKeys}); ordering compares two
+ * numbers or two strings, and is false for any other pair.
  */
 final class Comparison {
 
@@ -34,6 +36,7 @@ final class Comparison {
 
     private static final int BOTH_NULL = 2;
     private static final int ONE_NULL = 3;
+    private static final int NO_ORDER = 4; // two JSON values that are neither two numbers nor two strings
     // per operator: the outcome when the left side is less, equal, greater
     private static final boolean[][] TRUTH = {
             {false, true, false},
@@ -51,8 +54,8 @@ final class Comparison {
         final CdbType domain = Cast.common(args);
         final VectorFn a = Cast.operand(args.get(0), domain, nowMicros);
         final VectorFn b = Cast.operand(args.get(1), domain, nowMicros);
-        if (domain == CdbType.JSON && (op == EQ || op == NE)) {
-            return jsonEquality(op, args, a, b, type);
+        if (domain == CdbType.JSON) {
+            return op == EQ || op == NE ? jsonEquality(op, args, a, b, type) : jsonOrdering(op, a, b, type);
         }
         final String right = textConstant(args.get(1), domain);
         final String left = right == null ? textConstant(args.get(0), domain) : null;
@@ -142,15 +145,16 @@ final class Comparison {
         final VectorFn operand = Cast.operand(args.get(0), domain, nowMicros);
         final VectorFn low = Cast.operand(args.get(1), domain, nowMicros);
         final VectorFn high = Cast.operand(args.get(2), domain, nowMicros);
+        final JsonOrder json = domain == CdbType.JSON ? new JsonOrder() : null;
         final Vector out = Vector.of(CdbType.BOOLEAN, Page.CAPACITY);
         return Cast.exact(page -> {
             final Vector x = operand.eval(page);
             final Vector lo = low.eval(page);
             final Vector hi = high.eval(page);
             for (int i = 0, n = page.size; i < n; i++) {
-                final int toLow = order(x, lo, i);
-                final int toHigh = order(x, hi, i);
-                final int bounds = order(lo, hi, i);
+                final int toLow = json == null ? order(x, lo, i) : json.of(x, lo, i);
+                final int toHigh = json == null ? order(x, hi, i) : json.of(x, hi, i);
+                final int bounds = json == null ? order(lo, hi, i) : json.of(lo, hi, i);
                 if (toLow > 1 || toHigh > 1 || bounds > 1) {
                     out.setBoolean(i, false);
                 } else if (bounds > 0) {
@@ -158,6 +162,19 @@ final class Comparison {
                 } else {
                     out.setBoolean(i, toLow >= 0 && toHigh <= 0);
                 }
+            }
+            return out;
+        }, CdbType.BOOLEAN, type);
+    }
+
+    private static VectorFn jsonOrdering(final int op, final VectorFn a, final VectorFn b, final CdbType type) {
+        final JsonOrder order = new JsonOrder();
+        final Vector out = Vector.of(CdbType.BOOLEAN, Page.CAPACITY);
+        return Cast.exact(page -> {
+            final Vector x = a.eval(page);
+            final Vector y = b.eval(page);
+            for (int i = 0, n = page.size; i < n; i++) {
+                out.setBoolean(i, outcome(op, order.of(x, y, i)));
             }
             return out;
         }, CdbType.BOOLEAN, type);
@@ -247,7 +264,7 @@ final class Comparison {
     private static boolean outcome(final int op, final int order) {
         return switch (order) {
             case BOTH_NULL -> TRUTH[op][1];
-            case ONE_NULL -> op == NE;
+            case ONE_NULL, NO_ORDER -> op == NE;
             default -> TRUTH[op][order + 1];
         };
     }
@@ -286,6 +303,25 @@ final class Comparison {
             return rowKey == key ? 0 : 1;
         }
         return a.textEquals(i, value) ? 0 : 1;
+    }
+
+    /** {@link #order} of two JSON values: two numbers or two strings, else {@link #NO_ORDER}. */
+    private static final class JsonOrder {
+
+        private final Json json = new Json();
+        private final JsonValue left = new JsonValue();
+        private final JsonValue right = new JsonValue();
+        private final Utf8Span span = new Utf8Span();
+
+        private int of(final Vector a, final Vector b, final int i) {
+            JsonFns.load(left, a, i, span, json);
+            JsonFns.load(right, b, i, span, json);
+            if (left.isAbsent() || right.isAbsent()) {
+                return left.isAbsent() && right.isAbsent() ? BOTH_NULL : ONE_NULL;
+            }
+            final int order = left.order(right);
+            return order == JsonValue.DIFFERENT ? NO_ORDER : order;
+        }
     }
 
     /** Whether every value of {@code in}'s list, {@code args} from the second on, is a constant. */

@@ -1,12 +1,12 @@
 package dev.marregui.cdb.json;
 
-import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
 import java.util.List;
 
-import dev.marregui.cdb.CdbException;
-
-/** An immutable predicate compiled from the body of a JSON array lambda. */
+/**
+ * An immutable predicate compiled from the body of a JSON array lambda. Its truth has three values: a comparison with
+ * an absent value is unknown, {@code and}, {@code or} and {@code not} combine unknowns as SQL does, and an element
+ * matches only when the whole body is true.
+ */
 public final class JsonPredicate {
 
     private final String source;
@@ -17,13 +17,32 @@ public final class JsonPredicate {
         this.source = source;
     }
 
-    public static JsonPredicate comparison(final List<Step> path, final Operator op, final Object literal) {
-        return new JsonPredicate(new Comparison(List.copyOf(path), op,
-                literal instanceof String text ? new TextLiteral(text) : literal), "");
+    public static JsonPredicate comparison(final JsonOperand left, final Operator op, final JsonOperand right) {
+        return new JsonPredicate(new Comparison(left, op, right), "");
     }
 
-    public static JsonPredicate truthy(final List<Step> path) {
-        return new JsonPredicate(new Truthiness(List.copyOf(path)), "");
+    /** {@code pattern} is not re-pointed afterwards; unknown unless the operand is a string. */
+    public static JsonPredicate like(
+            final JsonOperand operand,
+            final String text,
+            final TextPattern pattern,
+            final boolean ignoreCase
+    ) {
+        return new JsonPredicate(new Like(operand, text, pattern, ignoreCase), "");
+    }
+
+    /** {@code json_any} or {@code json_all} inside a lambda; {@code depth} counts the lambdas around it. */
+    public static JsonPredicate quantified(
+            final JsonOperand array,
+            final JsonPredicate body,
+            final boolean all,
+            final int depth
+    ) {
+        return new JsonPredicate(new Quantified(array, body.test, all, depth), "");
+    }
+
+    public static JsonPredicate truthy(final JsonOperand operand) {
+        return new JsonPredicate(new Truthiness(operand), "");
     }
 
     public static JsonPredicate not(final JsonPredicate operand) {
@@ -58,64 +77,13 @@ public final class JsonPredicate {
         return new JsonPredicate(new BooleanComparison(test, op, literal), "");
     }
 
-    /** The input is one array. Non-arrays and malformed input yield false, including for ALL. */
-    public boolean testArray(
-            final Json json,
-            final byte[] bytes,
-            final int from,
-            final int to,
-            final boolean all
-    ) {
-        final int start = Json.whitespace(bytes, from, to);
-        if (start == to || bytes[start] != '[' || json.invalidAt(bytes, start, to) != Json.VALID) {
-            return false;
-        }
-        int p = Json.whitespace(bytes, start + 1, to);
-        while (bytes[p] != ']') {
-            final int end = json.value(bytes, p, to);
-            final boolean match = test.evaluate(json, bytes, p, end) == Truth.TRUE;
-            if (match != all) {
-                return !all;
-            }
-            p = Json.whitespace(bytes, end, to);
-            if (bytes[p] == ',') {
-                p = Json.whitespace(bytes, p + 1, to);
-            }
-        }
-        return all;
-    }
-
-    private static int readPath(
-            final List<Step> path,
-            final Json json,
-            final byte[] bytes,
-            final int from,
-            final int to
-    ) {
-        int p = from;
-        for (int i = 0; i < path.size(); i++) {
-            final Step step = path.get(i);
-            final JsonPath part = step.path();
-            p = part.isIndex(0) ? json.element(bytes, p, to, part.index(0)) : json.member(bytes, p, to, part.key(0));
-            if (p < 0) {
-                if (step.optional()) {
-                    return p;
-                }
-                throw new CdbException("cannot read JSON lambda path [step=" + step.name() + ']', -1);
-            }
-        }
-        return p;
-    }
-
-    public record Step(JsonPath path, boolean optional, String name) {
+    /** True when the element in {@code scope} matches. */
+    boolean matches(final JsonEvaluator scope) {
+        return test.evaluate(scope) == Truth.TRUE;
     }
 
     public enum Operator {
         EQ, NE, LT, LE, GT, GE
-    }
-
-    public enum SqlNull {
-        VALUE
     }
 
     private enum Truth {
@@ -128,35 +96,25 @@ public final class JsonPredicate {
 
     private sealed interface Test {
 
-        Truth evaluate(Json json, byte[] bytes, int from, int to);
+        Truth evaluate(JsonEvaluator scope);
     }
 
-    private record Truthiness(List<Step> path) implements Test {
+    private record Truthiness(JsonOperand operand) implements Test {
 
         @Override
-        public Truth evaluate(final Json json, final byte[] bytes, final int from, final int to) {
-            final int p = readPath(path, json, bytes, from, to);
-            if (p < 0) {
-                return Truth.UNKNOWN;
-            }
-            return switch (bytes[p]) {
-                case 'n', 'f' -> Truth.FALSE;
-                case 't', '{', '[' -> Truth.TRUE;
-                case '"' -> Truth.of(bytes[p + 1] != '"');
-                default -> {
-                    final int end = json.value(bytes, p, to);
-                    yield Truth.of(!json.numericValue(bytes, p, end).isZero());
-                }
-            };
+        public Truth evaluate(final JsonEvaluator scope) {
+            final JsonValue value = operand.load(scope, scope.left());
+            return value.isAbsent() ? Truth.UNKNOWN : Truth.of(value.isTruthy());
         }
     }
 
     private record BooleanComparison(Test operand, Operator op, Object literal) implements Test {
 
         @Override
-        public Truth evaluate(final Json json, final byte[] bytes, final int from, final int to) {
-            final Truth value = operand.evaluate(json, bytes, from, to);
-            if (value == Truth.UNKNOWN || literal == SqlNull.VALUE || op != Operator.EQ && op != Operator.NE) {
+        public Truth evaluate(final JsonEvaluator scope) {
+            final Truth value = operand.evaluate(scope);
+            if (value == Truth.UNKNOWN || literal == JsonOperand.SqlNull.VALUE
+                    || op != Operator.EQ && op != Operator.NE) {
                 return Truth.UNKNOWN;
             }
             final boolean equal = literal instanceof Boolean b && b == (value == Truth.TRUE);
@@ -164,76 +122,84 @@ public final class JsonPredicate {
         }
     }
 
-    private record Comparison(List<Step> path, Operator op, Object literal) implements Test {
+    private record Comparison(JsonOperand left, Operator op, JsonOperand right) implements Test {
 
         @Override
-        public Truth evaluate(final Json json, final byte[] bytes, final int from, final int to) {
-            final int p = readPath(path, json, bytes, from, to);
-            if (p < 0 || literal == SqlNull.VALUE) {
+        public Truth evaluate(final JsonEvaluator scope) {
+            final JsonValue a = left.load(scope, scope.left());
+            if (a.isAbsent()) {
                 return Truth.UNKNOWN;
             }
-            final byte first = bytes[p];
-            final boolean number = first == '-' || first >= '0' && first <= '9';
-            if (literal instanceof JsonNumber expected && number) {
-                final int end = json.value(bytes, p, to);
-                final int cmp = json.numericValue(bytes, p, end).compareTo(expected);
-                return Truth.of(switch (op) {
-                    case EQ -> cmp == 0;
-                    case NE -> cmp != 0;
-                    case LT -> cmp < 0;
-                    case LE -> cmp <= 0;
-                    case GT -> cmp > 0;
-                    case GE -> cmp >= 0;
-                });
-            }
-            if (op != Operator.EQ && op != Operator.NE) {
+            final JsonValue b = right.load(scope, scope.right());
+            if (b.isAbsent()) {
                 return Truth.UNKNOWN;
             }
-            final boolean equal = switch (literal) {
-                case null -> first == 'n';
-                case Boolean b -> first == (b ? 't' : 'f');
-                case TextLiteral s -> first == '"' && equalText(json, bytes, p, json.value(bytes, p, to), s.utf8);
-                default -> false;
-            };
-            return Truth.of(equal == (op == Operator.EQ));
-        }
-
-        private static boolean equalText(
-                final Json json,
-                final byte[] bytes,
-                final int from,
-                final int to,
-                final byte[] expected
-        ) {
-            final int length = json.unescape(bytes, from + 1, to - 1);
-            return length == Json.RAW
-                    ? Arrays.equals(bytes, from + 1, to - 1, expected, 0, expected.length)
-                    : Arrays.equals(json.buffer(), 0, length, expected, 0, expected.length);
+            final boolean equality = op == Operator.EQ || op == Operator.NE;
+            final int order = equality ? a.compare(b, scope.equality()) : a.order(b);
+            if (!equality && order == JsonValue.DIFFERENT) {
+                return Truth.UNKNOWN;
+            }
+            return Truth.of(switch (op) {
+                case EQ -> order == 0;
+                case NE -> order != 0;
+                case LT -> order < 0;
+                case LE -> order <= 0;
+                case GT -> order > 0;
+                case GE -> order >= 0;
+            });
         }
     }
 
-    private record TextLiteral(String text, byte[] utf8) {
+    private record Like(JsonOperand operand, String text, TextPattern pattern, boolean ignoreCase) implements Test {
 
-        private TextLiteral(final String text) {
-            this(text, text.getBytes(StandardCharsets.UTF_8));
+        @Override
+        public Truth evaluate(final JsonEvaluator scope) {
+            final String value = operand.load(scope, scope.left()).text();
+            return value == null ? Truth.UNKNOWN : Truth.of(pattern.matches(value, ignoreCase));
         }
 
         @Override
         public boolean equals(final Object other) {
-            return other instanceof TextLiteral literal && text.equals(literal.text);
+            return other instanceof Like like && operand.equals(like.operand) && text.equals(like.text)
+                    && ignoreCase == like.ignoreCase;
         }
 
         @Override
         public int hashCode() {
-            return text.hashCode();
+            return 31 * operand.hashCode() + text.hashCode();
+        }
+    }
+
+    private record Quantified(JsonOperand array, Test body, boolean all, int depth) implements Test {
+
+        @Override
+        public Truth evaluate(final JsonEvaluator scope) {
+            final JsonValue value = array.load(scope, scope.left());
+            // a text column is read as JSON, as at the top level; a missing array has no element to match
+            if (!value.isArray() && !(array instanceof JsonOperand.Column && value.spellsArray(scope.json()))) {
+                return Truth.FALSE;
+            }
+            // the body loads its own values into the scratch that holds this one
+            final byte[] bytes = value.bytes();
+            final int to = value.end();
+            int p = JsonEvaluator.firstElement(bytes, value.start(), to);
+            while (bytes[p] != ']') {
+                final int end = scope.json().value(bytes, p, to);
+                scope.enter(depth, bytes, p, end);
+                if ((body.evaluate(scope) == Truth.TRUE) != all) {
+                    return Truth.of(!all);
+                }
+                p = JsonEvaluator.nextElement(bytes, end, to);
+            }
+            return Truth.of(all);
         }
     }
 
     private record Negation(Test operand) implements Test {
 
         @Override
-        public Truth evaluate(final Json json, final byte[] bytes, final int from, final int to) {
-            return switch (operand.evaluate(json, bytes, from, to)) {
+        public Truth evaluate(final JsonEvaluator scope) {
+            return switch (operand.evaluate(scope)) {
                 case TRUE -> Truth.FALSE;
                 case FALSE -> Truth.TRUE;
                 case UNKNOWN -> Truth.UNKNOWN;
@@ -244,11 +210,11 @@ public final class JsonPredicate {
     private record Connective(List<Test> operands, boolean and) implements Test {
 
         @Override
-        public Truth evaluate(final Json json, final byte[] bytes, final int from, final int to) {
+        public Truth evaluate(final JsonEvaluator scope) {
             final Truth shortCircuit = and ? Truth.FALSE : Truth.TRUE;
             boolean unknown = false;
             for (int i = 0; i < operands.size(); i++) {
-                final Truth result = operands.get(i).evaluate(json, bytes, from, to);
+                final Truth result = operands.get(i).evaluate(scope);
                 if (result == shortCircuit) {
                     return result;
                 }

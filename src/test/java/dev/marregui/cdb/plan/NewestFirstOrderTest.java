@@ -196,7 +196,8 @@ class NewestFirstOrderTest {
             case Plan.Limit(final Plan child, final long _, final long _) -> child;
             case Plan.Window(final Plan child, final List<Bound.WindowCall> _, final List<?> _) -> child;
             case Plan.Scan _, Plan.Source _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _, Plan.Distinct _,
-                 Plan.SetOp _, Plan.Join _, Plan.CreateTable _, Plan.Update _, Plan.Insert _, Plan.AddColumns _,
+                 Plan.SetOp _, Plan.Join _, Plan.JsonEach _, Plan.CreateTable _, Plan.Update _, Plan.Insert _,
+                 Plan.AddColumns _,
                  Plan.SetTtl _, Plan.SetJsonSchema _, Plan.Explain _, Plan.DropTable _, Plan.Truncate _,
                  Plan.DropPartitions _,
                  Plan.Delete _, Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _ -> null;

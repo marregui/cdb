@@ -99,6 +99,11 @@ public final class ColumnUse {
                 visit(left, Arrays.copyOfRange(need, 0, width), reads);
                 visit(right, Arrays.copyOfRange(need, width, need.length), reads);
             }
+            case Plan.JsonEach(final Plan child, final Bound array, final boolean _, final List<Field> _) -> {
+                final boolean[] need = Arrays.copyOf(used, child.fields().size());
+                mark(array, need);
+                visit(child, need, reads);
+            }
             case Plan.Window(final Plan child, final List<Bound.WindowCall> _, final List<Field> _) ->
                     visit(child, all(child.fields().size()), reads);
             case Plan.Source _, Plan.CreateTable _, Plan.Update _, Plan.Insert _, Plan.AddColumns _,

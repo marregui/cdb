@@ -17,7 +17,8 @@ import dev.marregui.cdb.store.TableReader;
 import dev.marregui.cdb.store.TableWriter;
 
 /**
- * UPDATE: rewrites the table in one transaction, the assigned columns replaced where the filter holds. The column
+ * UPDATE: rewrites the table in one transaction, the assigned columns replaced where the filter holds and
+ * computed for no other row. The column
  * indexes of the update and of its expressions are the table's. A value of LONG or TIMESTAMP is assigned to a DOUBLE
  * column as a number and the other way round truncated, NULL staying NULL. The designated timestamp cannot be assigned.
  * An update that matches no row commits nothing.
@@ -54,12 +55,19 @@ final class UpdateRunner {
         return rewrite("UPDATE", update.table(), update.where(), reader, writer, nowMicros, (fields, timestamp) -> {
             final VectorFn[] assigned = assignments(update, fields, timestamp, nowMicros);
             final Vector[] values = new Vector[fields.size()];
+            final RowsPacker packer = new RowsPacker(fields);
             return (page, hit) -> {
-                for (int c = 0; c < values.length; c++) {
-                    values[c] = assigned[c] == null ? null : assigned[c].eval(page);
+                // a value is computed for the rows the condition hit only: it may fail on the others
+                final Page changed = hits(packer, page, hit);
+                for (int c = 0; changed != null && c < values.length; c++) {
+                    values[c] = assigned[c] == null ? null : assigned[c].eval(changed);
                 }
+                int next = 0;
                 for (int r = 0; r < page.size; r++) {
-                    append(writer, fields, timestamp, page, r, hit[r] ? values : null);
+                    append(writer, fields, timestamp, page, r, hit[r] ? values : null, hit[r] ? next++ : 0);
+                }
+                if (changed != null && changed != page) {
+                    packer.giveBack(changed);
                 }
             };
         });
@@ -158,8 +166,8 @@ final class UpdateRunner {
     }
 
     /**
-     * Appends row {@code r} of {@code page}, each column from {@code values} where it holds a vector, else as it is;
-     * {@code values} null keeps the whole row.
+     * Appends row {@code r} of {@code page}, each column from value {@code valueRow} of {@code values} where that holds
+     * a vector, else as it is; {@code values} null keeps the whole row.
      */
     static void append(
             final TableWriter writer,
@@ -167,20 +175,42 @@ final class UpdateRunner {
             final int timestamp,
             final Page page,
             final int r,
-            final Vector[] values
+            final Vector[] values,
+            final int valueRow
     ) {
         writer.newRow(timestamp < 0 ? Vector.NULL_LONG : page.columns[timestamp].getLong(r));
         for (int c = 0; c < fields.size(); c++) {
             if (c != timestamp) {
                 final CdbType type = fields.get(c).type();
                 if (values != null && values[c] != null) {
-                    put(writer, c, type, values[c], r);
+                    put(writer, c, type, values[c], valueRow);
                 } else {
                     copy(writer, c, type, page.columns[c], r);
                 }
             }
         }
         writer.endRow();
+    }
+
+    /** The rows of {@code page} that {@code hit} marks, {@code page} itself when it marks all, null when none. */
+    private static Page hits(final RowsPacker packer, final Page page, final boolean[] hit) {
+        int count = 0;
+        for (int r = 0; r < page.size; r++) {
+            count += hit[r] ? 1 : 0;
+        }
+        if (count == page.size) {
+            return page;
+        }
+        for (int r = 0; r < page.size; r++) {
+            final int from = r;
+            while (r < page.size && hit[r]) {
+                r++;
+            }
+            if (r > from) {
+                packer.append(page, from, r - from);
+            }
+        }
+        return packer.flush();
     }
 
     private static Plan.Scan scanOf(final String table, final TableDef def) {

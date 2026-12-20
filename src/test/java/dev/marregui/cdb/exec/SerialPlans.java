@@ -55,6 +55,8 @@ final class SerialPlans {
             case Plan.Join j -> over(build(j.right(), store, nowMicros, reads),
                     r -> over(build(j.left(), store, nowMicros, reads),
                             l -> JoinCursor.open(l, r, j.kind(), j.on(), nowMicros, j.fields())));
+            case Plan.JsonEach e -> over(build(e.child(), store, nowMicros, reads),
+                    c -> new JsonEachCursor(c, e, nowMicros));
             case Plan.Window w -> over(build(w.child(), store, nowMicros, reads),
                     c -> new WindowCursor(c, w, nowMicros));
             case Plan.CreateTable _, Plan.Update _, Plan.Insert _, Plan.AddColumns _, Plan.SetTtl _,

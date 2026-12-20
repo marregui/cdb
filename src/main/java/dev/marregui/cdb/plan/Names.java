@@ -7,6 +7,7 @@ import java.util.Locale;
 import java.util.Set;
 
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.json.JsonPredicate;
 import dev.marregui.cdb.sql.Ast;
 
 /**
@@ -93,7 +94,11 @@ final class Names {
                     sink.append("distinct ");
                 }
                 if (!star) {
-                    list(sink, args, canonical);
+                    // the columns a JSON lambda reads follow it as arguments nobody wrote
+                    final boolean lambda = args.size() > 2
+                            && args.get(1) instanceof Ast.Literal(final Object body, final int _)
+                            && body instanceof JsonPredicate;
+                    list(sink, lambda && !canonical ? args.subList(0, 2) : args, canonical);
                 }
                 sink.append(')');
                 if (canonical && over != null) {

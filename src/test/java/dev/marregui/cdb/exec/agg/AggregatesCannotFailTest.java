@@ -19,7 +19,8 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 class AggregatesCannotFailTest {
 
     private static final String[] FUNCTIONS = {"count", "sum", "avg", "min", "max", "first", "last", "count_distinct",
-        "approx_percentile", "approx_median", "percentile_disc", "percentile_cont", "no_such_aggregate"};
+        "approx_percentile", "approx_median", "percentile_disc", "percentile_cont", "json_array_agg",
+        "no_such_aggregate"};
 
     /// Each aggregate answered true runs its whole life on a value and a NULL; the grid holds at least one of each
     /// answer for every function the true list names.
