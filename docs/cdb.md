@@ -159,6 +159,8 @@ cdb listens on HTTP and on the PostgreSQL wire. There is no line-protocol TCP po
 | `GET /exec` | one SQL statement in the URL | JSON | scripts, `curl`, dashboards |
 | `POST /write` | rows, one per line | status `204` | fast ingestion |
 | PostgreSQL wire | SQL, as a PostgreSQL client | rows | pgjdbc, Grafana, `psql`, SQL tools |
+| `POST /query` | SQL in the body, with parameters | JSON, or JSON lines | programs, gateways, JSON documents ([§3.4](#34-post-query-sql-in-the-body)) |
+| `POST /ingest/<table>` | one JSON object per line | status `204` | gateways and programs that speak JSON ([§3.5](#35-post-ingesttable-json-lines-in)) |
 
 The examples below talk to the server started in [§2.2](#22-a-server-of-your-own). They read the owner secret
 first:
@@ -292,6 +294,78 @@ A session has two settings of its own:
 | `SET cdb.durable = on` | every write waits for the disk before it answers |
 | `RESET cdb.max_lag_ms`, `RESET cdb.durable` | back to the server's default |
 
+### 3.4 `POST /query`: SQL in the body
+
+The statement travels in the body, so nothing is URL-encoded and inline JSON is written as it is. The body is the
+statement as plain text, or a JSON object with the statement and its parameters:
+
+```sh
+curl -X POST http://127.0.0.1:9000/query -H "Authorization: Bearer $SECRET" \
+  --data-binary '{"sql": "SELECT * FROM rooms WHERE room = $1 AND temperature > $2", "params": ["kitchen", 21]}'
+```
+
+Parameter `n` takes the place of `$n` as a literal of its JSON kind:
+
+| Parameter | Becomes |
+|---|---|
+| a string | quoted text; a quote inside it is text, and a date-like string stays text |
+| a whole number | `LONG` |
+| any other number | `DOUBLE` |
+| `true`, `false` | `BOOLEAN` |
+| `null` | SQL `NULL` |
+| an object or an array | its text cast to `JSON` |
+
+A lambda's body (`x => …`) takes no JSON value, bound or written; pass an array as the function's first argument.
+
+The answer has the shape of `/exec`'s ([§3.1](#31-get-exec-sql-in-json-out)), with one difference: a `JSON` column's
+values are the JSON they hold, not strings of it. `/exec` keeps answering them as strings.
+
+| Parameter in the URL | Meaning |
+|---|---|
+| `format=ndjson` | JSON lines: first `{"query","columns","timestamp"}`, then one array per row, each line ended by a newline |
+| `limit`, `max_lag_ms` | as for `/exec` |
+
+A body member other than `sql` and `params`, a repeated one, or more parameters than the statement's highest `$n`
+is refused with `400` before anything runs. A position in an error counts characters of the `sql` you sent, not of
+the statement with its parameters in place. A body over 1 MiB is refused with `413`. The read-only secret runs here
+what it runs on `/exec`.
+
+### 3.5 `POST /ingest/<table>`: JSON lines in
+
+Each line of the body is one JSON object, one row of the table the path names:
+
+```sh
+curl -X POST http://127.0.0.1:9000/ingest/rooms -H "Authorization: Bearer $SECRET" \
+  --data-binary '{"ts": 1795036000000, "room": "kitchen", "temperature": 21.5}
+{"ts": "2026-11-18T22:06:40Z", "room": "attic", "temperature": 17.25}'
+```
+
+| Member | Becomes |
+|---|---|
+| a string | `VARCHAR`; into an existing `JSON` column, the text must be JSON or the line is refused |
+| a whole number | `LONG` |
+| any other number | `DOUBLE` |
+| `true`, `false` | `BOOLEAN` |
+| an object or an array | its text; into a `JSON` column, checked as `/write` checks it |
+| `null` | the column left unset |
+| `ts` | the row's time: text such as `2026-11-18T21:06:40Z`, or a whole number in `precision`; left out, the arrival time |
+
+| Parameter | Meaning |
+|---|---|
+| `ts=<member>` | read the row's time from this member instead of `ts` |
+| `precision` | the unit of a numeric time: `ms` (the default), `s`, `u`, `n` |
+| `doc=<column>` | store each line whole in this `JSON` column; cdb makes the table and the column when missing, and the row's time is still read from its member |
+| `durable=true`, `create=false` | as for `/write` |
+
+As with `/write`, a missing table is made with a `timestamp` column and `PARTITION BY DAY`, and a new member adds a
+column. The whole body is one commit: a malformed line, a repeated member, or a value of another type than its
+column refuses the body with `400`, names its line, and writes nothing. With `doc=`, the table and column made
+before the body was read stay made.
+
+```json
+{"code":"invalid","message":"invalid timestamp [member=ts] [line=2, offset=7]","line":2}
+```
+
 ## 4. Access: two secrets
 
 cdb has no user accounts. It has two secrets, and each one is a role.
@@ -300,7 +374,7 @@ cdb has no user accounts. It has two secrets, and each one is a role.
 
 | File in the auth folder | Role | May run |
 |---|---|---|
-| `secret` | owner | every statement, and `/write` |
+| `secret` | owner | every statement, `/write` and `/ingest` |
 | `secret.readonly` | reader | `SELECT`, `SHOW` and `EXPLAIN` only |
 
 Each secret is 64 lowercase hexadecimal characters and a newline, made from 32 random bytes. cdb creates the auth
@@ -635,8 +709,9 @@ Every limit refuses loudly. cdb never cuts a result short in silence.
 | Groups in memory (`GROUP BY`, `SAMPLE BY`, `LATEST ON`) | 1,000,000 | `cannot hold more groups in memory [limit=1000000]` |
 | Distinct rows in memory (`DISTINCT`) | 1,000,000 | `cannot hold more distinct rows in memory [limit=1000000]` |
 | Rows an `IN` subquery returns | 1,000,000 | `cannot run an IN subquery past its rows [limit=1000000]` |
-| Body of one `/write` | 16 MiB | the request is refused |
-| `/write` bodies held at once | 64 MiB | `503` after 5 s of waiting |
+| Body of one `/write` or `/ingest` | 16 MiB | the request is refused |
+| `/write` and `/ingest` bodies held at once | 64 MiB | `503` after 5 s of waiting |
+| Body of one `/query` | 1 MiB | HTTP `413` |
 | HTTP requests in flight | 64 | the connection is closed |
 | PostgreSQL wire connections | 64 | up to 4 more may send a cancel request within 1 s each |
 | An idle PostgreSQL wire connection | 300 s | cdb closes it |

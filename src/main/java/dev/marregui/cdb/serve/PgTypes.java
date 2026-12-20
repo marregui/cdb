@@ -262,12 +262,17 @@ final class PgTypes {
     }
 
     static String decodeText(final byte[] bytes, final int from, final int length) {
+        return decodeText(bytes, from, length, "PostgreSQL text");
+    }
+
+    /** The UTF-8 text of {@code bytes[from, from + length)}; malformed UTF-8 is refused, naming {@code source}. */
+    static String decodeText(final byte[] bytes, final int from, final int length, final String source) {
         final ByteBuffer input = ByteBuffer.wrap(bytes, from, length);
         try {
             return StandardCharsets.UTF_8.newDecoder().decode(input).toString();
         } catch (final CharacterCodingException failure) {
             throw new CdbException(
-                    "refuse invalid UTF-8 in PostgreSQL text [offset=" + (input.position() - from) + ']', failure);
+                    "refuse invalid UTF-8 in " + source + " [offset=" + (input.position() - from) + ']', failure);
         }
     }
 

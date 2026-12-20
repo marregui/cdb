@@ -476,7 +476,8 @@ public final class Json {
         return fail(q);
     }
 
-    static int whitespace(final byte[] a, final int from, final int to) {
+    /** The first offset of {@code a[from, to)} past JSON whitespace, {@code to} when all is; a negative from as is. */
+    public static int whitespace(final byte[] a, final int from, final int to) {
         if (from < 0) {
             return from;
         }

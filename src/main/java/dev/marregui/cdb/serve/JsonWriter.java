@@ -62,6 +62,15 @@ final class JsonWriter {
      */
     static void result(final String query, final Rows rows, final long skipped, final Writer out)
             throws IOException {
+        result(query, rows, skipped, false, out);
+    }
+
+    /**
+     * {@link #result(String, Rows, long, Writer)}, a {@code JSON} column's value written as the JSON it holds when
+     * {@code raw}, else as a string of its text.
+     */
+    static void result(final String query, final Rows rows, final long skipped, final boolean raw, final Writer out)
+            throws IOException {
         if (rows.isDdl()) {
             out.write("{\"ddl\":\"OK\"}");
             return;
@@ -73,34 +82,43 @@ final class JsonWriter {
         // a chunk's worth plus the row that crosses it, before the buffer grows
         final StringBuilder json = new StringBuilder(2 * CHUNK_CHARS);
         final char[] chunk = new char[CHUNK_CHARS];
-        final int columns = rows.columnCount();
-        json.append("{\"query\":");
-        Json.appendQuoted(json, query);
-        json.append(",\"columns\":[");
-        for (int column = 0; column < columns; column++) {
-            if (column > 0) {
-                json.append(',');
-            }
-            json.append("{\"name\":");
-            Json.appendQuoted(json, rows.columnName(column));
-            json.append(",\"type\":\"").append(rows.type(column).sqlName()).append("\"}");
-        }
-        json.append("],\"timestamp\":").append(rows.timestampIndex()).append(",\"dataset\":[");
+        header(json, query, rows).append(",\"dataset\":[");
         final int count = rows.rowCount();
         for (int row = 0; row < count; row++) {
-            json.append(row > 0 ? ",[" : "[");
-            for (int column = 0; column < columns; column++) {
-                if (column > 0) {
-                    json.append(',');
-                }
-                value(json, rows, row, column);
+            if (row > 0) {
+                json.append(',');
             }
-            json.append(']');
+            row(json, rows, row, raw);
             if (json.length() >= CHUNK_CHARS) {
                 drain(json, out, chunk);
             }
         }
         json.append("],\"count\":").append(skipped + count).append('}');
+        drain(json, out, chunk);
+    }
+
+    /**
+     * {@code rows} as JSON lines, each ended by {@code \n}: first {@code {"query","columns","timestamp"}}, then one
+     * array per row, a {@code JSON} column as the JSON it holds; DDL and a statement that changed rows as the one line
+     * {@link #result(String, Rows, long, boolean, Writer)} writes. Written in chunks as that is; {@code out} is
+     * neither flushed nor closed.
+     */
+    static void lines(final String query, final Rows rows, final Writer out) throws IOException {
+        if (rows.isDdl() || rows.updateCount() >= 0) {
+            result(query, rows, 0L, true, out);
+            out.write('\n');
+            return;
+        }
+        final StringBuilder json = new StringBuilder(2 * CHUNK_CHARS);
+        final char[] chunk = new char[CHUNK_CHARS];
+        header(json, query, rows).append("}\n");
+        final int count = rows.rowCount();
+        for (int row = 0; row < count; row++) {
+            row(json, rows, row, true).append('\n');
+            if (json.length() >= CHUNK_CHARS) {
+                drain(json, out, chunk);
+            }
+        }
         drain(json, out, chunk);
     }
 
@@ -130,6 +148,35 @@ final class JsonWriter {
         return json.append(",\"line\":").append(line).append('}').toString();
     }
 
+    // {"query":…,"columns":[…],"timestamp":n, left open for what follows
+    private static StringBuilder header(final StringBuilder json, final String query, final Rows rows) {
+        final int columns = rows.columnCount();
+        json.append("{\"query\":");
+        Json.appendQuoted(json, query);
+        json.append(",\"columns\":[");
+        for (int column = 0; column < columns; column++) {
+            if (column > 0) {
+                json.append(',');
+            }
+            json.append("{\"name\":");
+            Json.appendQuoted(json, rows.columnName(column));
+            json.append(",\"type\":\"").append(rows.type(column).sqlName()).append("\"}");
+        }
+        return json.append("],\"timestamp\":").append(rows.timestampIndex());
+    }
+
+    private static StringBuilder row(final StringBuilder json, final Rows rows, final int row, final boolean raw) {
+        json.append('[');
+        final int columns = rows.columnCount();
+        for (int column = 0; column < columns; column++) {
+            if (column > 0) {
+                json.append(',');
+            }
+            value(json, rows, row, column, raw);
+        }
+        return json.append(']');
+    }
+
     // hands the buffered characters to out through chunk, which a caller reuses, and empties the buffer; a surrogate
     // pair split between two writes is joined by out's encoder
     private static void drain(final StringBuilder json, final Writer out, final char[] chunk) throws IOException {
@@ -142,7 +189,8 @@ final class JsonWriter {
         json.setLength(0);
     }
 
-    private static void value(final StringBuilder json, final Rows rows, final int row, final int column) {
+    private static void value(final StringBuilder json, final Rows rows, final int row, final int column,
+            final boolean raw) {
         if (rows.isNull(row, column)) {
             json.append("null");
             return;
@@ -159,7 +207,16 @@ final class JsonWriter {
             }
             case TIMESTAMP -> dateTime(json.append('"'), rows.getLong(row, column), 'T').append("Z\"");
             case BOOLEAN -> json.append(rows.getBoolean(row, column));
-            case SYMBOL, VARCHAR, JSON -> Json.appendQuoted(json, rows.getText(row, column));
+            case SYMBOL, VARCHAR -> Json.appendQuoted(json, rows.getText(row, column));
+            // a JSON column holds valid JSON, checked when written; a line break in it is whitespace, which a space
+            // replaces so that a JSON line holds one row
+            case JSON -> {
+                if (raw) {
+                    json.append(rows.getText(row, column).replace('\n', ' ').replace('\r', ' '));
+                } else {
+                    Json.appendQuoted(json, rows.getText(row, column));
+                }
+            }
         }
     }
 

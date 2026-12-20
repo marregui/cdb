@@ -4,8 +4,9 @@
 
 cdb is a small columnar database for timestamped measurements and events. It stores columns in separate files
 within each partition. A query for one day can skip the other days' partitions on a table partitioned by day.
-cdb runs in one Java process from one jar that needs only a JDK. It serves SQL over HTTP (`GET /exec`), accepts
-line protocol over HTTP (`POST /write`) and supports PostgreSQL wire clients such as `psql` and pgjdbc.
+cdb runs in one Java process from one jar that needs only a JDK. It serves SQL over HTTP (`GET /exec`, and
+`POST /query` with the statement and its parameters in the body), accepts line protocol (`POST /write`) and JSON
+lines (`POST /ingest/<table>`) over HTTP, and supports PostgreSQL wire clients such as `psql` and pgjdbc.
 [comando](https://github.com/marregui/comando) embeds it as a library.
 
 ## When it fits

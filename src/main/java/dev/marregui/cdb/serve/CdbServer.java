@@ -47,7 +47,9 @@ import dev.marregui.cdb.store.Store;
  * {@code query}, {@code columns} with {@code name} and {@code type}, {@code timestamp},
  * {@code dataset} and {@code count}. A SQL error from the engine returns {@code {"query","error","position"}}
  * with status 400.
- * {@code POST /write} takes line protocol (204 on success). Started and stopped by its owner; one per Cdb.
+ * {@code POST /write} takes line protocol (204 on success). {@code POST /query} takes the statement in its body and
+ * answers as {@code /exec} does; {@code POST /ingest/<table>} takes JSON lines and answers as {@code /write} does.
+ * Started and stopped by its owner; one per Cdb.
  *
  * <p>{@code /exec} takes {@code limit=n} (at most n rows), {@code limit=lo,hi} (rows lo to hi, counted from 1) and {@code max_lag_ms=n} (the query's reads may lag the
  * answered commits by at most n milliseconds; refused when negative or not a number), and accepts and ignores
@@ -82,6 +84,8 @@ public final class CdbServer implements AutoCloseable {
     static final int MAX_REQUESTS = 64;
     /** The kit's {@code qdb} sends at most 1,000 lines a request, a few hundred bytes each; not measured beyond it. */
     static final int MAX_BODY_BYTES = 16 << 20;
+    /** Not measured: a statement of the kit's is a few KiB; a megabyte leaves room for a document or two as params. */
+    static final int MAX_QUERY_BYTES = 1 << 20;
     /**
      * Body buffers the server makes and keeps, 16 MiB in all, a quarter of {@link Limits#BODY_BUDGET_BYTES}: one in use
      * holds its size of the budget, an idle one none. Not measured: the kit's clients send one write at a time per
@@ -93,6 +97,8 @@ public final class CdbServer implements AutoCloseable {
     private static final int UNKNOWN_LENGTH_CHUNKS = Limits.POOLED_BODY_BYTES / Limits.BODY_CHUNK_BYTES;
     private static final String BEARER = "Bearer ";
     private static final String JSON = "application/json; charset=utf-8";
+    private static final String NDJSON = "application/x-ndjson; charset=utf-8";
+    private static final String INGEST = "/ingest/";
     private static final System.Logger LOG = System.getLogger(CdbServer.class.getName());
     /** Not measured: a query of the corpus runs in milliseconds; one second lets the ones in flight answer. */
     private static final int STOP_DELAY_SECONDS = 1;
@@ -207,6 +213,12 @@ public final class CdbServer implements AutoCloseable {
             server.createContext("/write",
                     exchange -> handle(exchange, gate,
                             role -> write(backend, commits, bodies, budget, bounds, role, exchange)));
+            server.createContext("/query",
+                    exchange -> handle(exchange, gate,
+                            role -> query(backend, requests, budget, bounds, role, exchange)));
+            server.createContext("/ingest",
+                    exchange -> handle(exchange, gate,
+                            role -> ingest(backend, requests, commits, budget, bounds, role, exchange)));
             requests.deadlines.prestartCoreThread();
             server.start();
             LOG.log(Level.INFO, "serving cdb [address=" + server.getAddress() + ']');
@@ -313,7 +325,8 @@ public final class CdbServer implements AutoCloseable {
             throws IOException {
         final String path = exchange.getRequestURI().getPath();
         LOG.log(Level.DEBUG, () -> "refuse request [path=" + path + ", status=" + status + ']');
-        send(exchange, status, exchange.getHttpContext().getPath().equals("/write")
+        final String context = exchange.getHttpContext().getPath();
+        send(exchange, status, context.equals("/write") || context.equals("/ingest")
                 ? JsonWriter.writeError(message, 0) : JsonWriter.error("", message, -1));
         return Role.NONE;
     }
@@ -339,7 +352,88 @@ public final class CdbServer implements AutoCloseable {
             send(exchange, 200, JsonWriter.emptyQuery(query == null ? "" : query));
             return;
         }
-        if (role == Role.READ_ONLY && !Access.readOnly(query)) {
+        answer(backend, admission, bounds, role, exchange, PgSql.Located.of(query), limit, lag, Format.QUESTDB);
+    }
+
+    /**
+     * {@code POST /query}: the statement in the body ({@link QueryBody}), answered as {@code /exec} answers, a
+     * {@code JSON} column as the JSON it holds; {@code format=ndjson} answers JSON lines ({@link JsonWriter#lines}).
+     * A position in an error counts characters of the {@code sql} the client sent.
+     */
+    private static void query(
+            final Backend backend,
+            final Admission admission,
+            final Semaphore budget,
+            final Bounds bounds,
+            final Role role,
+            final HttpExchange exchange
+    ) throws IOException {
+        if (refused(exchange, "/query", "POST")) {
+            return;
+        }
+        final String limit;
+        final String lag;
+        final String format;
+        try {
+            limit = parameter(exchange, "limit");
+            lag = parameter(exchange, "max_lag_ms");
+            format = parameter(exchange, "format");
+        } catch (final CdbException e) {
+            send(exchange, 400, JsonWriter.error("", e.getMessage(), -1));
+            return;
+        }
+        if (format != null && !format.equals("json") && !format.equals("ndjson")) {
+            send(exchange, 400, JsonWriter.error("", "invalid format [format=" + format + ", allowed=json|ndjson]",
+                    -1));
+            return;
+        }
+        // the body holds its share of the write budget while it is read and bound, as a /write body does
+        final long declared = declaredLength(exchange);
+        final int share = (int) Math.min(declared < 0L ? MAX_QUERY_BYTES + 1L : Math.min(declared,
+                MAX_QUERY_BYTES + 1L), bounds.bodyBudgetBytes());
+        if (!acquire(budget, share, bounds)) {
+            send(exchange, 503, JsonWriter.error("", "refuse body while the body budget is in use [budgetBytes="
+                    + bounds.bodyBudgetBytes() + ", waitedMillis=" + bounds.bodyWaitMillis() + ']', -1));
+            return;
+        }
+        final PgSql.Located located;
+        try {
+            final byte[] body = exchange.getRequestBody().readNBytes(MAX_QUERY_BYTES + 1);
+            if (body.length > MAX_QUERY_BYTES) {
+                send(exchange, 413, JsonWriter.error("", "refuse body over the limit [limit=" + MAX_QUERY_BYTES + ']',
+                        -1));
+                return;
+            }
+            located = QueryBody.parse(body, body.length);
+        } catch (final CdbException e) {
+            // an unbound $n carries its place in the sent sql
+            send(exchange, 400, JsonWriter.error("", e.getMessage(), e.position()));
+            return;
+        } finally {
+            budget.release(share);
+        }
+        if (located.client().isBlank()) {
+            send(exchange, 400, JsonWriter.error(located.client(), "empty query", -1));
+            return;
+        }
+        answer(backend, admission, bounds, role, exchange, located, limit, lag,
+                "ndjson".equals(format) ? Format.LINES : Format.JSON);
+    }
+
+    // runs located's statement and answers it in format, once the role may run it and limit is valid
+    private static void answer(
+            final Backend backend,
+            final Admission admission,
+            final Bounds bounds,
+            final Role role,
+            final HttpExchange exchange,
+            final PgSql.Located located,
+            final String limit,
+            final String lag,
+            final Format format
+    ) throws IOException {
+        final String query = located.client();
+        if (role == Role.READ_ONLY && !Access.readOnly(located.sql())) {
             send(exchange, 403, JsonWriter.error(query, "refuse a statement that changes the store with the read-only"
                     + " secret", -1));
             return;
@@ -357,12 +451,14 @@ public final class CdbServer implements AutoCloseable {
         final Runnable ended = admission.watch(cancel, bounds.queryDeadlineMillis());
         final Rows rows;
         try {
-            rows = backend.run(query, offset(limit), maxRows, ReadLag.parse("max_lag_ms", lag), cancel);
+            rows = backend.run(located.sql(), offset(limit), maxRows, ReadLag.parse("max_lag_ms", lag), cancel);
         } catch (final CdbException e) {
             if (e.isCancellation()) {
                 cancelled(exchange, query, bounds, startNanos);
             } else {
-                send(exchange, 400, JsonWriter.error(query, e.getMessage(), e.position()));
+                // /exec keeps the position it always answered; /query's counts characters of the sent text
+                send(exchange, 400, JsonWriter.error(query, e.getMessage(),
+                        format == Format.QUESTDB ? e.position() : located.offset(e.position())));
             }
             return;
         } finally {
@@ -375,10 +471,14 @@ public final class CdbServer implements AutoCloseable {
         }
         // chunked, as the answer's length is known only once it is written: no copy of it is held whole. Closed only
         // once written whole, as the close ends the body; a failure leaves it open for handle to drop
-        exchange.getResponseHeaders().set("Content-Type", JSON);
+        exchange.getResponseHeaders().set("Content-Type", format == Format.LINES ? NDJSON : JSON);
         exchange.sendResponseHeaders(200, 0);
         final Writer out = new OutputStreamWriter(exchange.getResponseBody(), StandardCharsets.UTF_8);
-        JsonWriter.result(query, rows, offset(limit), out);
+        switch (format) {
+            case QUESTDB -> JsonWriter.result(query, rows, offset(limit), out);
+            case JSON -> JsonWriter.result(query, rows, offset(limit), true, out);
+            case LINES -> JsonWriter.lines(query, rows, out);
+        }
         out.close();
     }
 
@@ -461,28 +561,149 @@ public final class CdbServer implements AutoCloseable {
             return;
         }
         final Precision precision;
-        final String durableValue;
-        final String createValue;
+        final String durable;
+        final String create;
         try {
             precision = Precision.of(parameter(exchange, "precision"));
-            durableValue = parameter(exchange, "durable");
-            createValue = parameter(exchange, "create");
+            durable = flag(exchange, "durable");
+            create = flag(exchange, "create");
         } catch (final CdbException | IllegalArgumentException e) {
             send(exchange, 400, JsonWriter.writeError(e.getMessage(), 0));
             return;
         }
-        if (durableValue != null && !durableValue.equals("true") && !durableValue.equals("false")) {
-            send(exchange, 400, JsonWriter.writeError("invalid durable [durable=" + durableValue + ']', 0));
-            return;
-        }
-        final boolean durable = "true".equals(durableValue);
-        if (createValue != null && !createValue.equals("true") && !createValue.equals("false")) {
-            send(exchange, 400, JsonWriter.writeError("invalid create [create=" + createValue + ']', 0));
-            return;
-        }
         // create=false: a row for a table that does not exist is refused, so a writer whose table carries its own DDL
         // (partitioning, TTL) makes it again rather than have the line protocol make it by day with no TTL
-        final Backend creates = "false".equals(createValue) ? backend : null;
+        receive("false".equals(create) ? backend : null, commits, bodies, budget, bounds, exchange,
+                (bytes, length, out, nowMicros) -> IlpParser.parse(bytes, length, out, precision, nowMicros),
+                "true".equals(durable));
+    }
+
+    /**
+     * {@code POST /ingest/<table>}: rows of {@code table} as JSON lines ({@link JsonLines}), written as a
+     * {@code /write} body is, in one commit. {@code ts} names the timestamp member ({@code ts} by default),
+     * {@code precision} the unit of a numeric one ({@code ms} by default); {@code doc=<column>} stores each line whole
+     * in that {@code JSON} column, the table and the column made first when missing (unless {@code create=false}), so
+     * they stay made when the body is then refused.
+     */
+    private static void ingest(
+            final Backend backend,
+            final Admission admission,
+            final CommitQueue commits,
+            final Semaphore budget,
+            final Bounds bounds,
+            final Role role,
+            final HttpExchange exchange
+    ) throws IOException {
+        final String path = exchange.getRequestURI().getPath();
+        if (!path.startsWith(INGEST) || path.length() == INGEST.length() || path.indexOf('/', INGEST.length()) >= 0) {
+            send(exchange, 404, JsonWriter.writeError("unknown path, expected /ingest/<table> [path=" + path + ']',
+                    0));
+            return;
+        }
+        if (!exchange.getRequestMethod().equals("POST")) {
+            send(exchange, 405, JsonWriter.writeError("unsupported method [method=" + exchange.getRequestMethod()
+                    + ", allowed=POST]", 0));
+            return;
+        }
+        if (role == Role.READ_ONLY) {
+            send(exchange, 403, JsonWriter.writeError("refuse ingest with the read-only secret", 0));
+            return;
+        }
+        final String table = path.substring(INGEST.length());
+        final JsonLines lines;
+        final String document;
+        final String durable;
+        final String create;
+        try {
+            final String ts = parameter(exchange, "ts");
+            final String precision = parameter(exchange, "precision");
+            document = parameter(exchange, "doc");
+            durable = flag(exchange, "durable");
+            create = flag(exchange, "create");
+            if (document != null && (document.isEmpty() || !plainName(table) || !plainName(document))) {
+                throw new CdbException("refuse a table or document name with a quote or control character [table="
+                        + table + ", doc=" + document + ']', -1);
+            }
+            lines = new JsonLines(table, ts == null || ts.isEmpty() ? "ts" : ts,
+                    Precision.of(precision == null || precision.isEmpty() ? "ms" : precision), document);
+        } catch (final CdbException | IllegalArgumentException e) {
+            send(exchange, 400, JsonWriter.writeError(e.getMessage(), 0));
+            return;
+        }
+        if (document != null) {
+            try {
+                makeDocumentTable(backend, admission, bounds, table, document, !"false".equals(create));
+            } catch (final CdbException e) {
+                send(exchange, 400, JsonWriter.writeError(e.getMessage(), 0));
+                return;
+            }
+        }
+        // no pooled buffers: the body is read into one array of its own, which the budget counts, as JsonLines reads
+        // one array
+        receive("false".equals(create) ? backend : null, commits, null, budget, bounds, exchange,
+                (bytes, length, out, nowMicros) -> lines.parse(bytes[0], length, out, nowMicros),
+                "true".equals(durable));
+    }
+
+    // the table with a JSON column for documents, partitioned by day as the appender makes one, when create; the
+    // column whenever the table exists without it, as the appender would make it VARCHAR; names are quoted, so
+    // plainName keeps quotes out
+    private static void makeDocumentTable(
+            final Backend backend,
+            final Admission admission,
+            final Bounds bounds,
+            final String table,
+            final String document,
+            final boolean create
+    ) {
+        // under a query's deadline, as a statement sent to /exec runs
+        final CdbCancel cancel = new CdbCancel();
+        final Runnable ended = admission.watch(cancel, bounds.queryDeadlineMillis());
+        try {
+            if (create) {
+                backend.run("CREATE TABLE IF NOT EXISTS \"" + table + "\" (\"" + document
+                        + "\" JSON, timestamp TIMESTAMP) TIMESTAMP(timestamp) PARTITION BY DAY", 0L, 0, null, cancel);
+            }
+            if (backend.exists(table)) {
+                backend.run("ALTER TABLE \"" + table + "\" ADD COLUMN IF NOT EXISTS \"" + document + "\" JSON", 0L,
+                        0, null, cancel);
+            }
+        } finally {
+            ended.run();
+        }
+    }
+
+    private static boolean plainName(final String name) {
+        for (int i = 0; i < name.length(); i++) {
+            final char c = name.charAt(i);
+            if (c == '"' || Character.isISOControl(c)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // the value of a true-or-false parameter, null when absent; anything else is refused
+    private static String flag(final HttpExchange exchange, final String name) {
+        final String value = parameter(exchange, name);
+        if (value != null && !value.equals("true") && !value.equals("false")) {
+            throw new CdbException("invalid " + name + " [" + name + '=' + value + ']', -1);
+        }
+        return value;
+    }
+
+    // reads the body within the budget, into pooled buffers when bodies is not null, and writes the rows parser finds
+    // in it; existing, when not null, refuses rows for a table it does not have
+    private static void receive(
+            final Backend existing,
+            final CommitQueue commits,
+            final BodyBuffers bodies,
+            final Semaphore budget,
+            final Bounds bounds,
+            final HttpExchange exchange,
+            final BodyParser parser,
+            final boolean durable
+    ) throws IOException {
         final long declared = declaredLength(exchange);
         // the buffers the body is read into, as many as its declared length needs, or those of the longest pooled body
         // when it has none; null for a body declared longer, under a budget smaller than its buffers, or when too few
@@ -490,8 +711,8 @@ public final class CdbServer implements AutoCloseable {
         final int chunks = declared < 0L ? UNKNOWN_LENGTH_CHUNKS
                 : (int) Math.max(1L, (declared + Limits.BODY_CHUNK_BYTES - 1L) / Limits.BODY_CHUNK_BYTES);
         final long chunkBytes = (long) chunks * Limits.BODY_CHUNK_BYTES;
-        final byte[][] pooled = declared <= Limits.POOLED_BODY_BYTES && chunkBytes <= bounds.bodyBudgetBytes()
-                ? bodies.take(chunks) : null;
+        final byte[][] pooled = bodies != null && declared <= Limits.POOLED_BODY_BYTES
+                && chunkBytes <= bounds.bodyBudgetBytes() ? bodies.take(chunks) : null;
         try {
             final int share = pooled == null ? share(declared, bounds)
                     : (int) Math.max(share(declared, bounds), chunkBytes);
@@ -501,7 +722,7 @@ public final class CdbServer implements AutoCloseable {
                 return;
             }
             try {
-                write(creates, commits, exchange, pooled, precision, durable);
+                write(existing, commits, exchange, pooled, parser, durable);
             } finally {
                 budget.release(share);
             }
@@ -550,7 +771,7 @@ public final class CdbServer implements AutoCloseable {
             final CommitQueue commits,
             final HttpExchange exchange,
             final byte[][] pooled,
-            final Precision precision,
+            final BodyParser parser,
             final boolean durable
     ) throws IOException {
         final InputStream input = exchange.getRequestBody();
@@ -588,7 +809,7 @@ public final class CdbServer implements AutoCloseable {
         final int rows;
         try {
             final CommitQueue.Body batches = new CommitQueue.Body();
-            rows = IlpParser.parse(bytes, length, batches, precision, nowMicros);
+            rows = parser.parse(bytes, length, batches, nowMicros);
             if (existing != null) {
                 for (final String table : batches.tables()) {
                     if (!existing.exists(table)) {
@@ -601,7 +822,7 @@ public final class CdbServer implements AutoCloseable {
             final CommitQueue.Refusal refusal = commits.write(batches, durable);
             if (refusal != null) {
                 // the parser names the refused row's line, as when the store refused it during the parse
-                IlpParser.parse(bytes, length, new RefusingAppender(refusal), precision, nowMicros);
+                parser.parse(bytes, length, new RefusingAppender(refusal), nowMicros);
                 send(exchange, 400, JsonWriter.writeError(refusal.cause().getMessage(), 0));
                 return;
             }
@@ -732,6 +953,19 @@ public final class CdbServer implements AutoCloseable {
     @FunctionalInterface
     private interface Handler {
         void run(Role role) throws IOException;
+    }
+
+    // the rows of a body held in chunks as IlpParser takes them, each written to out; malformed: an IlpException
+    @FunctionalInterface
+    private interface BodyParser {
+        int parse(byte[][] bytes, int length, CdbAppender out, long nowMicros);
+    }
+
+    // how a query's answer is written: QuestDB's JSON, the same with JSON columns as JSON, or JSON lines
+    private enum Format {
+        QUESTDB,
+        JSON,
+        LINES
     }
 
     /**

@@ -89,6 +89,25 @@ curl -fsS 'http://127.0.0.1:9100/write?precision=s&durable=true' \
 The SQL request reports one updated row. The line-protocol request returns HTTP 204. Both write paths check the
 same column schema. Omitting `SCHEMA` on a JSON column leaves syntax checking in place.
 
+`POST /query` takes the statement in the body, so inline JSON needs no URL encoding, and it answers a `JSON` column
+as the JSON it holds rather than as a string. A document can travel as a parameter:
+
+```sh
+curl -fsS -X POST http://127.0.0.1:9100/query --data-binary \
+  '{"sql": "SELECT $1 -> '\''device'\'' AS device", "params": [{"device": "motor-8"}]}'
+```
+
+`POST /ingest/<table>?doc=<column>` stores each line of the body whole in a `JSON` column, which cdb makes, with
+the table, when missing. The row's time comes from the member `ts`, in milliseconds or as text:
+
+```sh
+curl -fsS -X POST 'http://127.0.0.1:9100/ingest/motor_docs?doc=payload' --data-binary \
+  '{"ts": "2026-06-02T10:00:00Z", "device": "motor-8", "samples": [{"rpm": 1200}]}'
+```
+
+Without `doc=`, each member becomes a column of its own. [The guide](cdb.md#35-post-ingesttable-json-lines-in) lists
+the parameters and how members map to columns.
+
 ### 1.3 PostgreSQL JDBC
 
 pgjdbc 42.7.13 can refuse inline JSON containing the JSON escape `\"` during client-side SQL parsing.
