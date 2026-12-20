@@ -1,0 +1,151 @@
+// Writes one compatibility fixture with the cdb jar on jshell's class path: a data root holding table `compat` and
+// the EXPECTED file CompatTest checks it against. Run by tools/compat/make-fixtures.sh, which sets
+// CDB_COMPAT_ROOT (the data root, must not exist), CDB_COMPAT_EXPECTED (the file to write) and CDB_COMPAT_RELEASE.
+// Features are found by trying them: JSON, JSON SCHEMA and DETACH ... TO PARQUET are each used when the release
+// accepts them.
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import dev.marregui.cdb.Cdb;
+import dev.marregui.cdb.CdbResult;
+
+String[] DAYS = {"2026-01-01", "2026-01-02", "2026-01-03"};
+int ROWS_PER_DAY = 20;
+
+boolean tryRun(Cdb cdb, String sql) {
+    try {
+        cdb.run(sql);
+        return true;
+    } catch (RuntimeException e) {
+        System.out.println("refused [sql=" + sql.substring(0, Math.min(sql.length(), 100)) + "..., error="
+                + e.getMessage() + "]");
+        return false;
+    }
+}
+
+String cell(CdbResult r, int row, int col) {
+    if (r.isNull(row, col)) {
+        return "null";
+    }
+    return switch (r.type(col).name()) {
+        case "TIMESTAMP", "LONG" -> Long.toString(r.getLong(row, col));
+        case "DOUBLE" -> Double.toString(r.getDouble(row, col));
+        case "BOOLEAN" -> Boolean.toString(r.getBoolean(row, col));
+        default -> r.getText(row, col);
+    };
+}
+
+String digest(CdbResult r, int col) throws Exception {
+    MessageDigest md = MessageDigest.getInstance("SHA-256");
+    for (int row = 0; row < r.rowCount(); row++) {
+        md.update((cell(r, row, col) + "\n").getBytes(StandardCharsets.UTF_8));
+    }
+    return HexFormat.of().formatHex(md.digest());
+}
+
+String dayQuery(int day) {
+    String next = day + 1 < DAYS.length ? DAYS[day + 1] : "2026-01-04";
+    return "SELECT * FROM compat WHERE ts >= '" + DAYS[day] + "T00:00:00.000000Z' AND ts < '" + next
+            + "T00:00:00.000000Z' ORDER BY ts";
+}
+
+String row(int n, boolean json, boolean schema) {
+    int day = n / ROWS_PER_DAY;
+    int hour = n % ROWS_PER_DAY;
+    StringBuilder sb = new StringBuilder("(");
+    sb.append('\'').append(DAYS[day]).append(String.format("T%02d:00:00.000000Z'", hour));
+    sb.append(", 's").append(n % 4).append('\'');
+    sb.append(", ").append(n % 11 == 0 ? "NULL" : Double.toString(n * 1.25));
+    sb.append(", ").append(n * 1000L + 7L);
+    sb.append(", ").append(n % 3 == 0);
+    sb.append(", ").append(n % 7 == 0 ? "NULL" : "'v-" + n + "'");
+    if (json) {
+        sb.append(", '{\"n\": ").append(n).append(", \"tags\": [\"a\", \"b\"]}'");
+    }
+    if (schema) {
+        sb.append(", '{\"k\": ").append(n).append("}'");
+    }
+    return sb.append(')').toString();
+}
+
+void make() throws Exception {
+    Path root = Path.of(System.getenv("CDB_COMPAT_ROOT"));
+    Path expected = Path.of(System.getenv("CDB_COMPAT_EXPECTED"));
+    String release = System.getenv("CDB_COMPAT_RELEASE");
+    String base = "ts TIMESTAMP, sym SYMBOL, d DOUBLE, l LONG, b BOOLEAN, v VARCHAR";
+    String tail = ") TIMESTAMP(ts) PARTITION BY DAY";
+    boolean json;
+    boolean schema;
+    try (Cdb cdb = Cdb.open(root)) {
+        if (tryRun(cdb, "CREATE TABLE compat (" + base
+                + ", j JSON, js JSON SCHEMA ({\"type\":\"object\",\"required\":[\"k\"]})" + tail)) {
+            json = true;
+            schema = true;
+        } else if (tryRun(cdb, "CREATE TABLE compat (" + base + ", j JSON" + tail)) {
+            json = true;
+            schema = false;
+        } else {
+            cdb.run("CREATE TABLE compat (" + base + tail);
+            json = false;
+            schema = false;
+        }
+        StringBuilder insert = new StringBuilder("INSERT INTO compat VALUES ");
+        for (int n = 0; n < DAYS.length * ROWS_PER_DAY; n++) {
+            insert.append(n == 0 ? "" : ", ").append(row(n, json, schema));
+        }
+        if (!tryRun(cdb, insert.toString())) {
+            for (int n = 0; n < DAYS.length * ROWS_PER_DAY; n++) {
+                cdb.run("INSERT INTO compat VALUES " + row(n, json, schema));
+            }
+        }
+    }
+    List<String> lines = new ArrayList<>();
+    lines.add("# written by cdb " + release + " through tools/compat/make-fixtures.sh; checked by CompatTest");
+    lines.add("release=" + release);
+    lines.add("table=compat");
+    String parquet = "none";
+    try (Cdb cdb = Cdb.open(root)) {
+        CdbResult all = cdb.run("SELECT * FROM compat");
+        StringBuilder columns = new StringBuilder();
+        for (int c = 0; c < all.columnCount(); c++) {
+            columns.append(c == 0 ? "" : ",").append(all.columnName(c)).append(':').append(all.type(c).name());
+        }
+        lines.add("columns=" + columns);
+        lines.add("days=" + String.join(",", DAYS));
+        lines.add("rows=" + all.rowCount());
+        for (int day = 0; day < DAYS.length; day++) {
+            CdbResult r = cdb.run(dayQuery(day));
+            lines.add("rows." + DAYS[day] + "=" + r.rowCount());
+            long sumL = 0L;
+            for (int row = 0; row < r.rowCount(); row++) {
+                sumL += r.getLong(row, 3);
+            }
+            lines.add("sum_l." + DAYS[day] + "=" + sumL);
+            for (int c = 0; c < r.columnCount(); c++) {
+                lines.add("digest." + DAYS[day] + "." + r.columnName(c) + "=" + digest(r, c));
+            }
+        }
+        if (tryRun(cdb, "ALTER TABLE compat DETACH PARTITION LIST '" + DAYS[0] + "' TO PARQUET")) {
+            parquet = DAYS[0];
+        }
+    }
+    lines.add("parquet=" + parquet);
+    lines.add("json=" + json);
+    // the column whose schema requires member "k", or none
+    lines.add("json_schema=" + (schema ? "js" : "none"));
+    Files.write(expected, lines);
+}
+
+int code = 1;
+try {
+    make();
+    code = 0;
+} catch (Throwable t) {
+    t.printStackTrace();
+}
+/exit code
