@@ -330,7 +330,7 @@ WHERE json_array_length(payload -> 'samples') > 0;
 | `SELECT` | one expression with at least one [aggregate](cdb-sql.md#146-functions): `sum(…)`, `max(…) - min(…)`. For the first element's value write `first(s.value)` |
 | `FROM` | `json_each(…)`, and more of them with `CROSS JOIN`, `JOIN … ON` or `LEFT JOIN … ON true`. No table |
 | `WHERE` | a condition on the elements and the row |
-| a row without elements | `count()` is 0 and every other aggregate is `NULL`: `coalesce((SELECT json_array_agg(…) …), [])` gives an empty array |
+| a row without elements | the aggregate of no rows: `count` and `count_if` are 0, `first` and `last` of a condition `false`, the others `NULL`: `coalesce((SELECT json_array_agg(…) …), [])` gives an empty array |
 | a name | first a column of `json_each` (`pos`, `key`, `value`), then a column of the row. Write the table's alias where both have it |
 | refused | `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT`, `DISTINCT` after `SELECT`, `WITH`, `UNION`, window functions, `IN (SELECT …)`, random values, an aggregate of the query around it |
 
@@ -345,9 +345,9 @@ A subquery can hold another one, over an array inside its element. The elements 
 
 `path` is a constant, as in `json_extract`. A SQL value becomes JSON as in `json_array`, so text becomes a JSON string
 and `JSON: [1,2]` goes in as an array. `json_set` fails where the path meets a value of another kind, JSON `null`
-included, where an array on the path is missing, and on an array position past the end. A misspelt name therefore makes
-a new object: use `json_exists` in the `WHERE` to change only the documents that have the place. The rest of the document keeps its spelling. If an object repeats the name, one
-member is left after a set and none after a removal. A SQL `NULL` document stays `NULL`, and malformed text fails.
+included, where an array on the path is missing, and on an array position past the end. A misspelt member name therefore
+makes a new object. `WHERE json_type(doc -> 'pay') = 'object'` changes only the documents that have the object. The rest of the document keeps its spelling. If an object repeats the name the path ends in, one
+member is left after a set and none after a removal; a name repeated on the way is followed to its first member. A SQL `NULL` document stays `NULL`, and malformed text fails.
 
 ```sql
 SELECT json_set('{"a":1}', '$.gift', true) AS added,
