@@ -297,13 +297,13 @@ ORDER BY e.ts, s.pos;
 
 | Part | Rule |
 |---|---|
-| a name | the member's key, its case counted. In double quotes it may hold any character: `"ship.to"` is the member `ship.to`, not a path |
+| a name | the member's key, matched with its case: `qty` does not read `Qty`. As a column's name its case does not count, so `n` and `N` in one list are one name twice. In double quotes it may hold any character: `"ship.to"` is the member `ship.to`, not a path |
 | a type | any type of a table's column. `JSON` is `value -> 'name'`, `VARCHAR` is `value ->> 'name'`, another type is `(value ->> 'name')::TYPE`. The query gives what it gives with these written out |
-| a missing member, a JSON `null`, a value that does not convert | `NULL`, for `BOOLEAN` `false`: `1.5` and `"x"` as `LONG` are `NULL` |
+| a missing member, a JSON `null`, a value that does not convert | `NULL`, for `BOOLEAN` `false`: `1.5` and `"x"` as `LONG` are `NULL`, `"4"` is 4. As `JSON`, a `null` stays a JSON `null`, which `IS NULL` does not match |
 | one column only | an element that is no object is taken itself: `json_each([1, 2, 3] COLUMNS(n LONG))` gives three numbers |
 | `*` and `s.*` | the named columns, in the order written |
 | `pos`, `key`, `value` | still there by name; a named column called like one of them hides it |
-| refused | a name given twice, `LATEST ON` and the `ORDER BY` of a window on a named column: select it in a subquery first |
+| refused | a name given twice, whatever its case; `LATEST ON` and the `ORDER BY` of a window on a named column: select it in a subquery first |
 
 `json_array_agg(x)` is the way back: the values of a group as one array, in the order of the rows, which is time order
 for a table. SQL `NULL` becomes JSON `null`, and a group without rows gives `NULL`. `json_object_agg(name, x)` makes one
