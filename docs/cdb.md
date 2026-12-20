@@ -40,6 +40,25 @@ To build the jar yourself, run `./gradlew shadowJar` in the repository. It lands
 `cdb-0.0.0-SNAPSHOT.jar` unless you pass `-Pversion=<version>`. Other Gradle tasks are in
 [developing cdb](development.md#2-gradle-tasks).
 
+This guide describes the `main` branch. A release is cut from it now and then, so a feature described here can be
+missing from the latest release until the next one; build from `main` to have all of them.
+
+To run cdb in a container, build its image from the repository: `docker build -t cdb .`. The image builds the jar
+from the clone and runs `CdbServe` on `/data/db`, HTTP on port `9000` and the PostgreSQL wire on `8812`, bound to
+all addresses inside the container, with the secrets in `/data/auth` ([§4](#4-access-two-secrets)). Its Java
+runtime holds only the modules the jar needs, on a distroless base with no shell, as user `65532`. Mount a folder
+at `/data` and map the ports to loopback:
+
+```sh
+mkdir -p cdb-data
+docker run -d --name cdb --user "$(id -u):$(id -g)" -p 127.0.0.1:9000:9000 -p 127.0.0.1:8812:8812 \
+  -v "$PWD/cdb-data:/data" cdb
+```
+
+The owner secret is then in `cdb-data/auth/secret`. Arguments after the image name are added to the server's
+options ([§2.2](#22-a-server-of-your-own)), such as `--query-threads 4`; `--auth-dir` is always set, as
+`CdbServe` refuses a non-loopback address without it.
+
 ### 2.2 A server of your own
 
 `CdbServe` serves one folder. The jar has no main class of its own, so you name it:
@@ -453,6 +472,20 @@ not with the day, so a day many times the size of the heap rewrites within it. I
 cdb deletes the new folder before the commit reports the failure, and the old folder stays the table's. Opening a
 table deletes any folder its `_txn` file does not name.
 
+A new folder shares the files of the columns that did not change with the folder before it: they are hard links to
+the same files, so they cost no write and no disk space. cdb never writes into a file below the rows its last commit
+holds, so a reader of the old folder still reads its own rows. Statements that change rows rewrite only what they
+must:
+
+| Statement | Writes |
+|---|---|
+| `UPDATE` | the assigned columns of each partition that holds a matching row; other partitions keep their folders |
+| `DELETE` | each partition that holds a matching row, whole; other partitions keep their folders |
+| `DROP COLUMN`, `RENAME COLUMN` | no rows: each partition gets a new folder of links to the files it keeps |
+
+A table without partitions (`PARTITION BY NONE`, or no designated timestamp) is one folder, so `UPDATE` and
+`DELETE` write it whole. A file system without hard links gets copies instead of links, with the same result.
+
 A partition detached `TO PARQUET` holds one file, `data.parquet`, inside the data root. cdb needs that file to
 open the data root. To keep a copy elsewhere, take a backup ([§7.4](#74-backup)).
 
@@ -486,6 +519,19 @@ that a query touches as little as you expect.
 > the tree, wherever that row belongs. Time-series data has a simpler shape: new rows come at the end, and questions
 > ask for ranges of time. So cdb keeps no tree. It sorts rows by time and cuts them into folders by day. It finds
 > the start of a range by halving the day's timestamps until it lands. Dropping a day is deleting a folder.
+
+### 5.5 Data roots from earlier releases
+
+A build of `main` opens every data root written by any earlier release of cdb, from 1.0.0 on, and keeps writing to
+it. The test suite holds one small data root per release, written by that release's own jar, with every column type
+it supports and, from 1.3.0 on, a partition detached as Parquet. On every CI run, `CompatTest` opens each of them,
+reads every value back, attaches the Parquet partition, inserts rows, updates a column, drops a column, reopens and
+reads again.
+
+The promise runs one way: a data root written by `main` may not open on an older release. A data root or backup
+with a Parquet partition needs cdb 1.3.0 or later. To open it with an older release, first attach every Parquet
+partition, found with `SELECT name FROM table_partitions('rooms') WHERE format = 'parquet'`, keeping the disk space
+described in [§7.2](#72-remove-data-yourself) free, and take a fresh backup if the backup must open there too.
 
 ## 6. How a write becomes durable
 
@@ -573,7 +619,7 @@ counts back from now. A detached partition waits outside TTL ([§7.2](#72-remove
 | drop one day | `ALTER TABLE rooms DROP PARTITION LIST '2026-11-18'` | deletes a folder |
 | drop days by a condition | `ALTER TABLE rooms DROP PARTITION WHERE ts < '2026-11-01'` | deletes folders |
 | empty the attached part of the table | `TRUNCATE TABLE rooms` | removes the attached partitions |
-| remove chosen rows | `DELETE FROM rooms WHERE …` | writes the table's folders anew |
+| remove chosen rows | `DELETE FROM rooms WHERE …` | writes anew the partitions that hold a matching row ([§5.3](#53-partitions)) |
 | remove the table | `DROP TABLE rooms` | removes the table and all its partitions |
 | set days aside and keep their files | `ALTER TABLE rooms DETACH PARTITION LIST '2026-11-18'` | a checkpoint |
 | archive days as Parquet | `ALTER TABLE rooms DETACH PARTITION LIST '2026-11-18' TO PARQUET` | writes each day as one Parquet file and reads it back |
@@ -648,11 +694,7 @@ cdb copies every table into that folder while reads and writes go on. The answer
 - A backup rewrites the column files of every table. It copies each Parquet file byte for byte and reads every row
   of it back. Only the owner secret may run it.
 - A damaged Parquet file fails the backup and leaves the target path absent.
-
-A data root or backup with a Parquet partition requires cdb 1.3.0 or later. To open the root with an older release,
-first attach every Parquet partition with cdb 1.3.0 or later. Find them with
-`SELECT name FROM table_partitions('rooms') WHERE format = 'parquet'`. Keep the disk space described in
-[§7.2](#72-remove-data-yourself) free, and take a fresh backup if it also needs to open on the older release.
+- Which releases open a backup: [§5.5](#55-data-roots-from-earlier-releases).
 
 ### 7.5 Restore
 
@@ -672,7 +714,7 @@ holds anything: `refuse to restore into a data root that is not empty`. Restore 
 new root after.
 
 A restore reads every row of each Parquet file back. A damaged one fails the restore, and an absent target root stays
-absent. A cdb older than 1.3.0 refuses a backup that holds a Parquet partition ([§7.4](#74-backup)).
+absent. An older release may refuse a backup written by `main` ([§5.5](#55-data-roots-from-earlier-releases)).
 
 The reasons: [column changes, backup and IN subqueries](adr/0013-cdb-column-changes-backup-and-in-subqueries.md).
 

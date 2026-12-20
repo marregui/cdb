@@ -1,0 +1,14 @@
+# the image builds from the sources and the Gradle wrapper; local builds, IDE files and the docs stay out
+.git/
+.gradle/
+build/
+bin/
+examples/
+docs/
+.idea/
+.settings/
+.classpath
+.project
+**/.DS_Store
+# the quick start's data root and its secrets stay out of the build context
+cdb-data/

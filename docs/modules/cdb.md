@@ -33,7 +33,7 @@ A detached partition keeps its version folder, and `_txn` names it in an `@detac
 kept as Parquet is named in an `@parquet=` entry instead, with its row count, its column count and its smallest and
 largest timestamps. Cdb reads the earlier partition records. An engine without Parquet support refuses an
 `@parquet=` entry before
-cleaning up that table's files. For opening a store on an older release, see [cdb §7.4](../cdb.md#74-backup).
+cleaning up that table's files. For opening a store on an older release, see [cdb §5.5](../cdb.md#55-data-roots-from-earlier-releases).
 
 Numbers in the native column files are little-endian. `PartitionBy` offers `NONE`, `HOUR`, `DAY`, `WEEK`, `MONTH`
 and `YEAR`. A store
@@ -193,6 +193,17 @@ A **checkpoint** forces the column files, replaces `_txn` by a rename, deletes r
 back to its header. It runs after 256 applied commits, 16 MiB of log, 30 s of idleness, a direct commit, or at
 close.
 
+**Changes to committed rows.** No path writes into a column file below the rows its version committed: appends go
+past the end, and anything else writes a new version folder. So a new version hard-links the files of every column
+it does not change from the version before (`StoreFiles.link`, a copy where the file system has no hard links), and
+a reader of the old version still reads its own rows. `UpdateRunner.rewritePartitions` runs `UPDATE` and `DELETE`
+partition by partition: it first scans only the columns the condition reads and skips a partition with no match.
+For a matching partition, `DELETE` drops it (`TableWriter.dropPartition`) and appends the rows that stay; `UPDATE`
+appends every row of it with the assigned columns only, and `TableWriter.replaceColumns` writes those columns into a
+new version that links the rest. A table without partitions is rewritten whole. `DROP COLUMN` and `RENAME COLUMN`
+write no rows: the commit gives each partition a new version of links under the new names, and a renamed `SYMBOL`
+column keeps its dictionary. Each of these is a direct commit.
+
 > **Learn: a write-ahead log.** Before a careful cook changes the kitchen, they write the order on a slip and pin it
 > up. If the lights go out, the slips say what was promised. A database does the same: it appends each commit to one
 > file and makes the disk confirm it, then answers. Appending to one file is fast; updating many column files is slow
@@ -280,7 +291,7 @@ layout are in [cdb](../cdb.md). The reasons are in [ADR 0012](../adr/0012-cdb-de
   [ADR 0015](../adr/0015-cdb-detached-parquet.md).
 - The published `cdb-<version>.jar` carries these libraries inside it, with the Parquet, Hadoop and SLF4J packages
   moved under `dev.marregui.cdb.internal`, so they do not meet an embedder's own copies. The jar is about 61 MB,
-  42 MB of it Hadoop, against 0.86 MB for cdb 1.2.0. Some libraries they bring keep their package names: Commons
+  42 MB of it Hadoop, against about 1 MB for cdb's own classes. Some libraries they bring keep their package names: Commons
   Logging, Commons Pool, aircompressor, JTS, `javax.annotation`, and the copies of Jackson, fastutil, Thrift and
   OpenHFT that Parquet itself ships under `shaded.parquet`. The jar registers no JVM-wide service providers (StAX,
   name service) for them.
@@ -310,6 +321,9 @@ lists every one, `CDB_<NAME>_SEED` for most.
 | `StoreDropPowerCutTest` | Simulated power cuts preserve a valid partition membership and the rows it names. | `CDB_POWERCUT_SEED` |
 | `StoreWalTest` | The log's format, torn tails and replay. | `CDB_WAL_SEED` |
 | `StoreApplyEquivalenceTest` | Applying in batches equals applying one commit at a time. | `CDB_APPLY_SEED` |
+| `ColumnShareTest` | `UPDATE`, `DELETE`, `DROP COLUMN` and `RENAME COLUMN` rewrite only the partitions and columns they change; the rest keep their files (same inode), the rows match a table written directly, and a held reader keeps its rows. | |
+| `ColumnChangePowerCutTest` | Column changes, an `UPDATE` in place, an append after it and a `DELETE` survive a power cut at every point of a simulated disk that models hard links. | `CDB_POWERCUT_SEED` |
+| `CompatTest` | Every data root written by an earlier release, kept under `src/test/resources/compat/`, opens, reads back, takes writes and reopens ([cdb §5.5](../cdb.md#55-data-roots-from-earlier-releases)). | |
 | `StoreLincheckTest` | Appends, `DELETE`, `TRUNCATE`, `DROP PARTITION`, `DROP TABLE`, `DROP COLUMN`, `RENAME COLUMN` and `count()` are linearizable (Lincheck). | |
 | `ParallelEquivalenceTest` | Pools of 0, 1, 3 and 11 workers give the same answers. | `CDB_PARALLEL_SEED0`, `CDB_PARALLEL_SEED1` |
 | `AnswerDigestTest` | Answers pinned by SHA-256 on pools of 1, 2 and 11 workers. | |

@@ -597,7 +597,9 @@ ALTER TABLE motor_events ALTER COLUMN labels VALIDATE SCHEMA;
 SHOW CREATE TABLE motor_events;
 ```
 
-The first day's `labels` is SQL `NULL`, so it passes both rules. To return to syntax checks for that column,
+Each repair `UPDATE` writes only the `labels` column of the days that hold a matching row; the other columns and
+days keep their files ([cdb §5.3](cdb.md#53-partitions)). The first day's `labels` is SQL `NULL`, so it passes both
+rules. To return to syntax checks for that column,
 drop its schema.
 
 ```sql

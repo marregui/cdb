@@ -1,3 +1,5 @@
 /build/
 /.gradle/
 /bin/
+# the quick start's data root and secrets (README.md)
+/cdb-data/

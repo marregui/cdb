@@ -20,22 +20,39 @@ lines (`POST /ingest/<table>`) over HTTP, and supports PostgreSQL wire clients s
 
 ## Quick start
 
-You need JDK 25. Download the jar from the [latest release](https://github.com/marregui/cdb/releases/latest)
-(`cdb-<version>.jar`, with its `SHA256SUMS`). To build it locally, run `./gradlew shadowJar` and find the jar in
-`build/libs/`. Other Gradle tasks are in [developing cdb](docs/development.md#2-gradle-tasks).
+Run cdb from a clone of this repository, in one of two ways. Releases are on the
+[GitHub releases page](https://github.com/marregui/cdb/releases) and may lag `main`, which this page documents.
+
+With JDK 25, build the jar and run it (other Gradle tasks are in
+[developing cdb](docs/development.md#2-gradle-tasks)):
 
 ```sh
-curl -LO https://github.com/marregui/cdb/releases/download/v1.4.0/cdb-1.4.0.jar
-java --enable-native-access=ALL-UNNAMED -cp cdb-1.4.0.jar dev.marregui.cdb.CdbServe data 9100 --pg-port 8813
+./gradlew shadowJar
+java --enable-native-access=ALL-UNNAMED -cp build/libs/cdb-0.0.0-SNAPSHOT.jar dev.marregui.cdb.CdbServe \
+  cdb-data/db 9100 --pg-port 8813 --auth-dir cdb-data/auth
+```
+
+Or, with Docker alone, build the image (the [Dockerfile](Dockerfile) builds the jar too) and run it:
+
+```sh
+docker build -t cdb .
+mkdir -p cdb-data
+docker run -d --name cdb --user "$(id -u):$(id -g)" -p 127.0.0.1:9100:9000 -p 127.0.0.1:8813:8812 \
+  -v "$PWD/cdb-data:/data" cdb
 ```
 
 `CdbServe` takes the data folder (made if absent), the HTTP port and, with `--pg-port`, the PostgreSQL port. When
-another process already holds a port, choose free ones. It listens on `127.0.0.1` until you stop it. From another
-shell, write a row and read it back:
+another process already holds a port, choose free ones. The jar listens on `127.0.0.1` until you stop it. The image
+runs the same server on `/data/db` with ports `9000` and `8812` inside the container, which `-p` maps to `9100` and
+`8813` on `127.0.0.1`; arguments after the image name are added to its options, and `docker stop cdb` stops it. Both
+keep the secrets in `cdb-data/auth`: on its first start cdb writes the owner secret to `secret` and the reader secret
+to `secret.readonly`, and every client must present one. From another shell, write a row and read it back:
 
 ```sh
-curl --data-binary 'weather,city=Oslo temp=3.5' http://127.0.0.1:9100/write
-curl -G --data-urlencode 'query=SELECT city, temp, timestamp FROM weather' http://127.0.0.1:9100/exec
+SECRET="$(cat cdb-data/auth/secret)"
+curl -H "Authorization: Bearer $SECRET" --data-binary 'weather,city=Oslo temp=3.5' http://127.0.0.1:9100/write
+curl -H "Authorization: Bearer $SECRET" -G --data-urlencode 'query=SELECT city, temp, timestamp FROM weather' \
+  http://127.0.0.1:9100/exec
 ```
 
 The first answers `204` and creates the table; the second answers JSON:
@@ -46,15 +63,14 @@ The first answers `204` and creates the table; the second answers JSON:
 "dataset":[["Oslo",3.5,"2026-12-12T00:12:35.779572Z"]],"count":1}
 ```
 
-Or connect with `psql`. Without `--auth-dir` any user name is accepted, the database name is ignored and no password
-is asked:
+Or connect with `psql`. Any user name is accepted, the database name is ignored and the password is a secret:
 
 ```sh
-psql -h 127.0.0.1 -p 8813 -U admin -d cdb -c 'SELECT * FROM weather'
+PGPASSWORD="$SECRET" psql -h 127.0.0.1 -p 8813 -U admin -d cdb -c 'SELECT * FROM weather'
 ```
 
-The other options (`--bind`, `--auth-dir`, `--log-force-ms`, `--read-max-lag-ms`, `--query-threads`, `--restore`)
-are in [the guide](docs/cdb.md).
+The other options (`--bind`, `--log-force-ms`, `--read-max-lag-ms`, `--query-threads`, `--restore`) and the two
+secrets are in [the guide](docs/cdb.md).
 
 ## Documentation
 

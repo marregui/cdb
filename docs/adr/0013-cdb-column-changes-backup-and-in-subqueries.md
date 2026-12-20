@@ -41,6 +41,7 @@ table, which the machine's metrics tables (megabytes) can pay.
 - Tables are backed up one after another, each consistent on its own; cdb has no transaction across tables, so two
   tables are not copied at one instant.
 - DROP COLUMN and RENAME COLUMN on a large table hold its writer for the rewrite; line-protocol writes to it wait.
+  [ADR 0016](0016-cdb-shares-unchanged-column-files.md) replaces the rewrite: they now write no rows.
 - Correlated subqueries and scalar subqueries stay refused; an IN subquery is taken in a WHERE only.
 - A rename that changes only a column's case is refused: names match in any case, and the column files of both names
   would be one file on a file system that folds case.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the README's shell blocks in order, checks Grafana's answers for both panels, then runs the README's cleanup.
-# SMOKE_DIR: a fresh folder for the demo (the README's DEMO). CDB_JAR (optional): a local jar used in place of the
-# release download, so CI runs the example against the commit it builds.
+# SMOKE_DIR: a fresh folder for the demo (the README's DEMO). The README's first block builds cdb's image from this
+# clone, so the example runs against the commit checked out.
 set -euo pipefail
 cd "$(dirname "$0")"
 : "${SMOKE_DIR:?SMOKE_DIR names a fresh folder for the demo}"
@@ -17,9 +17,6 @@ replace() {
     sed -i.bak "s|$2|$3|" "$1"
 }
 replace "$steps/1.sh" '^DEMO=.*' 'DEMO="$SMOKE_DIR"'
-if [ -n "${CDB_JAR:-}" ]; then
-    replace "$steps/1.sh" "^gh release download .* -p '\\(cdb-[^']*\\.jar\\)'.*" "cp \"\$CDB_JAR\" \\1"
-fi
 
 finish() {
     status=$?
