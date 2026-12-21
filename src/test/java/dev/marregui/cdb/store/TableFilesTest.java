@@ -12,8 +12,8 @@ import dev.marregui.cdb.CdbType;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/// The `_meta` text of [TableFiles]: format 2 keeps a SYMBOL's options, format 1 still reads with QuestDB's defaults,
-/// and anything else is refused; `_txn` reads in both its formats, with and without a checkpoint's `@` lines.
+/// The `_meta` text of [TableFiles] preserves column types, options and schemas across its four formats.
+/// The `_txn` text reads with or without a checkpoint's `@` lines.
 class TableFilesTest {
 
     private static final String FORMAT_ONE = "format=1\nname=t\npartitionBy=DAY\ntimestamp=0\nttl=0\ndedup=\n"
@@ -44,12 +44,26 @@ class TableFilesTest {
         );
     }
 
+    /// Adding a nanosecond column changes the format number and leaves the existing JSON schema bytes intact.
+    @Test
+    void nanosecondFormatKeepsTheJsonSchema() {
+        final String schema = Base64.getEncoder().encodeToString("{\"type\":\"object\"}"
+                .getBytes(StandardCharsets.UTF_8));
+        final String formatThree = "format=3\nname=t\npartitionBy=DAY\ntimestamp=0\nttl=0\ndedup=\n"
+                + "col=ts:TIMESTAMP\ncol=doc:JSON:schema=" + schema + '\n';
+        final String nanoColumn = "col=precise:TIMESTAMP_NS";
+        assertThat(TableFiles.encodeMeta(TableFiles.decodeMeta(formatThree, "_meta"))).isEqualTo(formatThree);
+        assertCorrupt(formatThree + nanoColumn + '\n', nanoColumn);
+        final String formatFour = formatThree.replace("format=3", "format=4") + nanoColumn + '\n';
+        assertThat(TableFiles.encodeMeta(TableFiles.decodeMeta(formatFour, "_meta"))).isEqualTo(formatFour);
+    }
+
     /// A format newer than this build is refused, naming the formats it reads.
     @Test
     void unknownFormatIsRefused() {
-        assertThatThrownBy(() -> TableFiles.decodeMeta(FORMAT_ONE.replace("format=1", "format=4"), "_meta"))
+        assertThatThrownBy(() -> TableFiles.decodeMeta(FORMAT_ONE.replace("format=1", "format=5"), "_meta"))
                 .isInstanceOf(CdbException.class)
-                .hasMessage("refuse table of unknown format [file=_meta, format=4, supported=1..3]");
+                .hasMessage("refuse table of unknown format [file=_meta, format=5, supported=1..4]");
     }
 
     /// Damaged schema encoding and an invalid stored schema name the affected table and column.

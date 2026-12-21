@@ -246,7 +246,7 @@ final class PartitionRewrite {
             keyTexts = new String[keys.length][];
             for (int kk = 0; kk < keys.length; kk++) {
                 switch (rows.types[keys[kk]]) {
-                    case LONG, TIMESTAMP -> keyLongs[kk] = new long[CHUNK_ROWS];
+                    case LONG, TIMESTAMP, TIMESTAMP_NS -> keyLongs[kk] = new long[CHUNK_ROWS];
                     case DOUBLE -> keyDoubles[kk] = new double[CHUNK_ROWS];
                     case BOOLEAN -> keyBooleans[kk] = new boolean[CHUNK_ROWS];
                     case SYMBOL, VARCHAR, JSON -> keyTexts[kk] = new String[CHUNK_ROWS];
@@ -256,7 +256,7 @@ final class PartitionRewrite {
         for (int kk = 0; kk < keys.length; kk++) {
             final int c = keys[kk];
             switch (rows.types[c]) {
-                case LONG, TIMESTAMP -> old.longs(c, at, n, keyLongs[kk]);
+                case LONG, TIMESTAMP, TIMESTAMP_NS -> old.longs(c, at, n, keyLongs[kk]);
                 case DOUBLE -> old.doubles(c, at, n, keyDoubles[kk]);
                 case BOOLEAN -> old.booleans(c, at, n, keyBooleans[kk]);
                 case SYMBOL, VARCHAR, JSON -> old.texts(c, at, n, keyTexts[kk]);
@@ -268,7 +268,7 @@ final class PartitionRewrite {
         long h = 1L;
         for (final int c : keys) {
             final long v = switch (rows.types[c]) {
-                case LONG, TIMESTAMP -> rows.getLong(c, r);
+                case LONG, TIMESTAMP, TIMESTAMP_NS -> rows.getLong(c, r);
                 case DOUBLE -> Double.doubleToLongBits(rows.getDouble(c, r));
                 case BOOLEAN -> rows.getBoolean(c, r) ? 1L : 0L;
                 case SYMBOL, VARCHAR, JSON -> Objects.hashCode(rows.textAt(c, r));
@@ -282,7 +282,7 @@ final class PartitionRewrite {
         long h = 1L;
         for (int kk = 0; kk < keys.length; kk++) {
             final long v = switch (rows.types[keys[kk]]) {
-                case LONG, TIMESTAMP -> keyLongs[kk][x];
+                case LONG, TIMESTAMP, TIMESTAMP_NS -> keyLongs[kk][x];
                 case DOUBLE -> Double.doubleToLongBits(keyDoubles[kk][x]);
                 case BOOLEAN -> keyBooleans[kk][x] ? 1L : 0L;
                 case SYMBOL, VARCHAR, JSON -> Objects.hashCode(keyTexts[kk][x]);
@@ -296,7 +296,7 @@ final class PartitionRewrite {
         for (int kk = 0; kk < keys.length; kk++) {
             final int c = keys[kk];
             final boolean same = switch (rows.types[c]) {
-                case LONG, TIMESTAMP -> keyLongs[kk][x] == rows.getLong(c, r);
+                case LONG, TIMESTAMP, TIMESTAMP_NS -> keyLongs[kk][x] == rows.getLong(c, r);
                 case DOUBLE -> Double.doubleToLongBits(keyDoubles[kk][x])
                         == Double.doubleToLongBits(rows.getDouble(c, r));
                 case BOOLEAN -> keyBooleans[kk][x] == rows.getBoolean(c, r);
@@ -371,7 +371,7 @@ final class PartitionRewrite {
         for (int pos = from; pos < to; pos++) {
             final int r = order[pos];
             switch (type) {
-                case LONG, TIMESTAMP -> data.putLong(rows.getLong(c, r));
+                case LONG, TIMESTAMP, TIMESTAMP_NS -> data.putLong(rows.getLong(c, r));
                 case DOUBLE -> data.putLong(Double.doubleToRawLongBits(rows.getDouble(c, r)));
                 case BOOLEAN -> data.putByte(rows.getBoolean(c, r) ? (byte) 1 : (byte) 0);
                 case SYMBOL -> data.putInt(symbols.get(c).intern(rows.textAt(c, r)));
@@ -385,7 +385,7 @@ final class PartitionRewrite {
     private void nullFixed(final CdbType type, final long count) throws IOException {
         for (long i = 0L; i < count; i++) {
             switch (type) {
-                case LONG, TIMESTAMP -> data.putLong(Long.MIN_VALUE);
+                case LONG, TIMESTAMP, TIMESTAMP_NS -> data.putLong(Long.MIN_VALUE);
                 case DOUBLE -> data.putLong(Double.doubleToRawLongBits(Double.NaN));
                 case BOOLEAN -> data.putByte((byte) 0);
                 case SYMBOL -> data.putInt(-1);

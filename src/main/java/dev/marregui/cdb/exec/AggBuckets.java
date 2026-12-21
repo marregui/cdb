@@ -4,8 +4,9 @@ import dev.marregui.cdb.CdbException;
 
 /**
  * SAMPLE BY buckets: {@code count} units aligned to the Unix epoch, UTC, as QuestDB aligns them to calendar. Units
- * {@code U} (microseconds), {@code T} (milliseconds), {@code s}, {@code m}, {@code h}, {@code d} are fixed strides;
- * {@code M} and {@code y} are calendar months and years, counted from January 1970.
+ * {@code n} (nanoseconds, for a TIMESTAMP_NS timestamp only), {@code U} (microseconds), {@code T} (milliseconds),
+ * {@code s}, {@code m}, {@code h}, {@code d} are fixed strides; {@code M} and {@code y} are calendar months and years,
+ * counted from January 1970.
  */
 final class AggBuckets {
 
@@ -17,28 +18,45 @@ final class AggBuckets {
     /** The start of the bucket holding {@code tsMicros}. */
     static long floor(final long tsMicros, final long count, final String unit) {
         checkCount(count, unit);
-        return switch (unit) {
-            case "M" -> monthStart(Math.floorDiv(monthOf(tsMicros), count) * count);
-            case "y" -> monthStart(Math.floorDiv(Math.floorDiv(monthOf(tsMicros), 12), count) * count * 12);
-            default -> {
-                final long stride = stride(count, unit);
-                yield Math.floorDiv(tsMicros, stride) * stride;
-            }
-        };
+        try {
+            return switch (unit) {
+                case "M" -> monthStart(Math.multiplyExact(Math.floorDiv(monthOf(tsMicros), count), count));
+                case "y" -> {
+                    final long year = Math.floorDiv(monthOf(tsMicros), 12);
+                    yield monthStart(Math.multiplyExact(Math.multiplyExact(Math.floorDiv(year, count), count), 12));
+                }
+                default -> Math.multiplyExact(Math.floorDiv(tsMicros, stride(count, unit)), stride(count, unit));
+            };
+        } catch (final ArithmeticException e) {
+            throw overflow(count, unit, e);
+        }
+    }
+
+    /** The start of the nanosecond bucket after the one holding {@code nanos}, of {@code count} {@code unit}. */
+    static long nextNanos(final long nanos, final long strideNanos, final long count, final String unit) {
+        try {
+            return Math.addExact(nanos, strideNanos - Math.floorMod(nanos, strideNanos));
+        } catch (final ArithmeticException e) {
+            throw overflow(count, unit, e);
+        }
     }
 
     /** The start of the bucket after the one starting at {@code bucketMicros}. */
     static long next(final long bucketMicros, final long count, final String unit) {
-        return switch (unit) {
-            case "M" -> monthStart(monthOf(bucketMicros) + count);
-            case "y" -> monthStart(monthOf(bucketMicros) + count * 12);
-            default -> Math.addExact(bucketMicros, stride(count, unit));
-        };
+        try {
+            return switch (unit) {
+                case "M" -> monthStart(Math.addExact(monthOf(bucketMicros), count));
+                case "y" -> monthStart(Math.addExact(monthOf(bucketMicros), Math.multiplyExact(count, 12)));
+                default -> Math.addExact(bucketMicros, stride(count, unit));
+            };
+        } catch (final ArithmeticException e) {
+            throw overflow(count, unit, e);
+        }
     }
 
     /**
-     * The length in microseconds of a fixed stride, so {@link #floor} is {@code Math.floorDiv(ts, s) * s}; 0 for the
-     * calendar units {@code M} and {@code y}, whose buckets differ in length.
+     * The length of a fixed stride, in nanoseconds for {@code n} and microseconds otherwise; 0 for the calendar
+     * units {@code M} and {@code y}, whose buckets differ in length.
      */
     static long fixedStride(final long count, final String unit) {
         checkCount(count, unit);
@@ -52,7 +70,7 @@ final class AggBuckets {
         final long yoe = y - era * 400;
         final long doy = (153L * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1;
         final long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-        return era * 146_097 + doe - 719_468;
+        return Math.addExact(Math.multiplyExact(era, 146_097), doe - 719_468);
     }
 
     /** Months since January 1970 of the date holding {@code tsMicros} (H. Hinnant's {@code civil_from_days}). */
@@ -82,8 +100,9 @@ final class AggBuckets {
     }
 
     private static long stride(final long count, final String unit) {
-        final long unitMicros = switch (unit) {
-            case "U" -> 1L;
+        // in nanoseconds for n, else microseconds
+        final long unitLength = switch (unit) {
+            case "n", "U" -> 1L;
             case "T" -> 1_000L;
             case "s" -> 1_000_000L;
             case "m" -> 60_000_000L;
@@ -92,9 +111,13 @@ final class AggBuckets {
             default -> throw new CdbException("cannot sample by an unknown unit [unit=" + unit + ']', -1);
         };
         try {
-            return Math.multiplyExact(count, unitMicros);
+            return Math.multiplyExact(count, unitLength);
         } catch (final ArithmeticException e) {
-            throw new CdbException("cannot sample by a stride this long [count=" + count + ", unit=" + unit + ']', e);
+            throw overflow(count, unit, e);
         }
+    }
+
+    private static CdbException overflow(final long count, final String unit, final ArithmeticException cause) {
+        return new CdbException("cannot calculate sample bucket [stride=" + count + unit + ']', cause);
     }
 }

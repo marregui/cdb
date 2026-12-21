@@ -4,7 +4,8 @@ package dev.marregui.cdb;
  * Writes a row as a table name, its symbols and fields by name, and a timestamp.
  * A missing table or column is created (a new table has a designated timestamp
  * {@code timestamp}, partitioned by DAY; a symbol column SYMBOL, a string field VARCHAR, an integer LONG, a float
- * DOUBLE, a boolean BOOLEAN). Rows are visible to readers after {@link #flush()}, which commits every table touched.
+ * DOUBLE, a boolean BOOLEAN). The embedded writer creates a TIMESTAMP_NS designated column for
+ * {@link #atNanos(long)}. Rows are visible to readers after {@link #flush()}, which commits every table touched.
  * One appender per thread; not thread-safe.
  */
 public interface CdbAppender extends AutoCloseable {
@@ -30,8 +31,22 @@ public interface CdbAppender extends AutoCloseable {
     /** Sets a TIMESTAMP column (not the designated one) of the current row, in microseconds. */
     CdbAppender timestampColumn(String column, long micros);
 
+    /**
+     * Sets a TIMESTAMP_NS field, in nanoseconds. A microsecond-only appender rounds down to microseconds.
+     */
+    default CdbAppender timestampNanosColumn(final String column, final long nanos) {
+        return timestampColumn(column, Timestamps.microsFloor(nanos));
+    }
+
     /** Ends the current row at {@code micros}, its designated timestamp. */
     void at(long micros);
+
+    /**
+     * Ends the current row at {@code nanos}. A microsecond-only appender rounds down to microseconds.
+     */
+    default void atNanos(final long nanos) {
+        at(Timestamps.microsFloor(nanos));
+    }
 
     /** Commits every table this appender wrote since the last flush. */
     void flush();

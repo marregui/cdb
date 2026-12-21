@@ -460,7 +460,7 @@ class StoreColumnChangeTest {
                 continue;
             }
             switch (def.columns().get(c).type()) {
-                case LONG, TIMESTAMP -> w.putLong(c, (Long) values[c]);
+                case LONG, TIMESTAMP, TIMESTAMP_NS -> w.putLong(c, (Long) values[c]);
                 case DOUBLE -> w.putDouble(c, (Double) values[c]);
                 case BOOLEAN -> w.putBoolean(c, (Boolean) values[c]);
                 case SYMBOL, VARCHAR, JSON -> w.putText(c, (String) values[c]);

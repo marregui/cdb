@@ -94,7 +94,7 @@ final class SelectPlanner {
     private Rel latestOn(final Rel in) {
         final Ast.LatestOn latest = select.latestOn();
         final int ts = latestColumn(in, latest.timestamp());
-        if (in.cols().get(ts).type() != CdbType.TIMESTAMP) {
+        if (!in.cols().get(ts).type().isTimestamp()) {
             throw new CdbException("cannot take latest on non-timestamp column [column=" + latest.timestamp() + ']',
                     select.pos());
         }
@@ -133,8 +133,8 @@ final class SelectPlanner {
     private static Plan newestFirst(final Plan plan) {
         return switch (plan) {
             case Plan.Scan(final String table, final int[] columns, final long from, final long to,
-                           final List<Plan.ScanTerm> terms, final boolean _, final List<Field> fields) ->
-                    new Plan.Scan(table, columns, from, to, terms, true, fields);
+                           final List<Plan.ScanTerm> terms, final boolean _, final List<Field> fields,
+                           final boolean nanos) -> new Plan.Scan(table, columns, from, to, terms, true, fields, nanos);
             case Plan.Filter(final Plan child, final Bound predicate) -> {
                 final Plan scan = child instanceof Plan.Scan ? newestFirst(child) : null;
                 yield scan == null ? null : new Plan.Filter(scan, predicate);
@@ -187,7 +187,11 @@ final class SelectPlanner {
         final List<String> keyTexts = new ArrayList<>();
         final List<Field> fields = new ArrayList<>();
         if (sample != null) {
-            fields.add(new Field(in.cols().get(in.timestamp()).name(), CdbType.TIMESTAMP));
+            final Field timestamp = in.plan().fields().get(in.timestamp());
+            if ("n".equals(sample.unit()) && timestamp.type() != CdbType.TIMESTAMP_NS) {
+                throw new CdbException("cannot sample by nanoseconds [type=" + timestamp.type() + ']', select.pos());
+            }
+            fields.add(timestamp);
         }
         for (final Ast.Expr k : keyExprs) {
             final Bound b = binder.bindValue(k);
@@ -234,7 +238,7 @@ final class SelectPlanner {
             if (expr instanceof Ast.Ident(final List<String> parts, final int pos)) {
                 final int j = in.find(parts, pos);
                 if (sample != null && j == in.timestamp()) {
-                    return new Bound.Column(0, CdbType.TIMESTAMP);
+                    return new Bound.Column(0, fields.getFirst().type());
                 }
                 final int key = j < 0 ? -1 : keys.indexOf(in.bound(j));
                 if (key >= 0) {
@@ -492,8 +496,9 @@ final class SelectPlanner {
     private static Plan backward(final Plan plan) {
         return switch (plan) {
             case Plan.Scan(final String table, final int[] columns, final long from, final long to,
-                           final List<Plan.ScanTerm> terms, final boolean newestFirst, final List<Field> fields) ->
-                    newestFirst ? null : new Plan.Scan(table, columns, from, to, terms, true, fields);
+                           final List<Plan.ScanTerm> terms, final boolean newestFirst, final List<Field> fields,
+                           final boolean nanos) ->
+                    newestFirst ? null : new Plan.Scan(table, columns, from, to, terms, true, fields, nanos);
             case Plan.Filter(final Plan child, final Bound predicate) -> {
                 final Plan reversed = backward(child);
                 yield reversed == null ? null : new Plan.Filter(reversed, predicate);

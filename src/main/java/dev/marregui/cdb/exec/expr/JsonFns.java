@@ -278,7 +278,8 @@ final class JsonFns {
                 text.of(in, i);
                 value.read(json, text.bytes, text.from, text.to);
             }
-            case TIMESTAMP -> throw new CdbException("cannot compare a TIMESTAMP with JSON", -1);
+            case TIMESTAMP, TIMESTAMP_NS -> throw new CdbException(
+                    "cannot compare a timestamp with JSON [type=" + in.type + ']', -1);
         }
     }
 
@@ -410,7 +411,7 @@ final class JsonFns {
         }
         switch (input.type) {
             case VARCHAR, SYMBOL -> Json.appendQuoted(document, input.textAt(row));
-            case TIMESTAMP -> {
+            case TIMESTAMP, TIMESTAMP_NS -> {
                 document.append('"');
                 Cast.appendText(document, input, row);
                 document.append('"');

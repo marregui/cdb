@@ -73,7 +73,7 @@ final class FirstLastAccumulator implements Accumulator {
         final Vector one = Vector.of(values.type(), 1);
         values.write(group, one, 0);
         switch (values.type()) {
-            case LONG, TIMESTAMP -> Aggregates.writeLong(one.getLong(0), out, row);
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> Aggregates.writeLong(one.getLong(0), out, row);
             case DOUBLE -> Aggregates.writeDouble(one.getDouble(0), out, row);
             default -> out.copy(one, 0, row);
         }

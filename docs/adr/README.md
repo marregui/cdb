@@ -26,3 +26,4 @@ record takes the next number.
 | [0017](0017-cdb-tls.md) | 2026-12-21 | cdb serves TLS on HTTP and the PostgreSQL wire from one PKCS12 keystore folder; plain clients refused |
 | [0018](0018-cdb-storage-budget.md) | 2026-12-21 | cdb checks free space and an optional storage limit before each write that grows the disk; `SHOW STORAGE` shows usage |
 | [0019](0019-cdb-asof-join.md) | 2026-12-21 | cdb joins by time with ASOF JOIN: a merge of two ascending inputs, QuestDB's semantics, keys and TOLERANCE |
+| [0020](0020-cdb-timestamp-ns.md) | 2026-12-21 | cdb adds nanosecond timestamps as a second timestamp type |

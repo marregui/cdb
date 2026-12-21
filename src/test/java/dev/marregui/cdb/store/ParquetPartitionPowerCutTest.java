@@ -197,7 +197,7 @@ class ParquetPartitionPowerCutTest {
     private static List<String> parquetRows(final TableDef def, final ParquetPartition p) {
         final List<String> out = new ArrayList<>();
         try (ParquetPartitionCodec.Rows rows = ParquetPartitionCodec.open(p.file(), def, p.lowerBoundMicros(), p.rows(),
-                p.minTimestampMicros(), p.maxTimestampMicros(), ParquetPartition.Origin.CDB)) {
+                p.minTimestamp(), p.maxTimestamp(), ParquetPartition.Origin.CDB)) {
             while (rows.next()) {
                 out.add("p:" + rows.textValue(0) + '|' + rows.longValue(1) + '|' + rows.textValue(2) + '|'
                         + rows.longValue(3));

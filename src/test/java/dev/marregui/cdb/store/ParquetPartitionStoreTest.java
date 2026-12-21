@@ -390,7 +390,7 @@ class ParquetPartitionStoreTest {
                 assertThat(parquet.file()).exists();
                 try (TableWriter w = to.writer("all", WAIT_MILLIS)) {
                     final ParquetPartition wrongColumns = new ParquetPartition(parquet.lowerBoundMicros(),
-                            parquet.file(), parquet.rows(), parquet.minTimestampMicros(), parquet.maxTimestampMicros(),
+                            parquet.file(), parquet.rows(), parquet.minTimestamp(), parquet.maxTimestamp(),
                             parquet.columns() - 1);
                     assertThatThrownBy(() -> w.importDetachedParquet(wrongColumns, ParquetPartition.Origin.IMPORTED))
                             .isInstanceOf(CdbException.class);

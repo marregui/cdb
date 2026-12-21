@@ -59,6 +59,21 @@ class SignaturesTest {
     private record Case(List<CdbType> args, CdbType type) {
     }
 
+    /// Each timestamp signature keeps its result type or propagates the nanosecond argument where appropriate.
+    @Test
+    void nanosecondTimestampSignatures() {
+        for (final Map.Entry<String, Case> entry : SCALARS.entrySet()) {
+            final Case signature = entry.getValue();
+            if (signature.args().contains(TIMESTAMP)) {
+                final List<CdbType> args = signature.args().stream()
+                        .map(type -> type == TIMESTAMP ? CdbType.TIMESTAMP_NS : type).toList();
+                final CdbType result = signature.type() == TIMESTAMP ? CdbType.TIMESTAMP_NS : signature.type();
+                assertThat(Signatures.returnType(entry.getKey(), args)).as(entry.getKey()).isEqualTo(result);
+            }
+        }
+        assertThat(Signatures.returnType("now", List.of())).isEqualTo(TIMESTAMP);
+    }
+
     /// Each corpus function has a type: by signature, as a window value, as a table function's fields, or, for
     /// `timestamp`, as the DDL type it names.
     @Test

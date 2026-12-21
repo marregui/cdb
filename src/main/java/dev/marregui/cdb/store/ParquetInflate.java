@@ -62,7 +62,7 @@ final class ParquetInflate {
                 switch (types[c]) {
                     // null makes the switch one the compiler checks for every type
                     case null -> throw new IllegalStateException("refuse column without a type [column=" + c + ']');
-                    case LONG, TIMESTAMP -> data[c].putLong(rows.longValue(c));
+                    case LONG, TIMESTAMP, TIMESTAMP_NS -> data[c].putLong(rows.longValue(c));
                     case DOUBLE -> data[c].putLong(Double.doubleToRawLongBits(rows.doubleValue(c)));
                     case BOOLEAN -> data[c].putByte(rows.booleanValue(c) ? (byte) 1 : (byte) 0);
                     case SYMBOL -> data[c].putInt(symbols.get(c).intern(rows.textValue(c)));

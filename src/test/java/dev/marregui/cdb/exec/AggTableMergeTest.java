@@ -211,7 +211,7 @@ class AggTableMergeTest {
 
     private static Object cell(final Vector v) {
         return switch (v.type) {
-            case LONG, TIMESTAMP -> v.getLong(0);
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> v.getLong(0);
             case DOUBLE -> Double.doubleToRawLongBits(v.getDouble(0));
             case BOOLEAN -> v.getBoolean(0);
             case SYMBOL, VARCHAR, JSON -> String.valueOf(v.textAt(0));

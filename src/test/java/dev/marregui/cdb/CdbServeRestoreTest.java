@@ -248,7 +248,7 @@ class CdbServeRestoreTest {
                 cells.add(result.isNull(row, column) ? "null" : switch (result.type(column)) {
                     case BOOLEAN -> String.valueOf(result.getBoolean(row, column));
                     case DOUBLE -> String.valueOf(result.getDouble(row, column));
-                    case LONG, TIMESTAMP -> String.valueOf(result.getLong(row, column));
+                    case LONG, TIMESTAMP, TIMESTAMP_NS -> String.valueOf(result.getLong(row, column));
                     case SYMBOL, VARCHAR, JSON -> result.getText(row, column);
                 });
             }

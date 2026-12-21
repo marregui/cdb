@@ -29,6 +29,8 @@ final class SqlRows {
                         case LONG -> String.valueOf(result.getLong(row, column));
                         case DOUBLE -> String.valueOf(result.getDouble(row, column));
                         case TIMESTAMP -> Instant.EPOCH.plus(result.getLong(row, column), ChronoUnit.MICROS).toString();
+                        case TIMESTAMP_NS ->
+                                Instant.EPOCH.plus(result.getLong(row, column), ChronoUnit.NANOS).toString();
                         case SYMBOL, VARCHAR, JSON -> result.getText(row, column);
                     });
                 }

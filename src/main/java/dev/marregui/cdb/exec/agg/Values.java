@@ -34,7 +34,7 @@ public final class Values {
     /** Values {@code a} and {@code b} of {@code v} compared: NULLs first, then ascending; BOOLEAN false first. */
     public static int compare(final Vector v, final int a, final int b) {
         return switch (v.type) {
-            case LONG, TIMESTAMP -> Long.compare(v.getLong(a), v.getLong(b));
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> Long.compare(v.getLong(a), v.getLong(b));
             case DOUBLE -> compareDoubles(v.getDouble(a), v.getDouble(b));
             case BOOLEAN -> Boolean.compare(v.getBoolean(a), v.getBoolean(b));
             case SYMBOL, VARCHAR, JSON -> compareTexts(v, a, b);
@@ -72,7 +72,7 @@ public final class Values {
     /** True when values {@code a} and {@code b} of {@code v} are equal as {@link #sameAs} decides it. */
     public static boolean equal(final Vector v, final int a, final int b) {
         return switch (v.type) {
-            case LONG, TIMESTAMP -> v.getLong(a) == v.getLong(b);
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> v.getLong(a) == v.getLong(b);
             case DOUBLE -> sameDouble(v.getDouble(a), v.getDouble(b));
             case BOOLEAN -> v.getBoolean(a) == v.getBoolean(b);
             case SYMBOL, VARCHAR, JSON -> sameText(v, a, v, b);
@@ -119,7 +119,7 @@ public final class Values {
     /** The hash of value {@code row}; equal values (the NULLs of a type among them) hash alike. */
     public static int hash(final Vector v, final int row) {
         return switch (v.type) {
-            case LONG, TIMESTAMP -> Long.hashCode(v.getLong(row));
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> Long.hashCode(v.getLong(row));
             case DOUBLE -> Double.hashCode(v.getDouble(row));
             case BOOLEAN -> Boolean.hashCode(v.getBoolean(row));
             case SYMBOL, VARCHAR, JSON -> v.isNull(row) ? 0 : v.textHash(row);
@@ -136,7 +136,7 @@ public final class Values {
     /** True when value {@code index} equals value {@code row} of {@code source}, of this type; NULL equals NULL. */
     public boolean sameAs(final int index, final Vector source, final int row) {
         return switch (type) {
-            case LONG, TIMESTAMP -> longValues[index] == source.getLong(row);
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> longValues[index] == source.getLong(row);
             case DOUBLE -> sameDouble(doubleValues[index], source.getDouble(row));
             case BOOLEAN -> booleanValues[index] == source.getBoolean(row);
             case SYMBOL, VARCHAR, JSON -> sameText(textValues[index], source, row);
@@ -149,7 +149,7 @@ public final class Values {
      */
     public boolean sameAs(final int index, final Values source, final int sourceIndex) {
         return switch (type) {
-            case LONG, TIMESTAMP -> longValues[index] == source.longValues[sourceIndex];
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> longValues[index] == source.longValues[sourceIndex];
             case DOUBLE -> sameDouble(doubleValues[index], source.doubleValues[sourceIndex]);
             case BOOLEAN -> booleanValues[index] == source.booleanValues[sourceIndex];
             case SYMBOL, VARCHAR, JSON -> sameText(textValues[index], source.textValues[sourceIndex]);
@@ -159,7 +159,7 @@ public final class Values {
     /** Sets value {@code index}, below the size last ensured, to value {@code row} of {@code source}, of this type. */
     public void set(final int index, final Vector source, final int row) {
         switch (type) {
-            case LONG, TIMESTAMP -> longValues[index] = source.getLong(row);
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> longValues[index] = source.getLong(row);
             case DOUBLE -> doubleValues[index] = source.getDouble(row);
             case BOOLEAN -> booleanValues[index] = source.getBoolean(row);
             // a String of its own, as the page's backing may be bytes it does not keep
@@ -173,7 +173,7 @@ public final class Values {
      */
     public void set(final int index, final Values source, final int sourceIndex) {
         switch (type) {
-            case LONG, TIMESTAMP -> longValues[index] = source.longValues[sourceIndex];
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> longValues[index] = source.longValues[sourceIndex];
             case DOUBLE -> doubleValues[index] = source.doubleValues[sourceIndex];
             case BOOLEAN -> booleanValues[index] = source.booleanValues[sourceIndex];
             case SYMBOL, VARCHAR, JSON -> textValues[index] = source.textValues[sourceIndex];
@@ -187,7 +187,7 @@ public final class Values {
     /** Writes value {@code index} to value {@code row} of {@code out}, a vector of this type. */
     public void write(final int index, final Vector out, final int row) {
         switch (type) {
-            case LONG, TIMESTAMP -> out.setLong(row, longValues[index]);
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> out.setLong(row, longValues[index]);
             case DOUBLE -> out.setDouble(row, doubleValues[index]);
             case BOOLEAN -> out.setBoolean(row, booleanValues[index]);
             case SYMBOL, VARCHAR, JSON -> out.setText(row, textValues[index]);
@@ -205,7 +205,7 @@ public final class Values {
 
     private void allocate(final int newCapacity) {
         switch (type) {
-            case LONG, TIMESTAMP -> longValues = longValues == null
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> longValues = longValues == null
                     ? new long[newCapacity]
                     : Arrays.copyOf(longValues, newCapacity);
             case DOUBLE -> doubleValues = doubleValues == null

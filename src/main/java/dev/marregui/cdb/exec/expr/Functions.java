@@ -81,11 +81,12 @@ public final class Functions {
 
     /**
      * True when neither a constant {@code call} takes nor a row can make it fail where its arguments do not: a
-     * function whose evaluation has no failing path (arithmetic gives NULL or NaN for a zero divisor and wraps, a
-     * conversion gives NULL for a value it cannot read), a LIKE or ILIKE whose pattern is a row's or a constant that
-     * compiles, a {@code dateadd} of a constant unit it takes. A call typed JSON is not, as text that is no JSON fails
-     * there; nor is a comparison, a {@code between} or an {@code in}, whose operands meet through a conversion that can
-     * fail unless they are of one kind, which the caller decides from their types.
+     * function whose evaluation has no failing path (arithmetic gives NULL or NaN for a zero divisor; on overflow,
+     * LONG and TIMESTAMP arithmetic wraps and TIMESTAMP_NS {@code +}, {@code -} and {@code dateadd} give NULL, ADR
+     * 0020; a conversion gives NULL for a value it cannot read), a LIKE or ILIKE whose pattern is a row's or a constant
+     * that compiles, a {@code dateadd} of a constant unit it takes. A call typed JSON is not, as text that is no JSON
+     * fails there; nor is a comparison, a {@code between} or an {@code in}, whose operands meet through a conversion
+     * that can fail unless they are of one kind, which the caller decides from their types.
      */
     public static boolean cannotFail(final Bound.Call call) {
         final List<Bound> args = call.args();
@@ -94,8 +95,10 @@ public final class Functions {
                     && (!(args.get(1) instanceof Bound.Constant(final Object value, final CdbType _)) || value == null
                             || Like.compiles(value.toString()));
             case "dateadd" -> args.size() == 3
+                    && call.type() != CdbType.TIMESTAMP_NS
                     && args.getFirst() instanceof Bound.Constant(final Object value, final CdbType _)
                     && value instanceof final String unit && TimeFns.isUnit(unit, TimeFns.DATEADD_UNITS);
+            case "cast" -> !(call.type() == CdbType.TIMESTAMP_NS && args.getFirst().type() == CdbType.TIMESTAMP);
             default -> {
                 final ScalarFunctions.Definition definition = ScalarFunctions.get(call.function());
                 yield definition == null ? CANNOT_FAIL.contains(call.function()) : definition.cannotFail();
@@ -213,7 +216,7 @@ public final class Functions {
             return page -> v;
         }
         switch (k.type()) {
-            case LONG, TIMESTAMP -> v.setLong(0, (Long) value);
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> v.setLong(0, (Long) value);
             case DOUBLE -> v.setDouble(0, (Double) value);
             case BOOLEAN -> v.setBoolean(0, (Boolean) value);
             case SYMBOL, VARCHAR, JSON -> v.setText(0, (String) value);

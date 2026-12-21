@@ -414,7 +414,8 @@ final class ScanCursor implements Cursor {
     ) {
         final int column = columns[term.column()];
         return switch (types[term.column()]) {
-            case LONG, TIMESTAMP -> p.refineLong(column, from, n, sel, count, term.op(), term.longValue());
+            case LONG, TIMESTAMP, TIMESTAMP_NS ->
+                    p.refineLong(column, from, n, sel, count, term.op(), term.longValue());
             case DOUBLE -> p.refineDouble(column, from, n, sel, count, term.op(), term.doubleValue());
             case SYMBOL, VARCHAR, JSON -> p.refineText(column, from, n, sel, count, term.op(), term.textValue());
             case BOOLEAN -> PartitionReader.keepAll(sel, n, count);

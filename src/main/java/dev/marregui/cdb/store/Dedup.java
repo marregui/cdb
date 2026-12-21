@@ -158,7 +158,7 @@ final class Dedup {
         long h = 1L;
         for (final int c : keyColumns) {
             final long v = switch (block.types[c]) {
-                case LONG, TIMESTAMP -> block.getLong(c, row);
+                case LONG, TIMESTAMP, TIMESTAMP_NS -> block.getLong(c, row);
                 case DOUBLE -> Double.doubleToLongBits(block.getDouble(c, row));
                 case BOOLEAN -> block.getBoolean(c, row) ? 1L : 0L;
                 case SYMBOL, VARCHAR, JSON -> block.textHash(c, row);
@@ -172,7 +172,7 @@ final class Dedup {
         for (final int c : keyColumns) {
             final CdbType type = block.types[c];
             final boolean same = switch (type) {
-                case LONG, TIMESTAMP -> block.getLong(c, a) == block.getLong(c, b);
+                case LONG, TIMESTAMP, TIMESTAMP_NS -> block.getLong(c, a) == block.getLong(c, b);
                 case DOUBLE -> Double.doubleToLongBits(block.getDouble(c, a))
                         == Double.doubleToLongBits(block.getDouble(c, b));
                 case BOOLEAN -> block.getBoolean(c, a) == block.getBoolean(c, b);

@@ -15,6 +15,7 @@ import java.util.regex.Pattern;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.json.JsonSchema;
 import dev.marregui.cdb.sql.Ast;
 import dev.marregui.cdb.store.ColumnDef;
@@ -59,6 +60,7 @@ final class Ddl {
             case "DOUBLE", "FLOAT", "FLOAT8", "FLOAT4", "REAL" -> CdbType.DOUBLE;
             case "BOOLEAN", "BOOL" -> CdbType.BOOLEAN;
             case "TIMESTAMP", "TIMESTAMPTZ", "DATE" -> CdbType.TIMESTAMP;
+            case "TIMESTAMP_NS" -> CdbType.TIMESTAMP_NS;
             case "SYMBOL" -> CdbType.SYMBOL;
             case "VARCHAR", "STRING", "CHAR" -> CdbType.VARCHAR;
             case "JSON" -> CdbType.JSON;
@@ -74,7 +76,7 @@ final class Ddl {
     }
 
     /**
-     * The definition {@code create} declares: the designated timestamp must be a TIMESTAMP column, a partitioned table
+     * The definition {@code create} declares: the designated timestamp must be a timestamp column, a partitioned table
      * must have one, and the dedup keys must name columns and include it.
      */
     static Plan.CreateTable createTable(final Ast.CreateTable create, final Function<String, TableDef> tables) {
@@ -94,7 +96,7 @@ final class Ddl {
         int timestamp = -1;
         if (create.timestamp() != null) {
             timestamp = draft.columnIndex(create.timestamp());
-            if (timestamp < 0 || columns.get(timestamp).type() != CdbType.TIMESTAMP) {
+            if (timestamp < 0 || !columns.get(timestamp).type().isTimestamp()) {
                 throw new CdbException("cannot designate non-timestamp column [column=" + create.timestamp() + ']',
                         pos);
             }
@@ -376,9 +378,17 @@ final class Ddl {
                     pos);
         }
         final long[] range = {Long.MIN_VALUE, Long.MAX_VALUE};
-        if (!timeRange(where, ts, nowMicros, range)) {
+        final CdbType type = def.columns().get(ts).type();
+        if (!timeRange(where, ts, type, nowMicros, range)) {
             throw new CdbException("cannot drop partitions by a condition other than a time range [table="
                     + def.name() + ']', pos);
+        }
+        if (type == CdbType.TIMESTAMP_NS) {
+            // DROP requires containment of the whole partition, including its exclusive upper edge.
+            range[0] = range[0] == Long.MIN_VALUE ? Long.MIN_VALUE
+                    : Math.ceilDiv(range[0], Timestamps.NANOS_PER_MICRO);
+            range[1] = range[1] == Long.MAX_VALUE ? Long.MAX_VALUE
+                    : Timestamps.microsFloor(range[1]);
         }
         return new Plan.DropPartitions(def.name(), new long[] {range[0]}, new long[] {range[1]});
     }
@@ -445,40 +455,52 @@ final class Ddl {
      * {@code range} narrowed by {@code where} through {@link Pruning#narrow}, true when every top-level AND term is one
      * it narrows by exactly: a bound on column {@code ts} by a value known at plan time.
      */
-    private static boolean timeRange(final Bound where, final int ts, final long nowMicros, final long[] range) {
+    private static boolean timeRange(
+            final Bound where,
+            final int ts,
+            final CdbType type,
+            final long nowMicros,
+            final long[] range
+    ) {
         if (!(where instanceof Bound.Call(final String function, final List<Bound> args, final CdbType _))) {
             return false;
         }
         if ("and".equals(function)) {
             for (final Bound a : args) {
-                if (!timeRange(a, ts, nowMicros, range)) {
+                if (!timeRange(a, ts, type, nowMicros, range)) {
                     return false;
                 }
             }
             return true;
         }
         if ("between".equals(function)) {
-            if (!Pruning.isColumn(args.getFirst(), ts) || Pruning.fold(args.get(1), nowMicros) == null
-                    || Pruning.fold(args.get(2), nowMicros) == null) {
+            if (!Pruning.isColumn(args.getFirst(), ts) || Pruning.longValue(type, args.get(1), nowMicros) == null
+                    || Pruning.longValue(type, args.get(2), nowMicros) == null) {
                 return false;
             }
         } else if (Signatures.isComparison(function) && !"!=".equals(function)) {
-            final Long right = Pruning.fold(args.getLast(), nowMicros);
-            final Long left = Pruning.fold(args.getFirst(), nowMicros);
+            final Long right = Pruning.longValue(type, args.getLast(), nowMicros);
+            final Long left = Pruning.longValue(type, args.getFirst(), nowMicros);
             final boolean columnLeft = Pruning.isColumn(args.getFirst(), ts) && right != null;
             if (!columnLeft && !(Pruning.isColumn(args.getLast(), ts) && left != null)) {
                 return false;
             }
             final String op = columnLeft ? function : Pruning.flip(function);
+            if (type == CdbType.TIMESTAMP_NS && "<".equals(op)
+                    && (columnLeft ? right : left) == Long.MAX_VALUE) {
+                // MAX means unbounded to Pruning. MAX - 1 has the same microsecond floor as the finite MAX.
+                range[1] = Math.min(range[1], Long.MAX_VALUE - 1);
+                return true;
+            }
             if (">".equals(op) && (columnLeft ? right : left) == Long.MAX_VALUE) {
-                // nothing is later than the last instant; narrow's value + 1 would wrap to the open start
+                // nothing is later than the last instant; the open upper bound includes the last instant
                 range[0] = Long.MAX_VALUE;
                 return true;
             }
         } else {
             return false;
         }
-        Pruning.narrow(range, where, ts, nowMicros);
+        Pruning.narrow(range, where, ts, type, nowMicros);
         return true;
     }
 

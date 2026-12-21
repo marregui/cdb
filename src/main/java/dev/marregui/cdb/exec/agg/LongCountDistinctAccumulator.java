@@ -29,7 +29,7 @@ final class LongCountDistinctAccumulator implements Accumulator {
     @Override
     public void add(final int group, final Vector value, final int row) {
         switch (value.type) {
-            case LONG, TIMESTAMP -> {
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> {
                 final long v = value.getLong(row);
                 if (v != Vector.NULL_LONG) {
                     insert(group, v);
@@ -48,7 +48,7 @@ final class LongCountDistinctAccumulator implements Accumulator {
 
     @Override
     public void addAll(final int[] groupOfRow, final Vector value, final int rows) {
-        if (value.type == CdbType.LONG || value.type == CdbType.TIMESTAMP) {
+        if (value.type == CdbType.LONG || value.type.isTimestamp()) {
             for (int i = 0; i < rows; i++) {
                 final long v = value.getLong(i);
                 if (v != Vector.NULL_LONG) {

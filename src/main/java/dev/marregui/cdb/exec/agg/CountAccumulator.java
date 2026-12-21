@@ -44,7 +44,7 @@ final class CountAccumulator implements Accumulator {
         }
         long n = 0;
         switch (value.type) {
-            case LONG, TIMESTAMP -> {
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> {
                 for (int i = from; i < to; i++) {
                     if (value.getLong(i) != Vector.NULL_LONG) {
                         n++;

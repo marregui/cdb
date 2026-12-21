@@ -20,6 +20,7 @@ import org.jetbrains.annotations.TestOnly;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Timestamps;
 
 /**
  * cdb's types on the PostgreSQL wire: each {@link CdbType}'s OID and its text and binary value encodings, as QuestDB's
@@ -67,7 +68,7 @@ final class PgTypes {
             case BOOLEAN -> BOOL;
             case LONG -> INT8;
             case DOUBLE -> FLOAT8;
-            case TIMESTAMP -> TIMESTAMP;
+            case TIMESTAMP, TIMESTAMP_NS -> TIMESTAMP;
             case SYMBOL, VARCHAR -> VARCHAR;
             case JSON -> JSON;
         };
@@ -77,7 +78,7 @@ final class PgTypes {
     static short size(final CdbType type) {
         return switch (type) {
             case BOOLEAN -> 1;
-            case LONG, DOUBLE, TIMESTAMP -> 8;
+            case LONG, DOUBLE, TIMESTAMP, TIMESTAMP_NS -> 8;
             case SYMBOL, VARCHAR, JSON -> -1;
         };
     }
@@ -103,6 +104,8 @@ final class PgTypes {
                 // StringBuilder.append(double) writes what Double.toString does
                 case DOUBLE -> out.text(out.scratch().append(result.getDouble(row, column)));
                 case TIMESTAMP -> out.text(timestampText(out.scratch(), result.getLong(row, column)));
+                case TIMESTAMP_NS ->
+                        out.text(JsonWriter.dateTimeNanos(out.scratch(), result.getLong(row, column), ' '));
                 case SYMBOL, VARCHAR, JSON -> out.text(result.getText(row, column));
             };
         }
@@ -111,6 +114,8 @@ final class PgTypes {
             case LONG -> out.int32(Long.BYTES).int64(result.getLong(row, column));
             case DOUBLE -> out.int32(Double.BYTES).float8(result.getDouble(row, column));
             case TIMESTAMP -> out.int32(Long.BYTES).int64(result.getLong(row, column) - PG_EPOCH_MICROS);
+            case TIMESTAMP_NS -> out.int32(Long.BYTES)
+                    .int64(Math.floorDiv(result.getLong(row, column), Timestamps.NANOS_PER_MICRO) - PG_EPOCH_MICROS);
             case SYMBOL, VARCHAR, JSON -> out.text(result.getText(row, column));
         };
     }
@@ -127,6 +132,8 @@ final class PgTypes {
             // PostgreSQL spells the non-finite values Infinity and -Infinity, as Java does; NaN is cdb's NULL
             case DOUBLE -> Double.toString(result.getDouble(row, column));
             case TIMESTAMP -> timestampText(result.getLong(row, column));
+            case TIMESTAMP_NS -> JsonWriter.dateTimeNanos(new StringBuilder(), result.getLong(row, column), ' ')
+                    .toString();
             case SYMBOL, VARCHAR, JSON -> result.getText(row, column);
         };
         return text.getBytes(StandardCharsets.UTF_8);
@@ -144,6 +151,9 @@ final class PgTypes {
             case DOUBLE -> ByteBuffer.allocate(Double.BYTES).putDouble(result.getDouble(row, column)).array();
             case TIMESTAMP -> ByteBuffer.allocate(Long.BYTES)
                     .putLong(result.getLong(row, column) - PG_EPOCH_MICROS).array();
+            case TIMESTAMP_NS -> ByteBuffer.allocate(Long.BYTES)
+                    .putLong(Math.floorDiv(result.getLong(row, column), Timestamps.NANOS_PER_MICRO) - PG_EPOCH_MICROS)
+                    .array();
             case SYMBOL, VARCHAR, JSON -> result.getText(row, column).getBytes(StandardCharsets.UTF_8);
         };
     }
@@ -171,9 +181,9 @@ final class PgTypes {
     /**
      * The SQL literal cdb parses in place of a parameter of type {@code oid} sent as {@code value} in {@code format}
      * (0 text, 1 binary). SQL NULL and floating-point NaN become {@code (null)}, the spelling the arrow grammar
-     * distinguishes from JSON {@code null}. Timestamps become quoted UTC ISO text. Negative numbers are grouped
-     * so a preceding minus cannot start a comment. Text is quoted and embedded quotes are doubled. An unspecified
-     * text parameter that matches the timestamp pattern is read as a timestamp.
+     * distinguishes from JSON {@code null}. Typed timestamps keep their type and microsecond value. Negative numbers
+     * are grouped so a preceding minus cannot start a comment. Text is quoted and embedded quotes are doubled.
+     * An unspecified text parameter that matches the timestamp pattern is read as a timestamp.
      */
     static String literal(final int oid, final int format, final byte[] value) {
         if (value == null) {
@@ -188,7 +198,7 @@ final class PgTypes {
                 case INT2, INT4, INT8, OID -> number(Long.toString(Long.parseLong(text.strip())));
                 case FLOAT4, FLOAT8, NUMERIC -> decimal(text.strip());
                 case BOOL -> bool(text.strip());
-                case TIMESTAMP, TIMESTAMPTZ, DATE -> timestamp(parseTimestamp(text));
+                case TIMESTAMP, TIMESTAMPTZ, DATE -> typedTimestamp(parseTimestamp(text));
                 case UNSPECIFIED -> TIMESTAMP_TEXT.matcher(text.strip()).matches()
                         ? timestamp(parseTimestamp(text)) : quoted(text);
                 default -> quoted(text);
@@ -204,7 +214,7 @@ final class PgTypes {
             case INT2, INT4, INT8, OID -> "0";
             case FLOAT4, FLOAT8, NUMERIC -> "0.0";
             case BOOL -> "false";
-            case TIMESTAMP, TIMESTAMPTZ, DATE -> timestamp(0);
+            case TIMESTAMP, TIMESTAMPTZ, DATE -> typedTimestamp(0);
             case TEXT, VARCHAR, BPCHAR, NAME, UUID_OID, JSON -> "''";
             default -> "null";
         };
@@ -215,21 +225,37 @@ final class PgTypes {
         return '\'' + dateTime(micros).format(ISO_MICROS) + '\'';
     }
 
+    private static String typedTimestamp(final long micros) {
+        return "(" + micros + ")::TIMESTAMP";
+    }
+
     /** Microseconds since the epoch of PostgreSQL timestamp text; no zone is UTC. */
     static long parseTimestamp(final String text) {
+        return parseTimestampValue(text).micros();
+    }
+
+    static long parseTimestampNanos(final String text) {
+        final long nanos = parseTimestampValue(text).nanos();
+        if (nanos == Long.MIN_VALUE) {
+            throw new CdbException("timestamp out of nanosecond range [value=" + text + ']', -1);
+        }
+        return nanos;
+    }
+
+    static TimestampValue parseTimestampValue(final String text) {
         final Matcher m = TIMESTAMP_TEXT.matcher(text.strip());
         if (!m.matches()) {
             throw new CdbException("invalid timestamp parameter [value=" + text + ']', -1);
         }
         try {
-            return micros(m);
+            return timestampValue(m);
         } catch (final DateTimeException e) {
             throw new CdbException("invalid timestamp parameter [value=" + text + ", error=" + e.getMessage() + ']',
                     -1);
         }
     }
 
-    private static long micros(final Matcher m) {
+    private static TimestampValue timestampValue(final Matcher m) {
         final LocalDate date = LocalDate.of(Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)),
                 Integer.parseInt(m.group(3)));
         final LocalTime time = m.group(4) == null ? LocalTime.MIDNIGHT : LocalTime.of(Integer.parseInt(m.group(4)),
@@ -237,7 +263,13 @@ final class PgTypes {
                 m.group(7) == null ? 0 : Integer.parseInt((m.group(7) + "00000000").substring(0, 9)));
         final ZoneOffset zone = m.group(8) == null ? ZoneOffset.UTC : offset(m.group(8));
         final long seconds = LocalDateTime.of(date, time).toEpochSecond(zone);
-        return seconds * MICROS_PER_SECOND + time.getNano() / 1_000;
+        final long micros = seconds * MICROS_PER_SECOND + Math.floorDiv(time.getNano(), Timestamps.NANOS_PER_MICRO);
+        final long nanos = Timestamps.nanosOrNull(micros, Math.floorMod(time.getNano(), Timestamps.NANOS_PER_MICRO));
+        return new TimestampValue(micros, nanos);
+    }
+
+    /** A parsed instant in both units. NANOS may be outside the representable range. */
+    record TimestampValue(long micros, long nanos) {
     }
 
     private static String binaryLiteral(final int oid, final byte[] value) {
@@ -249,8 +281,8 @@ final class PgTypes {
             case FLOAT4 -> decimal(Float.toString(fixed(buffer, Float.BYTES, oid).getFloat()));
             case FLOAT8 -> decimal(Double.toString(fixed(buffer, Double.BYTES, oid).getDouble()));
             case BOOL -> fixed(buffer, 1, oid).get() != 0 ? "true" : "false";
-            case TIMESTAMP, TIMESTAMPTZ -> timestamp(fixed(buffer, Long.BYTES, oid).getLong() + PG_EPOCH_MICROS);
-            case DATE -> timestamp((fixed(buffer, Integer.BYTES, oid).getInt() + PG_EPOCH_DAYS) * 86_400L
+            case TIMESTAMP, TIMESTAMPTZ -> typedTimestamp(fixed(buffer, Long.BYTES, oid).getLong() + PG_EPOCH_MICROS);
+            case DATE -> typedTimestamp((fixed(buffer, Integer.BYTES, oid).getInt() + PG_EPOCH_DAYS) * 86_400L
                     * MICROS_PER_SECOND);
             case UUID_OID -> {
                 final ByteBuffer uuid = fixed(buffer, 2 * Long.BYTES, oid);

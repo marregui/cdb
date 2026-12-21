@@ -332,7 +332,8 @@ final class UpdateRunner {
             indexes[c] = c;
             fields.add(new Field(columns.get(c).name(), columns.get(c).type()));
         }
-        return new Plan.Scan(table, indexes, Long.MIN_VALUE, Long.MAX_VALUE, List.of(), false, fields);
+        return new Plan.Scan(table, indexes, Long.MIN_VALUE, Long.MAX_VALUE, List.of(), false, fields,
+                def.hasNanosecondTimestamp());
     }
 
     /** One compiled value per column of the table, null for a column the update leaves as it is. */
@@ -375,7 +376,7 @@ final class UpdateRunner {
     }
 
     private static boolean numeric(final CdbType type) {
-        return type == CdbType.LONG || type == CdbType.TIMESTAMP || type == CdbType.DOUBLE;
+        return type == CdbType.LONG || type.isTimestamp() || type == CdbType.DOUBLE;
     }
 
     /** Copies an unchanged row value. JSON already in the snapshot may predate a schema pending for new writes. */
@@ -401,7 +402,8 @@ final class UpdateRunner {
             return;
         }
         switch (type) {
-            case LONG, TIMESTAMP -> writer.putLong(column, v.type == CdbType.DOUBLE ? (long) v.getDouble(row)
+            case LONG, TIMESTAMP, TIMESTAMP_NS ->
+                    writer.putLong(column, v.type == CdbType.DOUBLE ? (long) v.getDouble(row)
                     : v.getLong(row));
             case DOUBLE -> writer.putDouble(column, v.type == CdbType.DOUBLE ? v.getDouble(row)
                     : (double) v.getLong(row));

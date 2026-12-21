@@ -83,7 +83,7 @@ final class AggKeys {
         }
         groupByKey = columns.length == 1 && symbolKeys[0] != null ? new int[INITIAL_GROUPS] : null;
         bucketSymbol = cacheBuckets && columns.length == 2 && symbolKeys[1] != null
-                && (types.get(0) == CdbType.LONG || types.get(0) == CdbType.TIMESTAMP);
+                && (types.get(0) == CdbType.LONG || types.get(0).isTimestamp());
     }
 
     /** The slots of the cache of a first-key value's groups, of a LONG or TIMESTAMP then SYMBOL key: 0 until used. */

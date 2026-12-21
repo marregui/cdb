@@ -43,6 +43,7 @@ import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.sql.Ast;
 import dev.marregui.cdb.sql.Parser;
+import dev.marregui.cdb.store.IngestKind;
 import dev.marregui.cdb.store.Store;
 
 /**
@@ -588,8 +589,11 @@ public final class CdbServer implements AutoCloseable {
         final Precision precision;
         final String durable;
         final String create;
+        final IngestKind kind;
         try {
-            precision = Precision.of(parameter(exchange, "precision"));
+            final String requestedPrecision = parameter(exchange, "precision");
+            precision = Precision.of(requestedPrecision);
+            kind = requestedPrecision != null && precision == Precision.NANOS ? IngestKind.ILP_NANOS : IngestKind.ILP;
             durable = flag(exchange, "durable");
             create = flag(exchange, "create");
         } catch (final CdbException | IllegalArgumentException e) {
@@ -600,7 +604,7 @@ public final class CdbServer implements AutoCloseable {
         // (partitioning, TTL) makes it again rather than have the line protocol make it by day with no TTL
         receive("false".equals(create) ? backend : null, commits, bodies, budget, bounds, exchange,
                 (bytes, length, out, nowMicros) -> IlpParser.parse(bytes, length, out, precision, nowMicros),
-                "true".equals(durable));
+                "true".equals(durable), kind);
     }
 
     /**
@@ -667,7 +671,7 @@ public final class CdbServer implements AutoCloseable {
         // one array
         receive("false".equals(create) ? backend : null, commits, null, budget, bounds, exchange,
                 (bytes, length, out, nowMicros) -> lines.parse(bytes[0], length, out, nowMicros),
-                "true".equals(durable));
+                "true".equals(durable), IngestKind.JSON);
     }
 
     // the table with a JSON column for documents, partitioned by day as the appender makes one, when create; the
@@ -727,7 +731,8 @@ public final class CdbServer implements AutoCloseable {
             final Bounds bounds,
             final HttpExchange exchange,
             final BodyParser parser,
-            final boolean durable
+            final boolean durable,
+            final IngestKind kind
     ) throws IOException {
         final long declared = declaredLength(exchange);
         // the buffers the body is read into, as many as its declared length needs, or those of the longest pooled body
@@ -747,7 +752,7 @@ public final class CdbServer implements AutoCloseable {
                 return;
             }
             try {
-                write(existing, commits, exchange, pooled, parser, durable);
+                write(existing, commits, exchange, pooled, parser, durable, kind);
             } finally {
                 budget.release(share);
             }
@@ -797,7 +802,8 @@ public final class CdbServer implements AutoCloseable {
             final HttpExchange exchange,
             final byte[][] pooled,
             final BodyParser parser,
-            final boolean durable
+            final boolean durable,
+            final IngestKind kind
     ) throws IOException {
         final InputStream input = exchange.getRequestBody();
         final byte[][] bytes;
@@ -833,7 +839,7 @@ public final class CdbServer implements AutoCloseable {
         final long nowMicros = nowMicros();
         final int rows;
         try {
-            final CommitQueue.Body batches = new CommitQueue.Body();
+            final CommitQueue.Body batches = new CommitQueue.Body(kind);
             rows = parser.parse(bytes, length, batches, nowMicros);
             if (existing != null) {
                 for (final String table : batches.tables()) {

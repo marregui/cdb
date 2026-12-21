@@ -113,6 +113,9 @@ final class Binder {
             if (to == CdbType.TIMESTAMP && value instanceof final String s) {
                 return new Bound.Constant(Times.parse(s, pos), CdbType.TIMESTAMP);
             }
+            if (to == CdbType.TIMESTAMP_NS && value instanceof final String s) {
+                return new Bound.Constant(Times.parseNanos(s, pos), CdbType.TIMESTAMP_NS);
+            }
         }
         if (b.type() == to) {
             return b;
@@ -127,14 +130,18 @@ final class Binder {
      */
     static Bound call(final String function, final List<Bound> args, final int pos) {
         CdbType first = null;
-        boolean timestamp = false;
+        CdbType timestamp = null;
+        boolean hasDouble = false;
         for (final Bound a : args) {
             if (first == null) {
                 first = a.type();
             }
-            timestamp |= a.type() == CdbType.TIMESTAMP;
+            if (a.type() == CdbType.TIMESTAMP_NS || timestamp == null && a.type() == CdbType.TIMESTAMP) {
+                timestamp = a.type();
+            }
+            hasDouble |= a.type() == CdbType.DOUBLE;
         }
-        final boolean coerce = timestamp && (Signatures.isComparison(function) || "between".equals(function)
+        final boolean coerce = timestamp != null && (Signatures.isComparison(function) || "between".equals(function)
                 || "in".equals(function) || "not_in".equals(function));
         // A constructor preserves each argument's type. A bare NULL must stay nullable even next to BOOLEAN.
         final boolean constructor = "json_array".equals(function) || "json_object".equals(function)
@@ -143,13 +150,19 @@ final class Binder {
         final List<Bound> out = new ArrayList<>(args.size());
         for (final Bound a : args) {
             final Bound t = typed(a, nullType);
-            out.add(coerce ? toTimestamp(t, pos) : t);
+            if (coerce && timestamp == CdbType.TIMESTAMP) {
+                out.add(toTimestamp(t, pos));
+            } else if (coerce && !hasDouble && t instanceof Bound.Constant(final String s, final CdbType _)) {
+                out.add(new Bound.Constant(Times.comparisonNanos(s, pos), CdbType.TIMESTAMP_NS));
+            } else {
+                out.add(t);
+            }
         }
         final boolean listed = "in".equals(function) || "not_in".equals(function);
-        if (!timestamp && (Signatures.isComparison(function) || listed || "between".equals(function))) {
+        if (timestamp == null && (Signatures.isComparison(function) || listed || "between".equals(function))) {
             jsonValues(out, pos);
         }
-        if (Signatures.isComparison(function) || listed) {
+        if (timestamp != CdbType.TIMESTAMP_NS && (Signatures.isComparison(function) || listed)) {
             textsAsNumbers(function, out, pos);
         }
         return new Bound.Call(function, List.copyOf(out), type(function, out, pos));
@@ -353,14 +366,18 @@ final class Binder {
             args.add(bind(a));
         }
         final int ts = timestampArg(c.name(), args.size());
+        final boolean mixedNanoDiff = "datediff".equals(c.name()) && args.size() == 3
+                && (args.get(1).type() == CdbType.TIMESTAMP_NS || args.get(2).type() == CdbType.TIMESTAMP_NS);
         if (ts >= 0 && ts < args.size()) {
-            args.set(ts, toTimestamp(args.get(ts), c.pos()));
+            args.set(ts, mixedNanoDiff ? timestampNanosLiteral(args.get(ts), c.pos())
+                    : toTimestamp(args.get(ts), c.pos()));
         }
         if ("json_contains".equals(c.name()) && args.size() == 2) {
             args.set(1, jsonValue(args.get(1), c.pos()));
         }
         if ("datediff".equals(c.name()) && args.size() == 3) {
-            args.set(1, toTimestamp(args.get(1), c.pos()));
+            args.set(1, mixedNanoDiff ? timestampNanosLiteral(args.get(1), c.pos())
+                    : toTimestamp(args.get(1), c.pos()));
         }
         return call(c.name(), args, c.pos());
     }
@@ -383,7 +400,7 @@ final class Binder {
         args.add(new Bound.Constant(predicate, CdbType.VARCHAR));
         for (int i = 2; i < given.size(); i++) {
             final Bound column = typed(bind(given.get(i)), CdbType.VARCHAR);
-            if (column.type() == CdbType.TIMESTAMP) {
+            if (column.type().isTimestamp()) {
                 throw new CdbException("cannot use a TIMESTAMP column in a JSON lambda", given.get(i).pos());
             }
             args.add(column);
@@ -413,6 +430,11 @@ final class Binder {
             return new Bound.Constant(Times.parse(s, pos), CdbType.TIMESTAMP);
         }
         return b;
+    }
+
+    private static Bound timestampNanosLiteral(final Bound b, final int pos) {
+        return b instanceof Bound.Constant(final String text, final CdbType _)
+                ? new Bound.Constant(Times.parseNanos(text, pos), CdbType.TIMESTAMP_NS) : b;
     }
 
     /** A CASE with an operand compares it with each WHEN; NULL branches take the first typed branch's type. */
@@ -453,18 +475,24 @@ final class Binder {
                 texts.add(s);
             }
         }
-        if (subject.type() == CdbType.TIMESTAMP && !texts.isEmpty() && texts.size() == values.size()) {
+        if (subject.type() != null && subject.type().isTimestamp() && !texts.isEmpty()
+                && texts.size() == values.size()) {
             Bound any = null;
+            final CdbType type = subject.type();
+            final boolean nanos = type == CdbType.TIMESTAMP_NS;
             for (final String text : texts) {
-                final long[] range = Times.interval(text, in.pos());
+                final long[] range = nanos ? Times.intervalNanos(text, in.pos()) : Times.interval(text, in.pos());
+                if (nanos && (range[0] == Long.MIN_VALUE || range[0] > range[1])) {
+                    continue;
+                }
                 final Bound one = new Bound.Call("and", List.of(
-                        new Bound.Call(">=", List.of(subject, new Bound.Constant(range[0], CdbType.TIMESTAMP)),
+                        new Bound.Call(">=", List.of(subject, new Bound.Constant(range[0], type)),
                                 CdbType.BOOLEAN),
-                        new Bound.Call("<", List.of(subject, new Bound.Constant(range[1], CdbType.TIMESTAMP)),
+                        new Bound.Call(nanos ? "<=" : "<", List.of(subject, new Bound.Constant(range[1], type)),
                                 CdbType.BOOLEAN)), CdbType.BOOLEAN);
                 any = any == null ? one : new Bound.Call("or", List.of(any, one), CdbType.BOOLEAN);
             }
-            return negate(any, in.not());
+            return negate(any == null ? new Bound.Constant(false, CdbType.BOOLEAN) : any, in.not());
         }
         final List<Bound> args = new ArrayList<>();
         args.add(subject);
@@ -491,7 +519,7 @@ final class Binder {
                     in.pos());
         }
         final CdbType valueType = query.cols().getFirst().type();
-        if (subject.type() == CdbType.TIMESTAMP && valueType.isText()) {
+        if (subject.type() != null && subject.type().isTimestamp() && valueType.isText()) {
             // a written-out text reads as an interval at plan time ('2026-11-15' is that day); a subquery's texts are
             // known only when it runs, so the shape is refused rather than given another meaning
             throw new CdbException("cannot compare a timestamp with an IN subquery of text; cast its column to"

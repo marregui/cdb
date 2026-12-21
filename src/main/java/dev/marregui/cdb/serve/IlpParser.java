@@ -13,6 +13,7 @@ import org.jetbrains.annotations.TestOnly;
 import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Timestamps;
 
 /**
  * QuestDB's line protocol, one row per line: {@code table,tag=v,tag=v field=1i,field=2.5,field="s",field=t ts}. A
@@ -322,14 +323,14 @@ final class IlpParser {
             field();
         }
         if (atLineEnd()) {
-            sink.at(nowMicros);
+            IngestTimestampSink.endRow(sink, nowMicros, Timestamps.nanosOrNull(nowMicros, 0), false);
             return;
         }
         if (peek() != ' ') {
             throw error("unexpected character after field");
         }
         position++;
-        sink.at(timestamp());
+        timestamp();
     }
 
     private void field() {
@@ -356,23 +357,29 @@ final class IlpParser {
             sink.longColumn(name, integer(start, end - 1, "could not parse integer field"));
         } else if (last == 't') {
             sink.timestampColumn(name, integer(start, end - 1, "could not parse timestamp field"));
+        } else if (last == 'n') {
+            sink.timestampNanosColumn(name, integer(start, end - 1, "could not parse timestamp field"));
         } else {
             sink.doubleColumn(name, number(start, end));
         }
     }
 
-    private long timestamp() {
+    private void timestamp() {
         final int start = position;
         while (!atLineEnd() && peek() != ' ' && peek() != ',') {
             position++;
         }
         final long value = integer(start, position, "could not parse timestamp");
+        final long micros;
         try {
-            return precision.toMicros(value);
+            micros = precision.toMicros(value);
         } catch (final ArithmeticException _) {
             position = start;
             throw error("timestamp out of range");
         }
+        // NULL past the nanosecond range: the chosen table might use microseconds, which can represent this value
+        final long nanos = precision.toNanosOrNull(value);
+        IngestTimestampSink.endRow(sink, micros, nanos);
     }
 
     // a name or tag value, up to an unescaped comma, space or line end; an '=' ends a key
@@ -660,7 +667,7 @@ final class IlpParser {
     }
 
     /** One row's calls, handed to the target at the row's end; {@link #table} starts a row afresh. */
-    private static final class RowBuffer implements CdbAppender {
+    private static final class RowBuffer implements IngestTimestampSink {
 
         private final CdbAppender target;
         private String table;
@@ -719,7 +726,18 @@ final class IlpParser {
         }
 
         @Override
+        public CdbAppender timestampNanosColumn(final String column, final long nanos) {
+            longs[add(column, CdbType.TIMESTAMP_NS)] = nanos;
+            return this;
+        }
+
+        @Override
         public void at(final long micros) {
+            endRow(micros, Timestamps.nanosOrNull(micros, 0), true);
+        }
+
+        @Override
+        public void endRow(final long micros, final long nanos, final boolean explicitTimestamp) {
             target.table(table);
             for (int f = 0; f < fields; f++) {
                 switch (types[f]) {
@@ -729,10 +747,11 @@ final class IlpParser {
                     case DOUBLE -> target.doubleColumn(names[f], doubles[f]);
                     case BOOLEAN -> target.booleanColumn(names[f], longs[f] != 0L);
                     case TIMESTAMP -> target.timestampColumn(names[f], longs[f]);
+                    case TIMESTAMP_NS -> target.timestampNanosColumn(names[f], longs[f]);
                 }
             }
             fields = 0;
-            target.at(micros);
+            IngestTimestampSink.endRow(target, micros, nanos, explicitTimestamp);
         }
 
         @Override

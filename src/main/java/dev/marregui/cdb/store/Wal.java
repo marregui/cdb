@@ -654,7 +654,7 @@ final class Wal {
         frame.putInt(n).putShort((short) columns);
         for (int c = 0; c < columns; c++) {
             switch (rows.types[c]) {
-                case LONG, TIMESTAMP -> {
+                case LONG, TIMESTAMP, TIMESTAMP_NS -> {
                     for (int r = 0; r < n; r++) {
                         frame.putLong(rows.getLong(c, r));
                     }
@@ -741,7 +741,7 @@ final class Wal {
         final int size = rows.size;
         for (int c = 0; c < columns; c++) {
             switch (rows.types[c]) {
-                case LONG, TIMESTAMP -> {
+                case LONG, TIMESTAMP, TIMESTAMP_NS -> {
                     for (int r = 0; r < size; r++) {
                         rows.setLong(c, r, body.getLong());
                     }

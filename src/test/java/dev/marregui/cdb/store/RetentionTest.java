@@ -2,6 +2,8 @@ package dev.marregui.cdb.store;
 
 import org.junit.jupiter.api.Test;
 
+import dev.marregui.cdb.Timestamps;
+
 import static dev.marregui.cdb.store.StoreRows.micros;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -25,6 +27,17 @@ class RetentionTest {
         assertThat(Retention.floor(before, PartitionBy.WEEK)).isEqualTo(micros("1969-12-29T00:00:00Z"));
         assertThat(Retention.floor(micros("2024-02-29T23:00:00Z"), PartitionBy.MONTH))
                 .isEqualTo(micros("2024-02-01T00:00:00Z"));
+    }
+
+    /// A sub-microsecond instant immediately before midnight stays in the previous partition at the retention seam.
+    @Test
+    void floorsNegativeNanosecondsBeforeApplyingTtl() {
+        final long dayStartMicros = -Retention.DAY_MICROS;
+        final long newestMicros = Timestamps.microsFloor(Retention.DAY_MICROS * Timestamps.NANOS_PER_MICRO - 1);
+        assertThat(Retention.floor(Timestamps.microsFloor(-1), PartitionBy.DAY)).isEqualTo(dayStartMicros);
+        assertThat(Retention.expired(dayStartMicros, PartitionBy.DAY, Retention.DAY_MICROS, newestMicros)).isFalse();
+        assertThat(Retention.expired(dayStartMicros, PartitionBy.DAY, Retention.DAY_MICROS, newestMicros + 1))
+                .isTrue();
     }
 
     /// The next partition's start crosses month and year ends.

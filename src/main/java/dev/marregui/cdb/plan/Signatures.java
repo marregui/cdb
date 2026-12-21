@@ -77,11 +77,15 @@ public final class Signatures {
 
     /**
      * The common type of two values of a set operation's column or a CASE's branches, as QuestDB widens them (LONG and
-     * DOUBLE to DOUBLE, SYMBOL and VARCHAR to VARCHAR); null when they have none.
+     * DOUBLE to DOUBLE, SYMBOL and VARCHAR to VARCHAR, TIMESTAMP and TIMESTAMP_NS to TIMESTAMP_NS); null when they have
+     * none.
      */
     public static CdbType unify(final CdbType a, final CdbType b) {
         if (a == b) {
             return a;
+        }
+        if (a.isTimestamp() && b.isTimestamp()) {
+            return CdbType.TIMESTAMP_NS;
         }
         if (isNumeric(a) && isNumeric(b)) {
             return CdbType.DOUBLE;
@@ -132,14 +136,14 @@ public final class Signatures {
         expect(function, args, 2);
         final CdbType l = args.getFirst();
         final CdbType r = args.getLast();
-        if (l == CdbType.TIMESTAMP && r == CdbType.TIMESTAMP && "-".equals(function)) {
+        if (l.isTimestamp() && r.isTimestamp() && "-".equals(function)) {
             return CdbType.LONG;
         }
-        if (l == CdbType.TIMESTAMP && r == CdbType.LONG) {
-            return CdbType.TIMESTAMP;
+        if (l.isTimestamp() && r == CdbType.LONG) {
+            return l;
         }
-        if (l == CdbType.LONG && r == CdbType.TIMESTAMP && "+".equals(function)) {
-            return CdbType.TIMESTAMP;
+        if (l == CdbType.LONG && r.isTimestamp() && "+".equals(function)) {
+            return r;
         }
         return numeric(function, args, 2);
     }
@@ -261,7 +265,7 @@ public final class Signatures {
     /** QuestDB's {@code percentile_cont(x, p)} is DOUBLE over a LONG, DOUBLE or TIMESTAMP {@code x}. */
     private static CdbType percentileCont(final String function, final List<CdbType> args) {
         expect(function, args, 2);
-        if (!isNumeric(args.getFirst()) && args.getFirst() != CdbType.TIMESTAMP || !isNumeric(args.getLast())) {
+        if (!isNumeric(args.getFirst()) && !args.getFirst().isTimestamp() || !isNumeric(args.getLast())) {
             throw mismatch(function, args);
         }
         return CdbType.DOUBLE;
@@ -307,9 +311,15 @@ public final class Signatures {
 
     /**
      * Equal types, two numbers, two texts, a TIMESTAMP and a text, which is read as a TIMESTAMP, or a TIMESTAMP and a
-     * LONG, read as microseconds: QuestDB's overload table casts either to the other implicitly.
+     * LONG, read as microseconds: QuestDB's overload table casts either to the other implicitly. A TIMESTAMP_NS
+     * compares with either timestamp type, a LONG read as nanoseconds, or a SYMBOL or VARCHAR read as a TIMESTAMP_NS;
+     * never with a BOOLEAN, a DOUBLE or JSON.
      */
     private static boolean comparable(final CdbType a, final CdbType b) {
+        if (a == CdbType.TIMESTAMP_NS || b == CdbType.TIMESTAMP_NS) {
+            final CdbType other = a == CdbType.TIMESTAMP_NS ? b : a;
+            return other.isTimestamp() || other == CdbType.LONG || other == CdbType.SYMBOL || other == CdbType.VARCHAR;
+        }
         return a == b || isNumeric(a) && isNumeric(b) || a.isText() && b.isText()
                 || a == CdbType.TIMESTAMP && (b.isText() || b == CdbType.LONG)
                 || b == CdbType.TIMESTAMP && (a.isText() || a == CdbType.LONG);

@@ -113,8 +113,9 @@ final class LateReadCursor implements Cursor {
             columns[n] = ScanCursor.POSITION;
             final List<Field> fields = new ArrayList<>(scan.fields());
             fields.add(new Field("position", CdbType.LONG));
-            final Plan.Scan narrowScan = new Plan.Scan(scan.table(), columns, scan.fromMicros(), scan.toMicros(),
-                    scan.terms(), scan.newestFirst(), List.copyOf(fields));
+            final Plan.Scan narrowScan = new Plan.Scan(scan.table(), columns, scan.fromColumnUnit(),
+                    scan.toColumnUnit(), scan.terms(), scan.newestFirst(), List.copyOf(fields),
+                    scan.nanosecondBounds());
             final Plan child = sort.child() instanceof Plan.Filter(final Plan _, final Bound predicate)
                     ? new Plan.Filter(narrowScan, predicate)
                     : narrowScan;

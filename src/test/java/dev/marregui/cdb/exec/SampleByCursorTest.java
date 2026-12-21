@@ -165,6 +165,19 @@ class SampleByCursorTest {
         assertThat(run(rows, 1, "h", List.of(), List.of())).containsExactly(row(H22, 1L, 1L));
     }
 
+    /// FILL emits each nanosecond bucket and ends at the largest representable value.
+    @Test
+    void fillsNanosecondBucketsToTheLastInstant() {
+        final List<Field> in = List.of(field("ts", CdbType.TIMESTAMP_NS), field("x", CdbType.LONG));
+        final List<Field> out = List.of(field("ts", CdbType.TIMESTAMP_NS), field("sum", CdbType.LONG));
+        final Bound.Agg sum = new Bound.Agg("sum", List.of(X), false, CdbType.LONG);
+        final Plan.SampleBy spec = new Plan.SampleBy(null, TS_COLUMN, 1, "n", List.of(), List.of(sum),
+                List.of("LINEAR"), out);
+        final List<List<Object>> rows = List.of(row(Long.MAX_VALUE - 2, 1L), row(Long.MAX_VALUE, 3L));
+        assertThat(AggRows.drain(new SampleByCursor(AggRows.source(in, 3, rows), spec, 0))).containsExactly(
+                row(Long.MAX_VALUE - 2, 1L), row(Long.MAX_VALUE - 1, 2L), row(Long.MAX_VALUE, 3L));
+    }
+
     private static List<List<Object>> sequence(final long stepMicros, final int n) {
         final List<List<Object>> rows = new ArrayList<>();
         for (long x = 1; x <= n; x++) {

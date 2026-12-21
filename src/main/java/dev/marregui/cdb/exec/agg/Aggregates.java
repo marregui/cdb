@@ -47,12 +47,12 @@ public final class Aggregates {
             case "count" -> agg.distinct() ? countDistinct(in) : new CountAccumulator(false);
             case "count_distinct" -> countDistinct(in);
             case "sum" -> switch (in) {
-                case LONG, TIMESTAMP -> new LongSumAccumulator();
+                case LONG, TIMESTAMP, TIMESTAMP_NS -> new LongSumAccumulator();
                 case DOUBLE -> new DoubleSumAccumulator();
                 default -> throw unsupported(function, in);
             };
             case "avg" -> switch (in) {
-                case LONG, TIMESTAMP, DOUBLE -> new AvgAccumulator();
+                case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE -> new AvgAccumulator();
                 default -> throw unsupported(function, in);
             };
             case "stddev", "stddev_samp", "stddev_pop", "variance", "var_samp", "var_pop" -> switch (in) {
@@ -69,7 +69,8 @@ public final class Aggregates {
             case "approx_median" -> percentile(function, in, 0.5, precision(function, args, 1), true);
             case "percentile_disc" -> percentile(function, in, fraction(function, args, 1), DEFAULT_PRECISION, false);
             case "percentile_cont" -> switch (in) {
-                case LONG, TIMESTAMP, DOUBLE -> new ContinuousPercentileAccumulator(fraction(function, args, 1));
+                case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE ->
+                        new ContinuousPercentileAccumulator(fraction(function, args, 1));
                 default -> throw unsupported(function, in);
             };
             default -> throw new CdbException("cannot run unknown aggregate [function=" + function + ']', -1);
@@ -91,7 +92,7 @@ public final class Aggregates {
         }
         final CdbType in = args.isEmpty() ? null : args.getFirst().type();
         final boolean numberOut = switch (agg.type()) {
-            case LONG, TIMESTAMP, DOUBLE -> true;
+            case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE -> true;
             case BOOLEAN, SYMBOL, VARCHAR, JSON -> false;
         };
         return switch (agg.function()) {
@@ -106,7 +107,7 @@ public final class Aggregates {
     /** Writes {@code value}, LONG's NULL for NULL, to {@code out[row]}, converted to the vector's type. */
     static void writeLong(final long value, final Vector out, final int row) {
         switch (out.type) {
-            case LONG, TIMESTAMP -> out.setLong(row, value);
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> out.setLong(row, value);
             case DOUBLE -> out.setDouble(row, value == Vector.NULL_LONG ? Double.NaN : value);
             default -> throw new CdbException("cannot write a number as text [type=" + out.type + ']', -1);
         }
@@ -116,7 +117,8 @@ public final class Aggregates {
     static void writeDouble(final double value, final Vector out, final int row) {
         switch (out.type) {
             case DOUBLE -> out.setDouble(row, value);
-            case LONG, TIMESTAMP -> out.setLong(row, Double.isNaN(value) ? Vector.NULL_LONG : (long) value);
+            case LONG, TIMESTAMP, TIMESTAMP_NS ->
+                    out.setLong(row, Double.isNaN(value) ? Vector.NULL_LONG : (long) value);
             default -> throw new CdbException("cannot write a number as text [type=" + out.type + ']', -1);
         }
     }
@@ -152,7 +154,7 @@ public final class Aggregates {
     private static Accumulator minMax(final String function, final CdbType in) {
         final boolean max = "max".equals(function);
         return switch (in) {
-            case LONG, TIMESTAMP -> new LongMinMaxAccumulator(max);
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> new LongMinMaxAccumulator(max);
             case DOUBLE -> new DoubleMinMaxAccumulator(max);
             case SYMBOL, VARCHAR, JSON -> new TextMinMaxAccumulator(max);
             case BOOLEAN -> throw unsupported(function, in);
@@ -167,7 +169,7 @@ public final class Aggregates {
             final boolean approximate
     ) {
         return switch (in) {
-            case LONG, TIMESTAMP -> new LongPercentileAccumulator(fraction, approximate ? precision : -1);
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> new LongPercentileAccumulator(fraction, approximate ? precision : -1);
             case DOUBLE -> new DoublePercentileAccumulator(fraction);
             default -> throw unsupported(function, in);
         };

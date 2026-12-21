@@ -8,6 +8,7 @@ import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.Timestamps;
 
 /**
  * Timestamp text as QuestDB reads it in a comparison or an interval ({@code '2026-11'}, {@code '2026-11-14'},
@@ -19,6 +20,8 @@ final class Times {
     private static final long MICROS_PER_SECOND = 1_000_000L;
     // what a fraction of n digits covers, by n: QuestDB's parseInterval reads '.123' as its whole millisecond
     private static final long[] FRACTION_MICROS = {MICROS_PER_SECOND, 100_000L, 10_000L, 1_000L, 100L, 10L, 1L};
+    private static final long[] FRACTION_NANOS = {1_000_000_000L, 100_000_000L, 10_000_000L, 1_000_000L, 100_000L,
+            10_000L, 1_000L, 100L, 10L, 1L};
     // Lengths of the zone suffixes ISO clients and pgjdbc write: ±HH:mm, ±HHmm and ±HH.
     private static final int OFFSET_COLON = 6;
     private static final int OFFSET_COMPACT = 5;
@@ -38,6 +41,31 @@ final class Times {
      * may end in {@code Z} or an offset {@code ±HH:mm}, {@code ±HHmm} or {@code ±HH}. The bounds then move to UTC.
      */
     static long[] interval(final String text, final int pos) {
+        return interval(text, pos, false, NanoBound.INTERVAL);
+    }
+
+    /** The first nanosecond {@code text} names; refuses an instant outside the range or more than 9 fraction digits. */
+    static long parseNanos(final String text, final int pos) {
+        return interval(text, pos, true, NanoBound.EXACT)[0];
+    }
+
+    /**
+     * As {@link #parseNanos}, but an instant outside the range saturates to {@code Long.MIN_VALUE + 1} or
+     * {@code Long.MAX_VALUE}.
+     */
+    static long comparisonNanos(final String text, final int pos) {
+        return interval(text, pos, true, NanoBound.SATURATE)[0];
+    }
+
+    /**
+     * Inclusive nanosecond interval clipped to the representable range. Text wholly before the range gives reversed
+     * bounds; text starting past it gives a lower bound of {@code Long.MIN_VALUE}. Callers treat either as empty.
+     */
+    static long[] intervalNanos(final String text, final int pos) {
+        return interval(text, pos, true, NanoBound.INTERVAL);
+    }
+
+    private static long[] interval(final String text, final int pos, final boolean nanos, final NanoBound mode) {
         final int zone = zoneAt(text);
         final long offsetMicros = zone < 0 ? 0 : offsetMicros(text, zone, pos);
         final String s = zone >= 0 ? text.substring(0, zone)
@@ -47,8 +75,10 @@ final class Times {
         final char[] separators = {'-', '-', 'T', ':', ':', '.'};
         int at = 0;
         int fields = 0;
-        long micros = 0;
+        // nanoseconds when nanos, else microseconds: the precision below picks 9 or 6 digits
+        long fractionInUnit = 0;
         int fractionDigits = 0;
+        final int precision = nanos ? 9 : 6;
         while (fields < 6 && at < s.length()) {
             if (fields > 0) {
                 final char c = s.charAt(at);
@@ -71,20 +101,23 @@ final class Times {
             }
             at++;
             final int start = at;
-            while (at < s.length() && fractionDigits < 6) {
-                micros = micros * 10 + digit(s.charAt(at), text, pos);
+            while (at < s.length() && fractionDigits < precision) {
+                fractionInUnit = fractionInUnit * 10 + digit(s.charAt(at), text, pos);
                 at++;
                 fractionDigits++;
             }
             if (at == start) {
                 throw unparsable(text, pos);
             }
+            if (nanos && at < s.length()) {
+                throw unparsable(text, pos);
+            }
             while (at < s.length()) {
                 digit(s.charAt(at), text, pos);
                 at++;
             }
-            for (int i = fractionDigits; i < 6; i++) {
-                micros *= 10;
+            for (int i = fractionDigits; i < precision; i++) {
+                fractionInUnit *= 10;
             }
         }
         if (fields == 0 || at != s.length()) {
@@ -106,9 +139,52 @@ final class Times {
             case 5 -> from.plusMinutes(1);
             default -> from;
         };
-        final long loMicros = micros(from) + micros;
-        final long hiMicros = fields == 6 ? loMicros + FRACTION_MICROS[fractionDigits] : micros(to);
-        return new long[] {loMicros - offsetMicros, hiMicros - offsetMicros};
+        final long fromMicros = micros(from) - offsetMicros;
+        final long toMicros = micros(to) - offsetMicros;
+        if (!nanos) {
+            final long loMicros = fromMicros + fractionInUnit;
+            final long hiMicros = fields == 6 ? loMicros + FRACTION_MICROS[fractionDigits] : toMicros;
+            return new long[] {loMicros, hiMicros};
+        }
+        final long lower = nanosBound(fromMicros, fractionInUnit, mode, true, text, pos);
+        final long upper = fields == 6
+                ? nanosBound(fromMicros, fractionInUnit + FRACTION_NANOS[fractionDigits] - 1, NanoBound.INTERVAL,
+                        false, text, pos)
+                : nanosBound(toMicros, -1, NanoBound.INTERVAL, false, text, pos);
+        return new long[] {lower, upper};
+    }
+
+    private static long nanosBound(
+            final long micros,
+            final long fractionNanos,
+            final NanoBound mode,
+            final boolean lower,
+            final String text,
+            final int pos
+    ) {
+        final long floorMicros = micros + Math.floorDiv(fractionNanos, Timestamps.NANOS_PER_MICRO);
+        final long value = Timestamps.nanosOrNull(floorMicros,
+                Math.floorMod(fractionNanos, Timestamps.NANOS_PER_MICRO));
+        if (value != Long.MIN_VALUE) {
+            return value;
+        }
+        if (mode == NanoBound.EXACT) {
+            throw unparsable(text, pos);
+        }
+        if (mode == NanoBound.SATURATE) {
+            return floorMicros < 0 ? Long.MIN_VALUE + 1 : Long.MAX_VALUE;
+        }
+        if (floorMicros < 0) {
+            return lower ? Long.MIN_VALUE + 1 : Long.MIN_VALUE;
+        }
+        // An upper-range start beyond the last timestamp is represented by an empty interval by the caller.
+        return lower ? Long.MIN_VALUE : Long.MAX_VALUE;
+    }
+
+    private enum NanoBound {
+        EXACT,
+        SATURATE,
+        INTERVAL
     }
 
     // where the offset after a time of day (a 'T' or ' ' at 10) starts, else -1

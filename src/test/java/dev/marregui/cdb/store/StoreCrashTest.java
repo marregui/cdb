@@ -19,6 +19,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import dev.marregui.cdb.CdbType;
+
 import static dev.marregui.cdb.store.StoreRows.rows;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -40,12 +42,22 @@ class StoreCrashTest {
     void aKillAtEachStepReopensAtTheLastDurableTransaction(
             final StoreCrashChild.Kill kill,
             @TempDir final Path root) throws Exception {
+        checkCrash(kill, root, CdbType.TIMESTAMP, ROWS);
+    }
+
+    static void checkCrash(
+            final StoreCrashChild.Kill kill,
+            final Path root,
+            final CdbType type,
+            final List<String> expected
+    ) throws Exception {
         final Process child = new ProcessBuilder(
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "-cp", classpath(),
                 StoreCrashChild.class.getName(),
                 root.toString(),
-                kill.name())
+                kill.name(),
+                type.name())
                 .redirectErrorStream(true)
                 .start();
         final List<String> output = new CopyOnWriteArrayList<>();
@@ -91,7 +103,7 @@ class StoreCrashTest {
 
         try (final Store store = Store.open(root); final TableReader r = store.reader("m")) {
             assertThat(((DefaultReader) r).txn()).isEqualTo(kill.txn);
-            assertThat(rows(r)).containsExactlyElementsOf(ROWS.subList(0, (int) (2L * kill.txn)));
+            assertThat(rows(r)).containsExactlyElementsOf(expected.subList(0, (int) (2L * kill.txn)));
         }
         final TableFiles.Txn txn = TableFiles.decodeTxn(
                 StoreFiles.readText(table.resolve(TableFiles.TXN)), table.toString());

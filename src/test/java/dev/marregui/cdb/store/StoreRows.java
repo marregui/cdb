@@ -65,7 +65,7 @@ final class StoreRows {
     private static String[] column(final ColumnDef column, final int c, final PartitionReader partition, final int n) {
         final String[] out = new String[n];
         switch (column.type()) {
-            case LONG, TIMESTAMP -> {
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> {
                 final long[] longs = new long[n];
                 partition.longs(c, 0L, n, longs);
                 for (int r = 0; r < n; r++) {

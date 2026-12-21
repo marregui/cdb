@@ -82,7 +82,7 @@ class AggregatesCannotFailTest {
     private static Vector values(final CdbType type) {
         final Vector v = Vector.of(type, 2);
         switch (type) {
-            case LONG, TIMESTAMP -> v.setLong(0, 42L);
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> v.setLong(0, 42L);
             case DOUBLE -> v.setDouble(0, 1.5);
             case BOOLEAN -> v.setBoolean(0, true);
             case SYMBOL, VARCHAR, JSON -> v.setText(0, "{}");

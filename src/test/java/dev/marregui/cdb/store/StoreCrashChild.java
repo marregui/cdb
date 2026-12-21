@@ -6,6 +6,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Timestamps;
 
 /// The process [StoreCrashTest] kills: commits transaction 1, then commits transaction 2 and stops at the [Kill] point
 /// `args[1]` names, printing [#READY] and waiting there to be killed.
@@ -21,9 +22,14 @@ final class StoreCrashChild {
     private StoreCrashChild() {
     }
 
-    /// Runs the two transactions on the store at `args[0]`, stopping at the kill point `args[1]` names.
+    /// Runs the two transactions on the store at `args[0]`, stopping at the kill point `args[1]` names, with a
+    /// designated timestamp column of the type `args[2]` names.
     static void main(final String[] args) {
         final Kill kill = Kill.valueOf(args[1]);
+        final CdbType type = CdbType.valueOf(args[2]);
+        // in the designated column's unit: nanoseconds for TIMESTAMP_NS, else microseconds
+        final long firstTs = type == CdbType.TIMESTAMP_NS ? Timestamps.nanosExact(DAY1) : DAY1;
+        final long secondTs = type == CdbType.TIMESTAMP_NS ? Timestamps.nanosExact(DAY2) : DAY2;
         final Store store = Store.open(Path.of(args[0]));
         // the kill points are those of a commit that applies and checkpoints on its own thread
         store.applyOnCommit = true;
@@ -34,10 +40,10 @@ final class StoreCrashChild {
         store.create(new TableDef("m", List.of(
                 new ColumnDef("n", CdbType.LONG),
                 new ColumnDef("s", CdbType.SYMBOL),
-                new ColumnDef("ts", CdbType.TIMESTAMP)), 2, PartitionBy.DAY, List.of(), 0L), false);
+                new ColumnDef("ts", type)), 2, PartitionBy.DAY, List.of(), 0L), false);
         try (final TableWriter w = store.writer("m", 1_000L)) {
-            row(w, DAY1, 1L, "one");
-            row(w, DAY1 + 1L, 2L, "two");
+            row(w, firstTs, 1L, "one");
+            row(w, firstTs + 1L, 2L, "two");
             w.commit();
             switch (kill) {
                 case COMMIT_BEFORE_TXN_REPLACE -> store.beforeTxnReplace = StoreCrashChild::stop;
@@ -47,8 +53,8 @@ final class StoreCrashChild {
                     // both commits are logged first; the checkpoint after them stops
                 }
             }
-            row(w, DAY1 + 2L, 3L, "three");
-            row(w, DAY2, 4L, "four");
+            row(w, firstTs + 2L, 3L, "three");
+            row(w, secondTs, 4L, "four");
             w.commit();
             if (kill == Kill.CHECKPOINT_BEFORE_TXN_REPLACE) {
                 store.beforeTxnReplace = StoreCrashChild::stop;

@@ -3,12 +3,16 @@ package dev.marregui.cdb.store;
 import java.util.ArrayList;
 import java.util.List;
 
+import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Timestamps;
+
 /**
- * A table's definition: its columns in order, the index of its designated timestamp column, its partitioning, the
- * upsert keys of its dedup (empty when it has none; the designated timestamp is always one of them when present) and
- * its retention ({@code ttlMicrosOrMonths}: 0 for none, a positive span in microseconds, or a negative count of
+ * A table's definition: its columns in order, the index of its designated TIMESTAMP or TIMESTAMP_NS, its partitioning,
+ * the upsert keys of its dedup (empty when it has none; the designated timestamp is always one of them when present)
+ * and its retention ({@code ttlMicrosOrMonths}: 0 for none, a positive span in microseconds, or a negative count of
  * calendar months). An attached partition expires when its end falls before the TTL cutoff. A newest timestamp
- * in the future makes the cutoff count back from the current time.
+ * in the future makes the cutoff count back from the current time. A {@code columnUnitTimestamp} is in the designated
+ * column's unit: microseconds, or nanoseconds for a TIMESTAMP_NS column.
  */
 public record TableDef(
         String name,
@@ -33,6 +37,15 @@ public record TableDef(
             }
         }
         return -1;
+    }
+
+    public boolean hasNanosecondTimestamp() {
+        return timestampIndex >= 0 && columns.get(timestampIndex).type() == CdbType.TIMESTAMP_NS;
+    }
+
+    /** Converts a designated timestamp to the microseconds that partition and retention arithmetic use. */
+    public long timestampMicros(final long columnUnitTimestamp) {
+        return hasNanosecondTimestamp() ? Timestamps.microsFloor(columnUnitTimestamp) : columnUnitTimestamp;
     }
 
     /** The same table with {@code column} added last. */

@@ -191,6 +191,10 @@ Time is the most common filter, so it has a short form. `ts IN '<a date or part 
 The last line is the trap: `=` compares with one instant, `IN` with an interval. A time of day may carry an offset
 such as `+02:00`. Without one it is UTC. A `TIMESTAMP` also compares with a `LONG`, read as microseconds since 1970.
 
+`TIMESTAMP_NS` reads a `LONG` as nanoseconds since 1970 and accepts up to nine fractional digits in text.
+Comparisons between the two timestamp types scale the microsecond value to nanoseconds. An instant outside the
+nanosecond range compares equal to its nearest endpoint. A comparison with `DOUBLE` uses floating-point values.
+
 A time filter on the designated timestamp is cheap: cdb opens only the partitions inside it
 ([section 11.2](#112-partitions-and-ttl)).
 
@@ -399,8 +403,9 @@ once: Lima has no calibration, so its right side is `NULL`, as in a `LEFT JOIN`.
 - **Keys** compare as `=` does in a join, but `NULL` matches `NULL`. Both columns have one type, or both are text:
   a `SYMBOL` matches a `VARCHAR` of the same value. A `JSON` key is refused.
 - **`TOLERANCE`** takes a positive whole number and a fixed unit: `n` (nanoseconds), `U` (microseconds), `T`
-  (milliseconds), `s`, `m`, `h`, `d` or `w`. A row exactly that old still matches. cdb keeps microseconds, so `1500n`
-  allows 1 µs.
+  (milliseconds), `s`, `m`, `h`, `d` or `w`. A row exactly that old still matches. The tolerance is expressed
+  at whole-microsecond resolution, so `1500n` allows 1 µs. With a `TIMESTAMP_NS` on either side, cdb compares the
+  instants and checks their age in nanoseconds.
 - **Both inputs ascend by a timestamp.** A table uses its designated timestamp. A subquery does too when it keeps
   that column in time order, or when it ends in `ORDER BY` on a timestamp, ascending. To name the column, write
   `TIMESTAMP(col)` after the subquery: `ASOF JOIN (SELECT ts AS at, bias FROM calibrations ORDER BY at)
@@ -553,13 +558,14 @@ bucket includes its start and excludes its end, and buckets sit on round clock t
 
 | Part | What you write |
 |---|---|
-| Bucket size | a whole number and a unit: `U` microsecond, `T` millisecond, `s`, `m` minute, `h`, `d`, `M` month, `y` |
+| Bucket size | a whole number and a unit: `n` nanosecond (requires `TIMESTAMP_NS`), `U` microsecond, `T` millisecond, `s`, `m` minute, `h`, `d`, `M` month, `y` |
 | More keys | select another column: `SELECT ts, city, avg(temp) … SAMPLE BY 1d` answers one row per day and city |
 | Empty buckets | `FILL(…)`, below |
 | Sorting | `ORDER BY` and `LIMIT` after it, as usual |
 
 The units are case-sensitive: `m` is a minute, `M` a month. There is no week unit, and `7d` buckets start on
 Thursdays, counted from 1970-01-01. For weeks from Monday, write `GROUP BY timestamp_floor('w', ts)`.
+The bucket start in the result has the type of the designated timestamp.
 
 The bucket from midnight to 06:00 on 2026-06-02 has no reading. `FILL` says what the answer shows there:
 
@@ -622,6 +628,11 @@ All examples use the instant `2026-06-01T06:00:00Z`, a Monday, as `ts`.
 
 A week starts on Monday. `dateadd('M', 1, '2026-01-31')` answers `2026-02-28`: a month added never spills over.
 
+With `TIMESTAMP_NS`, `dateadd`, `datediff` and `timestamp_floor` also accept `n`, and `date_trunc` accepts
+`'nanosecond'`. Functions that return the adjusted or bucketed timestamp preserve its type. `now()` returns
+`TIMESTAMP`. Adding or subtracting a `LONG` uses the timestamp's unit. Subtracting two timestamps gives the
+difference in nanoseconds if either operand is `TIMESTAMP_NS`.
+
 `to_str` patterns are built from these letters; any other character is copied:
 
 | Letters | Mean | Letters | Mean |
@@ -647,7 +658,7 @@ CREATE TABLE weather (
 ) TIMESTAMP(ts) PARTITION BY DAY;
 ```
 
-A column is a name and a type. cdb has seven types:
+A column is a name and a type. cdb has eight types:
 
 | Type | Holds | Write a value as |
 |---|---|---|
@@ -655,25 +666,27 @@ A column is a name and a type. cdb has seven types:
 | `LONG` | a whole number, 64 bits | `42`, `-7` |
 | `DOUBLE` | a number with a fraction | `3.5`, `1e3`, `.5` |
 | `TIMESTAMP` | an instant, to the microsecond, in UTC | `'2026-06-01T06:00:00Z'`, or a `LONG` of microseconds |
+| `TIMESTAMP_NS` | an instant, to the nanosecond, in UTC | `'2026-06-01T06:00:00.123456789Z'`, or a `LONG` of nanoseconds |
 | `SYMBOL` | a text that repeats: a city, a status | `'Oslo'` |
 | `VARCHAR` | any text | `'It''s fine'` |
 | `JSON` | one JSON text: an object, an array, a string, a number, `true`, `false` or `null` | `'{"status":"ok","busy":true}'` |
 
 Choose `SYMBOL` for a column with few different values and `VARCHAR` for free text. cdb stores each symbol's text
-once; [cdb](cdb.md) shows how each type is stored. Other type names map onto the seven
+once. Other type names map onto these eight
 ([section 14.4](#144-types-and-casts)).
 
 #### JSON columns with a schema
 
 Declare a schema with `payload JSON SCHEMA ({…})`. A timestamp column can be marked inline as
-`ts TIMESTAMP DESIGNATED PARTITION BY DAY`. Follow the [JSON guide](json.md#1-create-a-column-and-write-a-document)
+`ts TIMESTAMP DESIGNATED PARTITION BY DAY` or `ts TIMESTAMP_NS DESIGNATED PARTITION BY DAY`.
+Follow the [JSON guide](json.md#1-create-a-column-and-write-a-document)
 to create and write a table.
 
 The clauses after the columns:
 
 | Clause | What it does |
 |---|---|
-| `TIMESTAMP(ts)` | names the **designated timestamp**: the column that says when each row happened |
+| `TIMESTAMP(ts)` | names a `TIMESTAMP` or `TIMESTAMP_NS` column as the **designated timestamp** |
 | `PARTITION BY HOUR` \| `DAY` \| `WEEK` \| `MONTH` \| `YEAR` | cuts the table by time; needs a designated timestamp; `PARTITION BY NONE` is the same as leaving it out |
 | `TTL 3 DAYS` | drops old partitions by itself; needs partitions |
 | `DEDUP UPSERT KEYS(ts, city)` | a row with the same keys replaces the stored one; the keys include the timestamp |
@@ -817,7 +830,7 @@ that needs no SQL: line protocol, in [cdb](cdb.md).
 | `index` | `LONG` | the row's position in the list, from 0 |
 | `partitionBy` | `SYMBOL` | the table's `PARTITION BY` unit, as `DAY` |
 | `name` | `VARCHAR` | the partition's name, as in [section 11.2](#112-partitions-and-ttl) |
-| `minTimestamp`, `maxTimestamp` | `TIMESTAMP` | the first and last designated timestamp of its rows |
+| `minTimestamp`, `maxTimestamp` | `TIMESTAMP` | the first and last designated timestamp of its rows, floored to whole microseconds |
 | `numRows` | `LONG` | its rows |
 | `diskSize` | `LONG` | the size in bytes of the column files or the `data.parquet` file |
 | `active` | `BOOLEAN` | `true` for the newest attached partition only; a detached partition is never active |
@@ -984,7 +997,7 @@ limit          ::= expr [ "," expr ]                               -- n, -n (the
 create_table   ::= "CREATE" "TABLE" [ "IF" "NOT" "EXISTS" ] name "(" create_column { "," create_column } ")"
                    [ "TIMESTAMP" "(" name ")" ] [ "PARTITION" "BY" word ] [ "TTL" number word ]
                    [ "BYPASS" "WAL" | "WAL" ] [ "DEDUP" "UPSERT" "KEYS" "(" name { "," name } ")" ]
-create_column  ::= column_spec [ "DESIGNATED" [ "PARTITION" "BY" word ] ]  -- DESIGNATED only on TIMESTAMP
+create_column  ::= column_spec [ "DESIGNATED" [ "PARTITION" "BY" word ] ]  -- TIMESTAMP or TIMESTAMP_NS
 column_spec    ::= name type [ symbol_options | json_schema [ "FOR" "NEW" "WRITES" ] ]
 symbol_options ::= [ "CAPACITY" integer ] [ "CACHE" | "NOCACHE" ] [ "INDEX" [ "CAPACITY" integer ] ]
                                                    -- only for SYMBOL
@@ -1076,7 +1089,7 @@ A statement that parses can still be refused later: for an unknown table, column
 
 | You write | cdb stores |
 |---|---|
-| `BOOLEAN`, `LONG`, `DOUBLE`, `TIMESTAMP`, `SYMBOL`, `VARCHAR`, `JSON` | the type itself |
+| `BOOLEAN`, `LONG`, `DOUBLE`, `TIMESTAMP`, `TIMESTAMP_NS`, `SYMBOL`, `VARCHAR`, `JSON` | the type itself |
 | `INT`, `INTEGER`, `SHORT`, `BYTE`, `INT8`, `INT4`, `INT2` | `LONG` |
 | `FLOAT`, `FLOAT8`, `FLOAT4`, `REAL`, `DOUBLE PRECISION` | `DOUBLE` |
 | `BOOL` | `BOOLEAN` |
@@ -1099,11 +1112,17 @@ and casts.
 | `'{oops'::JSON` | an error: `cannot cast value to JSON [type=VARCHAR, at=1]`, the byte where the text stops being JSON |
 | `payload::VARCHAR` | the JSON text as a `VARCHAR` |
 | `'2026-06-01'::TIMESTAMP` | the instant |
+| `'2026-06-01T06:00:00.123456789Z'::TIMESTAMP_NS` | the instant with all nine fractional digits |
 | `ts::LONG` | microseconds since 1970: `1780293600000000` |
 | `sum(rain)::DOUBLE / count(*)` | a division with a fraction: `0.9166666666666666` |
 
 Casts from text to `BOOLEAN` or `BOOL` return true for `true` in any case. They accept every other text value
 and return false.
+
+Casting or inserting a `TIMESTAMP` into `TIMESTAMP_NS` scales exactly and rejects overflow. Converting
+`TIMESTAMP_NS` to `TIMESTAMP` floors to the preceding whole microsecond, including before 1970.
+For `TIMESTAMP_NS`, `::LONG` returns the raw nanoseconds and `::VARCHAR` returns ISO text with nine fractional
+digits.
 
 In pgjdbc simple query mode, a timestamp binding uses cdb's `TIMESTAMP` type. If pgjdbc emits a `NUMERIC`,
 `UUID`, `TIME` or `INTERVAL` cast, cdb refuses it and names a supported setter. For example, use `setDouble` or
@@ -1217,7 +1236,8 @@ cdb refuses these with a clear error. Each has a way round.
 | `SAMPLE BY 1w`, `ALIGN TO FIRST OBSERVATION` | `GROUP BY timestamp_floor('w', ts)`; buckets align to the calendar |
 | `CREATE TABLE … AS SELECT` | `CREATE TABLE`, then `INSERT INTO … SELECT` |
 | several statements in one `/exec` request | one request each, or the PostgreSQL wire |
-| types beyond the seven and their aliases | the nearest of the seven |
+| types beyond the eight and their aliases | the nearest supported type |
+| nanosecond timestamp sequences, nanosecond precision in `ASOF JOIN TOLERANCE`, or changing a column's timestamp type | `TIMESTAMP_NS` columns, whole-microsecond tolerances and explicit casts when writing to a new column |
 
 ### 14.8 Limits and access
 

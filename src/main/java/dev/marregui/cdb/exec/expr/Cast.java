@@ -4,6 +4,7 @@ import java.util.List;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.exec.Page;
 import dev.marregui.cdb.exec.Vector;
 import dev.marregui.cdb.json.Json;
@@ -33,20 +34,21 @@ final class Cast {
      * TIMESTAMP must be one, as QuestDB fails on {@code Invalid date} where a cast gives NULL.
      */
     static VectorFn operand(final Bound arg, final CdbType type, final long nowMicros) {
-        if (type != CdbType.TIMESTAMP || !arg.type().isText()) {
+        if (!type.isTimestamp() || !arg.type().isText()) {
             return arg(arg, type, nowMicros);
         }
         final VectorFn source = Functions.compile(arg, nowMicros);
-        final Vector out = Vector.of(CdbType.TIMESTAMP, Page.CAPACITY);
+        final Vector out = Vector.of(type, Page.CAPACITY);
         return page -> {
             final Vector in = source.eval(page);
             for (int i = 0, n = page.size; i < n; i++) {
                 final String text = in.textAt(i);
-                final long micros = text == null ? Vector.NULL_LONG : Civil.parse(text);
-                if (text != null && micros == Vector.NULL_LONG) {
+                final long value = text == null ? Vector.NULL_LONG
+                        : type == CdbType.TIMESTAMP_NS ? Civil.parseNanos(text) : Civil.parse(text);
+                if (text != null && value == Vector.NULL_LONG) {
                     throw new CdbException("cannot read text as timestamp [text=" + text + ']', -1);
                 }
-                out.setLong(i, micros);
+                out.setLong(i, value);
             }
             return out;
         };
@@ -61,8 +63,21 @@ final class Cast {
         return fns;
     }
 
-    /** {@code source} read as {@code to}: the source itself when the two types share their storage. */
+    /**
+     * {@code source} read as {@code to}: the source itself when the two types share their storage. TIMESTAMP to
+     * TIMESTAMP_NS saturates a finite instant outside the nanosecond range (ADR 0020); an explicit cast rejects it.
+     */
     static VectorFn coerce(final VectorFn source, final CdbType from, final CdbType to) {
+        if (!sameStorage(from, to) && from == CdbType.TIMESTAMP && to == CdbType.TIMESTAMP_NS) {
+            final Vector out = Vector.of(to, Page.CAPACITY);
+            return page -> {
+                final Vector in = source.eval(page);
+                for (int i = 0, n = page.size; i < n; i++) {
+                    out.setLong(i, Timestamps.nanosSaturated(in.getLong(i)));
+                }
+                return out;
+            };
+        }
         return sameStorage(from, to) ? source : exact(source, from, to);
     }
 
@@ -91,7 +106,22 @@ final class Cast {
                 }
                 case TIMESTAMP -> {
                     for (int i = 0; i < n; i++) {
-                        out.setLong(i, asLong(in, i, true));
+                        out.setLong(i, from == CdbType.TIMESTAMP_NS ? Timestamps.microsFloor(in.getLong(i))
+                                : asLong(in, i, true));
+                    }
+                }
+                case TIMESTAMP_NS -> {
+                    for (int i = 0; i < n; i++) {
+                        final long nanos;
+                        if (from == CdbType.TIMESTAMP) {
+                            nanos = Timestamps.nanosExact(in.getLong(i));
+                        } else if (from.isText()) {
+                            final String text = in.textAt(i);
+                            nanos = text == null ? Vector.NULL_LONG : Civil.parseNanos(text);
+                        } else {
+                            nanos = asLong(in, i, false);
+                        }
+                        out.setLong(i, nanos);
                     }
                 }
                 case DOUBLE -> {
@@ -117,11 +147,12 @@ final class Cast {
     }
 
     static boolean sameStorage(final CdbType a, final CdbType b) {
-        return a == b || (a.isText() && b.isText()) || (isLongs(a) && isLongs(b));
+        return a == b || (a.isText() && b.isText()) || (isLongs(a) && isLongs(b) && !(a.isTimestamp()
+                && b.isTimestamp()));
     }
 
     static boolean isLongs(final CdbType type) {
-        return type == CdbType.LONG || type == CdbType.TIMESTAMP;
+        return type == CdbType.LONG || type.isTimestamp();
     }
 
     /**
@@ -145,6 +176,9 @@ final class Cast {
         if (a == CdbType.DOUBLE || b == CdbType.DOUBLE) {
             return CdbType.DOUBLE;
         }
+        if (a == CdbType.TIMESTAMP_NS || b == CdbType.TIMESTAMP_NS) {
+            return CdbType.TIMESTAMP_NS;
+        }
         if (a == CdbType.TIMESTAMP || b == CdbType.TIMESTAMP) {
             return CdbType.TIMESTAMP;
         }
@@ -161,7 +195,7 @@ final class Cast {
 
     static long asLong(final Vector in, final int i, final boolean timestamp) {
         return switch (in.type) {
-            case LONG, TIMESTAMP -> in.getLong(i);
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> in.getLong(i);
             case DOUBLE -> doubleToLong(in.getDouble(i));
             case BOOLEAN -> in.getBoolean(i) ? 1 : 0;
             case SYMBOL, VARCHAR, JSON -> {
@@ -176,7 +210,7 @@ final class Cast {
 
     static double asDouble(final Vector in, final int i) {
         return switch (in.type) {
-            case LONG, TIMESTAMP -> in.getLong(i) == Vector.NULL_LONG ? Double.NaN : in.getLong(i);
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> in.getLong(i) == Vector.NULL_LONG ? Double.NaN : in.getLong(i);
             case DOUBLE -> in.getDouble(i);
             case BOOLEAN -> in.getBoolean(i) ? 1 : 0;
             case SYMBOL, VARCHAR, JSON -> parseDouble(in.textAt(i));
@@ -185,7 +219,7 @@ final class Cast {
 
     static boolean asBoolean(final Vector in, final int i) {
         return switch (in.type) {
-            case LONG, TIMESTAMP -> in.getLong(i) != 0 && in.getLong(i) != Vector.NULL_LONG;
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> in.getLong(i) != 0 && in.getLong(i) != Vector.NULL_LONG;
             case DOUBLE -> in.getDouble(i) != 0 && !Double.isNaN(in.getDouble(i));
             case BOOLEAN -> in.getBoolean(i);
             case SYMBOL, VARCHAR, JSON -> "true".equalsIgnoreCase(in.textAt(i));
@@ -196,12 +230,12 @@ final class Cast {
     static String asText(final Vector in, final int i, final StringBuilder sink) {
         return switch (in.type) {
             case LONG -> in.getLong(i) == Vector.NULL_LONG ? null : Long.toString(in.getLong(i));
-            case TIMESTAMP -> {
+            case TIMESTAMP, TIMESTAMP_NS -> {
                 if (in.getLong(i) == Vector.NULL_LONG) {
                     yield null;
                 }
                 sink.setLength(0);
-                Civil.appendIso(sink, in.getLong(i));
+                appendTimestamp(sink, in, i);
                 yield sink.toString();
             }
             case DOUBLE -> Double.isNaN(in.getDouble(i)) ? null : Double.toString(in.getDouble(i));
@@ -218,9 +252,9 @@ final class Cast {
                     sink.append(in.getLong(i));
                 }
             }
-            case TIMESTAMP -> {
+            case TIMESTAMP, TIMESTAMP_NS -> {
                 if (in.getLong(i) != Vector.NULL_LONG) {
-                    Civil.appendIso(sink, in.getLong(i));
+                    appendTimestamp(sink, in, i);
                 }
             }
             case DOUBLE -> {
@@ -234,6 +268,14 @@ final class Cast {
                     sink.append(in.textAt(i));
                 }
             }
+        }
+    }
+
+    private static void appendTimestamp(final StringBuilder sink, final Vector in, final int i) {
+        if (in.type == CdbType.TIMESTAMP_NS) {
+            Civil.appendIsoNanos(sink, in.getLong(i));
+        } else {
+            Civil.appendIso(sink, in.getLong(i));
         }
     }
 

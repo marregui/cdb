@@ -74,7 +74,7 @@ final class RowsFakes {
             return;
         }
         switch (v.type) {
-            case LONG, TIMESTAMP -> v.setLong(i, (Long) value);
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> v.setLong(i, (Long) value);
             case DOUBLE -> v.setDouble(i, (Double) value);
             case BOOLEAN -> v.setBoolean(i, (Boolean) value);
             case SYMBOL, VARCHAR, JSON -> v.setText(i, (String) value);
@@ -86,7 +86,7 @@ final class RowsFakes {
             return null;
         }
         return switch (v.type) {
-            case LONG, TIMESTAMP -> v.getLong(i);
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> v.getLong(i);
             case DOUBLE -> v.getDouble(i);
             case BOOLEAN -> v.getBoolean(i);
             case SYMBOL, VARCHAR, JSON -> v.textAt(i);
@@ -454,13 +454,13 @@ final class RowsFakes {
         }
 
         @Override
-        public void newRow(final long micros) {
+        public void newRow(final long columnUnitTimestamp) {
             assertThat(row).as("a row is ended before the next starts").isNull();
             row = new Object[def.columns().size()];
             if (def.timestampIndex() >= 0) {
-                row[def.timestampIndex()] = micros;
+                row[def.timestampIndex()] = columnUnitTimestamp;
             }
-            timestamps.add(micros);
+            timestamps.add(columnUnitTimestamp);
         }
 
         @Override

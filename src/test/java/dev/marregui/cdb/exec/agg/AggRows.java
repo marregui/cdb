@@ -55,7 +55,7 @@ public final class AggRows {
             return null;
         }
         return switch (v.type) {
-            case LONG, TIMESTAMP -> v.getLong(i);
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> v.getLong(i);
             case DOUBLE -> v.getDouble(i);
             case BOOLEAN -> v.getBoolean(i);
             case SYMBOL, VARCHAR, JSON -> v.textAt(i);

@@ -7,6 +7,7 @@ import java.util.function.IntFunction;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.exec.agg.Accumulator;
 import dev.marregui.cdb.exec.agg.Aggregates;
 import dev.marregui.cdb.exec.expr.Functions;
@@ -111,6 +112,9 @@ final class WindowCursor implements Cursor {
             to.setDouble(j, from.getLong(i));
         } else if (isLong(to.type) && from.type == CdbType.DOUBLE) {
             to.setLong(j, (long) from.getDouble(i));
+        } else if (from.type.isTimestamp() && to.type.isTimestamp()) {
+            to.setLong(j, to.type == CdbType.TIMESTAMP_NS
+                    ? Timestamps.nanosSaturated(from.getLong(i)) : Timestamps.microsFloor(from.getLong(i)));
         } else if (isLong(to.type) && isLong(from.type)) {
             to.setLong(j, from.getLong(i));
         } else {
@@ -119,7 +123,7 @@ final class WindowCursor implements Cursor {
     }
 
     private static boolean isLong(final CdbType type) {
-        return type == CdbType.LONG || type == CdbType.TIMESTAMP;
+        return type == CdbType.LONG || type.isTimestamp();
     }
 
     private static Vector constant(final Bound arg, final CdbType type) {
@@ -130,7 +134,8 @@ final class WindowCursor implements Cursor {
         switch (value) {
             case null -> v.setNull(0);
             case Number n when type == CdbType.DOUBLE -> v.setDouble(0, n.doubleValue());
-            case Number n when isLong(type) -> v.setLong(0, n.longValue());
+            case Number n when isLong(type) -> v.setLong(0, type == CdbType.TIMESTAMP_NS
+                    && arg.type() == CdbType.TIMESTAMP ? Timestamps.nanosSaturated(n.longValue()) : n.longValue());
             case Boolean b when type == CdbType.BOOLEAN -> v.setBoolean(0, b);
             case String s when type.isText() -> v.setText(0, s);
             default -> throw new CdbException("cannot use this window default [value=" + value + ", type=" + type

@@ -1,6 +1,8 @@
 package dev.marregui.cdb.plan;
 
 import java.time.Instant;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.Function;
@@ -23,6 +25,8 @@ import dev.marregui.cdb.store.TableDef;
 public final class PlanText {
 
     private static final long MICROS_PER_SECOND = 1_000_000L;
+    private static final long NANOS_PER_SECOND = 1_000_000_000L;
+    private static final DateTimeFormatter NANO_INSTANT = new DateTimeFormatterBuilder().appendInstant(9).toFormatter();
 
     private PlanText() {
     }
@@ -83,10 +87,11 @@ public final class PlanText {
         sink.repeat(' ', depth * 2);
         switch (plan) {
             case Plan.Scan(final String table, final int[] columns, final long from, final long to,
-                           final List<Plan.ScanTerm> terms, final boolean newestFirst, final List<Field> _) -> {
+                           final List<Plan.ScanTerm> terms, final boolean newestFirst, final List<Field> _,
+                           final boolean nanos) -> {
                 sink.append("Scan ").append(table).append(' ').append(Arrays.toString(columns));
                 sink.append(' ');
-                range(sink, from, to);
+                range(sink, from, to, nanos);
                 terms(sink, terms);
                 if (newestFirst) {
                     sink.append(" newest first");
@@ -278,7 +283,7 @@ public final class PlanText {
                 }).append(table);
                 for (int i = 0; i < fromMicros.length; i++) {
                     sink.append(i > 0 ? ", " : " ");
-                    range(sink, fromMicros[i], toMicros[i]);
+                    range(sink, fromMicros[i], toMicros[i], false);
                 }
                 end(sink, plan, notes);
             }
@@ -324,9 +329,9 @@ public final class PlanText {
     }
 
     /** {@code [from, to)} as instants, the open bounds {@code -inf} and {@code +inf}. */
-    private static void range(final StringBuilder sink, final long fromMicros, final long toMicros) {
-        sink.append('[').append(fromMicros == Long.MIN_VALUE ? "-inf" : instant(fromMicros)).append(", ");
-        sink.append(toMicros == Long.MAX_VALUE ? "+inf" : instant(toMicros)).append(')');
+    private static void range(final StringBuilder sink, final long from, final long to, final boolean nanos) {
+        sink.append('[').append(from == Long.MIN_VALUE ? "-inf" : instant(from, nanos)).append(", ");
+        sink.append(to == Long.MAX_VALUE ? "+inf" : instant(to, nanos)).append(')');
     }
 
     private static void child(
@@ -441,5 +446,10 @@ public final class PlanText {
     private static String instant(final long micros) {
         return Instant.ofEpochSecond(Math.floorDiv(micros, MICROS_PER_SECOND),
                 Math.floorMod(micros, MICROS_PER_SECOND) * 1_000L).toString();
+    }
+
+    private static String instant(final long timestamp, final boolean nanos) {
+        return nanos ? NANO_INSTANT.format(Instant.ofEpochSecond(Math.floorDiv(timestamp, NANOS_PER_SECOND),
+                Math.floorMod(timestamp, NANOS_PER_SECOND))) : instant(timestamp);
     }
 }

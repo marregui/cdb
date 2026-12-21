@@ -49,7 +49,7 @@ final class Rows {
             return null;
         }
         return switch (column.type) {
-            case LONG, TIMESTAMP -> column.getLong(row);
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> column.getLong(row);
             case DOUBLE -> column.getDouble(row);
             case BOOLEAN -> column.getBoolean(row);
             case SYMBOL, VARCHAR, JSON -> column.textAt(row);

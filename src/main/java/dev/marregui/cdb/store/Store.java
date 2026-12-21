@@ -16,6 +16,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import java.util.function.ToLongFunction;
 
 import org.jetbrains.annotations.TestOnly;
 
@@ -428,15 +429,17 @@ public final class Store implements AutoCloseable {
         awaitFresh(state, readLagMillis());
         final TableState.Snapshot snapshot = state.acquire(includeDetached);
         try {
-            final PartitionBy partitionBy = snapshot.def().partitionBy();
+            final TableDef def = snapshot.def();
+            final PartitionBy partitionBy = def.partitionBy();
             final List<Version> attached = snapshot.partitions();
             final List<Version> versions = includeDetached ? snapshot.orderedVersions() : attached;
             final Set<Version> detached = includeDetached ? Set.copyOf(snapshot.detached()) : Set.of();
             final Version active = attached.isEmpty() ? null : attached.getLast();
             final List<PartitionInfo> out = new ArrayList<>(versions.size());
             for (final Version v : versions) {
-                out.add(new PartitionInfo(TableFiles.partitionName(v.lowerBound(), partitionBy), v.minTimestamp(),
-                        v.maxTimestamp(), v.rowCount(), v.mappedBytes(), v == active, detached.contains(v),
+                out.add(new PartitionInfo(TableFiles.partitionName(v.lowerBound(), partitionBy),
+                        def.timestampMicros(v.minTimestamp()), def.timestampMicros(v.maxTimestamp()),
+                        v.rowCount(), v.mappedBytes(), v == active, detached.contains(v),
                         v.isParquet() ? PartitionInfo.PARQUET : PartitionInfo.NATIVE));
             }
             return new PartitionListing(snapshot.def(), out);
@@ -526,7 +529,7 @@ public final class Store implements AutoCloseable {
     }
 
     /** As {@link #writer}, null, without a writer, when the table is absent or a drop removes it first. */
-    TableWriter writerUnlessDropped(final String table, final long waitMillis) {
+    DefaultWriter writerUnlessDropped(final String table, final long waitMillis) {
         checkOpen();
         final TableState state = tables.get(TableState.key(table));
         if (state == null || !state.leaseUnlessClosed(waitMillis, statementCancel())) {
@@ -710,6 +713,34 @@ public final class Store implements AutoCloseable {
     /** The store's applier. */
     Applier applier() {
         return applier;
+    }
+
+    /**
+     * Appends a server row using the writer's actual designated type. Each value is in that type's unit;
+     * {@link Long#MIN_VALUE} denotes an out-of-range conversion. For an implicit row time a matching timestamp
+     * field may supply the designation. The text reader is supplied by {@link IngestKind#JSON} ingest only, and
+     * refused with {@link IllegalArgumentException} when it does not match {@code kind}. An appender other than the
+     * store's gets one encoding: {@code atNanos(nanos)} for {@link IngestKind#ILP_NANOS}, else {@code at(micros)}.
+     */
+    public static void appendIngestRow(
+            final CdbAppender appender,
+            final long micros,
+            final long nanos,
+            final boolean explicitTimestamp,
+            final IngestKind kind,
+            final ToLongFunction<String> timestampText
+    ) {
+        if ((kind == IngestKind.JSON) != (timestampText != null)) {
+            throw new IllegalArgumentException("refuse ingest row whose text reader does not match its kind [kind="
+                    + kind + ", textReader=" + (timestampText != null) + ']');
+        }
+        if (appender instanceof final IlpAppender ilp) {
+            ilp.appendRow(micros, nanos, explicitTimestamp, kind, timestampText);
+        } else if (kind == IngestKind.ILP_NANOS) {
+            appender.atNanos(nanos);
+        } else {
+            appender.at(micros);
+        }
     }
 
     /** A line-protocol appender over this store (tables and columns created on first write). */
@@ -1023,7 +1054,7 @@ public final class Store implements AutoCloseable {
             }
         }
         final int ts = def.timestampIndex();
-        if (ts >= def.columns().size() || ts >= 0 && def.columns().get(ts).type() != CdbType.TIMESTAMP) {
+        if (ts >= def.columns().size() || ts >= 0 && !def.columns().get(ts).type().isTimestamp()) {
             throw new CdbException("refuse designated timestamp that is not a TIMESTAMP column [table=" + def.name()
                     + ", index=" + ts + ']', -1);
         }
@@ -1132,10 +1163,10 @@ public final class Store implements AutoCloseable {
     // a Parquet entry's range lies in one partition, the one its folder names, and its columns hold the timestamp
     private static void checkParquetEntry(final TableFiles.Entry entry, final TableDef def, final Path txnFile) {
         final PartitionBy partitionBy = def.partitionBy();
-        final long lower = Retention.floor(entry.minTimestamp(), partitionBy);
+        final long lower = Retention.floor(def.timestampMicros(entry.minTimestamp()), partitionBy);
         final boolean ok = partitionBy != PartitionBy.NONE
                 && entry.minTimestamp() != Long.MIN_VALUE
-                && Retention.floor(entry.maxTimestamp(), partitionBy) == lower
+                && Retention.floor(def.timestampMicros(entry.maxTimestamp()), partitionBy) == lower
                 && entry.folder().startsWith(TableFiles.partitionName(lower, partitionBy) + '.')
                 && entry.columns() <= def.columns().size()
                 && entry.columns() > def.timestampIndex();
@@ -1282,7 +1313,7 @@ public final class Store implements AutoCloseable {
                     continue;
                 }
                 switch (rows.types[c]) {
-                    case LONG, TIMESTAMP -> writer.putLong(c, rows.getLong(c, r));
+                    case LONG, TIMESTAMP, TIMESTAMP_NS -> writer.putLong(c, rows.getLong(c, r));
                     case DOUBLE -> writer.putDouble(c, rows.getDouble(c, r));
                     case BOOLEAN -> writer.putBoolean(c, rows.getBoolean(c, r));
                     case SYMBOL, VARCHAR, JSON -> writer.putText(c, rows.textAt(c, r));

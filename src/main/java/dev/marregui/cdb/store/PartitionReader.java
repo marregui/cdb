@@ -12,10 +12,10 @@ public interface PartitionReader {
     /** The inclusive start of the partition's time range, microseconds (its floor by the table's partitioning). */
     long lowerBound();
 
-    /** The smallest designated timestamp in the partition. */
+    /** The smallest designated timestamp in the partition, in its column's unit. */
     long minTimestamp();
 
-    /** The largest designated timestamp in the partition. */
+    /** The largest designated timestamp in the partition, in its column's unit. */
     long maxTimestamp();
 
     long rowCount();
@@ -28,7 +28,7 @@ public interface PartitionReader {
         return true;
     }
 
-    /** LONG and TIMESTAMP columns. */
+    /** LONG, TIMESTAMP and TIMESTAMP_NS columns. */
     void longs(int column, long from, int n, long[] dst);
 
     /** DOUBLE columns. */
@@ -46,7 +46,7 @@ public interface PartitionReader {
      */
     default void read(final int column, final long from, final int n, final Vector dst, final int at) {
         switch (dst.type) {
-            case LONG, TIMESTAMP -> {
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> {
                 final long[] values = new long[n];
                 longs(column, from, n, values);
                 for (int i = 0; i < n; i++) {

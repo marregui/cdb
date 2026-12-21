@@ -135,8 +135,8 @@ class ScanTermsTest {
         for (final String where : List.of("ts BETWEEN '2026-11-14T00:00:00.000000Z' AND '2026-11-15T00:00:00.000000Z'",
                 "ts BETWEEN '2026-11-15T00:00:00.000000Z' AND '2026-11-14T00:00:00.000000Z'")) {
             final Plan.Scan scan = find(plan("SELECT * FROM t WHERE " + where, true), Plan.Scan.class);
-            assertThat(scan.fromMicros()).as(where).isEqualTo(AT);
-            assertThat(scan.toMicros()).as(where).isEqualTo(day + 1);
+            assertThat(scan.fromColumnUnit()).as(where).isEqualTo(AT);
+            assertThat(scan.toColumnUnit()).as(where).isEqualTo(day + 1);
         }
     }
 

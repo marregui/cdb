@@ -44,9 +44,9 @@ final class Pushdown {
     }
 
     private static Plan scan(final Planner planner, final Plan.Scan scan, final Bound predicate, final int timestamp) {
-        final long[] range = {scan.fromMicros(), scan.toMicros()};
+        final long[] range = {scan.fromColumnUnit(), scan.toColumnUnit()};
         if (timestamp >= 0) {
-            Pruning.narrow(range, predicate, timestamp, planner.nowMicros());
+            Pruning.narrow(range, predicate, timestamp, scan.fields().get(timestamp).type(), planner.nowMicros());
         }
         final List<Field> fields = scan.fields();
         final List<Bound> terms = new ArrayList<>();
@@ -55,12 +55,12 @@ final class Pushdown {
         // of the range, which the step above narrowed before any term runs, with scan shortcuts on and off alike
         if (!planner.scanShortcuts() || !safe(terms, false)) {
             return new Plan.Filter(new Plan.Scan(scan.table(), scan.columns(), range[0], range[1], scan.terms(),
-                    scan.newestFirst(), fields), predicate);
+                    scan.newestFirst(), fields, scan.nanosecondBounds()), predicate);
         }
         final List<Plan.ScanTerm> all = new ArrayList<>(scan.terms());
         all.addAll(ScanTerms.of(predicate, fields, timestamp, planner.nowMicros()));
         final Plan.Scan narrowed = new Plan.Scan(scan.table(), scan.columns(), range[0], range[1], List.copyOf(all),
-                scan.newestFirst(), fields);
+                scan.newestFirst(), fields, scan.nanosecondBounds());
         // the scan's terms keep exactly the rows the filter would
         return ScanTerms.exact(predicate, fields) ? narrowed : new Plan.Filter(narrowed, predicate);
     }

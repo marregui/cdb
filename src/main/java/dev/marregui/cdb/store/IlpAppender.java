@@ -9,12 +9,14 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.function.ToLongFunction;
 
 import org.jetbrains.annotations.TestOnly;
 
 import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Timestamps;
 
 /**
  * The store's line-protocol appender. A row's fields are buffered until {@link #at}, so a row is either written whole
@@ -43,7 +45,7 @@ final class IlpAppender implements CdbAppender {
     private final Store store;
     private final long writerWaitMillis;
     private final int writerAttempts;
-    private final Map<String, TableWriter> writers = new LinkedHashMap<>();
+    private final Map<String, DefaultWriter> writers = new LinkedHashMap<>();
     // a table's writer the store refused, by table key: a group commit's later rows of it would each wait as long
     private final Map<String, CdbException> unavailable = new HashMap<>();
     private final List<TableWriter> touched = new ArrayList<>();
@@ -128,38 +130,99 @@ final class IlpAppender implements CdbAppender {
     }
 
     @Override
+    public CdbAppender timestampNanosColumn(final String column, final long nanos) {
+        add(column, CdbType.TIMESTAMP_NS);
+        longs[fields - 1] = nanos;
+        return this;
+    }
+
+    @Override
     public void at(final long micros) {
+        appendRow(micros, Timestamps.nanosOrNull(micros, 0), true, IngestKind.ILP, null);
+    }
+
+    @Override
+    public void atNanos(final long nanos) {
+        appendRow(Timestamps.microsFloor(nanos), nanos, true, IngestKind.ILP_NANOS, null);
+    }
+
+    void appendRow(
+            final long micros,
+            final long nanos,
+            final boolean explicitTimestamp,
+            final IngestKind kind,
+            final ToLongFunction<String> timestampText
+    ) {
         checkOpen();
         if (table == null) {
             throw new CdbException("refuse row without table", -1);
         }
         final String name = table;
         table = null;
-        if (micros < 0L || micros >= YEAR_10000_MICROS) {
-            fields = 0;
-            throw new CdbException("refuse designated timestamp out of range [table=" + name + ", micros=" + micros
-                    + ", min=0, max=" + (YEAR_10000_MICROS - 1L) + ']', -1);
+        final DefaultWriter writer = writer(name, micros, nanos, explicitTimestamp, kind);
+        final TableDef previous = writer.def();
+        final int designated = previous.timestampIndex();
+        int timeField = -1;
+        if (designated >= 0) {
+            final ColumnDef timeColumn = previous.columns().get(designated);
+            timeField = designatedField(name, timeColumn.name(), timeColumn.type(), explicitTimestamp);
         }
-        final TableWriter writer = writer(name);
+        final long timestamp = timeField < 0
+                ? designatedValue(name, previous.hasNanosecondTimestamp(), micros, nanos) : longs[timeField];
+        try {
+            writeRow(writer, timestamp, designated, kind, timestampText);
+        } catch (final RuntimeException e) {
+            try {
+                writer.cancelAppend(previous);
+            } catch (final RuntimeException | Error cleanup) {
+                e.addSuppressed(cleanup);
+                release(e);
+            }
+            throw e;
+        } catch (final Error e) {
+            release(e);
+            throw e;
+        }
+        fields = 0;
+        if (!touched.contains(writer)) {
+            touched.add(writer);
+        }
+    }
+
+    private void writeRow(
+            final TableWriter writer,
+            final long timestamp,
+            final int designated,
+            final IngestKind kind,
+            final ToLongFunction<String> timestampText
+    ) {
         final int[] columns = new int[fields];
         for (int f = 0; f < fields; f++) {
-            columns[f] = column(writer, f);
+            final int column = column(writer, f, kind);
+            columns[f] = column;
+            final CdbType type = writer.def().columns().get(column).type();
+            if (type == CdbType.TIMESTAMP_NS && types[f] == CdbType.TIMESTAMP) {
+                longs[f] = Timestamps.nanosExact(longs[f]);
+            } else if (type == CdbType.TIMESTAMP_NS && types[f] == CdbType.VARCHAR) {
+                longs[f] = timestampText.applyAsLong(texts[f]);
+            } else if (type == CdbType.TIMESTAMP && types[f] == CdbType.TIMESTAMP_NS) {
+                longs[f] = Timestamps.microsFloor(longs[f]);
+            }
         }
-        writer.newRow(micros);
+        writer.newRow(timestamp);
         for (int f = 0; f < fields; f++) {
             final int c = columns[f];
+            if (c == designated) {
+                continue;
+            }
             switch (writer.def().columns().get(c).type()) {
-                case LONG, TIMESTAMP -> writer.putLong(c, longs[f]);
+                case LONG, TIMESTAMP, TIMESTAMP_NS -> writer.putLong(c, longs[f]);
                 case DOUBLE -> writer.putDouble(c, types[f] == CdbType.DOUBLE ? doubles[f] : (double) longs[f]);
                 case BOOLEAN -> writer.putBoolean(c, longs[f] != 0L);
                 case SYMBOL, VARCHAR, JSON -> writer.putText(c, texts[f]);
             }
         }
         writer.endRow();
-        fields = 0;
-        if (!touched.contains(writer)) {
-            touched.add(writer);
-        }
     }
 
     @Override
@@ -239,7 +302,10 @@ final class IlpAppender implements CdbAppender {
     }
 
     // rolls back each of writers; returns primary, or a failure of its own when null, with each rollback failure added
-    private static RuntimeException rollBack(final Collection<TableWriter> writers, final RuntimeException primary) {
+    private static RuntimeException rollBack(
+            final Collection<? extends TableWriter> writers,
+            final RuntimeException primary
+    ) {
         RuntimeException failure = primary;
         for (final TableWriter writer : writers) {
             try {
@@ -296,9 +362,36 @@ final class IlpAppender implements CdbAppender {
         fields++;
     }
 
-    private TableWriter writer(final String name) {
+    private static long designatedValue(
+            final String name,
+            final boolean nanosType,
+            final long micros,
+            final long nanos
+    ) {
+        if (nanosType) {
+            if (nanos == Long.MIN_VALUE) {
+                throw new CdbException("refuse designated timestamp out of nanosecond range [table=" + name
+                        + ", micros=" + micros + ", min=" + Timestamps.NANOS_RANGE_MIN_MICROS
+                        + ", max=" + Timestamps.NANOS_RANGE_MAX_MICROS + ']', -1);
+            }
+            return nanos;
+        }
+        if (micros < 0L || micros >= YEAR_10000_MICROS) {
+            throw new CdbException("refuse designated timestamp out of range [table=" + name + ", micros=" + micros
+                    + ", min=0, max=" + (YEAR_10000_MICROS - 1L) + ']', -1);
+        }
+        return micros;
+    }
+
+    private DefaultWriter writer(
+            final String name,
+            final long micros,
+            final long nanos,
+            final boolean explicitTimestamp,
+            final IngestKind kind
+    ) {
         final String key = TableState.key(name);
-        final TableWriter open = writers.get(key);
+        final DefaultWriter open = writers.get(key);
         if (open != null) {
             return open;
         }
@@ -308,10 +401,18 @@ final class IlpAppender implements CdbAppender {
         }
         // a drop between the create and the writer leaves nothing to write to: the line creates the table again
         for (int attempt = 1; ; attempt++) {
-            if (store.def(name) == null) {
-                create(name);
+            final TableDef def = store.def(name);
+            if (def == null) {
+                final boolean createNanos = kind == IngestKind.ILP_NANOS;
+                final CdbType type = createNanos ? CdbType.TIMESTAMP_NS : CdbType.TIMESTAMP;
+                if (designatedField(name, TIMESTAMP, type, explicitTimestamp) < 0) {
+                    designatedValue(name, createNanos, micros, nanos);
+                }
+                create(name, type);
+            } else if (explicitTimestamp) {
+                designatedValue(name, def.hasNanosecondTimestamp(), micros, nanos);
             }
-            final TableWriter writer;
+            final DefaultWriter writer;
             try {
                 writer = store.writerUnlessDropped(name, writerWaitMillis);
             } catch (final CdbException e) {
@@ -329,27 +430,52 @@ final class IlpAppender implements CdbAppender {
         }
     }
 
-    // the table as QuestDB's ILP creates one: the line's fields, then the designated timestamp
-    private void create(final String name) {
+    // The line's fields in order, followed by a designated timestamp if the line did not supply that field.
+    private void create(final String name, final CdbType timestampType) {
         final List<ColumnDef> columns = new ArrayList<>(fields + 1);
         for (int f = 0; f < fields; f++) {
             if (indexOf(columns, names[f]) < 0) {
                 columns.add(new ColumnDef(names[f], types[f]));
             }
         }
-        if (indexOf(columns, TIMESTAMP) < 0) {
-            columns.add(new ColumnDef(TIMESTAMP, CdbType.TIMESTAMP));
-        }
-        final int ts = indexOf(columns, TIMESTAMP);
-        if (columns.get(ts).type() != CdbType.TIMESTAMP) {
-            throw new CdbException("refuse field named as the designated timestamp [table=" + name + ", column="
-                    + TIMESTAMP + ", type=" + columns.get(ts).type() + ']', -1);
+        int ts = indexOf(columns, TIMESTAMP);
+        if (ts < 0) {
+            ts = columns.size();
+            columns.add(new ColumnDef(TIMESTAMP, timestampType));
         }
         store.create(new TableDef(name, columns, ts, PartitionBy.DAY, List.of(), 0L), true);
     }
 
+    private int designatedField(
+            final String name,
+            final String designated,
+            final CdbType timestampType,
+            final boolean explicitTimestamp
+    ) {
+        int last = -1;
+        for (int f = 0; f < fields; f++) {
+            if (!designated.equalsIgnoreCase(names[f])) {
+                continue;
+            }
+            if (explicitTimestamp) {
+                throw new CdbException("refuse field named as the designated timestamp of a row with its own time"
+                        + " [table=" + name + ", column=" + names[f] + ']', -1);
+            }
+            if (types[f] != timestampType) {
+                throw new CdbException("refuse field named as the designated timestamp of another type [table=" + name
+                        + ", column=" + names[f] + ", type=" + types[f] + ", designatedType=" + timestampType + ']',
+                        -1);
+            }
+            if (longs[f] == Long.MIN_VALUE) {
+                throw new CdbException("refuse row without designated timestamp [table=" + name + ']', -1);
+            }
+            last = f;
+        }
+        return last;
+    }
+
     /** The column of field {@code f}, added to the table when missing; a field of a type it cannot take fails. */
-    private int column(final TableWriter writer, final int f) {
+    private int column(final TableWriter writer, final int f, final IngestKind kind) {
         final int c = writer.def().columnIndex(names[f]);
         if (c < 0) {
             return writer.addColumn(new ColumnDef(names[f], types[f]));
@@ -361,7 +487,8 @@ final class IlpAppender implements CdbAppender {
         final boolean fits = column == field
                 || column == CdbType.DOUBLE && (field == CdbType.LONG || field == CdbType.BOOLEAN)
                 || column == CdbType.LONG && field == CdbType.BOOLEAN
-                || column == CdbType.TIMESTAMP && field == CdbType.LONG && c != writer.def().timestampIndex()
+                || column.isTimestamp() && (field == CdbType.LONG || field.isTimestamp()
+                        || kind == IngestKind.JSON && column == CdbType.TIMESTAMP_NS && field == CdbType.VARCHAR)
                 || column == CdbType.VARCHAR && field == CdbType.SYMBOL
                 || column == CdbType.SYMBOL && field == CdbType.VARCHAR
                 || column == CdbType.JSON && (field == CdbType.VARCHAR || field == CdbType.SYMBOL);

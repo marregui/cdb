@@ -214,7 +214,7 @@ public final class Planner {
             fields.add(new Field(c.name(), c.type()));
         }
         return new Plan.Scan(def.name(), columns, Long.MIN_VALUE, Long.MAX_VALUE, List.of(), false,
-                List.copyOf(fields));
+                List.copyOf(fields), def.hasNanosecondTimestamp());
     }
 
     long nowMicros() {
@@ -460,7 +460,7 @@ public final class Planner {
     private Rel asOfInput(final Ast.AsOfInput input, final Map<String, Cte> ctes, final String name, final int pos) {
         final Rel side = from(input.from(), ctes);
         final int ts = input.timestamp() == null ? side.timestamp() : side.find(List.of(input.timestamp()), pos);
-        if (ts < 0 || ts >= side.width() || side.cols().get(ts).type() != CdbType.TIMESTAMP
+        if (ts < 0 || ts >= side.width() || !side.cols().get(ts).type().isTimestamp()
                 || !ascending(side.plan(), ts)) {
             throw new CdbException("ASOF input requires an ascending designated timestamp [side=" + name + ']', pos);
         }
@@ -527,13 +527,13 @@ public final class Planner {
     /**
      * The designated timestamp of rows sorted with {@code first} as their first key, as QuestDB's ORDER BY sets it:
      * kept when the first key is the designated column ({@code timestamp}), else the first key when it is a selected
-     * TIMESTAMP column, else -1.
+     * timestamp column, else -1.
      */
     static int orderedTimestamp(final int timestamp, final int first, final List<Field> fields, final int width) {
         if (first == timestamp) {
             return timestamp;
         }
-        return first < width && fields.get(first).type() == CdbType.TIMESTAMP ? first : -1;
+        return first < width && fields.get(first).type().isTimestamp() ? first : -1;
     }
 
     /** {@code plan} under a projection casting each column to {@code types} and naming it, when any differs. */
@@ -793,12 +793,12 @@ public final class Planner {
 
     /** What UPDATE assigns, and text read as a timestamp, as QuestDB's INSERT parses a string into one. */
     private static boolean insertable(final CdbType from, final CdbType to) {
-        return castable(from, to) || from.isText() && to == CdbType.TIMESTAMP;
+        return castable(from, to) || from.isText() && to.isTimestamp();
     }
 
     private static boolean castable(final CdbType from, final CdbType to) {
         return from.isText() && to.isText() || from == CdbType.LONG && to == CdbType.DOUBLE
-                || from == CdbType.LONG && to == CdbType.TIMESTAMP;
+                || from == CdbType.LONG && to.isTimestamp() || from.isTimestamp() && to.isTimestamp();
     }
 
     /**

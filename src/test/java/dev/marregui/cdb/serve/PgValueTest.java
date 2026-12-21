@@ -5,6 +5,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.management.ManagementFactory;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.SplittableRandom;
@@ -92,6 +94,20 @@ class PgValueTest {
                         .isEqualTo(expected(result, row, format));
             }
         }
+    }
+
+    /// The text has nine fractional digits and the binary representation floors a negative value.
+    @Test
+    void writesNanosecondTimestampEncodings() throws IOException {
+        final CdbResult result = cdb.run("SELECT (-1)::TIMESTAMP_NS, 999::TIMESTAMP_NS");
+        assertThat(new String(PgTypes.text(result, 0, 0), StandardCharsets.UTF_8))
+                .isEqualTo("1969-12-31 23:59:59.999999999");
+        assertThat(new String(PgTypes.text(result, 0, 1), StandardCharsets.UTF_8))
+                .isEqualTo("1970-01-01 00:00:00.000000999");
+        assertThat(ByteBuffer.wrap(PgTypes.binary(result, 0, 0)).getLong()).isEqualTo(-PgTypes.PG_EPOCH_MICROS - 1);
+        assertThat(ByteBuffer.wrap(PgTypes.binary(result, 0, 1)).getLong()).isEqualTo(-PgTypes.PG_EPOCH_MICROS);
+        assertThat(written(result, 0, 0)).isEqualTo(expected(result, 0, 0));
+        assertThat(written(result, 0, 1)).isEqualTo(expected(result, 0, 1));
     }
 
     /// Timestamps over the whole range of a long, and densely over the years 0 to 9999, are appended as

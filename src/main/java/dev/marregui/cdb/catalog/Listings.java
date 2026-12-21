@@ -247,9 +247,9 @@ final class Listings {
                 rows.text(13, "T");
                 rows.integer(14, reader.rowCount());
                 // QuestDB tracks no lower bound for a table it writes without WAL (its own qdb_server).
-                rows.integer(15, wal ? minTimestamp : Vector.NULL_LONG);
-                rows.integer(16, maxTimestamp);
-                rows.integer(17, maxTimestamp);
+                rows.integer(15, wal ? def.timestampMicros(minTimestamp) : Vector.NULL_LONG);
+                rows.integer(16, def.timestampMicros(maxTimestamp));
+                rows.integer(17, def.timestampMicros(maxTimestamp));
                 rows.integer(18, Vector.NULL_LONG);
                 rows.integer(19, wal ? 0 : Vector.NULL_LONG);
                 rows.integer(20, 0);
@@ -467,7 +467,7 @@ final class Listings {
             case BOOLEAN -> "boolean";
             case LONG -> "bigint";
             case DOUBLE -> "double precision";
-            case TIMESTAMP -> "timestamp without time zone";
+            case TIMESTAMP, TIMESTAMP_NS -> "timestamp without time zone";
             case SYMBOL, VARCHAR -> "character varying";
             case JSON -> "json";
         };
