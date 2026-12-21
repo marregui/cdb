@@ -21,8 +21,10 @@ folder. So two versions can share a file.
 | `DELETE` | Each partition with a matching row, whole; a partition without a match keeps its version |
 | `DROP COLUMN`, `RENAME COLUMN` | No rows: each partition gets a new version of hard links to the files it keeps, under their new names; a renamed `SYMBOL` column keeps its dictionary |
 
-A table without partitions is still rewritten whole. A file system without hard links gets copies. Each statement
-is one direct commit, as before; the power-cut model of the disk models a link as a second name for one file.
+A table without partitions is still rewritten whole, and so is every partition when the `WHERE` calls a generator
+(`rnd_double`, `rnd_symbol`, `timestamp_sequence`), which must see each row once, in table order. A file system
+without hard links gets copies. Each statement is one direct commit, as before; the power-cut model of the disk
+models a link as a second name for one file.
 
 ## 3. Consequences
 

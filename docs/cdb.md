@@ -517,7 +517,8 @@ must:
 | `DROP COLUMN`, `RENAME COLUMN` | no rows: each partition gets a new folder of links to the files it keeps |
 
 A table without partitions (`PARTITION BY NONE`, or no designated timestamp) is one folder, so `UPDATE` and
-`DELETE` write it whole. A file system without hard links gets copies instead of links, with the same result.
+`DELETE` write it whole. A `WHERE` that calls a generator (`rnd_double`, `rnd_symbol`, `timestamp_sequence`) must
+see every row once, in table order, so it writes every partition. A file system without hard links gets copies instead of links, with the same result.
 
 A partition detached `TO PARQUET` holds one file, `data.parquet`, inside the data root. cdb needs that file to
 open the data root. To keep a copy elsewhere, take a backup ([§7.4](#74-backup)).
