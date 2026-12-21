@@ -190,6 +190,25 @@ class JoinPushdownTest {
         }
     }
 
+    /// A microsecond key matches the exact nanosecond instant and pads the next key in that same microsecond.
+    @Test
+    void leftJoinKeepsNanosecondKeysDistinct() {
+        try (final Store store = Store.open(root)) {
+            run(store, "CREATE TABLE a (ats TIMESTAMP_NS, av LONG) TIMESTAMP(ats) PARTITION BY HOUR");
+            run(store, "CREATE TABLE b (bts TIMESTAMP, bv LONG) TIMESTAMP(bts) PARTITION BY HOUR");
+            run(store, """
+                    INSERT INTO a VALUES ('2026-12-15T00:00:00.123455999Z', 0),
+                        ('2026-12-15T00:00:00.123456000Z', 1), ('2026-12-15T00:00:00.123456789Z', 2)
+                    """);
+            run(store, "INSERT INTO b VALUES ('2026-12-15T00:00:00.123456Z', 10)");
+            final String sql = "SELECT av, bv, bts IS NULL AS unmatched FROM a LEFT JOIN b ON ats = bts"
+                    + " WHERE ats >= '2026-12-15T00:00:00.123456000Z' ORDER BY av";
+            final Plan query = Planner.plan(Parser.parse(sql), store::def, NOW);
+            assertThat(rows(query, store)).containsExactly(List.of(1L, 10L, false),
+                    List.of(2L, Vector.NULL_LONG, true));
+        }
+    }
+
     /// A key equality in the join's condition cannot fail, so the left's time bound still narrows the left scan; a
     /// condition that reads a text as a TIMESTAMP can fail on a pair, so the whole WHERE stays above that join, and
     /// above a cross join over it too: a right term below the cross join could empty its right, and then the failing
