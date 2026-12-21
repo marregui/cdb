@@ -704,11 +704,12 @@ public final class Planner {
 
     /**
      * {@code SHOW TABLES}, {@code SHOW COLUMNS FROM t}, {@code SHOW CREATE TABLE t}, {@code SHOW PARTITIONS FROM t} and
-     * {@code SHOW WAL [FROM t]}; others are not supported.
+     * {@code SHOW WAL [FROM t]} and {@code SHOW STORAGE}; others are not supported.
      */
     private Plan show(final Ast.Show show) {
         return switch (show.what().toLowerCase(Locale.ROOT)) {
             case "tables" -> new Plan.Source("show_tables", List.of(), sourceFields.apply("show_tables", List.of()));
+            case "storage" -> new Plan.Source("storage", List.of(), sourceFields.apply("storage", List.of()));
             case "columns" -> tableListing(show, "show_columns");
             case "create table" -> tableListing(show, "show_create_table");
             case "partitions" -> tableListing(show, "table_partitions");

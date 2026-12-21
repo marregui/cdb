@@ -1,0 +1,306 @@
+package dev.marregui.cdb.store;
+
+import java.io.IOException;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.DirectoryStream;
+import java.nio.file.FileStore;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.LockSupport;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.LongSupplier;
+
+import org.jetbrains.annotations.TestOnly;
+
+import dev.marregui.cdb.CdbException;
+
+/**
+ * The disk a store's root takes, and the check a statement that adds rows or rewrites columns passes before it writes.
+ * Two refusals, each before anything is written: the file system's free space must hold the commit twice (its log
+ * record, then its apply), the commits queued for the applier and {@link #RESERVE_BYTES}; and, when the store has a
+ * limit, what the root takes plus the queued commits plus the commit must stay within it. Commits that free space (a
+ * delete, a drop, a TTL, a detach) and the applier's writes are never refused: a commit answered from the log is
+ * applied whatever the budget says. What the root takes is walked (every file counted once, by its file key, so a
+ * column file a hard link shares between versions counts once): with a limit, once when the store opens, then every
+ * {@link #WALK_AGE_NANOS} and right after a refusal by a thread of the budget's own, so no committing thread walks; the
+ * bytes admitted since a walk began are added to it. Thread-safe.
+ */
+final class StorageBudget {
+
+    /**
+     * The free space the check keeps beyond what it counts: a checkpoint's small files, a partition rewritten to take
+     * rows out of order, the other writers of the file system. 64 MiB, not measured: four times the 16 MiB a table's
+     * log reaches before its checkpoint.
+     */
+    static final long RESERVE_BYTES = 64L << 20;
+
+    /**
+     * How often the walker measures the root: 10 s, as the applier's sweep of idle mappings; not measured. A walk reads
+     * every file's size, about 10 us a file on a laptop's SSD (10,000 files in 100 ms).
+     */
+    static final long WALK_AGE_NANOS = TimeUnit.SECONDS.toNanos(10L);
+
+    // the close waits this long for a walk in flight: as the store's wait for an open writer
+    private static final long JOIN_MILLIS = 10_000L;
+    private static final System.Logger LOG = System.getLogger(StorageBudget.class.getName());
+    private static final String WAL = "_wal";
+
+    private final Path root;
+    private final long limitBytes;
+    private final FileStore fileStore;
+    // the store's tables, a live view
+    private final Iterable<TableState> states;
+    // measures the root every WALK_AGE_NANOS and after a refusal; null without a limit
+    private final Thread walker;
+    // one walk at a time: the walker's and SHOW STORAGE's
+    private final ReentrantLock walking = new ReentrantLock();
+    // the bytes admitted since the last walk began
+    private final AtomicLong admittedBytes = new AtomicLong();
+    // written by the walking thread under walking, read by every admission: what the last walk found
+    private volatile long walkedBytes;
+    // written by a refusal before it unparks the walker, cleared by the walker before it walks
+    private volatile boolean walkWanted;
+    // written by stop before it unparks the walker, read by the walker
+    private volatile boolean stopped;
+
+    /** The free space the check keeps; {@link #RESERVE_BYTES}, lowered by tests only. */
+    // written by a test before it commits, read by the committing threads
+    @TestOnly
+    volatile long reserveBytes = RESERVE_BYTES;
+
+    /** The file system's free space for this process; the file store's, replaced by tests only. */
+    // written by a test before it commits, read by the committing threads
+    @TestOnly
+    volatile LongSupplier usableBytes;
+
+    StorageBudget(final Path root, final long limitBytes, final Iterable<TableState> states, final String name)
+            throws IOException {
+        this.root = root;
+        this.limitBytes = limitBytes;
+        this.states = states;
+        this.fileStore = Files.getFileStore(root);
+        this.usableBytes = this::fileStoreUsable;
+        this.walker = limitBytes <= 0L ? null
+                : Thread.ofPlatform().daemon().name("cdb-storage-" + name).unstarted(this::run);
+    }
+
+    /**
+     * With a limit, measures the root on the calling thread, then starts the walker; once the tables are loaded. A
+     * root that cannot be measured opens anyway, counted as empty until a walk succeeds.
+     */
+    void start() {
+        if (walker == null) {
+            return;
+        }
+        try {
+            usage();
+        } catch (final RuntimeException e) {
+            LOG.log(System.Logger.Level.WARNING, "cannot measure data root [root=" + root + ']', e);
+        }
+        walker.start();
+    }
+
+    /** Stops the walker after its walk in flight; idempotent. */
+    void stop() {
+        stopped = true;
+        if (walker == null) {
+            return;
+        }
+        LockSupport.unpark(walker);
+        if (walker.isAlive() && Thread.currentThread() != walker) {
+            try {
+                walker.join(JOIN_MILLIS);
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    // walks every WALK_AGE_NANOS, sooner when a refusal asks, until stopped
+    private void run() {
+        long dueNanos = System.nanoTime() + WALK_AGE_NANOS;
+        while (!stopped) {
+            final long leftNanos = dueNanos - System.nanoTime();
+            if (leftNanos > 0L && !walkWanted) {
+                LockSupport.parkNanos(leftNanos);
+                continue;
+            }
+            walkWanted = false;
+            try {
+                usage();
+            } catch (final RuntimeException | Error e) {
+                // a failed walk sets nothing, so the last measure stands until the next one
+                LOG.log(System.Logger.Level.WARNING, "cannot measure data root [root=" + root + ']', e);
+            }
+            dueNanos = System.nanoTime() + WALK_AGE_NANOS;
+        }
+    }
+
+    /** The store's limit in bytes, 0 for none. */
+    long limitBytes() {
+        return limitBytes;
+    }
+
+    /**
+     * Refuses, before it writes, a commit to {@code table} that adds about {@code bytes} to the disk and makes the
+     * applier write {@code rewriteBytes} of partitions anew, while {@code queuedBytes} of answered commits wait for it.
+     */
+    void admit(final String table, final long bytes, final long rewriteBytes, final long queuedBytes) {
+        final long freeBytes = usableBytes.getAsLong();
+        final long neededBytes = queuedBytes + 2L * bytes + rewriteBytes + reserveBytes;
+        if (freeBytes < neededBytes) {
+            throw new CdbException("refuse write, the disk is nearly full [table=" + table + ", freeBytes=" + freeBytes
+                    + ", neededBytes=" + neededBytes + ']', -1);
+        }
+        if (limitBytes <= 0L) {
+            return;
+        }
+        // a partition written anew holds both versions until the old one is released
+        final long growthBytes = queuedBytes + bytes + rewriteBytes;
+        final long usedBytes = walkedBytes + admittedBytes.get();
+        if (usedBytes + growthBytes > limitBytes) {
+            // the measure may be stale and high (a drop, a delete or a checkpoint freed space since): the walker
+            // measures again at once, so a retry counts what was freed
+            walkWanted = true;
+            LockSupport.unpark(walker);
+            throw new CdbException("refuse write, the storage limit is reached [table=" + table + ", usedBytes="
+                    + usedBytes + ", queuedBytes=" + queuedBytes + ", bytes=" + (bytes + rewriteBytes)
+                    + ", limitBytes=" + limitBytes + ']', -1);
+        }
+        admittedBytes.addAndGet(bytes);
+    }
+
+    /** What the root takes now, walked on the calling thread; the next admissions count from it. */
+    StorageUsage usage() {
+        walking.lock();
+        try {
+            return walk();
+        } finally {
+            walking.unlock();
+        }
+    }
+
+    // the caller holds walking
+    private StorageUsage walk() {
+        final long admittedBefore = admittedBytes.get();
+        final Set<Object> seen = new HashSet<>();
+        final Set<Path> tableDirs = new HashSet<>();
+        final List<StorageUsage.Table> tables = new ArrayList<>();
+        long total = 0L;
+        for (final TableState state : states) {
+            final TableState.Snapshot snapshot = state.current();
+            if (snapshot == null) {
+                continue;
+            }
+            tableDirs.add(state.dir);
+            final StorageUsage.Table usage = walkTable(state.dir, snapshot, seen);
+            tables.add(new StorageUsage.Table(snapshot.def().name(), usage.dataBytes(), usage.versionBytes(),
+                    usage.logBytes()));
+            total += usage.totalBytes();
+        }
+        // the rest of the root: its lock, and the folders of dropped tables not yet deleted
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(root)) {
+            for (final Path entry : entries) {
+                if (!tableDirs.contains(entry)) {
+                    total += treeBytes(entry, seen);
+                }
+            }
+        } catch (final IOException e) {
+            throw new CdbException("cannot measure data root [root=" + root + ']', e);
+        }
+        tables.sort(Comparator.comparing(StorageUsage.Table::table));
+        walkedBytes = total;
+        admittedBytes.addAndGet(-admittedBefore);
+        return new StorageUsage(List.copyOf(tables), total, limitBytes, usableBytes.getAsLong());
+    }
+
+    // a table's files: the folders its snapshot names first, so a file they share with an older version counts there
+    private StorageUsage.Table walkTable(final Path dir, final TableState.Snapshot snapshot,
+            final Set<Object> seen) {
+        final Set<String> named = new HashSet<>();
+        for (final Version v : snapshot.partitions()) {
+            named.add(v.folder);
+        }
+        for (final Version v : snapshot.detached()) {
+            named.add(v.folder);
+        }
+        long data = 0L;
+        long versions = 0L;
+        long log = 0L;
+        for (final String folder : named) {
+            data += treeBytes(dir.resolve(folder), seen);
+        }
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(dir)) {
+            for (final Path entry : entries) {
+                final String name = entry.getFileName().toString();
+                if (named.contains(name)) {
+                    continue;
+                }
+                final long bytes = treeBytes(entry, seen);
+                if (WAL.equals(name)) {
+                    log += bytes;
+                } else if (Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)) {
+                    versions += bytes;
+                } else {
+                    data += bytes;
+                }
+            }
+        } catch (final NoSuchFileException _) {
+            // dropped while walked
+        } catch (final IOException e) {
+            throw new CdbException("cannot measure table folder [dir=" + dir + ']', e);
+        }
+        return new StorageUsage.Table(snapshot.def().name(), data, versions, log);
+    }
+
+    // the bytes of the files under path, each file key once; what vanishes while walked, or may not be read, counts
+    // nothing
+    private long treeBytes(final Path path, final Set<Object> seen) {
+        if (stopped) {
+            // a close ends the walk in flight: what it counted is not kept
+            throw new CdbException("refuse to measure a closed store [root=" + root + ']', -1);
+        }
+        final BasicFileAttributes attributes;
+        try {
+            attributes = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        } catch (final NoSuchFileException | AccessDeniedException _) {
+            return 0L;
+        } catch (final IOException e) {
+            throw new CdbException("cannot measure file [path=" + path + ']', e);
+        }
+        if (!attributes.isDirectory()) {
+            final Object key = attributes.fileKey();
+            return key != null && !seen.add(key) ? 0L : attributes.size();
+        }
+        long bytes = 0L;
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(path)) {
+            for (final Path entry : entries) {
+                bytes += treeBytes(entry, seen);
+            }
+        } catch (final NoSuchFileException | AccessDeniedException _) {
+            // gone while walked, or a folder this process may not read (a mount point's lost+found): not counted
+            return bytes;
+        } catch (final IOException e) {
+            throw new CdbException("cannot measure folder [dir=" + path + ']', e);
+        }
+        return bytes;
+    }
+
+    private long fileStoreUsable() {
+        try {
+            return fileStore.getUsableSpace();
+        } catch (final IOException e) {
+            throw new CdbException("cannot read free space [root=" + root + ']', e);
+        }
+    }
+}

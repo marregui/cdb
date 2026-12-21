@@ -234,7 +234,7 @@ public sealed interface Ast {
     /**
      * {@code SHOW TABLES} has {@code table} null; {@code SHOW COLUMNS FROM t}, {@code SHOW CREATE TABLE t},
      * {@code SHOW PARTITIONS FROM t} ({@code what} {@code partitions}), {@code SHOW WAL [FROM t]} ({@code what}
-     * {@code wal}, {@code table} null for every table).
+     * {@code wal}, {@code table} null for every table), {@code SHOW STORAGE} ({@code what} {@code storage}).
      */
     record Show(String what, String table, int pos) implements Statement {
     }

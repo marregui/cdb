@@ -34,6 +34,13 @@ final class DropRunner {
             throw new CdbException("cannot drop partitions with unpaired range bounds [table=" + drop.table()
                     + ", from=" + from.length + ", to=" + to.length + ']', -1);
         }
+        if (drop.action() == PartitionAction.ATTACH) {
+            // attaching a Parquet partition writes its column files; a native attach writes none and is not checked
+            final long bytes = store.attachBytes(drop.table(), from);
+            if (bytes > 0L) {
+                store.admitGrowth(drop.table(), bytes);
+            }
+        }
         try (TableWriter writer = store.writer(drop.table(), UpdateRunner.WAIT_MILLIS)) {
             if (drop.action() != PartitionAction.DROP) {
                 return writer.changePartitionMembership(drop.action(), from);

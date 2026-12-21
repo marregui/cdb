@@ -743,6 +743,7 @@ that needs no SQL: line protocol, in [cdb](cdb.md).
 | `SHOW CREATE TABLE weather` | the `CREATE TABLE` statement that rebuilds the table |
 | `SHOW PARTITIONS FROM weather` | one row per partition, attached and detached, oldest first; its columns are below |
 | `SHOW WAL`, `SHOW WAL FROM weather` | the state of each table's write log |
+| `SHOW STORAGE` | the bytes each table takes on disk, then the whole data root's, with the storage limit and the free space ([cdb guide](cdb.md#76-disk-space)) |
 
 `SHOW PARTITIONS` and `table_partitions` answer these columns:
 
@@ -778,6 +779,7 @@ weather     ts                   DAY
 | `show_create_table('weather')` | the `CREATE TABLE` statement that rebuilds the table |
 | `table_partitions('weather')` | the rows of `SHOW PARTITIONS FROM weather` |
 | `wal_tables()`, `show_wal()`, `show_wal('weather')`, `wal_apply_stats()` | the write log's state and counters |
+| `storage()` | the rows of `SHOW STORAGE` |
 | `long_sequence(n)` | the numbers 1 to `n` in a column `x` |
 | `json_each(doc)`, `json_each(doc COLUMNS(name TYPE, …))` | one row per element or member of a JSON value, its members as typed columns with `COLUMNS`, its argument a column of a table to the left, or of the row around a [subquery over one row's array](json.md#24-compute-over-the-array-of-each-row) ([JSON guide](json.md#23-turn-arrays-into-rows-and-rows-into-arrays)) |
 
@@ -1126,7 +1128,7 @@ An aggregate also answers for the JSON array of a single row, in a subquery over
 `count`, `min`, `max`, `first`, `last` with `OVER` ([section 9](#9-window-functions-compute-without-folding)).
 
 **Table functions**: `tables`, `show_tables`, `table_columns`, `show_columns`, `show_create_table`,
-`table_partitions`, `wal_tables`, `show_wal`, `wal_apply_stats`, `long_sequence`, `json_each` ([section 13.1](#131-show-and-the-catalogue-functions)). Their arguments are constants, but `json_each`'s.
+`table_partitions`, `wal_tables`, `show_wal`, `wal_apply_stats`, `storage`, `long_sequence`, `json_each` ([section 13.1](#131-show-and-the-catalogue-functions)). Their arguments are constants, but `json_each`'s.
 PostgreSQL's `information_schema.columns` is read as a table (same section).
 
 ### 14.7 What cdb does not run

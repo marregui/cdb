@@ -734,7 +734,10 @@ public final class Parser {
         if (acceptWord("wal")) {
             return new Ast.Show("wal", acceptWord("from") ? name() : null, pos);
         }
-        throw unexpected("TABLES, COLUMNS, CREATE, PARTITIONS or WAL");
+        if (acceptWord("storage")) {
+            return new Ast.Show("storage", null, pos);
+        }
+        throw unexpected("TABLES, COLUMNS, CREATE, PARTITIONS, WAL or STORAGE");
     }
 
     private Ast.DropTable dropTable() {

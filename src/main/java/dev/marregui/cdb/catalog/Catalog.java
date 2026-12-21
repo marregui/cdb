@@ -20,6 +20,7 @@ import dev.marregui.cdb.store.Store;
  * Other listings include {@code SHOW CREATE TABLE t} (column {@code ddl}), {@code SHOW TABLES},
  * {@code show_wal([t])} and
  * {@code SHOW WAL [FROM t]} (the columns of {@code wal_tables()} and the pending rows and transactions),
+ * {@code storage()} and {@code SHOW STORAGE} (each table's bytes on disk, then the root's),
  * {@code long_sequence(n)} (column {@code x}, 1 to n) and {@code one_row}. PostgreSQL's
  * {@code information_schema.columns}, the one qualified name a FROM reads, lists every table's columns.
  */
@@ -56,6 +57,10 @@ public final class Catalog {
             case "show_tables" -> {
                 requireArgs(function, args, 0);
                 yield Listings.SHOW_TABLES;
+            }
+            case "storage" -> {
+                requireArgs(function, args, 0);
+                yield Listings.STORAGE;
             }
             case "show_create_table" -> {
                 requireArgs(function, args, 1);
@@ -105,6 +110,7 @@ public final class Catalog {
             case "wal_apply_stats" -> Listings.walApplyStats(store);
             case "table_columns", "show_columns" -> Listings.columns(store, args.get(0));
             case "show_tables" -> Listings.showTables(store);
+            case "storage" -> Listings.storage(store);
             case "show_create_table" -> Listings.showCreateTable(store, args.get(0));
             case "table_partitions" -> Listings.tablePartitions(store, args.get(0));
             case "show_wal" -> Listings.showWal(store, args.isEmpty() ? null : args.get(0));

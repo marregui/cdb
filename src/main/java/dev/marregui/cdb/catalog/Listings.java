@@ -15,6 +15,7 @@ import dev.marregui.cdb.store.ColumnDef;
 import dev.marregui.cdb.store.PartitionBy;
 import dev.marregui.cdb.store.PartitionInfo;
 import dev.marregui.cdb.store.PartitionReader;
+import dev.marregui.cdb.store.StorageUsage;
 import dev.marregui.cdb.store.Store;
 import dev.marregui.cdb.store.TableDef;
 import dev.marregui.cdb.store.TableReader;
@@ -170,6 +171,17 @@ final class Listings {
 
     static final List<Field> SHOW_TABLES = List.of(new Field("table_name", CdbType.VARCHAR));
 
+    /** {@code SHOW STORAGE} and {@code storage()}: a table's bytes on disk, and the store's limit and free space. */
+    static final List<Field> STORAGE = List.of(
+            new Field("table_name", CdbType.VARCHAR),
+            new Field("data_bytes", CdbType.LONG),
+            new Field("version_bytes", CdbType.LONG),
+            new Field("log_bytes", CdbType.LONG),
+            new Field("total_bytes", CdbType.LONG),
+            new Field("limit_bytes", CdbType.LONG),
+            new Field("free_bytes", CdbType.LONG)
+    );
+
     static final List<Field> SHOW_CREATE_TABLE = List.of(new Field("ddl", CdbType.VARCHAR));
 
     /** QuestDB's {@code cairo.max.uncommitted.rows} and {@code cairo.o3.max.lag}, its defaults (live server). */
@@ -303,6 +315,42 @@ final class Listings {
             rows.endRow();
         }
         return new PagesCursor(WAL_APPLY_STATS, rows.finish());
+    }
+
+    /**
+     * {@code SHOW STORAGE}: one row per table in name order, then one row for the whole root with a NULL
+     * {@code table_name}, its {@code data_bytes} holding the files outside the tables too (the root's lock, dropped
+     * tables' folders not yet deleted). Every row carries the store's limit (0 for none) and the file system's free
+     * space. Walks the root: every file counted once, so a column file two versions share counts in the newer only.
+     */
+    static Cursor storage(final Store store) {
+        final StorageUsage usage = store.storageUsage();
+        final PageBuilder rows = new PageBuilder(STORAGE);
+        long data = 0L;
+        long versions = 0L;
+        long log = 0L;
+        for (final StorageUsage.Table table : usage.tables()) {
+            storageRow(rows, table.table(), table.dataBytes(), table.versionBytes(), table.logBytes(),
+                    table.totalBytes(), usage);
+            data += table.dataBytes();
+            versions += table.versionBytes();
+            log += table.logBytes();
+        }
+        // what the tables do not hold is the root's own: counted as data
+        storageRow(rows, null, usage.totalBytes() - versions - log, versions, log, usage.totalBytes(), usage);
+        return new PagesCursor(STORAGE, rows.finish());
+    }
+
+    private static void storageRow(final PageBuilder rows, final String table, final long data, final long versions,
+            final long log, final long total, final StorageUsage usage) {
+        rows.text(0, table);
+        rows.integer(1, data);
+        rows.integer(2, versions);
+        rows.integer(3, log);
+        rows.integer(4, total);
+        rows.integer(5, usage.limitBytes());
+        rows.integer(6, usage.freeBytes());
+        rows.endRow();
     }
 
     /**

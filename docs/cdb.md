@@ -85,6 +85,7 @@ comando's machine cdb ([§10](#10-cdb-inside-comando)), choose free ports and us
 | `--bind ADDR` | the address both listeners bind | `127.0.0.1` |
 | `--auth-dir DIR` | the folder that holds the two secrets ([§4](#4-access-two-secrets)) | none: every client is the owner |
 | `--tls-dir DIR` | the folder of the TLS identity; with a keystore in it, both doors require TLS ([§4.1](#41-tls)) | none: plain |
+| `--storage-limit SIZE` | the most disk the data root may take, in bytes or with `K`, `M`, `G` or `T` (powers of 1024) ([§7.6](#76-disk-space)) | none |
 | `--log-force-ms N` | how long an answered write may wait for the disk ([§6](#6-how-a-write-becomes-durable)) | `0`: never |
 | `--read-max-lag-ms N` | how stale a read may be ([§6](#6-how-a-write-becomes-durable)) | `0`: never |
 | `--query-threads N` | workers that run parts of a query in parallel; `0` runs each query on its caller's thread | cores − 1 |
@@ -752,6 +753,70 @@ absent. An older release may refuse a backup written by `main` ([§5.5](#55-data
 
 The reasons: [column changes, backup and IN subqueries](adr/0013-cdb-column-changes-backup-and-in-subqueries.md).
 
+### 7.6 Disk space
+
+Two checks keep a full disk from stopping a table. Both run before a statement writes anything. A refused statement
+changes nothing, and reads go on.
+
+- **Free space**, always on. A commit that adds rows needs free space for its rows twice (once in the log, once in
+  the table when the log is applied), for the commits still waiting in the log, and for a reserve of 64 MiB. Some
+  rows make cdb write their partition anew, whole: a row older than the partition's last row, a row at its last
+  timestamp on a table with dedup keys, and any row into a partition written before an `ADD COLUMN`. A commit with
+  such rows also needs space for those partitions. Without it, the commit is refused:
+  `refuse write, the disk is nearly full [table=rooms, freeBytes=74162176, neededBytes=76708864]`.
+- **A storage limit**, when you set one: `--storage-limit 50G`, or `new StoreOptions(0, limitBytes)` in a program.
+  An `INSERT`, a line-protocol or JSON write, an `UPDATE` and an `ATTACH PARTITION` of a Parquet partition are
+  refused when the data root, the commits waiting in the log and what the statement writes would pass it:
+  `refuse write, the storage limit is reached [table=rooms, usedBytes=…, queuedBytes=…, bytes=…, limitBytes=…]`.
+
+`SELECT`, `DELETE`, `TRUNCATE`, `DROP TABLE`, `DROP PARTITION`, `SET TTL`, `DETACH`, an `ATTACH` of a partition
+detached in column files, `DROP COLUMN`, `RENAME COLUMN`, `ADD COLUMN` and `CREATE TABLE` are never refused, so you
+can always make room. A `DELETE` or a `DETACH … TO PARQUET`
+writes the partitions it changes anew before it removes the old ones ([§7.2](#72-remove-data-yourself)), so it needs
+free space for them while it runs.
+
+`SHOW STORAGE` shows what the data root takes. It has one row per table, then a row for the whole root with a NULL
+`table_name`:
+
+```text
+table_name | data_bytes | version_bytes | log_bytes | total_bytes | limit_bytes | free_bytes
+clicks     |         98 |             0 |    320039 |      320137 |  1073741824 | 214857756672
+rooms      |   10000289 |             0 |        16 |    10000305 |  1073741824 | 214857756672
+NULL       |   10000387 |             0 |    320055 |    10320442 |  1073741824 | 214857756672
+```
+
+`data_bytes` counts the partitions the table's committed state names, attached and detached, and its own small
+files. `version_bytes` counts older partition versions, kept while a query still reads them or until the next
+checkpoint. `log_bytes` counts the table's log. Here `clicks` has its rows in its log, not yet checkpointed into
+partitions. A file that two versions share through a hard link ([§5.3](#53-partitions)) counts once, in the newer
+version. `limit_bytes` is 0 when no limit is set. The same listing is the table function `storage()`.
+
+How the limit counts:
+
+- cdb measures the data root by reading the size of every file: when it opens, then every 10 seconds on a thread of
+  its own, and at once after it refuses a statement. It adds the size of each statement it has let through since.
+  Reading the sizes takes about 100 ms for 10,000 files on a laptop's SSD; no write waits for it.
+- Space freed by a `DROP` counts after the next measure. A refused statement can be retried: the refusal starts that
+  measure. `SHOW STORAGE` measures at once.
+- Files cdb may not read, such as a mount point's `lost+found`, are not counted.
+- A statement's size is the size of its rows in memory: 8 bytes a number, 48 bytes plus 2 a character of text.
+  That is more than they take on disk.
+- An `UPDATE` is checked before it reads a row, so at the limit it is refused whether or not it would change one.
+  On a partitioned table it is checked again for each partition it rewrites, by the size of that partition's new
+  column files. On a table without partitions it writes the whole table anew, and is checked by the table's size.
+- An `ATTACH` of a Parquet partition is checked by its rows times its columns times 8 bytes, plus the Parquet file.
+- Statements checked at the same moment are each checked against the same measure, so together they can pass the
+  limit by their own sizes. The limit bounds the data root to within the statements running at once.
+- A commit already answered is always applied, whatever the limit and the free space.
+- The reserve covers what the estimates leave out, such as the files of a checkpoint.
+
+The disk can still fill when another program writes to it. Then a commit fails with
+`cannot commit [table=…, txn=…]`, caused by `No space left on device`, and keeps nothing it wrote. When applying the log
+fails, the table is suspended ([§8](#8-watch-it)). Nothing answered is lost: free space, then restart cdb. It
+replays the log, and it needs free space for the rows still in the log.
+
+Why these checks: [a storage budget checked before each write](adr/0018-cdb-storage-budget.md).
+
 ## 8. Watch it
 
 cdb answers questions about itself in SQL. Each of these is a statement you run through any door.
@@ -764,6 +829,7 @@ cdb answers questions about itself in SQL. Each of these is a statement you run 
 | `SHOW PARTITIONS FROM rooms` | one row per partition ([listing fields](cdb-sql.md#131-show-and-the-catalogue-functions)) |
 | `wal_tables()` | each table's log state, and whether the table is suspended |
 | `wal_apply_stats()` | how far the applier is behind: pending commits, rows, bytes, lag |
+| `SHOW STORAGE` | what each table and the whole data root take on disk, the storage limit and the free space ([§7.6](#76-disk-space)) |
 | `EXPLAIN <query>` | the plan: the time range and the columns the query reads |
 
 A table shows `suspended` when cdb fails three times in a row to apply its log, or once when the failure is an
@@ -796,6 +862,8 @@ Every limit refuses loudly. cdb never cuts a result short in silence.
 | Columns in one table | 1,024 | the statement is refused |
 | A table or column name | 127 characters | the statement is refused |
 | Processes on one data root | 1 | `refuse to open store another store holds [root=…]` |
+| Disk the data root takes | `--storage-limit`, none by default | `refuse write, the storage limit is reached [...]` ([§7.6](#76-disk-space)) |
+| Free disk space | the rows twice, the log not yet applied, and 64 MiB | `refuse write, the disk is nearly full [...]` ([§7.6](#76-disk-space)) |
 
 A statement that changes data has no deadline: once started, it runs to its end.
 

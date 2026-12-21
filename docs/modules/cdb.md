@@ -76,8 +76,8 @@ more public types: `CdbResult`, `CdbAppender`, `CdbType`, `CdbCancel`, `CdbExcep
 | `exec.agg` | Aggregate functions | `Accumulator`, `Aggregates`, `VarianceAccumulator` and other implementations |
 | `exec.expr` | Expressions and functions | `Arithmetic`, `Comparison`, `Logic`, `Cast`, `InSet`, `Like`, `TimeFns`, `DateFormat`, `TextFns`, `JsonFns`, `GeneratorFns`, `Functions`, `ScalarFunctions` |
 | `json` | Checks and predicates over UTF-8 JSON | `Json`, `JsonPath`, `JsonSchema`, `JsonPredicate`, `JsonOperand`, `JsonEvaluator`, `JsonValue`, `JsonNumber`, `JsonEquality`, `JsonContainment`, `JsonEdit`, `JsonChildren`, `TextPattern` |
-| `store` | Files, log, snapshots | `Store`, `TableState`, `Wal`, `Applier`, `ApplySchedule`, `LogForcer`, `DefaultWriter`, `IlpAppender`, `RowBlock`, `BlockArenas`, `Dedup`, `PartitionRewrite`, `Version`, `PartitionReader`, `Mappings`, `SymbolTable`, `ZoneMap`, `Retention`, `ParquetPartition`, `ParquetPartitionCodec`, `ParquetInflate` |
-| `catalog` | Table, column, partition and write-ahead log listings | `Catalog`, `Listings` (`tables()`, `SHOW COLUMNS`, `show_wal()`) |
+| `store` | Files, log, snapshots | `Store`, `TableState`, `Wal`, `Applier`, `ApplySchedule`, `LogForcer`, `DefaultWriter`, `IlpAppender`, `RowBlock`, `BlockArenas`, `Dedup`, `PartitionRewrite`, `Version`, `PartitionReader`, `Mappings`, `SymbolTable`, `ZoneMap`, `Retention`, `ParquetPartition`, `ParquetPartitionCodec`, `ParquetInflate`, `StorageBudget` |
+| `catalog` | Table, column, partition, write-ahead log and storage listings | `Catalog`, `Listings` (`tables()`, `SHOW COLUMNS`, `show_wal()`, `SHOW STORAGE`) |
 | `serve` | The network listeners: the three doors | `CdbServer`, `PgServer`, `PgSession`, `PgSql`, `IlpParser`, `CommitQueue`, `JsonWriter`, `Access`, `Role`, `Secrets`, `Limits` |
 
 `CdbType` has seven types: `BOOLEAN`, `LONG`, `DOUBLE`, `TIMESTAMP`, `SYMBOL`, `VARCHAR`, `JSON`. NULL is a
@@ -161,6 +161,15 @@ A commit takes one of two paths.
 |---|---|---|
 | Logged | Fewer than 100,000 rows and an estimated log payload below 16 MiB, with no definition change, truncate or partition drop | Append one frame to `_wal`, force it (or leave it to the timed force), answer. The `Applier` writes the column files later. |
 | Direct | At least 100,000 rows, an estimated log payload of at least 16 MiB, a definition change, a truncate, a table rewrite (`UPDATE` or `DELETE`), or a partition change | Apply the queued commits, write any changed column files, checkpoint, answer. |
+
+Before either path, a commit that adds rows passes `StorageBudget`: the file system's free space must hold its rows'
+heap estimate twice, the `Applier`'s queued bytes, the committed partitions the apply writes anew (`rewriteBytes`, by
+`appendable`, the rule `writePartitions` uses) and a 64 MiB reserve; with a storage limit (`StoreOptions.storageLimitBytes`), the
+root's measured bytes plus the queued bytes plus the commit must fit. An `UPDATE` passes it per partition in
+`replaceColumns`, and once before it starts (by the whole table's size when it has no partitions); an `ATTACH` of a
+Parquet partition passes it once. A refusal writes nothing. The `Applier` is never checked, so commits answered from
+the log are always applied. With a limit, a `cdb-storage-<root>` thread measures the root every 10 s and after each
+refusal ([ADR 0018](../adr/0018-cdb-storage-budget.md)).
 
 For `DETACH PARTITION`, `ATTACH PARTITION` and `DROP DETACHED PARTITION`, the direct path applies queued commits
 and then checkpoints membership. A native detach or attach keeps the partition's column files. `DETACH … TO PARQUET`
@@ -251,6 +260,7 @@ A writer takes locks in one fixed order, so two writers cannot deadlock:
 | `cdb-applier-<root>` | platform | Writes logged commits into the column files, checkpoints. |
 | `cdb-query-<n>` | platform | Runs the frames of parallel queries. |
 | `cdb-log-force-<root>` | platform | Forces the log on a timer, when that option is on. |
+| `cdb-storage-<root>` | platform | Measures the data root every 10 s and after a refusal, when a storage limit is set. |
 | `cdb-http-<n>` | virtual | One per HTTP request. |
 | `cdb-http-deadline-<port>` | platform | One scheduler for HTTP statement deadlines. |
 | `cdb-pg-accept-<port>` | platform | Accepts PostgreSQL connections. |
@@ -258,7 +268,7 @@ A writer takes locks in one fixed order, so two writers cannot deadlock:
 | `cdb-pg-deadline-<port>` | platform | One scheduler for PostgreSQL startup and statement deadlines. |
 | `cdb-serve-shutdown` | platform | The shutdown hook of `CdbServe`: holds the exit until the store has closed. |
 
-In cdb's own code, only `CdbServe`, `CdbServer`, `PgServer`, `Applier`, `QueryPool` and `LogForcer` create threads.
+In cdb's own code, only `CdbServe`, `CdbServer`, `PgServer`, `Applier`, `QueryPool`, `LogForcer` and `StorageBudget` create threads.
 A test checks cdb's own bytecode
 ([ADR 0004](../adr/0004-cdb-threads.md)). Every 10 s the applier releases the mapped files of
 each version no read used for 60 s, so a version's files are released 60 to 70 s after its last read

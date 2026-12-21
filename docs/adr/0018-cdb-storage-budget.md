@@ -1,0 +1,42 @@
+# 18. cdb checks the disk before each write that grows it
+
+| Date | Status | Decided by |
+|---|---|---|
+| 2026-12-21 | accepted | Miguel |
+
+## 1. Context
+
+A probe filled a 48 MiB volume with commits of 20,000 rows each, which go through the log
+([ADR 0003](0003-cdb-applies-commits-from-its-log.md)). Commits kept being answered from the log while the applier
+lagged behind. The log reached 44 MB, and the apply then failed with `No space left on device`. The table was
+suspended, and reads of it were refused. After a restart the store did not open at all: replaying the log needed
+more space than was free. Nothing answered was lost. With 48 MiB freed, the store opened with every row.
+
+Commits of 200,000 rows are written directly, without the log. On the same volume they failed cleanly with
+`cannot commit`, and the table stayed readable.
+
+## 2. Decision
+
+| Question | Decision |
+|---|---|
+| When the check runs | Before a statement writes: in the commit of rows (SQL `INSERT`, line protocol, JSON ingest, the embedded writer), per partition of an `UPDATE`, before an `UPDATE` starts (by the whole table's size when it has no partitions), and before an `ATTACH` of a Parquet partition. The applier, which writes commits already answered, is never checked. |
+| Free space, always on | The free space must hold the commit twice (its log record, then its apply), the commits queued for the applier, every committed partition the apply will write anew, whole, by the applier's own rule (a row before the partition's last, at its last on a table with dedup keys, or into a partition that lacks a column added since), and a 64 MiB reserve for what the estimate leaves out, such as a checkpoint's files. |
+| What happens at the limit | `--storage-limit SIZE` (`StoreOptions.storageLimitBytes`), none by default. A statement is refused when the root, the queued commits and its rows would pass the limit. Statements that free space are never refused: `DELETE`, `TRUNCATE`, the drops, `SET TTL`, `DETACH`, the column changes. Nothing is dropped to make room. |
+| What the limit covers | One limit for the whole data root, tables and logs alike. No per-table limit. |
+| How usage is counted | The root is measured by reading the size of every file, each file counted once by its file key, so a file that partition versions share through a hard link counts once ([ADR 0016](0016-cdb-shares-unchanged-column-files.md)). With a limit, a thread of its own measures it at open, every 10 s and right after a refusal; no committing thread measures. The estimates admitted since a measure began are added. A statement's size is its rows' heap estimate, larger than their size on disk. Statements checked at once see the same measure, so the limit holds to within the statements in flight. |
+| Where usage shows | `SHOW STORAGE` and `storage()`: one row per table (data, older versions, log), then the root's row, each with the limit and the free space. |
+
+## 3. Consequences
+
+- The same probe, at 160 MiB: commits were refused with `refuse write, the disk is nearly full`, and the table was
+  never suspended. Reads, an `UPDATE` of every row, a reopen while still full, and writes after space was freed all
+  worked, on both the logged path and the direct path.
+- A store on a volume with less than 64 MiB free takes no rows.
+- Another program can still fill the disk. Then the failure is the one in §1: no answered row is lost, but the table
+  waits for free space and a restart. The store does not open while one table's log cannot be replayed. Opening the
+  other tables in that case is a separate decision.
+- Measuring reads every file's size: 100 ms for 10,000 files on a laptop's SSD (macOS, APFS). It runs on its own
+  thread, only when a limit is set; `SHOW STORAGE` measures on the caller's thread.
+- A late row into a large partition is refused when the free space cannot hold a second copy of that partition. The first review's
+  probe (a 220 MB day partition, 84 MB free) had such a row suspend the table; it is now refused, and the table keeps
+  taking rows in time order.

@@ -198,6 +198,8 @@ public final class Store implements AutoCloseable {
     private Applier applier;
     // started after the applier when options are timed; null before, and for a store that forces each commit
     private LogForcer forcer;
+    // the disk the root takes and the check of statements that grow it; set by open before any table loads
+    private StorageBudget budget;
 
     private Store(final Path root, final StoreOptions options) {
         this.root = root;
@@ -222,6 +224,8 @@ public final class Store implements AutoCloseable {
             if (store.lock == null) {
                 throw new CdbException("refuse to open store another store holds [root=" + root + ']', -1);
             }
+            store.budget = new StorageBudget(root, options.storageLimitBytes(), store.tables.values(),
+                    root.getFileName() == null ? "store" : root.getFileName().toString());
             try (final DirectoryStream<Path> dirs = Files.newDirectoryStream(root, Files::isDirectory)) {
                 for (final Path dir : dirs) {
                     if (Files.exists(dir.resolve(TableFiles.DROPPED))) {
@@ -237,6 +241,7 @@ public final class Store implements AutoCloseable {
             final String name = root.getFileName() == null ? "store" : root.getFileName().toString();
             store.applier = new Applier(store, name);
             store.applier.start();
+            store.budget.start();
             if (options.isTimed()) {
                 store.forcer = new LogForcer(name, options.logForceMillis());
                 store.forcer.start();
@@ -567,6 +572,93 @@ public final class Store implements AutoCloseable {
         return out;
     }
 
+    /**
+     * Refuses, before it writes, a statement on {@code table} that adds about {@code bytes} to the disk: when the free
+     * space cannot hold it twice, the commits queued for the applier and a reserve, or when it would take the root past
+     * the storage limit ({@link StoreOptions#storageLimitBytes()}). Called by every commit that adds rows and every
+     * column rewrite; a statement that only frees space is never refused.
+     */
+    public void admitGrowth(final String table, final long bytes) {
+        admitGrowth(table, bytes, 0L);
+    }
+
+    /**
+     * As {@link #admitGrowth(String, long)}, the statement also writing {@code rewriteBytes} of partitions anew, whole,
+     * beside the versions they replace: counted once, not twice as rows logged then applied are.
+     */
+    public void admitGrowth(final String table, final long bytes, final long rewriteBytes) {
+        checkOpen();
+        budget.admit(table, bytes, rewriteBytes, applier.queuedBytes());
+    }
+
+    /**
+     * The disk an {@code ATTACH} of the partitions starting at {@code lowerBounds} would add, estimated: for each one
+     * detached as Parquet, its rows times its columns times 8 bytes, plus its Parquet file; 0 when none is Parquet,
+     * as a native attach writes no files.
+     */
+    public long attachBytes(final String table, final long[] lowerBounds) {
+        checkOpen();
+        final TableState state = tables.get(TableState.key(table));
+        if (state == null) {
+            return 0L;
+        }
+        final TableState.Snapshot snapshot = state.acquire(true);
+        try {
+            long bytes = 0L;
+            for (final Version v : snapshot.detached()) {
+                if (!v.isParquet()) {
+                    continue;
+                }
+                for (final long lowerBound : lowerBounds) {
+                    if (v.lowerBound() == lowerBound) {
+                        bytes += v.rowCount() * snapshot.def().columns().size() * Long.BYTES + v.mappedBytes();
+                    }
+                }
+            }
+            return bytes;
+        } finally {
+            state.release(snapshot, true);
+        }
+    }
+
+    /**
+     * The bytes of {@code table}'s attached partitions when it has no partitions of time, so a change of any row writes
+     * the whole table anew; 0 for a partitioned table.
+     */
+    public long wholeRewriteBytes(final String table) {
+        checkOpen();
+        final TableState state = tables.get(TableState.key(table));
+        if (state == null) {
+            return 0L;
+        }
+        final TableState.Snapshot snapshot = state.acquire(false);
+        try {
+            final TableDef def = snapshot.def();
+            if (def.timestampIndex() >= 0 && def.partitionBy() != null && def.partitionBy() != PartitionBy.NONE) {
+                return 0L;
+            }
+            long bytes = 0L;
+            for (final Version v : snapshot.partitions()) {
+                bytes += v.mappedBytes();
+            }
+            return bytes;
+        } finally {
+            state.release(snapshot, false);
+        }
+    }
+
+    /** What the root takes on disk now, walked on the calling thread; the limit's next checks count from it. */
+    public StorageUsage storageUsage() {
+        checkOpen();
+        return budget.usage();
+    }
+
+    /** The store's disk check. */
+    @TestOnly
+    StorageBudget budget() {
+        return budget;
+    }
+
     // the read lag in force: the bound one, else the store's
     private long readLagMillis() {
         return READ_MAX_LAG_MILLIS.isBound() ? READ_MAX_LAG_MILLIS.get() : readMaxLagMillis;
@@ -682,6 +774,9 @@ public final class Store implements AutoCloseable {
                 }
                 if (applier != null) {
                     applier.stop();
+                }
+                if (budget != null) {
+                    budget.stop();
                 }
             }
             // a last force of every dirty log; a commit of a writer still open is forced on its own thread. A force

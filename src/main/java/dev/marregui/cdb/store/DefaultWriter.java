@@ -487,6 +487,8 @@ final class DefaultWriter implements TableWriter {
                         + " unknown column [table=" + def.name() + ", column=" + c + ']', -1);
             }
         }
+        // the partition's new files hold the pending rows: checked here, per partition, as the commit adds no rows
+        store.admitGrowth(def.name(), heapBytes());
         // the new block first: a failed allocation leaves pending as it was, owned once
         final RowBlock fresh = new RowBlock(def.name(), def.columns(), INITIAL_ROWS);
         try {
@@ -875,6 +877,10 @@ final class DefaultWriter implements TableWriter {
         }
         if (state.poisoned() || state.suspended()) {
             throw new CdbException("refuse commit to failed table [table=" + def.name() + ']', -1);
+        }
+        // rows added, not rows rewritten by a delete or a whole-table update: those drop partitions, and free space
+        if (pending.size > 0 && dropCount == 0 && !truncated) {
+            store.admitGrowth(def.name(), heapBytes(), rewriteBytes());
         }
         // definition changes stay off the log: rare, and a checkpoint writes _meta before the _txn that needs it; a
         // truncate and a partition drop are checkpoints too, so no record left in the log can bring a dropped row back
@@ -1506,6 +1512,59 @@ final class DefaultWriter implements TableWriter {
         return false;
     }
 
+    /**
+     * The bytes of the committed partitions the apply of the pending rows writes anew, whole, beside the version it
+     * replaces: each partition the rows fall in that {@link #appendable} refuses, by the earliest of its rows, as
+     * {@link #writePartitions} decides. Read from the published snapshot: a queued commit not yet applied may change
+     * a partition's end.
+     */
+    private long rewriteBytes() {
+        final List<Version> partitions = committed().partitions();
+        if (partitions.isEmpty() || pending.size == 0) {
+            return 0L;
+        }
+        final int ts = def.timestampIndex();
+        final PartitionBy partitionBy = def.partitionBy();
+        final int keyCount = keyColumns().length;
+        // per committed partition, by position, whether a pending row falls in it, and the earliest that does
+        final boolean[] hit = new boolean[partitions.size()];
+        final long[] earliest = new long[partitions.size()];
+        for (int r = 0; r < pending.size; r++) {
+            final long t = ts < 0 ? Long.MIN_VALUE : pending.getLong(ts, r);
+            final int at = partitionAt(partitions, ts < 0 ? Long.MIN_VALUE : Retention.floor(t, partitionBy));
+            if (at >= 0 && (!hit[at] || t < earliest[at])) {
+                hit[at] = true;
+                earliest[at] = t;
+            }
+        }
+        long bytes = 0L;
+        for (int i = 0; i < hit.length; i++) {
+            if (hit[i] && (!store.appendInPlace || !appendable(partitions.get(i), earliest[i], ts, keyCount))) {
+                bytes += partitions.get(i).mappedBytes();
+            }
+        }
+        return bytes;
+    }
+
+    // the position of the partition starting at floor in partitions, ordered by start; -1 when none does
+    private static int partitionAt(final List<Version> partitions, final long floor) {
+        int lo = 0;
+        int hi = partitions.size() - 1;
+        while (lo <= hi) {
+            final int mid = (lo + hi) >>> 1;
+            final long start = partitions.get(mid).lowerBound();
+            if (start == floor) {
+                return mid;
+            }
+            if (start < floor) {
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        return -1;
+    }
+
     /** The heap the pending rows take, estimated: 8 bytes a fixed value, 1 a boolean, 48 plus 2 a char a text. */
     private long heapBytes() {
         final int n = pending.size;
@@ -1626,7 +1685,8 @@ final class DefaultWriter implements TableWriter {
             final Version v;
             try (final RowBlock rows = pendingRows(byFloor, from, to)) {
                 final int[] order = Dedup.order(rows, ts, keys);
-                if (old != null && store.appendInPlace && appendable(old, rows, order[0], ts, keys.length)) {
+                if (old != null && store.appendInPlace
+                        && appendable(old, ts < 0 ? Long.MIN_VALUE : rows.getLong(ts, order[0]), ts, keys.length)) {
                     append(old, rows, order);
                     v = Version.appended(old, def, old.rowCount() + order.length, state.symbols(), state.mappings);
                     appended.add(v);
@@ -1705,13 +1765,12 @@ final class DefaultWriter implements TableWriter {
     }
 
     /**
-     * True when the rows {@code order} of {@code rows}, the first at {@code first}, can go after the committed rows of
-     * {@code old} unchanged: every column has its files there, no failed commit left bytes past their ends, and every
-     * row comes after the committed ones, or at the same timestamp when no dedup key can make it replace one. Without a
-     * designated timestamp rows keep their written order, so they always can.
+     * True when rows whose earliest designated timestamp is {@code min} can go after the committed rows of {@code old}
+     * unchanged: every column has its files there, no failed commit left bytes past their ends, and every row comes
+     * after the committed ones, or at the same timestamp when no dedup key can make it replace one. Without a
+     * designated timestamp rows keep their written order, so they always can. Else the partition is written anew.
      */
-    private boolean appendable(final Version old, final RowBlock rows, final int first, final int ts,
-            final int keyCount) {
+    private boolean appendable(final Version old, final long min, final int ts, final int keyCount) {
         final List<ColumnDef> columns = def.columns();
         for (int c = 0; c < columns.size(); c++) {
             final String name = columns.get(c).name();
@@ -1726,7 +1785,6 @@ final class DefaultWriter implements TableWriter {
         if (ts < 0) {
             return true;
         }
-        final long min = rows.getLong(ts, first);
         return min > old.maxTimestamp() || min == old.maxTimestamp() && keyCount == 0;
     }
 

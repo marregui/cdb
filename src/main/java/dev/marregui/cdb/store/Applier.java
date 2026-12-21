@@ -174,7 +174,6 @@ final class Applier {
     }
 
     /** The heap estimate of every table's queued commits, as the budget counts it. */
-    @TestOnly
     long queuedBytes() {
         return queuedBytes.get();
     }

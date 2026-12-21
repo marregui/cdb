@@ -19,10 +19,10 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// Only the classes that own threads create them: the launcher's shutdown hook, the HTTP and PostgreSQL servers'
-/// connection threads, each store's applier and log forcer, and the query pool's workers. Read from the bytecode of
-/// every main class of the module, nested and lambda bodies included: a `new Thread`, a `Thread.ofPlatform`,
-/// `Thread.ofVirtual` or `Thread.startVirtualThread` call, or any `Executors.new*` factory, anywhere else fails the
-/// test.
+/// connection threads, each store's applier, log forcer and storage walker, and the query pool's workers. Read from
+/// the bytecode of every main class of the module, nested and lambda bodies included: a `new Thread`, a
+/// `Thread.ofPlatform`, `Thread.ofVirtual` or `Thread.startVirtualThread` call, or any `Executors.new*` factory,
+/// anywhere else fails the test.
 class CdbThreadConfinementTest {
 
     // a class and its nested classes, by binary name prefix
@@ -32,9 +32,10 @@ class CdbThreadConfinementTest {
             "dev/marregui/cdb/serve/PgServer",
             "dev/marregui/cdb/store/Applier",
             "dev/marregui/cdb/store/LogForcer",
+            "dev/marregui/cdb/store/StorageBudget",
             "dev/marregui/cdb/exec/QueryPool");
 
-    /// No main class outside the six owners creates a thread or an executor, and the owners' thread creation is
+    /// No main class outside the seven owners creates a thread or an executor, and the owners' thread creation is
     /// found.
     @Test
     void onlyTheOwnersCreateThreads() throws IOException, URISyntaxException {

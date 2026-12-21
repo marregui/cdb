@@ -36,7 +36,9 @@ import dev.marregui.cdb.store.StoreOptions;
  * clients for ({@link Secrets}; none by default: every client is served). An address other than a loopback one is
  * refused without {@code --auth-dir}: the process exits with status 2 before it opens anything. {@code --tls-dir DIR}
  * names the folder of the TLS identity ({@link Tls}): when it holds a keystore, HTTP is served as HTTPS only and the
- * PostgreSQL wire requires TLS; without one, both serve plain, as without the option.
+ * PostgreSQL wire requires TLS; without one, both serve plain, as without the option. {@code --storage-limit SIZE},
+ * bytes or a number with {@code K}, {@code M}, {@code G} or {@code T} (powers of 1024), is the most disk the root may
+ * take before statements that add rows are refused ({@link StoreOptions}; none by default).
  *
  * <p>{@code --restore <backup> <root>} instead restores a backup ({@code BACKUP TO}) into a data root that is absent or
  * an empty folder, then exits; it starts no server ({@link #restore}).
@@ -47,7 +49,7 @@ public final class CdbServe {
     private static final long CLOSE_WAIT_SECONDS = 10;
     private static final String USAGE = "<root> <port> [--pg-port <port>] [--bind <address>]"
             + " [--read-max-lag-ms <millis>] [--query-threads <threads>] [--log-force-ms <millis>]"
-            + " [--auth-dir <folder>] [--tls-dir <folder>]";
+            + " [--auth-dir <folder>] [--tls-dir <folder>] [--storage-limit <size>]";
     private static final String RESTORE = "--restore";
     private static final String RESTORE_USAGE = RESTORE + " <backup> <root>";
     /** The exit status of a command line refused before anything is opened. */
@@ -123,6 +125,7 @@ public final class CdbServe {
         long logForceMillis = 0L;
         Path authDir = null;
         Path tlsDir = null;
+        long storageLimitBytes = 0L;
         final List<String> positional = new ArrayList<>();
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
@@ -135,6 +138,7 @@ public final class CdbServe {
                         Long.parseLong(value(args, i++)));
                 case "--auth-dir" -> authDir = Path.of(value(args, i++));
                 case "--tls-dir" -> tlsDir = Path.of(value(args, i++));
+                case "--storage-limit" -> storageLimitBytes = size("--storage-limit", value(args, i++));
                 default -> positional.add(args[i]);
             }
         }
@@ -145,7 +149,7 @@ public final class CdbServe {
             throw new IllegalArgumentException("refuse negative read lag [millis=" + readMaxLagMillis + ']');
         }
         return new Options(Path.of(positional.get(0)), Integer.parseInt(positional.get(1)), pgPort, bind,
-                readMaxLagMillis, queryThreads, logForceMillis, authDir, tlsDir);
+                readMaxLagMillis, queryThreads, logForceMillis, authDir, tlsDir, storageLimitBytes);
     }
 
     /**
@@ -159,7 +163,8 @@ public final class CdbServe {
             QueryPool.configure(options.queryThreads());
         }
         // the store's default read lag is set before anything serves
-        final Cdb cdb = Cdb.open(options.root(), new StoreOptions(options.logForceMillis()));
+        final Cdb cdb = Cdb.open(options.root(), new StoreOptions(options.logForceMillis(),
+                options.storageLimitBytes()));
         try {
             cdb.readMaxLagMillis(options.readMaxLagMillis());
             return cdb;
@@ -233,6 +238,33 @@ public final class CdbServe {
         return value;
     }
 
+    // bytes, or a positive number of K, M, G or T, each 1024 of the one before; refused when it overflows a long
+    private static long size(final String option, final String text) {
+        final String digits;
+        final int shift;
+        final char unit = text.isEmpty() ? '0' : Character.toUpperCase(text.charAt(text.length() - 1));
+        switch (unit) {
+            case 'K' -> shift = 10;
+            case 'M' -> shift = 20;
+            case 'G' -> shift = 30;
+            case 'T' -> shift = 40;
+            default -> shift = 0;
+        }
+        digits = shift == 0 ? text : text.substring(0, text.length() - 1);
+        final long value;
+        try {
+            value = Long.parseLong(digits);
+        } catch (final NumberFormatException e) {
+            throw new IllegalArgumentException("refuse size that is not a number [option=" + option + ", value=" + text
+                    + ']', e);
+        }
+        if (value <= 0L || value > Long.MAX_VALUE >> shift) {
+            throw new IllegalArgumentException("refuse size not positive or too large [option=" + option + ", value="
+                    + text + ']');
+        }
+        return value << shift;
+    }
+
     private static String value(final String[] args, final int option) {
         if (option + 1 >= args.length) {
             throw new IllegalArgumentException("missing option value [option=" + args[option] + ", usage=" + USAGE
@@ -243,9 +275,16 @@ public final class CdbServe {
 
     /**
      * What the command line asked for; {@code pgPort} and {@code queryThreads} are -1 and {@code bind},
-     * {@code authDir} and {@code tlsDir} null when not given, {@code logForceMillis} 0.
+     * {@code authDir} and {@code tlsDir} null when not given, {@code logForceMillis} and {@code storageLimitBytes} 0.
      */
     public record Options(Path root, int port, int pgPort, String bind, long readMaxLagMillis, int queryThreads,
-            long logForceMillis, Path authDir, Path tlsDir) {
+            long logForceMillis, Path authDir, Path tlsDir, long storageLimitBytes) {
+
+        /** The options of a command line without {@code --storage-limit}: no limit. */
+        public Options(final Path root, final int port, final int pgPort, final String bind,
+                final long readMaxLagMillis, final int queryThreads, final long logForceMillis, final Path authDir,
+                final Path tlsDir) {
+            this(root, port, pgPort, bind, readMaxLagMillis, queryThreads, logForceMillis, authDir, tlsDir, 0L);
+        }
     }
 }

@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
@@ -116,8 +117,9 @@ final class TableState {
     private Runnable onDeleted;
     // applyLock's, and the opening thread's before it: one dictionary per column index, null for non-SYMBOL
     private final List<SymbolTable> symbols = new ArrayList<>();
-    // applyLock's: folders a failed apply left bytes in past their committed ends, cut only at the next open
-    private final Set<String> torn = new HashSet<>();
+    // written under applyLock, read by a commit's storage estimate without it: folders a failed apply left bytes in
+    // past their committed ends, cut only at the next open
+    private final Set<String> torn = ConcurrentHashMap.newKeySet();
     // applyLock's: the folders applies wrote to since the last checkpoint, and those of them they created
     private final Set<String> written = new HashSet<>();
     private final Set<String> created = new HashSet<>();
