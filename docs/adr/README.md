@@ -25,3 +25,4 @@ record takes the next number.
 | [0016](0016-cdb-shares-unchanged-column-files.md) | 2026-12-20 | cdb shares unchanged column files between partition versions: UPDATE, DELETE, DROP and RENAME COLUMN write only what changes |
 | [0017](0017-cdb-tls.md) | 2026-12-21 | cdb serves TLS on HTTP and the PostgreSQL wire from one PKCS12 keystore folder; plain clients refused |
 | [0018](0018-cdb-storage-budget.md) | 2026-12-21 | cdb checks free space and an optional storage limit before each write that grows the disk; `SHOW STORAGE` shows usage |
+| [0019](0019-cdb-asof-join.md) | 2026-12-21 | cdb joins by time with ASOF JOIN: a merge of two ascending inputs, QuestDB's semantics, keys and TOLERANCE |

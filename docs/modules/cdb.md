@@ -72,7 +72,7 @@ more public types: `CdbResult`, `CdbAppender`, `CdbType`, `CdbCancel`, `CdbExcep
 | `dev.marregui.cdb` | The facade and the server's entry point | `Cdb`, `CdbAppender`, `CdbResult`, `CdbType`, `CdbCancel`, `CdbException`, `CdbServe` |
 | `sql` | Text to a syntax tree | `Lexer`, `Parser`, `Ast` |
 | `plan` | Names, types and the shape of the work | `Planner`, `SelectPlanner`, `Binder`, `EachQueryBinder`, `Bound`, `Plan`, `Ddl`, `Signatures`, `Pruning`, `ScanTerms`, `Pushdown`, `ColumnUse`, `Times`, `PlanText` |
-| `exec` | Operators over pages of rows, and the runners of statements that change data | `Executor`, `Cursor`, `Page`, `Vector`, `ScanCursor`, `FilterCursor`, `GroupByCursor`, `SampleByCursor`, `LatestOnCursor`, `SortCursor`, `LateReadCursor`, `JoinCursor`, `JsonEachCursor`, `EachRows`, `WindowCursor`, `ExchangeCursor`, `QueryPool`, `Frames`; `InsertRunner`, `UpdateRunner`, `DeleteRunner`, `AlterRunner`, `ColumnRunner`, `DropRunner`, `BackupRunner` |
+| `exec` | Operators over pages of rows, and the runners of statements that change data | `Executor`, `Cursor`, `Page`, `Vector`, `ScanCursor`, `FilterCursor`, `GroupByCursor`, `SampleByCursor`, `LatestOnCursor`, `SortCursor`, `LateReadCursor`, `JoinCursor`, `AsOfJoinCursor`, `JsonEachCursor`, `EachRows`, `WindowCursor`, `ExchangeCursor`, `QueryPool`, `Frames`; `InsertRunner`, `UpdateRunner`, `DeleteRunner`, `AlterRunner`, `ColumnRunner`, `DropRunner`, `BackupRunner` |
 | `exec.agg` | Aggregate functions | `Accumulator`, `Aggregates`, `VarianceAccumulator` and other implementations |
 | `exec.expr` | Expressions and functions | `Arithmetic`, `Comparison`, `Logic`, `Cast`, `InSet`, `Like`, `TimeFns`, `DateFormat`, `TextFns`, `JsonFns`, `GeneratorFns`, `Functions`, `ScalarFunctions` |
 | `json` | Checks and predicates over UTF-8 JSON | `Json`, `JsonPath`, `JsonSchema`, `JsonPredicate`, `JsonOperand`, `JsonEvaluator`, `JsonValue`, `JsonNumber`, `JsonEquality`, `JsonContainment`, `JsonEdit`, `JsonChildren`, `TextPattern` |
@@ -98,15 +98,18 @@ For the SQL forms and schema lifecycle from a user's perspective, see [JSON in c
 
 1. **Parse.** `Lexer` and `Parser` turn the text into an `Ast`.
 2. **Plan.** `Planner` and `Binder` resolve names and types and build a `Plan`, a sealed tree: `Scan`, `Filter`,
-   `Project`, `Aggregate`, `SampleBy`, `LatestOn`, `Distinct`, `Sort`, `Limit`, `SetOp`, `Join`, `JsonEach`, `Window`,
-   `Source` and `Explain`. A statement that changes data is a `Plan.Change`, such as `Insert`, `Update` or `DropTable`.
+   `Project`, `Aggregate`, `SampleBy`, `LatestOn`, `Distinct`, `Sort`, `Limit`, `SetOp`, `Join`, `AsOfJoin`,
+   `JsonEach`, `Window`, `Source` and `Explain`. A statement that changes data is a `Plan.Change`, such as `Insert`, `Update` or
+   `DropTable`.
    `Pruning` narrows the time range from `WHERE`. `ScanTerms` turns each top-level `column <op> constant` into a
    scan term, unless another `AND` term could fail on a row (text read as a time, `substring` with a negative
    length): then the whole `WHERE` stays one filter, so a query fails on the same rows whatever the scan skips. Over
    a join, `Pushdown` moves each `AND` term that names one side's columns to that side (a `LEFT` join's right side
    keeps its terms above the join), where it narrows that side's scan the same way; it moves nothing when a term,
-   or an `ON`, filter, projection or aggregate below the join, could fail.
-3. **Prune.** `ColumnUse` keeps only the columns the plan names, on each side of a join too.
+   or an `ON`, filter, projection or aggregate below the join, could fail. Over an ASOF join, which answers one row
+   per left row, the terms on left columns that cannot fail move to the left; the right's stay above.
+3. **Prune.** `ColumnUse` keeps only the columns the plan names, on each side of a join too. An ASOF join keeps of
+   each right row only the columns read above it, its keys and its timestamp.
 4. **Execute.** `Executor` builds one `Cursor` per plan node. Each cursor pulls a `Page` of up to 1,024 rows from
    the one below. A `Vector` holds one column of the page as a primitive array.
    A [subquery over the JSON of one row](../json.md#24-compute-over-the-array-of-each-row) is an expression:

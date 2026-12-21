@@ -194,6 +194,8 @@ public final class Planner {
             }
             case Ast.Subquery(final Ast.QueryBody body, final String alias, final int _) ->
                     query(body, ctes).qualified(alias);
+            case Ast.AsOfJoin join -> asOfJoin(join, asOfInput(join.left(), ctes, "left", join.pos()),
+                    asOfInput(join.right(), ctes, "right", join.pos()));
             case Ast.Join(final Ast.From left, final Ast.TableFunction each, final String kind, final Ast.Expr on,
                           final int pos) when JSON_EACH.equals(each.name()) ->
                     jsonEach(from(left, ctes), each, kind, on, pos);
@@ -383,6 +385,103 @@ public final class Planner {
         }
         final Plan.Join join = new Plan.Join(left.plan(), right.plan(), kind, predicate, fields);
         return new Rel(join, cols, left.timestamp(), left.typed());
+    }
+
+    private static Rel asOfJoin(final Ast.AsOfJoin join, final Rel left, final Rel right) {
+        final List<Rel.Col> cols = new ArrayList<>(left.cols());
+        cols.addAll(right.cols());
+        final List<Plan.AsOfKey> keys = new ArrayList<>();
+        for (final String name : join.names()) {
+            final List<String> column = List.of(name);
+            final int l = asOfColumn(left, column, join.pos());
+            final int r = asOfColumn(right, column, join.pos());
+            keys.add(asOfKey(left, right, l, r, name, join.pos()));
+        }
+        if (join.on() != null) {
+            asOfKeys(join.on(), left, right, new Rel(left.plan(), cols, -1, left.typed()), keys);
+        }
+        final Plan plan = new Plan.AsOfJoin(left.plan(), right.plan(), left.timestamp(), right.timestamp(),
+                List.copyOf(keys), join.toleranceMicros(), joinedFields(cols, join.pos()));
+        return new Rel(plan, cols, left.timestamp(), left.typed());
+    }
+
+    private static void asOfKeys(
+            final Ast.Expr on,
+            final Rel left,
+            final Rel right,
+            final Rel both,
+            final List<Plan.AsOfKey> keys
+    ) {
+        if (on instanceof Ast.Binary(final String op, final Ast.Expr a, final Ast.Expr b, final int pos)) {
+            if ("and".equals(op)) {
+                asOfKeys(a, left, right, both, keys);
+                asOfKeys(b, left, right, both, keys);
+                return;
+            }
+            if ("=".equals(op) && a instanceof Ast.Ident(final List<String> ap, final int at)
+                    && b instanceof Ast.Ident(final List<String> bp, final int bt)) {
+                final int ai = asOfColumn(both, ap, at);
+                final int bi = asOfColumn(both, bp, bt);
+                if ((ai < left.width()) != (bi < left.width())) {
+                    keys.add(asOfKey(left, right, Math.min(ai, bi), Math.max(ai, bi) - left.width(),
+                            String.join(".", ap) + " = " + String.join(".", bp), pos));
+                    return;
+                }
+            }
+        }
+        throw new CdbException("ASOF ON requires equality between columns from opposite sides", on.pos());
+    }
+
+    private static int asOfColumn(final Rel rel, final List<String> path, final int pos) {
+        final int index = rel.resolve(path, pos);
+        if (index >= rel.width()) {
+            throw new CdbException("cannot join ASOF on a column of json_each's COLUMNS; select it in a subquery"
+                    + " first [column=" + String.join(".", path) + ']', pos);
+        }
+        return index;
+    }
+
+    private static Plan.AsOfKey asOfKey(
+            final Rel left,
+            final Rel right,
+            final int l,
+            final int r,
+            final String key,
+            final int pos
+    ) {
+        final CdbType a = left.cols().get(l).type();
+        final CdbType b = right.cols().get(r).type();
+        if (a == CdbType.JSON || b == CdbType.JSON || a != b && !(a.isText() && b.isText())) {
+            throw new CdbException("incompatible ASOF key [key=" + key + ", left=" + a + ", right=" + b + ']', pos);
+        }
+        return new Plan.AsOfKey(l, r);
+    }
+
+    private Rel asOfInput(final Ast.AsOfInput input, final Map<String, Cte> ctes, final String name, final int pos) {
+        final Rel side = from(input.from(), ctes);
+        final int ts = input.timestamp() == null ? side.timestamp() : side.find(List.of(input.timestamp()), pos);
+        if (ts < 0 || ts >= side.width() || side.cols().get(ts).type() != CdbType.TIMESTAMP
+                || !ascending(side.plan(), ts)) {
+            throw new CdbException("ASOF input requires an ascending designated timestamp [side=" + name + ']', pos);
+        }
+        return ts == side.timestamp() ? side : new Rel(side.plan(), side.cols(), ts, side.typed());
+    }
+
+    private boolean ascending(final Plan plan, final int column) {
+        return switch (plan) {
+            case Plan.Scan scan -> !scan.newestFirst() && timestamp(scan) == column;
+            case Plan.Project project -> project.exprs().get(column) instanceof Bound.Column(final int c, _)
+                    && ascending(project.child(), c);
+            case Plan.Filter filter -> ascending(filter.child(), column);
+            case Plan.Limit limit -> ascending(limit.child(), column);
+            case Plan.Sort sort -> !sort.keys().isEmpty() && sort.keys().getFirst().column() == column
+                    && !sort.keys().getFirst().descending();
+            case Plan.AsOfJoin asof -> asof.leftTimestamp() == column;
+            case Plan.Join join -> column < join.left().fields().size() && ascending(join.left(), column);
+            case Plan.JsonEach each -> column < each.child().fields().size() && ascending(each.child(), column);
+            case Plan.Source _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _, Plan.Distinct _, Plan.SetOp _,
+                 Plan.Window _, Plan.Explain _, Plan.Change _ -> false;
+        };
     }
 
     /** Both sides' columns widened to a common type, the right cast where it differs; then ORDER BY and LIMIT. */

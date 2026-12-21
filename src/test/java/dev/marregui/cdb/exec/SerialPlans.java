@@ -1,6 +1,7 @@
 package dev.marregui.cdb.exec;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -55,6 +56,13 @@ final class SerialPlans {
             case Plan.Join j -> over(build(j.right(), store, nowMicros, reads),
                     r -> over(build(j.left(), store, nowMicros, reads),
                             l -> JoinCursor.open(l, r, j.kind(), j.on(), nowMicros, j.fields())));
+            case Plan.AsOfJoin j -> {
+                final boolean[] output = new boolean[j.fields().size()];
+                Arrays.fill(output, true);
+                yield over(build(j.right(), store, nowMicros, reads),
+                        r -> over(build(j.left(), store, nowMicros, reads),
+                                l -> new AsOfJoinCursor(l, r, j, output, QueryContext.uncancellable())));
+            }
             case Plan.JsonEach e -> over(build(e.child(), store, nowMicros, reads),
                     c -> new JsonEachCursor(c, e, nowMicros, QueryContext.uncancellable()));
             case Plan.Window w -> over(build(w.child(), store, nowMicros, reads),

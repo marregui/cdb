@@ -132,7 +132,7 @@ final class EachQueryBinder {
                 from(left);
                 step(each, kind, on, at);
             }
-            case Ast.TableName _, Ast.TableFunction _, Ast.Subquery _, Ast.Join _ ->
+            case Ast.TableName _, Ast.TableFunction _, Ast.Subquery _, Ast.Join _, Ast.AsOfJoin _ ->
                     throw unsupported("a source other than json_each");
         }
     }

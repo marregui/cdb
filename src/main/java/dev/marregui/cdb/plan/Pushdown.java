@@ -22,7 +22,8 @@ import dev.marregui.cdb.exec.expr.Functions;
  * condition, filter, projection and aggregate under the join must be such a term, over scans, and an aggregate with
  * keys, which fails past its group limit, must be one the join reads whatever the other side holds. The join keeps its
  * rows' order: left order, and for one left row right order, so dropping a row before the join drops the same pairs
- * as dropping them after it.
+ * as dropping them after it. Over an ASOF join, which answers one row per left row, the terms that cannot fail and
+ * read only the left's columns run on the left, so a time range prunes its scan; the rest stay above.
  */
 final class Pushdown {
 
@@ -35,6 +36,7 @@ final class Pushdown {
             case Plan.Scan scan -> scan(planner, scan, predicate, timestamp);
             case Plan.Join join -> join(planner, join, predicate);
             case Plan.JsonEach each -> jsonEach(planner, each, predicate);
+            case Plan.AsOfJoin join -> asOfJoin(planner, join, predicate);
             case Plan.Source _, Plan.Filter _, Plan.Project _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _,
                  Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _, Plan.Window _, Plan.Explain _,
                  Plan.Change _ -> new Plan.Filter(child, predicate);
@@ -123,6 +125,31 @@ final class Pushdown {
     }
 
     /**
+     * Over an ASOF join, the terms that cannot fail and read only the left's columns run on the left: the join answers
+     * one row per left row, whatever the other left rows are, so the same rows come out, and the right is read only up
+     * to the last left row's time. The rest stay above.
+     */
+    private static Plan asOfJoin(final Planner planner, final Plan.AsOfJoin join, final Bound predicate) {
+        final List<Bound> terms = new ArrayList<>();
+        conjuncts(predicate, terms);
+        final int width = join.left().fields().size();
+        final List<Bound> below = new ArrayList<>();
+        final List<Bound> above = new ArrayList<>();
+        for (final Bound t : terms) {
+            final int[] span = {Integer.MAX_VALUE, -1};
+            columns(t, span);
+            (span[1] >= 0 && span[1] < width && safe(t, true) ? below : above).add(t);
+        }
+        if (below.isEmpty()) {
+            return new Plan.Filter(join, predicate);
+        }
+        final Plan left = filter(planner, join.left(), and(below), timestamp(planner, join.left()));
+        final Plan pushed = new Plan.AsOfJoin(left, join.right(), join.leftTimestamp(), join.rightTimestamp(),
+                join.keys(), join.toleranceMicros(), join.fields());
+        return above.isEmpty() ? pushed : new Plan.Filter(pushed, and(above));
+    }
+
+    /**
      * True when no row {@code plan} reads or produces can make it fail where it would not have: a scan, or a filter, a
      * projection, a join or an aggregate whose predicate, expressions, condition, keys and aggregates are
      * {@link #safe(Bound, boolean)}, over such. An aggregate with keys fails past its group limit, so it qualifies only
@@ -143,7 +170,7 @@ final class Pushdown {
                                 final List<Field> _) ->
                     (read || keys.isEmpty()) && safe(keys, false) && aggregates(aggs) && cannotFail(child, read);
             case Plan.Source _, Plan.SampleBy _, Plan.LatestOn _, Plan.Distinct _, Plan.Sort _, Plan.Limit _,
-                 Plan.JsonEach _, Plan.SetOp _, Plan.Window _, Plan.Explain _, Plan.Change _ -> false;
+                 Plan.JsonEach _, Plan.SetOp _, Plan.Window _, Plan.Explain _, Plan.AsOfJoin _, Plan.Change _ -> false;
         };
     }
 
@@ -157,13 +184,17 @@ final class Pushdown {
         return true;
     }
 
-    /** The designated timestamp of a join side, as its rows carry it: a scan's table's, a join's left's; else -1. */
+    /**
+     * The designated timestamp of a join side, as its rows carry it: a scan's table's, a join's or an ASOF join's
+     * left's; else -1.
+     */
     private static int timestamp(final Planner planner, final Plan side) {
         return switch (side) {
             case Plan.Scan scan -> planner.timestamp(scan);
             case Plan.Join(final Plan left, final Plan _, final String _, final Bound _, final List<Field> _) ->
                     timestamp(planner, left);
             case Plan.JsonEach each -> timestamp(planner, each.child());
+            case Plan.AsOfJoin join -> timestamp(planner, join.left());
             case Plan.Source _, Plan.Filter _, Plan.Project _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _,
                  Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _, Plan.Window _, Plan.Explain _,
                  Plan.Change _ -> -1;

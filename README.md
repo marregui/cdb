@@ -14,7 +14,7 @@ lines (`POST /ingest/<table>`) over HTTP, and supports PostgreSQL wire clients s
 | cdb fits when | Pick another database when |
 |---|---|
 | every row carries a timestamp and rows arrive roughly in time order | rows are found by an id and updated in place all day |
-| your questions are about time: the last hour, per day, the latest per device | you need a transaction that spans statements or tables |
+| your questions are about time: the last hour, per day, the latest per device, the state in force at each reading ([`ASOF JOIN`](docs/cdb-sql.md#71-asof-join-the-state-at-each-rows-time)) | you need a transaction that spans statements or tables |
 | you want one process and one folder, with nothing to install but a JDK | you need users and grants finer than "owner" and "reader" |
 | your clients use HTTP or the PostgreSQL wire | you need data types outside [cdb's types](docs/cdb-sql.md#144-types-and-casts) or a store distributed across machines |
 
@@ -70,8 +70,8 @@ Or connect with `psql`. Any user name is accepted, the database name is ignored 
 PGPASSWORD="$SECRET" psql -h 127.0.0.1 -p 8813 -U admin -d cdb -c 'SELECT * FROM weather'
 ```
 
-The other options (`--bind`, `--log-force-ms`, `--read-max-lag-ms`, `--query-threads`, `--restore`) and the two
-secrets are in [the guide](docs/cdb.md).
+The other options (`--bind`, `--log-force-ms`, `--read-max-lag-ms`, `--query-threads`, `--storage-limit`,
+`--restore`) and the two secrets are in [the guide](docs/cdb.md).
 
 ## Documentation
 

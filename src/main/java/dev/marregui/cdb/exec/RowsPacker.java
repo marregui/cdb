@@ -70,6 +70,37 @@ final class RowsPacker {
         page.size = to + 1;
     }
 
+    /**
+     * Appends a join row with unread columns left unset. The left indexes address both input and output.
+     * The right indexes map a packed right input back to its positions in the full right schema.
+     */
+    void appendJoined(
+            final Page left,
+            final int leftRow,
+            final Page right,
+            final int rightRow,
+            final int[] leftColumns,
+            final int[] rightColumns
+    ) {
+        final Page page = current();
+        final Vector[] dst = page.columns;
+        final int width = left.columns.length;
+        final int to = page.size;
+        for (final int c : leftColumns) {
+            dst[c].copy(left.columns[c], leftRow, to);
+        }
+        if (right == null) {
+            for (final int c : rightColumns) {
+                dst[width + c].setNull(to);
+            }
+        } else {
+            for (int c = 0; c < rightColumns.length; c++) {
+                dst[width + rightColumns[c]].copy(right.columns[c], rightRow, to);
+            }
+        }
+        page.size = to + 1;
+    }
+
     /** The current page when it is full, handed out; else null. */
     Page full() {
         final Page page = current;

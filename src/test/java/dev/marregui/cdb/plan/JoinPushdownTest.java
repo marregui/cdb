@@ -452,7 +452,7 @@ class JoinPushdownTest {
             case Plan.Join(final Plan left, final Plan right, final String _, final Bound _, final List<?> _) ->
                     narrowed(left) || narrowed(right) || moved(left) || moved(right);
             case Plan.Scan _, Plan.Source _, Plan.SampleBy _, Plan.LatestOn _, Plan.Distinct _, Plan.Limit _,
-                 Plan.SetOp _, Plan.JsonEach _, Plan.Window _, Plan.Explain _, Plan.Change _ -> false;
+                 Plan.SetOp _, Plan.JsonEach _, Plan.Window _, Plan.Explain _, Plan.AsOfJoin _, Plan.Change _ -> false;
         };
     }
 

@@ -18,54 +18,64 @@ import dev.marregui.cdb.exec.Field;
  */
 public final class ColumnUse {
 
+    private final Map<Plan.Scan, boolean[]> scans = new IdentityHashMap<>();
+    private final Map<Plan.AsOfJoin, boolean[]> asOfOutputs = new IdentityHashMap<>();
+
     private ColumnUse() {
     }
 
     /** Per scan of {@code plan} (by identity), its positions read, {@code true} where a column is read. */
     public static Map<Plan.Scan, boolean[]> of(final Plan plan) {
-        final Map<Plan.Scan, boolean[]> reads = new IdentityHashMap<>();
-        visit(plan, all(plan.fields().size()), reads);
-        return reads;
+        return analyse(plan).scans();
     }
 
-    private static void visit(final Plan plan, final boolean[] used, final Map<Plan.Scan, boolean[]> reads) {
+    /** The masks for scans and ASOF outputs of one query, by plan identity. */
+    public static ColumnUse analyse(final Plan plan) {
+        final ColumnUse use = new ColumnUse();
+        use.visit(plan, all(plan.fields().size()));
+        return use;
+    }
+
+    public Map<Plan.Scan, boolean[]> scans() {
+        return scans;
+    }
+
+    /**
+     * The output positions read above {@code join}, {@code true} where read: the analysis's own array, not a copy; null
+     * for a join the analysed plan does not hold.
+     */
+    public boolean[] asOfOutput(final Plan.AsOfJoin join) {
+        return asOfOutputs.get(join);
+    }
+
+    private void visit(final Plan plan, final boolean[] used) {
         switch (plan) {
-            case Plan.Scan s -> {
-                // a scan reached twice reads what either of its parents reads
-                final boolean[] seen = reads.get(s);
-                if (seen != null) {
-                    for (int i = 0; i < used.length; i++) {
-                        seen[i] |= used[i];
-                    }
-                } else {
-                    reads.put(s, used.clone());
-                }
-            }
+            case Plan.Scan s -> merge(scans, s, used);
             case Plan.Filter(final Plan child, final Bound predicate) -> {
                 final boolean[] need = used.clone();
                 mark(predicate, need);
-                visit(child, need, reads);
-                subqueries(predicate, reads);
+                visit(child, need);
+                subqueries(predicate);
             }
             case Plan.Project(final Plan child, final List<Bound> exprs, final List<Field> _) -> {
                 // every expression is evaluated, read or not, so every one of them reads its columns
                 final boolean[] need = new boolean[child.fields().size()];
                 mark(exprs, need);
-                visit(child, need, reads);
+                visit(child, need);
             }
             case Plan.Aggregate(final Plan child, final List<Bound> keys, final List<Bound.Agg> aggs,
                                 final List<Field> _) -> {
                 final boolean[] need = new boolean[child.fields().size()];
                 mark(keys, need);
                 mark(aggs, need);
-                visit(child, need, reads);
+                visit(child, need);
             }
             case Plan.SampleBy s -> {
                 final boolean[] need = new boolean[s.child().fields().size()];
                 need[s.timestampColumn()] = true;
                 mark(s.keys(), need);
                 mark(s.aggs(), need);
-                visit(s.child(), need, reads);
+                visit(s.child(), need);
             }
             case Plan.LatestOn(final Plan child, final int timestampColumn, final int[] partitionColumns,
                                final boolean _) -> {
@@ -74,20 +84,20 @@ public final class ColumnUse {
                 for (final int c : partitionColumns) {
                     need[c] = true;
                 }
-                visit(child, need, reads);
+                visit(child, need);
             }
             case Plan.Sort(final Plan child, final List<Plan.SortKey> keys, final long _) -> {
                 final boolean[] need = used.clone();
                 for (final Plan.SortKey k : keys) {
                     need[k.column()] = true;
                 }
-                visit(child, need, reads);
+                visit(child, need);
             }
-            case Plan.Limit(final Plan child, final long _, final long _) -> visit(child, used, reads);
-            case Plan.Distinct(final Plan child) -> visit(child, all(child.fields().size()), reads);
+            case Plan.Limit(final Plan child, final long _, final long _) -> visit(child, used);
+            case Plan.Distinct(final Plan child) -> visit(child, all(child.fields().size()));
             case Plan.SetOp(final String _, final Plan left, final Plan right) -> {
-                visit(left, all(left.fields().size()), reads);
-                visit(right, all(right.fields().size()), reads);
+                visit(left, all(left.fields().size()));
+                visit(right, all(right.fields().size()));
             }
             case Plan.Join(final Plan left, final Plan right, final String _, final Bound on, final List<Field> _) -> {
                 // each side: the columns of its own the parent reads, and those the condition reads
@@ -96,16 +106,30 @@ public final class ColumnUse {
                     mark(on, need);
                 }
                 final int width = left.fields().size();
-                visit(left, Arrays.copyOfRange(need, 0, width), reads);
-                visit(right, Arrays.copyOfRange(need, width, need.length), reads);
+                visit(left, Arrays.copyOfRange(need, 0, width));
+                visit(right, Arrays.copyOfRange(need, width, need.length));
+            }
+            case Plan.AsOfJoin join -> {
+                merge(asOfOutputs, join, used);
+                final int width = join.left().fields().size();
+                final boolean[] left = Arrays.copyOfRange(used, 0, width);
+                final boolean[] right = Arrays.copyOfRange(used, width, used.length);
+                left[join.leftTimestamp()] = true;
+                right[join.rightTimestamp()] = true;
+                for (final Plan.AsOfKey key : join.keys()) {
+                    left[key.left()] = true;
+                    right[key.right()] = true;
+                }
+                visit(join.left(), left);
+                visit(join.right(), right);
             }
             case Plan.JsonEach(final Plan child, final Bound array, final boolean _, final List<Field> _) -> {
                 final boolean[] need = Arrays.copyOf(used, child.fields().size());
                 mark(array, need);
-                visit(child, need, reads);
+                visit(child, need);
             }
             case Plan.Window(final Plan child, final List<Bound.WindowCall> _, final List<Field> _) ->
-                    visit(child, all(child.fields().size()), reads);
+                    visit(child, all(child.fields().size()));
             case Plan.Source _, Plan.CreateTable _, Plan.Update _, Plan.Insert _, Plan.AddColumns _,
                  Plan.SetTtl _, Plan.SetJsonSchema _, Plan.DropTable _, Plan.Truncate _,
                  Plan.DropPartitions _, Plan.Delete _,
@@ -115,10 +139,22 @@ public final class ColumnUse {
         }
     }
 
+    /** A node reached twice supplies the columns either parent reads. */
+    private static <P extends Plan> void merge(final Map<P, boolean[]> masks, final P plan, final boolean[] used) {
+        final boolean[] seen = masks.get(plan);
+        if (seen == null) {
+            masks.put(plan, used.clone());
+        } else {
+            for (int i = 0; i < used.length; i++) {
+                seen[i] |= used[i];
+            }
+        }
+    }
+
     /** Visits the plan of each IN subquery {@code b} holds, from its root, which reads its one column. */
-    private static void subqueries(final Bound b, final Map<Plan.Scan, boolean[]> reads) {
+    private void subqueries(final Bound b) {
         for (final Bound.Subquery s : Bound.Subquery.of(b)) {
-            visit(s.plan(), all(s.plan().fields().size()), reads);
+            visit(s.plan(), all(s.plan().fields().size()));
         }
     }
 

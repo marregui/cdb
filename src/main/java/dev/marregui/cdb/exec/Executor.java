@@ -49,7 +49,7 @@ public final class Executor {
      */
     public static Cursor open(final Plan plan, final Store store, final long nowMicros, final QueryContext ctx) {
         final Plan ran = runSubqueries(plan, store, nowMicros, ctx);
-        return build(ran, store, nowMicros, ColumnUse.of(ran), ctx);
+        return build(ran, store, nowMicros, ColumnUse.analyse(ran), ctx);
     }
 
     /**
@@ -120,6 +120,13 @@ public final class Executor {
                 final Plan r = runSubqueries(right, store, nowMicros, ctx);
                 final Bound o = on == null ? null : runSubqueries(on, store, nowMicros, ctx);
                 yield l == left && r == right && o == on ? plan : new Plan.Join(l, r, kind, o, fields);
+            }
+            case Plan.AsOfJoin(final Plan left, final Plan right, final int leftTimestamp, final int rightTimestamp,
+                               final List<Plan.AsOfKey> keys, final long toleranceMicros, final List<Field> fields) -> {
+                final Plan l = runSubqueries(left, store, nowMicros, ctx);
+                final Plan r = runSubqueries(right, store, nowMicros, ctx);
+                yield l == left && r == right ? plan
+                        : new Plan.AsOfJoin(l, r, leftTimestamp, rightTimestamp, keys, toleranceMicros, fields);
             }
             case Plan.JsonEach(final Plan child, final Bound array, final boolean outer, final List<Field> fields) -> {
                 final Plan c = runSubqueries(child, store, nowMicros, ctx);
@@ -224,48 +231,52 @@ public final class Executor {
             final Plan plan,
             final Store store,
             final long nowMicros,
-            final Map<Plan.Scan, boolean[]> reads,
+            final ColumnUse use,
             final QueryContext ctx
     ) {
+        final Map<Plan.Scan, boolean[]> reads = use.scans();
         return switch (plan) {
             case Plan.Scan s -> exchange(s, store, nowMicros, reads, ctx);
             case Plan.Filter f when FrameSource.isSegment(f) -> exchange(f, store, nowMicros, reads, ctx);
             case Plan.Project p when FrameSource.isSegment(p) -> exchange(p, store, nowMicros, reads, ctx);
             case Plan.Source s -> Catalog.open(s, store, ctx);
-            case Plan.Filter f -> over(build(f.child(), store, nowMicros, reads, ctx), c -> filter(f, c, nowMicros));
-            case Plan.Project p -> over(build(p.child(), store, nowMicros, reads, ctx), c -> project(p, c, nowMicros));
-            case Plan.Aggregate a -> parallel(a.child(), splittable(a.keys(), a.aggs()), store, nowMicros, reads, ctx,
+            case Plan.Filter f -> over(build(f.child(), store, nowMicros, use, ctx), c -> filter(f, c, nowMicros));
+            case Plan.Project p -> over(build(p.child(), store, nowMicros, use, ctx), c -> project(p, c, nowMicros));
+            case Plan.Aggregate a -> parallel(a.child(), splittable(a.keys(), a.aggs()), store, nowMicros, use, ctx,
                     src -> GroupByCursor.parallel(src, a, nowMicros),
                     c -> new GroupByCursor(c, a, nowMicros));
-            case Plan.SampleBy s -> parallel(s.child(), splittable(s.keys(), s.aggs()), store, nowMicros, reads, ctx,
+            case Plan.SampleBy s -> parallel(s.child(), splittable(s.keys(), s.aggs()), store, nowMicros, use, ctx,
                     src -> SampleByCursor.parallel(src, s, nowMicros),
                     c -> new SampleByCursor(c, s, nowMicros));
-            case Plan.LatestOn l -> parallel(l.child(), true, store, nowMicros, reads, ctx,
+            case Plan.LatestOn l -> parallel(l.child(), true, store, nowMicros, use, ctx,
                     src -> LatestOnCursor.newestFirst(src, l),
                     c -> new LatestOnCursor(c, l));
-            case Plan.Distinct d -> parallel(d.child(), true, store, nowMicros, reads, ctx,
+            case Plan.Distinct d -> parallel(d.child(), true, store, nowMicros, use, ctx,
                     DistinctCursor::parallel,
                     DistinctCursor::new);
             case Plan.Sort s when LateReadCursor.applies(s, reads) ->
                     LateReadCursor.open(s, store, nowMicros, reads, ctx);
-            case Plan.Sort s -> parallel(s.child(), true, store, nowMicros, reads, ctx,
+            case Plan.Sort s -> parallel(s.child(), true, store, nowMicros, use, ctx,
                     src -> SortCursor.parallel(src, s.keys(), s.limit()),
                     c -> new SortCursor(c, s.keys(), s.limit()));
-            case Plan.Limit l -> parallel(l.child(), true, store, nowMicros, reads, ctx,
+            case Plan.Limit l -> parallel(l.child(), true, store, nowMicros, use, ctx,
                     src -> LimitCursor.parallel(src, l.lo(), l.hi()),
                     c -> new LimitCursor(c, l.lo(), l.hi()));
-            case Plan.SetOp s -> over(build(s.right(), store, nowMicros, reads, ctx),
-                    r -> parallel(s.left(), true, store, nowMicros, reads, ctx,
+            case Plan.SetOp s -> over(build(s.right(), store, nowMicros, use, ctx),
+                    r -> parallel(s.left(), true, store, nowMicros, use, ctx,
                             src -> SetOpCursor.parallel(s.op(), src, r),
                             l -> new SetOpCursor(s.op(), l, r)));
-            case Plan.Join j -> over(build(j.right(), store, nowMicros, reads, ctx),
-                    r -> parallel(j.left(), j.on() == null || Functions.splittable(j.on()), store, nowMicros, reads,
+            case Plan.Join j -> over(build(j.right(), store, nowMicros, use, ctx),
+                    r -> parallel(j.left(), j.on() == null || Functions.splittable(j.on()), store, nowMicros, use,
                             ctx,
                             src -> JoinCursor.parallel(src, r, j.kind(), j.on(), nowMicros, j.fields()),
                             l -> JoinCursor.open(l, r, j.kind(), j.on(), nowMicros, j.fields())));
-            case Plan.JsonEach e -> over(build(e.child(), store, nowMicros, reads, ctx),
+            case Plan.AsOfJoin j -> over(build(j.right(), store, nowMicros, use, ctx),
+                    r -> over(build(j.left(), store, nowMicros, use, ctx),
+                            l -> new AsOfJoinCursor(l, r, j, use.asOfOutput(j), ctx)));
+            case Plan.JsonEach e -> over(build(e.child(), store, nowMicros, use, ctx),
                     c -> new JsonEachCursor(c, e, nowMicros, ctx));
-            case Plan.Window w -> parallel(w.child(), Functions.splittable(w.calls()), store, nowMicros, reads, ctx,
+            case Plan.Window w -> parallel(w.child(), Functions.splittable(w.calls()), store, nowMicros, use, ctx,
                     src -> WindowCursor.parallel(src, w, nowMicros),
                     c -> new WindowCursor(c, w, nowMicros));
             case Plan.CreateTable _ -> throw new CdbException("cannot query a CREATE TABLE", -1);
@@ -305,13 +316,13 @@ public final class Executor {
             final boolean splittable,
             final Store store,
             final long nowMicros,
-            final Map<Plan.Scan, boolean[]> reads,
+            final ColumnUse use,
             final QueryContext ctx,
             final Function<FrameSource, Cursor> perFrame,
             final Function<Cursor, Cursor> serial
     ) {
         if (perFrame(splittable, child)) {
-            final FrameSource source = FrameSource.of(child, store, nowMicros, reads, ctx);
+            final FrameSource source = FrameSource.of(child, store, nowMicros, use.scans(), ctx);
             try {
                 return perFrame.apply(source);
             } catch (final RuntimeException | Error e) {
@@ -323,7 +334,7 @@ public final class Executor {
                 throw e;
             }
         }
-        return over(build(child, store, nowMicros, reads, ctx), serial);
+        return over(build(child, store, nowMicros, use, ctx), serial);
     }
 
     /**
@@ -443,7 +454,7 @@ public final class Executor {
             }
             case Plan.Scan _, Plan.Source _, Plan.Filter _, Plan.Project _, Plan.Aggregate _, Plan.SampleBy _,
                  Plan.LatestOn _, Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _, Plan.Join _,
-                 Plan.JsonEach _, Plan.Window _ -> noteQuery(plan, ColumnUse.of(plan), notes);
+                 Plan.AsOfJoin _, Plan.JsonEach _, Plan.Window _ -> noteQuery(plan, ColumnUse.of(plan), notes);
         }
     }
 
@@ -494,6 +505,11 @@ public final class Executor {
             case Plan.Join j -> {
                 noteOperator(j, j.left(), j.on() == null || Functions.splittable(j.on()),
                         ", build side right: read whole first, the left streams", reads, notes);
+                noteQuery(j.right(), reads, notes);
+            }
+            case Plan.AsOfJoin j -> {
+                notes.put(j, "serial timestamp merge");
+                noteQuery(j.left(), reads, notes);
                 noteQuery(j.right(), reads, notes);
             }
             case Plan.JsonEach e -> {

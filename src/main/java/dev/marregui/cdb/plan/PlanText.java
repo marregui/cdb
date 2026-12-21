@@ -163,6 +163,19 @@ public final class PlanText {
                 put(sink, left, depth + 1, notes);
                 put(sink, right, depth + 1, notes);
             }
+            case Plan.AsOfJoin(final Plan left, final Plan right, final int leftTimestamp, final int rightTimestamp,
+                               final List<Plan.AsOfKey> keys, final long toleranceMicros, final List<Field> _) -> {
+                sink.append("AsOfJoin left ts=$").append(leftTimestamp).append(" right ts=$").append(rightTimestamp);
+                for (final Plan.AsOfKey key : keys) {
+                    sink.append(" key=$").append(key.left()).append("=$").append(key.right());
+                }
+                if (toleranceMicros >= 0) {
+                    sink.append(" tolerance=").append(toleranceMicros).append("us");
+                }
+                end(sink, plan, notes);
+                put(sink, left, depth + 1, notes);
+                put(sink, right, depth + 1, notes);
+            }
             case Plan.JsonEach(final Plan child, final Bound array, final boolean outer, final List<Field> _) -> {
                 sink.append(outer ? "JsonEach left " : "JsonEach ");
                 put(sink, array);

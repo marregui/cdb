@@ -22,7 +22,7 @@ public sealed interface Ast {
     }
 
     /** Something a query reads from. */
-    sealed interface From extends Ast permits TableName, TableFunction, Subquery, Join {
+    sealed interface From extends Ast permits TableName, TableFunction, Subquery, Join, AsOfJoin {
     }
 
     /** An expression. */
@@ -85,6 +85,21 @@ public sealed interface Ast {
 
     /** {@code kind} is {@code inner}, {@code left}, {@code cross}; {@code on} null for a cross join. */
     record Join(From left, From right, String kind, Expr on, int pos) implements From {
+    }
+
+    /** A time join with optional column names or an equality condition; a negative tolerance means unlimited. */
+    record AsOfJoin(
+            AsOfInput left,
+            AsOfInput right,
+            List<String> names,
+            Expr on,
+            long toleranceMicros,
+            int pos
+    ) implements From {
+    }
+
+    /** A FROM item and its optional explicit timestamp designation. */
+    record AsOfInput(From from, String timestamp) {
     }
 
     /** {@code LATEST ON ts PARTITION BY a, b}. */

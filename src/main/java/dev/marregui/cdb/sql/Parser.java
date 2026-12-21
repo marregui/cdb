@@ -32,8 +32,7 @@ import dev.marregui.cdb.store.PartitionAction;
  *   <li>A minus sign directly before a number is part of the literal ({@code -5} is {@code Literal(-5)}), unless a
  *   {@code ::} follows the number, which binds tighter.</li>
  *   <li>A single-quoted from item, {@code FROM 'trades'}, is a table name.</li>
- *   <li>A from item's designated-timestamp clause, {@code (SELECT …) timestamp(ts)}, is read and dropped: the tree
- *   has no place for it.</li>
+ *   <li>A from item's designated-timestamp clause, {@code (SELECT …) timestamp(ts)}, is kept for ASOF inputs.</li>
  * </ul>
  * {@code SHOW} gives {@link Ast.Show#what()} {@code tables}, {@code columns}, {@code create table}, {@code partitions}
  * or {@code wal}. {@code EXPLAIN} takes any statement after it. A statement starts with {@code BACKUP} only when
@@ -286,18 +285,26 @@ public final class Parser {
 
     private Ast.From from() {
         final int pos = peek().start();
-        Ast.From left = fromItem();
+        final int outer = depth;
+        Ast.AsOfInput left = fromItem(false);
         String kind = joinKind();
         while (kind != null) {
-            final Ast.From right = fromItem();
-            final Ast.Expr on = kind.equals("cross") ? null : joinCondition();
-            left = new Ast.Join(left, right, kind, on, pos);
+            deeper();
+            final boolean asof = "asof".equals(kind);
+            final Ast.AsOfInput right = fromItem(asof);
+            final Ast.From joined = asof ? asOfJoin(left, right, pos) : new Ast.Join(left.from(), right.from(), kind,
+                    kind.equals("cross") ? null : joinCondition(), pos);
+            left = new Ast.AsOfInput(joined, null);
             kind = joinKind();
         }
-        return left;
+        depth = outer;
+        return left.from();
     }
 
     private String joinKind() {
+        if (acceptPair("asof", "join")) {
+            return "asof";
+        }
         if (acceptWord("join")) {
             return "inner";
         }
@@ -322,31 +329,85 @@ public final class Parser {
         return expression();
     }
 
-    private Ast.From fromItem() {
+    private Ast.AsOfInput fromItem(final boolean asOfRight) {
         final Lexer.Token first = peek();
         if (acceptSymbol("(")) {
             final Ast.QueryBody body = query();
             expectSymbol(")");
-            return new Ast.Subquery(body, fromSuffix(), first.start());
+            final FromSuffix suffix = fromSuffix(asOfRight);
+            return new Ast.AsOfInput(new Ast.Subquery(body, suffix.alias(), first.start()), suffix.timestamp());
         }
         if (first.kind() == Lexer.Kind.STRING) {
-            return new Ast.TableName(next().text(), fromSuffix(), first.start());
+            final String name = next().text();
+            final FromSuffix suffix = fromSuffix(asOfRight);
+            return new Ast.AsOfInput(new Ast.TableName(name, suffix.alias(), first.start()), suffix.timestamp());
         }
         final String name = name();
         if (acceptSymbol(".")) {
             // a schema-qualified name is a catalogue source, lower case as a table function's name is; the planner
             // knows the one it reads, information_schema.columns. A quoted or string name with a dot stays a table's
             final String qualified = lower(name) + '.' + lower(name());
-            return new Ast.TableFunction(qualified, List.of(), List.of(), fromSuffix(), first.start());
+            final FromSuffix suffix = fromSuffix(asOfRight);
+            return new Ast.AsOfInput(new Ast.TableFunction(qualified, List.of(), List.of(), suffix.alias(),
+                    first.start()), suffix.timestamp());
         }
         if (first.kind() == Lexer.Kind.WORD && acceptSymbol("(")) {
             final List<Ast.Expr> args = isSymbol(")") ? List.of() : expressions();
             final List<Ast.EachColumn> columns = "json_each".equals(lower(name)) && !args.isEmpty()
                     && acceptWord("columns") ? eachColumns() : List.of();
             expectSymbol(")");
-            return new Ast.TableFunction(lower(name), args, columns, fromSuffix(), first.start());
+            final FromSuffix suffix = fromSuffix(asOfRight);
+            return new Ast.AsOfInput(new Ast.TableFunction(lower(name), args, columns, suffix.alias(), first.start()),
+                    suffix.timestamp());
         }
-        return new Ast.TableName(name, fromSuffix(), first.start());
+        final FromSuffix suffix = fromSuffix(asOfRight);
+        return new Ast.AsOfInput(new Ast.TableName(name, suffix.alias(), first.start()), suffix.timestamp());
+    }
+
+    private Ast.AsOfJoin asOfJoin(final Ast.AsOfInput left, final Ast.AsOfInput right, final int pos) {
+        List<String> names = List.of();
+        Ast.Expr on = null;
+        if (acceptWord("on")) {
+            if (isSymbol("(") && isSymbolAt(2, ",")) {
+                next();
+                names = names();
+                expectSymbol(")");
+            } else {
+                final Ast.Expr condition = expression();
+                if (condition instanceof Ast.Ident(final List<String> parts, _) && parts.size() == 1) {
+                    names = parts;
+                } else {
+                    on = condition;
+                }
+            }
+        }
+        return new Ast.AsOfJoin(left, right, names, on, acceptWord("tolerance") ? toleranceMicros() : -1L, pos);
+    }
+
+    private long toleranceMicros() {
+        final Lexer.Token count = expect(Lexer.Kind.NUMBER, "tolerance count");
+        final long value = integer(count);
+        final Lexer.Token unit = peek();
+        final long scale = switch (unit.text()) {
+            case "n", "U" -> 1L;
+            case "T" -> 1_000L;
+            case "s" -> 1_000_000L;
+            case "m" -> 60_000_000L;
+            case "h" -> 3_600_000_000L;
+            case "d" -> 86_400_000_000L;
+            case "w" -> 604_800_000_000L;
+            default -> 0L;
+        };
+        if (unit.kind() != Lexer.Kind.WORD || scale == 0) {
+            throw unexpected("fixed tolerance unit");
+        }
+        next();
+        if (value <= 0 || value > Long.MAX_VALUE / scale) {
+            throw new CdbException("invalid ASOF tolerance [count=" + value + ", unit=" + unit.text() + ']',
+                    count.start());
+        }
+        // Both inputs use microseconds, so any sub-microsecond remainder cannot change a match.
+        return "n".equals(unit.text()) ? value / 1_000L : value * scale;
     }
 
     /** {@code (name TYPE, …)} after {@code COLUMNS}, one column at least. */
@@ -362,19 +423,24 @@ public final class Parser {
         return List.copyOf(columns);
     }
 
-    /** A from item's alias, with QuestDB's designated-timestamp clause before or after it read and dropped. */
-    private String fromSuffix() {
-        skipDesignatedTimestamp();
-        final String alias = alias();
-        skipDesignatedTimestamp();
-        return alias;
+    /** A from item's alias, with the designated-timestamp clause before or after it. */
+    private FromSuffix fromSuffix(final boolean asOfRight) {
+        final String before = designatedTimestamp();
+        final String alias = isWord("asof") && isWordAt(1, "join") || asOfRight && isWord("tolerance")
+                && (peekAt(1).kind() == Lexer.Kind.NUMBER || isSymbolAt(1, "-")) ? null : alias();
+        final String after = designatedTimestamp();
+        return new FromSuffix(alias, after == null ? before : after);
     }
 
-    private void skipDesignatedTimestamp() {
+    private String designatedTimestamp() {
         if (isWord("timestamp") && isSymbolAt(1, "(")) {
             next();
-            parenthesisedName();
+            return parenthesisedName();
         }
+        return null;
+    }
+
+    private record FromSuffix(String alias, String timestamp) {
     }
 
     private String alias() {

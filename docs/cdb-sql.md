@@ -357,6 +357,71 @@ Two columns with the same name get a suffix in the answer: `ts` and `ts_2`. cdb 
 > the two sizes, not their product. cdb uses a hash join when `ON` is one `=` between two columns, and compares pair
 > by pair otherwise. Its plan says which side it builds: `build side right: read whole first, the left streams`.
 
+### 7.1 ASOF JOIN: the state at each row's time
+
+Some tables record a state that holds until the next row changes it: a calibration, a recipe, a firmware version.
+`ASOF JOIN` gives each left row the latest right row at or before its timestamp. This section creates a table of
+sensor calibrations first:
+
+```sql
+CREATE TABLE calibrations (ts TIMESTAMP, city SYMBOL, bias DOUBLE) TIMESTAMP(ts) PARTITION BY DAY;
+
+INSERT INTO calibrations VALUES
+    ('2026-06-01T00:00:00Z', 'Madrid', -0.5), ('2026-06-01T00:00:00Z', 'Oslo', 0.2),
+    ('2026-06-02T09:00:00Z', 'Madrid', -0.8);
+```
+
+```sql
+SELECT w.ts, w.city, w.temp, c.bias, w.temp + c.bias AS corrected
+FROM weather w ASOF JOIN calibrations c ON city
+WHERE w.ts IN '2026-06-02';
+```
+
+```text
+ts                    city    temp  bias  corrected
+2026-06-02T06:00:00Z  Madrid  19.5  -0.5  19.0
+2026-06-02T06:00:00Z  Oslo    8.0   0.2   8.2
+2026-06-02T12:00:00Z  Madrid  31.0  -0.8  30.2
+2026-06-02T12:00:00Z  Oslo    NULL  0.2   NULL
+2026-06-02T12:00:00Z  Lima    18.5  NULL  NULL
+```
+
+Madrid's morning reading takes the calibration of June 1, its noon reading the one of 09:00. Every left row stays,
+once: Lima has no calibration, so its right side is `NULL`, as in a `LEFT JOIN`.
+
+| You write | It matches |
+|---|---|
+| `ASOF JOIN c` | the latest right row of all, whatever its key |
+| `ASOF JOIN c ON city`, `ON (city, line)` | the latest right row with the same values in the columns of those names |
+| `ASOF JOIN c ON w.city = c.city AND w.line = c.line` | the same, for columns whose names differ; only `=` between a left and a right column, joined by `AND` |
+| `… TOLERANCE 1d` | only a right row at most that old: `ON city TOLERANCE 1d` leaves the two morning readings `NULL`, as their calibrations are 30 hours old |
+
+- **Keys** compare as `=` does in a join, but `NULL` matches `NULL`. Both columns have one type, or both are text:
+  a `SYMBOL` matches a `VARCHAR` of the same value. A `JSON` key is refused.
+- **`TOLERANCE`** takes a positive whole number and a fixed unit: `n` (nanoseconds), `U` (microseconds), `T`
+  (milliseconds), `s`, `m`, `h`, `d` or `w`. A row exactly that old still matches. cdb keeps microseconds, so `1500n`
+  allows 1 µs.
+- **Both inputs ascend by a timestamp.** A table uses its designated timestamp. A subquery does too when it keeps
+  that column in time order, or when it ends in `ORDER BY` on a timestamp, ascending. To name the column, write
+  `TIMESTAMP(col)` after the subquery: `ASOF JOIN (SELECT ts AS at, bias FROM calibrations ORDER BY at)
+  TIMESTAMP(at) c`. An input in any other order is refused. A left row whose timestamp is `NULL` matches no right
+  row.
+- **Equal timestamps.** Of several right rows at the same time, the last one stored wins: a calibration inserted
+  later replaces one at the same instant.
+- **`WHERE` and the right table.** A `WHERE` term on left columns runs before the join, so `w.ts IN '2026-06-02'`
+  reads one partition of `weather`. A term on right columns runs after the match: `AND c.bias < 0` keeps the two
+  Madrid rows only, as Oslo matched a bias of 0.2 and Lima none. To match only some right rows, filter them in a
+  subquery: `ASOF JOIN (SELECT * FROM calibrations WHERE bias < 0) c ON city` keeps all five readings, Oslo's and
+  Lima's with a `NULL` bias.
+
+The word `asof` before `JOIN` starts an ASOF join. A table alias `asof` must therefore be written `AS asof`.
+
+> **Learn: a merge join.** Two lists in time order can be joined by walking them side by side, like merging two
+> sorted decks of cards. The join reads each left row, then moves the right list forward up to that row's time,
+> keeping the latest right row of each key. Neither list is read twice and nothing is sorted. The memory is one row
+> per key, and cdb stops at 1,000,000 keys. Its plan says `AsOfJoin … -- serial timestamp merge`; why it works this
+> way is in [ADR 0019](adr/0019-cdb-asof-join.md).
+
 ## 8. Queries inside queries
 
 An answer is a table, so a query can stand wherever a table or a list can.
@@ -903,11 +968,15 @@ select_tail    ::= [ "WHERE" expr ]
                    [ "GROUP BY" expr { "," expr } ] [ "HAVING" expr ]
 unit           ::= "U" | "T" | "s" | "m" | "h" | "d" | "M" | "y"   -- case-sensitive
 fill           ::= word | [ "-" ] number                            -- NONE, NULL, PREV, LINEAR or a constant
-from           ::= from_item { join_kind from_item [ "ON" expr ] } -- ON required except for CROSS
+from           ::= from_item { join_kind from_item [ "ON" expr ] -- ON required except for CROSS
+                             | "ASOF" "JOIN" from_item [ "ON" asof_keys ] [ tolerance ] }
 join_kind      ::= "JOIN" | "INNER" "JOIN" | "LEFT" [ "OUTER" ] "JOIN" | "CROSS" "JOIN"
+asof_keys      ::= name | "(" name { "," name } ")" | expr      -- expr: "=" between columns, joined by AND
+tolerance      ::= "TOLERANCE" integer ( "n" | "U" | "T" | "s" | "m" | "h" | "d" | "w" )
 from_item      ::= ( "(" query ")" | string | name "(" [ expr { "," expr } ] ")" | name "." name | name ) from_suffix
                    -- name "." name: only information_schema.columns
-from_suffix    ::= [ "TIMESTAMP" "(" name ")" ] [ alias ] [ "TIMESTAMP" "(" name ")" ]   -- read and ignored
+from_suffix    ::= [ "TIMESTAMP" "(" name ")" ] [ alias ] [ "TIMESTAMP" "(" name ")" ]
+                   -- names an ASOF input's timestamp; read and ignored elsewhere
 alias          ::= "AS" any_name | name
 order_item     ::= expr [ "ASC" | "DESC" ]
 limit          ::= expr [ "," expr ]                               -- n, -n (the last n), lo, hi
@@ -1157,6 +1226,7 @@ cdb refuses these with a clear error. Each has a way round.
 | Nesting of expressions, operator chains and subqueries | 256 levels |
 | Rows an `IN (SELECT …)` subquery answers | 1,000,000 |
 | Groups of one `GROUP BY`, `DISTINCT` or set operation | 1,000,000 |
+| Keys an `ASOF JOIN` holds from its right side | 1,000,000 |
 
 Over HTTP and the PostgreSQL wire, the server adds two limits of its own: 1,000,000 rows for one result and 60 s
 for one query. A change runs to its end.

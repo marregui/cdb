@@ -134,6 +134,22 @@ public sealed interface Plan {
     record Join(Plan left, Plan right, String kind, Bound on, List<Field> fields) implements Plan {
     }
 
+    /** Column indices local to each side of an ASOF join. */
+    record AsOfKey(int left, int right) {
+    }
+
+    /** An ascending timestamp merge, preserving the left side with at most one right match per row. */
+    record AsOfJoin(
+            Plan left,
+            Plan right,
+            int leftTimestamp,
+            int rightTimestamp,
+            List<AsOfKey> keys,
+            long toleranceMicros,
+            List<Field> fields
+    ) implements Plan {
+    }
+
     /**
      * {@code json_each}: the child's rows, each once per child of its JSON value {@code array}; output the child's
      * columns, then {@code pos}, {@code key} and {@code value}. {@code outer} keeps a row without any, those NULL.
