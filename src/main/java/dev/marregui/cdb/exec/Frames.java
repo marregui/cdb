@@ -3,6 +3,7 @@ package dev.marregui.cdb.exec;
 import java.util.ArrayList;
 import java.util.List;
 
+import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.plan.Plan;
 import dev.marregui.cdb.store.PartitionReader;
 import dev.marregui.cdb.store.TableReader;
@@ -57,15 +58,20 @@ public final class Frames {
      */
     static List<Frame> ranges(final Plan.Scan scan, final TableReader reader) {
         final int ts = reader.def().timestampIndex();
-        final long from = scan.fromMicros();
-        final long to = scan.toMicros();
+        final long from = scan.fromColumnUnit();
+        final long to = scan.toColumnUnit();
+        final boolean nanos = reader.def().hasNanosecondTimestamp();
+        final long fromMicros = nanos ? Timestamps.microsFloor(from) : from;
+        final long toMicros = nanos ? Math.ceilDiv(to, Timestamps.NANOS_PER_MICRO) : to;
         // Long.MAX_VALUE is the plan's "no upper bound", so a row stamped with it is in range
         final boolean bounded = to != Long.MAX_VALUE;
         final List<PartitionReader> partitions = reader.partitions();
         final List<Frame> ranges = new ArrayList<>();
         for (int i = 0; i < partitions.size(); i++) {
             final PartitionReader p = partitions.get(i);
-            if (p.rowCount() <= 0 || p.maxTimestamp() < from || bounded && p.minTimestamp() >= to) {
+            final long minMicros = nanos ? Timestamps.microsFloor(p.minTimestamp()) : p.minTimestamp();
+            final long maxMicros = nanos ? Timestamps.microsFloor(p.maxTimestamp()) : p.maxTimestamp();
+            if (p.rowCount() <= 0 || maxMicros < fromMicros || bounded && minMicros >= toMicros) {
                 continue;
             }
             final long start = ts < 0 || p.minTimestamp() >= from ? 0 : p.rowAtOrAfter(ts, from);

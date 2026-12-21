@@ -13,14 +13,19 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.function.ToLongFunction;
 
 import org.jetbrains.annotations.TestOnly;
 
 import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.exec.InsertRunner;
+import dev.marregui.cdb.store.IngestKind;
+import dev.marregui.cdb.store.Store;
 
 /**
  * Group commit of {@code /write} bodies, one queue per table. A request queues its body's rows of each table as a
@@ -266,13 +271,24 @@ final class CommitQueue implements AutoCloseable {
      * A body's rows by table, as the parser hands them over: an appender that only records, for the queue to replay
      * into the store's appender.
      */
-    static final class Body implements CdbAppender {
+    static final class Body implements IngestTimestampSink {
 
         private final Map<String, Batch> batches = new LinkedHashMap<>();
+        private final Function<String, Batch> makeBatch;
         // each table's name as its first row wrote it, by key, in the order the body named them
         private final Map<String, String> names = new LinkedHashMap<>();
         private Batch current;
         private int rows;
+
+        @TestOnly
+        Body() {
+            this(IngestKind.ILP);
+        }
+
+        Body(final IngestKind kind) {
+            final ToLongFunction<String> timestampText = kind == IngestKind.JSON ? PgTypes::parseTimestampNanos : null;
+            makeBatch = key -> new Batch(key, kind, timestampText);
+        }
 
         /** The tables the body writes to, each once, as its first row names it. */
         List<String> tables() {
@@ -282,7 +298,7 @@ final class CommitQueue implements AutoCloseable {
         @Override
         public CdbAppender table(final String table) {
             names.putIfAbsent(key(table), table);
-            current = batches.computeIfAbsent(key(table), Batch::new);
+            current = batches.computeIfAbsent(key(table), makeBatch);
             current.startRow(table, rows++);
             return this;
         }
@@ -324,8 +340,24 @@ final class CommitQueue implements AutoCloseable {
         }
 
         @Override
+        public CdbAppender timestampNanosColumn(final String column, final long nanos) {
+            current.field(column, CdbType.TIMESTAMP_NS, nanos, 0d, null);
+            return this;
+        }
+
+        @Override
+        public void atNanos(final long nanos) {
+            endRow(Timestamps.microsFloor(nanos), nanos, true);
+        }
+
+        @Override
         public void at(final long micros) {
-            current.endRow(micros);
+            endRow(micros, Timestamps.nanosOrNull(micros, 0), true);
+        }
+
+        @Override
+        public void endRow(final long micros, final long nanos, final boolean explicitTimestamp) {
+            current.endRow(micros, nanos, explicitTimestamp);
         }
 
         @Override
@@ -361,10 +393,14 @@ final class CommitQueue implements AutoCloseable {
         private static final int INITIAL_FIELDS = 64;
 
         final String key;
+        private final IngestKind kind;
+        private final ToLongFunction<String> timestampText;
         private int rows;
         private String[] rowTables = new String[INITIAL_ROWS];
         private int[] rowNumbers = new int[INITIAL_ROWS];
         private long[] rowMicros = new long[INITIAL_ROWS];
+        private long[] rowNanos = new long[INITIAL_ROWS];
+        private boolean[] rowExplicitTimestamp = new boolean[INITIAL_ROWS];
         // the first field of each row; rowFields[rows] is the end of the last row's fields
         private int[] rowFields = new int[INITIAL_ROWS + 1];
         private int fields;
@@ -382,8 +418,10 @@ final class CommitQueue implements AutoCloseable {
         // set for a durable batch the commit wrote; its request waits on it after the batch is done
         private Durability durability;
 
-        Batch(final String key) {
+        Batch(final String key, final IngestKind kind, final ToLongFunction<String> timestampText) {
             this.key = key;
+            this.kind = kind;
+            this.timestampText = timestampText;
         }
 
         int rows() {
@@ -396,6 +434,8 @@ final class CommitQueue implements AutoCloseable {
                 rowTables = Arrays.copyOf(rowTables, grown);
                 rowNumbers = Arrays.copyOf(rowNumbers, grown);
                 rowMicros = Arrays.copyOf(rowMicros, grown);
+                rowNanos = Arrays.copyOf(rowNanos, grown);
+                rowExplicitTimestamp = Arrays.copyOf(rowExplicitTimestamp, grown);
                 rowFields = Arrays.copyOf(rowFields, grown + 1);
             }
             rowTables[rows] = table;
@@ -428,8 +468,10 @@ final class CommitQueue implements AutoCloseable {
             fields++;
         }
 
-        private void endRow(final long micros) {
+        private void endRow(final long micros, final long nanos, final boolean explicitTimestamp) {
             rowMicros[rows] = micros;
+            rowNanos[rows] = nanos;
+            rowExplicitTimestamp[rows] = explicitTimestamp;
             rows++;
             rowFields[rows] = fields;
         }
@@ -447,9 +489,11 @@ final class CommitQueue implements AutoCloseable {
                             case DOUBLE -> sink.doubleColumn(names[f], doubles[f]);
                             case BOOLEAN -> sink.booleanColumn(names[f], longs[f] != 0L);
                             case TIMESTAMP -> sink.timestampColumn(names[f], longs[f]);
+                            case TIMESTAMP_NS -> sink.timestampNanosColumn(names[f], longs[f]);
                         }
                     }
-                    sink.at(rowMicros[r]);
+                    Store.appendIngestRow(sink, rowMicros[r], rowNanos[r], rowExplicitTimestamp[r], kind,
+                            timestampText);
                 } catch (final CdbException e) {
                     refusal = new Refusal(rowNumbers[r], e);
                     return;

@@ -63,6 +63,19 @@ class AsOfJoinTest {
         }
     }
 
+    /// One microsecond admits a 1000 ns age but excludes 1001 ns, also for pre-epoch values.
+    @Test
+    void comparesMixedTimestampsAtTheToleranceBoundary() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE r (ts TIMESTAMP_NS, id LONG) TIMESTAMP(ts) PARTITION BY DAY");
+            cdb.run("CREATE TABLE s (ts TIMESTAMP, v LONG) TIMESTAMP(ts) PARTITION BY DAY");
+            cdb.run("INSERT INTO r VALUES (-1000, 1), (-999, 2)");
+            cdb.run("INSERT INTO s VALUES (-2, 8)");
+            assertThat(rows(cdb.run("SELECT r.id, s.v FROM r ASOF JOIN s TOLERANCE 1U")))
+                    .containsExactly("1|8", "2|");
+        }
+    }
+
     /// A right row survives input page turnover, and a left timestamp filter keeps right-side history.
     @Test
     void carriesStateAcrossPagesAndTheLeftTimeWindow() {

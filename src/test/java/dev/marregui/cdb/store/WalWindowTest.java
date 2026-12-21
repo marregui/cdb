@@ -220,7 +220,7 @@ class WalWindowTest {
             for (int r = 0; r < n; r++) {
                 final long v = txn * 1_000L + c * 100L + r;
                 switch (rows.types[c]) {
-                    case LONG, TIMESTAMP -> rows.setLong(c, r, v);
+                    case LONG, TIMESTAMP, TIMESTAMP_NS -> rows.setLong(c, r, v);
                     case DOUBLE -> rows.setDouble(c, r, v / 4.0);
                     case BOOLEAN -> rows.setBoolean(c, r, v % 2L == 0L);
                     case SYMBOL, VARCHAR, JSON -> rows.setText(c, r, r % 3 == 1 ? null
@@ -254,7 +254,7 @@ class WalWindowTest {
             for (int c = 0; c < rows.types.length; c++) {
                 for (int r = 0; r < rows.size; r++) {
                     value.add(switch (rows.types[c]) {
-                        case LONG, TIMESTAMP -> rows.getLong(c, r);
+                        case LONG, TIMESTAMP, TIMESTAMP_NS -> rows.getLong(c, r);
                         case DOUBLE -> Double.doubleToRawLongBits(rows.getDouble(c, r));
                         case BOOLEAN -> rows.getBoolean(c, r);
                         case SYMBOL, VARCHAR, JSON -> rows.textAt(c, r);

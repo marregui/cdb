@@ -40,7 +40,7 @@ final class Rows {
     /** The hash of value {@code i} of {@code v}, consistent with {@link #same(Vector, int, Vector, int)}. */
     static int hash(final Vector v, final int i) {
         return switch (v.type) {
-            case LONG, TIMESTAMP -> Long.hashCode(v.getLong(i));
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> Long.hashCode(v.getLong(i));
             case DOUBLE -> {
                 final double d = v.getDouble(i);
                 // 0.0 and -0.0 are one value; Double.hashCode folds every NaN into one, and NaN is the one NULL
@@ -73,7 +73,7 @@ final class Rows {
     /** True when value {@code ia} of {@code a} equals value {@code ib} of {@code b}, as {@code =}; NULL equals NULL. */
     static boolean same(final Vector a, final int ia, final Vector b, final int ib) {
         return switch (a.type) {
-            case LONG, TIMESTAMP -> a.getLong(ia) == b.getLong(ib);
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> a.getLong(ia) == b.getLong(ib);
             case DOUBLE -> {
                 final double x = a.getDouble(ia);
                 final double y = b.getDouble(ib);
@@ -90,7 +90,7 @@ final class Rows {
      */
     static int compare(final Vector a, final int ia, final Vector b, final int ib) {
         return switch (a.type) {
-            case LONG, TIMESTAMP -> Long.compare(a.getLong(ia), b.getLong(ib));
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> Long.compare(a.getLong(ia), b.getLong(ib));
             case DOUBLE -> {
                 final double x = a.getDouble(ia);
                 final double y = b.getDouble(ib);
@@ -176,7 +176,7 @@ final class Rows {
 
     private static int storage(final CdbType type) {
         return switch (type) {
-            case LONG, TIMESTAMP -> 0;
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> 0;
             case DOUBLE -> 1;
             case BOOLEAN -> 2;
             case SYMBOL, VARCHAR, JSON -> 3;

@@ -239,14 +239,14 @@ final class DefaultWriter implements TableWriter {
     }
 
     @Override
-    public void newRow(final long micros) {
+    public void newRow(final long columnUnitTimestamp) {
         checkOpen();
         if (inRow) {
             throw new CdbException("refuse new row before the current one ended [table=" + def.name() + ']', -1);
         }
         final int ts = def.timestampIndex();
         if (ts >= 0) {
-            checkTimestamp(micros);
+            checkTimestamp(columnUnitTimestamp);
         }
         final int row = pending.size;
         if (row == capacity) {
@@ -260,7 +260,7 @@ final class DefaultWriter implements TableWriter {
             fillNull(pending, c, row, row + 1);
         }
         if (ts >= 0) {
-            pending.setLong(ts, row, micros);
+            pending.setLong(ts, row, columnUnitTimestamp);
         }
         inRow = true;
     }
@@ -274,15 +274,19 @@ final class DefaultWriter implements TableWriter {
         pending.setLong(column, pending.size, value);
     }
 
-    private void checkTimestamp(final long micros) {
-        if (micros == Long.MIN_VALUE) {
+    private void checkTimestamp(final long columnUnitTimestamp) {
+        if (columnUnitTimestamp == Long.MIN_VALUE) {
             throw new CdbException("refuse row without designated timestamp [table=" + def.name() + ']', -1);
         }
         if (detachedStarts.length > 0
-                && Arrays.binarySearch(detachedStarts, Retention.floor(micros, def.partitionBy())) >= 0) {
-            throw new CdbException("refuse row in detached partition [table=" + def.name() + ", timestamp=" + micros
-                    + ']', -1);
+                && Arrays.binarySearch(detachedStarts, partitionFloor(columnUnitTimestamp)) >= 0) {
+            throw new CdbException("refuse row in detached partition [table=" + def.name() + ", timestamp="
+                    + columnUnitTimestamp + ']', -1);
         }
+    }
+
+    private long partitionFloor(final long columnUnitTimestamp) {
+        return Retention.floor(def.timestampMicros(columnUnitTimestamp), def.partitionBy());
     }
 
     @Override
@@ -387,6 +391,28 @@ final class DefaultWriter implements TableWriter {
         inRow = false;
     }
 
+    /** Discards a refused appender row and any columns it added, keeping the earlier pending rows and columns. */
+    void cancelAppend(final TableDef previous) {
+        inRow = false;
+        if (def == previous) {
+            return;
+        }
+        final RowBlock old = pending;
+        final int columns = previous.columns().size();
+        final RowBlock kept = new RowBlock(previous.name(), previous.columns(), capacity);
+        try {
+            kept.copyRows(old, 0, 0, old.size, columns);
+        } catch (final RuntimeException | Error e) {
+            kept.close();
+            throw e;
+        }
+        kept.size = old.size;
+        pending = kept;
+        def = previous;
+        old.close();
+        trimSymbols();
+    }
+
     @Override
     public void truncate() {
         checkOpen();
@@ -413,7 +439,7 @@ final class DefaultWriter implements TableWriter {
         final int ts = def.timestampIndex();
         int kept = 0;
         for (int r = 0; r < pending.size; r++) {
-            if (!covered(Retention.floor(pending.getLong(ts, r), def.partitionBy()), fromMicros, toMicros)) {
+            if (!covered(partitionFloor(pending.getLong(ts, r)), fromMicros, toMicros)) {
                 kept++;
             }
         }
@@ -424,7 +450,7 @@ final class DefaultWriter implements TableWriter {
         try {
             int w = 0;
             for (int r = 0; r < pending.size; r++) {
-                if (!covered(Retention.floor(pending.getLong(ts, r), def.partitionBy()), fromMicros, toMicros)) {
+                if (!covered(partitionFloor(pending.getLong(ts, r)), fromMicros, toMicros)) {
                     rows.copyRow(pending, r, w++);
                 }
             }
@@ -567,13 +593,13 @@ final class DefaultWriter implements TableWriter {
             throw new CdbException("refuse commit to failed table [table=" + def.name() + ']', -1);
         }
         if (source.rows() <= 0L || source.columns() <= 0 || source.columns() > def.columns().size()
-                || source.minTimestampMicros() > source.maxTimestampMicros()
-                || Retention.floor(source.minTimestampMicros(), def.partitionBy()) != source.lowerBoundMicros()
-                || Retention.floor(source.maxTimestampMicros(), def.partitionBy()) != source.lowerBoundMicros()) {
+                || source.minTimestamp() > source.maxTimestamp()
+                || partitionFloor(source.minTimestamp()) != source.lowerBoundMicros()
+                || partitionFloor(source.maxTimestamp()) != source.lowerBoundMicros()) {
             throw new CdbException("refuse Parquet partition that does not fit the table [table=" + def.name()
                     + ", file=" + source.file() + ", rows=" + source.rows() + ", columns=" + source.columns()
-                    + ", lowerBound=" + source.lowerBoundMicros() + ", min=" + source.minTimestampMicros() + ", max="
-                    + source.maxTimestampMicros() + ']', -1);
+                    + ", lowerBound=" + source.lowerBoundMicros() + ", min=" + source.minTimestamp() + ", max="
+                    + source.maxTimestamp() + ']', -1);
         }
         final boolean interrupted = Thread.interrupted();
         state.applyLock.lock();
@@ -607,7 +633,7 @@ final class DefaultWriter implements TableWriter {
             StoreFiles.copyNew(source.file(), file);
             StoreFiles.force(file);
             try (ParquetPartitionCodec.Rows rows = ParquetPartitionCodec.open(file, def, source.lowerBoundMicros(),
-                    source.rows(), source.minTimestampMicros(), source.maxTimestampMicros(), origin)) {
+                    source.rows(), source.minTimestamp(), source.maxTimestamp(), origin)) {
                 if (rows.columnCount() != source.columns()) {
                     throw new CdbException("refuse Parquet partition whose columns differ from its record [table="
                             + def.name() + ", file=" + source.file() + ", columns=" + rows.columnCount()
@@ -623,8 +649,8 @@ final class DefaultWriter implements TableWriter {
                             + source.rows() + ']', -1);
                 }
             }
-            final Version imported = Version.parquet(dir, def, source.rows(), source.minTimestampMicros(),
-                    source.maxTimestampMicros(), source.columns(), state.mappings);
+            final Version imported = Version.parquet(dir, def, source.rows(), source.minTimestamp(),
+                    source.maxTimestamp(), source.columns(), state.mappings);
             folder = imported.folder;
             stage(written);
             final List<Version> detached = new ArrayList<>(current.detached());
@@ -1513,14 +1539,13 @@ final class DefaultWriter implements TableWriter {
             return 0L;
         }
         final int ts = def.timestampIndex();
-        final PartitionBy partitionBy = def.partitionBy();
         final int keyCount = keyColumns().length;
         // per committed partition, by position, whether a pending row falls in it, and the earliest that does
         final boolean[] hit = new boolean[partitions.size()];
         final long[] earliest = new long[partitions.size()];
         for (int r = 0; r < pending.size; r++) {
             final long t = ts < 0 ? Long.MIN_VALUE : pending.getLong(ts, r);
-            final int at = partitionAt(partitions, ts < 0 ? Long.MIN_VALUE : Retention.floor(t, partitionBy));
+            final int at = partitionAt(partitions, ts < 0 ? Long.MIN_VALUE : partitionFloor(t));
             if (at >= 0 && (!hit[at] || t < earliest[at])) {
                 hit[at] = true;
                 earliest[at] = t;
@@ -1762,10 +1787,9 @@ final class DefaultWriter implements TableWriter {
             final List<Version> appended) throws IOException {
         final int n = pending.size;
         final int ts = def.timestampIndex();
-        final PartitionBy partitionBy = def.partitionBy();
         final long[] floors = new long[n];
         for (int r = 0; r < n; r++) {
-            floors[r] = ts < 0 ? Long.MIN_VALUE : Retention.floor(pending.getLong(ts, r), partitionBy);
+            floors[r] = ts < 0 ? Long.MIN_VALUE : partitionFloor(pending.getLong(ts, r));
         }
         final int[] byFloor = Dedup.stableOrder(floors, n);
         final int[] keys = keyColumns();
@@ -1792,7 +1816,7 @@ final class DefaultWriter implements TableWriter {
                     v = Version.appended(old, def, old.rowCount() + order.length, state.symbols(), state.mappings);
                     appended.add(v);
                 } else {
-                    final Path dir = state.dir.resolve(TableFiles.folder(floor, partitionBy, txn));
+                    final Path dir = state.dir.resolve(TableFiles.folder(floor, def.partitionBy(), txn));
                     try {
                         final int merged = PartitionRewrite.write(dir, def, state.symbols(), old, rows, order, keys);
                         v = Version.open(dir, def, merged, state.symbols(), state.mappings);
@@ -1831,7 +1855,7 @@ final class DefaultWriter implements TableWriter {
         for (final Version v : next) {
             newest = Math.max(newest, v.maxTimestamp());
         }
-        final long referenceMicros = Retention.referenceMicros(newest);
+        final long referenceMicros = Retention.referenceMicros(def.timestampMicros(newest));
         final List<Version> kept = new ArrayList<>(next.size());
         for (final Version v : next) {
             if (Retention.expired(v.lowerBound(), def.partitionBy(), def.ttlMicrosOrMonths(), referenceMicros)) {
@@ -1920,7 +1944,7 @@ final class DefaultWriter implements TableWriter {
         final ByteBuffer buffer = ByteBuffer.allocate(m * TableFiles.width(block.types[c]))
                 .order(ByteOrder.LITTLE_ENDIAN);
         switch (block.types[c]) {
-            case LONG, TIMESTAMP -> {
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> {
                 for (final int r : order) {
                     buffer.putLong(block.getLong(c, r));
                 }
@@ -2006,12 +2030,16 @@ final class DefaultWriter implements TableWriter {
             pending = new RowBlock(def.name(), def.columns(), INITIAL_ROWS);
             capacity = INITIAL_ROWS;
             old.close();
-            state.applyLock.lock();
-            try {
-                state.trimSymbols(def.columns().size());
-            } finally {
-                state.applyLock.unlock();
-            }
+            trimSymbols();
+        }
+    }
+
+    private void trimSymbols() {
+        state.applyLock.lock();
+        try {
+            state.trimSymbols(def.columns().size());
+        } finally {
+            state.applyLock.unlock();
         }
     }
 
@@ -2025,7 +2053,7 @@ final class DefaultWriter implements TableWriter {
         }
         // a JSON column takes text as a VARCHAR column does; putText checks the text
         final CdbType type = pending.types[column] == CdbType.JSON ? CdbType.VARCHAR : pending.types[column];
-        if (type != a && type != b) {
+        if (type != a && type != b && !(type == CdbType.TIMESTAMP_NS && b == CdbType.TIMESTAMP)) {
             throw new CdbException("refuse value of another type [table=" + def.name() + ", column="
                     + def.columns().get(column).name() + ", type=" + type + ", value=" + a + ']', -1);
         }
@@ -2066,7 +2094,7 @@ final class DefaultWriter implements TableWriter {
     private static void fillNull(final RowBlock block, final int c, final int from, final int to) {
         for (int r = from; r < to; r++) {
             switch (block.types[c]) {
-                case LONG, TIMESTAMP -> block.setLong(c, r, Long.MIN_VALUE);
+                case LONG, TIMESTAMP, TIMESTAMP_NS -> block.setLong(c, r, Long.MIN_VALUE);
                 case DOUBLE -> block.setDouble(c, r, Double.NaN);
                 case BOOLEAN -> block.setBoolean(c, r, false);
                 case SYMBOL, VARCHAR, JSON -> block.setText(c, r, null);

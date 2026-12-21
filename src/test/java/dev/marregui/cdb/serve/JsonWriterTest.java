@@ -67,6 +67,17 @@ class JsonWriterTest {
                         + "\"2026-11-14T10:49:45.097165Z\",null,null]],\"count\":2}");
     }
 
+    /// The JSON type name and designated index identify the nanosecond value, including before the epoch.
+    @Test
+    void writesNanosecondTimestampsWithNineDigits() {
+        final FakeRows rows = FakeRows.query(0, List.of("ts", CdbType.TIMESTAMP_NS),
+                List.of(row(-1L), row(1L), row((Object) null)));
+        assertThat(JsonWriter.result("select ts", rows)).isEqualTo(
+                "{\"query\":\"select ts\",\"columns\":[{\"name\":\"ts\",\"type\":\"TIMESTAMP_NS\"}],"
+                        + "\"timestamp\":0,\"dataset\":[[\"1969-12-31T23:59:59.999999999Z\"],"
+                        + "[\"1970-01-01T00:00:00.000000001Z\"],[null]],\"count\":3}");
+    }
+
     /// Doubles as Java prints them, a NULL (NaN) and an infinity as null, negative zero kept:
     /// `select 1.5 b, 0.1 c, 2.0 d, 1e20 e, 1e-5 f, 123456789.123 g, cast(null as double) h, 1.0/0 i, -0.0 k, 3.0/7 j
     /// from long_sequence(1)`.

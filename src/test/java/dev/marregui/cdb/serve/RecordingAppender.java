@@ -88,6 +88,12 @@ final class RecordingAppender implements CdbAppender {
     }
 
     @Override
+    public CdbAppender timestampNanosColumn(final String column, final long nanos) {
+        pending.add("timestampNanos(" + column + '=' + nanos + ')');
+        return this;
+    }
+
+    @Override
     public void at(final long micros) {
         rows++;
         if (rows == refuseAt) {

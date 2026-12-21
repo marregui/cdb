@@ -16,7 +16,7 @@ its edges are. The SQL language has its own page, [cdb SQL](cdb-sql.md). The eng
 ## 1. When to use it
 
 Whether cdb fits your data, and when to pick another database: [When it fits](../README.md#when-it-fits). The
-types a column can hold: [§5.2](#52-seven-column-types).
+types a column can hold: [§5.2](#52-column-types).
 
 Why cdb exists: [the record of its start](adr/0001-cdb-comandos-own-database.md).
 
@@ -150,6 +150,10 @@ try (Cdb cdb = Cdb.open(Path.of("/Users/you/data/lab"))) {
 | `tables()` | the tables' names, sorted |
 | `close()` | checkpoints every table and lets the folder go |
 
+Use `timestampNanosColumn(name, nanos)` for a nanosecond field and `atNanos(nanos)` for the designated
+timestamp. If the table is missing, `atNanos` creates it with a nanosecond designated timestamp. On an existing
+nanosecond table, `at(micros)` scales the supplied microseconds exactly.
+
 A SQL change waiting for a table's writer lease checks for cancellation before taking the lease. An INSERT checks
 while reading its sources and immediately before starting its commit.
 If a check stops it, all staged rows are discarded. UPDATE and DELETE check cancellation while running their
@@ -255,7 +259,8 @@ rooms,room=kitchen temperature=22 1795122400'
 | field, text | `note="door open"` | `VARCHAR`; into an existing `JSON` column, the text must be JSON or the line is refused |
 | field, true or false | `ok=t` | `BOOLEAN` |
 | field, time | `seen=1795036000000000t` | `TIMESTAMP`, in microseconds |
-| trailing number | `1795036000` | the row's time; left out, cdb uses the arrival time |
+| field, time | `seen=1795036000000000123n` | `TIMESTAMP_NS`, in nanoseconds |
+| trailing number | `1795036000` | the row's time |
 
 | Parameter | Meaning |
 |---|---|
@@ -263,8 +268,18 @@ rooms,room=kitchen temperature=22 1795122400'
 | `durable=true` | answer only when the rows are on the disk |
 | `create=false` | refuse, with 404 and no row written, a body with a row for a table that does not exist, rather than make the table by day with no TTL; a writer whose table has its own DDL makes it and sends the body again |
 
-A table that cdb creates this way gets a time column named `timestamp` and `PARTITION BY DAY`. A field cdb has not
-seen adds a column.
+A table that cdb creates this way gets a time column named `timestamp` and `PARTITION BY DAY`. An explicit
+`precision=n` gives each new table in the request a `TIMESTAMP_NS` designation. With no explicit precision or
+with another unit, cdb creates a `TIMESTAMP` designation. For an existing table, cdb converts the trailing time
+to the unit of its designated column.
+For both timestamp types, cdb returns HTTP `400` if a line gives a trailing time and a field named after the
+designated column. Without a trailing time, a field of the designated type (`t` for `TIMESTAMP`, `n` for
+`TIMESTAMP_NS`) supplies the row time. A field of another type with that name is refused. When the line supplies
+neither, cdb uses the arrival time. Embedded `at` and `atNanos` always supply the row time and raise
+`CdbException` if a field has the designated column's name.
+On `TIMESTAMP_NS` columns, a trailing time in nanoseconds or a field with suffix `n` keeps all digits.
+Microsecond field values with suffix `t` scale exactly to nanoseconds when the field's column is `TIMESTAMP_NS`.
+A new field in an accepted row adds a column. A refused row leaves the schema of an existing table as it was.
 
 For JSON column declarations and writes through either HTTP endpoint, see [JSON in cdb](json.md#1-create-a-column-and-write-a-document).
 
@@ -301,6 +316,9 @@ jdbc:postgresql://127.0.0.1:8812/cdb
 Simple queries, prepared statements with `$1` parameters and query cancellation all work. There are no
 transactions: each statement applies when it runs, and `BEGIN`, `COMMIT` and `ROLLBACK` change nothing. A `JSON`
 column is described as PostgreSQL's `json` (type OID 114), so a client shows it as JSON; its values are their text.
+A `TIMESTAMP_NS` column uses PostgreSQL's `timestamp` (type OID 1114). Text results carry nine fractional digits.
+Binary results floor to whole microseconds, and a bound PostgreSQL timestamp on insert scales from microseconds.
+
 cdb reports two versions. At startup it sends `server_version` `11.3`, which `SHOW server_version` and a driver's
 product version, such as pgjdbc's `getDatabaseProductVersion()`, also return. `SELECT version()` answers
 `PostgreSQL 12.3, compiled by cdb <version>, 64-bit`.
@@ -384,6 +402,11 @@ column. The whole body is one commit: a malformed line, a repeated member, or a 
 column refuses the body with `400`, names its line, and writes nothing. With `doc=`, the table and column made
 before the body was read stay made.
 
+For an existing `TIMESTAMP_NS` column, `/ingest` accepts time text with up to nine fractional digits or a whole
+number of nanoseconds since 1970. This includes the designated column, for which the numeric unit comes from the
+column type. SQL parameters cast to `TIMESTAMP_NS` accept the same forms. HTTP query results name the column type
+as `TIMESTAMP_NS` and return ISO text with nine fractional digits.
+
 ```json
 {"code":"invalid","message":"invalid timestamp [member=ts] [line=2, offset=7]","line":2}
 ```
@@ -465,10 +488,11 @@ shows a table partitioned by day.
 
 ### 5.1 Tables and their time column
 
-A table names one `TIMESTAMP` column as its designated timestamp: `TIMESTAMP(ts)`. cdb keeps the rows sorted by it
-and splits the table by it. Rows may arrive out of order; cdb sorts them into place.
+A table can name a `TIMESTAMP` or `TIMESTAMP_NS` column as its designated timestamp with `TIMESTAMP(ts)`.
+cdb sorts the rows and splits the table by that column. The partition boundaries and TTL operate at microsecond
+resolution. Rows within a nanosecond table keep their full precision for sorting and deduplication.
 
-### 5.2 Seven column types
+### 5.2 Column types
 
 | Type | Holds | On disk, per row |
 |---|---|---|
@@ -476,6 +500,7 @@ and splits the table by it. Rows may arrive out of order; cdb sorts them into pl
 | `LONG` | a whole number | 8 bytes |
 | `DOUBLE` | a number with a fraction | 8 bytes |
 | `TIMESTAMP` | an instant, in microseconds, UTC | 8 bytes |
+| `TIMESTAMP_NS` | an instant, in nanoseconds, UTC | 8 bytes |
 | `SYMBOL` | a text that repeats: a room, a device, a status | a 4-byte key into the column's dictionary |
 | `VARCHAR` | any text | its UTF-8 bytes, plus an 8-byte offset |
 | `JSON` | one JSON text, optionally checked against a column schema | as `VARCHAR` |
@@ -567,6 +592,10 @@ The promise runs one way: a data root written by `main` may not open on an older
 with a Parquet partition needs cdb 1.3.0 or later. To open it with an older release, first attach every Parquet
 partition, found with `SELECT name FROM table_partitions('rooms') WHERE format = 'parquet'`, keeping the disk space
 described in [§7.2](#72-remove-data-yourself) free, and take a fresh backup if the backup must open there too.
+
+Tables with a `TIMESTAMP_NS` column use definition format 4 and require a release that understands it.
+Adding a `TIMESTAMP_NS` column also upgrades the table's definition. Tables without that type retain their
+existing storage format.
 
 ## 6. How a write becomes durable
 
@@ -865,6 +894,7 @@ Every limit refuses loudly. cdb never cuts a result short in silence.
 | Tables in one data root | 1,000 | `CREATE TABLE` is refused |
 | Columns in one table | 1,024 | the statement is refused |
 | A table or column name | 127 characters | the statement is refused |
+| `TIMESTAMP_NS` instant (UTC) | `1677-09-21T00:12:43.145224193Z` through `2262-04-11T23:47:16.854775807Z` | timestamp literals and exact conversions from `TIMESTAMP` refuse values outside the range |
 | Processes on one data root | 1 | `refuse to open store another store holds [root=…]` |
 | Disk the data root takes | `--storage-limit`, none by default | `refuse write, the storage limit is reached [...]` ([§7.6](#76-disk-space)) |
 | Free disk space | what the statement writes (logged rows twice), the log not yet applied, and 64 MiB | `refuse write, the disk is nearly full [...]` ([§7.6](#76-disk-space)) |

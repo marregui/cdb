@@ -334,8 +334,8 @@ class ParallelRowOpsTest {
     /// `segment` with its scan in time order.
     private static Plan inTimeOrder(final Plan segment) {
         return switch (segment) {
-            case Plan.Scan s -> new Plan.Scan(s.table(), s.columns(), s.fromMicros(), s.toMicros(), s.terms(), false,
-                    s.fields());
+            case Plan.Scan s -> new Plan.Scan(s.table(), s.columns(), s.fromColumnUnit(), s.toColumnUnit(), s.terms(),
+                    false, s.fields());
             case Plan.Filter f -> new Plan.Filter(inTimeOrder(f.child()), f.predicate());
             case Plan.Project p -> new Plan.Project(inTimeOrder(p.child()), p.exprs(), p.fields());
             default -> throw new AssertionError("not a segment [plan=" + segment + ']');

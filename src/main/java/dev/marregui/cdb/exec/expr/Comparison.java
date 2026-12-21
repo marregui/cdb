@@ -107,7 +107,7 @@ final class Comparison {
         if (domain == CdbType.JSON) {
             return jsonIn(args, operand, values, negated, type);
         }
-        if ((domain == CdbType.LONG || domain == CdbType.TIMESTAMP) && allConstant(args)) {
+        if (Cast.isLongs(domain) && allConstant(args)) {
             return Cast.exact(new LongSet(operand, values, negated), CdbType.BOOLEAN, type);
         }
         final String[] constants = new String[values.length];
@@ -277,7 +277,7 @@ final class Comparison {
             return aNull && bNull ? BOTH_NULL : ONE_NULL;
         }
         return switch (a.type) {
-            case LONG, TIMESTAMP -> Long.compare(a.getLong(i), b.getLong(i));
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> Long.compare(a.getLong(i), b.getLong(i));
             case DOUBLE -> a.getDouble(i) < b.getDouble(i) ? -1 : a.getDouble(i) == b.getDouble(i) ? 0 : 1;
             case BOOLEAN -> Boolean.compare(a.getBoolean(i), b.getBoolean(i));
             case SYMBOL, VARCHAR, JSON -> Integer.signum(a.textCompare(i, b, i));

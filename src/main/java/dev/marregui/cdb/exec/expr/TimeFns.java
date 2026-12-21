@@ -4,6 +4,7 @@ import java.util.List;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.exec.Page;
 import dev.marregui.cdb.exec.Vector;
 import dev.marregui.cdb.plan.Bound;
@@ -12,7 +13,9 @@ import dev.marregui.cdb.plan.Bound;
  * The TIMESTAMP functions, with QuestDB's units and results. {@code dateadd} and {@code datediff} take {@code y M w d h
  * m s T u} (T milliseconds, u microseconds); month steps clamp the day to the month's end; {@code datediff} is the
  * absolute difference, truncated. {@code timestamp_floor} takes an optional stride and {@code M y w d h m s T U},
- * aligned to the epoch; {@code date_trunc} takes the unit's name. A NULL operand gives NULL. Units are constants.
+ * aligned to the epoch; {@code date_trunc} takes the unit's name. For TIMESTAMP_NS only, all three also take
+ * {@code n} (nanoseconds) and {@code date_trunc} takes {@code nanosecond}. A NULL operand gives NULL. Units are
+ * constants.
  */
 final class TimeFns {
 
@@ -23,32 +26,37 @@ final class TimeFns {
     }
 
     static VectorFn dateAdd(final List<Bound> args, final CdbType type, final long nowMicros) {
-        final char unit = unit(Functions.constantText(args.get(0), "dateadd"), DATEADD_UNITS, "dateadd");
+        final boolean nanos = type == CdbType.TIMESTAMP_NS;
+        final char unit = unit(Functions.constantText(args.get(0), "dateadd"),
+                nanos ? DATEADD_UNITS + "n" : DATEADD_UNITS, "dateadd");
         final VectorFn amounts = Cast.arg(args.get(1), CdbType.LONG, nowMicros);
-        final VectorFn timestamps = Cast.arg(args.get(2), CdbType.TIMESTAMP, nowMicros);
-        final Vector out = Vector.of(CdbType.TIMESTAMP, Page.CAPACITY);
-        return Cast.exact(page -> {
+        final VectorFn timestamps = Cast.arg(args.get(2), type, nowMicros);
+        final Vector out = Vector.of(type, Page.CAPACITY);
+        return page -> {
             final Vector amount = amounts.eval(page);
-            final Vector micros = timestamps.eval(page);
+            final Vector times = timestamps.eval(page);
             for (int i = 0, n = page.size; i < n; i++) {
-                if (amount.getLong(i) == Vector.NULL_LONG || micros.getLong(i) == Vector.NULL_LONG) {
+                final long time = times.getLong(i);
+                final long count = amount.getLong(i);
+                if (count == Vector.NULL_LONG || time == Vector.NULL_LONG) {
                     out.setLong(i, Vector.NULL_LONG);
+                } else if (nanos) {
+                    out.setLong(i, addNanos(unit, count, time));
                 } else {
-                    out.setLong(i, switch (unit) {
-                        case 'y' -> Civil.addMonths(micros.getLong(i), amount.getLong(i) * 12);
-                        case 'M' -> Civil.addMonths(micros.getLong(i), amount.getLong(i));
-                        default -> micros.getLong(i) + amount.getLong(i) * fixedMicros(unit);
-                    });
+                    out.setLong(i, addMicros(unit, count, time));
                 }
             }
             return out;
-        }, CdbType.TIMESTAMP, type);
+        };
     }
 
     static VectorFn dateDiff(final List<Bound> args, final CdbType type, final long nowMicros) {
-        final char unit = unit(Functions.constantText(args.get(0), "datediff"), "yMwdhmsTu", "datediff");
-        final VectorFn left = Cast.arg(args.get(1), CdbType.TIMESTAMP, nowMicros);
-        final VectorFn right = Cast.arg(args.get(2), CdbType.TIMESTAMP, nowMicros);
+        final CdbType domain = Cast.common(args.get(1).type(), args.get(2).type());
+        final boolean nanos = domain == CdbType.TIMESTAMP_NS;
+        final char unit = unit(Functions.constantText(args.get(0), "datediff"),
+                nanos ? DATEADD_UNITS + "n" : DATEADD_UNITS, "datediff");
+        final VectorFn left = Cast.arg(args.get(1), domain, nowMicros);
+        final VectorFn right = Cast.arg(args.get(2), domain, nowMicros);
         final Vector out = Vector.of(CdbType.LONG, Page.CAPACITY);
         return Cast.exact(page -> {
             final Vector a = left.eval(page);
@@ -56,6 +64,8 @@ final class TimeFns {
             for (int i = 0, n = page.size; i < n; i++) {
                 if (a.getLong(i) == Vector.NULL_LONG || b.getLong(i) == Vector.NULL_LONG) {
                     out.setLong(i, Vector.NULL_LONG);
+                } else if (nanos) {
+                    out.setLong(i, diffNanos(unit, a.getLong(i), b.getLong(i)));
                 } else {
                     out.setLong(i, switch (unit) {
                         case 'y' -> Civil.monthsBetween(a.getLong(i), b.getLong(i)) / 12;
@@ -71,14 +81,21 @@ final class TimeFns {
     static VectorFn timestampFloor(final List<Bound> args, final CdbType type, final long nowMicros) {
         final String spec = Functions.constantText(args.get(0), "timestamp_floor");
         final long stride = stride(spec);
-        final char unit = unit(spec.isEmpty() ? spec : spec.substring(spec.length() - 1), "MywdhmsTU", "timestamp_floor");
-        return floor(Cast.arg(args.get(1), CdbType.TIMESTAMP, nowMicros), unit, stride, type);
+        final String units = type == CdbType.TIMESTAMP_NS ? "MywdhmsTUn" : "MywdhmsTU";
+        final char unit = unit(spec.isEmpty() ? spec : spec.substring(spec.length() - 1), units, "timestamp_floor");
+        return floor(Cast.arg(args.get(1), type, nowMicros), unit, stride, type);
     }
 
     static VectorFn dateTrunc(final List<Bound> args, final CdbType type, final long nowMicros) {
         final String name = Functions.constantText(args.get(0), "date_trunc");
-        final VectorFn timestamps = Cast.arg(args.get(1), CdbType.TIMESTAMP, nowMicros);
+        final VectorFn timestamps = Cast.arg(args.get(1), type, nowMicros);
         return switch (name) {
+            case "nanosecond" -> {
+                if (type != CdbType.TIMESTAMP_NS) {
+                    throw new CdbException("unknown date_trunc unit [unit=" + name + "]", -1);
+                }
+                yield timestamps;
+            }
             case "microsecond" -> floor(timestamps, 'U', 1, type);
             case "millisecond" -> floor(timestamps, 'T', 1, type);
             case "second" -> floor(timestamps, 's', 1, type);
@@ -116,24 +133,90 @@ final class TimeFns {
     }
 
     private static VectorFn floor(final VectorFn timestamps, final char unit, final long stride, final CdbType type) {
-        final Vector out = Vector.of(CdbType.TIMESTAMP, Page.CAPACITY);
-        return Cast.exact(page -> {
-            final Vector micros = timestamps.eval(page);
+        final boolean nanos = type == CdbType.TIMESTAMP_NS;
+        final Vector out = Vector.of(type, Page.CAPACITY);
+        final long width;
+        try {
+            width = Math.multiplyExact(stride, fixedMicros(unit));
+        } catch (final ArithmeticException e) {
+            throw floorOverflow(stride, unit, e);
+        }
+        return page -> {
+            final Vector times = timestamps.eval(page);
             for (int i = 0, n = page.size; i < n; i++) {
-                final long t = micros.getLong(i);
-                if (t == Vector.NULL_LONG) {
+                final long time = times.getLong(i);
+                if (time == Vector.NULL_LONG) {
                     out.setLong(i, Vector.NULL_LONG);
+                } else if (unit == 'n') {
+                    out.setLong(i, Timestamps.floorNanos(time, stride));
                 } else {
-                    out.setLong(i, switch (unit) {
-                        case 'M' -> Civil.floorMonths(t, stride);
-                        case 'y' -> Civil.floorYears(t, stride);
-                        case 'w' -> Civil.floorWeeks(t, stride);
-                        default -> Civil.floorFixed(t, stride * fixedMicros(unit));
-                    });
+                    final long micros = nanos ? Timestamps.microsFloor(time) : time;
+                    final long floorMicros;
+                    try {
+                        floorMicros = switch (unit) {
+                            case 'M' -> Civil.floorMonths(micros, stride);
+                            case 'y' -> Civil.floorYears(micros, stride);
+                            case 'w' -> Civil.floorWeeks(micros, width);
+                            default -> Civil.floorFixed(micros, width);
+                        };
+                    } catch (final ArithmeticException e) {
+                        throw floorOverflow(stride, unit, e);
+                    }
+                    out.setLong(i, nanos ? Timestamps.nanosSaturated(floorMicros) : floorMicros);
                 }
             }
             return out;
-        }, CdbType.TIMESTAMP, type);
+        };
+    }
+
+    private static CdbException floorOverflow(final long stride, final char unit, final ArithmeticException cause) {
+        return new CdbException("cannot calculate timestamp_floor [stride=" + stride + unit + ']', cause);
+    }
+
+    /** A TIMESTAMP shifted by {@code amount} units; overflow wraps, as LONG arithmetic does. */
+    private static long addMicros(final char unit, final long amount, final long micros) {
+        return switch (unit) {
+            case 'y' -> Civil.addMonths(micros, amount * 12);
+            case 'M' -> Civil.addMonths(micros, amount);
+            default -> micros + amount * fixedMicros(unit);
+        };
+    }
+
+    /** A TIMESTAMP_NS shifted by {@code amount} units; NULL when the result leaves the nanosecond range (ADR 0020). */
+    private static long addNanos(final char unit, final long amount, final long nanos) {
+        try {
+            if (unit == 'n') {
+                return Math.addExact(nanos, amount);
+            }
+            final long micros = Timestamps.microsFloor(nanos);
+            final long shiftedMicros;
+            if (unit == 'y' || unit == 'M') {
+                final long months = unit == 'y' ? Math.multiplyExact(amount, 12) : amount;
+                // The whole nanosecond range spans under 600 years; a larger shift cannot land in it.
+                if (months < -7_200 || months > 7_200) {
+                    return Vector.NULL_LONG;
+                }
+                shiftedMicros = Civil.addMonths(micros, months);
+            } else {
+                shiftedMicros = Math.addExact(micros, Math.multiplyExact(amount, fixedMicros(unit)));
+            }
+            return Timestamps.nanosOrNull(shiftedMicros, Math.floorMod(nanos, Timestamps.NANOS_PER_MICRO));
+        } catch (final ArithmeticException _) {
+            return Vector.NULL_LONG;
+        }
+    }
+
+    private static long diffNanos(final char unit, final long leftNanos, final long rightNanos) {
+        if (unit == 'M' || unit == 'y') {
+            final long months = Civil.monthsBetween(Timestamps.microsFloor(leftNanos),
+                    Timestamps.microsFloor(rightNanos));
+            return unit == 'M' ? months : months / 12;
+        }
+        final long diffNanos = Math.max(leftNanos, rightNanos) - Math.min(leftNanos, rightNanos);
+        if (unit == 'n') {
+            return diffNanos < 0 ? Vector.NULL_LONG : diffNanos;
+        }
+        return Long.divideUnsigned(diffNanos, fixedMicros(unit) * Timestamps.NANOS_PER_MICRO);
     }
 
     private static long fixedMicros(final char unit) {

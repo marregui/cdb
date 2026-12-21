@@ -55,7 +55,7 @@ public final class Parser {
             "from", "full", "group", "having", "ilike", "in", "inner", "intersect", "is", "join", "latest", "left",
             "like", "limit", "not", "null", "on", "or", "order", "outer", "over", "right", "sample", "select", "then",
             "true", "union", "when", "where", "with");
-    private static final Set<String> SAMPLE_UNITS = Set.of("U", "T", "s", "m", "h", "d", "M", "y");
+    private static final Set<String> SAMPLE_UNITS = Set.of("n", "U", "T", "s", "m", "h", "d", "M", "y");
     /**
      * The deepest an expression or query may nest, counting each operator of a chain as one level: the parser and the
      * planner recurse over the tree, and past some depth a thread's stack runs out. Measured 2026-11-19 on a 1 MiB
@@ -545,8 +545,8 @@ public final class Parser {
             final Ast.ColumnSpec column = columnSpec();
             columns.add(column);
             if (acceptWord("designated")) {
-                if (timestamp != null || !column.type().equals("TIMESTAMP")) {
-                    throw unexpected("one designated TIMESTAMP");
+                if (timestamp != null || !(column.type().equals("TIMESTAMP") || column.type().equals("TIMESTAMP_NS"))) {
+                    throw unexpected("one designated TIMESTAMP or TIMESTAMP_NS");
                 }
                 timestamp = column.name();
                 if (acceptPair("partition", "by")) {
@@ -557,7 +557,7 @@ public final class Parser {
         expectSymbol(")");
         if (acceptWord("timestamp")) {
             if (timestamp != null) {
-                throw unexpected("one designated TIMESTAMP");
+                throw unexpected("one designated TIMESTAMP or TIMESTAMP_NS");
             }
             timestamp = parenthesisedName();
         }

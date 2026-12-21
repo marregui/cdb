@@ -268,7 +268,7 @@ class AggSymbolKeyTest {
                     final List<Object> row = new ArrayList<>(page.columns.length);
                     for (final Vector v : page.columns) {
                         row.add(switch (v.type) {
-                            case LONG, TIMESTAMP -> v.getLong(r);
+                            case LONG, TIMESTAMP, TIMESTAMP_NS -> v.getLong(r);
                             case DOUBLE -> Double.doubleToRawLongBits(v.getDouble(r));
                             case BOOLEAN -> v.getBoolean(r);
                             case SYMBOL, VARCHAR, JSON -> v.textAt(r);

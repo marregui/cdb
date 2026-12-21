@@ -12,8 +12,8 @@ import dev.marregui.cdb.exec.Vector;
 import dev.marregui.cdb.plan.Bound;
 
 /// Bound expressions built by hand, and values rendered as QuestDB's `/exec` JSON prints them: NULL as `null`,
-/// DOUBLE as Java's `Double.toString`, TIMESTAMP as ISO text with six fraction digits. Timestamps are read and
-/// printed through `java.time`, independently of the code under test.
+/// DOUBLE as Java's `Double.toString`, TIMESTAMP as ISO text with six fraction digits, TIMESTAMP_NS with nine.
+/// Timestamps are read and printed through `java.time`, independently of the code under test.
 final class Exprs {
 
     /// `now()` of every evaluation.
@@ -21,6 +21,8 @@ final class Exprs {
 
     private static final DateTimeFormatter ISO = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSSSS'Z'")
             .withZone(ZoneOffset.UTC);
+    private static final DateTimeFormatter ISO_NANOS =
+            DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSSSSSSS'Z'").withZone(ZoneOffset.UTC);
 
     private Exprs() {
     }
@@ -74,6 +76,7 @@ final class Exprs {
         return switch (v.type) {
             case LONG -> Long.toString(v.getLong(i));
             case TIMESTAMP -> ISO.format(Instant.EPOCH.plus(v.getLong(i), ChronoUnit.MICROS));
+            case TIMESTAMP_NS -> ISO_NANOS.format(Instant.EPOCH.plus(v.getLong(i), ChronoUnit.NANOS));
             case DOUBLE -> Double.toString(v.getDouble(i));
             case BOOLEAN -> Boolean.toString(v.getBoolean(i));
             case SYMBOL, VARCHAR, JSON -> v.textAt(i);

@@ -30,6 +30,14 @@ class IlpParserTest {
                 "at(1000000)");
     }
 
+    /// The field suffixes are independent of the row timestamp precision.
+    @Test
+    void parsesNanosecondFields() {
+        final RecordingAppender sink = new RecordingAppender();
+        IlpParser.parse("m a=-17n,b=17t 2", sink, Precision.SECONDS, NOW_MICROS);
+        assertThat(sink.pending).containsExactly("table(m)", "timestampNanos(a=-17)", "timestamp(b=17)", "at(2000000)");
+    }
+
     /// Each spelling of a boolean QuestDB takes.
     @Test
     void parsesEveryBooleanSpelling() {
@@ -80,6 +88,28 @@ class IlpParserTest {
         assertThat(atOf("2", Precision.of("ms"))).isEqualTo(2_000L);
         assertThat(atOf("3", Precision.of("s"))).isEqualTo(3_000_000L);
         assertThat(atOf("7000", Precision.of(null))).isEqualTo(7L);
+    }
+
+    /// The range-checked conversions agree with `Math.multiplyExact` at either edge of each factor's range: the
+    /// product where it fits, NULL where it would throw.
+    @Test
+    void rangeCheckedConversionsMatchExactMultiplication() {
+        final long[] factors = {1_000L, 1_000_000L, 1_000_000_000L};
+        final Precision[] nanos = {Precision.MICROS, Precision.MILLIS, Precision.SECONDS};
+        final Precision[] micros = {Precision.MILLIS, Precision.SECONDS};
+        for (int f = 0; f < factors.length; f++) {
+            for (final long value : edges(factors[f])) {
+                assertThat(nanos[f].toNanosOrNull(value)).as(nanos[f] + " " + value)
+                        .isEqualTo(exactOrNull(value, factors[f]));
+                if (f < micros.length) {
+                    assertThat(micros[f].toMicrosOrNull(value)).as(micros[f] + " " + value)
+                            .isEqualTo(exactOrNull(value, factors[f]));
+                }
+            }
+        }
+        assertThat(Precision.NANOS.toNanosOrNull(Long.MAX_VALUE)).isEqualTo(Long.MAX_VALUE);
+        assertThat(Precision.NANOS.toMicrosOrNull(-1L)).isEqualTo(-1L);
+        assertThat(Precision.MICROS.toMicrosOrNull(Long.MAX_VALUE)).isEqualTo(Long.MAX_VALUE);
     }
 
     /// A precision QuestDB does not name is refused.
@@ -198,5 +228,20 @@ class IlpParserTest {
         assertThat(e).as(line).isNotNull();
         assertThat(e.line()).as(line).isEqualTo(1);
         return e.offset();
+    }
+
+    // the last values on either side of the range Math.multiplyExact accepts for factor, and the long extremes
+    private static long[] edges(final long factor) {
+        final long top = Long.MAX_VALUE / factor;
+        final long bottom = Long.MIN_VALUE / factor;
+        return new long[] {top, top + 1, bottom, bottom - 1, 0L, Long.MAX_VALUE, Long.MIN_VALUE};
+    }
+
+    private static long exactOrNull(final long value, final long factor) {
+        try {
+            return Math.multiplyExact(value, factor);
+        } catch (final ArithmeticException _) {
+            return Long.MIN_VALUE;
+        }
     }
 }

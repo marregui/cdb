@@ -23,11 +23,15 @@ import org.apache.parquet.io.LocalInputFile;
 import org.apache.parquet.io.LocalOutputFile;
 import org.apache.parquet.io.OutputFile;
 import org.apache.parquet.io.PositionOutputStream;
+import org.apache.parquet.schema.LogicalTypeAnnotation;
+import org.apache.parquet.schema.MessageType;
+import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.json.JsonSchema;
 
 import static dev.marregui.cdb.store.StoreRows.micros;
@@ -107,6 +111,48 @@ class ParquetPartitionCodecTest {
                 partition.texts(1, i, 1, actual);
                 assertThat(text.equals(actual[0])).as("restored text at row %s", i).isTrue();
             }
+        }
+    }
+
+    /// The footer declares both timestamp units, and the catalogue bounds are in the designated unit.
+    @Test
+    void writesNanosecondsAsAnInt64Timestamp(@TempDir final Path root) throws IOException {
+        final TableDef def = new TableDef("nano", List.of(new ColumnDef("ts", CdbType.TIMESTAMP_NS),
+                new ColumnDef("legacy", CdbType.TIMESTAMP)), 0, PartitionBy.DAY, List.of(), 0L);
+        final Path file = root.resolve("data.parquet");
+        final long firstNanos = Timestamps.nanosExact(DAY_MICROS) + 1;
+        try (final Store store = Store.open(root.resolve("store"))) {
+            store.create(def, false);
+            // The timeout bounds fixture failures. Only this test owns the writer.
+            try (final TableWriter writer = store.writer(def.name(), 5_000L)) {
+                writer.newRow(firstNanos);
+                writer.putLong(1, DAY_MICROS);
+                writer.endRow();
+                writer.newRow(firstNanos + 1);
+                writer.endRow();
+                writer.commit();
+            }
+            try (final TableReader reader = store.backupReader(def.name())) {
+                ParquetPartitionCodec.write(file, def, reader.partitions().getFirst());
+            }
+        }
+        try (final ParquetFileReader reader = ParquetFileReader.open(new LocalInputFile(file),
+                ParquetReadOptions.builder().build())) {
+            final MessageType schema = reader.getFileMetaData().getSchema();
+            assertThat(schema.getType("ts").asPrimitiveType().getPrimitiveTypeName())
+                    .isEqualTo(PrimitiveTypeName.INT64);
+            assertThat(schema.getType("ts").getLogicalTypeAnnotation())
+                    .isEqualTo(LogicalTypeAnnotation.timestampType(true, LogicalTypeAnnotation.TimeUnit.NANOS));
+            assertThat(schema.getType("legacy").getLogicalTypeAnnotation())
+                    .isEqualTo(LogicalTypeAnnotation.timestampType(true, LogicalTypeAnnotation.TimeUnit.MICROS));
+        }
+        try (final ParquetPartitionCodec.Rows rows = ParquetPartitionCodec.open(file, def, DAY_MICROS, 2,
+                firstNanos, firstNanos + 1, ParquetPartition.Origin.IMPORTED)) {
+            assertThat(rows.next()).isTrue();
+            assertThat(rows.longValue(0)).isEqualTo(firstNanos);
+            assertThat(rows.next()).isTrue();
+            assertThat(rows.longValue(0)).isEqualTo(firstNanos + 1);
+            assertThat(rows.next()).isFalse();
         }
     }
 

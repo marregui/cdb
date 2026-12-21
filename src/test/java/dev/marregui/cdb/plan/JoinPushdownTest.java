@@ -321,7 +321,7 @@ class JoinPushdownTest {
                     final List<Object> row = new ArrayList<>(page.columns.length);
                     for (final Vector v : page.columns) {
                         row.add(switch (v.type) {
-                            case LONG, TIMESTAMP -> v.getLong(r);
+                            case LONG, TIMESTAMP, TIMESTAMP_NS -> v.getLong(r);
                             case DOUBLE -> v.getDouble(r);
                             case BOOLEAN -> v.getBoolean(r);
                             case SYMBOL, VARCHAR, JSON -> String.valueOf(v.textAt(r));
@@ -458,7 +458,7 @@ class JoinPushdownTest {
 
     private static boolean narrowed(final Plan side) {
         return side instanceof Plan.Filter
-                || side instanceof Plan.Scan s && (!s.terms().isEmpty() || s.fromMicros() != Long.MIN_VALUE
-                || s.toMicros() != Long.MAX_VALUE);
+                || side instanceof Plan.Scan s && (!s.terms().isEmpty() || s.fromColumnUnit() != Long.MIN_VALUE
+                || s.toColumnUnit() != Long.MAX_VALUE);
     }
 }

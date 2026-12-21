@@ -33,7 +33,7 @@ public final class ScalarFunctions {
     private static final Argument DOCUMENT = type -> type == JSON;
     private static final Argument INTEGER = type -> type == LONG;
     private static final Argument TEXT = CdbType::isText;
-    private static final Argument TIME = type -> type == TIMESTAMP;
+    private static final Argument TIME = CdbType::isTimestamp;
     private static final Map<String, Definition> DEFINITIONS = Map.ofEntries(
             entry("abs", new Definition(1, 1, ScalarFunctions::numeric,
                     (call, now) -> Arithmetic.abs(call.args().getFirst(), call.type(), now), true, true)),
@@ -89,13 +89,13 @@ public final class ScalarFunctions {
                 return TIMESTAMP;
             }, (call, now) -> TimeFns.now(call.type(), now), true, true)),
             // Whether dateadd can fail depends on its unit expression, which Functions.cannotFail inspects.
-            entry("dateadd", fixedRowLocal(TIMESTAMP,
+            entry("dateadd", fixedRowLocal(null,
                     (call, now) -> TimeFns.dateAdd(call.args(), call.type(), now), false, TEXT, INTEGER, TIME)),
             entry("datediff", fixedRowLocal(LONG,
                     (call, now) -> TimeFns.dateDiff(call.args(), call.type(), now), false, TEXT, TIME, TIME)),
-            entry("timestamp_floor", fixedRowLocal(TIMESTAMP,
+            entry("timestamp_floor", fixedRowLocal(null,
                     (call, now) -> TimeFns.timestampFloor(call.args(), call.type(), now), false, TEXT, TIME)),
-            entry("date_trunc", fixedRowLocal(TIMESTAMP,
+            entry("date_trunc", fixedRowLocal(null,
                     (call, now) -> TimeFns.dateTrunc(call.args(), call.type(), now), false, TEXT, TIME)),
             entry("hour", fixedRowLocal(LONG,
                     (call, now) -> TimeFns.hour(call.args().getFirst(), call.type(), now), true, TIME)),
@@ -131,6 +131,7 @@ public final class ScalarFunctions {
         return DEFINITIONS.keySet();
     }
 
+    /** {@code result} null: the last argument's type. */
     private static Definition fixedRowLocal(
             final CdbType result,
             final Compiler compiler,
@@ -143,7 +144,7 @@ public final class ScalarFunctions {
                     throw Signatures.mismatch(name, args);
                 }
             }
-            return result;
+            return result == null ? args.getLast() : result;
         }, compiler, true, cannotFail);
     }
 

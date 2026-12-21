@@ -29,6 +29,26 @@ class DesignatedTimestampTest {
         }
     }
 
+    /// Ordering and projecting a nanosecond timestamp keeps its designation and type.
+    @Test
+    void designatesNanoseconds() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE x (a TIMESTAMP, ts TIMESTAMP_NS) TIMESTAMP(ts) PARTITION BY DAY");
+            cdb.run("INSERT INTO x VALUES (0, 999), (0, 1000)");
+            final CdbResult result = cdb.run("SELECT a, ts FROM x ORDER BY ts DESC LIMIT 1");
+            assertThat(result.timestampIndex()).isEqualTo(1);
+            assertThat(result.type(1)).isEqualTo(CdbType.TIMESTAMP_NS);
+            assertThat(result.getLong(0, 1)).isEqualTo(1000);
+            assertThat(cdb.run("SELECT ts FROM x ORDER BY ts").timestampIndex()).isZero();
+            cdb.run("CREATE TABLE y (ts TIMESTAMP_NS DESIGNATED PARTITION BY DAY)");
+            cdb.run("INSERT INTO y VALUES (-1)");
+            final CdbResult inline = cdb.run("SELECT * FROM y");
+            assertThat(inline.timestampIndex()).isZero();
+            assertThat(inline.type(0)).isEqualTo(CdbType.TIMESTAMP_NS);
+            assertThat(inline.getLong(0, 0)).isEqualTo(-1);
+        }
+    }
+
     /// ORDER BY as QuestDB's: the designated column stays named when it is the first key, in either direction; a
     /// first key that is another selected TIMESTAMP column becomes the named one; any other first key names none.
     @Test

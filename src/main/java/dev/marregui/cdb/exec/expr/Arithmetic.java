@@ -3,6 +3,7 @@ package dev.marregui.cdb.exec.expr;
 import java.util.List;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.exec.Page;
 import dev.marregui.cdb.exec.Vector;
 import dev.marregui.cdb.plan.Bound;
@@ -55,14 +56,25 @@ final class Arithmetic {
             }, CdbType.DOUBLE, type);
         }
         final CdbType natural = Cast.isLongs(type) ? type : CdbType.LONG;
-        final VectorFn a = Cast.arg(left, CdbType.LONG, nowMicros);
-        final VectorFn b = Cast.arg(right, CdbType.LONG, nowMicros);
+        final CdbType operands = left.type() == CdbType.TIMESTAMP_NS || right.type() == CdbType.TIMESTAMP_NS
+                ? CdbType.TIMESTAMP_NS : CdbType.LONG;
+        final VectorFn a = Cast.arg(left, operands, nowMicros);
+        final VectorFn b = Cast.arg(right, operands, nowMicros);
         final Vector out = Vector.of(natural, Page.CAPACITY);
         return Cast.exact(page -> {
             final Vector x = a.eval(page);
             final Vector y = b.eval(page);
             for (int i = 0, n = page.size; i < n; i++) {
-                out.setLong(i, longOp(op, x.getLong(i), y.getLong(i)));
+                final long aValue = x.getLong(i);
+                final long bValue = y.getLong(i);
+                // TIMESTAMP_NS + and - give NULL on overflow, where longOp wraps (ADR 0020)
+                if (operands == CdbType.TIMESTAMP_NS && op == ADD) {
+                    out.setLong(i, Timestamps.addNanosOrNull(aValue, bValue));
+                } else if (operands == CdbType.TIMESTAMP_NS && op == SUB) {
+                    out.setLong(i, Timestamps.subtractNanosOrNull(aValue, bValue));
+                } else {
+                    out.setLong(i, longOp(op, aValue, bValue));
+                }
             }
             return out;
         }, natural, type);
@@ -119,6 +131,7 @@ final class Arithmetic {
         }, CdbType.DOUBLE, type);
     }
 
+    /** LONG and TIMESTAMP arithmetic: NULL for a NULL operand or a zero divisor; overflow wraps. */
     static long longOp(final int op, final long a, final long b) {
         if (a == Vector.NULL_LONG || b == Vector.NULL_LONG) {
             return Vector.NULL_LONG;

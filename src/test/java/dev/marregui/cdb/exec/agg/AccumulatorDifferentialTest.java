@@ -229,7 +229,7 @@ class AccumulatorDifferentialTest {
 
     private static Object cell(final Vector v, final int row) {
         return switch (v.type) {
-            case LONG, TIMESTAMP -> v.getLong(row);
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> v.getLong(row);
             case DOUBLE -> Double.doubleToRawLongBits(v.getDouble(row));
             case BOOLEAN -> v.getBoolean(row);
             case SYMBOL, VARCHAR, JSON -> String.valueOf(v.textAt(row));
@@ -319,7 +319,7 @@ class AccumulatorDifferentialTest {
     private void set(final Vector v, final int i, final boolean nonNegative) {
         final int pick = random.nextInt(100);
         switch (v.type) {
-            case LONG, TIMESTAMP -> v.setLong(i, pick < 10
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> v.setLong(i, pick < 10
                     ? Vector.NULL_LONG
                     : pick < 50 ? random.nextInt(20) : nonNegative ? random.nextLong(1L << 40) : random.nextLong());
             case DOUBLE -> v.setDouble(i, switch (pick) {

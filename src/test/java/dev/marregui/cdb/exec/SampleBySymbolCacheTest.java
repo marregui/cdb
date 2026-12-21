@@ -316,7 +316,7 @@ class SampleBySymbolCacheTest {
                 final Vector out = Vector.of(AGGS.get(a).type(), 1);
                 table.writeAggregate(g, a, out, 0);
                 row.add(switch (out.type) {
-                    case LONG, TIMESTAMP -> out.getLong(0);
+                    case LONG, TIMESTAMP, TIMESTAMP_NS -> out.getLong(0);
                     case DOUBLE -> Double.doubleToRawLongBits(out.getDouble(0));
                     case BOOLEAN -> out.getBoolean(0);
                     case SYMBOL, VARCHAR, JSON -> String.valueOf(out.textAt(0));

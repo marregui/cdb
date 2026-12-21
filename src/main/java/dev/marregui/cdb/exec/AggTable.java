@@ -72,7 +72,7 @@ final class AggTable {
     void add(final Page page, final Vector[] keyVectors) {
         final int rows = page.size;
         final boolean longKey = keyVectors.length == 1
-                && (keyVectors[0].type == CdbType.LONG || keyVectors[0].type == CdbType.TIMESTAMP);
+                && (keyVectors[0].type == CdbType.LONG || keyVectors[0].type.isTimestamp());
         final Vector single = longKey ? keyVectors[0] : null;
         final boolean perRow = keys.groupsOf(keyVectors, rows, groupOfRow);
         int runs = 0;

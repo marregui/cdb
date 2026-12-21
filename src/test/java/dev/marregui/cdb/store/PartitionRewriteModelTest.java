@@ -171,7 +171,7 @@ class PartitionRewriteModelTest {
                 continue;
             }
             switch (types.get(c)) {
-                case LONG, TIMESTAMP -> w.putLong(c, (Long) row[c]);
+                case LONG, TIMESTAMP, TIMESTAMP_NS -> w.putLong(c, (Long) row[c]);
                 case DOUBLE -> w.putDouble(c, (Double) row[c]);
                 case BOOLEAN -> w.putBoolean(c, (Boolean) row[c]);
                 case SYMBOL, VARCHAR, JSON -> w.putText(c, (String) row[c]);

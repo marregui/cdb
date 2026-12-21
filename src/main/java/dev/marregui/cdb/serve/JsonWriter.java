@@ -7,6 +7,7 @@ import java.io.Writer;
 
 import org.jetbrains.annotations.TestOnly;
 
+import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.json.Json;
 
 /**
@@ -206,6 +207,7 @@ final class JsonWriter {
                 }
             }
             case TIMESTAMP -> dateTime(json.append('"'), rows.getLong(row, column), 'T').append("Z\"");
+            case TIMESTAMP_NS -> dateTimeNanos(json.append('"'), rows.getLong(row, column), 'T').append("Z\"");
             case BOOLEAN -> json.append(rows.getBoolean(row, column));
             case SYMBOL, VARCHAR -> Json.appendQuoted(json, rows.getText(row, column));
             // a JSON column holds valid JSON, checked when written; a line break in it is whitespace, which a space
@@ -250,6 +252,11 @@ final class JsonWriter {
         digits(sink, ofDay % MICROS_PER_HOUR / MICROS_PER_MINUTE, 2).append(':');
         digits(sink, ofDay % MICROS_PER_MINUTE / MICROS_PER_SECOND, 2).append('.');
         return digits(sink, ofDay % MICROS_PER_SECOND, 6);
+    }
+
+    static StringBuilder dateTimeNanos(final StringBuilder sink, final long nanos, final char separator) {
+        return digits(dateTime(sink, Math.floorDiv(nanos, Timestamps.NANOS_PER_MICRO), separator),
+                Math.floorMod(nanos, Timestamps.NANOS_PER_MICRO), 3);
     }
 
     /** Whether {@code micros} since the epoch falls in the years 0 to 9999, in UTC. */

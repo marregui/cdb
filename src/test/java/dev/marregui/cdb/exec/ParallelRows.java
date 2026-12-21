@@ -51,7 +51,7 @@ final class ParallelRows {
                     final Vector v = page.columns[c];
                     for (int i = 0; i < page.size; i++) {
                         switch (v.type) {
-                            case LONG, TIMESTAMP -> bits[c][at + i] = v.getLong(i);
+                            case LONG, TIMESTAMP, TIMESTAMP_NS -> bits[c][at + i] = v.getLong(i);
                             case DOUBLE -> bits[c][at + i] = Double.doubleToRawLongBits(v.getDouble(i));
                             case BOOLEAN -> bits[c][at + i] = v.getBoolean(i) ? 1L : 0L;
                             case SYMBOL, VARCHAR, JSON -> texts[c][at + i] = v.textAt(i);
@@ -107,7 +107,7 @@ final class ParallelRows {
                 case DOUBLE -> Double.longBitsToDouble(answer.bits[c][r]) + " (bits "
                         + Long.toHexString(answer.bits[c][r]) + ')';
                 case SYMBOL, VARCHAR, JSON -> String.valueOf(answer.texts[c][r]);
-                case LONG, TIMESTAMP, BOOLEAN -> String.valueOf(answer.bits[c][r]);
+                case LONG, TIMESTAMP, TIMESTAMP_NS, BOOLEAN -> String.valueOf(answer.bits[c][r]);
             };
         }
     }

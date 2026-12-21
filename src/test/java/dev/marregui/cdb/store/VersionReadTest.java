@@ -153,7 +153,7 @@ class VersionReadTest {
         for (int k = 0; k < n; k++) {
             final long row = rows[k];
             switch (type) {
-                case LONG, TIMESTAMP -> {
+                case LONG, TIMESTAMP, TIMESTAMP_NS -> {
                     final long[] one = new long[1];
                     version.longs(c, row, 1, one);
                     assertThat(dst.getLong(at + k)).as("column %d row %d", c, row).isEqualTo(one[0]);

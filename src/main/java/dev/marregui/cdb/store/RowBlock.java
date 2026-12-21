@@ -79,7 +79,8 @@ final class RowBlock implements AutoCloseable {
                 final CdbType t = columns.get(c).type();
                 types[c] = t;
                 switch (t) {
-                    case LONG, TIMESTAMP, DOUBLE -> values[c] = allocate((long) capacity * Long.BYTES, Long.BYTES);
+                    case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE ->
+                            values[c] = allocate((long) capacity * Long.BYTES, Long.BYTES);
                     case BOOLEAN -> values[c] = allocate(capacity, 1L);
                     case SYMBOL, VARCHAR, JSON -> {
                         values[c] = allocate(capacity * TEXT_BYTES_PER_ROW, 1L);
@@ -271,9 +272,15 @@ final class RowBlock implements AutoCloseable {
      * are the first of this block's, the others left as they are.
      */
     void copyRows(final RowBlock source, final int from, final int to, final int n) {
-        for (int c = 0; c < source.types.length; c++) {
+        copyRows(source, from, to, n, source.types.length);
+    }
+
+    /** Copies only the leading {@code columns} shared by both blocks. */
+    void copyRows(final RowBlock source, final int from, final int to, final int n, final int columns) {
+        for (int c = 0; c < columns; c++) {
             switch (types[c]) {
-                case LONG, TIMESTAMP, DOUBLE -> MemorySegment.copy(source.values[c], (long) from * Long.BYTES,
+                case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE ->
+                        MemorySegment.copy(source.values[c], (long) from * Long.BYTES,
                         values[c], (long) to * Long.BYTES, (long) n * Long.BYTES);
                 case BOOLEAN -> MemorySegment.copy(source.values[c], from, values[c], to, n);
                 case SYMBOL, VARCHAR, JSON -> {

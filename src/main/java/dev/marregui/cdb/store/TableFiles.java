@@ -52,6 +52,7 @@ final class TableFiles {
     static final String PARQUET_FILE = "data.parquet";
     static final int FORMAT = 2;
     private static final int JSON_SCHEMA_FORMAT = 3;
+    private static final int TIMESTAMP_NS_FORMAT = 4;
 
     /** The format before {@link #FORMAT}, still read: its columns carry no options. */
     static final int PREVIOUS_FORMAT = 1;
@@ -111,7 +112,16 @@ final class TableFiles {
 
     static String encodeMeta(final TableDef def) {
         final StringBuilder sb = new StringBuilder(128);
-        final int format = def.columns().stream().anyMatch(c -> c.schema() != null) ? JSON_SCHEMA_FORMAT : FORMAT;
+        int format = FORMAT;
+        for (final ColumnDef column : def.columns()) {
+            if (column.type() == CdbType.TIMESTAMP_NS) {
+                format = TIMESTAMP_NS_FORMAT;
+                break;
+            }
+            if (column.schema() != null) {
+                format = JSON_SCHEMA_FORMAT;
+            }
+        }
         sb.append("format=").append(format).append('\n');
         sb.append("name=").append(def.name()).append('\n');
         sb.append("partitionBy=").append(def.partitionBy().name()).append('\n');
@@ -160,9 +170,9 @@ final class TableFiles {
                 switch (key) {
                     case "format" -> {
                         format = Integer.parseInt(value);
-                        if (format < PREVIOUS_FORMAT || format > JSON_SCHEMA_FORMAT) {
+                        if (format < PREVIOUS_FORMAT || format > TIMESTAMP_NS_FORMAT) {
                             throw new CdbException("refuse table of unknown format [file=" + source + ", format="
-                                    + value + ", supported=" + PREVIOUS_FORMAT + ".." + JSON_SCHEMA_FORMAT + ']', -1);
+                                    + value + ", supported=" + PREVIOUS_FORMAT + ".." + TIMESTAMP_NS_FORMAT + ']', -1);
                         }
                     }
                     case "name" -> name = value;
@@ -343,7 +353,7 @@ final class TableFiles {
     /** The bytes a row takes in a column's {@code .d} file of {@code type}; -1 for VARCHAR, whose rows vary. */
     static int width(final CdbType type) {
         return switch (type) {
-            case LONG, TIMESTAMP, DOUBLE -> Long.BYTES;
+            case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE -> Long.BYTES;
             case BOOLEAN -> 1;
             case SYMBOL -> Integer.BYTES;
             case VARCHAR, JSON -> -1;
@@ -404,10 +414,13 @@ final class TableFiles {
             throw corrupt(source, line);
         }
         final CdbType type = CdbType.valueOf(parts[1]);
+        if (type == CdbType.TIMESTAMP_NS && format < TIMESTAMP_NS_FORMAT) {
+            throw corrupt(source, line);
+        }
         if (parts.length == 2) {
             return new ColumnDef(parts[0], type);
         }
-        if (format == JSON_SCHEMA_FORMAT && type == CdbType.JSON && parts.length == 3) {
+        if (format >= JSON_SCHEMA_FORMAT && type == CdbType.JSON && parts.length == 3) {
             final String option = parts[2];
             final boolean pending = option.startsWith("stagedSchema=");
             if (pending || option.startsWith("schema=")) {

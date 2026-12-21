@@ -277,7 +277,7 @@ class AnswerDigestTest {
     private static void cell(final CdbResult result, final int r, final int c, final StringBuilder line) {
         switch (result.type(c)) {
             case BOOLEAN -> line.append(result.getBoolean(r, c));
-            case LONG, TIMESTAMP -> {
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> {
                 if (result.isNull(r, c)) {
                     line.append("NULL");
                 } else {

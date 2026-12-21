@@ -81,7 +81,7 @@ public final class CdbResult {
     /**
      * The column that holds the statement's designated timestamp, which {@code /exec} names
      * {@code "timestamp"}; -1 when it has none. A result the planner did not tag (see {@link #withTimestampIndex(int)})
-     * answers its first TIMESTAMP column.
+     * answers its first timestamp column.
      */
     public int timestampIndex() {
         return timestampIndex;
@@ -94,7 +94,7 @@ public final class CdbResult {
 
     private static int designated(final List<Field> fields) {
         for (int column = 0; column < fields.size(); column++) {
-            if (fields.get(column).type() == CdbType.TIMESTAMP) {
+            if (fields.get(column).type().isTimestamp()) {
                 return column;
             }
         }
@@ -142,7 +142,7 @@ public final class CdbResult {
         return pages.get(p).columns[column].isNull(row - starts[p]);
     }
 
-    /** LONG and TIMESTAMP (microseconds); {@link Vector#NULL_LONG} for NULL. */
+    /** LONG, TIMESTAMP (microseconds) and TIMESTAMP_NS (nanoseconds); {@link Vector#NULL_LONG} for NULL. */
     public long getLong(final int row, final int column) {
         final int p = pageOf(row);
         return pages.get(p).columns[column].getLong(row - starts[p]);

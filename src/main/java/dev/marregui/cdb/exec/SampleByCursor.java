@@ -1,5 +1,7 @@
 package dev.marregui.cdb.exec;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -7,6 +9,7 @@ import java.util.Locale;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.exec.expr.Functions;
 import dev.marregui.cdb.exec.expr.VectorFn;
 import dev.marregui.cdb.plan.Bound;
@@ -33,15 +36,18 @@ final class SampleByCursor implements Cursor {
     // the fill per aggregate; null when the query has no FILL (or FILL(NONE))
     private final Fill[] fill;
     private final double[] fillValues;
+    private final long[] fillTimestamps;
     private final AggKeys keyTable;
+    private final boolean nanos;
+    private final boolean nanosStride;
     private final long nowMicros;
     // the serial operator's; over frames each frame has its own
     private final Accumulation serial;
     // the input over frames, null for the serial operator
     private final FrameSource source;
     private final Plan.SampleBy spec;
-    // the bucket length of a fixed stride, 0 for a calendar one
-    private final long strideMicros;
+    // the bucket length of a fixed stride, 0 for a calendar one: in nanoseconds when nanosStride, else microseconds
+    private final long strideInUnit;
     private final AggTable table;
     // the bucket's start, then the keys
     private final List<CdbType> tableTypes;
@@ -79,7 +85,9 @@ final class SampleByCursor implements Cursor {
             count = spec.count();
             unit = spec.unit();
             timestampColumn = spec.timestampColumn();
-            strideMicros = AggBuckets.fixedStride(count, unit);
+            nanos = fields.getFirst().type() == CdbType.TIMESTAMP_NS;
+            nanosStride = "n".equals(unit);
+            strideInUnit = AggBuckets.fixedStride(count, unit);
             final List<CdbType> keyTypes = new ArrayList<>();
             tableTypes = new ArrayList<>();
             tableTypes.add(CdbType.TIMESTAMP);
@@ -91,7 +99,8 @@ final class SampleByCursor implements Cursor {
             table = new AggTable(tableTypes, spec.aggs(), nowMicros);
             serial = new Accumulation(table);
             fillValues = new double[spec.aggs().size()];
-            fill = parseFill(spec.fill(), fillValues);
+            fillTimestamps = new long[spec.aggs().size()];
+            fill = parseFill(spec.fill());
         } catch (final RuntimeException e) {
             closeInput();
             throw e;
@@ -142,18 +151,18 @@ final class SampleByCursor implements Cursor {
         }
     }
 
-    private static Fill[] parseFill(final List<String> written, final double[] values) {
+    private Fill[] parseFill(final List<String> written) {
         if (written.isEmpty() || written.size() == 1 && "NONE".equalsIgnoreCase(written.getFirst())) {
             return null;
         }
-        if (written.size() != 1 && written.size() != values.length) {
+        if (written.size() != 1 && written.size() != fillValues.length) {
             throw new CdbException("cannot match FILL values to aggregates [fills=" + written.size() + ", aggregates="
-                    + values.length + ']', -1);
+                    + fillValues.length + ']', -1);
         }
-        final Fill[] fill = new Fill[values.length];
-        for (int a = 0; a < fill.length; a++) {
+        final Fill[] parsed = new Fill[fillValues.length];
+        for (int a = 0; a < parsed.length; a++) {
             final String text = written.size() == 1 ? written.getFirst() : written.get(a);
-            fill[a] = switch (text.toUpperCase(Locale.ROOT)) {
+            parsed[a] = switch (text.toUpperCase(Locale.ROOT)) {
                 case "NULL" -> Fill.NULL;
                 case "PREV" -> Fill.PREV;
                 case "LINEAR" -> Fill.LINEAR;
@@ -161,7 +170,16 @@ final class SampleByCursor implements Cursor {
                         -1);
                 default -> {
                     try {
-                        values[a] = Double.parseDouble(text);
+                        if (fields.get(tableTypes.size() + a).type().isTimestamp()) {
+                            final BigDecimal time = new BigDecimal(text);
+                            // truncated toward zero, as the double fill of a TIMESTAMP was; the clamp stops at
+                            // Long.MIN_VALUE + 1, Long.MIN_VALUE being NULL
+                            final BigDecimal bounded = time.max(BigDecimal.valueOf(Long.MIN_VALUE + 1L))
+                                    .min(BigDecimal.valueOf(Long.MAX_VALUE));
+                            fillTimestamps[a] = bounded.longValue();
+                        } else {
+                            fillValues[a] = Double.parseDouble(text);
+                        }
                     } catch (final NumberFormatException e) {
                         throw new CdbException("cannot fill with this value [fill=" + text + ']', e);
                     }
@@ -169,12 +187,12 @@ final class SampleByCursor implements Cursor {
                 }
             };
         }
-        return fill;
+        return parsed;
     }
 
     private static void writeNumber(final double value, final Vector out, final int row) {
         switch (out.type) {
-            case LONG, TIMESTAMP -> out.setLong(row, (long) value);
+            case LONG -> out.setLong(row, (long) value);
             case DOUBLE -> out.setDouble(row, value);
             default -> out.setNull(row);
         }
@@ -261,18 +279,23 @@ final class SampleByCursor implements Cursor {
             }
         }
         int bucketCount = 0;
-        for (long b = first; b <= last; b = AggBuckets.next(b, count, unit)) {
+        for (long b = first; b <= last; b = nextBucket(b)) {
             bucketCount++;
             if ((long) bucketCount * keys > MAX_FILL_ROWS) {
                 throw new CdbException("cannot fill this many buckets [limit=" + MAX_FILL_ROWS + ", count=" + count
                         + ", unit=" + unit + ']', -1);
+            }
+            if (b == last) {
+                break;
             }
         }
         bucketStarts = new long[bucketCount];
         long start = first;
         for (int j = 0; j < bucketCount; j++) {
             bucketStarts[j] = start;
-            start = AggBuckets.next(start, count, unit);
+            if (j + 1 < bucketCount) {
+                start = nextBucket(start);
+            }
         }
         rows = bucketStarts.length * keys;
         cells = new int[rows];
@@ -311,10 +334,21 @@ final class SampleByCursor implements Cursor {
         }
     }
 
+    private long nextBucket(final long bucket) {
+        if (!nanosStride) {
+            return AggBuckets.next(bucket, count, unit);
+        }
+        return AggBuckets.nextNanos(bucket, strideInUnit, count, unit);
+    }
+
+    private long outputTimestamp(final long bucket) {
+        return nanos && !nanosStride ? Timestamps.nanosSaturated(bucket) : bucket;
+    }
+
     private void writeCell(final int cell, final Page out, final int row) {
         final int bucket = cell / keys;
         final int key = cell % keys;
-        out.columns[0].setLong(row, bucketStarts[bucket]);
+        out.columns[0].setLong(row, outputTimestamp(bucketStarts[bucket]));
         final int keyColumns = tableTypes.size() - 1;
         for (int k = 0; k < keyColumns; k++) {
             keyTable.write(key, k, out.columns[k + 1], row);
@@ -329,7 +363,13 @@ final class SampleByCursor implements Cursor {
             }
             switch (fill[a]) {
                 case NULL -> column.setNull(row);
-                case VALUE -> writeNumber(fillValues[a], column, row);
+                case VALUE -> {
+                    if (column.type.isTimestamp()) {
+                        column.setLong(row, fillTimestamps[a]);
+                    } else {
+                        writeNumber(fillValues[a], column, row);
+                    }
+                }
                 case PREV -> {
                     if (prevCell[cell] < 0) {
                         column.setNull(row);
@@ -347,6 +387,9 @@ final class SampleByCursor implements Cursor {
         for (int k = 0; k < columns; k++) {
             table.writeKey(group, k, out.columns[k], row);
         }
+        if (nanos && !nanosStride) {
+            out.columns[0].setLong(row, outputTimestamp(out.columns[0].getLong(row)));
+        }
         final int offset = columns;
         for (int a = 0; a < table.aggregates(); a++) {
             table.writeAggregate(group, a, out.columns[offset + a], row);
@@ -358,6 +401,10 @@ final class SampleByCursor implements Cursor {
             column.setNull(row);
             return;
         }
+        if (column.type.isTimestamp()) {
+            column.setLong(row, linearTimestamp(cell, aggregate, linearValue[aggregate]));
+            return;
+        }
         final double value = linear(cell, aggregate, linearValue[aggregate]);
         if (Double.isNaN(value)) {
             column.setNull(row);
@@ -365,6 +412,53 @@ final class SampleByCursor implements Cursor {
             column.setDouble(row, value);
         } else {
             column.setLong(row, (long) value);
+        }
+    }
+
+    private long linearTimestamp(final int cell, final int aggregate, final Vector value) {
+        final int before = prevCell[cell];
+        final int after = nextCell[cell];
+        if (after >= 0) {
+            final int first = before < 0 ? after : before;
+            final int second = before < 0 ? nextCell[after] : after;
+            return second < 0 ? Vector.NULL_LONG : timestampLine(cell, first, timestampValue(first, aggregate, value),
+                    second, timestampValue(second, aggregate, value));
+        }
+        if (before < keys) {
+            return Vector.NULL_LONG;
+        }
+        final int earlier = before - keys;
+        final long y0 = cells[earlier] >= 0 ? timestampValue(earlier, aggregate, value)
+                : prevCell[earlier] < 0 ? Vector.NULL_LONG : linearTimestamp(earlier, aggregate, value);
+        return timestampLine(cell, earlier, y0, before, timestampValue(before, aggregate, value));
+    }
+
+    private long timestampValue(final int cell, final int aggregate, final Vector value) {
+        table.writeAggregate(cells[cell], aggregate, value, 0);
+        return value.getLong(0);
+    }
+
+    private long timestampLine(final int cell, final int c0, final long y0, final int c1, final long y1) {
+        if (y0 == Vector.NULL_LONG || y1 == Vector.NULL_LONG || y0 == y1) {
+            return y0 == y1 ? y0 : Vector.NULL_LONG;
+        }
+        final long x = bucketStarts[cell / keys];
+        final long x0 = bucketStarts[c0 / keys];
+        final long x1 = bucketStarts[c1 / keys];
+        try {
+            final long left = Math.multiplyExact(y0, Math.subtractExact(x1, x));
+            final long right = Math.multiplyExact(y1, Math.subtractExact(x, x0));
+            return Math.addExact(left, right) / Math.subtractExact(x1, x0);
+        } catch (final ArithmeticException _) {
+            // A weighted product can overflow long even when the interpolated instant fits.
+            final BigInteger at = BigInteger.valueOf(x);
+            final BigInteger start = BigInteger.valueOf(x0);
+            final BigInteger end = BigInteger.valueOf(x1);
+            final BigInteger result = BigInteger.valueOf(y0).multiply(end.subtract(at))
+                    .add(BigInteger.valueOf(y1).multiply(at.subtract(start))).divide(end.subtract(start));
+            // the clamp stops at Long.MIN_VALUE + 1: Long.MIN_VALUE is NULL
+            return result.max(BigInteger.valueOf(Long.MIN_VALUE + 1L)).min(BigInteger.valueOf(Long.MAX_VALUE))
+                    .longValue();
         }
     }
 
@@ -413,7 +507,17 @@ final class SampleByCursor implements Cursor {
         final long x = bucketStarts[cell / keys];
         final long x0 = bucketStarts[c0 / keys];
         final long x1 = bucketStarts[c1 / keys];
+        if (nanosStride) {
+            // Same-sign differences are exact in long, and opposite signs may span more than Long.MAX_VALUE.
+            final double after = distance(x1, x);
+            final double before = distance(x, x0);
+            return (y0 * after + y1 * before) / distance(x1, x0);
+        }
         return (y0 * (x1 - x) + y1 * (x - x0)) / (x1 - x0);
+    }
+
+    private static double distance(final long a, final long b) {
+        return (a ^ b) >= 0 ? (double) (a - b) : (double) a - b;
     }
 
     // the aggregate of cell c, which has data, as a double; NaN for NULL
@@ -453,28 +557,33 @@ final class SampleByCursor implements Cursor {
 
         void add(final Page page) {
             final Vector buckets = keysWithBucket[0];
-            final Vector micros = page.columns[timestampColumn];
-            if (strideMicros > 0) {
+            final Vector timestamps = page.columns[timestampColumn];
+            if (nanosStride) {
                 for (int i = 0; i < page.size; i++) {
-                    final long ts = micros.getLong(i);
-                    if (ts == Vector.NULL_LONG) {
+                    final long tsNanos = timestamps.getLong(i);
+                    buckets.setLong(i, tsNanos == Vector.NULL_LONG
+                            ? Vector.NULL_LONG : Timestamps.floorNanos(tsNanos, strideInUnit));
+                }
+            } else if (strideInUnit > 0) {
+                for (int i = 0; i < page.size; i++) {
+                    final long tsMicros = nanos ? Timestamps.microsFloor(timestamps.getLong(i)) : timestamps.getLong(i);
+                    if (tsMicros == Vector.NULL_LONG) {
                         buckets.setLong(i, Vector.NULL_LONG);
                     } else {
-                        if (ts < bucketStart || ts >= bucketEnd) {
-                            bucketStart = Math.floorDiv(ts, strideMicros) * strideMicros;
-                            // a floor below Long.MIN_VALUE wraps above ts, and an end past Long.MAX_VALUE wraps
-                            // below the start: either leaves an empty range, so those rows floor again
-                            bucketEnd = bucketStart > ts ? bucketStart : bucketStart + strideMicros;
+                        if (tsMicros < bucketStart || tsMicros >= bucketEnd) {
+                            bucketStart = Math.floorDiv(tsMicros, strideInUnit) * strideInUnit;
+                            // Preserve the microsecond endpoint buckets. A wrapped boundary empties the cache range.
+                            bucketEnd = bucketStart > tsMicros ? bucketStart : bucketStart + strideInUnit;
                         }
                         buckets.setLong(i, bucketStart);
                     }
                 }
             } else {
                 for (int i = 0; i < page.size; i++) {
-                    final long ts = micros.getLong(i);
-                    buckets.setLong(i, ts == Vector.NULL_LONG
+                    final long tsMicros = nanos ? Timestamps.microsFloor(timestamps.getLong(i)) : timestamps.getLong(i);
+                    buckets.setLong(i, tsMicros == Vector.NULL_LONG
                             ? Vector.NULL_LONG
-                            : AggBuckets.floor(ts, count, unit));
+                            : AggBuckets.floor(tsMicros, count, unit));
                 }
             }
             for (int k = 0; k < keyFns.length; k++) {

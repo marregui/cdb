@@ -25,13 +25,15 @@ sub-folder. Rows sit in timestamp order, so "the last hour" is a short walk, not
 | `_txn` | The last checkpoint: each partition's folder, row count and membership. Replaced by a rename, never edited. |
 | `_wal` | The write-ahead log: every commit since that checkpoint. |
 | `<column>.sym` | The dictionary of a `SYMBOL` column: each distinct text once. |
-| `<partition>.<txn>/<column>.d` | The values: 8 bytes for `LONG`, `TIMESTAMP`, `DOUBLE`; 1 for `BOOLEAN`; a 4-byte key for `SYMBOL`. |
+| `<partition>.<txn>/<column>.d` | The values: 8 bytes for `LONG`, `TIMESTAMP`, `TIMESTAMP_NS`, `DOUBLE`; 1 for `BOOLEAN`; a 4-byte key for `SYMBOL`. |
 | `<partition>.<txn>/<column>.i` | For `VARCHAR` and `JSON`: 8-byte end offsets into the `.d` file, which holds the UTF-8 text. |
 | `<partition>.<txn>/data.parquet` | A detached partition kept as Parquet: the folder's only file, GZIP pages with checksums, cdb's column types in the file's key-value metadata. |
 
 A detached partition keeps its version folder, and `_txn` names it in an `@detached=` entry. A detached partition
 kept as Parquet is named in an `@parquet=` entry instead, with its row count, its column count and its smallest and
-largest timestamps. Cdb reads the earlier partition records. An engine without Parquet support refuses an
+largest timestamps in the designated column's unit. A Parquet `TIMESTAMP_NS` column is `INT64` with logical type
+`TIMESTAMP(NANOS)`. Partition boundaries and folder names use microseconds. Cdb reads the earlier partition
+records. An engine without Parquet support refuses an
 `@parquet=` entry before
 cleaning up that table's files. For opening a store on an older release, see [cdb §5.5](../cdb.md#55-data-roots-from-earlier-releases).
 
@@ -80,10 +82,14 @@ more public types: `CdbResult`, `CdbAppender`, `CdbType`, `CdbCancel`, `CdbExcep
 | `catalog` | Table, column, partition, write-ahead log and storage listings | `Catalog`, `Listings` (`tables()`, `SHOW COLUMNS`, `show_wal()`, `SHOW STORAGE`) |
 | `serve` | The network listeners: the three doors | `CdbServer`, `PgServer`, `PgSession`, `PgSql`, `IlpParser`, `CommitQueue`, `JsonWriter`, `Access`, `Role`, `Secrets`, `Limits` |
 
-`CdbType` has seven types: `BOOLEAN`, `LONG`, `DOUBLE`, `TIMESTAMP`, `SYMBOL`, `VARCHAR`, `JSON`. NULL is a
-reserved value of each type, not a separate flag. `JSON` is stored, read and compared as `VARCHAR`
-(`CdbType.isVarchar()`). The schema lives once per column in `_meta` format 3, with a marker for pending history
-validation. cdb still reads definitions in formats 1 and 2. Schema rules compile when a definition is created or
+`CdbType` has eight types: `BOOLEAN`, `LONG`, `DOUBLE`, `TIMESTAMP`, `SYMBOL`, `VARCHAR`, `JSON` and
+`TIMESTAMP_NS`. Each type has a reserved NULL value. Both timestamp types reserve the smallest signed long.
+A table with a `TIMESTAMP_NS` column uses `_meta` format 4. The column layout and WAL still hold one long for a
+timestamp, in the unit declared by its type.
+
+`JSON` is stored, read and compared as `VARCHAR` (`CdbType.isVarchar()`). The schema lives once per column in
+`_meta` formats 3 and 4, with a marker for pending history validation. cdb still reads definitions in formats 1
+and 2. Schema rules compile when a definition is created or
 loaded. The row writer checks JSON grammar and, for new values, the compiled rules before copying the bytes into
 the pending row block. WAL replay restores values admitted under the definition in force at the time.
 

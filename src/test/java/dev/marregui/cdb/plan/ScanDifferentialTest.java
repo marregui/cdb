@@ -55,7 +55,7 @@ class ScanDifferentialTest {
                     final List<Object> row = new ArrayList<>(page.columns.length);
                     for (final Vector v : page.columns) {
                         row.add(switch (v.type) {
-                            case LONG, TIMESTAMP -> v.getLong(r);
+                            case LONG, TIMESTAMP, TIMESTAMP_NS -> v.getLong(r);
                             case DOUBLE -> v.getDouble(r);
                             case BOOLEAN -> v.getBoolean(r);
                             case SYMBOL, VARCHAR, JSON -> String.valueOf(v.textAt(r));
@@ -72,8 +72,8 @@ class ScanDifferentialTest {
     private static Plan plain(final Plan plan) {
         return switch (plan) {
             case Plan.Scan(final String table, final int[] columns, final long from, final long to,
-                           final List<Plan.ScanTerm> _, final boolean _, final List<?> _) ->
-                    new Plan.Scan(table, columns, from, to, List.of(), false, plan.fields());
+                           final List<Plan.ScanTerm> _, final boolean _, final List<?> _, final boolean nanos) ->
+                    new Plan.Scan(table, columns, from, to, List.of(), false, plan.fields(), nanos);
             case Plan.Filter(final Plan child, final Bound predicate) -> new Plan.Filter(plain(child), predicate);
             case Plan.Project(final Plan child, final List<Bound> exprs, final List<?> _) ->
                     new Plan.Project(plain(child), exprs, plan.fields());
@@ -95,7 +95,8 @@ class ScanDifferentialTest {
     private static int termCount(final Plan plan) {
         return switch (plan) {
             case Plan.Scan(final String _, final int[] _, final long _, final long _,
-                           final List<Plan.ScanTerm> terms, final boolean _, final List<?> _) -> terms.size();
+                           final List<Plan.ScanTerm> terms, final boolean _, final List<?> _, final boolean _) ->
+                    terms.size();
             case Plan.Filter(final Plan child, final Bound _) -> termCount(child);
             case Plan.Project(final Plan child, final List<Bound> _, final List<?> _) -> termCount(child);
             case Plan.LatestOn(final Plan child, final int _, final int[] _, final boolean _) -> termCount(child);

@@ -6,6 +6,7 @@ import java.time.temporal.ChronoUnit;
 import org.junit.jupiter.api.Test;
 
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.Timestamps;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -61,6 +62,23 @@ class AggBucketsTest {
     void anUnknownUnitOrABadCountFails() {
         assertThatThrownBy(() -> AggBuckets.floor(0, 1, "w")).isInstanceOf(CdbException.class);
         assertThatThrownBy(() -> AggBuckets.floor(0, 0, "h")).isInstanceOf(CdbException.class);
+    }
+
+    /// The smallest representable bucket clips at the NULL sentinel and advances to the next true stride.
+    @Test
+    void nanosecondBucketsFloorAcrossZeroAndClipAtTheMinimum() {
+        assertThat(Timestamps.floorNanos(-1, 5)).isEqualTo(-5);
+        assertThat(AggBuckets.nextNanos(-5, 5, 5, "n")).isZero();
+        assertThat(Timestamps.floorNanos(Long.MIN_VALUE + 1, 5)).isEqualTo(Long.MIN_VALUE + 1);
+        assertThat(AggBuckets.nextNanos(Long.MIN_VALUE + 1, 5, 5, "n")).isEqualTo(Long.MIN_VALUE + 3);
+    }
+
+    /// A nanosecond bucket past the long range fails as a sample bucket overflow, as the microsecond ones do.
+    @Test
+    void aNanosecondBucketPastTheRangeFailsAsAnOverflow() {
+        assertThatThrownBy(() -> AggBuckets.nextNanos(Long.MAX_VALUE - 1, 5, 5, "n"))
+                .isInstanceOf(CdbException.class)
+                .hasCauseInstanceOf(ArithmeticException.class);
     }
 
     private static long micros(final String instant) {

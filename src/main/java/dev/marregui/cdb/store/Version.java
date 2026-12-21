@@ -230,7 +230,7 @@ final class Version implements PartitionReader {
                             : decodeEnd(StoreFiles.readLong(i, (rowCount - 1L) * Long.BYTES));
                 } else {
                     dataLength[c] = switch (column.type()) {
-                        case LONG, TIMESTAMP, DOUBLE -> rowCount * Long.BYTES;
+                        case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE -> rowCount * Long.BYTES;
                         case BOOLEAN -> rowCount;
                         case SYMBOL -> rowCount * Integer.BYTES;
                         case VARCHAR, JSON -> throw new IllegalStateException("unreachable");
@@ -260,7 +260,7 @@ final class Version implements PartitionReader {
                 min = Long.MIN_VALUE;
                 max = Long.MIN_VALUE;
             }
-            final long lower = ts >= 0 ? Retention.floor(min, def.partitionBy()) : Long.MIN_VALUE;
+            final long lower = ts >= 0 ? Retention.floor(def.timestampMicros(min), def.partitionBy()) : Long.MIN_VALUE;
             return new Version(dir, types, dataFiles, indexFiles, dataLength, symbols, mappings, rowCount, lower, min,
                     max, mapped, present, appendedTo, null);
         } catch (final IOException e) {
@@ -290,8 +290,8 @@ final class Version implements PartitionReader {
             types[c] = columnDefs.get(c).type();
         }
         return new Version(dir, types, new Path[n], new Path[n], new long[n], new SymbolTable[n], mappings, rowCount,
-                Retention.floor(minTimestamp, def.partitionBy()), minTimestamp, maxTimestamp, bytes, fileColumns, null,
-                file);
+                Retention.floor(def.timestampMicros(minTimestamp), def.partitionBy()), minTimestamp, maxTimestamp,
+                bytes, fileColumns, null, file);
     }
 
     /** True for a detached partition kept as Parquet. */
@@ -552,7 +552,7 @@ final class Version implements PartitionReader {
             }
             final MemorySegment segment = m.data();
             switch (types[column]) {
-                case LONG, TIMESTAMP -> dst.readLongs(at, segment, from * Long.BYTES, n);
+                case LONG, TIMESTAMP, TIMESTAMP_NS -> dst.readLongs(at, segment, from * Long.BYTES, n);
                 case DOUBLE -> dst.readDoubles(at, segment, from * Double.BYTES, n);
                 case BOOLEAN -> {
                     for (int i = 0; i < n; i++) {
@@ -590,7 +590,7 @@ final class Version implements PartitionReader {
             }
             final MemorySegment segment = m.data();
             switch (types[column]) {
-                case LONG, TIMESTAMP -> {
+                case LONG, TIMESTAMP, TIMESTAMP_NS -> {
                     for (int k = 0; k < n; k++) {
                         dst.setLong(at + k, segment.get(LONG_LE, rows[from + k] * Long.BYTES));
                     }
@@ -1251,7 +1251,7 @@ final class Version implements PartitionReader {
     /** {@link #acquire(int, CdbType, CdbType)} of a vector of {@code type}: the column types its read accepts. */
     private Mapped acquire(final int column, final CdbType type) {
         return switch (type) {
-            case LONG, TIMESTAMP -> acquire(column, CdbType.LONG, CdbType.TIMESTAMP);
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> acquire(column, CdbType.LONG, CdbType.TIMESTAMP);
             case DOUBLE, BOOLEAN -> acquire(column, type, type);
             case SYMBOL, VARCHAR, JSON -> acquire(column, CdbType.SYMBOL, CdbType.VARCHAR);
         };
@@ -1269,7 +1269,7 @@ final class Version implements PartitionReader {
         if (column < types.length) {
             // a JSON column's files are a VARCHAR column's
             final CdbType type = types[column] == CdbType.JSON ? CdbType.VARCHAR : types[column];
-            if (type != a && type != b) {
+            if (type != a && type != b && !(type == CdbType.TIMESTAMP_NS && b == CdbType.TIMESTAMP)) {
                 throw new IllegalArgumentException("refuse read of column as another type [column=" + column
                         + ", type=" + type + ", asked=" + a + ']');
             }

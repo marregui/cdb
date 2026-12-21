@@ -2,6 +2,8 @@ package dev.marregui.cdb.plan;
 
 import java.util.List;
 
+import org.jetbrains.annotations.TestOnly;
+
 import dev.marregui.cdb.exec.Field;
 import dev.marregui.cdb.json.JsonSchema;
 import dev.marregui.cdb.store.ColumnDef;
@@ -23,21 +25,37 @@ public sealed interface Plan {
     }
 
     /**
-     * The rows of {@code table} in designated-timestamp order, the given columns of its definition, with a timestamp in
-     * {@code [fromMicros, toMicros)} (the bounds {@link Long#MIN_VALUE} and {@link Long#MAX_VALUE} when there is no time
-     * filter; a {@link Filter} above still filters). The scan applies {@code terms}: a numeric one also keeps NULL
-     * and NaN rows, for the Filter above to decide; a text one is exact, and a filter made only of text terms is not
-     * planned. {@code newestFirst} reads the rows in descending timestamp order, the newest partition first.
+     * A table scan in designated-timestamp order over {@code [fromColumnUnit, toColumnUnit)}, both in the designated
+     * column's unit: nanoseconds when {@code nanosecondBounds}, else microseconds.
+     * With no time filter, the bounds are {@link Long#MIN_VALUE} and {@link Long#MAX_VALUE}.
+     * Numeric {@code terms} keep NULL and NaN rows for the {@link Filter} above to decide.
+     * Text terms are exact, so a filter made entirely of them is elided.
+     * {@code newestFirst} reads in descending timestamp order, starting with the newest partition.
      */
     record Scan(
             String table,
             int[] columns,
-            long fromMicros,
-            long toMicros,
+            long fromColumnUnit,
+            long toColumnUnit,
             List<ScanTerm> terms,
             boolean newestFirst,
-            List<Field> fields
+            List<Field> fields,
+            boolean nanosecondBounds
     ) implements Plan {
+
+        /** A scan with microsecond bounds. */
+        @TestOnly
+        public Scan(
+                final String table,
+                final int[] columns,
+                final long fromMicros,
+                final long toMicros,
+                final List<ScanTerm> terms,
+                final boolean newestFirst,
+                final List<Field> fields
+        ) {
+            this(table, columns, fromMicros, toMicros, terms, newestFirst, fields, false);
+        }
     }
 
     /**

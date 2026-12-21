@@ -37,7 +37,7 @@ public final class Vector {
 
     private Vector(final CdbType type, final int capacity, final boolean full) {
         this.type = type;
-        longs = type == CdbType.LONG || type == CdbType.TIMESTAMP ? new long[capacity] : null;
+        longs = type == CdbType.LONG || type.isTimestamp() ? new long[capacity] : null;
         doubles = type == CdbType.DOUBLE ? new double[capacity] : null;
         booleans = type == CdbType.BOOLEAN ? new boolean[capacity] : null;
         texts = type.isText() ? new TextColumn(capacity, type == CdbType.SYMBOL, full) : null;
@@ -59,7 +59,7 @@ public final class Vector {
     /** The number of values the vector has room for. */
     public int capacity() {
         return switch (type) {
-            case LONG, TIMESTAMP -> longs.length;
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> longs.length;
             case DOUBLE -> doubles.length;
             case BOOLEAN -> booleans.length;
             case SYMBOL, VARCHAR, JSON -> texts.capacity();
@@ -104,7 +104,7 @@ public final class Vector {
     /** Overwrites values {@code 0} to {@code n - 1} with the poison of {@link Page#poison}. */
     void poison(final int n) {
         switch (type) {
-            case LONG, TIMESTAMP -> Arrays.fill(longs, 0, n, POISON_LONG);
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> Arrays.fill(longs, 0, n, POISON_LONG);
             case DOUBLE -> Arrays.fill(doubles, 0, n, POISON_DOUBLE);
             case BOOLEAN -> Arrays.fill(booleans, 0, n, true);
             case SYMBOL, VARCHAR, JSON -> texts.poison(n);
@@ -222,7 +222,7 @@ public final class Vector {
     /** True when value {@code i} is NULL. */
     public boolean isNull(final int i) {
         return switch (type) {
-            case LONG, TIMESTAMP -> longs[i] == NULL_LONG;
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> longs[i] == NULL_LONG;
             case DOUBLE -> Double.isNaN(doubles[i]);
             case BOOLEAN -> false;
             case SYMBOL, VARCHAR, JSON -> texts.isNull(i);
@@ -233,7 +233,7 @@ public final class Vector {
     public void reverse(final int at, final int n) {
         for (int i = at, j = at + n - 1; i < j; i++, j--) {
             switch (type) {
-                case LONG, TIMESTAMP -> {
+                case LONG, TIMESTAMP, TIMESTAMP_NS -> {
                     final long t = longs[i];
                     longs[i] = longs[j];
                     longs[j] = t;
@@ -256,7 +256,7 @@ public final class Vector {
     /** Copies value {@code from} of {@code source}, of the same type, to index {@code to} of this vector. */
     public void copy(final Vector source, final int from, final int to) {
         switch (type) {
-            case LONG, TIMESTAMP -> longs[to] = source.longs[from];
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> longs[to] = source.longs[from];
             case DOUBLE -> doubles[to] = source.doubles[from];
             case BOOLEAN -> booleans[to] = source.booleans[from];
             case SYMBOL, VARCHAR, JSON -> texts.copy(source.texts, from, to);
@@ -269,7 +269,7 @@ public final class Vector {
      */
     public void copy(final Vector source, final int from, final int to, final int n) {
         switch (type) {
-            case LONG, TIMESTAMP -> System.arraycopy(source.longs, from, longs, to, n);
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> System.arraycopy(source.longs, from, longs, to, n);
             case DOUBLE -> System.arraycopy(source.doubles, from, doubles, to, n);
             case BOOLEAN -> System.arraycopy(source.booleans, from, booleans, to, n);
             case SYMBOL, VARCHAR, JSON -> texts.copy(source.texts, from, to, n);
@@ -279,7 +279,7 @@ public final class Vector {
     /** Sets value {@code i} to NULL (false for BOOLEAN). */
     public void setNull(final int i) {
         switch (type) {
-            case LONG, TIMESTAMP -> longs[i] = NULL_LONG;
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> longs[i] = NULL_LONG;
             case DOUBLE -> doubles[i] = Double.NaN;
             case BOOLEAN -> booleans[i] = false;
             case SYMBOL, VARCHAR, JSON -> texts.setNull(i);

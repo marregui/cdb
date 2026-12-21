@@ -81,8 +81,8 @@ final class ScanTerms {
             return;
         }
         switch (fields.get(column).type()) {
-            case LONG, TIMESTAMP -> {
-                final Long v = longValue(value, nowMicros);
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> {
+                final Long v = Pruning.longValue(fields.get(column).type(), value, nowMicros);
                 if (v != null) {
                     out.add(new Plan.ScanTerm(column, op, v, Double.NaN, null));
                 }
@@ -150,9 +150,12 @@ final class ScanTerms {
             final List<Plan.ScanTerm> out
     ) {
         switch (type) {
-            case LONG, TIMESTAMP -> {
-                final Long a = longValue(low, nowMicros);
-                final Long b = longValue(high, nowMicros);
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> {
+                final CdbType domain = type == CdbType.LONG
+                        && (low.type() == CdbType.TIMESTAMP_NS || high.type() == CdbType.TIMESTAMP_NS)
+                        ? CdbType.TIMESTAMP_NS : type;
+                final Long a = Pruning.longValue(domain, low, nowMicros);
+                final Long b = Pruning.longValue(domain, high, nowMicros);
                 if (a != null && b != null) {
                     out.add(new Plan.ScanTerm(column, Compare.GE, Math.min(a, b), Double.NaN, null));
                     out.add(new Plan.ScanTerm(column, Compare.LE, Math.max(a, b), Double.NaN, null));
@@ -169,12 +172,6 @@ final class ScanTerms {
             case BOOLEAN, SYMBOL, VARCHAR, JSON -> {
             }
         }
-    }
-
-    /** The value of a LONG or TIMESTAMP comparison, null when it is not known at plan time or is NULL. */
-    private static Long longValue(final Bound value, final long nowMicros) {
-        final Long v = Pruning.fold(value, nowMicros);
-        return v == null || v == Long.MIN_VALUE ? null : v;
     }
 
     /**

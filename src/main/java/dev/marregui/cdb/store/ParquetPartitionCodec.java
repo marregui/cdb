@@ -77,15 +77,16 @@ final class ParquetPartitionCodec {
 
     /**
      * Opens the original file once and validates the independent CDB catalogue data against its footer. JSON values
-     * are checked against {@code def} only for an {@link ParquetPartition.Origin#IMPORTED} file.
+     * are checked against {@code def} only for an {@link ParquetPartition.Origin#IMPORTED} file. {@code minTimestamp}
+     * and {@code maxTimestamp} are in the designated column's unit; {@code lowerBoundMicros} is in microseconds.
      */
     static Rows open(
             final Path file,
             final TableDef def,
             final long lowerBoundMicros,
             final long rows,
-            final long minMicros,
-            final long maxMicros,
+            final long minTimestamp,
+            final long maxTimestamp,
             final ParquetPartition.Origin origin
     ) throws IOException {
         final ParquetReadOptions options = ParquetReadOptions.builder(new PlainParquetConfiguration())
@@ -111,14 +112,14 @@ final class ParquetPartitionCodec {
                         + ", tableColumns=" + tableColumns + ", timestampIndex=" + def.timestampIndex() + ']');
             }
             final long footerRows = reader.getRecordCount();
-            if (rows <= 0L || footerRows != rows || minMicros > maxMicros || minMicros == Long.MIN_VALUE
-                    || Retention.floor(minMicros, def.partitionBy()) != lowerBoundMicros
-                    || Retention.floor(maxMicros, def.partitionBy()) != lowerBoundMicros) {
+            if (rows <= 0L || footerRows != rows || minTimestamp > maxTimestamp || minTimestamp == Long.MIN_VALUE
+                    || Retention.floor(def.timestampMicros(minTimestamp), def.partitionBy()) != lowerBoundMicros
+                    || Retention.floor(def.timestampMicros(maxTimestamp), def.partitionBy()) != lowerBoundMicros) {
                 throw new IOException("invalid detached Parquet catalogue range [file=" + file
-                        + ", rows=" + rows + ", footerRows=" + footerRows + ", minMicros=" + minMicros
-                        + ", maxMicros=" + maxMicros + ", lowerBoundMicros=" + lowerBoundMicros + ']');
+                        + ", rows=" + rows + ", footerRows=" + footerRows + ", min=" + minTimestamp
+                        + ", max=" + maxTimestamp + ", lowerBoundMicros=" + lowerBoundMicros + ']');
             }
-            return new Rows(reader, file, stored, def, rows, minMicros, maxMicros, origin);
+            return new Rows(reader, file, stored, def, rows, minTimestamp, maxTimestamp, origin);
         } catch (final IOException | RuntimeException | Error failure) {
             try {
                 reader.close();
@@ -276,7 +277,7 @@ final class ParquetPartitionCodec {
                     ? Type.Repetition.REQUIRED : Type.Repetition.OPTIONAL;
             final PrimitiveTypeName physical = switch (column.type()) {
                 case BOOLEAN -> PrimitiveTypeName.BOOLEAN;
-                case LONG, TIMESTAMP -> PrimitiveTypeName.INT64;
+                case LONG, TIMESTAMP, TIMESTAMP_NS -> PrimitiveTypeName.INT64;
                 case DOUBLE -> PrimitiveTypeName.DOUBLE;
                 case SYMBOL, VARCHAR, JSON -> PrimitiveTypeName.BINARY;
             };
@@ -284,6 +285,8 @@ final class ParquetPartitionCodec {
             switch (column.type()) {
                 case TIMESTAMP -> field.as(LogicalTypeAnnotation.timestampType(true,
                         LogicalTypeAnnotation.TimeUnit.MICROS));
+                case TIMESTAMP_NS -> field.as(LogicalTypeAnnotation.timestampType(true,
+                        LogicalTypeAnnotation.TimeUnit.NANOS));
                 case SYMBOL, VARCHAR -> field.as(LogicalTypeAnnotation.stringType());
                 case JSON -> field.as(LogicalTypeAnnotation.jsonType());
                 case BOOLEAN, LONG, DOUBLE -> {
@@ -394,8 +397,8 @@ final class ParquetPartitionCodec {
         private final List<ColumnDef> definitions;
         private final int[] jsonColumns;
         private final Json json = new Json();
-        private final long maxMicros;
-        private final long minMicros;
+        private final long maxTimestamp;
+        private final long minTimestamp;
         private final ParquetFileReader reader;
         private final long rows;
         private final MessageType schema;
@@ -403,7 +406,7 @@ final class ParquetPartitionCodec {
         private boolean closed;
         private long groupRemaining;
         private PageReadStore pages;
-        private long previousMicros;
+        private long previousTimestamp;
         private long seen;
 
         private Rows(
@@ -412,8 +415,8 @@ final class ParquetPartitionCodec {
                 final MessageType schema,
                 final TableDef def,
                 final long rows,
-                final long minMicros,
-                final long maxMicros,
+                final long minTimestamp,
+                final long maxTimestamp,
                 final ParquetPartition.Origin origin
         ) {
             this.reader = reader;
@@ -426,8 +429,8 @@ final class ParquetPartitionCodec {
                     : new int[0];
             this.timestamp = def.timestampIndex();
             this.rows = rows;
-            this.minMicros = minMicros;
-            this.maxMicros = maxMicros;
+            this.minTimestamp = minTimestamp;
+            this.maxTimestamp = maxTimestamp;
         }
 
         @Override
@@ -531,8 +534,8 @@ final class ParquetPartitionCodec {
                 releasePages();
                 pages = reader.readNextRowGroup();
                 if (pages == null) {
-                    if (seen != rows || previousMicros != maxMicros) {
-                        throw invalidRows(previousMicros);
+                    if (seen != rows || previousTimestamp != maxTimestamp) {
+                        throw invalidRows(previousTimestamp);
                     }
                     return false;
                 }
@@ -554,14 +557,15 @@ final class ParquetPartitionCodec {
                     columns[c] = store.getColumnReader(descriptor);
                 }
             }
-            final long micros = longValue(timestamp);
-            if (micros == Long.MIN_VALUE || (seen == 0L ? micros != minMicros : micros < previousMicros)
-                    || micros > maxMicros) {
-                throw invalidRows(micros);
+            final long rowTimestamp = longValue(timestamp);
+            if (rowTimestamp == Long.MIN_VALUE
+                    || (seen == 0L ? rowTimestamp != minTimestamp : rowTimestamp < previousTimestamp)
+                    || rowTimestamp > maxTimestamp) {
+                throw invalidRows(rowTimestamp);
             }
             checkJson();
             groupRemaining--;
-            previousMicros = micros;
+            previousTimestamp = rowTimestamp;
             seen++;
             return true;
         }
@@ -574,10 +578,10 @@ final class ParquetPartitionCodec {
             return value.getCurrentDefinitionLevel() == value.getDescriptor().getMaxDefinitionLevel();
         }
 
-        private IOException invalidRows(final long actualMicros) {
+        private IOException invalidRows(final long actual) {
             return new IOException("invalid detached Parquet rows [file=" + file + ", row=" + seen
-                    + ", expectedRows=" + rows + ", actualMicros=" + actualMicros + ", previousMicros="
-                    + previousMicros + ", minMicros=" + minMicros + ", maxMicros=" + maxMicros + ']');
+                    + ", expectedRows=" + rows + ", actual=" + actual + ", previous=" + previousTimestamp + ", min="
+                    + minTimestamp + ", max=" + maxTimestamp + ']');
         }
 
         private void releasePages() {
@@ -635,7 +639,7 @@ final class ParquetPartitionCodec {
                     }
                     yield Double.BYTES;
                 }
-                case LONG, TIMESTAMP -> {
+                case LONG, TIMESTAMP, TIMESTAMP_NS -> {
                     if (longs[0] != Long.MIN_VALUE) {
                         column.write(longs[0], 0, defined);
                     } else {
@@ -660,7 +664,7 @@ final class ParquetPartitionCodec {
             return switch (columns.get(c).type()) {
                 case BOOLEAN -> booleans[0] == actual.booleanValue(c);
                 case DOUBLE -> Double.doubleToLongBits(doubles[0]) == Double.doubleToLongBits(actual.doubleValue(c));
-                case LONG, TIMESTAMP -> longs[0] == actual.longValue(c);
+                case LONG, TIMESTAMP, TIMESTAMP_NS -> longs[0] == actual.longValue(c);
                 case SYMBOL, VARCHAR, JSON -> {
                     final Binary expected = binary(c, row);
                     final Binary archived = actual.binaryValue(c);
@@ -696,7 +700,7 @@ final class ParquetPartitionCodec {
             switch (columns.get(c).type()) {
                 case BOOLEAN -> source.booleans(c, row, 1, booleans);
                 case DOUBLE -> source.doubles(c, row, 1, doubles);
-                case LONG, TIMESTAMP -> source.longs(c, row, 1, longs);
+                case LONG, TIMESTAMP, TIMESTAMP_NS -> source.longs(c, row, 1, longs);
                 case SYMBOL, VARCHAR, JSON -> {
                 }
             }

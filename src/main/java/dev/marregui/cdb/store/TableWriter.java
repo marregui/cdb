@@ -41,10 +41,13 @@ public interface TableWriter extends AutoCloseable {
         throw new UnsupportedOperationException("JSON schema changes are unsupported");
     }
 
-    /** Starts a row whose designated timestamp is {@code micros}; every column not set reads as NULL. */
-    void newRow(long micros);
+    /**
+     * Starts a row with a timestamp in the designated column's unit, as {@link TableDef} defines
+     * {@code columnUnitTimestamp}. Unset columns read as NULL.
+     */
+    void newRow(long columnUnitTimestamp);
 
-    /** LONG and TIMESTAMP columns. */
+    /** LONG, TIMESTAMP and TIMESTAMP_NS columns. */
     void putLong(int column, long value);
 
     void putDouble(int column, double value);

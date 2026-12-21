@@ -1,5 +1,6 @@
 package dev.marregui.cdb.exec.expr;
 
+import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.exec.Vector;
 
 /**
@@ -101,28 +102,39 @@ final class Civil {
     }
 
     static long floorFixed(final long micros, final long unitMicros) {
-        return micros - Math.floorMod(micros, unitMicros);
+        return Math.subtractExact(micros, Math.floorMod(micros, unitMicros));
     }
 
     /** The Monday that starts the {@code stride}-week bucket of {@code micros}, buckets counted from 1970-01-05. */
-    static long floorWeeks(final long micros, final long stride) {
-        return micros - Math.floorMod(micros + 3 * DAY_MICROS, stride * WEEK_MICROS);
+    static long floorWeeks(final long micros, final long strideMicros) {
+        // Start weeks on Monday without adding the shift to an instant near Long.MAX_VALUE.
+        final long shifted = Math.floorMod(micros, strideMicros) - (strideMicros - 3 * DAY_MICROS);
+        return Math.subtractExact(micros, Math.floorMod(shifted, strideMicros));
     }
 
     static long floorMonths(final long micros, final long stride) {
         final long packed = date(Math.floorDiv(micros, DAY_MICROS));
         final long total = (year(packed) - EPOCH_YEAR) * 12 + month(packed) - 1;
         final long floored = total - Math.floorMod(total, stride);
-        return days(EPOCH_YEAR + Math.floorDiv(floored, 12), Math.floorMod(floored, 12) + 1, 1) * DAY_MICROS;
+        return Math.multiplyExact(
+                days(EPOCH_YEAR + Math.floorDiv(floored, 12), Math.floorMod(floored, 12) + 1, 1), DAY_MICROS);
     }
 
     static long floorYears(final long micros, final long stride) {
         final long year = year(date(Math.floorDiv(micros, DAY_MICROS)));
-        return days(year - Math.floorMod(year - EPOCH_YEAR, stride), 1, 1) * DAY_MICROS;
+        return Math.multiplyExact(days(year - Math.floorMod(year - EPOCH_YEAR, stride), 1, 1), DAY_MICROS);
     }
 
     /** Appends {@code micros} as {@code yyyy-MM-ddTHH:mm:ss.ffffffZ}. */
     static void appendIso(final StringBuilder sink, final long micros) {
+        appendIso(sink, micros, -1);
+    }
+
+    static void appendIsoNanos(final StringBuilder sink, final long nanos) {
+        appendIso(sink, Timestamps.microsFloor(nanos), Math.floorMod(nanos, Timestamps.NANOS_PER_MICRO));
+    }
+
+    private static void appendIso(final StringBuilder sink, final long micros, final long subMicroNanos) {
         final long packed = date(Math.floorDiv(micros, DAY_MICROS));
         final long timeOfDay = Math.floorMod(micros, DAY_MICROS);
         pad(sink, year(packed), 4);
@@ -138,6 +150,9 @@ final class Civil {
         pad(sink, timeOfDay / SECOND_MICROS % 60, 2);
         sink.append('.');
         pad(sink, timeOfDay % SECOND_MICROS, 6);
+        if (subMicroNanos >= 0) {
+            pad(sink, subMicroNanos, 3);
+        }
         sink.append('Z');
     }
 
@@ -165,6 +180,18 @@ final class Civil {
      * dropped. NULL when the text does not match.
      */
     static long parse(final CharSequence text) {
+        return parse(text, false);
+    }
+
+    /**
+     * As {@link #parse(CharSequence)}, to nanoseconds; NULL for more than nine fraction digits or an instant outside
+     * the nanosecond range.
+     */
+    static long parseNanos(final CharSequence text) {
+        return parse(text, true);
+    }
+
+    private static long parse(final CharSequence text, final boolean nanos) {
         final int n = text.length();
         final int year = digits(text, 0, 4);
         if (year < 0) {
@@ -175,7 +202,9 @@ final class Civil {
         int hour = 0;
         int minute = 0;
         int second = 0;
-        long fraction = 0;
+        // nanoseconds when nanos, else microseconds: the precision below picks 9 or 6 digits
+        long fractionInUnit = 0;
+        final int precision = nanos ? 9 : 6;
         boolean zoned = false;
         int i = 4;
         if (i < n && text.charAt(i) == '-') {
@@ -212,13 +241,15 @@ final class Civil {
                             if (i < n && text.charAt(i) == '.') {
                                 final int start = ++i;
                                 while (i < n && text.charAt(i) >= '0' && text.charAt(i) <= '9') {
-                                    if (i - start < 6) {
-                                        fraction = fraction * 10 + text.charAt(i) - '0';
+                                    if (i - start < precision) {
+                                        fractionInUnit = fractionInUnit * 10 + text.charAt(i) - '0';
+                                    } else if (nanos) {
+                                        return Vector.NULL_LONG;
                                     }
                                     i++;
                                 }
-                                for (int k = i - start; k < 6; k++) {
-                                    fraction *= 10;
+                                for (int k = i - start; k < precision; k++) {
+                                    fractionInUnit *= 10;
                                 }
                             }
                         }
@@ -226,10 +257,15 @@ final class Civil {
                 }
             }
         }
-        final long local = days(year, month, day) * DAY_MICROS + hour * HOUR_MICROS + minute * MINUTE_MICROS
-                + second * SECOND_MICROS + fraction;
+        final long localMicros = days(year, month, day) * DAY_MICROS + hour * HOUR_MICROS + minute * MINUTE_MICROS
+                + second * SECOND_MICROS;
         final long offset = offset(text, i, zoned);
-        return offset == Vector.NULL_LONG ? Vector.NULL_LONG : local - offset;
+        if (offset == Vector.NULL_LONG) {
+            return Vector.NULL_LONG;
+        }
+        final long utcMicros = localMicros - offset;
+        return nanos ? Timestamps.nanosOrNull(utcMicros + Math.floorDiv(fractionInUnit, Timestamps.NANOS_PER_MICRO),
+                Math.floorMod(fractionInUnit, Timestamps.NANOS_PER_MICRO)) : utcMicros + fractionInUnit;
     }
 
     /**

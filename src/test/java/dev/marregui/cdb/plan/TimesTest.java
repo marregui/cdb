@@ -13,6 +13,19 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /// offset (`select '2026-11-10T23:07:49.418259+00:00'::timestamp` gives `2026-11-10T23:07:49.418259Z`).
 class TimesTest {
 
+    /// Nine digits are retained even on the first and last representable nanoseconds.
+    @Test
+    void nanosecondBoundariesAndIntervals() {
+        assertThat(Times.parseNanos("1677-09-21T00:12:43.145224193Z", 0)).isEqualTo(Long.MIN_VALUE + 1);
+        assertThat(Times.parseNanos("2262-04-11T23:47:16.854775807Z", 0)).isEqualTo(Long.MAX_VALUE);
+        assertThat(Times.intervalNanos("1969-12-31T23:59:59.999999Z", 0)).containsExactly(-1_000, -1);
+        assertThat(Times.intervalNanos("1970-01-01T01:00:00.000000001+01:00", 0)).containsExactly(1, 1);
+        assertThatThrownBy(() -> Times.parseNanos("1677-09-21T00:12:43.145224192Z", 0))
+                .isInstanceOf(CdbException.class);
+        assertThatThrownBy(() -> Times.parseNanos("2262-04-11T23:47:16.854775808Z", 0))
+                .isInstanceOf(CdbException.class);
+    }
+
     /// `+00:00` is UTC, `+01:00` an hour ahead of it, `-02:30` behind; `Z` and no suffix stay UTC.
     @Test
     void anOffsetMovesTheInstantToUtc() {
