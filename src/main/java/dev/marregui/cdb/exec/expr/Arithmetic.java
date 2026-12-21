@@ -165,9 +165,9 @@ final class Arithmetic {
     private static double roundPositive(final double value, final int scale) {
         final long digits = (long) ((value + TOLERANCE) * POW10[scale + 2]);
         if (digits % 100 < 50) {
-            return (double) (long) ((value + TOLERANCE) * POW10[scale]) * POW10_NEG[scale];
+            return (long) ((value + TOLERANCE) * POW10[scale]) / POW10[scale];
         }
-        return (double) (long) (value * POW10[scale] + 1 - TOLERANCE) * POW10_NEG[scale];
+        return (long) (value * POW10[scale] + 1 - TOLERANCE) / POW10[scale];
     }
 
     private static double roundNegative(final double value, final int scale) {
