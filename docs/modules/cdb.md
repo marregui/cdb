@@ -165,14 +165,17 @@ A commit takes one of two paths.
 | Logged | Fewer than 100,000 rows and an estimated log payload below 16 MiB, with no definition change, truncate or partition drop | Append one frame to `_wal`, force it (or leave it to the timed force), answer. The `Applier` writes the column files later. |
 | Direct | At least 100,000 rows, an estimated log payload of at least 16 MiB, a definition change, a truncate, a table rewrite (`UPDATE` or `DELETE`), or a partition change | Apply the queued commits, write any changed column files, checkpoint, answer. |
 
-Before either path, a commit that adds rows passes `StorageBudget`: the file system's free space must hold its rows'
-heap estimate twice, the `Applier`'s queued bytes, the committed partitions the apply writes anew (`rewriteBytes`, by
-`appendable`, the rule `writePartitions` uses) and a 64 MiB reserve; with a storage limit (`StoreOptions.storageLimitBytes`), the
-root's measured bytes plus the queued bytes plus the commit must fit. An `UPDATE` passes it per partition in
-`replaceColumns`, and once before it starts (by the whole table's size when it has no partitions); an `ATTACH` of a
-Parquet partition passes it once. A refusal writes nothing. The `Applier` is never checked, so commits answered from
-the log are always applied. With a limit, a `cdb-storage-<root>` thread measures the root every 10 s and after each
-refusal ([ADR 0018](../adr/0018-cdb-storage-budget.md)).
+Before either path, a commit that adds or rewrites rows passes `StorageBudget` (`DefaultWriter.admit`): the file
+system's free space must hold the bytes its values take on disk (`diskBytes`), twice for a logged commit; the
+committed partitions its apply writes anew (`rewriteBytes`, by `appendable`, the rule `writePartitions` uses, with the
+columns a partition lacks written NULL); the bytes the queued commits' applies will write
+(`TableState.Queued.diskBytes`); and a 64 MiB reserve. With a storage limit (`StoreOptions.storageLimitBytes`), the
+root's measured bytes plus the queued bytes plus the commit must fit. An `UPDATE` passes it once at its commit, for
+the columns it writes in all its partitions (by its new values when the table has no partitions); an `ATTACH` of a
+Parquet partition passes it once, by the uncompressed size its footer records (`ParquetPartitionCodec.decodedBytes`).
+A refusal writes nothing. The `Applier` is never checked, so commits answered from the log are always applied. With a
+limit, a `cdb-storage-<root>` thread measures the root every 10 s and after each refusal
+([ADR 0018](../adr/0018-cdb-storage-budget.md)).
 
 For `DETACH PARTITION`, `ATTACH PARTITION` and `DROP DETACHED PARTITION`, the direct path applies queued commits
 and then checkpoints membership. A native detach or attach keeps the partition's column files. `DETACH … TO PARQUET`

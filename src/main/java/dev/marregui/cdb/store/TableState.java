@@ -56,6 +56,10 @@ final class TableState {
     private long queuedRows;
     // guarded by lock
     private long queuedBytes;
+    // guarded by lock: the bytes the queued commits' applies will write on disk
+    private long queuedDiskBytes;
+    // guarded by lock: the disk bytes of queued commits published and not yet counted as admitted by the budget
+    private long releasedDiskBytes;
     // guarded by lock: the bytes of queued commits published and not yet taken by the applier's accounting
     private long releasedBytes;
     // guarded by lock: set once a suspend or a drop took the table's bytes off the store's queued budget, so neither
@@ -130,8 +134,11 @@ final class TableState {
     // applyLock on a failed checkpoint, read by the status listing; never cleared, so an apply after it does not hide it
     private volatile String poisonError;
 
-    /** A commit answered from the log, not yet applied: its rows, when it was queued and its rows' heap estimate. */
-    record Queued(long txn, RowBlock rows, long queuedNanos, long bytes) {
+    /**
+     * A commit answered from the log, not yet applied: its rows, when it was queued, its rows' heap estimate and the
+     * bytes its apply will write on disk, the partitions it writes anew included.
+     */
+    record Queued(long txn, RowBlock rows, long queuedNanos, long bytes, long diskBytes) {
     }
 
     /** A committed transaction: its number, the definition and the partitions in time order. */
@@ -292,6 +299,7 @@ final class TableState {
             queue.addLast(commit);
             queuedRows += commit.rows().size;
             queuedBytes += commit.bytes();
+            queuedDiskBytes += commit.diskBytes();
             loggedTxn = commit.txn();
             return !offBudget;
         } finally {
@@ -358,6 +366,8 @@ final class TableState {
             final Queued q = queue.removeFirst();
             queuedRows -= q.rows().size;
             queuedBytes -= q.bytes();
+            queuedDiskBytes -= q.diskBytes();
+            releasedDiskBytes += q.diskBytes();
             releasedBytes += q.bytes();
         }
     }
@@ -387,6 +397,39 @@ final class TableState {
         lock.lock();
         try {
             return queuedBytes;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * The bytes the queued commits' applies will write on disk, and those published commits wrote that the budget has
+     * not yet counted ({@link #countedDiskBytes}).
+     */
+    long queuedDiskBytes() {
+        lock.lock();
+        try {
+            return queuedDiskBytes + releasedDiskBytes;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** The disk bytes published commits wrote that the budget has not yet counted. */
+    long releasedDiskBytes() {
+        lock.lock();
+        try {
+            return releasedDiskBytes;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Takes {@code bytes} of {@link #releasedDiskBytes} off, once the budget counts them as admitted. */
+    void countedDiskBytes(final long bytes) {
+        lock.lock();
+        try {
+            releasedDiskBytes -= bytes;
         } finally {
             lock.unlock();
         }
@@ -986,6 +1029,7 @@ final class TableState {
                 // next open replays them; their blocks are freed here, they have no other owner
                 unapplied = new ArrayList<>(queue);
                 queue.clear();
+                queuedDiskBytes = 0L;
             } finally {
                 lock.unlock();
             }

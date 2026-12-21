@@ -174,6 +174,7 @@ final class Applier {
     }
 
     /** The heap estimate of every table's queued commits, as the budget counts it. */
+    @TestOnly
     long queuedBytes() {
         return queuedBytes.get();
     }
@@ -393,6 +394,10 @@ final class Applier {
         }
         queuedBytes.addAndGet(-state.takeReleasedBytes());
         clearPressureWhenUnderHalf();
+        // counted as admitted before the queue lets go of them, so no measure of the root misses them
+        final long landed = state.releasedDiskBytes();
+        store.landed(landed);
+        state.countedDiskBytes(landed);
         final long micros = TimeUnit.NANOSECONDS.toMicros(System.nanoTime() - startNanos);
         state.countApply(batch.size(), rows, micros, demanded);
         LOG.log(System.Logger.Level.DEBUG, "applied logged commits [table=" + state.key + ", txns=" + batch.size()

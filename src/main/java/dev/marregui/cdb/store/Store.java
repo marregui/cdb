@@ -573,27 +573,49 @@ public final class Store implements AutoCloseable {
     }
 
     /**
-     * Refuses, before it writes, a statement on {@code table} that adds about {@code bytes} to the disk: when the free
-     * space cannot hold it twice, the commits queued for the applier and a reserve, or when it would take the root past
-     * the storage limit ({@link StoreOptions#storageLimitBytes()}). Called by every commit that adds rows and every
-     * column rewrite; a statement that only frees space is never refused.
+     * Refuses, before it writes, a statement on {@code table} that writes about {@code bytes} to the disk: when the
+     * free space cannot hold them, the commits queued for the applier and a reserve, or when they would take the root
+     * past the storage limit ({@link StoreOptions#storageLimitBytes()}). {@code bytes} is all the statement writes
+     * before it returns. Called by every commit that adds or rewrites rows and by an {@code ATTACH} of Parquet
+     * partitions; a statement that only frees space is never refused.
      */
     public void admitGrowth(final String table, final long bytes) {
         admitGrowth(table, bytes, 0L);
     }
 
     /**
-     * As {@link #admitGrowth(String, long)}, the statement also writing {@code rewriteBytes} of partitions anew, whole,
-     * beside the versions they replace: counted once, not twice as rows logged then applied are.
+     * As {@link #admitGrowth(String, long)} for a logged commit, {@code bytes} its log record, whose applier will also
+     * write {@code applyBytes}: its rows again and the partitions it writes anew. They count from here until the
+     * caller passes them to {@link #applyQueued} once the commit is queued, or failed, and as queued after that.
      */
-    public void admitGrowth(final String table, final long bytes, final long rewriteBytes) {
+    void admitGrowth(final String table, final long bytes, final long applyBytes) {
         checkOpen();
-        budget.admit(table, bytes, rewriteBytes, applier.queuedBytes());
+        budget.admit(table, bytes, applyBytes, this::queuedDiskBytes);
+    }
+
+    /** Stops counting {@code applyBytes} an admission held for a logged commit, now queued or failed. */
+    void applyQueued(final long applyBytes) {
+        budget.applyQueued(applyBytes);
+    }
+
+    /**
+     * The bytes the queued commits of every table the applier serves will write on disk; a suspended table's wait for
+     * the reopen.
+     */
+    long queuedDiskBytes() {
+        long bytes = 0L;
+        for (final TableState state : tables.values()) {
+            if (!state.suspended()) {
+                bytes += state.queuedDiskBytes();
+            }
+        }
+        return bytes;
     }
 
     /**
      * The disk an {@code ATTACH} of the partitions starting at {@code lowerBounds} would add, estimated: for each one
-     * detached as Parquet, its rows times its columns times 8 bytes, plus its Parquet file; 0 when none is Parquet,
+     * detached as Parquet, its uncompressed size as its footer records it
+     * ({@link ParquetPartitionCodec#decodedBytes}), plus 8 bytes a row per column for offsets; 0 when none is Parquet,
      * as a native attach writes no files.
      */
     public long attachBytes(final String table, final long[] lowerBounds) {
@@ -611,7 +633,7 @@ public final class Store implements AutoCloseable {
                 }
                 for (final long lowerBound : lowerBounds) {
                     if (v.lowerBound() == lowerBound) {
-                        bytes += v.rowCount() * snapshot.def().columns().size() * Long.BYTES + v.mappedBytes();
+                        bytes += decodedBytes(v) + v.rowCount() * snapshot.def().columns().size() * Long.BYTES;
                     }
                 }
             }
@@ -621,30 +643,18 @@ public final class Store implements AutoCloseable {
         }
     }
 
-    /**
-     * The bytes of {@code table}'s attached partitions when it has no partitions of time, so a change of any row writes
-     * the whole table anew; 0 for a partitioned table.
-     */
-    public long wholeRewriteBytes(final String table) {
-        checkOpen();
-        final TableState state = tables.get(TableState.key(table));
-        if (state == null) {
-            return 0L;
-        }
-        final TableState.Snapshot snapshot = state.acquire(false);
+    // the bytes a Parquet partition's values take decoded, read from its footer
+    private static long decodedBytes(final Version v) {
         try {
-            final TableDef def = snapshot.def();
-            if (def.timestampIndex() >= 0 && def.partitionBy() != null && def.partitionBy() != PartitionBy.NONE) {
-                return 0L;
-            }
-            long bytes = 0L;
-            for (final Version v : snapshot.partitions()) {
-                bytes += v.mappedBytes();
-            }
-            return bytes;
-        } finally {
-            state.release(snapshot, false);
+            return ParquetPartitionCodec.decodedBytes(v.parquetFile);
+        } catch (final IOException e) {
+            throw new CdbException("cannot size detached Parquet partition [file=" + v.parquetFile + ']', e);
         }
+    }
+
+    /** Counts {@code bytes} the applier wrote for queued commits as admitted, until the next measure of the root. */
+    void landed(final long bytes) {
+        budget.landed(bytes);
     }
 
     /** What the root takes on disk now, walked on the calling thread; the limit's next checks count from it. */

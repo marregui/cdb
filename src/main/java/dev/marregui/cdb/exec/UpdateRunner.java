@@ -41,9 +41,6 @@ final class UpdateRunner {
 
     /** The number of rows changed. */
     static long run(final Plan.Update update, final Store store, final long nowMicros) {
-        // refused before any work once the disk or the limit is reached: a table without partitions is written anew
-        // whole, a partitioned one is checked again per partition, by the size of its new files
-        store.admitGrowth(update.table(), 0L, store.wholeRewriteBytes(update.table()));
         // the writer first: no commit can land between the snapshot read and the rewrite
         try (TableWriter writer = store.writer(update.table(), WAIT_MILLIS)) {
             return rewrite(update, store.freshReader(update.table()), writer, nowMicros);

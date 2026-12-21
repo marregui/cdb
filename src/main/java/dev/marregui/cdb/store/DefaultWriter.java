@@ -487,8 +487,6 @@ final class DefaultWriter implements TableWriter {
                         + " unknown column [table=" + def.name() + ", column=" + c + ']', -1);
             }
         }
-        // the partition's new files hold the pending rows: checked here, per partition, as the commit adds no rows
-        store.admitGrowth(def.name(), heapBytes());
         // the new block first: a failed allocation leaves pending as it was, owned once
         final RowBlock fresh = new RowBlock(def.name(), def.columns(), INITIAL_ROWS);
         try {
@@ -878,15 +876,18 @@ final class DefaultWriter implements TableWriter {
         if (state.poisoned() || state.suspended()) {
             throw new CdbException("refuse commit to failed table [table=" + def.name() + ']', -1);
         }
-        // rows added, not rows rewritten by a delete or a whole-table update: those drop partitions, and free space
-        if (pending.size > 0 && dropCount == 0 && !truncated) {
-            store.admitGrowth(def.name(), heapBytes(), rewriteBytes());
-        }
         // definition changes stay off the log: rare, and a checkpoint writes _meta before the _txn that needs it; a
         // truncate and a partition drop are checkpoints too, so no record left in the log can bring a dropped row back
-        if (pending.size < store.directRows && !defChanged && !truncated && dropCount == 0 && replacements.isEmpty()
-                && !logBytesAtLeast(store.checkpointBytes)) {
-            logged();
+        final boolean logged = pending.size < store.directRows && !defChanged && !truncated && dropCount == 0
+                && replacements.isEmpty() && !logBytesAtLeast(store.checkpointBytes);
+        final long applyBytes = admit(logged);
+        if (logged) {
+            try {
+                logged(applyBytes);
+            } finally {
+                // queued by now, or never to be: the queue counts them from here
+                store.applyQueued(applyBytes);
+            }
             return;
         }
         // as in log: an interrupt would close a channel mid-write or mid-force
@@ -1088,7 +1089,7 @@ final class DefaultWriter implements TableWriter {
      * answered once this returns, visible once applied. Durable by then under the force per commit; under the timed
      * force the record is written unforced, the forcer told, and {@link #ticket()} waits for its force.
      */
-    private void logged() {
+    private void logged(final long applyBytes) {
         checkApplicable();
         final long txn = state.loggedTxn() + 1L;
         final LogForcer forcer = store.forcer();
@@ -1107,7 +1108,7 @@ final class DefaultWriter implements TableWriter {
         final RowBlock queued = resize(pending, def.columns(), capacity, n);
         final boolean onBudget;
         try {
-            onBudget = state.enqueue(new TableState.Queued(txn, queued, System.nanoTime(), bytes));
+            onBudget = state.enqueue(new TableState.Queued(txn, queued, System.nanoTime(), bytes, applyBytes));
         } catch (final CdbException refused) {
             queued.close();
             retract(txn, refused);
@@ -1291,22 +1292,10 @@ final class DefaultWriter implements TableWriter {
                         + ", lowerBound=" + replacement.lowerBound() + ']', -1);
             }
             final Version old = next.get(at);
+            final int[] writes = written(replacement.columns(), old.fileColumns, columns.size());
             final boolean[] write = new boolean[columns.size()];
-            int last = -1;
-            for (final int c : replacement.columns()) {
+            for (final int c : writes) {
                 write[c] = true;
-                last = Math.max(last, c);
-            }
-            int count = 0;
-            for (int c = 0; c < write.length; c++) {
-                write[c] |= c >= old.fileColumns && c <= last;
-                count += write[c] ? 1 : 0;
-            }
-            final int[] writes = new int[count];
-            for (int c = 0, w = 0; c < write.length; c++) {
-                if (write[c]) {
-                    writes[w++] = c;
-                }
             }
             final Path dir = state.dir.resolve(TableFiles.folder(old.lowerBound(), def.partitionBy(), txn));
             final Version v;
@@ -1540,8 +1529,20 @@ final class DefaultWriter implements TableWriter {
         long bytes = 0L;
         for (int i = 0; i < hit.length; i++) {
             if (hit[i] && (!store.appendInPlace || !appendable(partitions.get(i), earliest[i], ts, keyCount))) {
-                bytes += partitions.get(i).mappedBytes();
+                bytes += partitions.get(i).mappedBytes() + missingBytes(partitions.get(i));
             }
+        }
+        return bytes;
+    }
+
+    // the bytes a rewrite of v writes for the columns added since v was written, NULL in every row: 8 a row of index
+    // for a text column, its width for the others
+    private long missingBytes(final Version v) {
+        final List<ColumnDef> columns = def.columns();
+        long bytes = 0L;
+        for (int c = v.fileColumns; c < columns.size(); c++) {
+            final int width = TableFiles.width(columns.get(c).type());
+            bytes += v.rowCount() * (width < 0 ? Long.BYTES : width);
         }
         return bytes;
     }
@@ -1563,6 +1564,106 @@ final class DefaultWriter implements TableWriter {
             }
         }
         return -1;
+    }
+
+    /**
+     * Refuses, before anything is written, a commit that grows the disk past the free space or the storage limit: rows
+     * added, which a logged commit holds twice until its checkpoint (the record, then the columns), with the committed
+     * partitions their apply writes anew; the columns an UPDATE writes, all its partitions at once; and a whole table
+     * written anew that keeps at least its rows, the new version beside the old. A commit that drops partitions, or
+     * writes a table anew with fewer rows (a DELETE), frees space and is never refused. Returns the bytes a logged
+     * commit's apply will write, for the queue; 0 for any other commit.
+     */
+    private long admit(final boolean logged) {
+        if (pending.size > 0 && dropCount == 0 && !truncated) {
+            final long rowBytes = diskBytes(pending, null);
+            final long rewrite = rewriteBytes();
+            if (!logged) {
+                store.admitGrowth(def.name(), rowBytes + rewrite, 0L);
+                return 0L;
+            }
+            // the record now; the apply, the rows again and the partitions written anew, once the applier writes them
+            store.admitGrowth(def.name(), rowBytes, rowBytes + rewrite);
+            return rowBytes + rewrite;
+        }
+        if (!replacements.isEmpty()) {
+            final List<Version> partitions = committed().partitions();
+            long bytes = 0L;
+            for (final Replacement replacement : replacements) {
+                final int at = partitionAt(partitions, replacement.lowerBound());
+                // a partition the snapshot lacks is refused by replace before it writes
+                if (at >= 0) {
+                    final int[] writes = written(replacement.columns(), partitions.get(at).fileColumns,
+                            def.columns().size());
+                    bytes += diskBytes(replacement.rows(), writes);
+                }
+            }
+            store.admitGrowth(def.name(), bytes);
+        } else if (truncated && pending.size > 0 && pending.size >= committedRows()) {
+            store.admitGrowth(def.name(), diskBytes(pending, null));
+        }
+        return 0L;
+    }
+
+    // the rows of the committed partitions
+    private long committedRows() {
+        long rows = 0L;
+        for (final Version v : committed().partitions()) {
+            rows += v.rowCount();
+        }
+        return rows;
+    }
+
+    /**
+     * The disk the values of {@code columns} of {@code rows} take once written: a fixed value its width in the column
+     * file; a VARCHAR or JSON value its UTF-8 bytes plus its 8-byte end offset; a SYMBOL its 4-byte key, plus its UTF-8
+     * bytes and their 4-byte length, as a value new to the dictionary adds them there (an upper bound: a known value
+     * adds neither). {@code columns} null: every column.
+     */
+    private static long diskBytes(final RowBlock rows, final int[] columns) {
+        final int n = rows.size;
+        final int count = columns == null ? rows.types.length : columns.length;
+        long bytes = 0L;
+        for (int i = 0; i < count; i++) {
+            final int c = columns == null ? i : columns[i];
+            final CdbType type = rows.types[c];
+            final int width = TableFiles.width(type);
+            if (type.isText()) {
+                final int fixed = width < 0 ? Long.BYTES : width + Integer.BYTES;
+                for (int r = 0; r < n; r++) {
+                    bytes += fixed + Math.max(0, rows.textLength(c, r));
+                }
+            } else {
+                bytes += (long) n * width;
+            }
+        }
+        return bytes;
+    }
+
+    /**
+     * The columns a replacement of {@code replaced} writes in a partition whose files hold the first
+     * {@code fileColumns} of {@code columnCount}: the replaced ones, and every column added since up to the last of
+     * them, written NULL, as a partition's files cover a prefix of the definition. Ascending.
+     */
+    private static int[] written(final int[] replaced, final int fileColumns, final int columnCount) {
+        final boolean[] write = new boolean[columnCount];
+        int last = -1;
+        for (final int c : replaced) {
+            write[c] = true;
+            last = Math.max(last, c);
+        }
+        int count = 0;
+        for (int c = 0; c < columnCount; c++) {
+            write[c] |= c >= fileColumns && c <= last;
+            count += write[c] ? 1 : 0;
+        }
+        final int[] writes = new int[count];
+        for (int c = 0, w = 0; c < columnCount; c++) {
+            if (write[c]) {
+                writes[w++] = c;
+            }
+        }
+        return writes;
     }
 
     /** The heap the pending rows take, estimated: 8 bytes a fixed value, 1 a boolean, 48 plus 2 a char a text. */

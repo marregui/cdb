@@ -29,6 +29,7 @@ import org.apache.parquet.hadoop.CodecFactory;
 import org.apache.parquet.hadoop.ColumnChunkPageWriteStore;
 import org.apache.parquet.hadoop.ParquetFileReader;
 import org.apache.parquet.hadoop.ParquetFileWriter;
+import org.apache.parquet.hadoop.metadata.BlockMetaData;
 import org.apache.parquet.hadoop.metadata.CompressionCodecName;
 import org.apache.parquet.io.LocalInputFile;
 import org.apache.parquet.io.LocalOutputFile;
@@ -125,6 +126,24 @@ final class ParquetPartitionCodec {
                 failure.addSuppressed(closeFailure);
             }
             throw failure;
+        }
+    }
+
+    /**
+     * The uncompressed size of {@code file}'s column chunks, as its footer records them per row group: the values
+     * decoded for a file this codec wrote, which dictionary-encodes only SYMBOL columns; for a chunk another writer
+     * dictionary-encoded, the dictionary and its indices, which can be far below the values.
+     */
+    static long decodedBytes(final Path file) throws IOException {
+        final ParquetReadOptions options = ParquetReadOptions.builder(new PlainParquetConfiguration()).build();
+        try (ParquetFileReader reader = ParquetFileReader.open(new LocalInputFile(file), options)) {
+            long bytes = 0L;
+            for (final BlockMetaData block : reader.getFooter().getBlocks()) {
+                bytes += block.getTotalByteSize();
+            }
+            return bytes;
+        } catch (final RuntimeException failure) {
+            throw new IOException("cannot read detached Parquet footer [file=" + file + ']', failure);
         }
     }
 

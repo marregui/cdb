@@ -251,6 +251,16 @@ class DurableWriteTest {
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
+    /// The options constructor of 1.9.0, before `--tls-dir` and `--storage-limit`, still builds options: no TLS and no
+    /// limit.
+    @Test
+    void theOptionsOf190StillBuild() {
+        final CdbServe.Options options = new CdbServe.Options(Path.of("/data"), 9000, -1, null, 0L, -1, 0L, null);
+        assertThat(options.port()).isEqualTo(9000);
+        assertThat(options.tlsDir()).isNull();
+        assertThat(options.storageLimitBytes()).isZero();
+    }
+
     /// The server opens what its options name: `--log-force-ms` a store with a timed log force, whose force thread
     /// runs for the store's folder, and none without it; `--query-threads` sizes the query pool, which refuses a size
     /// other than the running pool's, before any store opens.

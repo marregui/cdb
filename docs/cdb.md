@@ -758,8 +758,9 @@ The reasons: [column changes, backup and IN subqueries](adr/0013-cdb-column-chan
 Two checks keep a full disk from stopping a table. Both run before a statement writes anything. A refused statement
 changes nothing, and reads go on.
 
-- **Free space**, always on. A commit that adds rows needs free space for its rows twice (once in the log, once in
-  the table when the log is applied), for the commits still waiting in the log, and for a reserve of 64 MiB. Some
+- **Free space**, always on. A commit that adds rows needs free space for what it writes: its rows twice when they
+  go through the log (once in the log, once in the table when the log is applied), once when the commit is large
+  enough to be written directly. It also needs space for the commits still waiting in the log and a reserve of 64 MiB. Some
   rows make cdb write their partition anew, whole: a row older than the partition's last row, a row at its last
   timestamp on a table with dedup keys, and any row into a partition written before an `ADD COLUMN`. A commit with
   such rows also needs space for those partitions. Without it, the commit is refused:
@@ -799,12 +800,15 @@ How the limit counts:
 - Space freed by a `DROP` counts after the next measure. A refused statement can be retried: the refusal starts that
   measure. `SHOW STORAGE` measures at once.
 - Files cdb may not read, such as a mount point's `lost+found`, are not counted.
-- A statement's size is the size of its rows in memory: 8 bytes a number, 48 bytes plus 2 a character of text.
-  That is more than they take on disk.
-- An `UPDATE` is checked before it reads a row, so at the limit it is refused whether or not it would change one.
-  On a partitioned table it is checked again for each partition it rewrites, by the size of that partition's new
-  column files. On a table without partitions it writes the whole table anew, and is checked by the table's size.
-- An `ATTACH` of a Parquet partition is checked by its rows times its columns times 8 bytes, plus the Parquet file.
+- A statement's size is the size of the values it writes, as they take the disk: 8 bytes a number, 1 a boolean,
+  a text's UTF-8 bytes plus 8, a symbol's too (counted as if new to the table). Rows that go through the log count
+  twice: once when logged, once more, with any partition their apply writes anew, until the applier writes them.
+- An `UPDATE` is checked once, at its commit, by the new column files of every partition it rewrites together,
+  columns added since a partition was written included (they are written NULL). On a
+  table without partitions it writes the whole table anew, and is checked by the size of the table's new values; a
+  `DELETE` there writes fewer rows than it frees, and is not checked.
+- An `ATTACH` of a Parquet partition is checked by the uncompressed size the Parquet file's footer records, plus 8
+  bytes per value. A compressed file can be much smaller than the columns it becomes.
 - Statements checked at the same moment are each checked against the same measure, so together they can pass the
   limit by their own sizes. The limit bounds the data root to within the statements running at once.
 - A commit already answered is always applied, whatever the limit and the free space.
@@ -863,7 +867,7 @@ Every limit refuses loudly. cdb never cuts a result short in silence.
 | A table or column name | 127 characters | the statement is refused |
 | Processes on one data root | 1 | `refuse to open store another store holds [root=…]` |
 | Disk the data root takes | `--storage-limit`, none by default | `refuse write, the storage limit is reached [...]` ([§7.6](#76-disk-space)) |
-| Free disk space | the rows twice, the log not yet applied, and 64 MiB | `refuse write, the disk is nearly full [...]` ([§7.6](#76-disk-space)) |
+| Free disk space | what the statement writes (logged rows twice), the log not yet applied, and 64 MiB | `refuse write, the disk is nearly full [...]` ([§7.6](#76-disk-space)) |
 
 A statement that changes data has no deadline: once started, it runs to its end.
 

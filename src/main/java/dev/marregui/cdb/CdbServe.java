@@ -277,13 +277,45 @@ public final class CdbServe {
      * What the command line asked for; {@code pgPort} and {@code queryThreads} are -1 and {@code bind},
      * {@code authDir} and {@code tlsDir} null when not given, {@code logForceMillis} and {@code storageLimitBytes} 0.
      */
-    public record Options(Path root, int port, int pgPort, String bind, long readMaxLagMillis, int queryThreads,
-            long logForceMillis, Path authDir, Path tlsDir, long storageLimitBytes) {
+    public record Options(
+            Path root,
+            int port,
+            int pgPort,
+            String bind,
+            long readMaxLagMillis,
+            int queryThreads,
+            long logForceMillis,
+            Path authDir,
+            Path tlsDir,
+            long storageLimitBytes
+    ) {
+
+        /** The options of a 1.9.0 command line, which had neither {@code --tls-dir} nor {@code --storage-limit}. */
+        public Options(
+                final Path root,
+                final int port,
+                final int pgPort,
+                final String bind,
+                final long readMaxLagMillis,
+                final int queryThreads,
+                final long logForceMillis,
+                final Path authDir
+        ) {
+            this(root, port, pgPort, bind, readMaxLagMillis, queryThreads, logForceMillis, authDir, null, 0L);
+        }
 
         /** The options of a command line without {@code --storage-limit}: no limit. */
-        public Options(final Path root, final int port, final int pgPort, final String bind,
-                final long readMaxLagMillis, final int queryThreads, final long logForceMillis, final Path authDir,
-                final Path tlsDir) {
+        public Options(
+                final Path root,
+                final int port,
+                final int pgPort,
+                final String bind,
+                final long readMaxLagMillis,
+                final int queryThreads,
+                final long logForceMillis,
+                final Path authDir,
+                final Path tlsDir
+        ) {
             this(root, port, pgPort, bind, readMaxLagMillis, queryThreads, logForceMillis, authDir, tlsDir, 0L);
         }
     }

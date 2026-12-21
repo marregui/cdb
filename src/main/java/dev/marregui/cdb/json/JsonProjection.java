@@ -3,7 +3,7 @@ package dev.marregui.cdb.json;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -126,14 +126,14 @@ public final class JsonProjection {
         if (a[Json.whitespace(a, from, to)] != '{') {
             return false;
         }
-        final Map<String, Member> root = new LinkedHashMap<>();
+        final Members root = new Members();
         for (int m = 0, n = mappings.size(); m < n; m++) {
             final Mapping mapping = mappings.get(m);
             final long span = json.find(a, from, to, mapping.from);
             if (span == Json.ABSENT) {
                 continue;
             }
-            Map<String, Member> object = root;
+            Members object = root;
             final int last = mapping.names.length - 1;
             for (int s = 0; s < last; s++) {
                 object = inside(object, mapping, s);
@@ -160,11 +160,11 @@ public final class JsonProjection {
 
     // the members of the object at step s of mapping's destination in object: made when absent, read from a copied
     // object when one is there, and an error naming the mapping that wrote any other value there
-    private Map<String, Member> inside(final Map<String, Member> object, final Mapping mapping, final int s) {
+    private Members inside(final Members object, final Mapping mapping, final int s) {
         final Member member = object.get(mapping.names[s]);
         if (member == null) {
             final Member made = new Member(mapping.quoted[s], -1);
-            made.members = new LinkedHashMap<>();
+            made.members = new Members();
             object.put(mapping.names[s], made);
             return made.members;
         }
@@ -176,9 +176,9 @@ public final class JsonProjection {
                     + mappings.get(member.owner).text + ']', -1);
         }
         // an object a mapping copied: its members, in place, so the mapping adds to them
-        final Map<String, Member> copied = new LinkedHashMap<>();
+        final Members copied = new Members();
         expanded.open(member.text, member.start, member.end);
-        for (int i = 0; expanded.next(); i++) {
+        while (expanded.next()) {
             final int keyStart = expanded.keyStart();
             final int keyEnd = expanded.keyEnd();
             // the name as the document writes it, quotes and escapes included, then the colon
@@ -189,18 +189,18 @@ public final class JsonProjection {
             child.start = expanded.start();
             child.end = expanded.end();
             final String key = text(member.text, keyStart - 1, keyEnd + 1);
-            // a repeated name is kept as written, under a key no path names; a path finds the first, as in the document
-            copied.put(copied.containsKey(key) ? "\0" + i + '\0' + key : key, child);
+            // a repeated name is kept as written; a path finds the first, as in the document
+            copied.add(key, child);
         }
         member.members = copied;
         member.text = null;
         return copied;
     }
 
-    private void write(final Map<String, Member> object) {
+    private void write(final Members object) {
         append((byte) '{');
         boolean first = true;
-        for (final Member member : object.values()) {
+        for (final Member member : object.order) {
             if (!first) {
                 append((byte) ',');
             }
@@ -260,7 +260,7 @@ public final class JsonProjection {
 
         private final byte[] name;
         private final int owner;
-        private Map<String, Member> members;
+        private Members members;
         private byte[] text;
         private int start;
         private int end;
@@ -268,6 +268,36 @@ public final class JsonProjection {
         private Member(final byte[] name, final int owner) {
             this.name = name;
             this.owner = owner;
+        }
+    }
+
+    // an object's members in written order; a name finds its first member, so a repeated name stays out of reach
+    private static final class Members {
+
+        // each name's first member's position in order
+        private final Map<String, Integer> first = new HashMap<>();
+        private final List<Member> order = new ArrayList<>();
+
+        // the first member named name, null when none is
+        private Member get(final String name) {
+            final Integer i = first.get(name);
+            return i == null ? null : order.get(i);
+        }
+
+        // member after the others; a repeated name is kept, the first stays the one a path finds
+        private void add(final String name, final Member member) {
+            first.putIfAbsent(name, order.size());
+            order.add(member);
+        }
+
+        // member in the place of the first named name, or after the others when none is
+        private void put(final String name, final Member member) {
+            final Integer i = first.get(name);
+            if (i == null) {
+                add(name, member);
+            } else {
+                order.set(i, member);
+            }
         }
     }
 }
