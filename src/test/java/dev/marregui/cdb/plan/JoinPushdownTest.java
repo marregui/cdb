@@ -183,8 +183,8 @@ class JoinPushdownTest {
             final Plan scan = left instanceof Plan.Filter(final Plan child, final Bound _) ? child : left;
             assertThat(scan).isInstanceOfSatisfying(Plan.Scan.class, leftScan -> {
                 assertThat(leftScan.table()).isEqualTo("a");
-                assertThat(leftScan.fromMicros()).isEqualTo(Times.parse("2026-12-15T01:00:00Z", 0));
-                assertThat(leftScan.toMicros()).isEqualTo(Long.MAX_VALUE);
+                assertThat(leftScan.fromColumnUnit()).isEqualTo(Times.parse("2026-12-15T01:00:00Z", 0));
+                assertThat(leftScan.toColumnUnit()).isEqualTo(Long.MAX_VALUE);
             });
             assertThat(rows(pushed, store)).isEqualTo(expected);
         }
