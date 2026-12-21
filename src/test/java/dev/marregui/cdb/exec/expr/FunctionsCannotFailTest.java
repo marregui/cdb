@@ -34,7 +34,7 @@ class FunctionsCannotFailTest {
             "json_all", "json_filter", "json_array", "json_object",
             "json_object absent on null", "json_member", "split_part",
             "json_contains", "json_remove", "json_scalar",
-            "json_set", "->", "->>",
+            "json_set", "json_project", "->", "->>",
             "datediff", "timestamp_floor", "date_trunc", "rnd_symbol", "rnd_double", "timestamp_sequence");
 
     private static final Path SOURCE = Path.of("src/main/java/dev/marregui/cdb/exec/expr/Functions.java");

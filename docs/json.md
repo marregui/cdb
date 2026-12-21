@@ -404,6 +404,46 @@ UPDATE motor_events SET payload = json_set(payload, '$.checked', true) WHERE pay
 UPDATE motor_events SET payload = json_remove(payload, '$.checked') WHERE json_exists(payload, '$.checked');
 ```
 
+`json_project` builds a new object from parts of a document rather than editing it:
+
+| Expression | Result |
+|---|---|
+| `json_project(doc, from, to)` | A new object holding only the value at `from`, placed at `to` |
+| `json_project(doc, mappings)` | A new object built by the mappings, a JSON array of `{"from": path, "to": path}` objects applied in order |
+
+`from` takes members and array positions, as `json_extract` does (`$.a.b[2].c`). `to` takes object members only, and
+the objects on the way are made. A `from` that names nothing writes nothing, so the member is left out; JSON `null`
+is copied as `null`. When two mappings write the same member, the last one that finds its value wins; a mapping to
+`$.a` after one to `$.a.b` replaces the whole member. A mapping below a member that already holds a value other
+than an object fails, naming both paths: `cannot project below a value [path=$.a.b, under=$.a]`. A path that breaks
+the grammar, a `to` with an array position and a `to` of the whole document fail, naming the path. A SQL `NULL`
+document, a document that is not an object, and `NULL` mappings give `NULL`. Mappings that are not an array of such
+objects, each with a string `from`, a string `to` and nothing else, fail, naming the element. In the first form
+`from` and `to` are constants. A call takes at most 1,024 mappings, destinations at most 256 steps deep, and gives a
+result of at most 16 MiB; past a bound it fails, naming it. Each mapping reads its source from the document's start,
+so a call costs its mappings times its document.
+
+Mappings that differ per source live in a table with one `JSON` column, joined to the documents:
+
+```sql
+CREATE TABLE events (source SYMBOL, id VARCHAR, payload JSON, ts TIMESTAMP) TIMESTAMP(ts) PARTITION BY DAY;
+INSERT INTO events VALUES
+  ('motor', 'motor-7', '{"id":"motor-7","rpm":1800,"temp":71}', '2026-06-01T10:00:00Z'),
+  ('pump', 'pump-1', '{"id":"pump-1","stats":[7,42]}', '2026-06-01T10:00:01Z');
+CREATE TABLE mappings (source SYMBOL, mapping JSON, ts TIMESTAMP) TIMESTAMP(ts) PARTITION BY DAY;
+INSERT INTO mappings VALUES
+  ('motor', '[{"from":"$.id","to":"$.device"},{"from":"$.rpm","to":"$.reading.rpm"}]', '2026-06-01T00:00:00Z'),
+  ('pump', '[{"from":"$.id","to":"$.device"},{"from":"$.stats[1]","to":"$.reading.rpm"}]', '2026-06-01T00:00:00Z');
+
+SELECT e.id, json_project(e.payload, m.mapping) AS reading
+FROM events e JOIN mappings m ON e.source = m.source;
+```
+
+A motor's `{"id":"motor-7","rpm":1800,"temp":71}` becomes `{"device":"motor-7","reading":{"rpm":1800}}`, and a
+pump's `{"id":"pump-1","stats":[7,42]}` becomes `{"device":"pump-1","reading":{"rpm":42}}`. A source with no row in
+`mappings` drops out of the join; write `LEFT JOIN` to keep it, with a `NULL` result. The same call goes in
+`UPDATE … SET payload = json_project(…)` and in `INSERT INTO … SELECT`.
+
 ### 2.6 Compare documents
 
 `=`, `!=`, `<>` and `IN` compare two `JSON` values by value, as PostgreSQL compares `jsonb`. Numbers compare by

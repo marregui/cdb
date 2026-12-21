@@ -1083,6 +1083,7 @@ See [write a document in SQL](json.md#11-sql) for scalar literals and examples.
 | `json_filter(array, x => test)` | the array of the elements that satisfy the test | `json_filter('[1,2]', x => x >= 2)`: `[2]` |
 | `json_contains(j, part)` | whether `j` has every member and element of `part` | `json_contains([1,2], [2])`: `true` |
 | `json_set(j, path, value)`, `json_remove(j, path)` | `j` with the value at `path` set, the missing objects on the way made, or taken out | `json_set({"a":1}, '.b', 2)`: `{"a":1,"b":2}` |
+| `json_project(j, from, to)`, `json_project(j, mappings)` | a new object with the value at `from` placed at `to`, or built by a JSON array of `{"from": path, "to": path}` mappings in order; a missing `from` is left out, the last mapping to a member wins; `NULL` for a `NULL` or non-object `j` ([details](json.md#25-change-a-document)) | `json_project({"a":{"b":1}}, '$.a.b', '$.x.y')`: `{"x":{"y":1}}` |
 | `now()`, `hour`, `date_trunc`, `timestamp_floor`, `dateadd`, `datediff`, `to_str` | time: [section 10.3](#103-time-functions) | |
 | `rnd_double()`, `rnd_symbol(a, b, …)`, `timestamp_sequence(start, step)` | practice data: [section 13.1](#131-show-and-the-catalogue-functions) | |
 

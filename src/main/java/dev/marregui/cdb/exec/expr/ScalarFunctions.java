@@ -79,6 +79,8 @@ public final class ScalarFunctions {
                     (call, now) -> JsonFns.scalar(call.args().getFirst(), now), false, ANY)),
             entry("json_set", fixedRowLocal(JSON,
                     (call, now) -> JsonFns.edit(call.args(), call.function(), now), false, TEXT, TEXT, ANY)),
+            entry("json_project", new Definition(2, 3, ScalarFunctions::jsonProject,
+                    (call, now) -> JsonFns.project(call.args(), now), true, false)),
             // SQL requires zero arguments. The vector factory reads the statement time independently of its arguments.
             entry("now", new Definition(0, Integer.MAX_VALUE, (name, args) -> {
                 if (!args.isEmpty()) {
@@ -178,6 +180,15 @@ public final class ScalarFunctions {
         for (int i = 0; i < args.size(); i += 2) {
             final CdbType key = args.get(i);
             if (!key.isText() || key == JSON) {
+                throw Signatures.mismatch(name, args);
+            }
+        }
+        return JSON;
+    }
+
+    private static CdbType jsonProject(final String name, final List<CdbType> args) {
+        for (final CdbType type : args) {
+            if (!type.isText()) {
                 throw Signatures.mismatch(name, args);
             }
         }

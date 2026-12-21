@@ -20,7 +20,8 @@ class TextOutputReuseTest {
     /// After the first pages of one size, the output's byte array stays the same, and the values are the page's.
     @ParameterizedTest
     @ValueSource(strings = {"upper", "concat", "coalesce", "case", "replace", "substring", "split_part", "json_object",
-            "json_array", "json_scalar", "json_member", "json_set", "json_remove", "json_extract_json", "cast"})
+            "json_array", "json_scalar", "json_member", "json_set", "json_remove", "json_project", "json_extract_json",
+            "cast"})
     void theOutputKeepsItsArray(final String function) {
         final VectorFn fn = Functions.compile(call(function), 0L);
         final Page first = page("a");
@@ -54,6 +55,8 @@ class TextOutputReuseTest {
             case "json_member" -> new Bound.Call(function, List.of(name, text), CdbType.VARCHAR);
             case "json_set" -> new Bound.Call(function, List.of(document, constant("$.z"), one), CdbType.JSON);
             case "json_remove" -> new Bound.Call(function, List.of(document, constant("$.z")), CdbType.JSON);
+            case "json_project" -> new Bound.Call(function, List.of(document, constant("$.v"), constant("$.w")),
+                    CdbType.JSON);
             case "json_extract_json" -> new Bound.Call(function, List.of(document, constant("$.v")), CdbType.JSON);
             case "cast" -> new Bound.Call(function, List.of(document), CdbType.VARCHAR);
             default -> throw new IllegalArgumentException(function);

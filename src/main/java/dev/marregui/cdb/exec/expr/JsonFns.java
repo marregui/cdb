@@ -13,6 +13,7 @@ import dev.marregui.cdb.json.JsonEdit;
 import dev.marregui.cdb.json.JsonEvaluator;
 import dev.marregui.cdb.json.JsonPath;
 import dev.marregui.cdb.json.JsonPredicate;
+import dev.marregui.cdb.json.JsonProjection;
 import dev.marregui.cdb.json.JsonValue;
 import dev.marregui.cdb.plan.Bound;
 
@@ -166,6 +167,50 @@ final class JsonFns {
                             text.toString().getBytes(StandardCharsets.UTF_8));
                 }
                 out.setText(i, edit.bytes(), 0, edit.length());
+            }
+            return out;
+        };
+    }
+
+    /**
+     * {@code json_project(doc, from, to)}, or {@code json_project(doc, mappings)} with the mappings a JSON array per
+     * row: NULL for a NULL or non-object document and for mappings that are NULL or JSON {@code null}.
+     */
+    static VectorFn project(final List<Bound> args, final long nowMicros) {
+        final VectorFn source = Functions.compile(args.getFirst(), nowMicros);
+        final JsonProjection projection = new JsonProjection();
+        final VectorFn mapping;
+        if (args.size() == 3) {
+            projection.add(Functions.constantText(args.get(1), "json_project"),
+                    Functions.constantText(args.get(2), "json_project"));
+            mapping = null;
+        } else {
+            mapping = Functions.compile(args.get(1), nowMicros);
+        }
+        final boolean checked = args.getFirst().type() == CdbType.JSON;
+        final Json json = new Json();
+        final Utf8Span document = new Utf8Span();
+        final Utf8Span mappings = new Utf8Span();
+        final Vector out = Vector.of(CdbType.JSON, Page.CAPACITY);
+        return page -> {
+            final Vector in = source.eval(page);
+            final Vector maps = mapping == null ? null : mapping.eval(page);
+            out.clear();
+            for (int i = 0, n = page.size; i < n; i++) {
+                if (!document.of(in, i) || maps != null && !mappings.of(maps, i)
+                        || !checked && json.invalidAt(document.bytes, document.from, document.to) != Json.VALID) {
+                    out.setNull(i);
+                    continue;
+                }
+                if (maps != null && !projection.map(mappings.bytes, mappings.from, mappings.to)) {
+                    out.setNull(i);
+                    continue;
+                }
+                if (projection.project(document.bytes, document.from, document.to)) {
+                    out.setText(i, projection.bytes(), 0, projection.length());
+                } else {
+                    out.setNull(i);
+                }
             }
             return out;
         };

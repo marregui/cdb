@@ -21,7 +21,7 @@ class ScalarFunctionsFlagsTest {
             "replace", "length", "upper", "lower", "to_str", "json_extract", "json_extract_json", "json_type",
             "json_array_length", "json_array", "json_object", "json_object absent on null", "split_part",
             "json_exists", "json_contains", "json_remove",
-            "json_scalar", "json_set", "now", "dateadd", "datediff",
+            "json_scalar", "json_set", "json_project", "now", "dateadd", "datediff",
             "timestamp_floor", "date_trunc", "hour");
 
     /// The two lists are disjoint and together are exactly the registry's names.
