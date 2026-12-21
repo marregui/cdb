@@ -897,6 +897,23 @@ and shows its log in a menu. Those menus, commands and restart rules are comando
 
 Why one server for the machine: [cdb is the machine's server](adr/0010-cdb-is-the-machine-server.md).
 
+### 10.1 Report on agent run times
+
+In comando, run this query against `local cdb` after it has recorded completed subagent calls. The
+`comando_agent` table records the requested subagent type and its elapsed time in milliseconds.
+The query counts completions with a recorded duration by type over the last seven days. It also shows
+the approximate median and 90th percentile in minutes.
+
+```sql
+SELECT CAST(type AS VARCHAR) AS agent_type, count() AS runs,
+       round(approx_percentile(duration_ms, 0.5, 3) / 60000.0, 1) AS p50_min,
+       round(approx_percentile(duration_ms, 0.9, 3) / 60000.0, 1) AS p90_min
+FROM comando_agent
+WHERE ts > dateadd('d', -7, now()) AND duration_ms IS NOT NULL
+GROUP BY agent_type
+ORDER BY agent_type;
+```
+
 ## Where next
 
 - [The map of the docs](README.md): every page, and which to read first.

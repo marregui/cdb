@@ -42,6 +42,21 @@ class FunctionsTest {
         assertThat(rows(call("cast", CdbType.VARCHAR, X))).containsExactly("1", "2", "3", "4", "5");
     }
 
+    /// At a positive scale, each retained or rounded decimal is returned as its nearest DOUBLE.
+    @Test
+    void roundReturnsTheNearestDoubleAtPositiveScale() {
+        final Vector values = Vector.of(CdbType.DOUBLE, Page.CAPACITY);
+        values.setDouble(0, 17.4);
+        values.setDouble(1, 7.6);
+        values.setDouble(2, 17.36);
+        final Page page = new Page(new Vector[] {values}, 3);
+        final Vector out = Functions.compile(call("round", CdbType.DOUBLE, col(0, CdbType.DOUBLE), lit(1)),
+                NOW_MICROS).eval(page);
+        assertThat(out.getDouble(0)).isEqualTo(17.4);
+        assertThat(out.getDouble(1)).isEqualTo(7.6);
+        assertThat(out.getDouble(2)).isEqualTo(17.4);
+    }
+
     /// A pattern read from a column is compiled per row, and `%` backtracks past an early partial match.
     @Test
     void likeMatchesAPatternFromAColumn() {
