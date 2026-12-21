@@ -2,6 +2,8 @@
 # Usage: tools/backup/smoke.sh
 # Needs Java 25, signed-in gh, shasum, curl and jq. Leaves each run under build/backup-smoke for inspection.
 set -euo pipefail
+# Keep the server in its own job so a stop signal is scoped to this run.
+set -m
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 mkdir -p "$repo/build/backup-smoke"
@@ -15,23 +17,51 @@ gh release download "v$version" -R marregui/cdb -p "$jar" -p SHA256SUMS -D "$wor
 cdb=(java --enable-native-access=ALL-UNNAMED -cp "$work/$jar" dev.marregui.cdb.CdbServe)
 
 server_pid=
+server_root=
 port=
 
 stop_server() {
-    local pid="$server_pid" status=0
+    local pid="$server_pid" status=0 attempt command
     [[ -n "$pid" ]] || return 0
     server_pid=
-    kill -TERM "$pid"
+    if [[ "$(jobs -p %+ 2>/dev/null)" == "$pid" ]]; then
+        command="$(/bin/ps -p "$pid" -o command=)" || command=
+        if [[ "$command" != *"dev.marregui.cdb.CdbServe $server_root "* ]]; then
+            echo "Cannot confirm ownership of cdb process $pid for $server_root." >&2
+            return 1
+        fi
+        # This is the only background job. Job control also checks ownership when sending the signal.
+        kill -TERM %+ 2>/dev/null || :
+        # Allow 12 seconds for cdb's 10-second shutdown hook.
+        for ((attempt=0; attempt<120; attempt++)); do
+            kill -0 %+ 2>/dev/null || break
+            sleep .1
+        done
+        if kill -0 %+ 2>/dev/null; then
+            echo "cdb did not stop for $server_root. See $server_root.log." >&2
+            kill -KILL %+ 2>/dev/null || :
+            return 1
+        fi
+    fi
     wait "$pid" || status=$?
     [[ "$status" == 0 || "$status" == 143 ]]
 }
 
-trap stop_server EXIT
+cleanup() {
+    local status=$?
+    if ! stop_server && [[ "$status" == 0 ]]; then
+        status=1
+    fi
+    exit "$status"
+}
+
+trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
 start_server() {
     local root="$1" log="$1.log" attempt
+    server_root="$root"
     "${cdb[@]}" "$root" 0 --bind 127.0.0.1 --query-threads 0 >"$log" 2>&1 &
     server_pid=$!
     for ((attempt=0; attempt<200; attempt++)); do
@@ -45,7 +75,7 @@ start_server() {
 }
 
 sql() {
-    curl --silent --show-error --fail-with-body --noproxy '*' --max-time 10 \
+    curl --silent --show-error --fail --noproxy '*' --max-time 10 \
         --get --data-urlencode "query=$1" "http://127.0.0.1:$port/exec"
 }
 

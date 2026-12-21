@@ -894,10 +894,10 @@ Why one server for the machine: [cdb is the machine's server](adr/0010-cdb-is-th
 
 ### 10.1 Report on agent run times
 
-In comando, run this query against `local cdb` after it has recorded agent runs. The `comando_agent` table
-records agent run events, with the agent type and elapsed time in milliseconds when the duration is available.
-The query groups the recorded durations by agent type over the last seven days. It shows the run count,
-median and 90th percentile, with durations in minutes.
+In comando, run this query against `local cdb` after it has recorded completed subagent calls. The
+`comando_agent` table records the requested subagent type and its elapsed time in milliseconds.
+The query counts completions with a recorded duration by type over the last seven days. It also shows
+the approximate median and 90th percentile in minutes.
 
 ```sql
 SELECT CAST(type AS VARCHAR) AS agent_type, count() AS runs,
