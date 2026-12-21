@@ -1,20 +1,58 @@
 #!/usr/bin/env bash
-# Usage: tools/backup/smoke.sh
-# Needs Java 25, signed-in gh, shasum, curl and jq. Leaves each run under build/backup-smoke for inspection.
+# Usage: tools/backup/smoke.sh [--nanoseconds <candidate-jar>]
+# Needs Java 25, curl and jq. The release check also needs signed-in gh and shasum.
+# Leaves each run under build/backup-smoke for inspection.
 set -euo pipefail
 # Keep the server in its own job so a stop signal is scoped to this run.
 set -m
 
+case "$#" in
+    0)
+        version=1.9.0
+        build_label="v$version"
+        timestamp_type=TIMESTAMP
+        first='2026-01-01T00:00:00.123456Z'
+        second='2026-01-01T00:00:00.123457Z'
+        third='2026-01-02T00:00:00.987654Z'
+        fourth='2026-01-02T00:00:00.987655Z'
+        ;;
+    2)
+        if [[ "$1" != --nanoseconds || ! -f "$2" || ! -r "$2" ]]; then
+            echo "Usage: $0 [--nanoseconds <readable candidate jar>]" >&2
+            exit 2
+        fi
+        build_label="candidate ($2)"
+        timestamp_type=TIMESTAMP_NS
+        first='2026-01-01T00:00:00.123456001Z'
+        second='2026-01-01T00:00:00.123456999Z'
+        third='2026-01-02T00:00:00.987654321Z'
+        fourth='2026-01-02T00:00:00.987654322Z'
+        ;;
+    *)
+        echo "Usage: $0 [--nanoseconds <readable candidate jar>]" >&2
+        exit 2
+        ;;
+esac
+
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
+if [[ "$repo" == *:* ]]; then
+    echo "The checkout path cannot contain a Java classpath separator." >&2
+    exit 2
+fi
 mkdir -p "$repo/build/backup-smoke"
 work="$(mktemp -d "$repo/build/backup-smoke/run.XXXXXXXX")"
 echo "Backup smoke work directory: $work"
 
-version=1.9.0
-jar="cdb-$version.jar"
-gh release download "v$version" -R marregui/cdb -p "$jar" -p SHA256SUMS -D "$work"
-(cd "$work" && shasum -a 256 -c SHA256SUMS)
-cdb=(java --enable-native-access=ALL-UNNAMED -cp "$work/$jar" dev.marregui.cdb.CdbServe)
+if [[ "$#" == 0 ]]; then
+    jar="$work/cdb-$version.jar"
+    gh release download "v$version" -R marregui/cdb -p "cdb-$version.jar" -p SHA256SUMS -D "$work"
+    (cd "$work" && shasum -a 256 -c SHA256SUMS)
+else
+    # Use one stable classpath entry even if the supplied path contains a Java classpath separator.
+    jar="$work/candidate.jar"
+    cp -- "$2" "$jar"
+fi
+cdb=(java --enable-native-access=ALL-UNNAMED -cp "$jar" dev.marregui.cdb.CdbServe)
 
 server_pid=
 server_root=
@@ -89,24 +127,28 @@ expect_json() {
 }
 
 select_rows='SELECT ts, sensor, reading FROM readings ORDER BY ts'
-expected_rows='{
-  "columns":[{"name":"ts","type":"TIMESTAMP"},{"name":"sensor","type":"SYMBOL"},{"name":"reading","type":"DOUBLE"}],
+expected_rows="$(cat <<EOF
+{
+  "columns":[{"name":"ts","type":"$timestamp_type"},{"name":"sensor","type":"SYMBOL"},{"name":"reading","type":"DOUBLE"}],
   "timestamp":0,
   "dataset":[
-    ["2026-01-01T00:00:00.123456Z","a",1.25],
-    ["2026-01-01T00:00:00.123457Z","a",null],
-    ["2026-01-02T00:00:00.987654Z","b",-2.5]
+    ["$first","a",1.25],
+    ["$second","a",null],
+    ["$third","b",-2.5]
   ],
   "count":3
-}'
+}
+EOF
+)"
 
 start_server "$work/source"
-reply="$(sql 'CREATE TABLE readings (ts TIMESTAMP, sensor SYMBOL, reading DOUBLE) TIMESTAMP(ts) PARTITION BY DAY')"
+reply="$(sql "CREATE TABLE readings (ts $timestamp_type, sensor SYMBOL, reading DOUBLE)
+    TIMESTAMP(ts) PARTITION BY DAY")"
 expect_json '{"ddl":"OK"}' "$reply"
 reply="$(sql "INSERT INTO readings VALUES
-    ('2026-01-01T00:00:00.123456Z', 'a', 1.25),
-    ('2026-01-01T00:00:00.123457Z', 'a', NULL),
-    ('2026-01-02T00:00:00.987654Z', 'b', -2.5)")"
+    ('$first', 'a', 1.25),
+    ('$second', 'a', NULL),
+    ('$third', 'b', -2.5)")"
 expect_json '{"dml":"OK","updated":3}' "$reply"
 reply="$(sql "$select_rows")"
 expect_json "$expected_rows" "$reply" '{columns, timestamp, dataset, count}'
@@ -114,7 +156,7 @@ expect_json "$expected_rows" "$reply" '{columns, timestamp, dataset, count}'
 backup="$work/backup"
 reply="$(sql "BACKUP TO '${backup//\'/\'\'}'")"
 expect_json '{"dml":"OK","updated":1}' "$reply"
-reply="$(sql "INSERT INTO readings VALUES ('2026-01-02T00:00:00.987655Z', 'b', 3)")"
+reply="$(sql "INSERT INTO readings VALUES ('$fourth', 'b', 3)")"
 expect_json '{"dml":"OK","updated":1}' "$reply"
 stop_server
 
@@ -124,4 +166,4 @@ reply="$(sql "$select_rows")"
 expect_json "$expected_rows" "$reply" '{columns, timestamp, dataset, count}'
 stop_server
 
-echo "cdb v$version backup/restore passed. Restored exactly three rows at microsecond precision."
+echo "cdb $build_label backup/restore passed. Restored exactly three $timestamp_type rows."

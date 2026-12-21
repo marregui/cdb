@@ -50,6 +50,8 @@ Run [`tools/backup/smoke.sh`](../tools/backup/smoke.sh) to check backup and rest
 It verifies the jar's checksum, takes a backup, writes another row, and restores the backup into a fresh root.
 The restored table must contain exactly the three rows from the backup, with their microsecond timestamps.
 The script needs Java 25, signed-in `gh`, `shasum`, `curl` and `jq`. It leaves each run under `build/backup-smoke`.
+To check a local runnable jar, pass `--nanoseconds <jar>`. This run keeps all nine timestamp digits, including
+two rows within the same microsecond. It uses the supplied jar directly and needs only Java 25, `curl` and `jq`.
 
 The [Dockerfile](../Dockerfile) builds an image from the checkout: `./gradlew shadowJar` in Temurin 25's JDK image, a
 Java runtime cut by `jlink` to the modules `jdeps` finds in the jar, and Google's distroless `base-debian12` as user
