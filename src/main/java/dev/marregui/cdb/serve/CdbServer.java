@@ -3,6 +3,8 @@ package dev.marregui.cdb.serve;
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpsConfigurator;
+import com.sun.net.httpserver.HttpsServer;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -29,6 +31,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.net.ssl.SSLContext;
 
 import org.jetbrains.annotations.TestOnly;
 
@@ -126,7 +129,17 @@ public final class CdbServer implements AutoCloseable {
 
     /** Serves {@code cdb} on {@code address} until {@link #close()}, to a client with one of {@code secrets}. */
     public static CdbServer start(final Cdb cdb, final InetSocketAddress address, final Secrets secrets) {
-        return start(new CdbBackend(cdb), address, secrets, Bounds.DEFAULT);
+        return start(new CdbBackend(cdb), address, secrets, Bounds.DEFAULT, null);
+    }
+
+    /**
+     * Serves {@code cdb} on {@code address} until {@link #close()}, to a client with one of {@code secrets}, over HTTPS
+     * with {@code tls}'s identity; {@code tls} null serves plain HTTP. A plain request to an HTTPS port fails its
+     * handshake.
+     */
+    public static CdbServer start(final Cdb cdb, final InetSocketAddress address, final Secrets secrets,
+            final SSLContext tls) {
+        return start(new CdbBackend(cdb), address, secrets, Bounds.DEFAULT, tls);
     }
 
     /**
@@ -189,12 +202,18 @@ public final class CdbServer implements AutoCloseable {
     }
 
     static CdbServer start(final Backend backend, final InetSocketAddress address) {
-        return start(backend, address, null, Bounds.DEFAULT);
+        return start(backend, address, null, Bounds.DEFAULT, null);
     }
 
     /** Serves {@code backend} to a client with one of {@code secrets} (any client when null) within {@code bounds}. */
     static CdbServer start(final Backend backend, final InetSocketAddress address, final Secrets secrets,
             final Bounds bounds) {
+        return start(backend, address, secrets, bounds, null);
+    }
+
+    // over HTTPS when tls is not null
+    private static CdbServer start(final Backend backend, final InetSocketAddress address, final Secrets secrets,
+            final Bounds bounds, final SSLContext tls) {
         final CommitQueue commits = new CommitQueue(backend::appender);
         final BodyBuffers bodies = new BodyBuffers();
         // fair, so a large body waiting for its share is not passed over by smaller ones until its wait runs out
@@ -202,7 +221,13 @@ public final class CdbServer implements AutoCloseable {
         HttpServer server = null;
         Admission admission = null;
         try {
-            server = HttpServer.create(address, 0);
+            if (tls == null) {
+                server = HttpServer.create(address, 0);
+            } else {
+                final HttpsServer https = HttpsServer.create(address, 0);
+                https.setHttpsConfigurator(new HttpsConfigurator(tls));
+                server = https;
+            }
             final InetSocketAddress bound = server.getAddress();
             final Admission requests = new Admission(bound.getPort());
             admission = requests;

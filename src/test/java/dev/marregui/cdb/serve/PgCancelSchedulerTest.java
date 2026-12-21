@@ -99,7 +99,7 @@ class PgCancelSchedulerTest {
                     null, (id, secret) -> {
                         cancelled.add(id);
                         cancelled.add(secret);
-                    }, null);
+                    }, null, null);
             assertThat(session.startup(true)).isFalse();
         }
         assertThat(answer.toByteArray()).containsExactly((byte) 'N');

@@ -1,9 +1,11 @@
 package dev.marregui.cdb.serve;
 
+import java.io.BufferedInputStream;
 import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.lang.System.Logger.Level;
+import java.net.Socket;
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -65,6 +67,8 @@ final class PgSession {
     private static final String QUERY_CANCELED = "57014";
     /** PostgreSQL's {@code invalid_password}. */
     private static final String INVALID_PASSWORD = "28P01";
+    /** PostgreSQL's {@code invalid_authorization_specification}: a startup without TLS where TLS is required. */
+    private static final String INVALID_AUTHORIZATION = "28000";
     /** PostgreSQL's {@code insufficient_privilege}: a change asked with the read-only secret. */
     private static final String INSUFFICIENT_PRIVILEGE = "42501";
     /** PostgreSQL's {@code program_limit_exceeded}: a result over the row limit. */
@@ -76,9 +80,14 @@ final class PgSession {
     private final Cancels cancels;
     private final Cdb cdb;
     private final Deadlines deadlines;
-    private final DataInputStream in;
-    private final PgOutput out;
     private final Policy policy;
+    // null: TLS is not offered; else it secures the connection once, and a startup without it is refused
+    private final Upgrade upgrade;
+    // the connection's streams, replaced once by the TLS ones when the client asks for TLS; the session's thread only
+    private DataInputStream in;
+    private PgOutput out;
+    // whether the streams are the TLS ones, set by the startup on the session's thread
+    private boolean secured;
     private final Map<String, Portal> portals = new HashMap<>();
     private final int processId;
     private final int secretKey;
@@ -103,7 +112,8 @@ final class PgSession {
             final int secretKey,
             final Policy policy,
             final Cancels cancels,
-            final Deadlines deadlines) {
+            final Deadlines deadlines,
+            final Upgrade upgrade) {
         this.cdb = cdb;
         this.in = in;
         this.out = out;
@@ -112,6 +122,7 @@ final class PgSession {
         this.policy = policy;
         this.cancels = cancels;
         this.deadlines = deadlines;
+        this.upgrade = upgrade;
     }
 
     /** Cancels the statement this session runs when {@code key} is its secret key; from any thread. */
@@ -161,7 +172,10 @@ final class PgSession {
     /**
      * Reads the startup packet and greets the client: true when the session goes on to {@link #run()}, false when
      * it ends here (a cancel request, a refused packet). At capacity, {@code cancelOnly} accepts a cancel request
-     * and replies {@code N} to SSL or GSSENC negotiation. Any other startup packet ends the connection.
+     * and SSL or GSSENC negotiation only. GSSENC is refused ({@code N}); SSL is accepted ({@code S}) and the
+     * connection secured when the server offers TLS, else refused. With TLS offered, a startup that did not secure
+     * the connection first is refused; a cancel request is served either way. Any other startup packet ends the
+     * connection.
      */
     boolean startup(final boolean cancelOnly) throws IOException {
         while (true) {
@@ -187,7 +201,22 @@ final class PgSession {
             }
             final ByteBuffer body = ByteBuffer.wrap(read(length - STARTUP_HEADER_BYTES));
             switch (code) {
-                case SSL_REQUEST, GSSENC_REQUEST -> {
+                case SSL_REQUEST -> {
+                    if (upgrade == null || secured) {
+                        out.int8('N').flush();
+                    } else if (in.available() > 0) {
+                        // bytes sent before the handshake would be read as if they came over TLS
+                        fatal(PROTOCOL_VIOLATION, "refuse data after SSL request [bytes=" + in.available() + ']');
+                        return false;
+                    } else {
+                        out.int8('S').flush();
+                        final Socket socket = upgrade.secure();
+                        in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
+                        out = new PgOutput(socket.getOutputStream());
+                        secured = true;
+                    }
+                }
+                case GSSENC_REQUEST -> {
                     out.int8('N').flush();
                 }
                 case CANCEL_REQUEST -> {
@@ -197,6 +226,10 @@ final class PgSession {
                     return false;
                 }
                 case PROTOCOL_3 -> {
+                    if (upgrade != null && !secured) {
+                        fatal(INVALID_AUTHORIZATION, "refuse connection without TLS [sslmode=require]");
+                        return false;
+                    }
                     final Map<String, String> parameters = parameters(body);
                     if (!authenticate(parameters.get("user"))) {
                         return false;
@@ -734,6 +767,14 @@ final class PgSession {
 
         /** Cancels the statement of the session {@code processId} when {@code secretKey} is its key. */
         void cancel(int processId, int secretKey);
+    }
+
+    /** How a connection is secured: the server, which holds the TLS identity and the connection's socket. */
+    @FunctionalInterface
+    interface Upgrade {
+
+        /** The connection's socket with its TLS handshake done, as a server; an IOException ends the connection. */
+        Socket secure() throws IOException;
     }
 
     /** Where a statement's deadline is kept: the server, which owns the threads that time it. */

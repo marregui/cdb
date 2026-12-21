@@ -279,7 +279,10 @@ doors:
 [cdb §9](../cdb.md#9-limits). `PgServer` gives a new connection 10 s to finish its startup. At capacity, up to four
 more connections may send a cancel request within one second each, including any preceding SSL or GSSENC negotiation. With
 `--auth-dir`, `Secrets` reads two files there, `secret` and `secret.readonly`; `Role` is `OWNER`, `READ_ONLY` or
-`NONE`. `Access` lets a read-only caller run queries, `SHOW` and `EXPLAIN` only. Ports, flags and the folder
+`NONE`. `Access` lets a read-only caller run queries, `SHOW` and `EXPLAIN` only. With `--tls-dir`, `Tls` reads a
+PKCS12 keystore into one `SSLContext`: `CdbServer` runs the JDK's `HttpsServer` instead of `HttpServer`, and
+`PgSession` answers an SSL request with `S` and continues on the socket `PgServer` layers TLS over, refusing a startup
+that did not secure its connection and any bytes sent between the SSL request and the handshake. Ports, flags and the folder
 layout are in [cdb](../cdb.md). The reasons are in [ADR 0012](../adr/0012-cdb-destructive-sql-explain-and-access.md).
 
 ## 7. Dependencies allowed

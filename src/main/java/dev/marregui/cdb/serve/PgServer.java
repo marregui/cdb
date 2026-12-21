@@ -23,6 +23,8 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocket;
 
 import org.jetbrains.annotations.TestOnly;
 
@@ -85,6 +87,8 @@ public final class PgServer implements AutoCloseable {
     private final AtomicInteger sessions = new AtomicInteger();
     private final ServerSocket socket;
     private final int startupTimeoutMillis;
+    // the TLS identity a client may secure its connection with, which every startup must then do; null: no TLS
+    private final SSLContext tls;
     // Consecutive thread allocation failures, counted only by the listener.
     private long failedAdmissions;
     // Written by close, read by the listener, connection admission and statement deadline registration.
@@ -96,8 +100,10 @@ public final class PgServer implements AutoCloseable {
             final int startupTimeoutMillis,
             final int idleTimeoutMillis,
             final PgSession.Policy policy,
-            final ThreadFactory connectionFactory) {
+            final ThreadFactory connectionFactory,
+            final SSLContext tls) {
         this.cdb = cdb;
+        this.tls = tls;
         this.socket = socket;
         this.port = socket.getLocalPort();
         this.startupTimeoutMillis = startupTimeoutMillis;
@@ -125,8 +131,18 @@ public final class PgServer implements AutoCloseable {
      * {@code secrets}; {@code secrets} null serves any client, as the owner.
      */
     public static PgServer start(final Cdb cdb, final InetSocketAddress address, final Secrets secrets) {
+        return start(cdb, address, secrets, null);
+    }
+
+    /**
+     * Serves {@code cdb} on {@code address} until {@link #close()}, to a client whose password is one of
+     * {@code secrets}, over TLS with {@code tls}'s identity: a client must ask for TLS ({@code sslmode=require}) before
+     * its startup. {@code tls} null serves without TLS.
+     */
+    public static PgServer start(final Cdb cdb, final InetSocketAddress address, final Secrets secrets,
+            final SSLContext tls) {
         return start(cdb, address, secrets, STARTUP_TIMEOUT_MILLIS, IDLE_TIMEOUT_MILLIS,
-                Limits.QUERY_DEADLINE_MILLIS, Limits.MAX_ROWS);
+                Limits.QUERY_DEADLINE_MILLIS, Limits.MAX_ROWS, tls);
     }
 
     // the timeouts and the bounds are the tests' to shorten
@@ -138,6 +154,18 @@ public final class PgServer implements AutoCloseable {
             final int idleTimeoutMillis,
             final long deadlineMillis,
             final int maxRows) {
+        return start(cdb, address, secrets, startupTimeoutMillis, idleTimeoutMillis, deadlineMillis, maxRows, null);
+    }
+
+    private static PgServer start(
+            final Cdb cdb,
+            final InetSocketAddress address,
+            final Secrets secrets,
+            final int startupTimeoutMillis,
+            final int idleTimeoutMillis,
+            final long deadlineMillis,
+            final int maxRows,
+            final SSLContext tls) {
         final ServerSocket socket;
         try {
             socket = new ServerSocket();
@@ -151,7 +179,8 @@ public final class PgServer implements AutoCloseable {
         } catch (final IOException e) {
             throw new CdbException("could not serve cdb over pg wire [address=" + address + ']', e);
         }
-        return startBound(cdb, socket, secrets, startupTimeoutMillis, idleTimeoutMillis, deadlineMillis, maxRows, null);
+        return startBound(cdb, socket, secrets, startupTimeoutMillis, idleTimeoutMillis, deadlineMillis, maxRows, null,
+                tls);
     }
 
     /** Takes ownership of a bound socket and lets tests control connection thread creation. */
@@ -161,7 +190,7 @@ public final class PgServer implements AutoCloseable {
             final ServerSocket socket,
             final ThreadFactory connectionFactory) {
         return startBound(cdb, socket, null, STARTUP_TIMEOUT_MILLIS, IDLE_TIMEOUT_MILLIS, Limits.QUERY_DEADLINE_MILLIS,
-                Limits.MAX_ROWS, connectionFactory);
+                Limits.MAX_ROWS, connectionFactory, null);
     }
 
     private static PgServer startBound(
@@ -172,11 +201,13 @@ public final class PgServer implements AutoCloseable {
             final int idleTimeoutMillis,
             final long deadlineMillis,
             final int maxRows,
-            final ThreadFactory connectionFactory) {
+            final ThreadFactory connectionFactory,
+            final SSLContext tls) {
         final PgServer server;
         try {
             final PgSession.Policy policy = new PgSession.Policy(secrets, deadlineMillis, maxRows);
-            server = new PgServer(cdb, socket, startupTimeoutMillis, idleTimeoutMillis, policy, connectionFactory);
+            server = new PgServer(cdb, socket, startupTimeoutMillis, idleTimeoutMillis, policy, connectionFactory,
+                    tls);
         } catch (final RuntimeException | Error e) {
             closeListener(socket);
             throw e;
@@ -342,7 +373,8 @@ public final class PgServer implements AutoCloseable {
             connection.setSoTimeout(timeoutMillis);
             final DataInputStream in = new DataInputStream(new BufferedInputStream(connection.getInputStream()));
             final PgSession session = new PgSession(cdb, in, new PgOutput(connection.getOutputStream()), id,
-                    cancelOnly ? 0 : keys.nextInt(), policy, this::cancel, this::watch);
+                    cancelOnly ? 0 : keys.nextInt(), policy, this::cancel, this::watch,
+                    tls == null ? null : () -> secure(connection));
             final Runnable started = startupDeadline(connection, id, timeoutMillis);
             final boolean isStarted;
             try {
@@ -367,6 +399,15 @@ public final class PgServer implements AutoCloseable {
         } catch (final IOException e) {
             LOG.log(Level.DEBUG, () -> "pg connection failed [session=" + id + ']', e);
         }
+    }
+
+    // the connection as a TLS server socket over it, its handshake done within the socket's timeout; closing either
+    // closes both, and the shutdown sweep closes the plain one
+    private SSLSocket secure(final Socket connection) throws IOException {
+        final SSLSocket secured = (SSLSocket) tls.getSocketFactory().createSocket(connection, null, true);
+        secured.setUseClientMode(false);
+        secured.startHandshake();
+        return secured;
     }
 
     // a cancel request's connection names the session to cancel; an unknown process id or a wrong key does nothing,

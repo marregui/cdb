@@ -46,7 +46,8 @@ another process already holds a port, choose free ones. The jar listens on `127.
 runs the same server on `/data/db` with ports `9000` and `8812` inside the container, which `-p` maps to `9100` and
 `8813` on `127.0.0.1`; arguments after the image name are added to its options, and `docker stop cdb` stops it. Both
 keep the secrets in `cdb-data/auth`: on its first start cdb writes the owner secret to `secret` and the reader secret
-to `secret.readonly`, and every client must present one. From another shell, write a row and read it back:
+to `secret.readonly`, and every client must present one. For clients on another machine, add TLS with `--tls-dir`
+([cdb §4.1](docs/cdb.md#41-tls)). From another shell, write a row and read it back:
 
 ```sh
 SECRET="$(cat cdb-data/auth/secret)"

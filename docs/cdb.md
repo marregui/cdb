@@ -57,7 +57,8 @@ docker run -d --name cdb --user "$(id -u):$(id -g)" -p 127.0.0.1:9000:9000 -p 12
 
 The owner secret is then in `cdb-data/auth/secret`. Arguments after the image name are added to the server's
 options ([§2.2](#22-a-server-of-your-own)), such as `--query-threads 4`; `--auth-dir` is always set, as
-`CdbServe` refuses a non-loopback address without it.
+`CdbServe` refuses a non-loopback address without it. So is `--tls-dir /data/tls`: a keystore put in
+`cdb-data/tls` turns TLS on at the next start ([§4.1](#41-tls)).
 
 ### 2.2 A server of your own
 
@@ -71,7 +72,7 @@ java --enable-native-access=ALL-UNNAMED -cp cdb-<version>.jar dev.marregui.cdb.C
 It creates the folder when it is missing, and prints one line when it is ready:
 
 ```text
-cdb serving [root=/Users/you/data/lab, address=127.0.0.1, port=9000, pgPort=8812, auth=true]
+cdb serving [root=/Users/you/data/lab, address=127.0.0.1, port=9000, pgPort=8812, auth=true, tls=false]
 ```
 
 The examples on this page use ports `9000` and `8812`. When another process already holds one of them, such as
@@ -83,6 +84,7 @@ comando's machine cdb ([§10](#10-cdb-inside-comando)), choose free ports and us
 | `--pg-port N` | adds the PostgreSQL wire on port `N` | no PostgreSQL wire |
 | `--bind ADDR` | the address both listeners bind | `127.0.0.1` |
 | `--auth-dir DIR` | the folder that holds the two secrets ([§4](#4-access-two-secrets)) | none: every client is the owner |
+| `--tls-dir DIR` | the folder of the TLS identity; with a keystore in it, both doors require TLS ([§4.1](#41-tls)) | none: plain |
 | `--log-force-ms N` | how long an answered write may wait for the disk ([§6](#6-how-a-write-becomes-durable)) | `0`: never |
 | `--read-max-lag-ms N` | how stale a read may be ([§6](#6-how-a-write-becomes-durable)) | `0`: never |
 | `--query-threads N` | workers that run parts of a query in parallel; `0` runs each query on its caller's thread | cores − 1 |
@@ -420,6 +422,37 @@ Without `--auth-dir`, cdb serves every client as the owner. That suits a test on
 
 Why two secrets and not accounts:
 [destructive SQL, EXPLAIN and access](adr/0012-cdb-destructive-sql-explain-and-access.md).
+
+### 4.1 TLS
+
+A secret sent over plain HTTP or the plain PostgreSQL wire can be read by anyone on the network path. For clients on
+another machine, give cdb a TLS identity: `--tls-dir <folder>`, a folder holding `keystore.p12`, a PKCS12 keystore with
+one private key and its certificate chain, and `keystore.password`, the keystore's password as text. When the folder
+holds a keystore:
+
+| Door | With TLS | A client without TLS |
+|---|---|---|
+| HTTP | served as HTTPS only, on the same port | its request fails the handshake |
+| PostgreSQL wire | the client asks for TLS (`sslmode=require`, `verify-ca` or `verify-full`) | refused with SQLSTATE `28000` |
+
+A folder without a keystore serves plain, as without the option, and the start line says which: `tls=true` or
+`tls=false`. A keystore without its password, or with a wrong one, stops the start, naming the file. TLS does not
+replace the secrets: `--auth-dir` is still what admits a client. cdb asks no client for a certificate. A cancel
+request (pgjdbc's query timeout, `Statement.cancel`) is taken with or without TLS, as PostgreSQL takes it.
+
+To make a self-signed identity for a server known by its address, with the JDK's `keytool`:
+
+```sh
+mkdir -p cdb-tls && printf '%s\n' "$(openssl rand -hex 16)" > cdb-tls/keystore.password
+keytool -genkeypair -alias cdb -keyalg EC -groupname secp256r1 -dname CN=cdb -ext SAN=ip:192.0.2.10,dns:cdb.lan \
+  -validity 365 -storetype PKCS12 -keystore cdb-tls/keystore.p12 -storepass "$(cat cdb-tls/keystore.password)"
+keytool -exportcert -rfc -alias cdb -keystore cdb-tls/keystore.p12 -storepass "$(cat cdb-tls/keystore.password)" \
+  > cdb.pem
+```
+
+Give the clients `cdb.pem` to trust: `curl --cacert cdb.pem https://…`, and pgjdbc
+`?sslmode=verify-full&sslrootcert=cdb.pem`. The Docker image reads its identity from `/data/tls`
+([§2.1](#21-get-cdb)): put the two files there and restart the container.
 
 ## 5. How data is stored
 

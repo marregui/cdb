@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import javax.net.ssl.SSLContext;
 
 import dev.marregui.cdb.exec.BackupRunner;
 import dev.marregui.cdb.exec.QueryPool;
@@ -18,6 +19,7 @@ import dev.marregui.cdb.plan.Plan;
 import dev.marregui.cdb.serve.CdbServer;
 import dev.marregui.cdb.serve.PgServer;
 import dev.marregui.cdb.serve.Secrets;
+import dev.marregui.cdb.serve.Tls;
 import dev.marregui.cdb.store.ParquetPartition;
 import dev.marregui.cdb.store.Store;
 import dev.marregui.cdb.store.StoreOptions;
@@ -32,7 +34,9 @@ import dev.marregui.cdb.store.StoreOptions;
  * the most a table log's written records wait for their force (0 by default: each commit is forced before it is
  * answered; see {@link StoreOptions}), and {@code --auth-dir DIR}, the folder of the secrets both servers ask their
  * clients for ({@link Secrets}; none by default: every client is served). An address other than a loopback one is
- * refused without {@code --auth-dir}: the process exits with status 2 before it opens anything.
+ * refused without {@code --auth-dir}: the process exits with status 2 before it opens anything. {@code --tls-dir DIR}
+ * names the folder of the TLS identity ({@link Tls}): when it holds a keystore, HTTP is served as HTTPS only and the
+ * PostgreSQL wire requires TLS; without one, both serve plain, as without the option.
  *
  * <p>{@code --restore <backup> <root>} instead restores a backup ({@code BACKUP TO}) into a data root that is absent or
  * an empty folder, then exits; it starts no server ({@link #restore}).
@@ -43,7 +47,7 @@ public final class CdbServe {
     private static final long CLOSE_WAIT_SECONDS = 10;
     private static final String USAGE = "<root> <port> [--pg-port <port>] [--bind <address>]"
             + " [--read-max-lag-ms <millis>] [--query-threads <threads>] [--log-force-ms <millis>]"
-            + " [--auth-dir <folder>]";
+            + " [--auth-dir <folder>] [--tls-dir <folder>]";
     private static final String RESTORE = "--restore";
     private static final String RESTORE_USAGE = RESTORE + " <backup> <root>";
     /** The exit status of a command line refused before anything is opened. */
@@ -81,6 +85,7 @@ public final class CdbServe {
         }
         CdbServer.applyJdkLimits();
         final Secrets secrets = options.authDir() == null ? null : Secrets.load(options.authDir());
+        final SSLContext tls = Tls.load(options.tlsDir());
         final CountDownLatch stopped = new CountDownLatch(1);
         final CountDownLatch closed = new CountDownLatch(1);
         // the JVM owns shutdown-hook threads; this one releases main, then holds the exit until main has closed
@@ -93,12 +98,13 @@ public final class CdbServe {
             }
         }, "cdb-serve-shutdown"));
         try (final Cdb cdb = open(options);
-             final CdbServer server = CdbServer.start(cdb, new InetSocketAddress(address, options.port()), secrets);
+             final CdbServer server = CdbServer.start(cdb, new InetSocketAddress(address, options.port()), secrets,
+                     tls);
              final PgServer pg = options.pgPort() < 0
-                     ? null : PgServer.start(cdb, new InetSocketAddress(address, options.pgPort()), secrets)) {
+                     ? null : PgServer.start(cdb, new InetSocketAddress(address, options.pgPort()), secrets, tls)) {
             System.out.println("cdb serving [root=" + options.root() + ", address=" + address.getHostAddress()
                     + ", port=" + server.port() + (pg == null ? "" : ", pgPort=" + pg.port()) + ", auth="
-                    + (secrets != null) + ']');
+                    + (secrets != null) + ", tls=" + (tls != null) + ']');
             stopped.await();
         } finally {
             closed.countDown();
@@ -116,6 +122,7 @@ public final class CdbServe {
         int queryThreads = -1;
         long logForceMillis = 0L;
         Path authDir = null;
+        Path tlsDir = null;
         final List<String> positional = new ArrayList<>();
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
@@ -127,6 +134,7 @@ public final class CdbServe {
                 case "--log-force-ms" -> logForceMillis = notNegative("--log-force-ms",
                         Long.parseLong(value(args, i++)));
                 case "--auth-dir" -> authDir = Path.of(value(args, i++));
+                case "--tls-dir" -> tlsDir = Path.of(value(args, i++));
                 default -> positional.add(args[i]);
             }
         }
@@ -137,7 +145,7 @@ public final class CdbServe {
             throw new IllegalArgumentException("refuse negative read lag [millis=" + readMaxLagMillis + ']');
         }
         return new Options(Path.of(positional.get(0)), Integer.parseInt(positional.get(1)), pgPort, bind,
-                readMaxLagMillis, queryThreads, logForceMillis, authDir);
+                readMaxLagMillis, queryThreads, logForceMillis, authDir, tlsDir);
     }
 
     /**
@@ -234,10 +242,10 @@ public final class CdbServe {
     }
 
     /**
-     * What the command line asked for; {@code pgPort} and {@code queryThreads} are -1 and {@code bind} and
-     * {@code authDir} null when not given, {@code logForceMillis} 0.
+     * What the command line asked for; {@code pgPort} and {@code queryThreads} are -1 and {@code bind},
+     * {@code authDir} and {@code tlsDir} null when not given, {@code logForceMillis} 0.
      */
     public record Options(Path root, int port, int pgPort, String bind, long readMaxLagMillis, int queryThreads,
-            long logForceMillis, Path authDir) {
+            long logForceMillis, Path authDir, Path tlsDir) {
     }
 }

@@ -23,3 +23,4 @@ record takes the next number.
 | [0014](0014-cdb-json-type.md) | 2026-11-21 | cdb has a JSON type: checked when written, stored as VARCHAR, read in place |
 | [0015](0015-cdb-detached-parquet.md) | 2026-12-16 | cdb can keep a detached partition as one Parquet file, written by Apache Parquet Java inside the runnable jar |
 | [0016](0016-cdb-shares-unchanged-column-files.md) | 2026-12-20 | cdb shares unchanged column files between partition versions: UPDATE, DELETE, DROP and RENAME COLUMN write only what changes |
+| [0017](0017-cdb-tls.md) | 2026-12-21 | cdb serves TLS on HTTP and the PostgreSQL wire from one PKCS12 keystore folder; plain clients refused |

@@ -39,7 +39,8 @@ class CdbServerAccessTest {
 
     /// A launched server answers in a second on loopback; thirty only bound a hung one.
     private static final long LAUNCH_SECONDS = 30;
-    private static final Pattern SERVING = Pattern.compile("cdb serving \\[.*, port=(\\d+), auth=(true|false)]");
+    private static final Pattern SERVING = Pattern.compile(
+            "cdb serving \\[.*, port=(\\d+), auth=(true|false), tls=false]");
 
     @TempDir
     private Path root;
