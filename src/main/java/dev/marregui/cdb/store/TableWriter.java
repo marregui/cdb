@@ -80,6 +80,17 @@ public interface TableWriter extends AutoCloseable {
     void dropPartitions(long fromMicros, long toMicros);
 
     /**
+     * Marks the next commit's truncate or partition drops, and the rows appended after them, as a DELETE: the rows are
+     * rows the table held, without those removed, so the commit frees space and the storage check passes it, as it
+     * passes a commit that only drops. Without the mark, such a commit is checked by the rows it appends. No effect on
+     * a commit without a truncate or a drop; cleared once a commit succeeds, by a partition membership change or an
+     * import called with nothing pending, whatever its outcome, and by the rollback, so a failed commit
+     * keeps it for its retry. Correct as a default for a store with no storage check.
+     */
+    default void markDelete() {
+    }
+
+    /**
      * Drops, at the next commit, the committed partition starting at {@code lowerBound} and the pending rows that fall
      * in it, as {@link #dropPartitions} over that partition's range: the rows appended after the call stay.
      */

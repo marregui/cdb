@@ -9,6 +9,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -18,6 +19,8 @@ import org.apache.parquet.ParquetReadOptions;
 import org.apache.parquet.column.ColumnDescriptor;
 import org.apache.parquet.column.ColumnReader;
 import org.apache.parquet.column.ColumnWriter;
+import org.apache.parquet.column.Encoding;
+import org.apache.parquet.column.EncodingStats;
 import org.apache.parquet.column.ParquetProperties;
 import org.apache.parquet.column.impl.ColumnReadStoreImpl;
 import org.apache.parquet.column.impl.ColumnWriteStoreV1;
@@ -30,6 +33,7 @@ import org.apache.parquet.hadoop.ColumnChunkPageWriteStore;
 import org.apache.parquet.hadoop.ParquetFileReader;
 import org.apache.parquet.hadoop.ParquetFileWriter;
 import org.apache.parquet.hadoop.metadata.BlockMetaData;
+import org.apache.parquet.hadoop.metadata.ColumnChunkMetaData;
 import org.apache.parquet.hadoop.metadata.CompressionCodecName;
 import org.apache.parquet.io.LocalInputFile;
 import org.apache.parquet.io.LocalOutputFile;
@@ -130,21 +134,94 @@ final class ParquetPartitionCodec {
     }
 
     /**
-     * The uncompressed size of {@code file}'s column chunks, as its footer records them per row group: the values
-     * decoded for a file this codec wrote, which dictionary-encodes only SYMBOL columns; for a chunk another writer
-     * dictionary-encoded, the dictionary and its indices, which can be far below the values.
+     * The bytes {@code file}'s values take decoded. A column whose chunks are all plain pages, or are not text, counts
+     * their uncompressed sizes as the footer records them. A text column with another encoding in any chunk (a
+     * dictionary, which this codec writes for SYMBOL alone, or delta strings) is read, and its values' UTF-8 bytes
+     * summed: its footer records the encoded form, which can be far below them. A SYMBOL's dictionary is what its
+     * table keeps, once, so a SYMBOL column of dictionary pages counts by its footer too.
      */
     static long decodedBytes(final Path file) throws IOException {
-        final ParquetReadOptions options = ParquetReadOptions.builder(new PlainParquetConfiguration()).build();
+        final ParquetReadOptions options = ParquetReadOptions.builder(new PlainParquetConfiguration())
+                .withMaxAllocationInBytes(PAGE_BYTES)
+                .build();
         try (ParquetFileReader reader = ParquetFileReader.open(new LocalInputFile(file), options)) {
-            long bytes = 0L;
-            for (final BlockMetaData block : reader.getFooter().getBlocks()) {
-                bytes += block.getTotalByteSize();
+            final MessageType schema = reader.getFileMetaData().getSchema();
+            final Map<String, String> metadata = reader.getFileMetaData().getKeyValueMetaData();
+            final List<BlockMetaData> blocks = reader.getFooter().getBlocks();
+            final boolean[] read = new boolean[schema.getColumns().size()];
+            for (final BlockMetaData block : blocks) {
+                final List<ColumnChunkMetaData> chunks = block.getColumns();
+                for (int c = 0; c < read.length; c++) {
+                    final boolean symbol = CdbType.SYMBOL.name().equals(metadata.get(COLUMN_TYPE + c));
+                    read[c] |= !sizedByFooter(chunks.get(c), symbol);
+                }
             }
-            return bytes;
+            long bytes = 0L;
+            for (final BlockMetaData block : blocks) {
+                final List<ColumnChunkMetaData> chunks = block.getColumns();
+                for (int c = 0; c < read.length; c++) {
+                    if (!read[c]) {
+                        bytes += chunks.get(c).getTotalUncompressedSize();
+                    }
+                }
+            }
+            return bytes + valueBytes(reader, schema, read);
         } catch (final RuntimeException failure) {
-            throw new IOException("cannot read detached Parquet footer [file=" + file + ']', failure);
+            throw new IOException("cannot size detached Parquet partition [file=" + file + ']', failure);
         }
+    }
+
+    // true when the chunk's uncompressed size holds its values: not text, plain pages, or a SYMBOL's dictionary; read
+    // from the data pages' encodings, as the chunk's own list holds the levels' too (BIT_PACKED in every file this
+    // codec writes); a footer without them, from an older writer, lists the chunk's and is read when it has more
+    private static boolean sizedByFooter(final ColumnChunkMetaData chunk, final boolean symbol) {
+        if (chunk.getPrimitiveType().getPrimitiveTypeName() != PrimitiveTypeName.BINARY) {
+            return true;
+        }
+        final EncodingStats stats = chunk.getEncodingStats();
+        final Set<Encoding> encodings = stats == null ? chunk.getEncodings() : stats.getDataEncodings();
+        for (final Encoding encoding : encodings) {
+            final boolean plain = encoding == Encoding.PLAIN || encoding == Encoding.RLE;
+            if (!plain && !(symbol && encoding.usesDictionary())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // the UTF-8 bytes of the values of the columns read marks, every row group read for them alone
+    private static long valueBytes(final ParquetFileReader reader, final MessageType schema, final boolean[] read)
+            throws IOException {
+        final List<Type> fields = new ArrayList<>();
+        for (int c = 0; c < read.length; c++) {
+            if (read[c]) {
+                fields.add(schema.getType(c));
+            }
+        }
+        if (fields.isEmpty()) {
+            return 0L;
+        }
+        final MessageType projection = new MessageType(schema.getName(), fields);
+        reader.setRequestedSchema(projection);
+        final String createdBy = reader.getFileMetaData().getCreatedBy();
+        long bytes = 0L;
+        PageReadStore next;
+        while ((next = reader.readNextRowGroup()) != null) {
+            try (PageReadStore pages = next) {
+                final ColumnReadStoreImpl store = new ColumnReadStoreImpl(pages, Rows.FLAT, projection, createdBy);
+                for (final ColumnDescriptor descriptor : projection.getColumns()) {
+                    final ColumnReader column = store.getColumnReader(descriptor);
+                    final int defined = descriptor.getMaxDefinitionLevel();
+                    for (long left = pages.getPageReader(descriptor).getTotalValueCount(); left > 0L; left--) {
+                        if (column.getCurrentDefinitionLevel() == defined) {
+                            bytes += column.getBinary().length();
+                        }
+                        column.consume();
+                    }
+                }
+            }
+        }
+        return bytes;
     }
 
     /** Writes a candidate and compares every decoded row to the pinned source before it may be published. */

@@ -58,6 +58,8 @@ final class DefaultWriter implements TableWriter {
     private RowBlock pending;
     private int capacity;
     private boolean truncated;
+    // the truncate or the partition drops since the last commit, and the rows after them, are a DELETE
+    private boolean deleting;
     // the ranges of the partition drops since the last commit, as from and to pairs: drops[0..dropCount)
     private long[] drops = new long[4];
     private int dropCount;
@@ -396,6 +398,21 @@ final class DefaultWriter implements TableWriter {
     }
 
     @Override
+    public void markDelete() {
+        checkOpen();
+        deleting = true;
+    }
+
+    // a call that is a transaction of its own ends a DELETE mark, whatever its outcome, when nothing is pending; with
+    // anything pending it is refused, and the transaction, mark included, stays to be committed
+    private void endDeleteMark() {
+        if (!inRow && pending.size == 0 && def == committedDef && !truncated && dropCount == 0
+                && replacements.isEmpty()) {
+            deleting = false;
+        }
+    }
+
+    @Override
     public void dropPartitions(final long fromMicros, final long toMicros) {
         checkOpen();
         if (inRow) {
@@ -517,6 +534,7 @@ final class DefaultWriter implements TableWriter {
     @Override
     public long changePartitionMembership(final PartitionAction action, final long[] startsMicros) {
         checkOpen();
+        endDeleteMark();
         if (replay || action == null || action == PartitionAction.DROP || startsMicros == null) {
             throw new CdbException("refuse invalid partition membership request [table=" + def.name() + ", action="
                     + action + ", replay=" + replay + ", hasBounds=" + (startsMicros != null) + ']', -1);
@@ -525,7 +543,8 @@ final class DefaultWriter implements TableWriter {
             throw new CdbException("refuse partition membership change on an unpartitioned table [table="
                     + def.name() + ", action=" + action + ']', -1);
         }
-        if (inRow || pending.size != 0 || def != committedDef || truncated || dropCount != 0) {
+        if (inRow || pending.size != 0 || def != committedDef || truncated || dropCount != 0
+                || !replacements.isEmpty()) {
             throw new CdbException("finish or roll back pending changes before changing partition membership [table="
                     + def.name() + ", action=" + action + ']', -1);
         }
@@ -551,6 +570,7 @@ final class DefaultWriter implements TableWriter {
     @Override
     public long importDetachedParquet(final ParquetPartition source, final ParquetPartition.Origin origin) {
         checkOpen();
+        endDeleteMark();
         if (replay || source == null) {
             throw new CdbException("refuse invalid Parquet partition import [table=" + def.name() + ", replay=" + replay
                     + ", hasSource=" + (source != null) + ']', -1);
@@ -559,7 +579,8 @@ final class DefaultWriter implements TableWriter {
             throw new CdbException("refuse Parquet partition import into an unpartitioned table [table=" + def.name()
                     + ']', -1);
         }
-        if (inRow || pending.size != 0 || def != committedDef || truncated || dropCount != 0) {
+        if (inRow || pending.size != 0 || def != committedDef || truncated || dropCount != 0
+                || !replacements.isEmpty()) {
             throw new CdbException("finish or roll back pending changes before importing a Parquet partition [table="
                     + def.name() + ']', -1);
         }
@@ -599,6 +620,9 @@ final class DefaultWriter implements TableWriter {
             }
         }
         final long txn = current.txn() + 1L;
+        // the copy writes the file's bytes, as a direct commit writes its own
+        final long copyBytes = fileBytes(source.file());
+        store.admitGrowth(def.name(), 0L, copyBytes);
         final List<Path> written = new ArrayList<>(1);
         final String folder;
         try {
@@ -642,10 +666,23 @@ final class DefaultWriter implements TableWriter {
             unstage(txn, written, e);
             logFailure("Parquet partition import", txn, e);
             throw e;
+        } finally {
+            store.landed(copyBytes);
+            store.applyQueued(copyBytes);
         }
         LOG.log(System.Logger.Level.INFO, "imported Parquet partition [table=" + def.name() + ", folder=" + folder
                 + ", rows=" + source.rows() + ", txn=" + txn + ']');
         return source.rows();
+    }
+
+    // the size of file, a Parquet partition to copy
+    private long fileBytes(final Path file) {
+        try {
+            return Files.size(file);
+        } catch (final IOException e) {
+            throw new CdbException("cannot import Parquet partition [table=" + def.name() + ", file=" + file
+                    + ", error=" + e.getMessage() + ']', e);
+        }
     }
 
     private long changePartitionMembershipHeld(final PartitionAction action, final long[] starts) {
@@ -665,6 +702,11 @@ final class DefaultWriter implements TableWriter {
             return 0L;
         }
         final List<Version> target = action == PartitionAction.ATTACH ? attached : detached;
+        // an ATTACH of Parquet partitions writes their column files; a native attach writes none and is not checked
+        final long attachBytes = action == PartitionAction.ATTACH ? Store.attachBytes(def, moved) : 0L;
+        if (attachBytes > 0L) {
+            store.admitGrowth(def.name(), 0L, attachBytes);
+        }
         final List<Path> written = new ArrayList<>(moved.size());
         try {
             if (action != PartitionAction.DROP_DETACHED) {
@@ -691,6 +733,10 @@ final class DefaultWriter implements TableWriter {
             unstage(txn, written, e);
             logFailure("partition " + action, txn, e);
             throw e;
+        } finally {
+            // as a direct commit's write: counted as admitted once written, or failed
+            store.landed(attachBytes);
+            store.applyQueued(attachBytes);
         }
         LOG.log(System.Logger.Level.INFO, "changed partition membership [table=" + def.name() + ", action=" + action
                 + ", count=" + moved.size() + ", txn=" + txn + ']');
@@ -859,6 +905,7 @@ final class DefaultWriter implements TableWriter {
         }
         final boolean defChanged = def != committedDef;
         if (!truncated && dropCount == 0 && pending.size == 0 && !defChanged && replacements.isEmpty()) {
+            deleting = false;
             return;
         }
         if (!replacements.isEmpty() && pending.size > 0) {
@@ -888,6 +935,7 @@ final class DefaultWriter implements TableWriter {
                 // queued by now, or never to be: the queue counts them from here
                 store.applyQueued(applyBytes);
             }
+            deleting = false;
             return;
         }
         // as in log: an interrupt would close a channel mid-write or mid-force
@@ -911,6 +959,10 @@ final class DefaultWriter implements TableWriter {
             }
         } finally {
             state.applyLock.unlock();
+            // written, or never to be: counted as admitted from here, so a walk that began before the files landed
+            // takes nothing off for them; a failed write's files count until the next walk
+            store.landed(applyBytes);
+            store.applyQueued(applyBytes);
             if (interrupted) {
                 Thread.currentThread().interrupt();
             }
@@ -1218,6 +1270,7 @@ final class DefaultWriter implements TableWriter {
         }
         pending.size = 0;
         truncated = false;
+        deleting = false;
         dropCount = 0;
         freeReplacements();
         return held;
@@ -1528,7 +1581,9 @@ final class DefaultWriter implements TableWriter {
         }
         long bytes = 0L;
         for (int i = 0; i < hit.length; i++) {
-            if (hit[i] && (!store.appendInPlace || !appendable(partitions.get(i), earliest[i], ts, keyCount))) {
+            // a dropped partition is not written anew: the rows in its range start a new one
+            if (hit[i] && !dropped(partitions.get(i).lowerBound())
+                    && (!store.appendInPlace || !appendable(partitions.get(i), earliest[i], ts, keyCount))) {
                 bytes += partitions.get(i).mappedBytes() + missingBytes(partitions.get(i));
             }
         }
@@ -1569,26 +1624,23 @@ final class DefaultWriter implements TableWriter {
     /**
      * Refuses, before anything is written, a commit that grows the disk past the free space or the storage limit: rows
      * added, which a logged commit holds twice until its checkpoint (the record, then the columns), with the committed
-     * partitions their apply writes anew; the columns an UPDATE writes, all its partitions at once; and a whole table
-     * written anew that keeps at least its rows, the new version beside the old. A commit that drops partitions, or
-     * writes a table anew with fewer rows (a DELETE), frees space and is never refused. Returns the bytes a logged
-     * commit's apply will write, for the queue; 0 for any other commit.
+     * partitions their apply writes anew; the columns an UPDATE writes, all its partitions at once; and the rows
+     * appended after a truncate or a partition drop, the new version beside the old. A commit that only drops, or a
+     * DELETE ({@link #markDelete}), frees space and is never refused. Returns the bytes written after the check, which
+     * count as applying until they land: a logged commit's apply, or all a direct commit writes.
      */
     private long admit(final boolean logged) {
-        if (pending.size > 0 && dropCount == 0 && !truncated) {
-            final long rowBytes = diskBytes(pending, null);
-            final long rewrite = rewriteBytes();
-            if (!logged) {
-                store.admitGrowth(def.name(), rowBytes + rewrite, 0L);
-                return 0L;
-            }
+        final boolean freeing = deleting && (truncated || dropCount > 0);
+        final long rowBytes = pending.size == 0 || freeing ? 0L : diskBytes(pending, null);
+        final long rewrite = rowBytes == 0L || truncated ? 0L : rewriteBytes();
+        if (logged) {
             // the record now; the apply, the rows again and the partitions written anew, once the applier writes them
             store.admitGrowth(def.name(), rowBytes, rowBytes + rewrite);
             return rowBytes + rewrite;
         }
+        long bytes = rowBytes + rewrite;
         if (!replacements.isEmpty()) {
             final List<Version> partitions = committed().partitions();
-            long bytes = 0L;
             for (final Replacement replacement : replacements) {
                 final int at = partitionAt(partitions, replacement.lowerBound());
                 // a partition the snapshot lacks is refused by replace before it writes
@@ -1598,20 +1650,11 @@ final class DefaultWriter implements TableWriter {
                     bytes += diskBytes(replacement.rows(), writes);
                 }
             }
-            store.admitGrowth(def.name(), bytes);
-        } else if (truncated && pending.size > 0 && pending.size >= committedRows()) {
-            store.admitGrowth(def.name(), diskBytes(pending, null));
         }
-        return 0L;
-    }
-
-    // the rows of the committed partitions
-    private long committedRows() {
-        long rows = 0L;
-        for (final Version v : committed().partitions()) {
-            rows += v.rowCount();
+        if (bytes > 0L) {
+            store.admitGrowth(def.name(), 0L, bytes);
         }
-        return rows;
+        return bytes;
     }
 
     /**
@@ -1999,6 +2042,7 @@ final class DefaultWriter implements TableWriter {
         pending.size = 0;
         inRow = false;
         truncated = false;
+        deleting = false;
         dropCount = 0;
         if (def != committedDef) {
             def = committedDef;

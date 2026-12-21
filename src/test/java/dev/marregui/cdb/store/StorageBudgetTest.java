@@ -1,10 +1,12 @@
 package dev.marregui.cdb.store;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -12,11 +14,21 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.LongSupplier;
 import java.util.stream.Stream;
 
+import org.apache.parquet.conf.PlainParquetConfiguration;
+import org.apache.parquet.example.data.Group;
+import org.apache.parquet.example.data.simple.SimpleGroupFactory;
+import org.apache.parquet.hadoop.ParquetFileReader;
+import org.apache.parquet.hadoop.ParquetWriter;
+import org.apache.parquet.hadoop.example.ExampleParquetWriter;
+import org.apache.parquet.io.LocalInputFile;
+import org.apache.parquet.io.LocalOutputFile;
+import org.apache.parquet.schema.MessageType;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -498,7 +510,10 @@ class StorageBudgetTest {
                 insert(store, "m", DAY1 + Retention.DAY_MICROS, 100);
                 final long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(10L);
                 long pauseNanos = TimeUnit.MICROSECONDS.toNanos(100L);
-                while (!suspended(store, "m") && System.nanoTime() - deadlineNanos < 0L) {
+                // the status reports a poisoned table as suspended before the applier suspends it and takes its
+                // queue off the budget, so the wait is for both
+                while ((!suspended(store, "m") || store.queuedDiskBytes() != 0L)
+                        && System.nanoTime() - deadlineNanos < 0L) {
                     LockSupport.parkNanos(pauseNanos);
                     pauseNanos = Math.min(2L * pauseNanos, TimeUnit.MILLISECONDS.toNanos(50L));
                 }
@@ -607,6 +622,556 @@ class StorageBudgetTest {
             assertThatThrownBy(() -> budget.admit("b", 60_000L, 0L, queuedThenMoved))
                     .isInstanceOf(CdbException.class).hasMessageContaining(LIMIT);
         }
+    }
+
+    /// Through the embedded writer, a truncate followed by fewer rows of longer text writes the table anew beside the
+    /// old one: it is checked by the rows it appends, and refused when they pass the limit, the table kept as it was.
+    @Test
+    void aTruncateThenFewerLongerRowsIsCheckedByTheRowsItAppends() {
+        final long limit;
+        try (Store store = Store.open(root)) {
+            store.create(new TableDef("u", List.of(
+                    new ColumnDef("l", CdbType.LONG),
+                    new ColumnDef("v", CdbType.VARCHAR),
+                    new ColumnDef("ts", CdbType.TIMESTAMP)), 2, PartitionBy.NONE, List.of(), 0L), false);
+            insert(store, "u", DAY1, 1_000);
+            store.checkpoint("u");
+            // room for 100 of the 999 texts of 1,000 bytes
+            limit = store.storageUsage().totalBytes() + 100_000;
+        }
+        try (Store store = Store.open(root, new StoreOptions(0L, limit))) {
+            final String text = "x".repeat(1_000);
+            assertThatThrownBy(() -> {
+                try (TableWriter w = store.writer("u", WAIT_MILLIS)) {
+                    w.truncate();
+                    for (int i = 0; i < 999; i++) {
+                        w.newRow(DAY1 + i * 1_000_000L);
+                        w.putLong(0, i);
+                        w.putText(1, text);
+                        w.endRow();
+                    }
+                    w.commit();
+                }
+            }).isInstanceOf(CdbException.class).hasMessageContaining(LIMIT);
+            assertThat(count(store, "u")).isEqualTo(1_000);
+        }
+    }
+
+    /// Through the embedded writer, rows appended in the commit that drops a partition are checked as any rows are: a
+    /// day of long text appended past the limit is refused, and neither the drop nor the rows take effect.
+    @Test
+    void aPartitionDropThenAppendIsCheckedByTheRowsItAppends() {
+        final long limit;
+        try (Store store = Store.open(root)) {
+            seed(store, "m", 2, 100);
+            store.checkpoint("m");
+            limit = store.storageUsage().totalBytes() + 100_000;
+        }
+        try (Store store = Store.open(root, new StoreOptions(0L, limit))) {
+            final String text = "x".repeat(1_000);
+            assertThatThrownBy(() -> {
+                try (TableWriter w = store.writer("m", WAIT_MILLIS)) {
+                    w.dropPartitions(DAY1, DAY1 + Retention.DAY_MICROS);
+                    for (int i = 0; i < 1_000; i++) {
+                        w.newRow(DAY1 + 8 * Retention.DAY_MICROS + i * 1_000_000L);
+                        w.putLong(0, i);
+                        w.putText(1, text);
+                        w.endRow();
+                    }
+                    w.commit();
+                }
+            }).isInstanceOf(CdbException.class).hasMessageContaining(LIMIT);
+            assertThat(count(store, "m")).isEqualTo(200);
+        }
+    }
+
+    /// A DELETE writes the partitions it touches anew without the rows it removes, and frees space: at a limit far
+    /// below the rows it keeps, a DELETE of one row a day still runs, partitioned or not.
+    @Test
+    void aDeleteThatKeepsRowsRunsAtTheLimit() {
+        final long limit;
+        try (Store store = Store.open(root)) {
+            seed(store, "m", 4, 2_000);
+            store.create(new TableDef("u", List.of(
+                    new ColumnDef("l", CdbType.LONG),
+                    new ColumnDef("v", CdbType.VARCHAR),
+                    new ColumnDef("ts", CdbType.TIMESTAMP)), 2, PartitionBy.NONE, List.of(), 0L), false);
+            insert(store, "u", DAY1, 2_000);
+            store.checkpoint("m");
+            store.checkpoint("u");
+            limit = store.storageUsage().totalBytes() + 4_096;
+        }
+        try (Store store = Store.open(root, new StoreOptions(0L, limit))) {
+            assertThat(sql(store, "DELETE FROM m WHERE l = 0")).isEqualTo(4);
+            assertThat(sql(store, "DELETE FROM u WHERE l = 0")).isEqualTo(1);
+            assertThat(count(store, "m")).isEqualTo(7_996);
+            assertThat(count(store, "u")).isEqualTo(1_999);
+        }
+    }
+
+    /// A direct commit's files count against the limit from when they land: a measure of the root that begins after
+    /// the commit's check, while its files are written, may miss them, and leaves them counted until the next one.
+    @Test
+    void aDirectWriteThatLandsDuringAMeasureStaysCounted() {
+        final long limit;
+        try (Store store = Store.open(root)) {
+            seed(store, "m", 1, 10);
+            store.checkpoint("m");
+            limit = store.storageUsage().totalBytes() + 10_000_000L;
+        }
+        try (Store store = Store.open(root, new StoreOptions(0L, limit))) {
+            store.directRows = 20;
+            final AtomicLong measures = new AtomicLong();
+            StoreFiles.recorder = new Recording() {
+                @Override
+                public void wrote(final Path file, final long position, final ByteBuffer bytes) {
+                    if (file.startsWith(root.resolve("m")) && measures.getAndIncrement() == 0L) {
+                        store.storageUsage();
+                    }
+                }
+            };
+            try {
+                insertText(store, "m", DAY1 + Retention.DAY_MICROS, 20, "x".repeat(1_000));
+            } finally {
+                StoreFiles.recorder = null;
+            }
+            assertThat(measures.get()).isPositive();
+            // 20 texts of 1,000 bytes, each with its offset, and the other two columns
+            assertThat(store.budget().admittedBytes()).isGreaterThanOrEqualTo(20_000L);
+            assertThat(store.budget().applyingBytes()).isZero();
+        }
+    }
+
+    /// A Parquet file from another writer can hold its text dictionary-encoded, its footer then recording the
+    /// dictionary and its indices, not the values: an ATTACH of such a partition is checked by its values read, and
+    /// refused at a limit its file and its footer fit; the file is a valid partition, as a higher limit attaches it.
+    @Test
+    void aDictionaryEncodedParquetAttachIsCheckedByItsValues() throws IOException {
+        final long limit;
+        final long total;
+        final String text = "x".repeat(500);
+        try (Store store = Store.open(root)) {
+            store.create(new TableDef("p", List.of(
+                    new ColumnDef("l", CdbType.LONG),
+                    new ColumnDef("v", CdbType.VARCHAR),
+                    new ColumnDef("ts", CdbType.TIMESTAMP)), 2, PartitionBy.DAY, List.of(), 0L), false);
+            insertText(store, "p", DAY1, 2_000, text);
+            insertText(store, "p", DAY1 + Retention.DAY_MICROS, 10, "x");
+            store.checkpoint("p");
+            assertThat(sql(store, "ALTER TABLE p DETACH PARTITION LIST '2026-11-01' TO PARQUET")).isEqualTo(1);
+            rewriteDictionaryEncoded(parquetFile(root.resolve("p")), 2_000, text);
+            total = store.storageUsage().totalBytes();
+            // the 1,000,000 bytes of text decoded do not fit; the file, its footer and 8 bytes a value would
+            limit = total + 300_000;
+        }
+        try (Store store = Store.open(root, new StoreOptions(0L, limit))) {
+            assertThatThrownBy(() -> sql(store, "ALTER TABLE p ATTACH PARTITION LIST '2026-11-01'"))
+                    .isInstanceOf(CdbException.class).hasMessageContaining(LIMIT);
+            assertThat(count(store, "p")).isEqualTo(10);
+        }
+        try (Store store = Store.open(root, new StoreOptions(0L, total + 4_000_000))) {
+            assertThat(sql(store, "ALTER TABLE p ATTACH PARTITION LIST '2026-11-01'")).isEqualTo(1);
+            assertThat(count(store, "p")).isEqualTo(2_010);
+        }
+    }
+
+    /// A partition cdb detached to Parquet keeps its text in plain pages and a SYMBOL's values in a dictionary, so its
+    /// decoded size is read from its footer: a symbol repeated in every row counts once, as the table keeps it once.
+    @Test
+    void aSymbolInACdbParquetPartitionCountsByItsDictionary() throws IOException {
+        try (Store store = Store.open(root)) {
+            store.create(new TableDef("s", List.of(
+                    new ColumnDef("s", CdbType.SYMBOL),
+                    new ColumnDef("v", CdbType.VARCHAR),
+                    new ColumnDef("ts", CdbType.TIMESTAMP)), 2, PartitionBy.DAY, List.of(), 0L), false);
+            final String symbol = "y".repeat(100);
+            try (TableWriter w = store.writer("s", WAIT_MILLIS)) {
+                for (int i = 0; i < 2_000; i++) {
+                    w.newRow(DAY1 + i * 1_000_000L);
+                    w.putText(0, symbol);
+                    w.putText(1, "value " + i);
+                    w.endRow();
+                }
+                w.commit();
+            }
+            store.checkpoint("s");
+            assertThat(sql(store, "ALTER TABLE s DETACH PARTITION LIST '2026-11-01' TO PARQUET")).isEqualTo(1);
+            // the 2,000 symbols read one by one would be 200,000 bytes
+            assertThat(ParquetPartitionCodec.decodedBytes(parquetFile(root.resolve("s")))).isLessThan(100_000L);
+        }
+    }
+
+    /// The DELETE mark belongs to the commit after it: a logged commit takes it away, so a truncate and longer rows in
+    /// the next commit of the same writer are checked, and refused past the limit.
+    @Test
+    void aDeleteMarkEndsWithTheCommitAfterIt() {
+        final long limit;
+        try (Store store = Store.open(root)) {
+            store.create(new TableDef("u", List.of(
+                    new ColumnDef("l", CdbType.LONG),
+                    new ColumnDef("v", CdbType.VARCHAR),
+                    new ColumnDef("ts", CdbType.TIMESTAMP)), 2, PartitionBy.NONE, List.of(), 0L), false);
+            insert(store, "u", DAY1, 1_000);
+            store.checkpoint("u");
+            limit = store.storageUsage().totalBytes() + 100_000;
+        }
+        try (Store store = Store.open(root, new StoreOptions(0L, limit))) {
+            final String text = "x".repeat(1_000);
+            try (TableWriter w = store.writer("u", WAIT_MILLIS)) {
+                w.markDelete();
+                w.newRow(DAY1 + 2_000 * 1_000_000L);
+                w.putLong(0, -1L);
+                w.putText(1, "one");
+                w.endRow();
+                w.commit();
+                w.truncate();
+                for (int i = 0; i < 999; i++) {
+                    w.newRow(DAY1 + i * 1_000_000L);
+                    w.putLong(0, i);
+                    w.putText(1, text);
+                    w.endRow();
+                }
+                assertThatThrownBy(w::commit).isInstanceOf(CdbException.class).hasMessageContaining(LIMIT);
+            }
+            assertThat(count(store, "u")).isEqualTo(1_001);
+        }
+    }
+
+    /// A DELETE whose write fails keeps its mark for the retry: through the embedded writer, a marked truncate and
+    /// re-append whose first commit fails is retried at a limit far below its rows, and goes through.
+    @Test
+    void aFailedDeleteKeepsItsMarkForTheRetry() {
+        final long limit;
+        try (Store store = Store.open(root)) {
+            store.create(new TableDef("u", List.of(
+                    new ColumnDef("l", CdbType.LONG),
+                    new ColumnDef("v", CdbType.VARCHAR),
+                    new ColumnDef("ts", CdbType.TIMESTAMP)), 2, PartitionBy.NONE, List.of(), 0L), false);
+            insert(store, "u", DAY1, 2_000);
+            store.checkpoint("u");
+            limit = store.storageUsage().totalBytes() + 4_096;
+        }
+        try (Store store = Store.open(root, new StoreOptions(0L, limit))) {
+            try (TableWriter w = store.writer("u", WAIT_MILLIS)) {
+                w.markDelete();
+                w.truncate();
+                for (int i = 1; i < 2_000; i++) {
+                    w.newRow(DAY1 + i * 1_000_000L);
+                    w.putLong(0, i);
+                    w.putText(1, "value " + i);
+                    w.endRow();
+                }
+                final AtomicBoolean failed = new AtomicBoolean();
+                StoreFiles.recorder = new Recording() {
+                    @Override
+                    public void wrote(final Path file, final long position, final ByteBuffer bytes) {
+                        if (file.startsWith(root.resolve("u")) && failed.compareAndSet(false, true)) {
+                            throw new UncheckedIOException(new IOException("injected"));
+                        }
+                    }
+                };
+                try {
+                    assertThatThrownBy(w::commit).hasRootCauseInstanceOf(IOException.class);
+                } finally {
+                    StoreFiles.recorder = null;
+                }
+                w.commit();
+            }
+            assertThat(count(store, "u")).isEqualTo(1_999);
+        }
+    }
+
+    /// A partition membership change is a transaction of its own: a DELETE mark set before it ends with it, so a
+    /// truncate and longer rows after it are checked, and refused past the limit.
+    @Test
+    void aDeleteMarkEndsWithAPartitionMembershipChange() {
+        final long limit;
+        try (Store store = Store.open(root)) {
+            seed(store, "m", 2, 100);
+            store.checkpoint("m");
+            limit = store.storageUsage().totalBytes() + 100_000;
+        }
+        try (Store store = Store.open(root, new StoreOptions(0L, limit))) {
+            final String text = "x".repeat(1_000);
+            try (TableWriter w = store.writer("m", WAIT_MILLIS)) {
+                w.markDelete();
+                assertThat(w.changePartitionMembership(PartitionAction.DETACH,
+                        new long[] {DAY1 + Retention.DAY_MICROS})).isEqualTo(1L);
+                w.truncate();
+                for (int i = 0; i < 1_000; i++) {
+                    w.newRow(DAY1 + i * 1_000_000L);
+                    w.putLong(0, i);
+                    w.putText(1, text);
+                    w.endRow();
+                }
+                assertThatThrownBy(w::commit).isInstanceOf(CdbException.class).hasMessageContaining(LIMIT);
+            }
+            assertThat(count(store, "m")).isEqualTo(100);
+        }
+    }
+
+    /// A partition membership change ends a DELETE mark even when it moves no partition: a truncate and longer rows
+    /// after it are checked, and refused past the limit.
+    @Test
+    void aDeleteMarkEndsWithAMembershipChangeThatMovesNothing() {
+        final long limit;
+        try (Store store = Store.open(root)) {
+            seed(store, "m", 2, 100);
+            store.checkpoint("m");
+            limit = store.storageUsage().totalBytes() + 100_000;
+        }
+        try (Store store = Store.open(root, new StoreOptions(0L, limit))) {
+            final String text = "x".repeat(1_000);
+            try (TableWriter w = store.writer("m", WAIT_MILLIS)) {
+                w.markDelete();
+                assertThat(w.changePartitionMembership(PartitionAction.DETACH,
+                        new long[] {DAY1 + 7 * Retention.DAY_MICROS})).isZero();
+                w.truncate();
+                for (int i = 0; i < 1_000; i++) {
+                    w.newRow(DAY1 + i * 1_000_000L);
+                    w.putLong(0, i);
+                    w.putText(1, text);
+                    w.endRow();
+                }
+                assertThatThrownBy(w::commit).isInstanceOf(CdbException.class).hasMessageContaining(LIMIT);
+            }
+            assertThat(count(store, "m")).isEqualTo(200);
+        }
+    }
+
+    /// A membership change refused because a DELETE is pending leaves the DELETE as it was: its mark stays, and the
+    /// DELETE then runs at a limit far below the rows it keeps.
+    @Test
+    void aRefusedMembershipChangeKeepsAPendingDeleteMark() {
+        final long limit;
+        try (Store store = Store.open(root)) {
+            seed(store, "m", 2, 2_000);
+            store.checkpoint("m");
+            limit = store.storageUsage().totalBytes() + 4_096;
+        }
+        try (Store store = Store.open(root, new StoreOptions(0L, limit))) {
+            try (TableWriter w = store.writer("m", WAIT_MILLIS)) {
+                w.markDelete();
+                w.dropPartition(DAY1);
+                for (int i = 1; i < 2_000; i++) {
+                    w.newRow(DAY1 + i * 1_000_000L);
+                    w.putLong(0, i);
+                    w.putText(1, "value " + i);
+                    w.endRow();
+                }
+                assertThatThrownBy(() -> w.changePartitionMembership(PartitionAction.DETACH,
+                        new long[] {DAY1 + Retention.DAY_MICROS})).isInstanceOf(CdbException.class);
+                w.commit();
+            }
+            assertThat(count(store, "m")).isEqualTo(3_999);
+        }
+    }
+
+    /// A membership change refused for its arguments, with no DELETE pending, ends a DELETE mark as one that runs
+    /// does: a truncate and longer rows after it are checked, and refused past the limit.
+    @Test
+    void aDeleteMarkEndsWithARefusedMembershipChange() {
+        final long limit;
+        try (Store store = Store.open(root)) {
+            seed(store, "m", 2, 100);
+            store.checkpoint("m");
+            limit = store.storageUsage().totalBytes() + 100_000;
+        }
+        try (Store store = Store.open(root, new StoreOptions(0L, limit))) {
+            final String text = "x".repeat(1_000);
+            try (TableWriter w = store.writer("m", WAIT_MILLIS)) {
+                w.markDelete();
+                assertThatThrownBy(() -> w.changePartitionMembership(PartitionAction.DROP, new long[] {DAY1}))
+                        .isInstanceOf(CdbException.class);
+                w.truncate();
+                for (int i = 0; i < 1_000; i++) {
+                    w.newRow(DAY1 + i * 1_000_000L);
+                    w.putLong(0, i);
+                    w.putText(1, text);
+                    w.endRow();
+                }
+                assertThatThrownBy(w::commit).isInstanceOf(CdbException.class).hasMessageContaining(LIMIT);
+            }
+            assertThat(count(store, "m")).isEqualTo(200);
+        }
+    }
+
+    /// An import refused because a DELETE is pending leaves the DELETE as it was: its mark stays, and the DELETE then
+    /// runs at a limit far below the rows it keeps.
+    @Test
+    void aRefusedImportKeepsAPendingDeleteMark() {
+        final long limit;
+        try (Store store = Store.open(root)) {
+            seed(store, "m", 2, 2_000);
+            store.checkpoint("m");
+            limit = store.storageUsage().totalBytes() + 4_096;
+        }
+        try (Store store = Store.open(root, new StoreOptions(0L, limit))) {
+            try (TableWriter w = store.writer("m", WAIT_MILLIS)) {
+                w.markDelete();
+                w.dropPartition(DAY1);
+                for (int i = 1; i < 2_000; i++) {
+                    w.newRow(DAY1 + i * 1_000_000L);
+                    w.putLong(0, i);
+                    w.putText(1, "value " + i);
+                    w.endRow();
+                }
+                assertThatThrownBy(() -> w.importDetachedParquet(null, ParquetPartition.Origin.CDB))
+                        .isInstanceOf(CdbException.class);
+                w.commit();
+            }
+            assertThat(count(store, "m")).isEqualTo(3_999);
+        }
+    }
+
+    /// A membership change refused because rows are pending leaves the transaction as it was: its DELETE mark stays,
+    /// so a drop after it commits with those rows at a limit far below them.
+    @Test
+    void aRefusedMembershipChangeKeepsTheMarkOfPendingRows() {
+        final long limit;
+        try (Store store = Store.open(root)) {
+            seed(store, "m", 2, 2_000);
+            store.checkpoint("m");
+            limit = store.storageUsage().totalBytes() + 4_096;
+        }
+        try (Store store = Store.open(root, new StoreOptions(0L, limit))) {
+            try (TableWriter w = store.writer("m", WAIT_MILLIS)) {
+                w.markDelete();
+                for (int i = 1; i < 2_000; i++) {
+                    w.newRow(DAY1 + 2 * Retention.DAY_MICROS + i * 1_000_000L);
+                    w.putLong(0, i);
+                    w.putText(1, "value " + i);
+                    w.endRow();
+                }
+                assertThatThrownBy(() -> w.changePartitionMembership(PartitionAction.DETACH,
+                        new long[] {DAY1 + Retention.DAY_MICROS})).isInstanceOf(CdbException.class);
+                w.dropPartition(DAY1);
+                w.commit();
+            }
+            assertThat(count(store, "m")).isEqualTo(3_999);
+        }
+    }
+
+    /// An import is a transaction of its own: with nothing pending, it ends a DELETE mark even when it is refused, so
+    /// a truncate and longer rows after it are checked, and refused past the limit.
+    @Test
+    void aDeleteMarkEndsWithAnImport() {
+        final long limit;
+        try (Store store = Store.open(root)) {
+            seed(store, "m", 2, 100);
+            store.checkpoint("m");
+            limit = store.storageUsage().totalBytes() + 100_000;
+        }
+        try (Store store = Store.open(root, new StoreOptions(0L, limit))) {
+            final String text = "x".repeat(1_000);
+            try (TableWriter w = store.writer("m", WAIT_MILLIS)) {
+                w.markDelete();
+                assertThatThrownBy(() -> w.importDetachedParquet(null, ParquetPartition.Origin.CDB))
+                        .isInstanceOf(CdbException.class);
+                w.truncate();
+                for (int i = 0; i < 1_000; i++) {
+                    w.newRow(DAY1 + i * 1_000_000L);
+                    w.putLong(0, i);
+                    w.putText(1, text);
+                    w.endRow();
+                }
+                assertThatThrownBy(w::commit).isInstanceOf(CdbException.class).hasMessageContaining(LIMIT);
+            }
+            assertThat(count(store, "m")).isEqualTo(200);
+        }
+    }
+
+    /// A column replacement pending is a change pending: a membership change or an import before its commit is
+    /// refused, and the replacement then commits as it would have.
+    @Test
+    void aMembershipChangeIsRefusedWhileAReplacementIsPending() {
+        try (Store store = Store.open(root)) {
+            seed(store, "m", 2, 10);
+            store.checkpoint("m");
+            seed(store, "n", 0, 0);
+            insert(store, "n", DAY1 + 5 * Retention.DAY_MICROS, 10);
+            store.checkpoint("n");
+            assertThat(sql(store, "ALTER TABLE n DETACH PARTITION LIST '2026-11-06' TO PARQUET")).isEqualTo(1);
+            try (TableReader backup = store.backupReader("n"); TableWriter w = store.writer("m", WAIT_MILLIS)) {
+                final ParquetPartition parquet = backup.parquetPartitions().getFirst();
+                for (int i = 0; i < 10; i++) {
+                    w.newRow(DAY1 + i * 1_000_000L);
+                    w.putLong(0, -1L);
+                    w.endRow();
+                }
+                w.replaceColumns(DAY1, new int[] {0});
+                assertThatThrownBy(() -> w.changePartitionMembership(PartitionAction.DETACH,
+                        new long[] {DAY1 + Retention.DAY_MICROS})).isInstanceOf(CdbException.class);
+                assertThatThrownBy(() -> w.importDetachedParquet(parquet, ParquetPartition.Origin.CDB))
+                        .isInstanceOf(CdbException.class);
+                w.commit();
+            }
+            assertThat(count(store, "m")).isEqualTo(20);
+            assertThat(sql(store, "UPDATE m SET l = -2 WHERE l = -1")).isEqualTo(10);
+        }
+    }
+
+    /// A Parquet partition imported from another table, as a restore from a backup does, is a copy of its file: the
+    /// import needs room for the file, and is refused when the free space cannot hold it.
+    @Test
+    void aParquetImportNeedsRoomForItsFile() throws IOException {
+        try (Store store = Store.open(root)) {
+            seed(store, "m", 2, 2_000);
+            seed(store, "n", 0, 0);
+            store.checkpoint("m");
+            assertThat(sql(store, "ALTER TABLE m DETACH PARTITION LIST '2026-11-01' TO PARQUET")).isEqualTo(1);
+            try (TableReader backup = store.backupReader("m")) {
+                final ParquetPartition parquet = backup.parquetPartitions().getFirst();
+                final long size = Files.size(parquet.file());
+                final StorageBudget budget = store.budget();
+                budget.reserveBytes = 1_024L;
+                budget.usableBytes = () -> 1_024L + size / 2;
+                try (TableWriter w = store.writer("n", WAIT_MILLIS)) {
+                    assertThatThrownBy(() -> w.importDetachedParquet(parquet, ParquetPartition.Origin.CDB))
+                            .isInstanceOf(CdbException.class)
+                            .hasMessageContaining("refuse write, the disk is nearly full");
+                    budget.usableBytes = () -> PLENTY;
+                    assertThat(w.importDetachedParquet(parquet, ParquetPartition.Origin.CDB)).isEqualTo(2_000L);
+                }
+            }
+        }
+    }
+
+    // the one Parquet file under dir
+    private static Path parquetFile(final Path dir) throws IOException {
+        try (Stream<Path> files = Files.walk(dir)) {
+            final List<Path> found = files.filter(f -> f.getFileName().toString().endsWith(".parquet")).toList();
+            assertThat(found).hasSize(1);
+            return found.getFirst();
+        }
+    }
+
+    // writes file again as another writer would, its schema and metadata kept, every text dictionary-encoded: the rows
+    // insertText wrote from DAY1, rows of them, each with text
+    private static void rewriteDictionaryEncoded(final Path file, final int rows, final String text)
+            throws IOException {
+        final MessageType schema;
+        final Map<String, String> metadata;
+        try (ParquetFileReader reader = ParquetFileReader.open(new LocalInputFile(file))) {
+            schema = reader.getFileMetaData().getSchema();
+            metadata = reader.getFileMetaData().getKeyValueMetaData();
+        }
+        final Path copy = file.resolveSibling(file.getFileName() + ".copy");
+        final SimpleGroupFactory groups = new SimpleGroupFactory(schema);
+        try (ParquetWriter<Group> writer = ExampleParquetWriter.builder(new LocalOutputFile(copy))
+                .withConf(new PlainParquetConfiguration())
+                .withType(schema)
+                .withExtraMetaData(metadata)
+                .withDictionaryEncoding(true)
+                .build()) {
+            for (int i = 0; i < rows; i++) {
+                writer.write(groups.newGroup()
+                        .append("l", (long) i)
+                        .append("v", text)
+                        .append("ts", DAY1 + i * 1_000_000L));
+            }
+        }
+        Files.move(copy, file, StandardCopyOption.REPLACE_EXISTING);
     }
 
     private static boolean suspended(final Store store, final String table) {

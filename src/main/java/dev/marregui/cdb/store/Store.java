@@ -573,27 +573,21 @@ public final class Store implements AutoCloseable {
     }
 
     /**
-     * Refuses, before it writes, a statement on {@code table} that writes about {@code bytes} to the disk: when the
-     * free space cannot hold them, the commits queued for the applier and a reserve, or when they would take the root
-     * past the storage limit ({@link StoreOptions#storageLimitBytes()}). {@code bytes} is all the statement writes
-     * before it returns. Called by every commit that adds or rewrites rows and by an {@code ATTACH} of Parquet
-     * partitions; a statement that only frees space is never refused.
-     */
-    public void admitGrowth(final String table, final long bytes) {
-        admitGrowth(table, bytes, 0L);
-    }
-
-    /**
-     * As {@link #admitGrowth(String, long)} for a logged commit, {@code bytes} its log record, whose applier will also
-     * write {@code applyBytes}: its rows again and the partitions it writes anew. They count from here until the
-     * caller passes them to {@link #applyQueued} once the commit is queued, or failed, and as queued after that.
+     * Refuses, before it writes, a commit to {@code table} that writes {@code bytes} at once and {@code applyBytes}
+     * after the check: when the free space cannot hold them, the commits queued for the applier and a reserve, or when
+     * they would take the root past the storage limit ({@link StoreOptions#storageLimitBytes()}). Called by every
+     * commit that adds or rewrites rows and by an {@code ATTACH} of Parquet partitions; one that only frees space is
+     * never refused. A logged commit passes its log record as {@code bytes} and its apply, its rows again and the
+     * partitions it writes anew, as {@code applyBytes}; a direct one passes all it writes as {@code applyBytes}. They
+     * count as applying until the caller passes them to {@link #applyQueued}: once queued, or once landed
+     * ({@link #landed}), or failed.
      */
     void admitGrowth(final String table, final long bytes, final long applyBytes) {
         checkOpen();
         budget.admit(table, bytes, applyBytes, this::queuedDiskBytes);
     }
 
-    /** Stops counting {@code applyBytes} an admission held for a logged commit, now queued or failed. */
+    /** Stops counting {@code applyBytes} an admission held as applying: now queued, landed or failed. */
     void applyQueued(final long applyBytes) {
         budget.applyQueued(applyBytes);
     }
@@ -613,37 +607,21 @@ public final class Store implements AutoCloseable {
     }
 
     /**
-     * The disk an {@code ATTACH} of the partitions starting at {@code lowerBounds} would add, estimated: for each one
-     * detached as Parquet, its uncompressed size as its footer records it
-     * ({@link ParquetPartitionCodec#decodedBytes}), plus 8 bytes a row per column for offsets; 0 when none is Parquet,
-     * as a native attach writes no files.
+     * The disk an {@code ATTACH} of {@code partitions} of a table of {@code def} adds, estimated: for each one detached
+     * as Parquet, its values decoded ({@link ParquetPartitionCodec#decodedBytes}), plus 8 bytes a row per column for
+     * offsets; 0 when none is Parquet, as a native attach writes no files.
      */
-    public long attachBytes(final String table, final long[] lowerBounds) {
-        checkOpen();
-        final TableState state = tables.get(TableState.key(table));
-        if (state == null) {
-            return 0L;
-        }
-        final TableState.Snapshot snapshot = state.acquire(true);
-        try {
-            long bytes = 0L;
-            for (final Version v : snapshot.detached()) {
-                if (!v.isParquet()) {
-                    continue;
-                }
-                for (final long lowerBound : lowerBounds) {
-                    if (v.lowerBound() == lowerBound) {
-                        bytes += decodedBytes(v) + v.rowCount() * snapshot.def().columns().size() * Long.BYTES;
-                    }
-                }
+    static long attachBytes(final TableDef def, final List<Version> partitions) {
+        long bytes = 0L;
+        for (final Version v : partitions) {
+            if (v.isParquet()) {
+                bytes += decodedBytes(v) + v.rowCount() * def.columns().size() * Long.BYTES;
             }
-            return bytes;
-        } finally {
-            state.release(snapshot, true);
         }
+        return bytes;
     }
 
-    // the bytes a Parquet partition's values take decoded, read from its footer
+    // the bytes a Parquet partition's values take decoded
     private static long decodedBytes(final Version v) {
         try {
             return ParquetPartitionCodec.decodedBytes(v.parquetFile);
@@ -652,7 +630,10 @@ public final class Store implements AutoCloseable {
         }
     }
 
-    /** Counts {@code bytes} the applier wrote for queued commits as admitted, until the next measure of the root. */
+    /**
+     * Counts {@code bytes} written after their check, by the applier for queued commits or by a direct commit, as
+     * admitted until the next measure of the root.
+     */
     void landed(final long bytes) {
         budget.landed(bytes);
     }

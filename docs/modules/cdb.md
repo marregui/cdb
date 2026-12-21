@@ -171,8 +171,13 @@ committed partitions its apply writes anew (`rewriteBytes`, by `appendable`, the
 columns a partition lacks written NULL); the bytes the queued commits' applies will write
 (`TableState.Queued.diskBytes`); and a 64 MiB reserve. With a storage limit (`StoreOptions.storageLimitBytes`), the
 root's measured bytes plus the queued bytes plus the commit must fit. An `UPDATE` passes it once at its commit, for
-the columns it writes in all its partitions (by its new values when the table has no partitions); an `ATTACH` of a
-Parquet partition passes it once, by the uncompressed size its footer records (`ParquetPartitionCodec.decodedBytes`).
+the columns it writes in all its partitions (by its new values when the table has no partitions); a commit that
+truncates or drops partitions and appends rows passes it by those rows, unless it is a `DELETE`
+(`TableWriter.markDelete`); an `ATTACH` of a Parquet partition passes it once, in the writer, by its values decoded
+(`ParquetPartitionCodec.decodedBytes`: the footer's uncompressed sizes for plain pages, the values read for a text
+column of dictionary or delta pages); an import of a Parquet partition (`importDetachedParquet`, a restore) passes it
+by the file's size. What a direct commit, an `ATTACH` or an import writes counts as applying until it is
+written, then as admitted (`StorageBudget.landed`), so a measure under way when it lands does not take it off.
 A refusal writes nothing. The `Applier` is never checked, so commits answered from the log are always applied. With a
 limit, a `cdb-storage-<root>` thread measures the root every 10 s and after each refusal
 ([ADR 0018](../adr/0018-cdb-storage-budget.md)).

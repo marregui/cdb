@@ -763,7 +763,8 @@ changes nothing, and reads go on.
   enough to be written directly. It also needs space for the commits still waiting in the log and a reserve of 64 MiB. Some
   rows make cdb write their partition anew, whole: a row older than the partition's last row, a row at its last
   timestamp on a table with dedup keys, and any row into a partition written before an `ADD COLUMN`. A commit with
-  such rows also needs space for those partitions. Without it, the commit is refused:
+  such rows also needs space for those partitions. A restore that copies a Parquet partition from a backup needs space
+  for the file. Without it, the commit is refused:
   `refuse write, the disk is nearly full [table=rooms, freeBytes=74162176, neededBytes=76708864]`.
 - **A storage limit**, when you set one: `--storage-limit 50G`, or `new StoreOptions(0, limitBytes)` in a program.
   An `INSERT`, a line-protocol or JSON write, an `UPDATE` and an `ATTACH PARTITION` of a Parquet partition are
@@ -795,7 +796,8 @@ version. `limit_bytes` is 0 when no limit is set. The same listing is the table 
 How the limit counts:
 
 - cdb measures the data root by reading the size of every file: when it opens, then every 10 seconds on a thread of
-  its own, and at once after it refuses a statement. It adds the size of each statement it has let through since.
+  its own, and at once after it refuses a statement. It adds the size of each statement it has let through since,
+  from when the statement's files are written, so a measure that runs while they are written does not lose them.
   Reading the sizes takes about 100 ms for 10,000 files on a laptop's SSD; no write waits for it.
 - Space freed by a `DROP` counts after the next measure. A refused statement can be retried: the refusal starts that
   measure. `SHOW STORAGE` measures at once.
@@ -805,10 +807,13 @@ How the limit counts:
   twice: once when logged, once more, with any partition their apply writes anew, until the applier writes them.
 - An `UPDATE` is checked once, at its commit, by the new column files of every partition it rewrites together,
   columns added since a partition was written included (they are written NULL). On a
-  table without partitions it writes the whole table anew, and is checked by the size of the table's new values; a
-  `DELETE` there writes fewer rows than it frees, and is not checked.
+  table without partitions it writes the whole table anew, and is checked by the size of the table's new values. A
+  `DELETE` writes fewer rows than it frees, and is not checked. A program that truncates a table or drops partitions
+  through the embedded writer, and appends rows in the same commit, is checked by the rows it appends.
 - An `ATTACH` of a Parquet partition is checked by the uncompressed size the Parquet file's footer records, plus 8
-  bytes per value. A compressed file can be much smaller than the columns it becomes.
+  bytes per value. A compressed file can be much smaller than the columns it becomes. A text column that another
+  program wrote with a dictionary or with delta strings is read first and counted by its values, as its footer then
+  records only the encoded form.
 - Statements checked at the same moment are each checked against the same measure, so together they can pass the
   limit by their own sizes. The limit bounds the data root to within the statements running at once.
 - A commit already answered is always applied, whatever the limit and the free space.

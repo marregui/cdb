@@ -58,7 +58,8 @@ final class StorageBudget {
 
     // the bytes admitted since the last walk began
     private final AtomicLong admittedBytes = new AtomicLong();
-    // the applies of logged commits admitted and not yet queued, which no walk takes off
+    // the bytes admitted to be written after their check, not yet queued or landed: a logged commit's apply, a direct
+    // commit's or an ATTACH's files; no walk takes them off
     private final AtomicLong applyingBytes = new AtomicLong();
     private final FileStore fileStore;
     private final long limitBytes;
@@ -140,10 +141,11 @@ final class StorageBudget {
     }
 
     /**
-     * Refuses, before it writes, a commit to {@code table} that writes about {@code bytes} to the disk and makes the
-     * applier write {@code applyBytes} later, while answered commits whose applies will write {@code queuedBytes} wait
-     * for it. Only {@code bytes} are admitted; the apply counts as applying until it is queued
-     * ({@link #applyQueued}), then as queued until it lands ({@link #landed}), then as admitted until a walk sees it.
+     * Refuses, before it writes, a commit to {@code table} that writes about {@code bytes} to the disk at once and
+     * {@code applyBytes} after the check (a logged commit's apply, a direct commit's write), while answered commits
+     * whose applies will write {@code queuedBytes} wait for it. Only {@code bytes} are admitted; {@code applyBytes}
+     * count as applying until queued or landed ({@link #applyQueued}), a queued apply as queued until it lands
+     * ({@link #landed}), then as admitted until a walk that began after it sees it.
      */
     void admit(final String table, final long bytes, final long applyBytes, final LongSupplier queuedBytes) {
         final long freeBytes = usableBytes.getAsLong();
@@ -178,20 +180,26 @@ final class StorageBudget {
         applyingBytes.addAndGet(applyBytes);
     }
 
-    /** Stops counting {@code applyBytes} as applying: the commit is queued, where they count, or failed. */
+    /** Stops counting {@code applyBytes} as applying: the commit is queued, where they count, landed, or failed. */
     void applyQueued(final long applyBytes) {
         applyingBytes.addAndGet(-applyBytes);
     }
 
-    /** The applies of logged commits admitted and not yet queued. */
+    /** The bytes admitted to be written after their check, not yet queued or landed. */
     @TestOnly
     long applyingBytes() {
         return applyingBytes.get();
     }
 
+    /** The bytes admitted, or landed, since the last walk began. */
+    @TestOnly
+    long admittedBytes() {
+        return admittedBytes.get();
+    }
+
     /**
-     * Counts {@code bytes} the applier wrote as admitted: a measure that began before they landed may have missed them,
-     * and only admissions from before a measure began are taken off by it.
+     * Counts {@code bytes} written after their check as admitted: a measure that began before they landed may have
+     * missed them, and only admissions from before a measure began are taken off by it.
      */
     void landed(final long bytes) {
         admittedBytes.addAndGet(bytes);
