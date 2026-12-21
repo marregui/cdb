@@ -147,6 +147,49 @@ class JoinPushdownTest {
         }
     }
 
+    /// A right-side ON comparison pads left rows when it rejects a small or NULL value. A passing match can
+    /// still carry a NULL payload. Both cases hold when the left time bound moves through the join.
+    @Test
+    void leftJoinKeepsRowsRejectedByItsOnPredicate() {
+        try (final Store store = Store.open(root)) {
+            run(store, "CREATE TABLE a (ats TIMESTAMP, ak SYMBOL, av LONG) TIMESTAMP(ats) PARTITION BY HOUR");
+            run(store, "CREATE TABLE b (bts TIMESTAMP, bk SYMBOL, bv LONG, score LONG)"
+                    + " TIMESTAMP(bts) PARTITION BY HOUR");
+            run(store, """
+                    INSERT INTO a VALUES ('2026-12-15T00:00:00Z', 'x', 0), ('2026-12-15T01:00:00Z', 'x', 1),
+                        ('2026-12-15T02:00:00Z', 'y', 2), ('2026-12-15T03:00:00Z', 'z', 3),
+                        ('2026-12-15T04:00:00Z', 'w', 4), ('2026-12-15T05:00:00Z', 'missing', 5)
+                    """);
+            run(store, """
+                    INSERT INTO b VALUES ('2026-12-15T01:00:00Z', 'x', 10, 10), ('2026-12-15T02:00:00Z', 'y', 20, 0),
+                        ('2026-12-15T03:00:00Z', 'z', 30, NULL), ('2026-12-15T04:00:00Z', 'w', NULL, 10)
+                    """);
+            final String select = "SELECT av, bv, bk IS NULL AS unmatched FROM ";
+            final String from = "a LEFT JOIN b ON ak = bk AND score > 5";
+            final String tail = " WHERE ats >= '2026-12-15T01:00:00Z' ORDER BY av";
+            final String reference = select + "(SELECT * FROM " + from + UNPUSHED + ')' + tail;
+            final List<List<Object>> expected = List.of(List.of(1L, 10L, false), List.of(2L, Vector.NULL_LONG, true),
+                    List.of(3L, Vector.NULL_LONG, true), List.of(4L, Vector.NULL_LONG, false),
+                    List.of(5L, Vector.NULL_LONG, true));
+            final Plan unpushed = Planner.plan(Parser.parse(reference), store::def, NOW, Catalog::fields, false);
+            final Plan.Project referenceProject = (Plan.Project) ((Plan.Sort) unpushed).child();
+            assertThat(referenceProject.child()).isInstanceOfSatisfying(Plan.Filter.class,
+                    filter -> assertThat(filter.child()).isInstanceOf(Plan.Limit.class));
+            assertThat(rows(unpushed, store)).isEqualTo(expected);
+
+            final Plan pushed = Planner.plan(Parser.parse(select + from + tail), store::def, NOW);
+            final Plan.Project pushedProject = (Plan.Project) ((Plan.Sort) pushed).child();
+            final Plan left = ((Plan.Join) pushedProject.child()).left();
+            final Plan scan = left instanceof Plan.Filter(final Plan child, final Bound _) ? child : left;
+            assertThat(scan).isInstanceOfSatisfying(Plan.Scan.class, leftScan -> {
+                assertThat(leftScan.table()).isEqualTo("a");
+                assertThat(leftScan.fromMicros()).isEqualTo(Times.parse("2026-12-15T01:00:00Z", 0));
+                assertThat(leftScan.toMicros()).isEqualTo(Long.MAX_VALUE);
+            });
+            assertThat(rows(pushed, store)).isEqualTo(expected);
+        }
+    }
+
     /// A key equality in the join's condition cannot fail, so the left's time bound still narrows the left scan; a
     /// condition that reads a text as a TIMESTAMP can fail on a pair, so the whole WHERE stays above that join, and
     /// above a cross join over it too: a right term below the cross join could empty its right, and then the failing
