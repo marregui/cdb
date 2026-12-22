@@ -899,11 +899,14 @@ How the limit counts:
 - A commit already answered is always applied, whatever the limit and the free space.
 - The reserve covers what the estimates leave out, such as the files of a checkpoint.
 
-The disk can still fill when another program writes to it. A commit can then fail with
-`cannot commit [table=…, txn=…, cause=…]` and the cause can include `No space left on device`. A failed log append
-refuses further writes to the table until reopen. If cdb logs that it could not cut the failed append and the
-commit is in doubt, check the recovered result before resending. If applying the log fails, the table is
-suspended ([§8](#8-watch-it)). Free space before restarting so cdb can replay and checkpoint the log.
+The disk can still fill when another program writes to it. A commit can then fail with `cannot commit [table=…,
+txn=…, cause=…]` and the cause can include `No space left on device`. A log write that fails before its force is cut
+back and refuses that commit only; the table goes on taking writes. An embedded `TableWriter` keeps the refused rows
+for its next `commit()` or `rollback()`; `/write`, `/ingest` and SQL answer the error, and the request can be sent
+again once space is free. A failed log force refuses further writes to the table until reopen. If cdb logs that it
+could not cut the failed append and the commit is in doubt, the table also refuses writes until reopen; check the
+recovered result before resending. If applying the log fails, the table is suspended ([§8](#8-watch-it)). Free space
+before restarting so cdb can replay and checkpoint the log.
 
 Why these checks: [a storage budget checked before each write](adr/0018-cdb-storage-budget.md).
 

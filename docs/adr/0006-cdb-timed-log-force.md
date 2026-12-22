@@ -27,7 +27,7 @@ forces and a per-request flag for traffic that must wait for the disk.
 | Durable flag | `/write?durable=true`, PG `SET cdb.durable = on`: the request is answered after the force that covers its commits, which the forcer runs at once for it |
 | Durable wait | on a record sequence number that is never reused; a transaction number is reused by a refused commit's retract |
 | Loss | process crash: none (the kernel holds the written pages). OS crash or power cut: per table, the commits answered in the last N ms plus one round of forces |
-| Failed force | no retry (a retry can succeed over pages the kernel dropped); the table refuses commits until the store reopens; durable waiters fail "commit in doubt"; ERROR with the table and the transaction range |
+| Failed force | no retry (a retry can succeed over pages the kernel dropped); the table refuses commits until the store reopens; durable waiters fail "commit in doubt"; ERROR with the table and the transaction range. A failed cut of a failed write counts as a failed force, its own force having covered the records written unforced before it; a failed write cut back refuses its commit only and the table goes on taking commits |
 | Replay | the scan stops at the first short or bad-CRC frame and cuts there, so a power cut leaves a prefix of the commits; next transaction = max of `_txn` and the log's last |
 | Log format 2 | a random salt in the header, new at each cut, seeds every frame's CRC: stale bytes of an earlier log generation, left in blocks a power cut did not overwrite, can no longer pass as a frame. Format 1 logs still read and become format 2 at their next cut |
 
