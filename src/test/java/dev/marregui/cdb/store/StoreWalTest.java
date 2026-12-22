@@ -1109,6 +1109,50 @@ class StoreWalTest {
         }
     }
 
+    /// A commit whose log write fails, the log cut back, throws and publishes nothing, and refuses that commit only:
+    /// the writer's next commit lands, and so do the next writer's, as the store opens again.
+    @Test
+    void aFailedLogWriteRefusesOnlyItsCommit(@TempDir final Path root) throws IOException {
+        final List<String> after;
+        try (final Store store = Store.open(root)) {
+            store.create(table("m", List.of()), false);
+            final AtomicBoolean armed = new AtomicBoolean(true);
+            try (final TableWriter w = store.writer("m", 1_000L)) {
+                write(w, List.of(row(DAY1, "a")));
+                w.commit();
+                final List<String> before = read(store, "m");
+                StoreFiles.recorder = new Quiet() {
+                    @Override
+                    public void wrote(final Path file, final long position, final ByteBuffer bytes)
+                            throws IOException {
+                        if (file.getFileName().toString().equals(Wal.FILE) && armed.getAndSet(false)) {
+                            throw new IOException("injected write failure");
+                        }
+                    }
+                };
+                write(w, List.of(row(DAY1 + 1L, "b")));
+                try {
+                    assertThatThrownBy(w::commit).isInstanceOf(CdbException.class)
+                            .hasMessageContaining("injected write failure");
+                } finally {
+                    StoreFiles.recorder = null;
+                }
+                assertThat(armed).isFalse();
+                assertThat(read(store, "m")).isEqualTo(before);
+                w.commit();
+            }
+            try (final TableWriter w = store.writer("m", 1_000L)) {
+                write(w, List.of(row(DAY1 + 2L, "c")));
+                w.commit();
+            }
+            after = read(store, "m");
+        }
+        try (final Store store = Store.open(root)) {
+            assertThat(read(store, "m")).isEqualTo(after);
+        }
+        assertThat(after).hasSize(3);
+    }
+
     /// An interrupt that closes the log's channel during its force fails the commit, and the log is cut back all the
     /// same: the cut runs with the interrupt cleared, so the commit does not come back when the store opens again.
     @Test
@@ -1507,7 +1551,7 @@ class StoreWalTest {
         }
 
         @Override
-        public void wrote(final Path file, final long position, final ByteBuffer bytes) {
+        public void wrote(final Path file, final long position, final ByteBuffer bytes) throws IOException {
         }
 
         @Override

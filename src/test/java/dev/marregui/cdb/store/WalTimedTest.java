@@ -23,6 +23,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.CommitInDoubtException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -208,6 +209,52 @@ class WalTimedTest {
         wal.reset();
         assertThat(wal.forcedSeq()).isEqualTo(4L);
         assertThat(wal.awaitForced(4L, 0L)).isTrue();
+    }
+
+    /// A write that fails and whose cut fails too, at the cut's force, leaves the records written unforced before it in
+    /// doubt, as a failed force of the log does: their durable wait throws, and a later force is refused before any
+    /// force reaches the file.
+    @Test
+    void aFailedCutAfterAFailedWriteLeavesTheUnforcedRecordsInDoubt(@TempDir final Path dir) throws Exception {
+        final Path file = dir.resolve(Wal.FILE);
+        final Wal wal = Wal.open(dir);
+        try (RowBlock first = rows(1, 10L);
+             RowBlock second = rows(1, 20L)) {
+            wal.write(1L, false, null, first);
+            final IOException writeFailure = new IOException("injected write failure");
+            final IOException cutFailure = new IOException("injected cut force failure");
+            StoreFiles.recorder = new Silent() {
+                @Override
+                public void wrote(final Path written, final long position, final ByteBuffer bytes) throws IOException {
+                    if (written.equals(file)) {
+                        throw writeFailure;
+                    }
+                }
+
+                @Override
+                public void forcing(final Path forced) throws IOException {
+                    if (forced.equals(file)) {
+                        throw cutFailure;
+                    }
+                }
+            };
+            assertThatThrownBy(() -> wal.write(2L, false, null, second)).isSameAs(writeFailure);
+            assertThat(writeFailure.getSuppressed()).containsExactly(cutFailure);
+            final AtomicInteger forces = new AtomicInteger();
+            StoreFiles.recorder = new Silent() {
+                @Override
+                public void forcing(final Path forced) {
+                    forces.incrementAndGet();
+                }
+            };
+            assertThatThrownBy(() -> wal.awaitForced(1L, 0L)).isInstanceOf(CommitInDoubtException.class)
+                    .hasCause(cutFailure);
+            assertThatThrownBy(wal::force).isInstanceOf(IOException.class).hasCause(cutFailure);
+            assertThat(forces).as("no force after the failed cut").hasValue(0);
+            StoreFiles.recorder = null;
+        } finally {
+            wal.close();
+        }
     }
 
     /// A cut whose new header's force fails covers the records the checkpoint holds, and is the log's failed force:
@@ -466,7 +513,7 @@ class WalTimedTest {
         }
 
         @Override
-        public void wrote(final Path file, final long position, final ByteBuffer bytes) {
+        public void wrote(final Path file, final long position, final ByteBuffer bytes) throws IOException {
         }
 
         @Override

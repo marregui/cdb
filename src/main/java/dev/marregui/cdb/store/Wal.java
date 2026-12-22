@@ -412,6 +412,12 @@ final class Wal {
         }
     }
 
+    private boolean failedBefore() {
+        synchronized (forced) {
+            return failure != null;
+        }
+    }
+
     private IOException closedLog(final String operation) {
         return new IOException("refuse " + operation + " of closed log [file=" + file + ", forcedSeq=" + forcedSeq
                 + ", writtenSeq=" + writtenSeq + ']');
@@ -466,8 +472,9 @@ final class Wal {
      * Appends the commit {@code txn} and forces the log: once this returns the commit is durable. {@code def} is the
      * definition after the commit when it changed, else null; {@code rows} holds {@code rows.size} rows in the columns
      * of the definition after the commit. On a failure the log is cut back to its length before the append, when it
-     * can be, and the failure thrown; the caller then refuses the table's commits until it reopens. Refused once a
-     * force of the log failed, a cut's included: a force that holds after it does not prove the header.
+     * can be, and the failure thrown: as {@link Undone} when the write failed before any force and the cut held, the
+     * log then as it was, else as it came, and the caller then refuses the table's commits until it reopens. Refused
+     * once a force of the log failed, a cut's included: a force that holds after it does not prove the header.
      */
     synchronized void append(final long txn, final boolean truncate, final TableDef def, final RowBlock rows)
             throws IOException {
@@ -492,10 +499,13 @@ final class Wal {
         }
         final ByteBuffer frame = encode(txn, truncate, def, rows);
         final int length = frame.remaining();
-        final long before = bytes;
+        // the file's own end, not bytes: a reset whose truncate held and whose force failed left bytes past it
+        final long before = Files.size(file);
         try {
-            StoreFiles.append(file, frame, force);
-        } catch (final IOException e) {
+            StoreFiles.appendTellingForce(file, frame, force);
+        } catch (final IOException thrown) {
+            final boolean forceFailed = thrown instanceof StoreFiles.ForceFailed;
+            final IOException e = forceFailed ? (IOException) thrown.getCause() : thrown;
             // an interrupt that closed the force's channel would close the cut's too: cleared for the cut, restored
             final boolean interrupted = Thread.interrupted();
             try {
@@ -504,12 +514,17 @@ final class Wal {
                 e.addSuppressed(cut);
                 LOG.log(System.Logger.Level.ERROR, "cannot cut log after failed append, commit in doubt [file=" + file
                         + ", txn=" + txn + ", bytes=" + before + ']', cut);
+                // the cut's force may have failed on the records written unforced before this one: in doubt too
+                failed(cut, writtenSeq);
+                throw e;
             } finally {
                 if (interrupted) {
                     Thread.currentThread().interrupt();
                 }
             }
-            throw e;
+            // a failed write's bytes, never forced, are cut by a forced truncate; a failed force may have lost pages of
+            // the file, which no later force would show, as may a force the log failed before
+            throw forceFailed || failedBefore() ? e : new Undone(e);
         }
         records++;
         lastTxn = txn;
@@ -562,11 +577,13 @@ final class Wal {
 
     /**
      * Called with the monitor held: cuts the log back to its header, forced, then writes a format 2 header with a new
-     * salt over it, forced before any frame follows. In that order every failure leaves the file and this object
-     * agreeing: a failed cut changes nothing, a failed header write leaves the cut log in its old generation, and a
-     * failed force after the write leaves the new header in the page cache, where the next frames follow it: the disk
-     * may hold the old salt, so that failure is the log's failed force, and every later force and append is refused.
-     * Once the truncate holds every record written is covered: the records left were in the checkpointed files.
+     * salt over it, forced before any frame follows. In that order every failure but one leaves the file and this
+     * object agreeing: a truncate that held and whose force failed leaves the file cut and this object's count where it
+     * was, so the next append reads the file's own end; a failed header write leaves the cut log in its old generation,
+     * and a failed force after the write leaves the new header in the page cache, where the next frames follow it: the
+     * disk may hold the old salt, so that failure is the log's failed force, and every later force and append is
+     * refused. Once the truncate holds every record written is covered: the records left were in the checkpointed
+     * files.
      * Refused, nothing cut, once the log is closed.
      */
     private void cut() throws IOException {
@@ -796,6 +813,17 @@ final class Wal {
     private CdbException undecodable(final String problem, final long offset, final long txn, final long value) {
         return new CdbException("refuse log record that does not decode [file=" + file + ", offset=" + offset
                 + ", txn=" + txn + ", problem=" + problem + ", value=" + value + ']', -1);
+    }
+
+    /**
+     * An append whose write failed before any force and whose bytes the forced cut removed: the log is as it was
+     * before the append. The write's failure is the cause.
+     */
+    static final class Undone extends IOException {
+
+        Undone(final IOException cause) {
+            super(cause.getMessage(), cause);
+        }
     }
 
     /**

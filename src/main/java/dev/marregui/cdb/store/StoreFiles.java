@@ -54,8 +54,8 @@ final class StoreFiles {
         /** {@code path}, a file or a folder, was created empty. */
         void created(Path path);
 
-        /** {@code bytes} were written into {@code file} at {@code position}. */
-        void wrote(Path file, long position, ByteBuffer bytes);
+        /** {@code bytes} were written into {@code file} at {@code position}; a test fails the write by throwing. */
+        void wrote(Path file, long position, ByteBuffer bytes) throws IOException;
 
         /** {@code file} was cut to {@code size} bytes. */
         void truncated(Path file, long size);
@@ -196,7 +196,24 @@ final class StoreFiles {
 
     /** Appends {@code bytes} to {@code file}, created when missing, forced to the device when {@code force}. */
     static void append(final Path file, final ByteBuffer bytes, final boolean force) throws IOException {
+        append(file, bytes, force, false);
+    }
+
+    /**
+     * Appends {@code bytes} to {@code file} as {@link #append(Path, ByteBuffer, boolean)} does, written and forced
+     * through one channel, and throws a failure from the force on, the channel's close included, as
+     * {@link ForceFailed}, its cause the failure with what was suppressed on it, so the caller can tell it from a
+     * failed write.
+     */
+    static void appendTellingForce(final Path file, final ByteBuffer bytes, final boolean force) throws IOException {
+        append(file, bytes, force, true);
+    }
+
+    private static void append(final Path file, final ByteBuffer bytes, final boolean force, final boolean tellForce)
+            throws IOException {
         final boolean existed = Files.exists(file);
+        // from the force on, a failure, the channel's close included, may have left the written bytes on the device
+        boolean forcing = false;
         try (final FileChannel channel = open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
                 StandardOpenOption.APPEND)) {
             final Recorder r = recorder;
@@ -212,8 +229,19 @@ final class StoreFiles {
                 r.wrote(file, at, written);
             }
             if (force) {
+                forcing = true;
                 force(channel, file);
             }
+        } catch (final IOException e) {
+            throw tellForce && forcing ? new ForceFailed(e) : e;
+        }
+    }
+
+    /** A force that failed after the bytes it was to cover were written; the force's failure is the cause. */
+    static final class ForceFailed extends IOException {
+
+        ForceFailed(final IOException cause) {
+            super(cause.getMessage(), cause);
         }
     }
 
