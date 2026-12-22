@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 
@@ -232,6 +233,8 @@ class BackupRunnerTest {
             assertThatThrownBy(() -> BackupRunner.run(new Plan.Backup("backup"), store, ParquetPartition.Origin.CDB))
                     .isInstanceOf(CdbException.class)
                     .hasMessage("cannot back up into a relative folder [folder=backup]");
+            assertThatThrownBy(() -> BackupRunner.run(new Plan.Backup("/"), store, ParquetPartition.Origin.CDB))
+                    .hasMessage("cannot back up into a folder that exists [folder=/]");
             assertThatThrownBy(() -> BackupRunner.run(new Plan.Backup(inside.toString()), store,
                     ParquetPartition.Origin.CDB))
                     .isInstanceOf(CdbException.class)
@@ -262,6 +265,71 @@ class BackupRunnerTest {
                 .isInstanceOf(CdbException.class);
         assertThat(Files.exists(folder)).isFalse();
         assertThat(siblings()).containsExactly("source");
+    }
+
+    /// A cancel stops a backup at whichever check first sees it, up to the last before the copy takes its name: the
+    /// backup fails, nothing is left behind, and an uncancelled one then succeeds. The last table holds rows and a
+    /// Parquet partition, so its pages, that partition and the rename each have a check.
+    @Test
+    void cancelAtAnyCheckLeavesNothingBehind() {
+        final int pages = 3;
+        final Path source = root.resolve("source");
+        final Path folder = root.resolve("backup");
+        try (final Cdb cdb = Cdb.open(source)) {
+            cdb.run("CREATE TABLE t (ts TIMESTAMP, n LONG) TIMESTAMP(ts) PARTITION BY DAY");
+            cdb.run("INSERT INTO t VALUES ('2026-11-13T10:00:00.000000Z', 0)");
+            cdb.run("INSERT INTO t SELECT dateadd('s', CAST(x AS INT), '2026-11-14T00:00:00Z'), x FROM long_sequence("
+                    + pages * Page.CAPACITY + ')');
+            cdb.run("ALTER TABLE t DETACH PARTITION LIST '2026-11-13' TO PARQUET");
+        }
+        try (final Store store = Store.open(source)) {
+            final Plan.Backup backup = new Plan.Backup(folder.toString());
+            final AtomicInteger checks = new AtomicInteger();
+            assertThat(BackupRunner.run(backup, store, ParquetPartition.Origin.CDB, checks::incrementAndGet))
+                    .isEqualTo(1);
+            final int total = checks.get();
+            // the table, each page, the Parquet partition, the rename
+            assertThat(total).isEqualTo(pages + 3);
+            for (int c = 1; c <= total; c++) {
+                final Path cancelled = root.resolve("cancelled-" + c);
+                final AtomicInteger left = new AtomicInteger(c);
+                assertThatThrownBy(() -> BackupRunner.run(new Plan.Backup(cancelled.toString()), store,
+                        ParquetPartition.Origin.CDB, () -> {
+                            if (left.decrementAndGet() == 0) {
+                                throw CdbException.queryCancelled();
+                            }
+                        })).as("cancelled at check %d of %d", c, total)
+                        .isInstanceOfSatisfying(CdbException.class, e -> assertThat(e.isCancellation()).isTrue());
+                assertThat(siblings()).as("left after check %d", c).containsExactlyInAnyOrder("backup", "source");
+            }
+        }
+    }
+
+    /// A table dropped after its rows are copied and before its Parquet partition is: the backup's snapshot keeps the
+    /// file, so the copy has every row.
+    @Test
+    void aDropBeforeTheParquetCopyDoesNotFailTheBackup() {
+        final Path source = root.resolve("source");
+        final Path folder = root.resolve("backup");
+        try (final Cdb cdb = Cdb.open(source)) {
+            cdb.run("CREATE TABLE t (ts TIMESTAMP, n LONG) TIMESTAMP(ts) PARTITION BY DAY");
+            cdb.run("INSERT INTO t VALUES ('2026-11-13T10:00:00.000000Z', 1), ('2026-11-14T10:00:00.000000Z', 2)");
+            cdb.run("ALTER TABLE t DETACH PARTITION LIST '2026-11-13' TO PARQUET");
+        }
+        try (final Store store = Store.open(source)) {
+            final AtomicInteger checks = new AtomicInteger();
+            // the table, its one page, then the Parquet partition
+            assertThat(BackupRunner.run(new Plan.Backup(folder.toString()), store, ParquetPartition.Origin.CDB, () -> {
+                if (checks.incrementAndGet() == 3) {
+                    store.dropTable("t", WAIT_MILLIS);
+                }
+            })).isEqualTo(1);
+            assertThat(store.tables()).isEmpty();
+        }
+        try (final Cdb copy = Cdb.open(folder)) {
+            copy.run("ALTER TABLE t ATTACH PARTITION LIST '2026-11-13'");
+        }
+        assertThat(select(folder, "SELECT n FROM t")).containsExactly("1", "2");
     }
 
     /// Two backups into one folder at once: exactly one answers, the other is refused as a folder that exists, and the

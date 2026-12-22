@@ -116,7 +116,7 @@ class WriteBodyPoolTest {
         server.close();
         server = CdbServer.start(backend, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), null,
                 new CdbServer.Bounds(Limits.QUERY_DEADLINE_MILLIS, Limits.MAX_ROWS, 3L * Limits.BODY_CHUNK_BYTES,
-                        BODY_WAIT_MILLIS));
+                        BODY_WAIT_MILLIS, Limits.RESPONSE_WRITE_MILLIS));
         backend.holdFirst = true;
         final int held = 3;
         final AtomicInteger answered = new AtomicInteger();

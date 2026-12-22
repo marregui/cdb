@@ -59,6 +59,10 @@ The script needs Java 25, signed-in `gh`, `shasum`, `curl` and `jq`. It leaves e
 To check a local runnable jar, pass `--nanoseconds <jar>`. This run keeps all nine timestamp digits, including
 two rows within the same microsecond. It uses the supplied jar directly and needs only Java 25, `curl` and `jq`.
 
+Run [`tools/backup/rollback.sh`](../tools/backup/rollback.sh) to rehearse a rollback from v1.10.1 to v1.9.0, or give it
+a candidate jar. It upgrades a root of two related tables, checks that the old release refuses it, and restores the
+backup taken before the upgrade. It needs the same tools.
+
 The [Dockerfile](../Dockerfile) builds an image from the checkout: `./gradlew shadowJar` in Temurin 25's JDK image, a
 Java runtime cut by `jlink` to the modules `jdeps` finds in the jar, and Google's distroless `base-debian12` as user
 `nonroot`, with no shell. Both base images are pinned by digest; to move one, replace its digest with the current one

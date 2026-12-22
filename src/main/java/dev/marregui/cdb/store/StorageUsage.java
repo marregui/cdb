@@ -26,11 +26,6 @@ public record StorageUsage(List<Table> tables, long totalBytes, long limitBytes,
      */
     public record Table(String table, long dataBytes, long versionBytes, long logBytes, String error) {
 
-        /** The bytes of an available table. */
-        public Table(final String table, final long dataBytes, final long versionBytes, final long logBytes) {
-            this(table, dataBytes, versionBytes, logBytes, null);
-        }
-
         /** The table's bytes. */
         public long totalBytes() {
             return dataBytes == Long.MIN_VALUE ? Long.MIN_VALUE : dataBytes + versionBytes + logBytes;

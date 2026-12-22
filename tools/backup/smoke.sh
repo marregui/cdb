@@ -3,7 +3,6 @@
 # Needs Java 25, curl and jq. The release check also needs signed-in gh and shasum.
 # Leaves each run under build/backup-smoke for inspection.
 set -euo pipefail
-# Keep the server in its own job so a stop signal is scoped to this run.
 set -m
 
 case "$#" in
@@ -34,97 +33,18 @@ case "$#" in
         ;;
 esac
 
-repo="$(cd "$(dirname "$0")/../.." && pwd)"
-if [[ "$repo" == *:* ]]; then
-    echo "The checkout path cannot contain a Java classpath separator." >&2
-    exit 2
-fi
-mkdir -p "$repo/build/backup-smoke"
-work="$(mktemp -d "$repo/build/backup-smoke/run.XXXXXXXX")"
-echo "Backup smoke work directory: $work"
+. "$(dirname "$0")/lib.sh"
+make_work
 
 if [[ "$#" == 0 ]]; then
     jar="$work/cdb-$version.jar"
-    gh release download "v$version" -R marregui/cdb -p "cdb-$version.jar" -p SHA256SUMS -D "$work"
-    (cd "$work" && shasum -a 256 -c SHA256SUMS)
+    download_release "$version" "$work"
 else
     # Use one stable classpath entry even if the supplied path contains a Java classpath separator.
     jar="$work/candidate.jar"
     cp -- "$2" "$jar"
 fi
-cdb=(java --enable-native-access=ALL-UNNAMED -cp "$jar" dev.marregui.cdb.CdbServe)
-
-server_pid=
-server_root=
-port=
-
-stop_server() {
-    local pid="$server_pid" status=0 attempt command
-    [[ -n "$pid" ]] || return 0
-    server_pid=
-    if [[ "$(jobs -p %+ 2>/dev/null)" == "$pid" ]]; then
-        command="$(/bin/ps -p "$pid" -o command=)" || command=
-        if [[ "$command" != *"dev.marregui.cdb.CdbServe $server_root "* ]]; then
-            echo "Cannot confirm ownership of cdb process $pid for $server_root." >&2
-            return 1
-        fi
-        # This is the only background job. Job control also checks ownership when sending the signal.
-        kill -TERM %+ 2>/dev/null || :
-        # Allow 12 seconds for cdb's 10-second shutdown hook.
-        for ((attempt=0; attempt<120; attempt++)); do
-            kill -0 %+ 2>/dev/null || break
-            sleep .1
-        done
-        if kill -0 %+ 2>/dev/null; then
-            echo "cdb did not stop for $server_root. See $server_root.log." >&2
-            kill -KILL %+ 2>/dev/null || :
-            return 1
-        fi
-    fi
-    wait "$pid" || status=$?
-    [[ "$status" == 0 || "$status" == 143 ]]
-}
-
-cleanup() {
-    local status=$?
-    if ! stop_server && [[ "$status" == 0 ]]; then
-        status=1
-    fi
-    exit "$status"
-}
-
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-
-start_server() {
-    local root="$1" log="$1.log" attempt
-    server_root="$root"
-    "${cdb[@]}" "$root" 0 --bind 127.0.0.1 --query-threads 0 >"$log" 2>&1 &
-    server_pid=$!
-    for ((attempt=0; attempt<200; attempt++)); do
-        port="$(sed -n 's/^cdb serving .*address=127\.0\.0\.1, port=\([0-9][0-9]*\),.*/\1/p' "$log")"
-        [[ "$port" =~ ^[1-9][0-9]*$ ]] && return 0
-        kill -0 "$server_pid" 2>/dev/null || break
-        sleep .1
-    done
-    echo "cdb did not start for $root. See $log." >&2
-    return 1
-}
-
-sql() {
-    curl --silent --show-error --fail --noproxy '*' --max-time 10 \
-        --get --data-urlencode "query=$1" "http://127.0.0.1:$port/exec"
-}
-
-expect_json() {
-    local expected="$1" actual="$2" filter="${3:-.}"
-    if ! jq -se --argjson expected "$expected" "length == 1 and (.[0] | ($filter) == \$expected)" \
-            <<<"$actual" >/dev/null; then
-        echo "Expected $expected, got $actual" >&2
-        return 1
-    fi
-}
+use_jar "$jar"
 
 select_rows='SELECT ts, sensor, reading FROM readings ORDER BY ts'
 expected_rows="$(cat <<EOF
