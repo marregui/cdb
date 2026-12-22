@@ -43,6 +43,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -54,6 +55,7 @@ import org.postgresql.core.TransactionState;
 
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbAppender;
+import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.QueryHooks;
 
@@ -987,7 +989,7 @@ class PgServerTest {
         try (Connection connection = connect(CANCEL_TEST_OPTIONS);
              Statement statement = connection.createStatement()) {
             final CountDownLatch started = new CountDownLatch(1);
-            QueryHooks.beforeEachQuery(cdb, started::countDown);
+            QueryHooks.beforeEachQuery(cdb, _ -> started.countDown());
             withRunner(runner -> {
                 final Future<?> running = runner.submit(() -> {
                     try (ResultSet rows = statement.executeQuery(LONG_QUERY)) {
@@ -1007,15 +1009,20 @@ class PgServerTest {
     }
 
     /// A CancelRequest with the session's process id and a wrong secret key, sent while the statement runs on the
-    /// server, cancels nothing, as in PostgreSQL: the statement keeps running until the right key stops it.
+    /// server, cancels nothing, as in PostgreSQL: the statement's cancel token stays clear after each one, and the
+    /// right key then sets it and stops the statement.
     @Test
     void aCancelRequestWithTheWrongKeyCancelsNothing() throws Exception {
         try (Connection connection = connect(CANCEL_TEST_OPTIONS);
              Statement statement = connection.createStatement()) {
             final int processId = connection.unwrap(PGConnection.class).getBackendPID();
             final int secretKey = secretKey(connection);
+            final AtomicReference<CdbCancel> token = new AtomicReference<>();
             final CountDownLatch started = new CountDownLatch(1);
-            QueryHooks.beforeEachQuery(cdb, started::countDown);
+            QueryHooks.beforeEachQuery(cdb, cancel -> {
+                token.set(cancel);
+                started.countDown();
+            });
             withRunner(runner -> {
                 final Future<?> running = runner.submit(() -> {
                     try (ResultSet rows = statement.executeQuery(LONG_QUERY)) {
@@ -1023,13 +1030,16 @@ class PgServerTest {
                     }
                 });
                 assertThat(started.await(10, TimeUnit.SECONDS)).as("statement started on the server").isTrue();
-                for (int offset = 1; offset <= 5; offset++) {
-                    sendCancel(processId, secretKey + offset);
+                // a key differing from the session's in each one bit, so a comparison of fewer than 32 bits fails
+                for (int bit = 0; bit < Integer.SIZE; bit++) {
+                    sendDispatchedCancel(processId, secretKey ^ (1 << bit));
+                    assertThat(token.get().cancelled()).as("cancelled after wrong key [bit=" + bit + ']').isFalse();
                 }
-                assertThatThrownBy(() -> running.get(500, TimeUnit.MILLISECONDS))
-                        .isInstanceOf(TimeoutException.class);
-                cancelOnceStarted(statement, running, started);
-                assertThatThrownBy(running::get).hasCauseInstanceOf(SQLException.class);
+                assertThat(running).isNotDone();
+                sendDispatchedCancel(processId, secretKey);
+                assertThat(token.get().cancelled()).as("cancelled after the right key").isTrue();
+                assertThatThrownBy(() -> running.get(10, TimeUnit.SECONDS)).hasCauseInstanceOf(SQLException.class)
+                        .cause().extracting(e -> ((SQLException) e).getSQLState()).isEqualTo("57014");
             });
         }
     }
@@ -1104,6 +1114,20 @@ class PgServerTest {
         final byte[] key = (byte[]) field.get(connection.unwrap(BaseConnection.class).getQueryExecutor());
         assertThat(key).hasSize(Integer.BYTES);
         return ByteBuffer.wrap(key).getInt();
+    }
+
+    // a CancelRequest the server has dispatched on return: it closes the request's connection after dispatching it,
+    // unless its startup deadline closed it first, which cannot have happened when the request ended within that
+    // deadline, so a slower one is sent again
+    private void sendDispatchedCancel(final int processId, final int secretKey) throws IOException {
+        for (int attempt = 1; ; attempt++) {
+            final long sentAt = System.nanoTime();
+            sendCancel(processId, secretKey);
+            if (TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - sentAt) < PgServer.CANCEL_STARTUP_TIMEOUT_MILLIS) {
+                return;
+            }
+            assertThat(attempt).as("cancel requests slower than the startup deadline").isLessThan(5);
+        }
     }
 
     // a CancelRequest packet (length 16, code 80877102, process id, secret key) on a connection of its own

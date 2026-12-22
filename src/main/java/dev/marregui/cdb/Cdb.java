@@ -3,6 +3,7 @@ package dev.marregui.cdb;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
+import java.util.function.Consumer;
 
 import org.jetbrains.annotations.TestOnly;
 
@@ -29,9 +30,10 @@ public final class Cdb implements AutoCloseable {
     private static final int PLAN_ATTEMPTS = 8;
 
     private final Store store;
-    // written by a test before it queries, read by the querying threads
+    // written by a test before it queries, read by the querying threads; given the statement's cancel, null when the
+    // statement cannot be cancelled
     @TestOnly
-    volatile Runnable beforeQuery = () -> {
+    volatile Consumer<CdbCancel> beforeQuery = _ -> {
     };
 
     private Cdb(final Store store) {
@@ -69,7 +71,7 @@ public final class Cdb implements AutoCloseable {
      * reports {@link CommitInDoubtException}. {@code cancel} may be null.
      */
     public CdbResult run(final String sql, final long offset, final int maxRows, final CdbCancel cancel) {
-        beforeQuery.run();
+        beforeQuery.accept(cancel);
         final long now = nowMicros();
         final Ast.Statement statement = Parser.parse(sql);
         for (int attempt = 1; ; attempt++) {
