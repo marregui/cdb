@@ -257,6 +257,118 @@ class WalTimedTest {
         }
     }
 
+    /// A force of the log asked while the cut after a failed write fails is refused and covers nothing: the cut's force
+    /// may have taken the device's error, so the record written before stays in doubt and its durable wait throws.
+    @Test
+    void aForceDuringAFailedCutCoversNothing(@TempDir final Path dir) throws Exception {
+        final Path file = dir.resolve(Wal.FILE);
+        final Wal wal = Wal.open(dir);
+        try (RowBlock first = rows(1, 10L);
+             RowBlock second = rows(1, 20L)) {
+            final long seq = wal.write(1L, false, null, first);
+            final IOException writeFailure = new IOException("injected write failure");
+            final IOException cutFailure = new IOException("injected cut force failure");
+            final ForcedDuringCut recorder = new ForcedDuringCut(wal, file, writeFailure, cutFailure);
+            StoreFiles.recorder = recorder;
+            assertThatThrownBy(() -> wal.write(2L, false, null, second)).isSameAs(writeFailure);
+            assertThat(recorder.forceOutcome()).isInstanceOf(IOException.class).hasCause(cutFailure);
+            StoreFiles.recorder = null;
+            assertThat(wal.forcedSeq()).isZero();
+            assertThatThrownBy(() -> wal.awaitForced(seq, 0L)).isInstanceOf(CommitInDoubtException.class)
+                    .hasCause(cutFailure);
+        } finally {
+            wal.close();
+        }
+    }
+
+    /// A force of the log asked while the cut after a failed write runs covers its record once the cut held, not
+    /// before.
+    @Test
+    void aForceDuringACutCoversItsRecordOnceTheCutHeld(@TempDir final Path dir) throws Exception {
+        final Path file = dir.resolve(Wal.FILE);
+        final Wal wal = Wal.open(dir);
+        try (RowBlock first = rows(1, 10L);
+             RowBlock second = rows(1, 20L)) {
+            final long seq = wal.write(1L, false, null, first);
+            final IOException writeFailure = new IOException("injected write failure");
+            final ForcedDuringCut recorder = new ForcedDuringCut(wal, file, writeFailure, null);
+            StoreFiles.recorder = recorder;
+            assertThatThrownBy(() -> wal.write(2L, false, null, second)).isInstanceOf(Wal.Undone.class)
+                    .hasCause(writeFailure);
+            assertThat(recorder.forceOutcome()).isNull();
+            StoreFiles.recorder = null;
+            assertThat(recorder.seqDuringCut).as("covered during the cut").isZero();
+            assertThat(wal.awaitForced(seq, 0L)).isTrue();
+        } finally {
+            wal.close();
+        }
+    }
+
+    /// A retract whose cut fails leaves the records written unforced before it in doubt: a force asked during the cut
+    /// and one after it are refused, and the durable wait throws.
+    @Test
+    void aFailedRetractLeavesTheUnforcedRecordsInDoubt(@TempDir final Path dir) throws Exception {
+        final Path file = dir.resolve(Wal.FILE);
+        final Wal wal = Wal.open(dir);
+        try (RowBlock first = rows(1, 10L);
+             RowBlock second = rows(1, 20L)) {
+            final long seq = wal.write(1L, false, null, first);
+            wal.write(2L, false, null, second);
+            final IOException cutFailure = new IOException("injected cut force failure");
+            final ForcedDuringCut recorder = new ForcedDuringCut(wal, file, null, cutFailure);
+            StoreFiles.recorder = recorder;
+            assertThatThrownBy(() -> wal.retract(2L)).isSameAs(cutFailure);
+            assertThat(recorder.forceOutcome()).isInstanceOf(IOException.class).hasCause(cutFailure);
+            StoreFiles.recorder = null;
+            assertThatThrownBy(wal::force).isInstanceOf(IOException.class).hasCause(cutFailure);
+            assertThat(wal.forcedSeq()).isZero();
+            assertThatThrownBy(() -> wal.awaitForced(seq, 0L)).isInstanceOf(CommitInDoubtException.class)
+                    .hasCause(cutFailure);
+        } finally {
+            wal.close();
+        }
+    }
+
+    /// A retract asked while a force that then fails is in flight does not answer that the record is gone: the force
+    /// may have taken the device's error, so the cut's own force proves nothing and the retract throws.
+    @Test
+    void aRetractDuringAForceThatFailsIsNotAnswered(@TempDir final Path dir) throws Exception {
+        final Path file = dir.resolve(Wal.FILE);
+        final Wal wal = Wal.open(dir);
+        try (RowBlock first = rows(1, 10L)) {
+            wal.write(1L, false, null, first);
+            final IOException forceFailure = new IOException("injected force failure");
+            final Thread retracter = Thread.currentThread();
+            final CountDownLatch forcing = new CountDownLatch(1);
+            final CountDownLatch retracted = new CountDownLatch(1);
+            StoreFiles.recorder = new Silent() {
+                @Override
+                public void forcing(final Path forced) throws IOException {
+                    if (forced.equals(file) && Thread.currentThread() != retracter) {
+                        forcing.countDown();
+                        // the retract waits for this force, or ended without waiting
+                        assertEventually(() -> retracter.getState() == Thread.State.BLOCKED
+                                || retracted.getCount() == 0L, "retract asked during the force");
+                        throw forceFailure;
+                    }
+                }
+            };
+            final AtomicReference<Throwable> outcome = new AtomicReference<>();
+            final Thread forcer = startForce(wal, outcome);
+            assertThat(forcing.await(WAIT_SECONDS, TimeUnit.SECONDS)).as("force in flight").isTrue();
+            try {
+                assertThatThrownBy(() -> wal.retract(1L)).isInstanceOf(IOException.class).hasCause(forceFailure);
+            } finally {
+                retracted.countDown();
+                assertThat(forcer.join(Duration.ofSeconds(WAIT_SECONDS))).as("force ended").isTrue();
+            }
+            assertThat(outcome.get()).isSameAs(forceFailure);
+            assertThat(Files.size(file)).as("the record is cut from the file").isEqualTo(Wal.HEADER);
+        } finally {
+            wal.close();
+        }
+    }
+
     /// A cut whose new header's force fails covers the records the checkpoint holds, and is the log's failed force:
     /// the disk may hold the old salt, so a later force and a later append are refused, not answered.
     @Test
@@ -502,6 +614,67 @@ class WalTimedTest {
             }
             LockSupport.parkNanos(backoffNanos);
             backoffNanos = Math.min(backoffNanos * 2L, TimeUnit.MILLISECONDS.toNanos(10L));
+        }
+    }
+
+    /// Starts a force of `wal` on a thread of its own; its failure goes to `outcome`.
+    private static Thread startForce(final Wal wal, final AtomicReference<Throwable> outcome) {
+        return Thread.ofPlatform().daemon().name("wal-timed-test-forcer").start(() -> {
+            try {
+                wal.force();
+            } catch (final Throwable t) {
+                outcome.set(t);
+            }
+        });
+    }
+
+    /// Fails the log's next write with `writeFailure` when given; at the force of the cut its thread then makes, asks
+    /// for a force of the log on another thread, goes on once that force waits or ended, and fails the cut's with
+    /// `cutFailure` when given.
+    private static final class ForcedDuringCut extends Silent {
+
+        private final Wal wal;
+        private final Path file;
+        private final IOException writeFailure;
+        private final IOException cutFailure;
+        private final Thread cutter = Thread.currentThread();
+        private final AtomicReference<Throwable> outcome = new AtomicReference<>();
+        private Thread forcer;
+        // the cutter's: the log's forced sequence once the other thread's force waited or ended
+        private long seqDuringCut = -1L;
+
+        ForcedDuringCut(final Wal wal, final Path file, final IOException writeFailure, final IOException cutFailure) {
+            this.wal = wal;
+            this.file = file;
+            this.writeFailure = writeFailure;
+            this.cutFailure = cutFailure;
+        }
+
+        @Override
+        public void wrote(final Path written, final long position, final ByteBuffer bytes) throws IOException {
+            if (writeFailure != null && written.equals(file)) {
+                throw writeFailure;
+            }
+        }
+
+        @Override
+        public void forcing(final Path forced) throws IOException {
+            if (!forced.equals(file) || Thread.currentThread() != cutter) {
+                return;
+            }
+            forcer = startForce(wal, outcome);
+            assertEventually(() -> forcer.getState() == Thread.State.BLOCKED
+                    || forcer.getState() == Thread.State.TERMINATED, "force waiting or ended during the cut");
+            seqDuringCut = wal.forcedSeq();
+            if (cutFailure != null) {
+                throw cutFailure;
+            }
+        }
+
+        /// What the force asked during the cut threw, null when it held; waits for its end.
+        Throwable forceOutcome() throws InterruptedException {
+            assertThat(forcer.join(Duration.ofSeconds(WAIT_SECONDS))).as("force ended").isTrue();
+            return outcome.get();
         }
     }
 

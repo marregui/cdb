@@ -100,6 +100,10 @@ final class Wal {
     private Throwable failure;
     private long failedFromSeq;
     private long failedToSeq;
+    // held by a force and by a cut of the log's end around their device force and the record of its outcome, so that of
+    // two on one file the later finds the earlier's failure, whose error the device tells once; taken before forced and
+    // channelLock, inside this one by a cut
+    private final Object deviceForce = new Object();
     // guards the force channel's swaps: a reopen after an interrupt closed it, and the close; taken alone
     private final Object channelLock = new Object();
     // the channel every force of the log goes through, opened with the log: written under channelLock by a reopen and
@@ -333,37 +337,40 @@ final class Wal {
      * Forces every record written so far; the force itself runs outside the log's monitor, so writes go on during
      * it. A failure is thrown and {@link #forcedSeq()} does not move: the records since the last force are in doubt,
      * every later {@link #awaitForced} past them throws, and every later force throws without forcing, since a force
-     * that holds after a failed one does not prove the pages the failure dropped. An interrupt is cleared for the
+     * that holds after a failed one does not prove the pages the failure dropped. A force waits for a write or a
+     * {@link #retract} that is cutting the log's end, and throws when that cut failed. An interrupt is cleared for the
      * force, which it would fail by closing its channel, and restored after. After {@link #close} a force with records
      * to cover throws without recording a failure: the records stay unforced, not in doubt.
      */
     void force() throws IOException {
-        final long target = writtenSeq;
-        synchronized (forced) {
-            if (target <= forcedSeq) {
-                return;
+        synchronized (deviceForce) {
+            final long target = writtenSeq;
+            synchronized (forced) {
+                if (target <= forcedSeq) {
+                    return;
+                }
+                if (failure != null) {
+                    throw new IOException("refuse force of log after failed force [file=" + file + ", forcedSeq="
+                            + forcedSeq + ", writtenSeq=" + target + ']', failure);
+                }
             }
-            if (failure != null) {
-                throw new IOException("refuse force of log after failed force [file=" + file + ", forcedSeq="
-                        + forcedSeq + ", writtenSeq=" + target + ']', failure);
+            if (closed) {
+                throw closedLog("force");
             }
-        }
-        if (closed) {
-            throw closedLog("force");
-        }
-        final boolean interrupted = Thread.interrupted();
-        try {
-            StoreFiles.force(channel(), file);
-        } catch (final Throwable t) {
-            // an Error is a failed force too: whether the pages reached the disk is unknown after either
-            failed(t, target);
-            throw t;
-        } finally {
-            if (interrupted) {
-                Thread.currentThread().interrupt();
+            final boolean interrupted = Thread.interrupted();
+            try {
+                StoreFiles.force(channel(), file);
+            } catch (final Throwable t) {
+                // an Error is a failed force too: whether the pages reached the disk is unknown after either
+                failed(t, target);
+                throw t;
+            } finally {
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
             }
+            forcedThrough(target, false);
         }
-        forcedThrough(target, false);
     }
 
     /**
@@ -509,13 +516,11 @@ final class Wal {
             // an interrupt that closed the force's channel would close the cut's too: cleared for the cut, restored
             final boolean interrupted = Thread.interrupted();
             try {
-                StoreFiles.truncate(file, before);
+                cutBack(before);
             } catch (final IOException cut) {
                 e.addSuppressed(cut);
                 LOG.log(System.Logger.Level.ERROR, "cannot cut log after failed append, commit in doubt [file=" + file
                         + ", txn=" + txn + ", bytes=" + before + ']', cut);
-                // the cut's force may have failed on the records written unforced before this one: in doubt too
-                failed(cut, writtenSeq);
                 throw e;
             } finally {
                 if (interrupted) {
@@ -535,17 +540,41 @@ final class Wal {
     /**
      * Cuts the last record, commit {@code txn}, back out of the log and forces the cut: a commit refused after it was
      * logged, so no replay makes visible a commit its caller saw fail. False, and the log kept, when the last record is
-     * not {@code txn}. The record's sequence number is not given back.
+     * not {@code txn}. The record's sequence number is not given back. A failed cut is the log's failed force: the
+     * records not yet forced are in doubt. After a failed force the cut is made and refused as unproved: the record may
+     * be on the device still.
      */
     synchronized boolean retract(final long txn) throws IOException {
         if (records == 0 || lastTxn != txn) {
             return false;
         }
-        StoreFiles.truncate(file, lastStart);
+        cutBack(lastStart);
         records--;
         lastTxn = txn - 1L;
         bytes = lastStart;
+        synchronized (forced) {
+            if (failure != null) {
+                throw new IOException("refuse cut of log record as durable after failed force [file=" + file + ", txn="
+                        + txn + ']', failure);
+            }
+        }
         return true;
+    }
+
+    /**
+     * Called with the monitor held: cuts the log's end back to {@code size} and forces the cut. The cut's force covers
+     * the records written unforced before it as well, so its failure is the log's failed force. A force in flight ends
+     * first: when it failed, the cut's force proves nothing, which the caller finds by {@link #failedBefore}.
+     */
+    private void cutBack(final long size) throws IOException {
+        synchronized (deviceForce) {
+            try {
+                StoreFiles.truncate(file, size);
+            } catch (final Throwable t) {
+                failed(t, writtenSeq);
+                throw t;
+            }
+        }
     }
 
     /**
@@ -610,7 +639,7 @@ final class Wal {
 
     /**
      * Moves {@link #forcedSeq} up to {@code seq} and wakes the durable waiters; after a failed force only for a cut
-     * ({@code byCut}), whose records the checkpoint made durable, not the log's force.
+     * to the header ({@code byCut}), whose records the checkpoint made durable, not the log's force.
      */
     private void forcedThrough(final long seq, final boolean byCut) {
         synchronized (forced) {
