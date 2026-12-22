@@ -52,14 +52,14 @@ After a release, add its data root to the compatibility fixtures: append the ver
 `src/test/resources/compat/<version>/`, which `CompatTest` then opens on every run
 ([cdb §5.5](cdb.md#55-data-roots-from-earlier-releases)).
 
-Run [`tools/backup/smoke.sh`](../tools/backup/smoke.sh) to check backup and restore with the published v1.10.1 jar.
+Run [`tools/backup/smoke.sh`](../tools/backup/smoke.sh) to check backup and restore with the published v1.10.2 jar.
 It verifies the jar's checksum, takes a backup, writes another row, and restores the backup into a fresh root.
 The restored table must contain exactly the three rows from the backup, with their microsecond timestamps.
 The script needs Java 25, signed-in `gh`, `shasum`, `curl` and `jq`. It leaves each run under `build/backup-smoke`.
 To check a local runnable jar, pass `--nanoseconds <jar>`. This run keeps all nine timestamp digits, including
 two rows within the same microsecond. It uses the supplied jar directly and needs only Java 25, `curl` and `jq`.
 
-Run [`tools/backup/rollback.sh`](../tools/backup/rollback.sh) to rehearse a rollback from v1.10.1 to v1.9.0, or give it
+Run [`tools/backup/rollback.sh`](../tools/backup/rollback.sh) to rehearse a rollback from v1.10.2 to v1.9.0, or give it
 a candidate jar. It upgrades a root of two related tables, checks that the old release refuses it, and restores the
 backup taken before the upgrade. It needs the same tools.
 
