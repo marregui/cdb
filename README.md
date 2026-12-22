@@ -1,38 +1,142 @@
 # cdb
 
+**The database for what happened, and when.**
+
+[![CI](https://github.com/marregui/cdb/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/marregui/cdb/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/marregui/cdb)](https://github.com/marregui/cdb/releases/latest)
+[![Licence](https://img.shields.io/github/license/marregui/cdb)](LICENSE)
+
+cdb is a columnar SQL database for measurements and events. It is one Java process, started from one jar, and your data
+is one folder. Send it rows with `curl`, query it with `psql` or Grafana, or open it inside your own Java program.
+
 ![cdb: clients reach three doors, and the data lives in one folder of column files](docs/images/cdb-overview.svg)
 
-cdb is a small columnar database for timestamped measurements and events. It stores columns in separate files
-within each partition. A query for one day can skip the other days' partitions on a table partitioned by day.
-cdb runs in one Java process from one jar that needs only a JDK. It serves SQL over HTTP (`GET /exec`, and
-`POST /query` with the statement and its parameters in the body), accepts line protocol (`POST /write`) and JSON
-lines (`POST /ingest/<table>`) over HTTP, and supports PostgreSQL wire clients such as `psql` and pgjdbc.
-[comando](https://github.com/marregui/comando) embeds it as a library.
+[Why cdb](#why-cdb) · [See it work](#see-it-work) · [Quick start](#quick-start) ·
+[What you can rely on](#what-you-can-rely-on) · [When it fits](#when-it-fits) · [Documentation](#documentation) ·
+[Release notes](https://github.com/marregui/cdb/releases)
 
-## When it fits
+## Why cdb
 
-| cdb fits when | Pick another database when |
+Sensors, services and gateways all produce the same kind of data: a time, a few labels, some numbers, sometimes a
+document. You ask about it by time: the last hour, the daily average, the newest value of each device, what was true
+when this went wrong.
+
+Files are easy to write and hard to question. A general-purpose database answers questions, but to it time is one more
+column. A large time-series platform handles both, and is one more system to run. cdb is for everything that needs the
+answers without the platform.
+
+- **Time is the layout.** Rows are kept in time order, in one folder per hour, day, week, month or year and one file
+  per column. A question about Tuesday's temperature reads Tuesday's files for the columns it names, and nothing else.
+- **Time is in the language.** `SAMPLE BY` cuts it into buckets, `LATEST ON` finds the newest row of each key, and
+  [`ASOF JOIN`](docs/cdb-sql.md#71-asof-join-the-state-at-each-rows-time) finds the state in force at each row's time.
+- **It speaks what you already use.** SQL and JSON over HTTP, line protocol, and the PostgreSQL wire for `psql`, pgjdbc
+  and [Grafana](examples/analytics/README.md).
+- **JSON is checked, not just stored.** Give a column a [JSON Schema](docs/json.md), and a document that breaks it is
+  refused with the path that failed.
+- **An answered write is on the disk.** That is the default, not an option to find later.
+- **There is little to operate.** You need JDK 25, a jar and a folder. Old data can expire by itself, or be archived as
+  Parquet.
+
+### Ten million rows on a laptop
+
+| Statement | Time |
 |---|---|
-| every row carries a timestamp and rows arrive roughly in time order | rows are found by an id and updated in place all day |
-| your questions are about time: the last hour, per day, the latest per device, the state in force at each reading ([`ASOF JOIN`](docs/cdb-sql.md#71-asof-join-the-state-at-each-rows-time)) | you need a transaction that spans statements or tables |
-| you want one process and one folder, with nothing to install but a JDK | you need users and grants finer than "owner" and "reader" |
-| your clients use HTTP or the PostgreSQL wire | you need data types outside [cdb's types](docs/cdb-sql.md#144-types-and-casts) or a store distributed across machines |
+| `INSERT` 10,000,000 generated rows, 30 days from 8 sensors | 2.9 s |
+| average and maximum of one day | 9 ms |
+| average per sensor, all rows | 11 ms |
+| average per hour, all rows (720 buckets) | 8 ms |
+| the newest row of each sensor | 1 ms |
+
+The table takes 200 MB on disk. This is cdb 1.10.2 with a 1 GB heap on an Apple M2 Max, timed over HTTP. Each query
+time is the median of seven runs after a first one, and that first run took 26 to 113 ms. Try it on your own machine:
+
+```sql
+CREATE TABLE readings (ts TIMESTAMP, sensor SYMBOL, temp DOUBLE) TIMESTAMP(ts) PARTITION BY DAY;
+INSERT INTO readings
+SELECT timestamp_sequence('2026-06-01', 259200), rnd_symbol('s1','s2','s3','s4','s5','s6','s7','s8'), rnd_double() * 40
+FROM long_sequence(10000000);
+
+SELECT avg(temp), max(temp) FROM readings WHERE ts IN '2026-06-15';
+SELECT sensor, avg(temp) FROM readings GROUP BY sensor;
+SELECT ts, avg(temp) FROM readings SAMPLE BY 1h;
+SELECT * FROM readings LATEST ON ts PARTITION BY sensor;
+```
+
+## See it work
+
+Two weather stations report temperatures. Each has a calibration that changes now and then:
+
+```sql
+CREATE TABLE weather (ts TIMESTAMP, city SYMBOL, temp DOUBLE) TIMESTAMP(ts) PARTITION BY DAY;
+INSERT INTO weather VALUES
+    ('2026-06-02T06:00:00Z', 'Madrid', 19.5), ('2026-06-02T06:00:00Z', 'Oslo', 8.0),
+    ('2026-06-02T12:00:00Z', 'Madrid', 31.0), ('2026-06-02T12:00:00Z', 'Oslo', 12.5);
+
+CREATE TABLE calibrations (ts TIMESTAMP, city SYMBOL, bias DOUBLE) TIMESTAMP(ts) PARTITION BY DAY;
+INSERT INTO calibrations VALUES
+    ('2026-06-01T00:00:00Z', 'Madrid', -0.5), ('2026-06-01T00:00:00Z', 'Oslo', 0.2),
+    ('2026-06-02T09:00:00Z', 'Madrid', -0.8);
+```
+
+Correct every reading with the calibration in force when it was taken:
+
+```sql
+SELECT w.ts, w.city, w.temp, c.bias, round(w.temp + c.bias, 1) AS corrected
+FROM weather w ASOF JOIN calibrations c ON city;
+```
+
+```text
+ts                           city    temp  bias  corrected
+2026-06-02T06:00:00.000000Z  Madrid  19.5  -0.5  19.0
+2026-06-02T06:00:00.000000Z  Oslo    8.0   0.2   8.2
+2026-06-02T12:00:00.000000Z  Madrid  31.0  -0.8  30.2
+2026-06-02T12:00:00.000000Z  Oslo    12.5  0.2   12.7
+```
+
+Madrid was recalibrated at 09:00, so its two readings use different values. In standard SQL that takes a correlated
+subquery or a window function. Here it is one join, and cdb reads each table once.
 
 ## Quick start
 
-Run cdb from a clone of this repository, in one of two ways. Releases are on the
-[GitHub releases page](https://github.com/marregui/cdb/releases) and may lag `main`, which this page documents.
-
-With JDK 25, build the jar and run it (other Gradle tasks are in
-[developing cdb](docs/development.md#2-gradle-tasks)):
+You need JDK 25. Download the [latest release](https://github.com/marregui/cdb/releases/latest), check it and start it:
 
 ```sh
-./gradlew shadowJar
-java --enable-native-access=ALL-UNNAMED -cp build/libs/cdb-0.0.0-SNAPSHOT.jar dev.marregui.cdb.CdbServe \
+curl -fLO https://github.com/marregui/cdb/releases/download/v1.10.2/cdb-1.10.2.jar
+curl -fLO https://github.com/marregui/cdb/releases/download/v1.10.2/SHA256SUMS
+shasum -a 256 -c SHA256SUMS
+java --enable-native-access=ALL-UNNAMED -cp cdb-1.10.2.jar dev.marregui.cdb.CdbServe \
   cdb-data/db 9100 --pg-port 8813 --auth-dir cdb-data/auth
 ```
 
-Or, with Docker alone, build the image (the [Dockerfile](Dockerfile) builds the jar too) and run it:
+cdb listens on `127.0.0.1`, with HTTP on port 9100 and the PostgreSQL wire on 8813, until you stop it. If a port is
+taken, choose another. From a second shell in the same folder, write a row and read it back:
+
+```sh
+SECRET="$(cat cdb-data/auth/secret)"
+curl -H "Authorization: Bearer $SECRET" --data-binary 'weather,city=Oslo temp=3.5' http://127.0.0.1:9100/write
+curl -H "Authorization: Bearer $SECRET" --data-binary 'SELECT city, temp FROM weather' http://127.0.0.1:9100/query
+```
+
+The first command creates the table, writes the row and prints nothing. The second prints this, on one line:
+
+```json
+{"query":"SELECT city, temp FROM weather","columns":[{"name":"city","type":"SYMBOL"},
+{"name":"temp","type":"DOUBLE"}],"timestamp":-1,"dataset":[["Oslo",3.5]],"count":1}
+```
+
+Or use `psql`. The password is the secret, and any user name is accepted:
+
+```sh
+PGPASSWORD="$SECRET" psql -h 127.0.0.1 -p 8813 -U admin -d cdb -c 'SELECT * FROM weather'
+```
+
+On its first start cdb made two secrets in `cdb-data/auth`: `secret` for the owner and `secret.readonly` for clients
+that may only read. Before you accept clients from other machines, turn on [TLS](docs/cdb.md#41-tls).
+
+### With Docker
+
+Build the image from a clone of this repository. It holds a cut-down Java runtime and no shell, and does not run as
+root:
 
 ```sh
 docker build -t cdb .
@@ -41,57 +145,57 @@ docker run -d --name cdb --user "$(id -u):$(id -g)" -p 127.0.0.1:9100:9000 -p 12
   -v "$PWD/cdb-data:/data" cdb
 ```
 
-`CdbServe` takes the data folder (made if absent), the HTTP port and, with `--pg-port`, the PostgreSQL port. When
-another process already holds a port, choose free ones. The jar listens on `127.0.0.1` until you stop it. The image
-runs the same server on `/data/db` with ports `9000` and `8812` inside the container, which `-p` maps to `9100` and
-`8813` on `127.0.0.1`; arguments after the image name are added to its options, and `docker stop cdb` stops it. Both
-keep the secrets in `cdb-data/auth`: on its first start cdb writes the owner secret to `secret` and the reader secret
-to `secret.readonly`, and every client must present one. For clients on another machine, add TLS with `--tls-dir`
-([cdb §4.1](docs/cdb.md#41-tls)). From another shell, write a row and read it back:
+The commands above then work unchanged. Every option is in [the guide](docs/cdb.md).
 
-```sh
-SECRET="$(cat cdb-data/auth/secret)"
-curl -H "Authorization: Bearer $SECRET" --data-binary 'weather,city=Oslo temp=3.5' http://127.0.0.1:9100/write
-curl -H "Authorization: Bearer $SECRET" -G --data-urlencode 'query=SELECT city, temp, timestamp FROM weather' \
-  http://127.0.0.1:9100/exec
-```
+## What you can rely on
 
-The first answers `204` and creates the table; the second answers JSON:
+- **Your writes survive.** By default cdb forces a write to disk before it answers. The tests simulate a power cut at
+  every step of a seeded workload, and check that the answered rows come back.
+- **Your data stays readable.** cdb opens data written by every earlier release, back to 1.0.0. CI keeps one data
+  folder from each release and opens all of them on every run.
+- **You can get your data out.** `BACKUP TO` copies the store while it serves, and an archived partition is an ordinary
+  Parquet file.
+- **A full disk is refused, not discovered.** cdb checks the free space before a write, and reads go on.
+- **Errors say what happened.** A refused statement names what is wrong and where. If cdb cannot confirm that a write
+  reached the disk, it tells you so.
+- **It is tested as a database should be.** More than 2,800 tests run on Linux and macOS for every change, with crash,
+  concurrency and randomised runs among them.
 
-```json
-{"query":"SELECT city, temp, timestamp FROM weather","columns":[{"name":"city","type":"SYMBOL"},
-{"name":"temp","type":"DOUBLE"},{"name":"timestamp","type":"TIMESTAMP"}],"timestamp":2,
-"dataset":[["Oslo",3.5,"2026-12-12T00:12:35.779572Z"]],"count":1}
-```
+[comando](https://github.com/marregui/comando) embeds cdb and keeps its own metrics in it.
 
-Or connect with `psql`. Any user name is accepted, the database name is ignored and the password is a secret:
+## When it fits
 
-```sh
-PGPASSWORD="$SECRET" psql -h 127.0.0.1 -p 8813 -U admin -d cdb -c 'SELECT * FROM weather'
-```
-
-The other options (`--bind`, `--log-force-ms`, `--read-max-lag-ms`, `--query-threads`, `--storage-limit`,
-`--restore`) and the two secrets are in [the guide](docs/cdb.md).
+| cdb fits when | Pick another database when |
+|---|---|
+| every row carries a timestamp and rows arrive roughly in time order | rows are found by an id and updated in place all day |
+| your questions are about time | you need a transaction that spans statements or tables |
+| one machine is enough | you need replication or a cluster |
+| an owner and a reader are all the roles you need | you need users and grants |
+| your clients use HTTP or the PostgreSQL wire, or your program runs on the JVM | you need data types outside [cdb's types](docs/cdb-sql.md#144-types-and-casts) |
 
 ## Documentation
 
-[docs/README.md](docs/README.md) is the map of the pages, with reading paths for using cdb, writing its SQL and
-working on the engine.
-
 | Page | Answers |
 |---|---|
-| [docs/cdb.md](docs/cdb.md) | how to run cdb, reach it, secure it, keep and back up its data |
-| [docs/cdb-sql.md](docs/cdb-sql.md) | the SQL: statements, grammar, types, functions |
-| [docs/json.md](docs/json.md) | write and query JSON, validate documents, change schemas and filter arrays |
-| [docs/modules/cdb.md](docs/modules/cdb.md) | how the engine works inside |
-| [docs/development.md](docs/development.md) | how to build, test and release cdb |
+| [The guide](docs/cdb.md) | how to run cdb, reach it, secure it, keep and back up its data |
+| [cdb SQL](docs/cdb-sql.md) | the language, taught from the first query, then the full reference |
+| [JSON in cdb](docs/json.md) | write and query JSON, validate documents, work with arrays |
+| [Analytics example](examples/analytics/README.md) | cdb behind Grafana, end to end, in Docker |
+| [Release notes](https://github.com/marregui/cdb/releases) | what each release brings, with examples |
+| [Internals](docs/modules/cdb.md) and [decisions](docs/adr/README.md) | how the engine works, and why it is built that way |
+| [Developing cdb](docs/development.md) | how to build, test and release cdb |
 
-## Build, test, release
+[docs/README.md](docs/README.md) is the map, with a reading path for each purpose. These pages describe `main`, which
+can be ahead of the latest release.
 
-- Build and test: `./gradlew build` (JDK 25) compiles, runs every test and the style checks, and makes the runnable jar.
-- Serve from the source tree: `./gradlew serve -Proot=<folder> -Pport=9100 -PpgPort=8813`.
-- Release: a tag `v<version>` publishes `cdb-<version>.jar` and its `SHA256SUMS` as a GitHub release.
+## Build it
+
+```sh
+./gradlew build
+```
+
+With JDK 25, this compiles, runs every test and style check, and leaves the runnable jar in `build/libs`.
 
 ## Licence
 
-Apache License 2.0: see [LICENSE](LICENSE).
+cdb is free software under the [Apache License 2.0](LICENSE).
