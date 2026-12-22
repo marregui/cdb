@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -256,6 +257,99 @@ class WalTest {
         assertThat(Files.size(file)).isEqualTo(before);
     }
 
+    /// A write that fails before any force is cut back and thrown as `Wal.Undone`, its cause the write's failure, the
+    /// log as it was, so the next append follows the last whole record; a failed force is thrown as it came, not
+    /// undone.
+    @Test
+    void aFailedWriteIsUndoneAndAFailedForceIsNot(@TempDir final Path dir) throws IOException {
+        final Path file = dir.resolve(Wal.FILE);
+        final Wal wal = Wal.open(dir);
+        try (RowBlock first = sample(DEF, 2);
+             RowBlock second = sample(DEF, 2);
+             RowBlock third = sample(DEF, 2)) {
+            wal.append(1L, false, null, first);
+            final long before = Files.size(file);
+            final IOException writeFailure = new IOException("injected write failure");
+            final AtomicBoolean armed = new AtomicBoolean(true);
+            StoreFiles.recorder = new Recording() {
+                @Override
+                public void wrote(final Path path, final long position, final ByteBuffer bytes) throws IOException {
+                    if (path.equals(file) && armed.getAndSet(false)) {
+                        throw writeFailure;
+                    }
+                }
+            };
+            assertThatThrownBy(() -> wal.append(2L, false, null, second)).isInstanceOf(Wal.Undone.class)
+                    .hasCause(writeFailure).hasNoSuppressedExceptions();
+            assertThat(Files.size(file)).isEqualTo(before);
+            wal.append(2L, false, null, second);
+            final IOException forceFailure = new IOException("injected force failure");
+            final AtomicBoolean forceArmed = new AtomicBoolean(true);
+            StoreFiles.recorder = new Recording() {
+                @Override
+                public void forcing(final Path path) throws IOException {
+                    if (path.equals(file) && forceArmed.getAndSet(false)) {
+                        throw forceFailure;
+                    }
+                }
+            };
+            assertThatThrownBy(() -> wal.append(3L, false, null, third)).isSameAs(forceFailure);
+            StoreFiles.recorder = null;
+        } finally {
+            wal.close();
+        }
+        final Wal reopened = Wal.open(dir);
+        try {
+            final List<Wal.Entry> entries = reopened.scan(0L, DEF);
+            try {
+                assertThat(entries).extracting(Wal.Entry::txn).containsExactly(1L, 2L);
+            } finally {
+                entries.forEach(entry -> entry.rows().close());
+            }
+        } finally {
+            reopened.close();
+        }
+    }
+
+    /// A reset whose truncate holds and whose force fails leaves the file shorter than the log's own count; a failed
+    /// write after it is cut back to the file's real end, so the refused record is not on the disk to be replayed.
+    @Test
+    void aFailedWriteAfterAFailedResetIsCutToTheFileEnd(@TempDir final Path dir) throws IOException {
+        final Path file = dir.resolve(Wal.FILE);
+        final Wal wal = Wal.open(dir);
+        try (RowBlock first = sample(DEF, 2);
+             RowBlock second = sample(DEF, 2)) {
+            wal.append(1L, false, null, first);
+            final AtomicBoolean forceArmed = new AtomicBoolean(true);
+            final AtomicBoolean writeArmed = new AtomicBoolean(true);
+            StoreFiles.recorder = new Recording() {
+                @Override
+                public void forcing(final Path path) throws IOException {
+                    if (path.equals(file) && forceArmed.getAndSet(false)) {
+                        throw new IOException("injected truncate force failure");
+                    }
+                }
+
+                @Override
+                public void wrote(final Path path, final long position, final ByteBuffer bytes) throws IOException {
+                    if (path.equals(file) && !forceArmed.get() && writeArmed.getAndSet(false)) {
+                        throw new IOException("injected write failure");
+                    }
+                }
+            };
+            final long before = Files.size(file);
+            assertThatThrownBy(wal::reset).isInstanceOf(IOException.class);
+            final long cutTo = Files.size(file);
+            assertThat(cutTo).as("the failed reset's truncate held").isLessThan(before);
+            assertThatThrownBy(() -> wal.append(2L, false, null, second)).isInstanceOf(Wal.Undone.class)
+                    .cause().hasMessage("injected write failure");
+            StoreFiles.recorder = null;
+            assertThat(Files.size(file)).isEqualTo(cutTo);
+        } finally {
+            wal.close();
+        }
+    }
+
     /// A log shorter than its header, left by a crash during its creation, is created again; an unknown magic and an
     /// unknown version are refused on open.
     @Test
@@ -407,7 +501,7 @@ class WalTest {
         }
 
         @Override
-        public void wrote(final Path file, final long position, final ByteBuffer bytes) {
+        public void wrote(final Path file, final long position, final ByteBuffer bytes) throws IOException {
         }
 
         @Override

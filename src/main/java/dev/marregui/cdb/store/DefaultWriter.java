@@ -1524,8 +1524,9 @@ final class DefaultWriter implements TableWriter {
 
     /**
      * Appends the pending rows to the log as commit {@code txn}, forced when {@code forcer} is null, else written
-     * unforced for {@code forcer} to force; returns the durability of the record. A failure poisons the table: the log
-     * is cut back or in doubt, and after a failed force the page cache cannot be trusted.
+     * unforced for {@code forcer} to force; returns the durability of the record. A failed write the log cut back
+     * refuses this commit only; any other failure poisons the table: the log is in doubt, or after a failed force the
+     * page cache cannot be trusted.
      */
     private ForceTicket log(final long txn, final LogForcer forcer) throws IOException {
         store.beforeWalAppend.run();
@@ -1540,6 +1541,8 @@ final class DefaultWriter implements TableWriter {
                 return ForceTicket.DONE;
             }
             return new Ticket(forcer, state, state.wal.write(txn, false, null, pending));
+        } catch (final Wal.Undone e) {
+            throw (IOException) e.getCause();
         } catch (final IOException | RuntimeException e) {
             state.poison();
             throw e;
