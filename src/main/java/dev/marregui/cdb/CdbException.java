@@ -7,7 +7,7 @@ import java.io.Serial;
  * construct, a storage failure. The message follows {@code verb phrase [key=value]}; {@link #position()} is the
  * offset in the SQL text, or -1.
  */
-public final class CdbException extends RuntimeException {
+public sealed class CdbException extends RuntimeException permits CommitInDoubtException {
 
     @Serial
     private static final long serialVersionUID = 1L;

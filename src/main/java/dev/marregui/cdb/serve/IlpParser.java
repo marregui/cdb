@@ -33,11 +33,11 @@ final class IlpParser {
     private static final byte[][] TRUE_WORDS = ascii("t", "T", "true", "True", "TRUE");
     /** A long of this many digits cannot overflow, so it is read by hand; a longer one goes to the JDK. */
     private static final int MAX_LONG_DIGITS = 18;
-    /** A significand of at most this many digits fits 64 bits unsigned, as 10^19 - 1 < 2^64. */
+    /** A significand of at most this many digits fits 64 bits unsigned, as {@code 10^19 - 1 < 2^64}. */
     private static final int MAX_SIGNIFICAND_DIGITS = 19;
     /** A significand up to this converts to a double exactly. */
     private static final long MAX_EXACT_SIGNIFICAND = 1L << 53;
-    /** Every power of ten a double holds exactly: 10^22 is the last, as 5^22 < 2^53 < 5^23. */
+    /** Every power of ten a double holds exactly: 10^22 is the last, as {@code 5^22 < 2^53 < 5^23}. */
     private static final double[] POWERS_OF_TEN = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12,
             1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
     /**
@@ -48,8 +48,8 @@ final class IlpParser {
     private static final int MAX_POWER = 308;
     /**
      * For each power q in [MIN_POWER, MAX_POWER], 5^q's 128 leading bits, truncated, high word then low: 5^q shifted
-     * into [2^127, 2^128), or for q < 0, 2^(2b + 128) / 5^-q, b the bit length of 5^-q, shifted alike. The table of
-     * fast_float and of QuestDB's FastDoubleMath, computed here once rather than spelled out.
+     * into [2^127, 2^128), or for {@code q < 0}, 2^(2b + 128) / 5^-q, b the bit length of 5^-q, shifted alike. The
+     * table of fast_float and of QuestDB's FastDoubleMath, computed here once rather than spelled out.
      */
     private static final long[] POWERS_OF_FIVE = powersOfFive();
     private static final int INITIAL_FIELDS = 16;

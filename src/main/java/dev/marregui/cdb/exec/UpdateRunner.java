@@ -6,6 +6,7 @@ import java.util.List;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.CommitInDoubtException;
 import dev.marregui.cdb.exec.expr.Functions;
 import dev.marregui.cdb.exec.expr.VectorFn;
 import dev.marregui.cdb.plan.Bound;
@@ -44,12 +45,12 @@ final class UpdateRunner {
         writer.commit();
         try {
             if (!writer.ticket().await(0L)) {
-                throw new CdbException("cannot confirm checkpoint [table=" + writer.def().name() + ']', -1);
+                throw new CommitInDoubtException("cannot confirm checkpoint [table=" + writer.def().name() + ']', null);
             }
-        } catch (final InterruptedException _) {
+        } catch (final InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new CdbException("cannot confirm checkpoint, wait interrupted [table=" + writer.def().name()
-                    + ']', -1);
+            throw new CommitInDoubtException("cannot confirm checkpoint, wait interrupted [table="
+                    + writer.def().name() + ']', e);
         }
     }
 

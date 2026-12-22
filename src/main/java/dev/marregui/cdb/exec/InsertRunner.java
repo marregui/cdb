@@ -3,7 +3,7 @@ package dev.marregui.cdb.exec;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
-import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.CommitInDoubtException;
 import dev.marregui.cdb.plan.Plan;
 import dev.marregui.cdb.store.ForceTicket;
 import dev.marregui.cdb.store.Store;
@@ -78,12 +78,12 @@ public final class InsertRunner {
     private static void awaitDurable(final ForceTicket ticket, final String table) {
         try {
             if (!ticket.await(TimeUnit.MILLISECONDS.toNanos(DURABLE_WAIT_MILLIS))) {
-                throw new CdbException("wrote rows, not yet durable [table=" + table + ", waitMillis="
-                        + DURABLE_WAIT_MILLIS + ']', -1);
+                throw new CommitInDoubtException("wrote rows, not yet durable [table=" + table + ", waitMillis="
+                        + DURABLE_WAIT_MILLIS + ']', null);
             }
-        } catch (final InterruptedException _) {
+        } catch (final InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new CdbException("wrote rows, not yet durable, wait interrupted [table=" + table + ']', -1);
+            throw new CommitInDoubtException("wrote rows, not yet durable, wait interrupted [table=" + table + ']', e);
         }
     }
 

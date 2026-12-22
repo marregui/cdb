@@ -827,8 +827,12 @@ The rules that save you from surprises:
 - **Mind `NULL` in `DELETE`.** `DELETE FROM lab WHERE temp != 31.0` also removes the row whose `temp` is `NULL`
   ([section 4.2](#42-null-the-missing-value)).
 - **Each statement publishes one snapshot.** A query that started earlier still sees the table as it stood.
-  If a checkpoint rename succeeds but the directory force fails, `commit in doubt` can report a change that
-  is already visible. After a power loss, either checkpoint may survive. Check the state before retrying.
+  An `UPDATE`, `DELETE` or another direct commit that reports `commit in doubt` after writing its checkpoint
+  can leave the change visible. After a power loss, either checkpoint may survive.
+- **A write can finish with durability unconfirmed.** A durable `INSERT` whose wait fails or runs out, or a
+  rewrite whose checkpoint folder force fails after publication, raises `CommitInDoubtException` from
+  `Cdb.run`. It extends `CdbException` and its `written()` method returns `true`. PostgreSQL wire clients
+  receive SQLSTATE `40003` and the same message. Check the state with a fresh read before retrying.
   See [write durability](cdb.md#6-how-a-write-becomes-durable).
 
 To remove a whole day, `DROP PARTITION` is cheaper than `DELETE`. For high-volume writes, cdb has a second door

@@ -15,6 +15,7 @@ import java.util.List;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.CommitInDoubtException;
 import dev.marregui.cdb.exec.Vector;
 import dev.marregui.cdb.json.Json;
 import dev.marregui.cdb.json.JsonSchema;
@@ -790,7 +791,8 @@ final class DefaultWriter implements TableWriter {
             }
         }
         if (failedForce != null) {
-            throw commitFailure("partition membership commit in doubt", txn, failedForce);
+            throw new CommitInDoubtException(
+                    commitFailureMessage("partition membership commit in doubt", txn, failedForce), failedForce);
         }
     }
 
@@ -1323,11 +1325,14 @@ final class DefaultWriter implements TableWriter {
     }
 
     private CdbException commitFailure(final String description, final long txn, final Exception cause) {
+        return new CdbException(commitFailureMessage(description, txn, cause), cause);
+    }
+
+    private String commitFailureMessage(final String description, final long txn, final Exception cause) {
         final String detail = cause.getMessage();
-        final String message = description + " [table=" + StoreDiagnostics.printable(def.name()) + ", txn=" + txn
+        return description + " [table=" + StoreDiagnostics.printable(def.name()) + ", txn=" + txn
                 + ", cause=" + cause.getClass().getSimpleName()
                 + (detail == null ? "" : ": " + StoreDiagnostics.printable(detail)) + ']';
-        return new CdbException(message, cause);
     }
 
     private static CdbException logCommitFailure(final CdbException failure) {
@@ -1567,8 +1572,8 @@ final class DefaultWriter implements TableWriter {
         if (failedForce == null) {
             return ForceTicket.DONE;
         }
-        final CdbException failure = commitFailure(
-                "refuse durable commit, commit in doubt after failed checkpoint", txn, failedForce);
+        final CommitInDoubtException failure = new CommitInDoubtException(commitFailureMessage(
+                "refuse durable commit, commit in doubt after failed checkpoint", txn, failedForce), failedForce);
         return _ -> {
             throw failure;
         };

@@ -65,7 +65,8 @@ public final class Cdb implements AutoCloseable {
      * Runs {@code sql} as {@link #run(String, int)} does, skipping a query's first {@code offset} rows.
      * Cancellation is checked during query execution, before changes begin, while waiting for a writer lease, and
      * during an INSERT's source scan through the check immediately before commit. A change that has begun committing
-     * reports its normal outcome, including any durability error. {@code cancel} may be null.
+     * reports its normal outcome, including any durability error. A written change whose durability wait fails
+     * reports {@link CommitInDoubtException}. {@code cancel} may be null.
      */
     public CdbResult run(final String sql, final long offset, final int maxRows, final CdbCancel cancel) {
         beforeQuery.run();

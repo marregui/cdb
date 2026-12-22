@@ -18,6 +18,7 @@ import org.jetbrains.annotations.TestOnly;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.CommitInDoubtException;
 
 /**
  * The write-ahead log of one table, {@code <table>/_wal}: a header (magic, format version, salt), then one frame per
@@ -442,9 +443,9 @@ final class Wal {
         synchronized (forced) {
             while (forcedSeq < seq) {
                 if (failure != null) {
-                    throw new CdbException("refuse durable commit, commit in doubt after failed log force [table="
-                            + file.getParent().getFileName() + ", seq=" + seq + ", fromSeq=" + failedFromSeq
-                            + ", toSeq=" + failedToSeq + ']', failure);
+                    throw new CommitInDoubtException("refuse durable commit, commit in doubt after failed log force"
+                            + " [table=" + file.getParent().getFileName() + ", seq=" + seq + ", fromSeq="
+                            + failedFromSeq + ", toSeq=" + failedToSeq + ']', failure);
                 }
                 final long leftNanos = timeoutNanos - (System.nanoTime() - startNanos);
                 if (leftNanos <= 0L) {

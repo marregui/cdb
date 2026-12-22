@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -32,12 +33,14 @@ import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbServe;
 import dev.marregui.cdb.exec.QueryPool;
+import dev.marregui.cdb.json.Json;
+import dev.marregui.cdb.json.JsonPath;
 import dev.marregui.cdb.store.StoreOptions;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/// The durable flag at the servers: `/write?durable=true` answered only after the store's force held, 503 when the
+/// The durable flag at the servers: `/write?durable=true` answered only after the store's force held, 202 when the
 /// wait runs out, 500 when the force failed, today's answer without the flag; the PostgreSQL wire's
 /// `SET cdb.durable`; and the server's `--query-threads` and `--log-force-ms` options. Against a real store with a
 /// timed log force, a durable write is seen to be forced by JFR's `jdk.FileForce` event on the store's log-force
@@ -156,15 +159,13 @@ class DurableWriteTest {
         assertThat(backend.rows()).isEqualTo(2);
     }
 
-    /// A wait that runs out answers 503 in QuestDB's error shape, saying the rows are written and not yet durable;
-    /// the rows are written.
+    /// A wait that runs out answers 202 and reports that the rows are written with durability unconfirmed.
     @Test
-    void durableWriteWhoseWaitRunsOutAnswers503() throws IOException, InterruptedException {
+    void durableWriteWhoseWaitRunsOutAnswers202() throws IOException, InterruptedException {
         backend.durability = _ -> false;
         final HttpResponse<String> answer = http.post(server.port(), "/write?durable=true", LINE);
-        assertThat(answer.statusCode()).isEqualTo(503);
-        assertThat(answer.body())
-                .isEqualTo(JsonWriter.writeError("wrote rows, not yet durable [table=t, waitMillis=10000]", 0));
+        assertThat(answer.statusCode()).isEqualTo(202);
+        assertWrittenOutcome(answer.body(), "wrote rows, not yet durable [table=t, waitMillis=10000]");
         assertThat(backend.rows()).isEqualTo(1);
     }
 
@@ -176,8 +177,25 @@ class DurableWriteTest {
         };
         final HttpResponse<String> answer = http.post(server.port(), "/write?durable=true", LINE);
         assertThat(answer.statusCode()).isEqualTo(500);
-        assertThat(answer.body()).isEqualTo(JsonWriter.writeError(
-                "commit in doubt [table=t, error=commit in doubt [table=t]]", 0));
+        assertWrittenOutcome(answer.body(), "commit in doubt [table=t, error=commit in doubt [table=t]]");
+        assertThat(backend.rows()).isEqualTo(1);
+    }
+
+    private static void assertWrittenOutcome(final String body, final String message) {
+        final byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        final Json json = new Json();
+        assertThat(member(json, bytes, "written")).isEqualTo("true");
+        assertThat(member(json, bytes, "durable")).isEqualTo("false");
+        assertThat(member(json, bytes, "error")).isEqualTo('"' + message + '"');
+        assertThat(member(json, bytes, "message")).isEqualTo('"' + message + '"');
+        assertThat(member(json, bytes, "code")).isEqualTo("\"invalid\"");
+        assertThat(member(json, bytes, "line")).isEqualTo("0");
+    }
+
+    private static String member(final Json json, final byte[] bytes, final String name) {
+        final long span = json.find(bytes, 0, bytes.length, JsonPath.member(name));
+        assertThat(span).as("JSON member %s", name).isNotEqualTo(Json.ABSENT);
+        return new String(bytes, Json.start(span), Json.end(span) - Json.start(span), StandardCharsets.UTF_8);
     }
 
     /// A durable flag other than `true` or `false` is refused before the body is read; nothing is written.

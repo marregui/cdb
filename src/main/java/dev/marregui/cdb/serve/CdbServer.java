@@ -865,7 +865,7 @@ public final class CdbServer implements AutoCloseable {
             return;
         } catch (final CommitQueue.NotDurableException e) {
             // the rows are written and visible: a retry writes them again, so the client learns which case it is in
-            send(exchange, e.isInDoubt() ? 500 : 503, JsonWriter.writeError(e.getMessage(), 0));
+            send(exchange, e.isInDoubt() ? 500 : 202, JsonWriter.writtenError(e.getMessage()));
             return;
         }
         LOG.log(Level.DEBUG, () -> "wrote rows [rows=" + rows + ", bytes=" + length + ", durable=" + durable

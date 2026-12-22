@@ -19,6 +19,7 @@ import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.CommitInDoubtException;
 import dev.marregui.cdb.exec.InsertRunner;
 import dev.marregui.cdb.sql.Parser;
 
@@ -65,6 +66,8 @@ final class PgSession {
     /** PostgreSQL's {@code AuthenticationCleartextPassword} request code. */
     private static final int AUTH_CLEARTEXT = 3;
     private static final String SYNTAX_ERROR = "42000";
+    /** PostgreSQL's {@code statement_completion_unknown}: cdb wrote the change but cannot confirm durability. */
+    private static final String STATEMENT_COMPLETION_UNKNOWN = "40003";
     /** PostgreSQL's {@code query_canceled}: a statement stopped by a cancel request or its deadline. */
     private static final String QUERY_CANCELED = "57014";
     /** PostgreSQL's {@code invalid_password}. */
@@ -390,6 +393,8 @@ final class PgSession {
         try {
             result = maxLagMillis == null ? cdb.run(sql, 0L, policy.maxRows(), cancel)
                     : cdb.run(sql, policy.maxRows(), maxLagMillis, cancel);
+        } catch (final CommitInDoubtException e) {
+            throw new Refused(STATEMENT_COMPLETION_UNKNOWN, e.getMessage(), e);
         } catch (final CdbException e) {
             if (e.isCancellation()) {
                 final long ranMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);

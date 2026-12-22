@@ -601,7 +601,7 @@ class StoreApplyTest {
                 assertThat(forcing.await(5, TimeUnit.SECONDS)).as("force requested after INSERT committed").isTrue();
                 statement.cancel();
                 failForce.countDown();
-                assertThat(result.get(2, TimeUnit.SECONDS)).isEqualTo("42000");
+                assertThat(result.get(2, TimeUnit.SECONDS)).isEqualTo("40003");
                 final CdbResult rows = cdb.run("select x from readings");
                 assertThat(rows.rowCount()).isEqualTo(1);
                 assertThat(rows.getLong(0, 0)).isEqualTo(1);

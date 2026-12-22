@@ -21,8 +21,9 @@ java {
 tasks.withType<JavaCompile>().configureEach {
     options.encoding = "UTF-8"
     options.release = 25
-    // every lint as an error (G-10.10), this-escape included (G-9.5); serial excluded, as cdb serializes no class
-    options.compilerArgs.addAll(listOf("-Xlint:all,-serial", "-Werror"))
+    // every lint and doclint check as an error (G-10.10), this-escape included (G-9.5); serial excluded, as cdb
+    // serializes no class; missing javadoc excluded, as G-10.4 asks for javadoc only where a contract can surprise
+    options.compilerArgs.addAll(listOf("-Xlint:all,-serial", "-Xdoclint:all/private,-missing", "-Werror"))
 }
 
 // the checks of the Java Coding Standard javac cannot make (G-10.2 final, G-10.8 braces, G-10.11 imports)

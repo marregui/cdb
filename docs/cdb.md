@@ -265,7 +265,7 @@ rooms,room=kitchen temperature=22 1795122400'
 | Parameter | Meaning |
 |---|---|
 | `precision` | the unit of the trailing time: `n` nanoseconds (the default), `u` microseconds, `ms`, `s` |
-| `durable=true` | wait for the rows to reach disk before returning success |
+| `durable=true` | wait for durability confirmation before returning `204` |
 | `create=false` | refuse, with 404 and no row written, a body with a row for a table that does not exist, rather than make the table by day with no TTL; a writer whose table has its own DDL makes it and sends the body again |
 
 A table that cdb creates this way gets a time column named `timestamp` and `PARTITION BY DAY`. An explicit
@@ -273,10 +273,11 @@ A table that cdb creates this way gets a time column named `timestamp` and `PART
 with another unit, cdb creates a `TIMESTAMP` designation. For an existing table, cdb converts the trailing time
 to the unit of its designated column.
 
-For a durable write, `503` with `wrote rows, not yet durable` means the rows have committed and the durability
-wait expired or was interrupted. The rows may still be waiting for the applier. A `500` with `commit in doubt`
-means a durability operation failed. The error gives the cause, which might be a log force failure or a
-directory force failure after checkpoint replacement.
+For a durable write, `202` with `wrote rows, not yet durable` means the durability wait expired or was interrupted.
+A `500` with `commit in doubt` means the force failed. The error gives the cause, which might be a log force
+failure or a directory force failure after checkpoint replacement. Both bodies include `"written": true` and
+`"durable": false`, with the same text in `error` and `message`. The rows have committed and may still be waiting
+for the applier.
 
 Check the outcome with a fresh read before retrying. Deduplication prevents duplicates only if the retry
 supplies the same values for every deduplication key, including an explicit timestamp. A `503` that refuses
@@ -347,8 +348,12 @@ A session has two settings of its own:
 | Statement | Effect on this session |
 |---|---|
 | `SET cdb.max_lag_ms = 200` | reads may miss writes younger than 200 ms |
-| `SET cdb.durable = on` | every write waits for the disk before it answers |
+| `SET cdb.durable = on` | an `INSERT` waits for the disk before it answers |
 | `RESET cdb.max_lag_ms`, `RESET cdb.durable` | back to the server's default |
+
+When a statement raises `CommitInDoubtException`, the wire sends an ERROR with SQLSTATE `40003`
+(`statement_completion_unknown`) and the exception's message. The change was written and its durability is
+unconfirmed. See [SQL writes](cdb-sql.md#12-change-rows-insert-update-delete).
 
 ### 3.4 `POST /query`: SQL in the body
 
@@ -414,7 +419,7 @@ curl -X POST http://127.0.0.1:9000/ingest/rooms -H "Authorization: Bearer $SECRE
 | `ts=<member>` | read the row's time from this member instead of `ts` |
 | `precision` | the unit of a numeric time: `ms` (the default), `s`, `u`, `n`; ignored for a `TIMESTAMP_NS` time column, which always reads nanoseconds |
 | `doc=<column>` | store each line whole in this `JSON` column; cdb makes the table and the column when missing, and the row's time is still read from its member |
-| `durable=true`, `create=false` | as for [`/write`](#32-post-write-rows-in-as-line-protocol), including the outcomes of a durability wait |
+| `durable=true`, `create=false` | as for [`/write`](#32-post-write-rows-in-as-line-protocol), including `202` and `500` with `"written": true` and `"durable": false` after a committed write |
 
 As with `/write`, a missing table is made with a `timestamp` column and `PARTITION BY DAY`, and a new member adds a
 column. The whole body is one commit: a malformed line, a repeated member, or a value of another type than its

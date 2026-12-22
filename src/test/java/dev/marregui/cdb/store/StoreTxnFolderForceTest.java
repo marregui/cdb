@@ -13,6 +13,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -33,12 +37,16 @@ import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.CommitInDoubtException;
+import dev.marregui.cdb.exec.InsertRunner;
 import dev.marregui.cdb.json.Json;
 import dev.marregui.cdb.json.JsonPath;
 import dev.marregui.cdb.serve.CdbServer;
+import dev.marregui.cdb.serve.PgServer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /// A direct commit keeps the previous snapshot on failure before replacing `_txn`. After the rename it publishes
 /// the new snapshot even if forcing the table folder fails. These tests cover row commits and partition changes.
@@ -49,6 +57,126 @@ class StoreTxnFolderForceTest {
     private enum Failure {IO, ERROR, RUNTIME}
 
     private enum Change {REWRITE, DETACH, RENAME}
+
+    /// A durable INSERT whose log force has not finished by its deadline reports a written outcome.
+    @Test
+    void durableInsertTimeoutReportsWrittenRows(@TempDir final Path root) {
+        final long liveBefore = RowBlock.liveBytes();
+        final DiskModel disk = new DiskModel(root);
+        final CountDownLatch release = new CountDownLatch(1);
+        final AtomicBoolean forcing = new AtomicBoolean();
+        final Path wal = root.resolve("m").resolve(Wal.FILE);
+        StoreFiles.recorder = disk;
+        // Only a waiter requests an immediate force: the timed interval is beyond the test's wait.
+        try (final Cdb cdb = Cdb.open(root, new StoreOptions(TimeUnit.MINUTES.toMillis(1L)))) {
+            cdb.run("CREATE TABLE m (ts TIMESTAMP, x LONG) TIMESTAMP(ts) PARTITION BY DAY");
+            disk.failForce(file -> {
+                if (!wal.equals(file)) {
+                    return false;
+                }
+                forcing.set(true);
+                try {
+                    // Bound the injected hold beyond the statement's own deadline.
+                    return !release.await(2L * InsertRunner.DURABLE_WAIT_MILLIS, TimeUnit.MILLISECONDS);
+                } catch (final InterruptedException _) {
+                    Thread.currentThread().interrupt();
+                    return true;
+                }
+            });
+            final CommitInDoubtException failure;
+            try {
+                failure = assertThrows(CommitInDoubtException.class,
+                        () -> ScopedValue.where(InsertRunner.DURABLE, true).call(
+                                () -> cdb.run("INSERT INTO m VALUES ('2026-11-01T00:00:00Z', 42)")));
+            } finally {
+                release.countDown();
+            }
+            assertThat(forcing.get()).isTrue();
+            assertThat(cdb.run("SELECT x FROM m").getLong(0, 0)).isEqualTo(42L);
+            assertThat(failure).hasMessage("wrote rows, not yet durable [table=m, waitMillis=10000]");
+            assertThat(failure.written()).isTrue();
+        } finally {
+            StoreFiles.recorder = null;
+            BlockLeaks.assertNoBlockMemoryHeld(liveBefore);
+        }
+    }
+
+    /// UPDATE publishes its new row before reporting that the checkpoint folder force failed.
+    @Test
+    void updateWithFailedFolderForceReportsWrittenRows(@TempDir final Path root) {
+        final long liveBefore = RowBlock.liveBytes();
+        final DiskModel disk = new DiskModel(root);
+        StoreFiles.recorder = disk;
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE m (x LONG)");
+            cdb.run("INSERT INTO m VALUES (42)");
+            failCheckpointFolderForce(root.resolve("m"), disk);
+            final CommitInDoubtException failure =
+                    assertThrows(CommitInDoubtException.class, () -> cdb.run("UPDATE m SET x = 43"));
+            assertThat(cdb.run("SELECT x FROM m").getLong(0, 0)).isEqualTo(43L);
+            assertThat(failure).hasCauseInstanceOf(IOException.class);
+            assertThat(failure.written()).isTrue();
+        } finally {
+            StoreFiles.recorder = null;
+            BlockLeaks.assertNoBlockMemoryHeld(liveBefore);
+        }
+    }
+
+    /// DETACH reports a written outcome when its published checkpoint cannot be forced.
+    @Test
+    void detachWithFailedFolderForceReportsWrittenChange(@TempDir final Path root) {
+        final long liveBefore = RowBlock.liveBytes();
+        final DiskModel disk = new DiskModel(root);
+        StoreFiles.recorder = disk;
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE m (ts TIMESTAMP, x LONG) TIMESTAMP(ts) PARTITION BY DAY");
+            cdb.run("INSERT INTO m VALUES ('2026-11-01T00:00:00Z', 42)");
+            failCheckpointFolderForce(root.resolve("m"), disk);
+            final CdbException failure = assertThrows(CdbException.class,
+                    () -> cdb.run("ALTER TABLE m DETACH PARTITION LIST '2026-11-01'"));
+            assertThat(cdb.run("SELECT x FROM m").rowCount()).isZero();
+            assertThat(failure).hasCauseInstanceOf(IOException.class).isInstanceOfSatisfying(
+                    CommitInDoubtException.class, outcome -> assertThat(outcome.written()).isTrue());
+        } finally {
+            StoreFiles.recorder = null;
+            BlockLeaks.assertNoBlockMemoryHeld(liveBefore);
+        }
+    }
+
+    /// pgjdbc sees statement_completion_unknown for a visible UPDATE whose checkpoint force failed.
+    @Test
+    void pgReportsUnknownCompletionForAVisibleUpdate(@TempDir final Path root) throws SQLException {
+        final long liveBefore = RowBlock.liveBytes();
+        final DiskModel disk = new DiskModel(root);
+        StoreFiles.recorder = disk;
+        try (final Cdb cdb = Cdb.open(root);
+             final PgServer pg = PgServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+             final Connection connection = DriverManager.getConnection(
+                     "jdbc:postgresql://127.0.0.1:" + pg.port() + "/qdb", "admin", "quest");
+             final Statement statement = connection.createStatement()) {
+            cdb.run("CREATE TABLE m (x LONG)");
+            cdb.run("INSERT INTO m VALUES (42)");
+            failCheckpointFolderForce(root.resolve("m"), disk);
+            final SQLException failure =
+                    assertThrows(SQLException.class, () -> statement.executeUpdate("UPDATE m SET x = 43"));
+            assertThat(cdb.run("SELECT x FROM m").getLong(0, 0)).isEqualTo(43L);
+            assertThat(failure.getSQLState()).isEqualTo("40003");
+        } finally {
+            StoreFiles.recorder = null;
+            BlockLeaks.assertNoBlockMemoryHeld(liveBefore);
+        }
+    }
+
+    private static void failCheckpointFolderForce(final Path folder, final DiskModel disk) {
+        final Path txn = folder.resolve(TableFiles.TXN);
+        final AtomicBoolean moved = new AtomicBoolean();
+        disk.afterMove(path -> {
+            if (txn.equals(path)) {
+                moved.set(true);
+            }
+        });
+        disk.failFolderForce(path -> folder.equals(path) && moved.get());
+    }
 
     /// A killed store may reopen with the new transaction still in cache. If that first force fails too, files
     /// of the older durable checkpoint must remain on disk for recovery after a power cut.

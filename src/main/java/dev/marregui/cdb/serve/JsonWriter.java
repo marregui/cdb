@@ -143,10 +143,24 @@ final class JsonWriter {
 
     /** A refused {@code /write} body, in the keys of QuestDB's line-protocol error: code, message and line. */
     static String writeError(final String message, final int line) {
+        return writeError(message, line, false);
+    }
+
+    /** The write committed, but its durability is unconfirmed. Keep the existing line-protocol error keys. */
+    static String writtenError(final String message) {
+        return writeError(message, 0, true);
+    }
+
+    private static String writeError(final String message, final int line, final boolean written) {
         final StringBuilder json = new StringBuilder(64 + message.length());
         json.append("{\"code\":\"invalid\",\"message\":");
         Json.appendQuoted(json, message);
-        return json.append(",\"line\":").append(line).append('}').toString();
+        json.append(",\"line\":").append(line);
+        if (written) {
+            json.append(",\"written\":true,\"durable\":false,\"error\":");
+            Json.appendQuoted(json, message);
+        }
+        return json.append('}').toString();
     }
 
     // {"query":…,"columns":[…],"timestamp":n, left open for what follows
