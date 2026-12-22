@@ -319,6 +319,10 @@ transactions: each statement applies when it runs, and `BEGIN`, `COMMIT` and `RO
 column is described as PostgreSQL's `json` (type OID 114), so a client shows it as JSON; its values are their text.
 A `TIMESTAMP_NS` column uses PostgreSQL's `timestamp` (type OID 1114). Text results carry nine fractional digits.
 Binary results floor to whole microseconds, and a bound PostgreSQL timestamp on insert scales from microseconds.
+For a server-prepared query, Describe reports the result type of a cast, including with pgjdbc's
+`prepareThreshold=-1`. Execution applies the cast to the bound value.
+A parameterized `EXPLAIN` reports its text column during Describe and plans its body on Execute.
+Describe checks the syntax of a write and reports no result columns. Execute validates its bound values.
 
 cdb reports two versions. At startup it sends `server_version` `11.3`, which `SHOW server_version` and a driver's
 product version, such as pgjdbc's `getDatabaseProductVersion()`, also return. `SELECT version()` answers

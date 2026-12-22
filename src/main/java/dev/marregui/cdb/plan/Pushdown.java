@@ -32,6 +32,9 @@ final class Pushdown {
 
     /** {@code child} filtered by {@code predicate}; {@code timestamp} is {@code child}'s designated timestamp or -1. */
     static Plan filter(final Planner planner, final Plan child, final Bound predicate, final int timestamp) {
+        if (planner.describing()) {
+            return new Plan.Filter(child, predicate);
+        }
         return switch (child) {
             case Plan.Scan scan -> scan(planner, scan, predicate, timestamp);
             case Plan.Join join -> join(planner, join, predicate);

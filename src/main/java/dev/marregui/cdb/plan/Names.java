@@ -7,6 +7,7 @@ import java.util.Locale;
 import java.util.Set;
 
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.exec.expr.ScalarFunctions;
 import dev.marregui.cdb.json.JsonPredicate;
 import dev.marregui.cdb.sql.Ast;
@@ -74,8 +75,11 @@ final class Names {
 
     private static void put(final StringBuilder sink, final Ast.Expr expr, final boolean canonical) {
         switch (expr) {
-            case Ast.Literal(final Object value, final int _) -> {
-                if (value instanceof final Ast.JsonLiteral json) {
+            case Ast.Literal(final Object value, final int pos) -> {
+                final CdbType type = canonical && value == null ? Binder.parameterNullType(value, pos) : null;
+                if (type != null) {
+                    sink.append("NULL::").append(type.sqlName());
+                } else if (value instanceof final Ast.JsonLiteral json) {
                     sink.append(json.sql());
                 } else {
                     literal(sink, value);
@@ -118,7 +122,7 @@ final class Names {
                 }
             }
             case Ast.Cast(final Ast.Expr operand, final String type, final int _) -> {
-                operand(sink, operand, Integer.MAX_VALUE, canonical);
+                operandWithoutNullType(sink, operand, Integer.MAX_VALUE, canonical);
                 sink.append("::").append(type);
             }
             case Ast.Case(final Ast.Expr operand, final List<Ast.When> whens, final Ast.Expr otherwise, final int _) ->
@@ -147,7 +151,7 @@ final class Names {
                 closeNegated(sink, not);
             }
             case Ast.IsNull(final Ast.Expr operand, final boolean not, final int _) -> {
-                operand(sink, operand, precedence("="), canonical);
+                operandWithoutNullType(sink, operand, precedence("="), canonical);
                 sink.append(not ? " != NULL" : " = NULL");
             }
             case Ast.Like(final Ast.Expr operand, final Ast.Expr pattern, final boolean not,
@@ -160,6 +164,17 @@ final class Names {
             }
             case Ast.ScalarQuery(final Ast.QueryBody _, final String text, final int _) ->
                     sink.append('(').append(canonical ? text : "select").append(')');
+        }
+    }
+
+    /** A cast or null predicate has the same result for a NULL literal of any source type. */
+    private static void operandWithoutNullType(
+            final StringBuilder sink, final Ast.Expr expr, final int min, final boolean canonical
+    ) {
+        if (expr instanceof Ast.Literal(final Object value, final int _) && value == null) {
+            sink.append("NULL");
+        } else {
+            operand(sink, expr, min, canonical);
         }
     }
 

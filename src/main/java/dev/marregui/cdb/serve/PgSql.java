@@ -188,13 +188,6 @@ final class PgSql {
     }
 
     /** Whether {@code sql} writes or changes the store, told by its first word: a describe of it plans nothing. */
-    static boolean changesStore(final String sql) {
-        return switch (keyword(sql)) {
-            case "INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "DROP", "TRUNCATE", "RENAME", "COPY" -> true;
-            default -> false;
-        };
-    }
-
     // SET application_name carries the name as the answer's value, to be reported back; SET cdb.max_lag_ms and
     // SET cdb.durable, their change
     private static Local set(final String sql) {
@@ -415,6 +408,36 @@ final class PgSql {
         /** {@code sql} as the client sent it, whole. */
         static Located of(final String sql) {
             return new Located(sql, sql, 0, new int[0]);
+        }
+
+        /** The index of the parameter whose substituted literal starts at {@code at}, or -1. */
+        int parameterAt(final int at) {
+            final int span = parameterSpan(at);
+            return span < 0 ? -1 : index(client, spans[span + 2], spans[span + 3]) - 1;
+        }
+
+        /** The end of the substituted literal starting at {@code at}, or -1. */
+        int parameterEnd(final int at) {
+            final int span = parameterSpan(at);
+            return span < 0 ? -1 : spans[span + 1];
+        }
+
+        private int parameterSpan(final int at) {
+            int low = 0;
+            int high = spans.length / 4;
+            while (low < high) {
+                final int middle = (low + high) >>> 1;
+                final int start = spans[4 * middle];
+                if (start == at) {
+                    return 4 * middle;
+                }
+                if (start < at) {
+                    low = middle + 1;
+                } else {
+                    high = middle;
+                }
+            }
+            return -1;
         }
 
         /**

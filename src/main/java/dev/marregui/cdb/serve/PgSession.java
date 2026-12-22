@@ -18,7 +18,9 @@ import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbResult;
+import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.exec.InsertRunner;
+import dev.marregui.cdb.sql.Parser;
 
 /**
  * One PostgreSQL wire (protocol 3.0) connection to a cdb, as QuestDB's port 8812 serves one: any user name, the
@@ -468,8 +470,6 @@ final class PgSession {
             out.end();
             if (statement.local() != null) {
                 localDescription(statement.local(), TEXT);
-            } else if (PgSql.changesStore(statement.sql())) {
-                out.begin('n').end();
             } else {
                 description(describe(statement), TEXT);
             }
@@ -482,20 +482,25 @@ final class PgSession {
         if (portal.statement.local() != null) {
             localDescription(portal.statement.local(), portal.formats);
         } else {
-            description(portal.result != null ? portal.result : describe(portal.sql), portal.formats);
+            description(portal.result != null ? portal.result : describe(portal.sql, portal.statement.oids()),
+                    portal.formats);
         }
     }
 
-    private CdbResult describe(final PgSql.Located sql) {
+    private CdbResult describe(final PgSql.Located sql, final int[] oids) {
         try {
-            return cdb.describe(sql.sql());
+            if (oids.length == 0) {
+                return cdb.describe(sql.sql());
+            }
+            return ScopedValue.where(Parser.PARAMETER_NULL_TYPES,
+                    pos -> parameterNullType(sql, oids, pos, true))
+                    .where(Parser.DESCRIBE_PARAMETER_END, sql::parameterEnd).call(() -> cdb.describe(sql.sql()));
         } catch (final CdbException e) {
             throw located(e, sql);
         }
     }
 
-    // the statement planned with a typed placeholder per parameter; an unspecified one is null, then 0 when cdb
-    // refuses null where it stands (a LIMIT)
+    // An unspecified parameter describes as NULL, with a fallback for positions that require an integer (LIMIT).
     private CdbResult describe(final Prepared statement) {
         final int[] oids = statement.oids();
         final String[] typed = new String[oids.length];
@@ -504,9 +509,8 @@ final class PgSession {
         }
         final PgSql.Located sql = PgSql.bound(statement.sql(), typed);
         try {
-            return cdb.describe(sql.sql());
+            return describe(sql, oids);
         } catch (final CdbException e) {
-            final CdbException first = located(e, sql);
             boolean other = false;
             for (int i = 0; i < oids.length; i++) {
                 if (oids[i] == PgTypes.UNSPECIFIED) {
@@ -515,14 +519,26 @@ final class PgSession {
                 }
             }
             if (!other) {
-                throw first;
+                throw e;
             }
             try {
-                return cdb.describe(PgSql.bound(statement.sql(), typed).sql());
+                return describe(PgSql.bound(statement.sql(), typed), oids);
             } catch (final CdbException _) {
-                throw first;
+                throw e;
             }
         }
+    }
+
+    // Keep (null) in the SQL so arrow predicates still read it as SQL NULL. Expression binding sees its OID.
+    private static CdbType parameterNullType(final PgSql.Located sql, final int[] oids, final int pos,
+            final boolean describe) {
+        if (sql.sql().startsWith(PgTypes.NULL_LITERAL, pos - 1)) {
+            final int parameter = sql.parameterAt(pos - 1);
+            if (parameter >= 0 && parameter < oids.length) {
+                return PgTypes.boundNullType(oids[parameter]);
+            }
+        }
+        return describe && sql.parameterAt(pos) >= 0 && sql.sql().charAt(pos) == '\'' ? CdbType.VARCHAR : null;
     }
 
     private void execute(final ByteBuffer body) throws IOException {
@@ -539,7 +555,11 @@ final class PgSession {
         if (portal.result == null) {
             allow(portal.sql.sql());
             try {
-                portal.result = runQuery(portal.sql.sql());
+                final int[] oids = portal.statement.oids();
+                portal.result = oids.length == 0 ? runQuery(portal.sql.sql())
+                        : ScopedValue.where(Parser.PARAMETER_NULL_TYPES,
+                                pos -> parameterNullType(portal.sql, oids, pos, false))
+                                .call(() -> runQuery(portal.sql.sql()));
             } catch (final CdbException e) {
                 throw located(e, portal.sql);
             }

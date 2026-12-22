@@ -12,6 +12,7 @@ import dev.marregui.cdb.exec.expr.ScalarFunctions;
 import dev.marregui.cdb.json.Json;
 import dev.marregui.cdb.json.JsonPredicate;
 import dev.marregui.cdb.sql.Ast;
+import dev.marregui.cdb.sql.Parser;
 
 /**
  * Binds an expression over a {@link Rel}: names to column indexes, types through {@link Signatures}, string literals
@@ -65,7 +66,7 @@ final class Binder {
             }
         }
         return switch (expr) {
-            case Ast.Literal(final Object value, final int _) -> literal(value);
+            case Ast.Literal(final Object value, final int pos) -> literal(value, pos);
             case Ast.Ident(final List<String> parts, final int pos) -> {
                 if (rel.find(parts, pos) < 0 && outer(parts, pos)) {
                     throw new CdbException("cannot plan a correlated IN subquery [column=" + String.join(".", parts)
@@ -221,8 +222,12 @@ final class Binder {
                 || ">=".equals(function);
         final boolean listed = "in".equals(function) || "not_in".equals(function);
         for (int i = 0; i < args.size(); i++) {
-            if (args.get(i) instanceof Bound.Constant(final String s, final CdbType _)) {
-                args.set(i, number(s, target, ordering || listed && i > 0, listed && i > 0, pos));
+            if (args.get(i) instanceof Bound.Constant(final Object value, final CdbType type)) {
+                if (value instanceof final String s) {
+                    args.set(i, number(s, target, ordering || listed && i > 0, listed && i > 0, pos));
+                } else if (value == null && (type == CdbType.VARCHAR || type == CdbType.SYMBOL)) {
+                    args.set(i, new Bound.Constant(null, target));
+                }
             }
         }
     }
@@ -318,7 +323,11 @@ final class Binder {
         return new CdbException("cannot read text as number [text=" + text + ", type=" + to + ']', pos);
     }
 
-    private static Bound literal(final Object value) {
+    private static Bound literal(final Object value, final int pos) {
+        final CdbType type = parameterNullType(value, pos);
+        if (type != null) {
+            return new Bound.Constant(null, type);
+        }
         return switch (value) {
             case null -> new Bound.Constant(null, null);
             case Long _ -> new Bound.Constant(value, CdbType.LONG);
@@ -328,6 +337,11 @@ final class Binder {
             case Ast.JsonLiteral(final String text) -> new Bound.Constant(text, CdbType.JSON);
             default -> throw new CdbException("cannot bind literal [value=" + value + ']', -1);
         };
+    }
+
+    static CdbType parameterNullType(final Object value, final int pos) {
+        return (value == null || value instanceof String) && Parser.PARAMETER_NULL_TYPES.isBound()
+                ? Parser.PARAMETER_NULL_TYPES.get().apply(pos) : null;
     }
 
     /** A minus on a number literal is folded: {@code -1} is the constant -1. */
@@ -426,15 +440,27 @@ final class Binder {
     }
 
     private static Bound toTimestamp(final Bound b, final int pos) {
-        if (b instanceof Bound.Constant(final String s, final CdbType _)) {
-            return new Bound.Constant(Times.parse(s, pos), CdbType.TIMESTAMP);
+        if (b instanceof Bound.Constant(final Object value, final CdbType type)) {
+            if (value instanceof final String s) {
+                return new Bound.Constant(Times.parse(s, pos), CdbType.TIMESTAMP);
+            }
+            if (value == null && (type == null || type == CdbType.VARCHAR || type == CdbType.SYMBOL)) {
+                return new Bound.Constant(null, CdbType.TIMESTAMP);
+            }
         }
         return b;
     }
 
     private static Bound timestampNanosLiteral(final Bound b, final int pos) {
-        return b instanceof Bound.Constant(final String text, final CdbType _)
-                ? new Bound.Constant(Times.parseNanos(text, pos), CdbType.TIMESTAMP_NS) : b;
+        if (b instanceof Bound.Constant(final Object value, final CdbType type)) {
+            if (value instanceof final String text) {
+                return new Bound.Constant(Times.parseNanos(text, pos), CdbType.TIMESTAMP_NS);
+            }
+            if (value == null && (type == null || type == CdbType.VARCHAR || type == CdbType.SYMBOL)) {
+                return new Bound.Constant(null, CdbType.TIMESTAMP_NS);
+            }
+        }
+        return b;
     }
 
     /** A CASE with an operand compares it with each WHEN; NULL branches take the first typed branch's type. */

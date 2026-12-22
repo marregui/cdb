@@ -161,6 +161,117 @@ class PgServerTest {
         }
     }
 
+    /// Binding a numeric NULL keeps the SQL NULL marker in an arrow predicate.
+    @Test
+    void serverPreparedArrowReadsNumericNullAsSqlNull() throws SQLException {
+        try (final Connection connection = DriverManager.getConnection(url("?prepareThreshold=-1"), credentials());
+             final PreparedStatement query = connection.prepareStatement("select json_any([null, 7], x => x = ?)")) {
+            query.setNull(1, Types.BIGINT);
+            try (final ResultSet row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                assertThat(row.getBoolean(1)).isFalse();
+            }
+            query.setLong(1, 7);
+            try (final ResultSet row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                assertThat(row.getBoolean(1)).isTrue();
+            }
+        }
+    }
+
+    /// Describing an unbound string cast yields metadata without attempting to convert the placeholder.
+    @Test
+    void serverPreparedTimestampCast() throws SQLException {
+        try (final Connection connection = DriverManager.getConnection(url("?prepareThreshold=-1"), credentials());
+             final PreparedStatement query = connection.prepareStatement("SELECT (?)::TIMESTAMP AS instant")) {
+            query.setString(1, "invalid");
+            assertThat(query.getMetaData().getColumnTypeName(1)).isEqualTo("timestamp");
+            assertThatThrownBy(query::executeQuery).isInstanceOf(SQLException.class)
+                    .hasMessageContaining("cannot parse timestamp [value=invalid]");
+            query.setString(1, "2026-06-01T06:00:00Z");
+            try (final ResultSet rows = query.executeQuery()) {
+                assertThat(rows.getMetaData().getColumnLabel(1)).isEqualTo("instant");
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getObject(1, LocalDateTime.class)).isEqualTo("2026-06-01T06:00:00");
+                assertThat(rows.next()).isFalse();
+            }
+        }
+    }
+
+    /// Statement Describe keeps derived labels and contextual typing of text parameters.
+    @Test
+    void serverPreparedMetadataKeepsNamesAndNumericContext() throws SQLException {
+        try (final Connection connection = DriverManager.getConnection(url("?prepareThreshold=-1"), credentials());
+             final PreparedStatement bare = connection.prepareStatement("SELECT ?");
+             final PreparedStatement subquery = connection.prepareStatement("SELECT s.\"''\" FROM (SELECT ?) s");
+             final PreparedStatement comparison = connection.prepareStatement("SELECT 42 = ?")) {
+            bare.setString(1, "");
+            subquery.setString(1, "");
+            comparison.setString(1, "42");
+            assertThat(bare.getMetaData().getColumnLabel(1)).isEqualTo("''");
+            assertThat(subquery.getMetaData().getColumnType(1)).isEqualTo(Types.VARCHAR);
+            assertThat(comparison.getMetaData().getColumnTypeName(1)).isEqualTo("bool");
+            try (final ResultSet rows = comparison.executeQuery()) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getBoolean(1)).isTrue();
+            }
+        }
+    }
+
+    /// String parameters are converted only with bound values, including inside calls and timestamp IN lists.
+    @Test
+    void serverPreparedStringConversions() throws SQLException {
+        try (final Connection connection = DriverManager.getConnection(url("?prepareThreshold=-1"), credentials());
+             final PreparedStatement query = connection.prepareStatement("""
+                     SELECT (?)::TIMESTAMP, (?)::TIMESTAMP_NS::VARCHAR, (?)::DATE, (?)::LONG, (?)::DOUBLE,
+                         (?)::BOOLEAN, (?)::JSON, (?)::SYMBOL, (?)::VARCHAR, hour(?),
+                         '2026-06-01T06:00:00Z'::TIMESTAMP IN (?),
+                         datediff('s', ?, '2026-06-01T06:00:02.000000001Z'::TIMESTAMP_NS)
+                     """)) {
+            final String timestamp = "2026-06-01T06:00:00Z";
+            final List<String> values = List.of(timestamp, "2026-06-01T06:00:00.123456789Z", "2026-06-01",
+                    "21", "1.25", "true", "{\"a\":1}", "symbol", "text", timestamp, timestamp, timestamp);
+            for (int i = 0; i < values.size(); i++) {
+                query.setString(i + 1, values.get(i));
+            }
+            try (final ResultSet rows = query.executeQuery()) {
+                assertThat(rows.getMetaData().getColumnTypeName(1)).isEqualTo("timestamp");
+                assertThat(rows.getMetaData().getColumnTypeName(3)).isEqualTo("timestamp");
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getObject(1, LocalDateTime.class)).isEqualTo("2026-06-01T06:00:00");
+                assertThat(Instant.parse(rows.getString(2))).isEqualTo(Instant.parse(values.get(1)));
+                assertThat(rows.getObject(3, LocalDateTime.class)).isEqualTo("2026-06-01T00:00:00");
+                assertThat(rows.getLong(4)).isEqualTo(21);
+                assertThat(rows.getDouble(5)).isEqualTo(1.25);
+                assertThat(rows.getBoolean(6)).isTrue();
+                assertThat(rows.getString(7)).isEqualTo(values.get(6));
+                assertThat(rows.getString(8)).isEqualTo(values.get(7));
+                assertThat(rows.getString(9)).isEqualTo(values.get(8));
+                assertThat(rows.getLong(10)).isEqualTo(6);
+                assertThat(rows.getBoolean(11)).isTrue();
+                assertThat(rows.getLong(12)).isEqualTo(2);
+                assertThat(rows.next()).isFalse();
+            }
+        }
+    }
+
+    /// A named INSERT describes no rows and applies each supplied value on its own execution.
+    @Test
+    void serverPreparedInsertValues() throws SQLException {
+        cdb.run("CREATE TABLE probe (note VARCHAR)");
+        try (final Connection connection = DriverManager.getConnection(url("?prepareThreshold=-1"), credentials());
+             final PreparedStatement insert = connection.prepareStatement("INSERT INTO probe VALUES (?)")) {
+            for (final String value : List.of("first", "second")) {
+                insert.setString(1, value);
+                assertThat(insert.executeUpdate()).isEqualTo(1);
+            }
+        }
+        final CdbResult rows = cdb.run("SELECT note FROM probe ORDER BY note");
+        assertThat(rows.rowCount()).isEqualTo(2);
+        assertThat(rows.getText(0, 0)).isEqualTo("first");
+        assertThat(rows.getText(1, 0)).isEqualTo("second");
+    }
+
     /// Arrow predicates accept bound negative numbers and distinguish SQL NULL from JSON null.
     @Test
     void arrowPredicateBindsNegativeAndNullParameters() throws SQLException {

@@ -29,6 +29,7 @@ import dev.marregui.cdb.Timestamps;
  */
 final class PgTypes {
 
+    static final String NULL_LITERAL = "(null)";
     static final int BOOL = 16;
     static final int NAME = 19;
     static final int INT8 = 20;
@@ -187,7 +188,7 @@ final class PgTypes {
      */
     static String literal(final int oid, final int format, final byte[] value) {
         if (value == null) {
-            return "(null)";
+            return NULL_LITERAL;
         }
         if (format == 1) {
             return binaryLiteral(oid, value);
@@ -207,7 +208,20 @@ final class PgTypes {
         }
     }
 
-    /** A literal of {@code oid} cdb can plan with, before the client binds a value: a typed zero, or null. */
+    /** Types whose declared OIDs can carry a NULL without losing an implicit conversion or reading it as false. */
+    static CdbType boundNullType(final int oid) {
+        return switch (oid) {
+            case INT2, INT4, INT8, OID -> CdbType.LONG;
+            case FLOAT4, FLOAT8, NUMERIC -> CdbType.DOUBLE;
+            case TIMESTAMP, TIMESTAMPTZ, DATE -> CdbType.TIMESTAMP;
+            default -> null;
+        };
+    }
+
+    /**
+     * The spelling cdb plans before the client binds a value. Describe preserves the empty string spelling for
+     * derived names but binds it as a typed NULL.
+     */
     static String placeholder(final int oid) {
         return switch (oid) {
             case INT2, INT4, INT8, OID -> "0";
@@ -337,7 +351,7 @@ final class PgTypes {
     private static String decimal(final String text) {
         switch (text.toLowerCase(Locale.ROOT)) {
             case "nan" -> {
-                return "(null)";
+                return NULL_LITERAL;
             }
             case "infinity", "-infinity" -> throw new CdbException("unsupported parameter value [value=" + text + ']',
                     -1);

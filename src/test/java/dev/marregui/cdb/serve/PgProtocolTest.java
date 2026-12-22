@@ -2,6 +2,7 @@ package dev.marregui.cdb.serve;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -82,6 +83,401 @@ class PgProtocolTest {
             client.startup();
             client.query(sql);
             assertThat(client.untilReady()).containsExactly('T', 'D', 'C', 'T', 'D', 'C', 'Z');
+        }
+    }
+
+    /// Portal Describe reports the cast type even when Execute will reject the bound text.
+    @Test
+    void describesTimestampCastBeforeExecutingIt() throws IOException {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            client.parse("select ($1)::TIMESTAMP", PgTypes.VARCHAR);
+            client.bind("invalid");
+            client.describe('P', "");
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', '2', 'T', 'Z');
+            assertThat(client.columnOids()).containsExactly(PgTypes.TIMESTAMP);
+
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('E', 'Z');
+            assertThat(client.errorMessage()).contains("cannot parse timestamp [value=invalid]");
+            assertThat(client.errorPosition()).isPositive();
+        }
+    }
+
+    /// A declared BIGINT gives the same column type and accepts a SQL NULL and a non-NULL Bind on one statement.
+    @Test
+    void preservesDeclaredTypeOfBoundNull() throws IOException {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            client.parse("select $1 as n union all select 42", PgTypes.INT8);
+            client.describe('S', "prepared");
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', 't', 'T', 'Z');
+            assertThat(client.columnOids()).containsExactly(PgTypes.INT8);
+
+            for (final String value : new String[] {null, "7"}) {
+                client.bind(value);
+                client.describe('P', "");
+                client.execute();
+                client.sync();
+                assertThat(client.untilReady()).containsExactly('2', 'T', 'D', 'D', 'C', 'Z');
+                assertThat(client.columnOids()).containsExactly(PgTypes.INT8);
+                assertThat(client.rows).containsExactlyInAnyOrder(value, "42");
+            }
+        }
+    }
+
+    /// An empty text parameter and an empty string have the same expression key during Describe.
+    @Test
+    void describesDistinctEmptyTextParameter() throws IOException {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            client.parse("select distinct $1 as v order by ''", PgTypes.VARCHAR);
+            client.describe('S', "prepared");
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', 't', 'T', 'Z');
+            assertThat(client.columnOids()).containsExactly(PgTypes.VARCHAR);
+
+            client.bind("");
+            client.describe('P', "");
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('2', 'T', 'D', 'C', 'Z');
+            assertThat(client.columnOids()).containsExactly(PgTypes.VARCHAR);
+            assertThat(client.rows).containsExactly("");
+        }
+    }
+
+    /// An explicit cast makes a declared NULL and an ordinary NULL the same selected expression.
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "select distinct null::double as v order by $1::double",
+        """
+        select distinct (select first((null)::double) from json_each('[1]')) as v
+        order by (select first($1::double) from json_each('[1]'))
+        """,
+        """
+        select distinct (select first(cast((null) as double)) from json_each('[1]')) as v
+        order by (select first(cast($1 as double)) from json_each('[1]'))
+        """
+    })
+    void ordersDistinctCastOfDeclaredNull(final String sql) throws IOException {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            client.parse(sql, PgTypes.INT8);
+            client.bind(null);
+            client.describe('P', "");
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', '2', 'T', 'D', 'C', 'Z');
+            assertThat(client.columnOids()).containsExactly(PgTypes.FLOAT8);
+            assertThat(client.rows).hasSize(1).containsNull();
+        }
+    }
+
+    /// Arrow predicates treat a bound SQL NULL like a written SQL NULL when matching subqueries.
+    @Test
+    void ordersDistinctSubqueryWithArrowNull() throws IOException {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            client.parse("""
+                    select distinct (select count() from json_each('[1]')
+                                     where json_any([null,7], x => x = (null))) as v
+                    order by (select count() from json_each('[1]')
+                              where json_any([null,7], x => x = $1))
+                    """, PgTypes.INT8);
+            client.bind(null);
+            client.describe('P', "");
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', '2', 'T', 'D', 'C', 'Z');
+            assertThat(client.columnOids()).containsExactly(PgTypes.INT8);
+            assertThat(client.rows).containsExactly("0");
+        }
+    }
+
+    /// Null predicates match their selected expression even when the operand carries a Bind type.
+    @ParameterizedTest
+    @ValueSource(strings = {"is null", "is not null"})
+    void ordersDistinctSubqueryWithNullPredicate(final String predicate) throws IOException {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            client.parse("""
+                    select distinct (select count() from json_each('[1]') where (null) %1$s) as v
+                    order by (select count() from json_each('[1]') where $1 %1$s)
+                    """.formatted(predicate), PgTypes.INT8);
+            client.bind(null);
+            client.describe('P', "");
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', '2', 'T', 'D', 'C', 'Z');
+            assertThat(client.columnOids()).containsExactly(PgTypes.INT8);
+            assertThat(client.rows).containsExactly("is null".equals(predicate) ? "1" : "0");
+        }
+    }
+
+    /// Binding resolves the declared and ordinary NULLs to the same type in a comparison and a grouping key.
+    @Test
+    void matchesExpressionsWithTheSameResolvedNullType() throws IOException {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            client.parse("select distinct 42 = (null) as v order by 42 = $1", PgTypes.INT8);
+            client.bind(null);
+            client.describe('P', "");
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', '2', 'T', 'D', 'C', 'Z');
+            assertThat(client.columnOids()).containsExactly(PgTypes.BOOL);
+            assertThat(client.rows).containsExactly("f");
+
+            client.parse("select x + (null), count() from (select 42 as x) group by x + $1", PgTypes.INT8);
+            client.bind(null);
+            client.describe('P', "");
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', '2', 'T', 'D', 'C', 'Z');
+            assertThat(client.columnOids()).containsExactly(PgTypes.INT8, PgTypes.INT8);
+        }
+    }
+
+    /// Describing a prepared time filter never evaluates its timestamp bounds using a placeholder value.
+    @Test
+    void describesUnboundNumericCastWithoutPruning() throws IOException {
+        cdb.run("create table readings (ts timestamp) timestamp(ts) partition by day");
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            client.parse("""
+                    select ts from readings
+                    where ts >= dateadd('y', 999998030, ($1)::timestamp_ns::timestamp)
+                    """, PgTypes.INT8);
+            client.describe('S', "prepared");
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', 't', 'T', 'Z');
+            assertThat(client.columnOids()).containsExactly(PgTypes.TIMESTAMP);
+
+            client.bind("-31536000000000000");
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('2', 'C', 'Z');
+        }
+    }
+
+    /// EXPLAIN describes its text column before the partition bound is evaluated.
+    @Test
+    void describesExplainWithUnboundPartitionCutoff() throws IOException {
+        cdb.run("create table readings (ts timestamp) timestamp(ts) partition by day");
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            client.parse("explain alter table readings drop partition where ts < $1::timestamp", PgTypes.VARCHAR);
+            client.describe('S', "prepared");
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', 't', 'T', 'Z');
+            assertThat(client.columnOids()).containsExactly(PgTypes.VARCHAR);
+
+            client.bind("2026-06-01");
+            client.describe('P', "");
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).startsWith('2', 'T', 'D').endsWith('C', 'Z').doesNotContain('E');
+            assertThat(client.columnOids()).containsExactly(PgTypes.VARCHAR);
+        }
+    }
+
+    /// The sequence's column is known before its length can be converted.
+    @Test
+    void describesSequenceBeforeConvertingItsLength() throws IOException {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            client.parse("select x from long_sequence($1)", PgTypes.VARCHAR);
+            client.describe('S', "prepared");
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', 't', 'T', 'Z');
+            assertThat(client.columnOids()).containsExactly(PgTypes.INT8);
+
+            client.bind("2");
+            client.describe('P', "");
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('2', 'T', 'D', 'D', 'C', 'Z');
+            assertThat(client.rows).containsExactly("1", "2");
+
+            client.bind(null);
+            client.describe('P', "");
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('2', 'T', 'Z');
+            assertThat(client.columnOids()).containsExactly(PgTypes.INT8);
+
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('E', 'Z');
+        }
+    }
+
+    /// BACKUP has no rows to describe, even when its bound destination will be refused at Execute.
+    @Test
+    void describesBackupBeforeValidatingDestination() throws IOException {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            client.parse("backup to $1", PgTypes.VARCHAR);
+            client.describe('S', "prepared");
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', 't', 'n', 'Z');
+
+            client.bind("");
+            client.describe('P', "");
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('2', 'n', 'Z');
+
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('E', 'Z');
+        }
+    }
+
+    /// Describe checks a write's syntax without planning or executing the write.
+    @Test
+    void rejectsMalformedWriteDuringPortalDescribe() throws IOException {
+        cdb.run("create table readings (note varchar)");
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            final String sql = "insert into readings values ($1,)";
+            client.parse(sql, PgTypes.VARCHAR);
+            client.bind("value");
+            client.describe('P', "");
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', '2', 'E', 'Z');
+            assertThat(client.errorPosition()).isEqualTo(sql.lastIndexOf(')') + 1);
+        }
+    }
+
+    /// An INSERT can describe a parameter in a NULL predicate before the client binds SQL NULL.
+    @Test
+    void describesWriteWithParameterInNullPredicate() throws IOException {
+        cdb.run("create table readings (missing boolean)");
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            client.parse("insert into readings values (null is $1)", PgTypes.VARCHAR);
+            client.describe('S', "prepared");
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', 't', 'n', 'Z');
+
+            client.bind(null);
+            client.describe('P', "");
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('2', 'n', 'C', 'Z');
+
+            client.bind("invalid");
+            client.describe('P', "");
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('2', 'n', 'Z');
+
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('E', 'Z');
+
+            client.query("select missing from readings");
+            assertThat(client.untilReady()).containsExactly('T', 'D', 'C', 'Z');
+            assertThat(client.rows).containsExactly("t");
+        }
+    }
+
+    /// Describe rejects SQL that extends the parameter token and positions the error at the suffix.
+    @ParameterizedTest
+    @ValueSource(strings = {".0", ".0L"})
+    void refusesNullPredicateParameterWithSqlSuffix(final String suffix) throws IOException {
+        cdb.run("create table readings (missing boolean)");
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            final String sql = "insert into readings values (null is $1" + suffix + ')';
+            final int position = sql.indexOf('.') + 1;
+            client.parse(sql, PgTypes.INT8);
+            client.describe('S', "prepared");
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', 't', 'E', 'Z');
+            assertThat(client.errorPosition()).isEqualTo(position);
+
+            for (final String value : new String[] {"7", "-7", null}) {
+                client.bind(value);
+                client.describe('P', "");
+                client.sync();
+                assertThat(client.untilReady()).containsExactly('2', 'E', 'Z');
+                assertThat(client.errorPosition()).isEqualTo(position);
+            }
+        }
+    }
+
+    /// The row limit never changes the result fields, even when Execute would reject its value.
+    @Test
+    void describesPortalBeforeEvaluatingLimit() throws IOException {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            client.parse("select x from long_sequence(3) limit $1", PgTypes.INT8);
+            client.describe('S', "prepared");
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', 't', 'T', 'Z');
+            assertThat(client.columnOids()).containsExactly(PgTypes.INT8);
+
+            client.bind(null);
+            client.describe('P', "");
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('2', 'T', 'Z');
+            assertThat(client.columnOids()).containsExactly(PgTypes.INT8);
+
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('E', 'Z');
+        }
+    }
+
+    /// An ordinary NULL and a declared BIGINT NULL remain different arguments through aggregate planning.
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "select first(null) as ordinary, first($1) as parameter",
+        """
+        select first((select first((null)) from json_each('[1]'))) as ordinary,
+               first((select first($1) from json_each('[1]'))) as parameter
+        """
+    })
+    void distinguishesDeclaredNullFromOrdinaryNullInAggregates(final String sql) throws IOException {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            client.parse(sql, PgTypes.INT8);
+            client.describe('S', "prepared");
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', 't', 'T', 'Z');
+            assertThat(client.columnOids()).containsExactly(PgTypes.VARCHAR, PgTypes.INT8);
+            for (final String value : new String[] {null, "7"}) {
+                client.bind(value);
+                client.describe('P', "");
+                client.execute();
+                client.sync();
+                assertThat(client.untilReady()).containsExactly('2', 'T', 'D', 'C', 'Z');
+                assertThat(client.columnOids()).containsExactly(PgTypes.VARCHAR, PgTypes.INT8);
+
+                client.describe('P', "");
+                client.sync();
+                assertThat(client.untilReady()).containsExactly('T', 'Z');
+                assertThat(client.columnOids()).containsExactly(PgTypes.VARCHAR, PgTypes.INT8);
+            }
         }
     }
 
@@ -315,7 +711,9 @@ class PgProtocolTest {
         private final DataInputStream in;
         private final DataOutputStream out;
         private final Socket socket;
+        private final List<String> rows = new ArrayList<>();
         private Map<Character, String> error = Map.of();
+        private byte[] description;
 
         Client(final int port) throws IOException {
             socket = new Socket(InetAddress.getLoopbackAddress(), port);
@@ -357,6 +755,66 @@ class PgProtocolTest {
             send('Q', body(body -> cstring(body, sql)));
         }
 
+        void parse(final String sql, final int oid) throws IOException {
+            send('P', body(body -> {
+                cstring(body, "prepared");
+                cstring(body, sql);
+                body.writeShort(1);
+                body.writeInt(oid);
+            }));
+        }
+
+        void bind(final String text) throws IOException {
+            send('B', body(body -> {
+                cstring(body, "");
+                cstring(body, "prepared");
+                body.writeShort(0);
+                body.writeShort(1);
+                if (text == null) {
+                    body.writeInt(-1);
+                } else {
+                    final byte[] value = text.getBytes(StandardCharsets.UTF_8);
+                    body.writeInt(value.length);
+                    body.write(value);
+                }
+                body.writeShort(0);
+            }));
+        }
+
+        void describe(final char kind, final String name) throws IOException {
+            send('D', body(body -> {
+                body.writeByte(kind);
+                cstring(body, name);
+            }));
+        }
+
+        void execute() throws IOException {
+            send('E', body(body -> {
+                cstring(body, "");
+                body.writeInt(0);
+            }));
+        }
+
+        void sync() throws IOException {
+            send('S', new byte[0]);
+        }
+
+        List<Integer> columnOids() throws IOException {
+            try (final DataInputStream data = new DataInputStream(new ByteArrayInputStream(description))) {
+                final int count = data.readUnsignedShort();
+                final List<Integer> oids = new ArrayList<>(count);
+                for (int i = 0; i < count; i++) {
+                    while (data.readUnsignedByte() != 0) {
+                        // The label ends with a zero byte.
+                    }
+                    data.skipNBytes(Integer.BYTES + Short.BYTES);
+                    oids.add(data.readInt());
+                    data.skipNBytes(Short.BYTES + Integer.BYTES + Short.BYTES);
+                }
+                return oids;
+            }
+        }
+
         void send(final char type, final byte[] body) throws IOException {
             out.writeByte(type);
             out.writeInt(body.length + 4);
@@ -382,6 +840,10 @@ class PgProtocolTest {
             return error.get('M');
         }
 
+        int errorPosition() {
+            return Integer.parseInt(error.get('P'));
+        }
+
         @Override
         public void close() throws IOException {
             socket.close();
@@ -390,6 +852,8 @@ class PgProtocolTest {
         // the messages from the one whose type byte was read as `first` up to and including the next ReadyForQuery
         private List<Character> messages(final int first) throws IOException {
             final List<Character> types = new ArrayList<>();
+            rows.clear();
+            description = null;
             int type = first;
             while (true) {
                 assertThat(type).as("message type").isNotNegative();
@@ -397,6 +861,15 @@ class PgProtocolTest {
                 types.add((char) type);
                 if (type == 'E') {
                     error = fields(body);
+                } else if (type == 'T') {
+                    description = body;
+                } else if (type == 'D') {
+                    try (final DataInputStream data = new DataInputStream(new ByteArrayInputStream(body))) {
+                        if (data.readUnsignedShort() == 1) {
+                            final int size = data.readInt();
+                            rows.add(size < 0 ? null : new String(data.readNBytes(size), StandardCharsets.UTF_8));
+                        }
+                    }
                 }
                 if (type == 'Z') {
                     return types;

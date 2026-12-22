@@ -37,6 +37,15 @@ public final class Catalog {
 
     /** The output fields of {@code function}, for the planner. */
     public static List<Field> fields(final String function, final List<String> args) {
+        return fields(function, args, true);
+    }
+
+    /** The output fields and arity of {@code function}, without converting its arguments. */
+    public static List<Field> describeFields(final String function, final List<String> args) {
+        return fields(function, args, false);
+    }
+
+    private static List<Field> fields(final String function, final List<String> args, final boolean validateValues) {
         return switch (function.toLowerCase(Locale.ROOT)) {
             case "tables" -> {
                 requireArgs(function, args, 0);
@@ -79,7 +88,10 @@ public final class Catalog {
                 yield Listings.INFORMATION_SCHEMA_COLUMNS;
             }
             case "long_sequence" -> {
-                sequenceLength(args);
+                requireArgs("long_sequence", args, 1);
+                if (validateValues) {
+                    sequenceLength(args);
+                }
                 yield SequenceCursor.FIELDS;
             }
             case "one_row" -> {
@@ -140,7 +152,6 @@ public final class Catalog {
 
     /** The count of {@code long_sequence(n)}; a negative count gives no rows, as in QuestDB. */
     private static long sequenceLength(final List<String> args) {
-        requireArgs("long_sequence", args, 1);
         try {
             return Long.parseLong(args.get(0).trim());
         } catch (final NumberFormatException e) {

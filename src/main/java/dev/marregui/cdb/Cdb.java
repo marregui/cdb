@@ -127,12 +127,11 @@ public final class Cdb implements AutoCloseable {
     }
 
     /**
-     * The columns {@code sql} would answer, planned and not run: a result with those columns and no rows. A statement
-     * that changes the store describes as no columns and changes nothing.
+     * The columns {@code sql} would answer, with no rows. A statement that changes the store has its syntax checked
+     * and describes as no columns. Describe never runs the statement.
      */
     public CdbResult describe(final String sql) {
-        final Plan plan = Planner.plan(Parser.parse(sql), store::def, nowMicros());
-        return CdbResult.described(Executor.changesStore(plan) ? List.of() : plan.fields());
+        return CdbResult.described(Planner.describe(Parser.parse(sql), store::def, nowMicros()));
     }
 
     /**

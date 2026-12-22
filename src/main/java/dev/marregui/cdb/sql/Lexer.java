@@ -170,8 +170,11 @@ final class Lexer {
                 while (offset < sql.length() && isIdentifierPart(sql.charAt(offset))) {
                     offset++;
                 }
+                final int parameterEnd = Parser.DESCRIBE_PARAMETER_END.isBound()
+                        ? Parser.DESCRIBE_PARAMETER_END.get().applyAsInt(start) : -1;
+                final int position = parameterEnd >= 0 && parameterEnd < offset ? parameterEnd : start;
                 throw new CdbException("invalid number [number=" + sql.substring(start, offset) + ", position="
-                        + start + "]", start);
+                        + position + "]", position);
             }
             return new Token(Kind.NUMBER, sql.substring(start, suffix), start, offset);
         }

@@ -1,11 +1,16 @@
 package dev.marregui.cdb.sql;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.function.IntFunction;
+import java.util.function.IntUnaryOperator;
 
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.exec.expr.ScalarFunctions;
 import dev.marregui.cdb.json.JsonNumber;
 import dev.marregui.cdb.json.JsonOperand;
@@ -43,6 +48,15 @@ import dev.marregui.cdb.store.PartitionAction;
  */
 public final class Parser {
 
+    /**
+     * Wire parameters represented by SQL literals. The function gives the type of a parameter to bind as NULL,
+     * keyed by its literal token's offset. A null result keeps the literal's ordinary meaning.
+     */
+    public static final ScopedValue<IntFunction<CdbType>> PARAMETER_NULL_TYPES = ScopedValue.newInstance();
+
+    /** During Describe, the end of the substituted parameter at a token offset, or -1. */
+    public static final ScopedValue<IntUnaryOperator> DESCRIBE_PARAMETER_END = ScopedValue.newInstance();
+
     private static final Set<String> COMPARISONS = Set.of("=", "!=", "<>", "<", "<=", ">", ">=");
     private static final Set<String> JSON_COMPARISONS = Set.of("=", "===", "!=", "!==", "<>", "<", "<=", ">", ">=");
     private static final Set<String> JSON_TEST_SYMBOLS =
@@ -66,6 +80,7 @@ public final class Parser {
 
     private final String sql;
     private final List<Lexer.Token> tokens;
+    private Map<Integer, CdbType> parameterNulls;
     private int index;
     private int depth;
 
@@ -885,9 +900,10 @@ public final class Parser {
             } else if (acceptWord("is")) {
                 deeper();
                 final boolean not = acceptWord("not");
-                if (!acceptGroupedNull()) {
+                if (!acceptDescribeParameter() && !acceptGroupedNull()) {
                     expectWord("null");
                 }
+                omitNullType(left);
                 left = new Ast.IsNull(left, not, pos);
             } else {
                 final boolean not = isWord("not") && isNegatable(1);
@@ -994,7 +1010,7 @@ public final class Parser {
         Ast.Expr expr = primary();
         while (acceptSymbol("::")) {
             deeper();
-            expr = new Ast.Cast(expr, typeName(), expr.pos());
+            expr = cast(expr, typeName(), expr.pos());
         }
         depth = outer;
         return expr;
@@ -1036,7 +1052,15 @@ public final class Parser {
         final String word = lower(token.text());
         if (word.equals("null")) {
             next();
-            return new Ast.Literal(null, token.start());
+            final int start = token.start();
+            final CdbType type = PARAMETER_NULL_TYPES.isBound() ? PARAMETER_NULL_TYPES.get().apply(start) : null;
+            if (type != null) {
+                if (parameterNulls == null) {
+                    parameterNulls = new HashMap<>();
+                }
+                parameterNulls.put(start, type);
+            }
+            return new Ast.Literal(null, start);
         }
         if (word.equals("true") || word.equals("false")) {
             next();
@@ -1463,7 +1487,37 @@ public final class Parser {
         expectWord("as");
         final String type = typeName();
         expectSymbol(")");
+        return cast(operand, type, pos);
+    }
+
+    private Ast.Cast cast(final Ast.Expr operand, final String type, final int pos) {
+        omitNullType(operand);
         return new Ast.Cast(operand, type, pos);
+    }
+
+    // At Describe the presence of the parameter suffices; Execute checks that its value is SQL NULL.
+    private boolean acceptDescribeParameter() {
+        if (!DESCRIBE_PARAMETER_END.isBound()) {
+            return false;
+        }
+        final int end = DESCRIBE_PARAMETER_END.get().applyAsInt(peek().start());
+        if (end < 0) {
+            return false;
+        }
+        while (peek().start() < end) {
+            if (peek().end() > end) {
+                throw new CdbException("unexpected suffix after parameter [position=" + end + ']', end);
+            }
+            next();
+        }
+        return true;
+    }
+
+    /** A cast or null predicate has the same result for a NULL literal of any source type. */
+    private void omitNullType(final Ast.Expr operand) {
+        if (parameterNulls != null && operand instanceof Ast.Literal(final Object _, final int start)) {
+            parameterNulls.remove(start);
+        }
     }
 
     private Ast.Case caseExpression() {
@@ -1561,11 +1615,19 @@ public final class Parser {
         return next().text();
     }
 
-    /** The tokens from {@code from} to the next one, a space between two, spelled so that none reads as another. */
+    /**
+     * Canonical subquery text for identifying equal expressions. Include a NULL parameter's type where binding uses
+     * it, omitting it for direct casts and null predicates.
+     */
     private String text(final int from) {
         final StringBuilder text = new StringBuilder();
         for (final Lexer.Token token : tokens.subList(from, index)) {
             text.append(text.isEmpty() ? "" : " ");
+            final CdbType type = parameterNulls == null ? null : parameterNulls.get(token.start());
+            if (type != null) {
+                text.append("NULL::").append(type.sqlName());
+                continue;
+            }
             switch (token.kind()) {
                 case STRING -> text.append('\'').append(token.text().replace("'", "''")).append('\'');
                 case QUOTED -> text.append('"').append(token.text().replace("\"", "\"\"")).append('"');

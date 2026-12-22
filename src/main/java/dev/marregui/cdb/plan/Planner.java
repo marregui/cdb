@@ -16,6 +16,7 @@ import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.catalog.Catalog;
 import dev.marregui.cdb.exec.Field;
 import dev.marregui.cdb.sql.Ast;
+import dev.marregui.cdb.sql.Parser;
 import dev.marregui.cdb.store.ColumnDef;
 import dev.marregui.cdb.store.TableDef;
 
@@ -29,7 +30,7 @@ import dev.marregui.cdb.store.TableDef;
 public final class Planner {
 
     /** The single output column of EXPLAIN. */
-    private static final String EXPLAIN_COLUMN = "QUERY PLAN";
+    private static final List<Field> EXPLAIN_FIELDS = List.of(new Field("QUERY PLAN", CdbType.VARCHAR));
     static final String JSON_EACH = "json_each";
     /** The columns a {@code json_each} adds: {@code pos}, {@code key} and {@code value}. */
     static final int EACH_COLUMNS = 3;
@@ -37,18 +38,20 @@ public final class Planner {
     private final Function<String, TableDef> tables;
     private final long nowMicros;
     private final BiFunction<String, List<String>, List<Field>> sourceFields;
-    private final boolean scanShortcuts;
+    private final Mode mode;
+
+    private enum Mode {EXECUTE, PLAIN, DESCRIBE}
 
     private Planner(
             final Function<String, TableDef> tables,
             final long nowMicros,
             final BiFunction<String, List<String>, List<Field>> sourceFields,
-            final boolean scanShortcuts
+            final Mode mode
     ) {
         this.tables = tables;
         this.nowMicros = nowMicros;
         this.sourceFields = sourceFields;
-        this.scanShortcuts = scanShortcuts;
+        this.mode = mode;
     }
 
     /**
@@ -57,6 +60,24 @@ public final class Planner {
      */
     public static Plan plan(final Ast.Statement statement, final Function<String, TableDef> tables, final long nowMicros) {
         return plan(statement, tables, nowMicros, Catalog::fields);
+    }
+
+    /** Result fields without planning writes or evaluating bound parameter values. */
+    public static List<Field> describe(
+            final Ast.Statement statement,
+            final Function<String, TableDef> tables,
+            final long nowMicros
+    ) {
+        final boolean parameters = Parser.DESCRIBE_PARAMETER_END.isBound();
+        return switch (statement) {
+            case Ast.CreateTable _, Ast.Update _, Ast.Insert _, Ast.AlterTable _, Ast.SetJsonSchema _,
+                 Ast.DropTable _, Ast.Truncate _, Ast.DropPartition _, Ast.Delete _, Ast.DropColumn _,
+                 Ast.RenameColumn _, Ast.Backup _ -> List.of();
+            case Ast.Explain _ when parameters -> EXPLAIN_FIELDS;
+            case Ast.Query _, Ast.Show _, Ast.Explain _ -> parameters
+                    ? plan(statement, tables, nowMicros, Catalog::describeFields, Mode.DESCRIBE).fields()
+                    : plan(statement, tables, nowMicros).fields();
+        };
     }
 
     /** {@link #plan(Ast.Statement, Function, long)} with the table functions' fields from {@code sourceFields}. */
@@ -81,7 +102,17 @@ public final class Planner {
             final BiFunction<String, List<String>, List<Field>> sourceFields,
             final boolean scanShortcuts
     ) {
-        final Planner planner = new Planner(tables, nowMicros, sourceFields, scanShortcuts);
+        return plan(statement, tables, nowMicros, sourceFields, scanShortcuts ? Mode.EXECUTE : Mode.PLAIN);
+    }
+
+    private static Plan plan(
+            final Ast.Statement statement,
+            final Function<String, TableDef> tables,
+            final long nowMicros,
+            final BiFunction<String, List<String>, List<Field>> sourceFields,
+            final Mode mode
+    ) {
+        final Planner planner = new Planner(tables, nowMicros, sourceFields, mode);
         return switch (statement) {
             case Ast.Query(final Ast.QueryBody body) -> planner.query(body, Map.of()).plan();
             case Ast.CreateTable create -> Ddl.createTable(create, tables);
@@ -98,8 +129,7 @@ public final class Planner {
             case Ast.RenameColumn rename -> Ddl.renameColumn(rename, tables);
             case Ast.Backup backup -> Ddl.backup(backup);
             case Ast.Explain(final Ast.Statement inner, final int _) -> new Plan.Explain(
-                    plan(inner, tables, nowMicros, sourceFields, scanShortcuts),
-                    List.of(new Field(EXPLAIN_COLUMN, CdbType.VARCHAR)));
+                    plan(inner, tables, nowMicros, sourceFields, mode), EXPLAIN_FIELDS);
         };
     }
 
@@ -118,7 +148,7 @@ public final class Planner {
             final long nowMicros
     ) {
         if (statement instanceof Ast.Query(final Ast.QueryBody body)) {
-            final Rel rel = new Planner(tables, nowMicros, Catalog::fields, true).query(body, Map.of());
+            final Rel rel = new Planner(tables, nowMicros, Catalog::fields, Mode.EXECUTE).query(body, Map.of());
             return new Planned(rel.plan(), rel.timestamp());
         }
         return new Planned(plan(statement, tables, nowMicros), -1);
@@ -183,11 +213,12 @@ public final class Planner {
                                    final String alias, final int pos) -> {
                 final List<String> texts = new ArrayList<>(args.size());
                 for (final Ast.Expr a : args) {
-                    if (!(a instanceof Ast.Literal(final Object value, final int _)) || value == null) {
+                    if (!(a instanceof Ast.Literal(final Object value, final int _))
+                            || (value == null && !describing())) {
                         throw new CdbException("cannot call table function with non-constant argument [function="
                                 + name + ']', pos);
                     }
-                    texts.add(value.toString());
+                    texts.add(String.valueOf(value));
                 }
                 final List<Field> fields = sourceFields.apply(name, texts);
                 yield Rel.of(new Plan.Source(name, List.copyOf(texts), fields), alias == null ? name : alias, -1);
@@ -222,7 +253,11 @@ public final class Planner {
     }
 
     boolean scanShortcuts() {
-        return scanShortcuts;
+        return mode == Mode.EXECUTE;
+    }
+
+    boolean describing() {
+        return mode == Mode.DESCRIBE;
     }
 
     /** The index among {@code scan}'s fields of its table's designated timestamp; -1 when it reads none. */
@@ -576,8 +611,8 @@ public final class Planner {
     }
 
     /** {@code LIMIT n} rows {@code [0, n)}, {@code LIMIT -n} the last n, {@code LIMIT a, b} rows {@code [a, b)}. */
-    static Plan limit(final Plan plan, final Ast.Limit limit) {
-        if (limit == null) {
+    Plan limit(final Plan plan, final Ast.Limit limit) {
+        if (limit == null || describing()) {
             return plan;
         }
         final long lo = constantLong(limit.lo());

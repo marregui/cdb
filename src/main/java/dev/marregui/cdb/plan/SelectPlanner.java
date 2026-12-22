@@ -10,6 +10,7 @@ import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.exec.Field;
 import dev.marregui.cdb.sql.Ast;
+import dev.marregui.cdb.sql.Parser;
 
 /**
  * One SELECT, in QuestDB's order: FROM, WHERE (its designated-timestamp bounds also on the scan, its terms that read
@@ -235,6 +236,16 @@ final class SelectPlanner {
                 final int a = aggTexts.indexOf(text);
                 return new Bound.Column(offset + keys.size() + a, aggs.get(a).type());
             }
+            if (Parser.PARAMETER_NULL_TYPES.isBound() && !keys.isEmpty()) {
+                final String label = Names.text(expr, false);
+                for (int i = 0; i < keys.size(); i++) {
+                    // Bound equality confirms that a parameter's declared type made no difference to this key.
+                    if (fields.get(offset + i).name().equalsIgnoreCase(label)
+                            && keys.get(i).equals(binder.bindValue(expr))) {
+                        return new Bound.Column(offset + i, keys.get(i).type());
+                    }
+                }
+            }
             if (expr instanceof Ast.Ident(final List<String> parts, final int pos)) {
                 final int j = in.find(parts, pos);
                 if (sample != null && j == in.timestamp()) {
@@ -420,9 +431,15 @@ final class SelectPlanner {
         for (final Ast.OrderItem o : select.orderBy()) {
             int at = orderIndex(o.expr(), items, names);
             if (at < 0) {
-                at = exprs.size();
-                exprs.add(binder.bindValue(o.expr()));
-                hidden.add("$order" + hidden.size());
+                final Bound order = binder.bindValue(o.expr());
+                if (select.distinct() && Parser.PARAMETER_NULL_TYPES.isBound()) {
+                    at = exprs.subList(0, items.size()).indexOf(order);
+                }
+                if (at < 0) {
+                    at = exprs.size();
+                    exprs.add(order);
+                    hidden.add("$order" + hidden.size());
+                }
             }
             sort.add(new Plan.SortKey(at, o.descending()));
         }
@@ -452,7 +469,7 @@ final class SelectPlanner {
         if (newest == null && !sort.isEmpty()) {
             plan = new Plan.Sort(plan, List.copyOf(sort), -1);
         }
-        plan = Planner.limit(plan, select.limit());
+        plan = planner.limit(plan, select.limit());
         if (plan.fields().size() > names.size()) {
             final List<Bound> keep = new ArrayList<>(names.size());
             for (int i = 0; i < names.size(); i++) {
