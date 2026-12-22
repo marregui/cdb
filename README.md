@@ -11,7 +11,7 @@ is one folder. Send it rows with `curl`, query it with `psql` or Grafana, or ope
 
 ![cdb: clients reach three doors, and the data lives in one folder of column files](docs/images/cdb-overview.svg)
 
-[Why cdb](#why-cdb) · [See it work](#see-it-work) · [Quick start](#quick-start) ·
+[Why cdb](#why-cdb) · [See it live](#see-it-live) · [See it work](#see-it-work) · [Quick start](#quick-start) ·
 [What you can rely on](#what-you-can-rely-on) · [When it fits](#when-it-fits) · [Documentation](#documentation) ·
 [Release notes](https://github.com/marregui/cdb/releases)
 
@@ -61,6 +61,23 @@ SELECT sensor, avg(temp) FROM readings GROUP BY sensor;
 SELECT ts, avg(temp) FROM readings SAMPLE BY 1h;
 SELECT * FROM readings LATEST ON ts PARTITION BY sensor;
 ```
+
+## See it live
+
+[![A wind farm dashboard in Grafana on cdb: a day of output and wind, 24 turbines with one tripped in red, a temperature map of every gearbox, and the power curves of two firmware versions](docs/images/wind-farm.png)](examples/analytics/README.md)
+
+Twenty-four simulated turbines write to cdb every second, on top of a day of history: over a million readings in
+about 55 MB. Grafana asks for all of it in SQL, over the PostgreSQL wire. One panel finds what a firmware upgrade
+gained, with an `ASOF JOIN` of every reading and the version its turbine ran at that moment. With Docker, from a clone
+of this repository:
+
+```sh
+cd examples/analytics
+docker compose up --build --wait
+```
+
+Then open <http://127.0.0.1:3000/d/cdb-wind-farm?kiosk>, and wait for a turbine to trip.
+[The example's page](examples/analytics/README.md) says what to look for and how to stop it.
 
 ## See it work
 
@@ -180,7 +197,7 @@ The commands above then work unchanged. Every option is in [the guide](docs/cdb.
 | [The guide](docs/cdb.md) | how to run cdb, reach it, secure it, keep and back up its data |
 | [cdb SQL](docs/cdb-sql.md) | the language, taught from the first query, then the full reference |
 | [JSON in cdb](docs/json.md) | write and query JSON, validate documents, work with arrays |
-| [Analytics example](examples/analytics/README.md) | cdb behind Grafana, end to end, in Docker |
+| [Wind farm example](examples/analytics/README.md) | a live dashboard on cdb in Grafana, started with one command |
 | [Release notes](https://github.com/marregui/cdb/releases) | what each release brings, with examples |
 | [Internals](docs/modules/cdb.md) and [decisions](docs/adr/README.md) | how the engine works, and why it is built that way |
 | [Developing cdb](docs/development.md) | how to build, test and release cdb |

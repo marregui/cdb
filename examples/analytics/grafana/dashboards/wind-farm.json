@@ -1,0 +1,876 @@
+{
+  "uid": "cdb-wind-farm",
+  "title": "Wind farm, live on cdb",
+  "schemaVersion": 39,
+  "timezone": "browser",
+  "refresh": "5s",
+  "graphTooltip": 1,
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "timepicker": {
+    "refresh_intervals": [
+      "1s",
+      "5s",
+      "30s",
+      "1m"
+    ]
+  },
+  "tags": [
+    "cdb"
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Farm output",
+      "description": "The last ten minutes, in 5-second buckets.",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 5,
+        "h": 4
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "cdb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cdb"
+          },
+          "format": "time_series",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "SELECT ts AS time, avg(power_kw) * 24 / 1000 AS mw FROM readings WHERE ts > dateadd('m', -10, now()) SAMPLE BY 5s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#E7C55A"
+          },
+          "decimals": 1,
+          "unit": "megwatt"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      },
+      "timeFrom": "10m",
+      "hideTimeOverride": true
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Turbines running",
+      "description": "LATEST ON finds the newest reading of each turbine.",
+      "gridPos": {
+        "x": 5,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "cdb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cdb"
+          },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "SELECT count_if(rpm > 0) AS running FROM (SELECT * FROM readings WHERE ts > dateadd('m', -5, now()) LATEST ON ts PARTITION BY turbine)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#E5534B",
+                "value": null
+              },
+              {
+                "color": "#E7C55A",
+                "value": 23
+              },
+              {
+                "color": "#6CC69A",
+                "value": 24
+              }
+            ]
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Energy, last 24 hours",
+      "description": "",
+      "gridPos": {
+        "x": 9,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "cdb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cdb"
+          },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "SELECT avg(power_kw) * 24 * 24 / 1000 AS mwh FROM readings WHERE ts > dateadd('h', -24, now())"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#E7C55A"
+          },
+          "decimals": 0,
+          "unit": "suffix: MWh"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Gain from firmware 2.0",
+      "description": "Power with the new firmware against the old at equal wind, averaged over bands of 0.2 m/s. ASOF JOIN gives every reading the firmware that was running at that moment.",
+      "gridPos": {
+        "x": 13,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "cdb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cdb"
+          },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "SELECT 100 * (avg(kw_new / kw_old) - 1) AS gain FROM (\n  SELECT round(r.wind * 5, 0) / 5 AS band,\n         avg(CASE WHEN f.version = '2.0' THEN r.power_kw END) AS kw_new,\n         avg(CASE WHEN f.version = '1.4' THEN r.power_kw END) AS kw_old\n  FROM readings r ASOF JOIN firmware f ON turbine\n  WHERE r.wind >= 6 AND r.wind < 11 AND r.rpm > 0\n  GROUP BY band)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#6CC69A"
+          },
+          "decimals": 1,
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Readings stored",
+      "description": "",
+      "gridPos": {
+        "x": 17,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "cdb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cdb"
+          },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "SELECT count() AS n FROM readings"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#6FAEE8"
+          },
+          "decimals": 0,
+          "unit": "locale"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Disk used",
+      "description": "",
+      "gridPos": {
+        "x": 21,
+        "y": 0,
+        "w": 3,
+        "h": 4
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "cdb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cdb"
+          },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "SELECT total_bytes AS bytes FROM storage() WHERE table_name = 'readings'"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#6FAEE8"
+          },
+          "decimals": 0,
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Output and wind",
+      "description": "SAMPLE BY folds a million readings into one point per pixel. Zoom in and the buckets shrink with you.",
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 15,
+        "h": 9
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "cdb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cdb"
+          },
+          "format": "time_series",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "SELECT ts AS time, avg(power_kw) * 24 / 1000 AS \"output\", avg(wind) AS \"wind\" FROM readings WHERE $__timeFilter(ts) SAMPLE BY $__interval"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "showPoints": "never",
+            "lineWidth": 2,
+            "fillOpacity": 30,
+            "gradientMode": "opacity"
+          },
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#E7C55A"
+          },
+          "unit": "megwatt",
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "wind"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "velocityms"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#6FAEE8"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 1
+              },
+              {
+                "id": "min",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "interval": "5s",
+      "maxDataPoints": 600
+    },
+    {
+      "id": 8,
+      "type": "stat",
+      "title": "Every turbine, now",
+      "description": "Red is a turbine that has tripped. Watch: another one overheats every three minutes.",
+      "gridPos": {
+        "x": 15,
+        "y": 4,
+        "w": 9,
+        "h": 9
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "cdb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cdb"
+          },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "SELECT turbine, power_kw / 1000 AS mw FROM readings WHERE ts > dateadd('m', -5, now()) LATEST ON ts PARTITION BY turbine ORDER BY turbine"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 1,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#E5534B",
+                "value": null
+              },
+              {
+                "color": "#1F3A5F",
+                "value": 0.01
+              },
+              {
+                "color": "#2B6CB0",
+                "value": 0.8
+              },
+              {
+                "color": "#2C9C8F",
+                "value": 1.6
+              },
+              {
+                "color": "#6CC69A",
+                "value": 2.6
+              },
+              {
+                "color": "#E7C55A",
+                "value": 3.6
+              }
+            ]
+          },
+          "unit": "suffix: MW"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [],
+          "values": true,
+          "limit": 24,
+          "fields": "/^mw$/"
+        },
+        "text": {
+          "titleSize": 13,
+          "valueSize": 18
+        }
+      }
+    },
+    {
+      "id": 9,
+      "type": "status-history",
+      "title": "Gearbox temperature of every turbine",
+      "description": "The weather crosses the farm as diagonal bands. T17 heats up for two hours, trips and cools down.",
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 15,
+        "h": 12
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "cdb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cdb"
+          },
+          "format": "time_series",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "SELECT ts AS time, turbine AS metric, max(gearbox_c) AS value FROM readings WHERE $__timeFilter(ts) SAMPLE BY $__interval ORDER BY time, metric"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "fillOpacity": 95,
+            "lineWidth": 0
+          },
+          "decimals": 0,
+          "displayName": "${__field.labels.metric}",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#16263D",
+                "value": null
+              },
+              {
+                "color": "#1F3A5F",
+                "value": 50
+              },
+              {
+                "color": "#2B5C8A",
+                "value": 54
+              },
+              {
+                "color": "#2F7F96",
+                "value": 58
+              },
+              {
+                "color": "#4FA58A",
+                "value": 62
+              },
+              {
+                "color": "#A9B665",
+                "value": 67
+              },
+              {
+                "color": "#E7C55A",
+                "value": 72
+              },
+              {
+                "color": "#E8923A",
+                "value": 80
+              },
+              {
+                "color": "#E5534B",
+                "value": 95
+              }
+            ]
+          },
+          "unit": "celsius"
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "never",
+        "rowHeight": 0.92,
+        "colWidth": 1,
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      },
+      "interval": "10s",
+      "maxDataPoints": 110
+    },
+    {
+      "id": 10,
+      "type": "trend",
+      "title": "Did the new firmware pay off?",
+      "description": "Average power at each wind speed. ASOF JOIN matches every reading with the firmware its turbine ran at that moment.",
+      "gridPos": {
+        "x": 15,
+        "y": 13,
+        "w": 9,
+        "h": 12
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "cdb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cdb"
+          },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "SELECT round(r.wind * 2, 0) / 2 AS wind,\n       avg(CASE WHEN f.version = '1.4' THEN r.power_kw END) / 1000 AS \"firmware 1.4\",\n       avg(CASE WHEN f.version = '2.0' THEN r.power_kw END) / 1000 AS \"firmware 2.0\"\nFROM readings r ASOF JOIN firmware f ON turbine\nWHERE r.rpm > 0 AND r.wind >= 3 AND r.wind < 14\nGROUP BY wind ORDER BY wind"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "showPoints": "never",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "gradientMode": "opacity",
+            "axisLabel": ""
+          },
+          "unit": "suffix: MW",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "wind"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "velocityms"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "firmware 1.4"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#9AA0A6"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "firmware 2.0"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#E7C55A"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "xField": "wind",
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "type": "table",
+      "title": "What the turbines say",
+      "description": "Each row is a JSON document, checked against a schema when it was written and taken apart here in SQL.",
+      "gridPos": {
+        "x": 0,
+        "y": 25,
+        "w": 15,
+        "h": 9
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "cdb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cdb"
+          },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "SELECT ts AS \"time\", turbine, doc ->> 'severity' AS severity, doc ->> 'code' AS code, (doc -> 'detail' ->> 'temp_c')::DOUBLE AS \"gearbox\", doc ->> 'tags' AS tags FROM events WHERE $__timeFilter(ts) ORDER BY ts DESC LIMIT 100"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "left"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "severity"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "critical": {
+                        "color": "#E5534B",
+                        "index": 0
+                      },
+                      "warning": {
+                        "color": "#E7C55A",
+                        "index": 1
+                      },
+                      "info": {
+                        "color": "#6FAEE8",
+                        "index": 2
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 100
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "gearbox"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "celsius"
+              },
+              {
+                "id": "custom.width",
+                "value": 100
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "turbine"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 80
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "time"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 170
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      }
+    },
+    {
+      "id": 12,
+      "type": "text",
+      "title": "One jar behind all of this",
+      "description": "",
+      "gridPos": {
+        "x": 15,
+        "y": 25,
+        "w": 9,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "Every number and every chart is **one SQL statement** over the PostgreSQL wire. Open a panel's menu and choose *Edit* to read it.\n\nThe firmware question, at one wind speed:\n\n```sql\nSELECT f.version, avg(r.power_kw)\nFROM readings r\nASOF JOIN firmware f ON turbine\nWHERE r.wind BETWEEN 8 AND 8.2\nGROUP BY f.version;\n```\n\n`SAMPLE BY` cuts time into buckets. `LATEST ON` finds the newest reading of each turbine. JSON is checked when it is written.\n\n[cdb on GitHub](https://github.com/marregui/cdb)"
+      }
+    }
+  ]
+}

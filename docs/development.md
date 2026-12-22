@@ -36,7 +36,7 @@ Both jars carry `Implementation-Version` in the manifest. `SELECT version()` rea
 
 | Workflow | When | What |
 |---|---|---|
-| `.github/workflows/ci.yml` | a push to `main`, a pull request | `./gradlew build` on Ubuntu and macOS, Temurin 25; on Ubuntu, job `example` runs the [analytics example](../examples/analytics/README.md) as written (`smoke.sh`, Docker, Node 22, Grafana), whose first step builds the commit's image from the [Dockerfile](../Dockerfile) |
+| `.github/workflows/ci.yml` | a push to `main`, a pull request | `./gradlew build` on Ubuntu and macOS, Temurin 25; on Ubuntu, job `example` runs the [wind farm example](../examples/analytics/README.md) as written (`smoke.sh`, Docker Compose, Node 22, Grafana), whose first step builds the commit's image from the [Dockerfile](../Dockerfile) |
 | `.github/workflows/release.yml` | a tag `v<version>` | `./gradlew shadowJar -Pversion=<version>`, then a GitHub release with the runnable `cdb-<version>.jar`, its `SHA256SUMS` and the text of `docs/releases/v<version>.md` |
 
 After a failed build, CI prints the seed pairs recorded by `DestructiveHttpTest` and `DestructiveStressTest`.
@@ -115,7 +115,8 @@ teaches the idea behind what it describes. [docs/README.md](README.md) is the en
 ### 5.1 Pictures
 
 Every picture is a hand-drawn SVG in `docs/images/`, embedded with a sentence that says what it shows as its
-alternative text. There are no screenshots and no Mermaid diagrams. A picture earns its place when it shows a
+alternative text. There are no Mermaid diagrams, and one screenshot: `wind-farm.png`, the example's dashboard, taken
+again when the dashboard changes. A picture earns its place when it shows a
 structure or a sequence that text cannot. All pictures share one look, graphite and gold:
 
 | Element | Value |

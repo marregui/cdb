@@ -2,15 +2,16 @@ apiVersion: 1
 
 datasources:
   - name: cdb
-    uid: cdb-analytics
+    uid: cdb
     type: postgres
     access: proxy
-    url: $CDB_PG_ADDRESS
+    url: cdb:8812
     user: grafana
+    isDefault: true
     jsonData:
       database: cdb
       sslmode: disable
       postgresVersion: 1100
       timescaledb: false
     secureJsonData:
-      password: $CDB_PG_PASSWORD
+      password: $__file{/cdb/auth/secret.readonly}
