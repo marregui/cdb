@@ -183,7 +183,7 @@ final class PgTypes {
      * (0 text, 1 binary). SQL NULL and floating-point NaN become {@code (null)}, the spelling the arrow grammar
      * distinguishes from JSON {@code null}. Typed timestamps keep their type and microsecond value. Negative numbers
      * are grouped so a preceding minus cannot start a comment. Text is quoted and embedded quotes are doubled.
-     * An unspecified text parameter that matches the timestamp pattern is read as a timestamp.
+     * An unspecified text parameter that matches the timestamp pattern is read as a timestamp, to the nanosecond.
      */
     static String literal(final int oid, final int format, final byte[] value) {
         if (value == null) {
@@ -199,8 +199,7 @@ final class PgTypes {
                 case FLOAT4, FLOAT8, NUMERIC -> decimal(text.strip());
                 case BOOL -> bool(text.strip());
                 case TIMESTAMP, TIMESTAMPTZ, DATE -> typedTimestamp(parseTimestamp(text));
-                case UNSPECIFIED -> TIMESTAMP_TEXT.matcher(text.strip()).matches()
-                        ? timestamp(parseTimestamp(text)) : quoted(text);
+                case UNSPECIFIED -> untypedTimestamp(text);
                 default -> quoted(text);
             };
         } catch (final NumberFormatException _) {
@@ -223,6 +222,25 @@ final class PgTypes {
     /** {@code micros} since the epoch as the UTC ISO literal QuestDB parses. */
     static String timestamp(final long micros) {
         return '\'' + dateTime(micros).format(ISO_MICROS) + '\'';
+    }
+
+    /**
+     * An untyped text parameter as a literal: timestamp text as its UTC ISO form with as many fraction digits as the
+     * client sent past six, up to nine, so a TIMESTAMP_NS reads and range-checks them as it does a SQL literal and a
+     * TIMESTAMP reads the first six; other text quoted.
+     */
+    private static String untypedTimestamp(final String text) {
+        final Matcher m = TIMESTAMP_TEXT.matcher(text.strip());
+        if (!m.matches()) {
+            return quoted(text);
+        }
+        final String micros = timestamp(parseTimestampValue(text).micros());
+        final String fraction = m.group(7);
+        if (fraction == null || fraction.length() <= 6) {
+            return micros;
+        }
+        // micros ends in "Z'": the digits past the sixth go before it
+        return micros.substring(0, micros.length() - 2) + (fraction + "00").substring(6, 9) + "Z'";
     }
 
     private static String typedTimestamp(final long micros) {

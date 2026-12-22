@@ -193,7 +193,9 @@ such as `+02:00`. Without one it is UTC. A `TIMESTAMP` also compares with a `LON
 
 `TIMESTAMP_NS` reads a `LONG` as nanoseconds since 1970 and accepts up to nine fractional digits in text.
 Comparisons between the two timestamp types scale the microsecond value to nanoseconds. An instant outside the
-nanosecond range compares equal to its nearest endpoint. A comparison with `DOUBLE` uses floating-point values.
+nanosecond range compares equal to its nearest endpoint. A `TIMESTAMP_NS` compares with either timestamp type, a
+`LONG` (nanoseconds) or text. A comparison with `DOUBLE`, `BOOLEAN` or `JSON` is refused:
+`cannot apply function to argument types […]`.
 
 A time filter on the designated timestamp is cheap: cdb opens only the partitions inside it
 ([section 11.2](#112-partitions-and-ttl)).
@@ -352,6 +354,9 @@ More that works:
 - **Three tables or more**, and a subquery or a table function in place of a table.
 - **Joins feed everything else.** Group the pairs by `c.country` and Spain answers 5 readings, hottest 31.0.
 
+A `TIMESTAMP` key joins a `TIMESTAMP_NS` key on equal instants. `ASOF JOIN` keys must have one type
+([section 7.1](#71-asof-join-the-state-at-each-rows-time)).
+
 Two columns with the same name get a suffix in the answer: `ts` and `ts_2`. cdb runs no `RIGHT JOIN`, no
 `FULL JOIN` and no comma join (`FROM a, b`). Swap the tables and use `LEFT JOIN`.
 
@@ -404,7 +409,8 @@ once: Lima has no calibration, so its right side is `NULL`, as in a `LEFT JOIN`.
   a `SYMBOL` matches a `VARCHAR` of the same value. A `JSON` key is refused.
 - **`TOLERANCE`** takes a positive whole number and a fixed unit: `n` (nanoseconds), `U` (microseconds), `T`
   (milliseconds), `s`, `m`, `h`, `d` or `w`. A row exactly that old still matches. The tolerance is expressed
-  at whole-microsecond resolution, so `1500n` allows 1 µs. With a `TIMESTAMP_NS` on either side, cdb compares the
+  at whole-microsecond resolution, so `1500n` allows 1 µs, and a tolerance under `1000n` matches only equal
+  instants. With a `TIMESTAMP_NS` on either side, cdb compares the
   instants and checks their age in nanoseconds.
 - **Both inputs ascend by a timestamp.** A table uses its designated timestamp. A subquery does too when it keeps
   that column in time order, or when it ends in `ORDER BY` on a timestamp, ascending. To name the column, write
@@ -581,6 +587,10 @@ The bucket from midnight to 06:00 on 2026-06-02 has no reading. `FILL` says what
 distinct aggregate call to fill each differently, in the order the calls first appear in `SELECT`, `HAVING` and
 `ORDER BY`. This includes calls used only by `HAVING` or `ORDER BY`.
 
+For an aggregate that answers a timestamp, such as `max(ts)`, a constant counts the aggregate's unit since 1970:
+microseconds, or nanoseconds for `TIMESTAMP_NS`. A fraction is truncated toward zero, so `FILL(1.5)` gives 1, as it
+does for `TIMESTAMP`. A value outside the type is clamped to its nearest valid instant, never to `NULL`.
+
 Without `SAMPLE BY`, a function does the same job: `GROUP BY timestamp_floor('d', ts)`.
 
 > **Learn: a time series.** A time series is the same measurement taken again and again: a temperature each hour, a
@@ -633,6 +643,11 @@ With `TIMESTAMP_NS`, `dateadd`, `datediff` and `timestamp_floor` also accept `n`
 `TIMESTAMP`. Adding or subtracting a `LONG` uses the timestamp's unit. Subtracting two timestamps gives the
 difference in nanoseconds if either operand is `TIMESTAMP_NS`.
 
+On `TIMESTAMP_NS`, `+`, `-` and `dateadd` give `NULL` when the result leaves the nanosecond range. On `TIMESTAMP`
+and `LONG` they wrap. A stride too large for the timestamp type is refused: `timestamp_floor` answers
+`cannot calculate timestamp_floor [stride=200000000d]`, `SAMPLE BY` answers
+`cannot calculate sample bucket [stride=200000000d]`.
+
 `to_str` patterns are built from these letters; any other character is copied:
 
 | Letters | Mean | Letters | Mean |
@@ -672,7 +687,7 @@ A column is a name and a type. cdb has eight types:
 | `JSON` | one JSON text: an object, an array, a string, a number, `true`, `false` or `null` | `'{"status":"ok","busy":true}'` |
 
 Choose `SYMBOL` for a column with few different values and `VARCHAR` for free text. cdb stores each symbol's text
-once. Other type names map onto these eight
+once; [cdb §5.2](cdb.md#52-column-types) shows how each type is stored. Other type names map onto these eight
 ([section 14.4](#144-types-and-casts)).
 
 #### JSON columns with a schema

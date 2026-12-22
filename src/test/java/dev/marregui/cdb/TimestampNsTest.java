@@ -197,6 +197,19 @@ class TimestampNsTest {
         }
     }
 
+    /// A nanosecond literal past either end of the range is refused, and the refusal names the range in microseconds.
+    @Test
+    void refusesOutOfRangeLiteralsNamingTheRange() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            for (final String literal : List.of("2300-01-01T00:00:00.000000001Z", "1600-01-01T00:00:00Z")) {
+                assertThatThrownBy(() -> cdb.run("SELECT '" + literal + "'::TIMESTAMP_NS"))
+                        .isInstanceOf(CdbException.class)
+                        .hasMessageContaining("min=" + Timestamps.NANOS_RANGE_MIN_MICROS)
+                        .hasMessageContaining("max=" + Timestamps.NANOS_RANGE_MAX_MICROS);
+            }
+        }
+    }
+
     /// A calendar stride whose preceding bucket cannot be calculated is a SQL error.
     @Test
     void rejectsUnrepresentableSampleStrides() {

@@ -279,6 +279,7 @@ neither, cdb uses the arrival time. Embedded `at` and `atNanos` always supply th
 `CdbException` if a field has the designated column's name.
 On `TIMESTAMP_NS` columns, a trailing time in nanoseconds or a field with suffix `n` keeps all digits.
 Microsecond field values with suffix `t` scale exactly to nanoseconds when the field's column is `TIMESTAMP_NS`.
+Into a `TIMESTAMP` column, an `n` field, or the nanoseconds given to `atNanos`, floors to whole microseconds.
 A new field in an accepted row adds a column. A refused row leaves the schema of an existing table as it was.
 
 For JSON column declarations and writes through either HTTP endpoint, see [JSON in cdb](json.md#1-create-a-column-and-write-a-document).
@@ -393,7 +394,7 @@ curl -X POST http://127.0.0.1:9000/ingest/rooms -H "Authorization: Bearer $SECRE
 | Parameter | Meaning |
 |---|---|
 | `ts=<member>` | read the row's time from this member instead of `ts` |
-| `precision` | the unit of a numeric time: `ms` (the default), `s`, `u`, `n` |
+| `precision` | the unit of a numeric time: `ms` (the default), `s`, `u`, `n`; ignored for a `TIMESTAMP_NS` time column, which always reads nanoseconds |
 | `doc=<column>` | store each line whole in this `JSON` column; cdb makes the table and the column when missing, and the row's time is still read from its member |
 | `durable=true`, `create=false` | as for `/write` |
 
@@ -793,7 +794,7 @@ changes nothing, and reads go on.
   rows make cdb write their partition anew, whole: a row older than the partition's last row, a row at its last
   timestamp on a table with dedup keys, and any row into a partition written before an `ADD COLUMN`. A commit with
   such rows also needs space for those partitions. A restore that copies a Parquet partition from a backup needs space
-  for the file. Without it, the commit is refused:
+  for the file, or the restore fails. Without the space a commit needs, the commit is refused:
   `refuse write, the disk is nearly full [table=rooms, freeBytes=74162176, neededBytes=76708864]`.
 - **A storage limit**, when you set one: `--storage-limit 50G`, or `new StoreOptions(0, limitBytes)` in a program.
   An `INSERT`, a line-protocol or JSON write, an `UPDATE` and an `ATTACH PARTITION` of a Parquet partition are

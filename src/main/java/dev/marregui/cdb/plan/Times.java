@@ -169,7 +169,8 @@ final class Times {
             return value;
         }
         if (mode == NanoBound.EXACT) {
-            throw unparsable(text, pos);
+            throw new CdbException("cannot parse timestamp out of nanosecond range [value=" + text + ", min="
+                    + Timestamps.NANOS_RANGE_MIN_MICROS + ", max=" + Timestamps.NANOS_RANGE_MAX_MICROS + ']', pos);
         }
         if (mode == NanoBound.SATURATE) {
             return floorMicros < 0 ? Long.MIN_VALUE + 1 : Long.MAX_VALUE;

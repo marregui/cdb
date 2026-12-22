@@ -12,6 +12,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -394,6 +395,50 @@ class TimestampNsWireTest {
         }
     }
 
+    /// An untyped text parameter keeps nine digits as TIMESTAMP_NS and still reads six as TIMESTAMP.
+    @Test
+    void postgresUntypedTextParameterKeepsNanoseconds() throws Exception {
+        try (final Cdb cdb = Cdb.open(root);
+             final PgServer server = PgServer.start(cdb, BIND)) {
+            cdb.run("CREATE TABLE probe (ts TIMESTAMP_NS) TIMESTAMP(ts) PARTITION BY DAY");
+            cdb.run("INSERT INTO probe VALUES (123456788), (123456789), (123456790)");
+            final String url = "jdbc:postgresql://127.0.0.1:" + server.port() + "/qdb?stringtype=unspecified";
+            try (final Connection connection = DriverManager.getConnection(url, "admin", "quest");
+                 final PreparedStatement nanos = connection.prepareStatement("SELECT (?)::TIMESTAMP_NS::VARCHAR");
+                 final PreparedStatement micros = connection.prepareStatement("SELECT (?)::TIMESTAMP::VARCHAR");
+                 final PreparedStatement match = connection.prepareStatement(
+                         "SELECT ts::LONG FROM probe WHERE ts = ?")) {
+                nanos.setString(1, "2026-06-01T06:00:00.123456789Z");
+                micros.setString(1, "2026-06-01T06:00:00.123456789Z");
+                match.setString(1, "1970-01-01 00:00:00.123456789");
+                assertThat(single(nanos)).isEqualTo("2026-06-01T06:00:00.123456789Z");
+                assertThat(single(micros)).isEqualTo("2026-06-01T06:00:00.123456Z");
+                assertThat(single(match)).isEqualTo("123456789");
+            }
+        }
+    }
+
+    /// An untyped parameter sent with nine digits keeps them when they end in zeros, and past the nanosecond range it
+    /// is refused as the same SQL literal is.
+    @Test
+    void postgresUntypedTextParameterKeepsTheDigitsItWasSent() throws Exception {
+        try (final Cdb cdb = Cdb.open(root);
+             final PgServer server = PgServer.start(cdb, BIND)) {
+            cdb.run("CREATE TABLE probe (ts TIMESTAMP_NS) TIMESTAMP(ts) PARTITION BY DAY");
+            cdb.run("INSERT INTO probe VALUES (123456000), (123456001), (123456999)");
+            final String url = "jdbc:postgresql://127.0.0.1:" + server.port() + "/qdb?stringtype=unspecified";
+            try (final Connection connection = DriverManager.getConnection(url, "admin", "quest");
+                 final PreparedStatement match = connection.prepareStatement(
+                         "SELECT ts::LONG FROM probe WHERE ts IN (?)");
+                 final PreparedStatement edge = connection.prepareStatement("SELECT (?)::TIMESTAMP_NS::VARCHAR")) {
+                match.setString(1, "1970-01-01 00:00:00.123456000");
+                edge.setString(1, "2262-04-11T23:47:16.854775808Z");
+                assertThat(single(match)).isEqualTo("123456000");
+                assertThatThrownBy(() -> single(edge)).isInstanceOf(SQLException.class);
+            }
+        }
+    }
+
     /// Detach, backup, reopen and attach preserve a partition and its raw nanosecond fields.
     @Test
     void parquetSurvivesDetachBackupAndAttach() {
@@ -421,6 +466,16 @@ class TimestampNsWireTest {
             names.add(columns.getText(row, 0));
         }
         assertThat(names).containsExactly(expected);
+    }
+
+    /// The text of the only row and column `query` answers.
+    private static String single(final PreparedStatement query) throws Exception {
+        try (final ResultSet rows = query.executeQuery()) {
+            assertThat(rows.next()).isTrue();
+            final String value = rows.getString(1);
+            assertThat(rows.next()).isFalse();
+            return value;
+        }
     }
 
     private static HttpResponse<String> post(
