@@ -52,7 +52,7 @@ class ReadLagTest {
     @BeforeEach
     void open() {
         cdb = Cdb.open(root);
-        cdb.beforeQuery = () -> seen.add(
+        cdb.beforeQuery = _ -> seen.add(
                 Store.READ_MAX_LAG_MILLIS.isBound() ? String.valueOf(Store.READ_MAX_LAG_MILLIS.get()) : UNBOUND);
     }
 

@@ -63,7 +63,7 @@ public final class PgServer implements AutoCloseable {
     /** A small reserve for overlapping cancels and silent clients without admitting another regular session. */
     private static final int MAX_CANCEL_CONNECTIONS = 4;
     /** A cancel and any preceding negotiation take a few short packets. Allow one second before freeing its slot. */
-    private static final int CANCEL_STARTUP_TIMEOUT_MILLIS = 1_000;
+    static final int CANCEL_STARTUP_TIMEOUT_MILLIS = 1_000;
     /** Not measured: a query of the corpus runs in milliseconds; five seconds outlasts any of them. */
     private static final long DRAIN_MILLIS = 5_000L;
 
