@@ -5,11 +5,13 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.management.ManagementFactory;
+import java.lang.reflect.Field;
 import java.math.BigDecimal;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.BatchUpdateException;
@@ -53,6 +55,7 @@ import org.postgresql.core.TransactionState;
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbResult;
+import dev.marregui.cdb.QueryHooks;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -67,6 +70,11 @@ class PgServerTest {
             + " ok BOOLEAN, note VARCHAR, at TIMESTAMP) TIMESTAMP(ts) PARTITION BY DAY";
     // 2e11 rows: minutes of work at the ~1.4 G rows/s measured on an M-series Mac, so only a cancel ends it in time
     private static final String LONG_QUERY = "select max(x) from long_sequence(200000000000)";
+    // the cancel tests' bound on any one read of pgjdbc, in seconds: a cancelled statement answers within one, so a
+    // response missing for 30 fails the test instead of hanging it
+    private static final String CANCEL_TEST_OPTIONS = "?socketTimeout=30";
+    // the raw CancelRequest socket's connect and read bound: the server closes it as soon as it has read the packet
+    private static final int CANCEL_SOCKET_TIMEOUT_MILLIS = 10_000;
 
     @TempDir
     private Path root;
@@ -976,15 +984,17 @@ class PgServerTest {
     /// `query_canceled` (57014) within a second of the cancel that reached it, and the connection runs the next one.
     @Test
     void aCancelRequestStopsTheRunningStatement() throws Exception {
-        try (Connection connection = connect("");
+        try (Connection connection = connect(CANCEL_TEST_OPTIONS);
              Statement statement = connection.createStatement()) {
+            final CountDownLatch started = new CountDownLatch(1);
+            QueryHooks.beforeEachQuery(cdb, started::countDown);
             withRunner(runner -> {
                 final Future<?> running = runner.submit(() -> {
                     try (ResultSet rows = statement.executeQuery(LONG_QUERY)) {
                         return rows.next();
                     }
                 });
-                final long cancelledAt = cancelUntilDone(statement, running);
+                final long cancelledAt = cancelOnceStarted(statement, running, started);
                 assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - cancelledAt)).isLessThan(1_000L);
                 assertThatThrownBy(running::get).hasCauseInstanceOf(SQLException.class)
                         .cause().extracting(e -> ((SQLException) e).getSQLState()).isEqualTo("57014");
@@ -996,48 +1006,51 @@ class PgServerTest {
         }
     }
 
-    /// A CancelRequest with the session's process id and a wrong secret key cancels nothing, as in PostgreSQL: the
-    /// statement keeps running until the right key stops it.
+    /// A CancelRequest with the session's process id and a wrong secret key, sent while the statement runs on the
+    /// server, cancels nothing, as in PostgreSQL: the statement keeps running until the right key stops it.
     @Test
     void aCancelRequestWithTheWrongKeyCancelsNothing() throws Exception {
-        try (Connection connection = connect("");
+        try (Connection connection = connect(CANCEL_TEST_OPTIONS);
              Statement statement = connection.createStatement()) {
             final int processId = connection.unwrap(PGConnection.class).getBackendPID();
+            final int secretKey = secretKey(connection);
+            final CountDownLatch started = new CountDownLatch(1);
+            QueryHooks.beforeEachQuery(cdb, started::countDown);
             withRunner(runner -> {
                 final Future<?> running = runner.submit(() -> {
                     try (ResultSet rows = statement.executeQuery(LONG_QUERY)) {
                         return rows.next();
                     }
                 });
-                for (int key = -2; key <= 2; key++) {
-                    sendCancel(processId, key);
+                assertThat(started.await(10, TimeUnit.SECONDS)).as("statement started on the server").isTrue();
+                for (int offset = 1; offset <= 5; offset++) {
+                    sendCancel(processId, secretKey + offset);
                 }
                 assertThatThrownBy(() -> running.get(500, TimeUnit.MILLISECONDS))
                         .isInstanceOf(TimeoutException.class);
-                cancelUntilDone(statement, running);
+                cancelOnceStarted(statement, running, started);
                 assertThatThrownBy(running::get).hasCauseInstanceOf(SQLException.class);
             });
         }
     }
 
-    // a cancel sent before the statement reached the server reaches nothing, so it is repeated until one stops it;
-    // returns when the effective cancel was sent
-    private long cancelUntilDone(final Statement statement, final Future<?> running) throws Exception {
-        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (System.nanoTime() - deadline < 0) {
-            final long sentAt = System.nanoTime();
-            statement.cancel();
-            try {
-                running.get(200, TimeUnit.MILLISECONDS);
-                return sentAt;
-            } catch (final ExecutionException _) {
-                return sentAt;
-            } catch (final TimeoutException _) {
-                // not stopped yet: the cancel went out before the statement started, or was ignored
-            }
+    // pgjdbc sends a CancelRequest for the first Statement.cancel() of an execution only, and a cancel that reaches the
+    // server before the statement starts there reaches nothing, as in PostgreSQL; so the one cancel goes out once the
+    // server runs the statement. Returns when it was sent.
+    private long cancelOnceStarted(final Statement statement, final Future<?> running, final CountDownLatch started)
+            throws Exception {
+        assertThat(started.await(10, TimeUnit.SECONDS)).as("statement started on the server").isTrue();
+        final long sentAt = System.nanoTime();
+        statement.cancel();
+        try {
+            running.get(10, TimeUnit.SECONDS);
+        } catch (final ExecutionException _) {
+            return sentAt;
+        } catch (final TimeoutException _) {
+            throw new AssertionError("statement still running after its cancel [waitSeconds=10, threads=\n"
+                    + threadDump() + ']');
         }
-        throw new AssertionError("statement still running after cancels [cancelSeconds=10, threads=\n" + threadDump()
-                + ']');
+        return sentAt;
     }
 
     // runs body with a runner thread for the statement; the runner's shutdown after it never hides body's own failure,
@@ -1082,10 +1095,24 @@ class PgServerTest {
         }
     }
 
+    // the session's secret key from the BackendKeyData pgjdbc keeps: pgjdbc has no accessor for it, and a key known to
+    // differ from it is what the wrong-key test needs. The class is named, not imported: its annotations' classes are
+    // not on the test classpath, which fails the compile under -Werror.
+    private static int secretKey(final Connection connection) throws Exception {
+        final Field field = Class.forName("org.postgresql.core.QueryExecutorBase").getDeclaredField("cancelKey");
+        field.setAccessible(true);
+        final byte[] key = (byte[]) field.get(connection.unwrap(BaseConnection.class).getQueryExecutor());
+        assertThat(key).hasSize(Integer.BYTES);
+        return ByteBuffer.wrap(key).getInt();
+    }
+
     // a CancelRequest packet (length 16, code 80877102, process id, secret key) on a connection of its own
     private void sendCancel(final int processId, final int secretKey) throws IOException {
-        try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), server.port());
-             DataOutputStream out = new DataOutputStream(socket.getOutputStream())) {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), server.port()),
+                    CANCEL_SOCKET_TIMEOUT_MILLIS);
+            socket.setSoTimeout(CANCEL_SOCKET_TIMEOUT_MILLIS);
+            final DataOutputStream out = new DataOutputStream(socket.getOutputStream());
             out.writeInt(16);
             out.writeInt(80_877_102);
             out.writeInt(processId);
