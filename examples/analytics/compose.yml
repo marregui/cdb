@@ -1,0 +1,51 @@
+# A live wind farm on cdb, seen in Grafana: docker compose up --build --wait, then http://127.0.0.1:3000
+# Both ports are open on this machine only. The data lives in the volume `data` until `docker compose down --volumes`.
+name: cdb-demo
+
+services:
+  # cdb, built from this clone; its secrets are in the volume's auth folder
+  cdb:
+    build: ../..
+    command: ["--storage-limit", "4G"]
+    volumes: ["data:/data"]
+    ports: ["127.0.0.1:9100:9000"]
+
+  # the turbines: a day of history, then every turbine once a second
+  farm:
+    image: node:22-alpine
+    init: true
+    command: ["node", "/farm.mjs", "http://cdb:9000", "/data/auth/secret"]
+    environment: { FARM_HOURS: "${FARM_HOURS:-24}" }
+    volumes: ["./farm.mjs:/farm.mjs:ro", "data:/data:ro"]
+    depends_on: [cdb]
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/farm-ready"]
+      interval: 1s
+      retries: 120
+
+  # Grafana reads cdb over the PostgreSQL wire with the read-only secret; root, because only cdb's user may read it
+  grafana:
+    image: grafana/grafana:12.3.1
+    user: "0"
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Editor
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/wind-farm.json
+      GF_DASHBOARDS_MIN_REFRESH_INTERVAL: 1s
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
+      - data:/cdb:ro
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on:
+      farm: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 1s
+      retries: 60
+
+volumes:
+  data:

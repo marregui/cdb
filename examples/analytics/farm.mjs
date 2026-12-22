@@ -1,0 +1,184 @@
+// A simulated wind farm that writes to cdb: a day of history first, then every turbine once a second until stopped.
+// Usage: node farm.mjs <cdb-url> <secret-file>; FARM_HOURS sets the hours of history (24, at most 48).
+// Every value is a function of the time and the turbine, so the farm has no state and a restart carries on.
+import { readFile, writeFile } from 'node:fs/promises';
+
+if (process.argv.length !== 4) {
+    throw new Error('Usage: node farm.mjs <cdb-url> <secret-file>');
+}
+const base = new URL(process.argv[2]);
+const hours = Number(process.env.FARM_HOURS ?? 24);
+if (!(hours > 0 && hours <= 48)) {
+    throw new Error('FARM_HOURS is a number above 0 and at most 48');
+}
+
+const TURBINES = Array.from({ length: 24 }, (_, i) => 'T' + String(i + 1).padStart(2, '0'));
+const HISTORY_STEP_MS = 2_000;
+const RATED_KW = 4_200;
+const LIMIT_C = 95;
+const HOUR = 3_600_000;
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const round = (value, digits) => Number(value.toFixed(digits));
+const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+
+// a repeatable number from 0 to 1 for a pair of whole numbers
+function noise(a, b) {
+    let h = Math.imul(a ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(b + 0x7f4a7c15, 0xc2b2ae35);
+    h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
+    return ((h ^ (h >>> 13)) >>> 0) / 2 ** 32;
+}
+
+// wind in m/s: slow weather that crosses the farm from the first turbine to the last, and gusts of each turbine's own
+function wind(t, i) {
+    const m = t / 60_000 - i * 1.5;
+    return clamp(8.6 + 2.6 * Math.sin(m / 171) + 1.5 * Math.sin(m / 47 + 1) + 0.8 * Math.sin(m / 13 + 2)
+        + 0.5 * Math.sin(t / 9_000 + i * 2.1) + 0.7 * (noise(Math.floor(t / 1000), i) - 0.5), 0, 24);
+}
+
+// the start of the live story: everything before `start` is history
+let start;
+// firmware 2.0 reaches the even turbines one by one, from the middle of the history on
+const upgradedAt = i => (i % 2 === 1 ? start - hours * HOUR / 2 + i * 5 * 60_000 : Infinity);
+
+// how far a gearbox is into overheating, 0 to 1, and whether the turbine has tripped
+function fault(t, i) {
+    const since = t - (start - 3 * HOUR);
+    if (i === 16 && since > 0 && since < 3 * HOUR) {
+        const minute = since / 60_000;
+        return { heat: clamp(minute / 130, 0, 1) * (minute < 135 ? 1 : clamp(1 - (minute - 135) / 25, 0, 1)),
+            tripped: minute >= 130 && minute < 155 };
+    }
+    // live: every 3 minutes another turbine overheats, trips and recovers
+    if (t < start) {
+        return { heat: 0, tripped: false };
+    }
+    const round3 = Math.floor((t - start) / 180_000);
+    const second = ((t - start) % 180_000) / 1000;
+    if (i !== Math.floor(noise(round3, 7) * TURBINES.length) || second < 30) {
+        return { heat: 0, tripped: false };
+    }
+    return { heat: second < 90 ? (second - 30) / 60 : clamp(1 - (second - 120) / 50, 0, 1),
+        tripped: second >= 90 && second < 135 };
+}
+
+function reading(t, i) {
+    const v = wind(t, i);
+    const { heat, tripped } = fault(t, i);
+    const curve = clamp((v ** 3 - 27) / (12.5 ** 3 - 27), 0, 1);
+    const gain = t >= upgradedAt(i) ? 1.07 : 1;
+    const load = tripped ? 0 : Math.min(1, curve * gain * (0.985 + 0.03 * noise(Math.floor(t / 1000), i + 100)));
+    return {
+        ts: t,
+        turbine: TURBINES[i],
+        wind: round(v, 2),
+        rpm: round(tripped ? 0 : 4 + 8.5 * Math.sqrt(load), 2),
+        power_kw: round(load * RATED_KW, 1),
+        gearbox_c: round(46 + 20 * curve + 40 * heat + 1.5 * noise(Math.floor(t / 5000), i + 200), 1),
+        vibration: round(0.8 + 1.2 * curve + 4 * heat + 0.3 * noise(Math.floor(t / 1000), i + 300), 2),
+    };
+}
+
+// the documents a turbine's controller sends when something changes between two readings
+function events(before, now, i) {
+    const documents = [];
+    const add = (severity, code, detail, tags) =>
+        documents.push({ ts: now.ts, turbine: now.turbine, doc: { severity, code, detail, tags } });
+    if (before.gearbox_c < LIMIT_C && now.gearbox_c >= LIMIT_C) {
+        add('warning', 'GEARBOX_HOT', { temp_c: now.gearbox_c, limit_c: LIMIT_C }, ['gearbox', 'temperature']);
+    }
+    if (before.rpm > 0 && now.rpm === 0) {
+        add('critical', 'TRIPPED', { temp_c: now.gearbox_c, vibration: now.vibration }, ['gearbox', 'shutdown']);
+    }
+    if (before.rpm === 0 && now.rpm > 0) {
+        add('info', 'RESTARTED', { temp_c: now.gearbox_c }, ['operation']);
+    }
+    if (before.ts < upgradedAt(i) && now.ts >= upgradedAt(i)) {
+        add('info', 'FIRMWARE', { from: '1.4', to: '2.0' }, ['firmware']);
+    }
+    return documents;
+}
+
+let secret;
+async function post(path, body) {
+    const response = await fetch(new URL(path, base), {
+        method: 'POST', body, headers: { Authorization: 'Bearer ' + secret }, signal: AbortSignal.timeout(60_000),
+    });
+    const text = await response.text();
+    if (!response.ok) {
+        throw new Error(path + ' returned HTTP ' + response.status + ': ' + text);
+    }
+    return text && JSON.parse(text);
+}
+const sql = statement => post('/query', statement);
+const lines = rows => rows.map(row => JSON.stringify(row)).join('\n');
+const ingest = async (table, rows) => rows.length && post('/ingest/' + table, lines(rows));
+
+// cdb writes its secret on its first start, then opens its port
+for (const deadline = Date.now() + 60_000; ;) {
+    try {
+        secret = (await readFile(process.argv[3], 'utf8')).trim();
+        await sql('SELECT 1');
+        break;
+    } catch (error) {
+        if (Date.now() > deadline) {
+            throw error;
+        }
+        await pause(500);
+    }
+}
+
+await sql(`CREATE TABLE IF NOT EXISTS readings (ts TIMESTAMP, turbine SYMBOL, wind DOUBLE, rpm DOUBLE, power_kw DOUBLE,
+    gearbox_c DOUBLE, vibration DOUBLE) TIMESTAMP(ts) PARTITION BY HOUR TTL 3 DAYS`);
+await sql(`CREATE TABLE IF NOT EXISTS firmware (ts TIMESTAMP, turbine SYMBOL, version SYMBOL)
+    TIMESTAMP(ts) PARTITION BY MONTH`);
+await sql(`CREATE TABLE IF NOT EXISTS events (ts TIMESTAMP DESIGNATED PARTITION BY DAY, turbine SYMBOL, doc JSON SCHEMA ({
+    "type":"object", "required":["severity","code"],
+    "properties":{"severity":{"enum":["info","warning","critical"]}, "code":{"type":"string"},
+                  "tags":{"type":"array","items":{"type":"string"}}}}))`);
+
+const known = (await sql("SELECT min(ts) AS first FROM firmware")).dataset[0][0];
+if (known === null) {
+    start = Math.floor(Date.now() / HISTORY_STEP_MS) * HISTORY_STEP_MS;
+    const from = start - hours * HOUR;
+    const begun = Date.now();
+    let count = 0;
+    let before = TURBINES.map((_, i) => reading(from, i));
+    const changes = [];
+    // half an hour a request: 21,600 rows, about 3 MB
+    for (let t = from; t < start;) {
+        const rows = [];
+        for (const end = Math.min(start, t + HOUR / 2); t < end; t += HISTORY_STEP_MS) {
+            const now = TURBINES.map((_, i) => reading(t, i));
+            now.forEach((row, i) => changes.push(...events(before[i], row, i)));
+            rows.push(...now);
+            before = now;
+        }
+        await ingest('readings', rows);
+        count += rows.length;
+    }
+    await ingest('events', changes);
+    // written last: its first row says that the history is complete, and when it began
+    await ingest('firmware', [
+        ...TURBINES.map(turbine => ({ ts: from, turbine, version: '1.4' })),
+        ...TURBINES.map((turbine, i) => ({ ts: upgradedAt(i), turbine, version: '2.0' }))
+            .filter(row => row.ts < Infinity).sort((a, b) => a.ts - b.ts),
+    ]);
+    console.log(JSON.stringify({ history: count, hours, seconds: round((Date.now() - begun) / 1000, 1) }));
+} else {
+    start = Date.parse(known) + hours * HOUR;
+}
+await writeFile('/tmp/farm-ready', '');
+
+let last = TURBINES.map((_, i) => reading(Date.now(), i));
+for (;;) {
+    await pause(1000 - Date.now() % 1000);
+    const t = Math.floor(Date.now() / 1000) * 1000;
+    const now = TURBINES.map((_, i) => reading(t, i));
+    try {
+        await ingest('readings', now);
+        await ingest('events', now.flatMap((row, i) => events(last[i], row, i)));
+        last = now;
+    } catch (error) {
+        console.error(error.message);
+    }
+}

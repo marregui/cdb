@@ -1,20 +1,18 @@
-// Asks Grafana for each panel of the provisioned dashboard and checks that its events add up to the rows loaded.
-// Usage: node grafana-check.mjs <grafana-url> [rows]; signs in with Grafana's first login, admin/admin.
+// Asks Grafana for every panel of the wind farm dashboard, checks what the panels must show, and that the farm is live.
+// Usage: node grafana-check.mjs <grafana-url>
 import { readFile } from 'node:fs/promises';
 
-if (process.argv.length < 3 || process.argv.length > 4) {
-    throw new Error('Usage: node grafana-check.mjs <grafana-url> [rows]');
+if (process.argv.length !== 3) {
+    throw new Error('Usage: node grafana-check.mjs <grafana-url>');
 }
 const base = new URL(process.argv[2]);
-const rowCount = Number(process.argv[3] ?? 3600);
-const auth = { Authorization: 'Basic ' + Buffer.from('admin:admin').toString('base64') };
-const dashboard = JSON.parse(await readFile(new URL('./grafana/dashboards/cdb.json', import.meta.url), 'utf8'));
+const dashboard = JSON.parse(await readFile(new URL('./grafana/dashboards/wind-farm.json', import.meta.url), 'utf8'));
 
 async function call(path, body) {
     const response = await fetch(new URL(path, base), {
         method: body ? 'POST' : 'GET',
         body: body && JSON.stringify(body),
-        headers: { ...auth, 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json' },
         signal: AbortSignal.timeout(30_000),
     });
     const text = await response.text();
@@ -24,42 +22,50 @@ async function call(path, body) {
     return JSON.parse(text);
 }
 
-// Grafana takes a few seconds to start and provision: retry its health check for up to 120 seconds
-for (const deadline = Date.now() + 120_000; ;) {
-    try {
-        if ((await call('/api/health')).database === 'ok') {
-            break;
-        }
-    } catch (error) {
-        if (Date.now() > deadline) {
-            throw error;
-        }
-    }
-    await new Promise(resolve => setTimeout(resolve, 1000));
-}
-
-await call('/api/dashboards/uid/' + dashboard.uid);
-for (const panel of dashboard.panels) {
+// a panel's answer as one list of columns, { name, values }, over all its queries and frames
+async function ask(panel) {
+    const began = performance.now();
     const answer = await call('/api/ds/query', {
-        from: String(Date.parse(dashboard.time.from)),
-        to: String(Date.parse(dashboard.time.to)),
-        queries: panel.targets.map(target => ({ ...target, datasource: panel.datasource })),
+        from: String(Date.now() - 24 * 3_600_000),
+        to: String(Date.now()),
+        queries: panel.targets.map(target => ({ ...target, intervalMs: 120_000, maxDataPoints: 720 })),
     });
-    let rows = 0;
-    let events = 0;
+    const columns = [];
     for (const [refId, result] of Object.entries(answer.results)) {
         if (result.error || result.status !== 200) {
             throw new Error(panel.title + ' query ' + refId + ' failed: ' + (result.error ?? result.status));
         }
         for (const frame of result.frames) {
-            const index = frame.schema.fields.findIndex(field => field.name === 'events');
-            const values = frame.data.values[index] ?? [];
-            rows += values.length;
-            events += values.reduce((sum, value) => sum + value, 0);
+            frame.schema.fields.forEach((field, i) => columns.push({ name: field.name, values: frame.data.values[i] ?? [] }));
         }
     }
-    if (events !== rowCount) {
-        throw new Error(panel.title + ' counted ' + events + ' of ' + rowCount + ' events');
-    }
-    console.log(JSON.stringify({ panel: panel.title, rows, events }));
+    const rows = Math.max(0, ...columns.map(column => column.values.length));
+    console.log(JSON.stringify({ panel: panel.title, columns: columns.length, rows, ms: Math.round(performance.now() - began) }));
+    return { columns, rows, first: columns[0]?.values[0] };
 }
+
+function expect(condition, message) {
+    if (!condition) {
+        throw new Error(message);
+    }
+}
+
+await call('/api/dashboards/uid/' + dashboard.uid);
+const answers = new Map();
+for (const panel of dashboard.panels.filter(panel => panel.targets)) {
+    const answer = await ask(panel);
+    expect(answer.rows > 0, panel.title + ' is empty');
+    answers.set(panel.title, answer);
+}
+const stored = answers.get('Readings stored').first;
+expect(answers.get('Every turbine, now').rows === 24, 'not every turbine has a newest reading');
+expect(answers.get('Turbines running').first >= 22, 'more than two turbines stand still');
+const gain = answers.get('Gain from firmware 2.0').first;
+expect(gain > 5 && gain < 9, 'firmware 2.0 gains ' + gain + ' %, the farm is made with 7 %');
+const codes = answers.get('What the turbines say').columns.find(column => column.name === 'code').values;
+expect(['GEARBOX_HOT', 'TRIPPED', 'RESTARTED', 'FIRMWARE'].every(code => codes.includes(code)), 'an event is missing: ' + codes);
+
+await new Promise(resolve => setTimeout(resolve, 5_000));
+const later = (await ask(dashboard.panels.find(panel => panel.title === 'Readings stored'))).first;
+expect(later >= stored + 3 * 24, 'the farm is not live: ' + stored + ' readings, then ' + later);
+console.log('every panel answers, and the farm is live');
