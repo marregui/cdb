@@ -52,7 +52,7 @@ After a release, add its data root to the compatibility fixtures: append the ver
 `src/test/resources/compat/<version>/`, which `CompatTest` then opens on every run
 ([cdb §5.5](cdb.md#55-data-roots-from-earlier-releases)).
 
-Run [`tools/backup/smoke.sh`](../tools/backup/smoke.sh) to check backup and restore with the published v1.10.0 jar.
+Run [`tools/backup/smoke.sh`](../tools/backup/smoke.sh) to check backup and restore with the published v1.10.1 jar.
 It verifies the jar's checksum, takes a backup, writes another row, and restores the backup into a fresh root.
 The restored table must contain exactly the three rows from the backup, with their microsecond timestamps.
 The script needs Java 25, signed-in `gh`, `shasum`, `curl` and `jq`. It leaves each run under `build/backup-smoke`.
