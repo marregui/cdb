@@ -236,7 +236,7 @@ final class TableFiles {
     }
 
     static Txn decodeTxn(final String text, final String source) {
-        final String[] lines = text.split("\n");
+        final String[] lines = text.split("\n", -1);
         try {
             final long number = Long.parseLong(lines[0]);
             final List<Entry> partitions = new ArrayList<>(lines.length);
@@ -249,8 +249,9 @@ final class TableFiles {
                 }
                 if (lines[i].startsWith(COLUMNS)) {
                     columns = Integer.parseInt(lines[i].substring(COLUMNS.length()));
-                    if (columns < 0) {
-                        throw corrupt(source, lines[i]);
+                    if (columns < 0 || columns > Store.MAX_COLUMNS) {
+                        throw new CdbException("refuse checkpoint column count outside supported range [file="
+                                + source + ", columns=" + columns + ", limit=" + Store.MAX_COLUMNS + ']', -1);
                     }
                     continue;
                 }
@@ -358,6 +359,11 @@ final class TableFiles {
             case SYMBOL -> Integer.BYTES;
             case VARCHAR, JSON -> -1;
         };
+    }
+
+    /** The fixed byte count in a native column's data file or, for variable-width data, its index file. */
+    static long fixedBytes(final CdbType type, final long rows) {
+        return Math.multiplyExact(rows, type.isVarchar() ? Long.BYTES : width(type));
     }
 
     /** The folder of the partition starting at {@code lowerBound}, version {@code txn}, named as QuestDB names it. */

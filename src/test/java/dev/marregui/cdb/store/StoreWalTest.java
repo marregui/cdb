@@ -4,28 +4,42 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.ClosedByInterruptException;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
+import java.util.stream.StreamSupport;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.CdbResult;
+import dev.marregui.cdb.CdbServe;
 import dev.marregui.cdb.CdbType;
 
 import static dev.marregui.cdb.store.StoreRows.micros;
 import static dev.marregui.cdb.store.StoreRows.rows;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /// A small commit is durable once its record is forced in the table's log, and visible only then; a checkpoint names
 /// the logged commits in `_txn` and empties the log; opening the store replays what the log holds.
@@ -46,6 +60,735 @@ class StoreWalTest {
     // commits of the differential, a few checkpoints at three records each and the scheduled changes among them
     private static final int STEPS = 60;
     private static final String[] SENSORS = {"a", "b", "c", null};
+
+    private enum ReplayFault {
+        CHECKPOINT, COLUMN, DICTIONARY, CLEANUP
+    }
+
+    /// An unresolvable link outside the catalog is ignored and left in place.
+    @Test
+    void unresolvableRootLinkLeavesTheStoreAvailable(@TempDir final Path root) throws IOException {
+        final long liveBefore = RowBlock.liveBytes();
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE healthy (x LONG)");
+            cdb.run("INSERT INTO healthy VALUES (1)");
+        }
+        final Path target = Path.of("unresolvable");
+        final Path link = Files.createSymbolicLink(root.resolve(target), target);
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThat(cdb.run("SELECT x FROM healthy").getLong(0, 0)).isEqualTo(1L);
+        }
+        assertThat(Files.readSymbolicLink(link)).isEqualTo(target);
+        BlockLeaks.assertNoBlockMemoryHeld(liveBefore);
+    }
+
+    /// Restore checks the backup's tables before it removes an existing empty root.
+    @Test
+    void degradedBackupLeavesAnEmptyRootInPlace(@TempDir final Path scratch) throws IOException {
+        final long liveBefore = RowBlock.liveBytes();
+        final Path backup = scratch.resolve("backup");
+        try (final Cdb cdb = Cdb.open(backup)) {
+            cdb.run("CREATE TABLE metrics (ts TIMESTAMP, x LONG) TIMESTAMP(ts) PARTITION BY DAY");
+            cdb.run("INSERT INTO metrics VALUES ('2026-11-01T10:00:00Z', 1)");
+            cdb.run("ALTER TABLE metrics DETACH PARTITION LIST '2026-11-01' TO PARQUET");
+        }
+        try (final Stream<Path> entries = Files.walk(backup)) {
+            final Path archive = entries.filter(path -> path.getFileName().toString().equals(TableFiles.PARQUET_FILE))
+                    .findFirst().orElseThrow();
+            Files.delete(archive);
+        }
+        final Path data = Files.createDirectory(scratch.resolve("data"));
+        assertThatThrownBy(() -> CdbServe.main(new String[] {"--restore", backup.toString(), data.toString()}))
+                .isInstanceOf(CdbException.class).hasMessageContaining("table=metrics")
+                .hasMessageContaining(TableFiles.PARQUET_FILE);
+        assertThat(data).isEmptyDirectory();
+        BlockLeaks.assertNoBlockMemoryHeld(liveBefore);
+    }
+
+    /// Cleanup of an unlisted entry leaves the directory a symbolic link points to intact.
+    @Test
+    void recoveryDoesNotFollowUnlistedDirectoryLinks(@TempDir final Path scratch) throws IOException {
+        final long liveBefore = RowBlock.liveBytes();
+        final Path root = scratch.resolve("root");
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE healthy (x LONG)");
+            cdb.run("INSERT INTO healthy VALUES (1)");
+        }
+        final Path other = Files.createDirectory(scratch.resolve("other"));
+        final Path original = Files.writeString(other.resolve("keep.txt"), "keep");
+        Files.createSymbolicLink(root.resolve("healthy").resolve("unlisted"), other);
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThat(cdb.run("SELECT x FROM healthy").getLong(0, 0)).isEqualTo(1L);
+        }
+        assertThat(Files.readString(original)).isEqualTo("keep");
+        BlockLeaks.assertNoBlockMemoryHeld(liveBefore);
+    }
+
+    /// A checkpointed directory link is refused before cleanup touches its target.
+    @Test
+    void recoveryPreservesTheTargetOfACheckpointedDirectoryLink(@TempDir final Path root) throws IOException {
+        final long liveBefore = RowBlock.liveBytes();
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE healthy (x LONG)");
+            cdb.run("CREATE TABLE damaged (x LONG)");
+            cdb.run("INSERT INTO healthy VALUES (1)");
+            cdb.run("INSERT INTO damaged VALUES (2)");
+        }
+        final Path table = root.resolve("damaged");
+        final Path partition;
+        try (final Stream<Path> entries = Files.list(table)) {
+            partition = entries.filter(Files::isDirectory).findFirst().orElseThrow();
+        }
+        final Path relocated = Files.move(partition, table.resolve("relocated"));
+        Files.createSymbolicLink(partition, relocated.getFileName());
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThat(relocated.resolve("x.d")).isRegularFile();
+            assertThat(cdb.run("SELECT x FROM healthy").getLong(0, 0)).isEqualTo(1L);
+            assertThat(cdb.run("SELECT state FROM storage() WHERE table_name='damaged'").getText(0, 0))
+                    .isEqualTo("degraded");
+        } finally {
+            Files.delete(partition);
+            if (Files.isDirectory(relocated)) {
+                Files.move(relocated, partition);
+            }
+        }
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThat(cdb.run("SELECT x FROM damaged").getLong(0, 0)).isEqualTo(2L);
+        }
+        BlockLeaks.assertNoBlockMemoryHeld(liveBefore);
+    }
+
+    /// A lost+found directory that can be listed but not searched is skipped when it has no table files.
+    @Test
+    void inaccessibleLostAndFoundLeavesTheStoreAvailable(@TempDir final Path root) throws IOException {
+        assumeTrue(Files.getFileStore(root).supportsFileAttributeView("posix"));
+        final long liveBefore = RowBlock.liveBytes();
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE healthy (x LONG)");
+            cdb.run("INSERT INTO healthy VALUES (1)");
+        }
+        final Path lost = Files.createDirectory(root.resolve("lost+found"));
+        final Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(lost);
+        Files.setPosixFilePermissions(lost, Set.of(PosixFilePermission.OWNER_READ));
+        try {
+            assumeTrue(!Files.isExecutable(lost));
+            try (final Cdb cdb = Cdb.open(root)) {
+                assertThat(cdb.run("SELECT x FROM healthy").getLong(0, 0)).isEqualTo(1L);
+                cdb.run("INSERT INTO healthy VALUES (2)");
+            }
+        } finally {
+            Files.setPosixFilePermissions(lost, permissions);
+        }
+        assertThat(lost).isDirectory();
+        BlockLeaks.assertNoBlockMemoryHeld(liveBefore);
+    }
+
+    /// A database table named lost+found is never omitted when discovery cannot access it.
+    @Test
+    void inaccessibleLostAndFoundTableFailsDiscovery(@TempDir final Path root) throws IOException {
+        assumeTrue(Files.getFileStore(root).supportsFileAttributeView("posix"));
+        final long liveBefore = RowBlock.liveBytes();
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE \"lost+found\" (x LONG)");
+            cdb.run("INSERT INTO \"lost+found\" VALUES (1)");
+        }
+        final Path table = root.resolve("lost+found");
+        final Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(table);
+        Files.setPosixFilePermissions(table, Set.of(PosixFilePermission.OWNER_READ));
+        try {
+            assumeTrue(!Files.isExecutable(table));
+            assertThatThrownBy(() -> Cdb.open(root).close()).isInstanceOf(CdbException.class)
+                    .hasStackTraceContaining(table.toString());
+        } finally {
+            Files.setPosixFilePermissions(table, permissions);
+        }
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThat(cdb.run("SELECT x FROM \"lost+found\"").getLong(0, 0)).isEqualTo(1L);
+        }
+        BlockLeaks.assertNoBlockMemoryHeld(liveBefore);
+    }
+
+    /// Startup refuses a linked column before trimming its target or cleaning the table directory.
+    @Test
+    void recoveryRefusesLinkedColumnBeforeChangingFiles(@TempDir final Path scratch) throws IOException {
+        final long liveBefore = RowBlock.liveBytes();
+        final Path root = scratch.resolve("root");
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE healthy (x LONG)");
+            cdb.run("CREATE TABLE damaged (x LONG)");
+            cdb.run("INSERT INTO healthy VALUES (1)");
+            cdb.run("INSERT INTO damaged VALUES (2)");
+        }
+        final Path table = root.resolve("damaged");
+        final Path column;
+        try (final Stream<Path> entries = Files.list(table)) {
+            column = entries.filter(Files::isDirectory).findFirst().orElseThrow().resolve("x.d");
+        }
+        final Path target = Files.move(column, scratch.resolve("column"));
+        final byte[] original = Files.readAllBytes(target);
+        final Path staged = Files.writeString(table.resolve("pending.tmp"), "pending");
+        Files.createSymbolicLink(column, target);
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThat(cdb.run("SELECT x FROM healthy").getLong(0, 0)).isEqualTo(1L);
+            assertThat(cdb.run("SELECT state FROM storage() WHERE table_name='damaged'").getText(0, 0))
+                    .isEqualTo("degraded");
+            assertThat(Files.readAllBytes(target)).isEqualTo(original);
+            assertThat(staged).isRegularFile();
+        } finally {
+            Files.delete(column);
+            Files.move(target, column);
+        }
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThat(cdb.run("SELECT x FROM damaged").getLong(0, 0)).isEqualTo(2L);
+        }
+        BlockLeaks.assertNoBlockMemoryHeld(liveBefore);
+    }
+
+    /// An unreadable drop marker degrades the named table until the marker can be resolved.
+    @Test
+    void danglingDropMarkerLeavesHealthyTablesAvailable(@TempDir final Path root) throws IOException {
+        final long liveBefore = RowBlock.liveBytes();
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE healthy (x LONG)");
+            cdb.run("CREATE TABLE damaged (x LONG)");
+            cdb.run("INSERT INTO healthy VALUES (1)");
+            cdb.run("INSERT INTO damaged VALUES (2)");
+        }
+        final Path marker = Files.createSymbolicLink(root.resolve("damaged").resolve(TableFiles.DROPPED),
+                Path.of("absent"));
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThat(cdb.run("SELECT x FROM healthy").getLong(0, 0)).isEqualTo(1L);
+            cdb.run("INSERT INTO healthy VALUES (3)");
+            final CdbResult status = cdb.run("SELECT state, error FROM storage() WHERE table_name='damaged'");
+            assertThat(status.getText(0, 0)).isEqualTo("degraded");
+            assertThat(status.getText(0, 1)).contains(TableFiles.DROPPED);
+        } finally {
+            Files.delete(marker);
+        }
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThat(cdb.run("SELECT count() FROM healthy").getLong(0, 0)).isEqualTo(2L);
+            assertThat(cdb.run("SELECT x FROM damaged").getLong(0, 0)).isEqualTo(2L);
+        }
+        BlockLeaks.assertNoBlockMemoryHeld(liveBefore);
+    }
+
+    /// A missing or short committed column degrades one table until the file is restored.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void incompleteCommittedColumnLeavesHealthyTablesAvailable(final boolean shortFile, @TempDir final Path root)
+            throws IOException {
+        final long liveBefore = RowBlock.liveBytes();
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE healthy (x LONG)");
+            cdb.run("CREATE TABLE damaged (x LONG)");
+            cdb.run("INSERT INTO healthy VALUES (1)");
+            cdb.run("INSERT INTO damaged VALUES (2), (3)");
+        }
+        final Path table = root.resolve("damaged");
+        final Path column;
+        try (final Stream<Path> entries = Files.list(table)) {
+            column = entries.filter(Files::isDirectory).findFirst().orElseThrow().resolve("x.d");
+        }
+        final byte[] original = Files.readAllBytes(column);
+        if (shortFile) {
+            Files.write(column, new byte[Long.BYTES]);
+        } else {
+            Files.delete(column);
+        }
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThat(cdb.run("SELECT x FROM healthy").getLong(0, 0)).isEqualTo(1L);
+            cdb.run("INSERT INTO healthy VALUES (4)");
+            final CdbResult status = cdb.run("SELECT state, error FROM storage() WHERE table_name='damaged'");
+            assertThat(status.getText(0, 0)).isEqualTo("degraded");
+            assertThat(status.getText(0, 1)).contains("x.d");
+            assertThatThrownBy(() -> cdb.run("SELECT x FROM damaged")).isInstanceOf(CdbException.class)
+                    .hasMessageContaining("table=damaged");
+            assertThatThrownBy(() -> cdb.run("INSERT INTO damaged VALUES (5)")).isInstanceOf(CdbException.class)
+                    .hasMessageContaining("table=damaged");
+        } finally {
+            Files.write(column, original);
+        }
+        try (final Cdb cdb = Cdb.open(root)) {
+            final CdbResult healthy = cdb.run("SELECT x FROM healthy ORDER BY x");
+            assertThat(healthy.rowCount()).isEqualTo(2);
+            assertThat(healthy.getLong(0, 0)).isEqualTo(1L);
+            assertThat(healthy.getLong(1, 0)).isEqualTo(4L);
+            final CdbResult damaged = cdb.run("SELECT x FROM damaged ORDER BY x");
+            assertThat(damaged.rowCount()).isEqualTo(2);
+            assertThat(damaged.getLong(0, 0)).isEqualTo(2L);
+            assertThat(damaged.getLong(1, 0)).isEqualTo(3L);
+        }
+        BlockLeaks.assertNoBlockMemoryHeld(liveBefore);
+    }
+
+    /// An inaccessible checkpoint or previous definition leaves the table's acknowledged data in place.
+    @ParameterizedTest
+    @ValueSource(strings = {TableFiles.TXN, TableFiles.META_PREV})
+    void inaccessibleCheckpointKeepsItsAcknowledgedRows(final String file, @TempDir final Path scratch)
+            throws IOException {
+        final long liveBefore = RowBlock.liveBytes();
+        final Path root = scratch.resolve("root");
+        assumeTrue(Files.getFileStore(scratch).supportsFileAttributeView("posix"));
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE healthy (x LONG)");
+            cdb.run("CREATE TABLE damaged (x LONG)");
+            cdb.run("INSERT INTO healthy VALUES (1)");
+            cdb.run("INSERT INTO damaged VALUES (2)");
+        }
+        final Path damaged = root.resolve("damaged");
+        final Path partition;
+        try (final Stream<Path> entries = Files.list(damaged)) {
+            partition = entries.filter(Files::isDirectory).findFirst().orElseThrow();
+        }
+        final Path hidden = Files.createDirectory(scratch.resolve("hidden"));
+        final Path checkpoint = damaged.resolve(file);
+        if (file.equals(TableFiles.META_PREV)) {
+            final Path txn = damaged.resolve(TableFiles.TXN);
+            final long number = TableFiles.decodeTxn(StoreFiles.readText(txn), txn.toString()).number();
+            final String meta = StoreFiles.readText(damaged.resolve(TableFiles.META));
+            Files.writeString(checkpoint, TableFiles.encodePrev(new TableFiles.Prev(number + 1L, meta)));
+        }
+        final Path target = Files.move(checkpoint, hidden.resolve(file));
+        Files.createSymbolicLink(checkpoint, target);
+        final Set<PosixFilePermission> original = Files.getPosixFilePermissions(hidden);
+        Files.setPosixFilePermissions(hidden, Set.of());
+        try {
+            assumeTrue(!Files.isReadable(hidden));
+            for (int attempt = 0; attempt < 2; attempt++) {
+                try (final Cdb cdb = Cdb.open(root)) {
+                    assertThat(cdb.run("SELECT x FROM healthy").getLong(0, 0)).isEqualTo(1L);
+                    assertThat(partition).isDirectory();
+                    final CdbResult status = cdb.run(
+                            "SELECT state, error, version_bytes FROM storage() WHERE table_name='damaged'");
+                    assertThat(status.getText(0, 0)).isEqualTo("degraded");
+                    assertThat(status.getText(0, 1)).contains(file);
+                    assertThat(status.isNull(0, 2)).isTrue();
+                    final CdbResult usage = cdb.run(
+                            "SELECT version_bytes, total_bytes FROM storage() WHERE table_name IS NULL");
+                    assertThat(usage.isNull(0, 0)).isTrue();
+                    assertThat(usage.getLong(0, 1)).isPositive();
+                }
+            }
+        } finally {
+            Files.setPosixFilePermissions(hidden, original);
+        }
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThat(cdb.run("SELECT x FROM damaged").getLong(0, 0)).isEqualTo(2L);
+        }
+        BlockLeaks.assertNoBlockMemoryHeld(liveBefore);
+    }
+
+    /// Recovery can reopen a checkpoint whose column file is already near the filesystem's name limit.
+    @Test
+    void reopensWithALongColumnFilename(@TempDir final Path root) {
+        final long liveBefore = RowBlock.liveBytes();
+        final String column = "\"" + "é".repeat(126) + "\"";
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE m (" + column + " LONG)");
+            cdb.run("INSERT INTO m VALUES (42)");
+        }
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThat(cdb.run("SELECT " + column + " FROM m").getLong(0, 0)).isEqualTo(42L);
+        }
+        BlockLeaks.assertNoBlockMemoryHeld(liveBefore);
+    }
+
+    /// Startup refuses an unreadable catalog directory before recovering any table.
+    @Test
+    void unreadableCatalogDirectoryFailsPreflight(@TempDir final Path root) throws IOException {
+        final long liveBefore = RowBlock.liveBytes();
+        assumeTrue(Files.getFileStore(root).supportsFileAttributeView("posix"));
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE healthy (x LONG)");
+            cdb.run("CREATE TABLE damaged (x LONG)");
+            cdb.run("INSERT INTO damaged VALUES (2)");
+        }
+        final Path directory = root.resolve("damaged");
+        final Set<PosixFilePermission> original = Files.getPosixFilePermissions(directory);
+        Files.setPosixFilePermissions(directory, Set.of(PosixFilePermission.OWNER_READ));
+        try {
+            assumeTrue(!Files.isExecutable(directory));
+            assertThatThrownBy(() -> {
+                try (final Cdb cdb = Cdb.open(root)) {
+                    cdb.run("SHOW TABLES");
+                }
+            }).isInstanceOf(CdbException.class).hasCauseInstanceOf(IOException.class);
+        } finally {
+            Files.setPosixFilePermissions(directory, original);
+        }
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThat(cdb.run("SELECT x FROM damaged").getLong(0, 0)).isEqualTo(2L);
+        }
+        BlockLeaks.assertNoBlockMemoryHeld(liveBefore);
+    }
+
+    /// Malformed checkpoint text leaves the affected table degraded, with its files untouched.
+    @ParameterizedTest
+    @CsvSource({
+            TableFiles.TXN + ", invalid",
+            TableFiles.TXN + ", ''",
+            TableFiles.TXN + ", invalid partition name",
+            TableFiles.TXN + ", missing partition",
+            TableFiles.TXN + ", case alias",
+            TableFiles.TXN + ", duplicate partition",
+            TableFiles.TXN + ", oversized column count",
+            TableFiles.TXN + ", contradictory column count",
+            TableFiles.TXN + ", overflowing row count",
+            TableFiles.META_PREV + ", invalid",
+            TableFiles.META_PREV + ", empty previous definition"
+    })
+    void malformedCheckpointLeavesHealthyTablesAvailable(
+            final String file,
+            final String header,
+            @TempDir final Path root
+    ) throws IOException {
+        final long liveBefore = RowBlock.liveBytes();
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE healthy (x LONG)");
+            cdb.run("CREATE TABLE damaged (x LONG, y LONG)");
+            cdb.run("INSERT INTO healthy VALUES (1)");
+            cdb.run("INSERT INTO damaged VALUES (2, 20), (3, 30)");
+        }
+        final Path checkpoint = root.resolve("damaged").resolve(file);
+        final boolean transaction = file.equals(TableFiles.TXN);
+        final String original = transaction ? Files.readString(checkpoint) : null;
+        final Path txnFile = root.resolve("damaged").resolve(TableFiles.TXN);
+        final TableFiles.Txn txn = TableFiles.decodeTxn(StoreFiles.readText(txnFile), txnFile.toString());
+        final TableFiles.Entry entry = txn.partitions().getFirst();
+        final String folder = entry.folder();
+        final String upper = folder.toUpperCase(Locale.ROOT);
+        if (header.equals("case alias")) {
+            assumeTrue(!folder.equals(upper) && Files.isDirectory(checkpoint.resolveSibling(upper)));
+        }
+        final String malformed = switch (header) {
+            case "invalid partition name" -> original.replace(folder + '\t', "." + folder + '\t');
+            case "missing partition" -> original.replace(folder + '\t', "absent.1\t");
+            case "case alias" -> original.replace(folder + '\t', upper + '\t');
+            case "duplicate partition" -> TableFiles.encodeTxn(txn.number(),
+                    List.of(new TableFiles.Entry(folder, 1L, entry.columns()), entry));
+            case "oversized column count" -> original.replace("@columns=2", "@columns=" + Integer.MAX_VALUE);
+            case "contradictory column count" -> original.replace("@columns=2", "@columns=1");
+            // Multiplying 2^61 + 1 by the eight-byte LONG width wraps to one row's bytes.
+            case "overflowing row count" -> TableFiles.encodeTxn(txn.number(),
+                    List.of(new TableFiles.Entry(folder, 2_305_843_009_213_693_953L, entry.columns())));
+            case "empty previous definition" -> TableFiles.encodePrev(new TableFiles.Prev(txn.number() + 1L, ""));
+            default -> header + '\n';
+        };
+        Files.writeString(checkpoint, malformed);
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThat(cdb.run("SELECT x FROM healthy").getLong(0, 0)).isEqualTo(1L);
+            final CdbResult status = cdb.run("SELECT state, error FROM storage() WHERE table_name='damaged'");
+            assertThat(status.getText(0, 0)).isEqualTo("degraded");
+            assertThat(status.getText(0, 1)).contains(file);
+            assertThat(Files.readString(checkpoint)).isEqualTo(malformed);
+        } finally {
+            if (transaction) {
+                Files.writeString(checkpoint, original);
+            } else {
+                Files.delete(checkpoint);
+            }
+            assertThat(checkpoint.resolveSibling(folder)).isDirectory();
+        }
+        try (final Cdb cdb = Cdb.open(root)) {
+            final CdbResult rows = cdb.run("SELECT x, y FROM damaged ORDER BY x");
+            assertThat(rows.rowCount()).isEqualTo(2);
+            assertThat(rows.getLong(0, 0)).isEqualTo(2L);
+            assertThat(rows.getLong(0, 1)).isEqualTo(20L);
+            assertThat(rows.getLong(1, 0)).isEqualTo(3L);
+            assertThat(rows.getLong(1, 1)).isEqualTo(30L);
+        }
+        BlockLeaks.assertNoBlockMemoryHeld(liveBefore);
+    }
+
+    /// Validate the prior definition before it can change which dictionaries are kept.
+    @Test
+    void malformedPreviousDefinitionKeepsSymbolDictionary(@TempDir final Path root) throws IOException {
+        final long liveBefore = RowBlock.liveBytes();
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE healthy (x LONG)");
+            cdb.run("CREATE TABLE damaged (s SYMBOL)");
+            cdb.run("INSERT INTO healthy VALUES (1)");
+            cdb.run("INSERT INTO damaged VALUES ('kept')");
+        }
+        final Path dir = root.resolve("damaged");
+        final Path meta = dir.resolve(TableFiles.META);
+        final Path previous = dir.resolve(TableFiles.META_PREV);
+        final Path txnFile = dir.resolve(TableFiles.TXN);
+        final String original = StoreFiles.readText(meta);
+        final TableFiles.Txn txn = TableFiles.decodeTxn(StoreFiles.readText(txnFile), txnFile.toString());
+        final String malformed = original.replace("col=s:", "col=bad/name:");
+        Files.writeString(previous, TableFiles.encodePrev(new TableFiles.Prev(txn.number() + 1L, malformed)));
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThat(cdb.run("SELECT x FROM healthy").getLong(0, 0)).isEqualTo(1L);
+            final CdbResult status = cdb.run("SELECT state, error FROM storage() WHERE table_name='damaged'");
+            assertThat(status.getText(0, 0)).isEqualTo("degraded");
+            assertThat(status.getText(0, 1)).contains(TableFiles.META_PREV);
+            assertThat(Files.readString(meta)).isEqualTo(original);
+        } finally {
+            Files.writeString(meta, original);
+            Files.deleteIfExists(previous);
+            assertThat(dir.resolve("s.sym")).isRegularFile();
+        }
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThat(cdb.run("SELECT s FROM damaged").getText(0, 0)).isEqualTo("kept");
+        }
+        BlockLeaks.assertNoBlockMemoryHeld(liveBefore);
+    }
+
+    /// One table's replay can fail while another recovers and accepts writes. The next open replays all acknowledged
+    /// rows of the failed table once its checkpoint can be forced again.
+    @ParameterizedTest
+    @EnumSource(ReplayFault.class)
+    void aFailedWalReplayLeavesOtherTablesAvailable(final ReplayFault fault, @TempDir final Path scratch)
+            throws IOException {
+        final boolean appendInPlace = fault == ReplayFault.COLUMN || fault == ReplayFault.DICTIONARY;
+        final long liveBefore = RowBlock.liveBytes();
+        final Path live = Files.createDirectory(scratch.resolve("live"));
+        final Path recovered = scratch.resolve("recovered");
+        final DiskModel disk = new DiskModel(live);
+        final DiskModel recoveryDisk;
+        final Path column;
+        StoreFiles.recorder = disk;
+        try (final Store store = Store.open(live)) {
+            store.create(table("healthy", List.of()), false);
+            store.create(table("damaged", List.of()), false);
+            store.directRows = 0;
+            commit(store, "healthy", List.of(row(DAY1, "a")));
+            commit(store, "damaged", List.of(row(DAY1, "a")));
+            final Path partition = StreamSupport.stream(store.states().spliterator(), false)
+                    .filter(state -> state.key.equals("damaged"))
+                    .findFirst().orElseThrow().current().partitions().getFirst().dir;
+            column = recovered.resolve(live.relativize(partition.resolve("ts.d")));
+            store.directRows = Integer.MAX_VALUE;
+            store.applierPaused = appendInPlace;
+            store.applyOnCommit = !appendInPlace;
+            commit(store, "healthy", List.of(row(DAY1 + 1L, "b")));
+            commit(store, "damaged", List.of(row(DAY1 + (appendInPlace ? 1L : Retention.DAY_MICROS), "b")));
+            synchronized (disk) {
+                DiskModel.write(recovered, disk.killImage());
+                recoveryDisk = disk.afterKill(recovered);
+            }
+        } finally {
+            StoreFiles.recorder = null;
+        }
+        final Path wal = recovered.resolve("damaged").resolve(Wal.FILE);
+        final long walBytes = Files.size(wal);
+        assertThat(walBytes).isGreaterThan(HEADER_BYTES);
+        final Path txnTemp = wal.resolveSibling(TableFiles.TXN + ".tmp");
+        final Path failedFile = switch (fault) {
+            case CHECKPOINT, CLEANUP -> txnTemp;
+            case COLUMN -> column;
+            case DICTIONARY -> wal.resolveSibling("sensor.sym");
+        };
+        recoveryDisk.failForce(failedFile::equals);
+        if (fault == ReplayFault.CLEANUP) {
+            recoveryDisk.failDelete(path -> path.equals(txnTemp) && Files.exists(path));
+        }
+        StoreFiles.recorder = recoveryDisk;
+        try (final Cdb cdb = Cdb.open(recovered)) {
+            assertThat(cdb.run("SELECT count() FROM healthy").getLong(0, 0)).isEqualTo(2L);
+            cdb.run("INSERT INTO healthy (ts, n) VALUES ('2026-11-02', 9)");
+            assertThat(cdb.run("SELECT count() FROM healthy").getLong(0, 0)).isEqualTo(3L);
+            assertThatThrownBy(() -> cdb.run("SELECT * FROM damaged")).isInstanceOf(CdbException.class)
+                    .hasMessageContaining("table=damaged").hasMessageContaining("refuse force");
+            assertThatThrownBy(() -> cdb.run("INSERT INTO damaged (ts, n) VALUES ('2026-11-02', 9)"))
+                    .isInstanceOf(CdbException.class).hasMessageContaining("table=damaged")
+                    .hasMessageContaining("refuse force");
+            assertThatThrownBy(() -> cdb.run("CREATE TABLE IF NOT EXISTS DAMAGED (x LONG)"))
+                    .isInstanceOf(CdbException.class).hasMessageContaining("table=damaged")
+                    .hasRootCauseInstanceOf(IOException.class);
+            assertThatThrownBy(() -> cdb.run("DROP TABLE IF EXISTS DAMAGED"))
+                    .isInstanceOf(CdbException.class).hasMessageContaining("table=damaged")
+                    .hasRootCauseInstanceOf(IOException.class);
+            final Path backup = scratch.resolve("backup");
+            final String backupPath = backup.toString().replace("'", "''");
+            assertThatThrownBy(() -> cdb.run("BACKUP TO '" + backupPath + "'"))
+                    .isInstanceOf(CdbException.class).hasMessageContaining("table=damaged")
+                    .hasRootCauseInstanceOf(IOException.class);
+            assertThat(backup).doesNotExist();
+            final CdbResult tables = cdb.run("SELECT table_suspended FROM tables() WHERE table_name = 'damaged'");
+            assertThat(tables.rowCount()).isEqualTo(1);
+            assertThat(tables.getBoolean(0, 0)).isTrue();
+            final CdbResult show = cdb.run("SHOW STORAGE");
+            assertThat(show.rowCount()).isEqualTo(3);
+            assertThat(show.getText(0, 0)).isEqualTo("damaged");
+            assertThat(show.getText(0, 7)).isEqualTo("degraded");
+            assertThat(show.getText(0, 8)).contains("refuse force");
+            assertThat(show.getText(1, 0)).isEqualTo("healthy");
+            assertThat(show.getText(1, 7)).isEqualTo("available");
+            assertThat(show.isNull(1, 8)).isTrue();
+            final CdbResult storage = cdb.run(
+                    "SELECT state, error, log_bytes, version_bytes FROM storage() WHERE table_name = 'damaged'");
+            assertThat(storage.rowCount()).isEqualTo(1);
+            assertThat(storage.getText(0, 0)).isEqualTo("degraded");
+            assertThat(storage.getText(0, 1)).contains("refuse force");
+            assertThat(storage.getLong(0, 2)).isEqualTo(walBytes);
+            assertThat(storage.getLong(0, 3)).isZero();
+            assertAll(
+                    () -> assertReplayFailure(cdb.run(
+                            "SELECT suspended, errorMessage FROM wal_tables() WHERE name = 'damaged'")),
+                    () -> assertReplayFailure(cdb.run(
+                            "SELECT suspended, last_error FROM wal_apply_stats() WHERE table_name = 'damaged'")),
+                    () -> assertReplayFailure(cdb.run("SELECT suspended, errorMessage FROM show_wal('DAMAGED')")),
+                    () -> {
+                        final CdbResult walStatus = cdb.run("SHOW WAL");
+                        assertThat(walStatus.rowCount()).isEqualTo(2);
+                        assertThat(walStatus.getText(0, 0)).isEqualTo("damaged");
+                        assertThat(walStatus.getBoolean(0, 1)).isTrue();
+                        assertThat(walStatus.getText(0, 6)).contains("refuse force");
+                    },
+                    () -> {
+                        final CdbResult walStatus = cdb.run("SHOW WAL FROM DAMAGED");
+                        assertThat(walStatus.rowCount()).isEqualTo(1);
+                        assertThat(walStatus.getText(0, 0)).isEqualTo("damaged");
+                        assertThat(walStatus.getBoolean(0, 1)).isTrue();
+                        assertThat(walStatus.getText(0, 6)).contains("refuse force");
+                    },
+                    () -> assertThat(cdb.describe("SHOW WAL FROM DAMAGED").columnCount())
+                            .isEqualTo(cdb.describe("SHOW WAL").columnCount()),
+                    () -> assertThat(cdb.explain("SHOW WAL FROM DAMAGED")).contains("show_wal", "damaged"));
+            final CdbResult stats = cdb.run(
+                    "SELECT pending_txns, checkpoint_txn, log_bytes FROM wal_apply_stats() WHERE table_name='damaged'");
+            assertThat(stats.rowCount()).isEqualTo(1);
+            assertThat(stats.isNull(0, 0)).isTrue();
+            assertThat(stats.getLong(0, 1)).isEqualTo(1L);
+            assertThat(stats.getLong(0, 2)).isEqualTo(walBytes);
+        } finally {
+            StoreFiles.recorder = null;
+        }
+        if (appendInPlace) {
+            assertThat(Files.size(column)).isEqualTo(2L * Long.BYTES);
+        }
+        StoreFiles.recorder = recoveryDisk;
+        try (final Cdb cdb = Cdb.open(recovered)) {
+            final CdbResult status = cdb.run(
+                    "SELECT suspended, errorMessage FROM wal_tables() WHERE name='damaged'");
+            assertThat(status.getBoolean(0, 0)).isTrue();
+            assertThat(status.getText(0, 1)).contains(fault == ReplayFault.CLEANUP ? "refuse delete" : "refuse force");
+            assertThat(cdb.run("SELECT count() FROM healthy").getLong(0, 0)).isEqualTo(3L);
+        } finally {
+            StoreFiles.recorder = null;
+        }
+        assertThat(Files.size(wal)).isEqualTo(walBytes);
+        try (final Cdb cdb = Cdb.open(recovered)) {
+            final CdbResult damaged = cdb.run("SELECT sensor FROM damaged ORDER BY ts");
+            assertThat(damaged.rowCount()).isEqualTo(2);
+            assertThat(damaged.getText(0, 0)).isEqualTo("a");
+            assertThat(damaged.getText(1, 0)).isEqualTo("b");
+            final CdbResult healthy = cdb.run("SELECT sensor, n FROM healthy ORDER BY ts");
+            assertThat(healthy.rowCount()).isEqualTo(3);
+            assertThat(healthy.getText(0, 0)).isEqualTo("a");
+            assertThat(healthy.getText(1, 0)).isEqualTo("b");
+            assertThat(healthy.getLong(2, 1)).isEqualTo(9L);
+        }
+        BlockLeaks.assertNoBlockMemoryHeld(liveBefore);
+    }
+
+    /// Once replayed data is durable, a failed force of either the WAL truncate or new header degrades the table.
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void aFailedReplayWalResetDegradesTheTable(final int forceToFail, @TempDir final Path scratch) throws IOException {
+        final long liveBefore = RowBlock.liveBytes();
+        final Path live = Files.createDirectory(scratch.resolve("live"));
+        final Path recovered = scratch.resolve("recovered");
+        final DiskModel disk = new DiskModel(live);
+        final DiskModel recoveryDisk;
+        StoreFiles.recorder = disk;
+        try (final Store store = Store.open(live)) {
+            store.applierPaused = true;
+            store.directRows = Integer.MAX_VALUE;
+            store.create(table("damaged", List.of()), false);
+            commit(store, "damaged", List.of(row(DAY1, "acknowledged")));
+            synchronized (disk) {
+                DiskModel.write(recovered, disk.killImage());
+                recoveryDisk = disk.afterKill(recovered);
+            }
+        } finally {
+            StoreFiles.recorder = null;
+        }
+        final Path wal = recovered.resolve("damaged").resolve(Wal.FILE);
+        final AtomicInteger walForces = new AtomicInteger();
+        recoveryDisk.failForce(path -> wal.equals(path) && walForces.incrementAndGet() == forceToFail);
+        StoreFiles.recorder = recoveryDisk;
+        try (final Cdb cdb = Cdb.open(recovered)) {
+            assertThat(walForces.get()).isEqualTo(forceToFail);
+            final CdbResult status = cdb.run("SELECT state, error FROM storage() WHERE table_name = 'damaged'");
+            assertThat(status.getText(0, 0)).isEqualTo("degraded");
+            assertThat(status.getText(0, 1)).contains("refuse force");
+            final CdbResult walStatus = cdb.run("SELECT log_bytes FROM wal_apply_stats() WHERE table_name='damaged'");
+            assertThat(walStatus.getLong(0, 0)).isEqualTo(Files.size(wal));
+            assertThatThrownBy(() -> cdb.run("SELECT * FROM damaged"))
+                    .isInstanceOf(CdbException.class).hasCauseInstanceOf(IOException.class);
+        } finally {
+            StoreFiles.recorder = null;
+        }
+        recoveryDisk.failForce(wal::equals);
+        StoreFiles.recorder = recoveryDisk;
+        try (final Cdb cdb = Cdb.open(recovered)) {
+            assertReplayFailure(cdb.run(
+                    "SELECT suspended, errorMessage FROM wal_tables() WHERE name='damaged'"));
+        } finally {
+            StoreFiles.recorder = null;
+        }
+        final Path powerCut = scratch.resolve("power-cut");
+        DiskModel.write(powerCut, recoveryDisk.strictImage());
+        for (final Path root : List.of(recovered, powerCut)) {
+            try (final Cdb cdb = Cdb.open(root)) {
+                final CdbResult rows = cdb.run("SELECT sensor FROM damaged");
+                assertThat(rows.rowCount()).isEqualTo(1);
+                assertThat(rows.getText(0, 0)).isEqualTo("acknowledged");
+            }
+        }
+        BlockLeaks.assertNoBlockMemoryHeld(liveBefore);
+    }
+
+    /// A failed checkpoint-tail trim closes the WAL force channel even though the table was never registered.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aFailedCheckpointTrimClosesTheWalChannel(final boolean dictionary, @TempDir final Path root)
+            throws IOException {
+        final long liveBefore = RowBlock.liveBytes();
+        final DiskModel disk = new DiskModel(root);
+        final Path directory = root.resolve("damaged");
+        final Path wal = directory.resolve(Wal.FILE);
+        final Path data;
+        StoreFiles.recorder = disk;
+        try {
+            try (final Store store = Store.open(root)) {
+                store.create(table("damaged", List.of()), false);
+                store.directRows = 0;
+                commit(store, "damaged", List.of(row(DAY1, "kept")));
+                final TableState state = store.states().iterator().next();
+                data = dictionary ? directory.resolve("sensor.sym")
+                        : state.current().partitions().getFirst().dir.resolve("ts.d");
+            }
+            StoreFiles.append(data, ByteBuffer.allocate(Long.BYTES), true);
+            disk.failForce(data::equals);
+            disk.watchForceOpen(wal);
+            try (final Cdb cdb = Cdb.open(root); final FileChannel opened = disk.watchedForceChannel()) {
+                assertReplayFailure(cdb.run(
+                        "SELECT suspended, errorMessage FROM wal_tables() WHERE name='damaged'"));
+                assertThat(opened).isNotNull();
+                assertThat(opened.isOpen()).isFalse();
+            }
+            try (final Cdb cdb = Cdb.open(root)) {
+                assertReplayFailure(cdb.run(
+                        "SELECT suspended, errorMessage FROM wal_tables() WHERE name='damaged'"));
+            }
+        } finally {
+            StoreFiles.recorder = null;
+        }
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThat(cdb.run("SELECT sensor FROM damaged").getText(0, 0)).isEqualTo("kept");
+        }
+        BlockLeaks.assertNoBlockMemoryHeld(liveBefore);
+    }
+
+    private static void assertReplayFailure(final CdbResult status) {
+        assertThat(status.rowCount()).isEqualTo(1);
+        assertThat(status.getBoolean(0, 0)).isTrue();
+        assertThat(status.getText(0, 1)).contains("refuse force");
+    }
 
     /// Right before a commit's record is appended and forced, a reader on another thread reads the rows before it;
     /// once `commit` returns, a reader reads them.
@@ -286,6 +1029,7 @@ class StoreWalTest {
     /// checkpoint. The store's close checkpoints them.
     @Test
     void aWriterPerCommitLeavesEveryCommitInTheLog(@TempDir final Path scratch) throws IOException {
+        final long liveBefore = RowBlock.liveBytes();
         final Path root = scratch.resolve("live");
         final Path dir = root.resolve("m");
         final Path copy = scratch.resolve("copy");
@@ -300,8 +1044,16 @@ class StoreWalTest {
         }
         final Wal copiedWal = Wal.open(copy);
         try {
-            assertThat(copiedWal.scan(0L, table("m", List.of()))).extracting(Wal.Entry::txn)
-                    .containsExactly(1L, 2L, 3L, 4L, 5L);
+            final List<Wal.Entry> entries = copiedWal.scan(0L, table("m", List.of()));
+            try {
+                assertThat(entries).extracting(Wal.Entry::txn).containsExactly(1L, 2L, 3L, 4L, 5L);
+            } finally {
+                for (final Wal.Entry entry : entries) {
+                    if (entry.rows() != null) {
+                        entry.rows().close();
+                    }
+                }
+            }
         } finally {
             copiedWal.close();
         }
@@ -309,6 +1061,7 @@ class StoreWalTest {
         try (final Store store = Store.open(root)) {
             assertThat(read(store, "m")).hasSize(5);
         }
+        BlockLeaks.assertNoBlockMemoryHeld(liveBefore);
     }
 
     /// A commit whose log force fails throws and publishes nothing; the table refuses every later commit, of that

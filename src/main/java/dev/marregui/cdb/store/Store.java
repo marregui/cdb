@@ -3,9 +3,13 @@ package dev.marregui.cdb.store;
 import java.io.IOException;
 import java.io.Serial;
 import java.nio.channels.FileChannel;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.DirectoryIteratorException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -179,6 +183,8 @@ public final class Store implements AutoCloseable {
     private final Path root;
     private final StoreOptions options;
     private final Map<String, TableState> tables = new ConcurrentHashMap<>();
+    // Populated only during open, before the store and the budget walker are published.
+    private final Map<String, DegradedTable> degraded = new HashMap<>();
     // written by the launcher before it serves, read by every reader
     private volatile long readMaxLagMillis;
     private final Object createLock = new Object();
@@ -235,6 +241,7 @@ public final class Store implements AutoCloseable {
                 throw new CdbException("refuse to open store another store holds [root=" + root + ']', -1);
             }
             store.budget = new StorageBudget(root, options.storageLimitBytes(), store.tables.values(),
+                    store.degraded.values(),
                     root.getFileName() == null ? "store" : root.getFileName().toString());
             store.openTables();
             final String name = root.getFileName() == null ? "store" : root.getFileName().toString();
@@ -246,11 +253,25 @@ public final class Store implements AutoCloseable {
                 store.forcer.start();
             }
             return store;
-        } catch (final CdbException e) {
-            store.close();
-            throw e;
-        } catch (final IOException | RuntimeException e) {
-            store.close();
+        } catch (final IOException | RuntimeException | Error e) {
+            try {
+                store.close();
+            } catch (final RuntimeException cleanup) {
+                if (cleanup != e) {
+                    e.addSuppressed(cleanup);
+                }
+            } catch (final Error fatal) {
+                if (fatal != e) {
+                    fatal.addSuppressed(e);
+                }
+                throw fatal;
+            }
+            if (e instanceof CdbException failure) {
+                throw failure;
+            }
+            if (e instanceof Error failure) {
+                throw failure;
+            }
             throw new CdbException("cannot open store [root=" + root + ']', e);
         }
     }
@@ -295,7 +316,7 @@ public final class Store implements AutoCloseable {
     /** The tables' names, sorted. */
     public List<String> tables() {
         checkOpen();
-        final List<String> names = new ArrayList<>(tables.size());
+        final List<String> names = new ArrayList<>(tables.size() + degraded.size());
         for (final TableState state : tables.values()) {
             final TableState.Snapshot snapshot = state.current();
             if (snapshot == null) {
@@ -304,19 +325,38 @@ public final class Store implements AutoCloseable {
             }
             names.add(snapshot.def().name());
         }
+        for (final DegradedTable table : degraded.values()) {
+            names.add(table.def().name());
+        }
         names.sort(null);
         return names;
     }
 
-    /** The table's committed definition; null when there is no such table (names match without regard to case). */
+    /**
+     * The table's committed definition; null when there is no such table (names match without regard to case).
+     * A table whose startup replay failed reports that failure.
+     */
     public TableDef def(final String table) {
         checkOpen();
-        final TableState state = tables.get(TableState.key(table));
+        final TableState state = availableTable(TableState.key(table));
         if (state == null) {
             return null;
         }
         final TableState.Snapshot snapshot = state.current();
         return snapshot == null ? null : snapshot.def();
+    }
+
+    /** The checkpoint definition of a degraded table for catalog listings, or null for any other name. */
+    public TableDef degradedDefinition(final String table) {
+        checkOpen();
+        final DegradedTable failed = degraded.get(TableState.key(table));
+        return failed == null ? null : failed.def();
+    }
+
+    /** Table definition for WAL diagnostics, including a degraded table's checkpoint definition. */
+    public TableDef walDefinition(final String table) {
+        final TableDef failed = degradedDefinition(table);
+        return failed == null ? def(table) : failed;
     }
 
     /** Creates {@code def}; false when a table of that name exists, which is an error unless {@code ifNotExists}. */
@@ -332,13 +372,13 @@ public final class Store implements AutoCloseable {
                         + StoreDiagnostics.printable(def.name()) + ", cause="
                         + StoreDiagnostics.printable(failedDrop.toString()) + ']', failedDrop);
             }
-            if (tables.containsKey(key)) {
+            if (availableTable(key) != null) {
                 if (ifNotExists) {
                     return false;
                 }
                 throw new CdbException("refuse to create existing table [table=" + def.name() + ']', -1);
             }
-            if (tables.size() + inDoubtDrops.size() >= MAX_TABLES) {
+            if (tables.size() + degraded.size() + inDoubtDrops.size() >= MAX_TABLES) {
                 throw new CdbException("cannot create table: too many tables [table=" + def.name() + ", limit="
                         + MAX_TABLES + ']', -1);
             }
@@ -391,7 +431,7 @@ public final class Store implements AutoCloseable {
     public boolean dropTable(final String table, final long waitMillis) {
         checkOpen();
         final String key = TableState.key(table);
-        final TableState state = tables.get(key);
+        final TableState state = availableTable(key);
         if (state == null || !state.leaseUnlessClosed(waitMillis, statementCancel())) {
             final IOException failedDrop = inDoubtDrops.get(key);
             if (failedDrop != null) {
@@ -461,7 +501,7 @@ public final class Store implements AutoCloseable {
     /** The table definition and its attached and detached partitions, in time order, from one reader snapshot. */
     public PartitionListing partitionListing(final String table) {
         checkOpen();
-        final TableState state = tables.get(TableState.key(table));
+        final TableState state = availableTable(TableState.key(table));
         if (state == null) {
             throw new CdbException("table does not exist [table=" + table + "]", -1);
         }
@@ -574,7 +614,7 @@ public final class Store implements AutoCloseable {
     /** As {@link #writer}, null, without a writer, when the table is absent or a drop removes it first. */
     DefaultWriter writerUnlessDropped(final String table, final long waitMillis) {
         checkOpen();
-        final TableState state = tables.get(TableState.key(table));
+        final TableState state = availableTable(TableState.key(table));
         if (state == null || !state.leaseUnlessClosed(waitMillis, statementCancel())) {
             return null;
         }
@@ -607,12 +647,19 @@ public final class Store implements AutoCloseable {
     /** Each table's log and its application, by table name. */
     public List<WalStatus> walStatus() {
         checkOpen();
-        final List<WalStatus> out = new ArrayList<>(tables.size());
+        final List<WalStatus> out = new ArrayList<>(tables.size() + degraded.size());
         for (final TableState state : tables.values()) {
             final TableState.Snapshot snapshot = state.current();
             if (snapshot != null) {
                 out.add(state.status(snapshot.def().name(), System.nanoTime(), applier.memoryPressure()));
             }
+        }
+        for (final DegradedTable failed : degraded.values()) {
+            // A table that did not finish opening has no live writer or apply counters.
+            final long unknown = Long.MIN_VALUE;
+            out.add(new WalStatus(failed.def().name(), true, unknown, unknown, unknown, unknown, unknown, unknown,
+                    unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown, failed.checkpointTxn(),
+                    failed.logBytes(), applier.memoryPressure(), failed.reason()));
         }
         out.sort(Comparator.comparing(WalStatus::table));
         return out;
@@ -1157,8 +1204,22 @@ public final class Store implements AutoCloseable {
         }
     }
 
+    private TableState availableTable(final String key) {
+        final TableState state = tables.get(key);
+        if (state != null) {
+            return state;
+        }
+        final DegradedTable failed = degraded.get(key);
+        if (failed != null) {
+            throw new CdbException("cannot use table, startup recovery failed [table="
+                    + StoreDiagnostics.printable(failed.def().name()) + ", cause=" + failed.reason() + ']',
+                    failed.failure());
+        }
+        return null;
+    }
+
     private TableState state(final String table) {
-        final TableState state = tables.get(TableState.key(table));
+        final TableState state = availableTable(TableState.key(table));
         if (state == null) {
             throw new CdbException("refuse unknown table [table=" + table + ']', -1);
         }
@@ -1245,7 +1306,14 @@ public final class Store implements AutoCloseable {
         }
     }
 
-    private record PersistedTable(Path dir, TableFiles.Txn txn, TableDef def, TableFiles.Prev previous) {
+    // When the checkpoint cannot be read, def identifies the table from its visible _meta.
+    private record PersistedTable(Path dir, TableFiles.Txn txn, TableDef def, TableFiles.Prev previous,
+            Exception recoveryFailure) {
+    }
+
+    // checkpointed is null when recovery could not determine which partition folders the checkpoint names.
+    record DegradedTable(Path dir, TableDef def, Set<String> checkpointed, long checkpointTxn, long logBytes,
+            String reason, Throwable failure) {
     }
 
     // Resolve every table's checkpoint and catalog name before any recovery can change a file.
@@ -1254,10 +1322,8 @@ public final class Store implements AutoCloseable {
         final List<Path> dropped = new ArrayList<>();
         try (final DirectoryStream<Path> dirs = Files.newDirectoryStream(root, Files::isDirectory)) {
             for (final Path dir : dirs) {
-                if (Files.exists(dir.resolve(TableFiles.DROPPED))) {
-                    dropped.add(dir);
-                } else if (Files.exists(dir.resolve(TableFiles.META))) {
-                    final PersistedTable entry = readTable(dir);
+                final PersistedTable entry = discoverTable(dir, dropped);
+                if (entry != null) {
                     final String name = entry.def().name();
                     final PersistedTable duplicate = persisted.putIfAbsent(TableState.key(name), entry);
                     if (duplicate != null) {
@@ -1277,47 +1343,269 @@ public final class Store implements AutoCloseable {
         }
         for (final PersistedTable entry : persisted.values()) {
             final TableState state = load(this, entry);
-            tables.put(state.key, state);
+            if (state != null) {
+                tables.put(state.key, state);
+            }
         }
+    }
+
+    private static PersistedTable discoverTable(final Path dir, final List<Path> dropped) throws IOException {
+        final BasicFileAttributes marker;
+        try {
+            marker = StoreFiles.attributesIfPresent(dir.resolve(TableFiles.DROPPED));
+        } catch (final IOException e) {
+            if (e instanceof AccessDeniedException && dir.getFileName().toString().equals("lost+found")
+                    && hasNoTableFiles(dir)) {
+                return null;
+            }
+            return identifyFailedTable(dir, e);
+        }
+        if (marker != null) {
+            dropped.add(dir);
+            return null;
+        }
+        return StoreFiles.attributesIfPresent(dir.resolve(TableFiles.META)) == null ? null : readTable(dir);
+    }
+
+    private static boolean hasNoTableFiles(final Path dir) throws IOException {
+        // Listing names requires no search permission. An unsuccessful listing cannot establish absence.
+        try (final DirectoryStream<Path> entries = Files.newDirectoryStream(dir)) {
+            for (final Path entry : entries) {
+                final String name = entry.getFileName().toString();
+                if (name.equalsIgnoreCase(TableFiles.META) || name.equalsIgnoreCase(TableFiles.META_PREV)
+                        || name.equalsIgnoreCase(TableFiles.TXN) || name.equalsIgnoreCase(TableFiles.DROPPED)
+                        || name.equalsIgnoreCase(Wal.FILE)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private static PersistedTable readTable(final Path dir) throws IOException {
         final Path meta = dir.resolve(TableFiles.META);
         final Path txnFile = dir.resolve(TableFiles.TXN);
-        final TableFiles.Txn txn = Files.exists(txnFile)
-                ? TableFiles.decodeTxn(StoreFiles.readText(txnFile), txnFile.toString())
-                : new TableFiles.Txn(0L, List.of());
         final Path prevFile = dir.resolve(TableFiles.META_PREV);
-        final TableFiles.Prev previous = Files.exists(prevFile)
-                ? TableFiles.decodePrev(StoreFiles.readText(prevFile), prevFile.toString())
-                : null;
-        final String text = previous != null && txn.number() < previous.txn()
-                ? previous.meta() : StoreFiles.readText(meta);
-        final TableDef stored = TableFiles.decodeMeta(text, meta.toString());
-        return new PersistedTable(dir, txn, trim(stored, txn, txnFile), previous);
+        try {
+            final String transaction = StoreFiles.readTextIfPresent(txnFile);
+            final TableFiles.Txn txn = transaction == null ? new TableFiles.Txn(0L, List.of())
+                    : TableFiles.decodeTxn(transaction, txnFile.toString());
+            final String prior = StoreFiles.readTextIfPresent(prevFile);
+            final TableFiles.Prev previous = prior == null ? null : TableFiles.decodePrev(prior, prevFile.toString());
+            final TableDef stored = previous != null && txn.number() < previous.txn()
+                    ? checkpointDefinition(previous.meta(), prevFile)
+                    : checkpointDefinition(StoreFiles.readText(meta), meta);
+            final TableDef def = trim(stored, txn, txnFile);
+            if (def != stored) {
+                check(def);
+            }
+            return new PersistedTable(dir, txn, def, previous, null);
+        } catch (final IOException | CdbException e) {
+            return identifyFailedTable(dir, e);
+        }
+    }
+
+    private static PersistedTable identifyFailedTable(final Path dir, final Exception failure) throws IOException {
+        // Reserve the name only if the visible definition can still establish it.
+        final Path meta = dir.resolve(TableFiles.META);
+        try {
+            final TableDef visible = checkpointDefinition(StoreFiles.readText(meta), meta);
+            return new PersistedTable(dir, null, visible, null, failure);
+        } catch (final IOException | CdbException identityFailure) {
+            identityFailure.addSuppressed(failure);
+            throw identityFailure;
+        }
+    }
+
+    private static TableDef checkpointDefinition(final String text, final Path file) {
+        final TableDef def = TableFiles.decodeMeta(text, file.toString());
+        try {
+            check(def);
+        } catch (final CdbException e) {
+            throw new CdbException("cannot validate checkpoint definition [file=" + file + ']', e);
+        }
+        return def;
     }
 
     /**
      * Recovers a table from the catalog scan. Restores its checkpoint's definition, discards uncommitted files and
-     * bytes, then opens the versions it names and replays and checkpoints the log.
+     * bytes, then opens the versions it names and replays and checkpoints the log. Returns null when a table-local
+     * metadata or I/O failure during recovery, or a failed WAL replay, leaves the table degraded.
      */
     private static TableState load(final Store store, final PersistedTable persisted) throws IOException {
         final Path dir = persisted.dir();
+        final TableDef def = persisted.def();
+        if (persisted.recoveryFailure() != null) {
+            store.degrade(dir, def, null, Long.MIN_VALUE, persisted.recoveryFailure());
+            return null;
+        }
         final Path txnFile = dir.resolve(TableFiles.TXN);
         final TableFiles.Txn txn = persisted.txn();
-        final TableDef def = persisted.def();
+        final Set<String> named;
+        try {
+            named = checkpointFolders(dir, txn, def);
+        } catch (final IOException | DirectoryIteratorException | CdbException e) {
+            store.degrade(dir, def, null, Long.MIN_VALUE,
+                    new CdbException("cannot validate checkpoint partitions [file=" + txnFile + ']', e));
+            return null;
+        }
         // A process kill can leave the visible _txn rename unforced. Make it durable before deleting any file
         // the previous transaction might need, including _meta.prev when the new transaction names a column change.
-        StoreFiles.forceFolder(dir);
-        restoreMeta(dir, txn, persisted.previous());
+        try {
+            StoreFiles.forceFolder(dir);
+        } catch (final IOException | RuntimeException e) {
+            store.degrade(dir, def, named, Long.MIN_VALUE, e);
+            return null;
+        }
+        final List<Version> versions = new ArrayList<>(txn.partitions().size());
+        final List<Version> detached = new ArrayList<>();
+        final Wal wal;
+        try {
+            prepareRecovery(persisted, named);
+            wal = Wal.open(dir);
+        } catch (final IOException | RuntimeException e) {
+            store.degrade(dir, def, named, txn.number(), e);
+            return null;
+        }
+        final TableState state;
+        try {
+            state = new TableState(store, dir, def, txn.symbolBytes(), wal);
+            for (final TableFiles.Entry entry : txn.partitions()) {
+                final Path partition = dir.resolve(entry.folder());
+                if (entry.parquet()) {
+                    // This file was written whole and forced before _txn named it, so there is no tail to cut.
+                    detached.add(Version.parquet(partition, def, entry.rows(), entry.minTimestamp(),
+                            entry.maxTimestamp(), entry.columns(), state.mappings));
+                    continue;
+                }
+                cutToCommitted(partition, def, entry.rows());
+                final List<Version> target = entry.detached() ? detached : versions;
+                target.add(Version.open(partition, def, entry.rows(), state.symbols(), entry.columns(),
+                        state.mappings));
+            }
+            state.init(new TableState.Snapshot(txn.number(), def, versions, detached));
+        } catch (final IOException | RuntimeException | Error e) {
+            try {
+                unmapUnpublished(versions, e);
+                unmapUnpublished(detached, e);
+            } finally {
+                closeWalAfterFailure(wal, e);
+            }
+            if (e instanceof IOException || e instanceof CdbException) {
+                store.degrade(dir, def, named, txn.number(), e);
+                return null;
+            }
+            throw e;
+        }
+        try {
+            replay(store, state, wal.scan(txn.number(), def));
+        } catch (final IOException | RuntimeException | Error e) {
+            final TableState.Snapshot visible = state.visibleCheckpoint();
+            final long checkpointTxn = state.checkpointed().txn();
+            try {
+                state.close(false);
+            } catch (final RuntimeException cleanup) {
+                e.addSuppressed(cleanup);
+            } catch (final Error fatal) {
+                fatal.addSuppressed(e);
+                throw fatal;
+            } finally {
+                closeWalAfterFailure(wal, e);
+            }
+            if (e instanceof Error fatal) {
+                throw fatal;
+            }
+            if (visible.txn() == txn.number()) {
+                // Replay ran after forcing the old checkpoint. Until _txn moves, only that checkpoint names files
+                // recovery needs. Leave its folders and all metadata and WAL intact.
+                for (final String folder : state.created()) {
+                    if (!named.contains(folder)) {
+                        deleteReplayFile(dir.resolve(folder), e);
+                    }
+                }
+                deleteReplayFile(txnFile.resolveSibling(TableFiles.TXN + ".tmp"), e);
+            }
+            named.clear();
+            for (final Version version : visible.partitions()) {
+                named.add(version.folder);
+            }
+            for (final Version version : visible.detached()) {
+                named.add(version.folder);
+            }
+            store.degrade(dir, visible.def(), named, checkpointTxn, e);
+            return null;
+        }
+        return state;
+    }
+
+    private static Set<String> checkpointFolders(final Path dir, final TableFiles.Txn txn, final TableDef def)
+            throws IOException {
+        // Recovery can only discard unnamed folders after checking all of the checkpoint's references.
         final Set<String> named = new HashSet<>();
         for (final TableFiles.Entry entry : txn.partitions()) {
-            named.add(entry.folder());
+            final String folder = entry.folder();
+            TableFiles.checkName(folder, "partition");
+            if (!named.add(folder)) {
+                throw new CdbException("refuse duplicate checkpoint partition [dir=" + dir + ", folder="
+                        + folder + ']', -1);
+            }
+            final Path path = dir.resolve(folder);
+            final BasicFileAttributes attributes = StoreFiles.attributesIfPresent(path, LinkOption.NOFOLLOW_LINKS);
+            if (attributes == null || !attributes.isDirectory()) {
+                throw new IOException("cannot find checkpoint partition directory [dir=" + dir
+                        + ", partition=" + folder + ']');
+            }
+            if (entry.parquet()) {
+                checkParquetEntry(entry, def, dir.resolve(TableFiles.TXN));
+            } else {
+                if (entry.columns() > def.columns().size()) {
+                    throw new CdbException("refuse partition with more columns than its checkpoint definition [dir="
+                            + path + ", columns=" + entry.columns() + ", defined=" + def.columns().size() + ']', -1);
+                }
+                for (final ColumnDef column : def.columns()) {
+                    checkNativeColumnFile(path.resolve(column.name() + ".d"));
+                    if (column.type().isVarchar()) {
+                        checkNativeColumnFile(path.resolve(column.name() + ".i"));
+                    }
+                    try {
+                        TableFiles.fixedBytes(column.type(), entry.rows());
+                    } catch (final ArithmeticException e) {
+                        throw new CdbException("refuse overflowing checkpoint row count [dir=" + path
+                                + ", column=" + column.name() + ", rows=" + entry.rows() + ']', e);
+                    }
+                }
+            }
         }
+        if (!named.isEmpty()) {
+            // Some filesystems resolve aliases that do not match the entry's spelling used during cleanup.
+            final Set<String> unmatched = new HashSet<>(named);
+            try (final DirectoryStream<Path> entries = Files.newDirectoryStream(dir)) {
+                for (final Path path : entries) {
+                    unmatched.remove(path.getFileName().toString());
+                }
+            }
+            if (!unmatched.isEmpty()) {
+                throw new IOException("cannot match checkpoint partition names [dir=" + dir + ", folders="
+                        + unmatched + ']');
+            }
+        }
+        return named;
+    }
+
+    private static void checkNativeColumnFile(final Path file) throws IOException {
+        final BasicFileAttributes attributes = StoreFiles.attributesIfPresent(file, LinkOption.NOFOLLOW_LINKS);
+        if (attributes != null && !attributes.isRegularFile()) {
+            throw new IOException("refuse non-regular checkpoint column file [file=" + file + ']');
+        }
+    }
+
+    private static void prepareRecovery(final PersistedTable persisted, final Set<String> named) throws IOException {
+        final Path dir = persisted.dir();
+        restoreMeta(dir, persisted.txn(), persisted.previous());
         // the dictionaries of the definition's SYMBOL columns, in lower case: on a file system that ignores case a
         // file keeps the name it was created with, which a column may have had in another case before
         final Set<String> symbolFiles = new HashSet<>();
-        for (final ColumnDef column : def.columns()) {
+        for (final ColumnDef column : persisted.def().columns()) {
             if (column.type() == CdbType.SYMBOL) {
                 symbolFiles.add(TableState.key(column.name() + ".sym"));
             }
@@ -1326,8 +1614,9 @@ public final class Store implements AutoCloseable {
             for (final Path entry : entries) {
                 final String name = entry.getFileName().toString();
                 if (Files.isDirectory(entry) && !named.contains(name)) {
-                    LOG.log(System.Logger.Level.INFO, "deleted partition of an unfinished commit [dir=" + entry + ']');
                     StoreFiles.deleteFolder(entry);
+                    LOG.log(System.Logger.Level.INFO, "deleted partition of an unfinished commit [dir="
+                            + StoreDiagnostics.printable(entry.toString()) + ']');
                 } else if (name.endsWith(".tmp")
                         || name.endsWith(".sym") && !symbolFiles.contains(TableState.key(name))) {
                     // a column a checkpoint did not reach (its _meta written, its _txn not, its log record the
@@ -1338,46 +1627,63 @@ public final class Store implements AutoCloseable {
         }
         // Finish the on-disk cleanup before opening, replaying or cutting the log.
         StoreFiles.forceFolder(dir);
-        final Wal wal = Wal.open(dir);
-        final TableState state = new TableState(store, dir, def, txn.symbolBytes(), wal);
-        final List<Version> versions = new ArrayList<>(txn.partitions().size());
-        final List<Version> detached = new ArrayList<>();
-        try {
-            for (final TableFiles.Entry entry : txn.partitions()) {
-                final Path partition = dir.resolve(entry.folder());
-                TableFiles.checkName(entry.folder(), "partition");
-                if (entry.parquet()) {
-                    // written whole and forced before the _txn naming it: nothing to cut; its record decides which
-                    // range refuses writes, so a record that disagrees with its folder or the definition is refused
-                    checkParquetEntry(entry, def, txnFile);
-                    detached.add(Version.parquet(partition, def, entry.rows(), entry.minTimestamp(),
-                            entry.maxTimestamp(), entry.columns(), state.mappings));
-                    continue;
-                }
-                cutToCommitted(partition, def, entry.rows());
-                final List<Version> target = entry.detached() ? detached : versions;
-                target.add(Version.open(partition, def, entry.rows(), state.symbols(), entry.columns(),
-                        state.mappings));
+    }
+
+    private static void unmapUnpublished(final List<Version> versions, final Throwable failure) {
+        for (final Version version : versions) {
+            try {
+                version.unmap();
+            } catch (final RuntimeException | Error cleanup) {
+                failure.addSuppressed(cleanup);
             }
-        } catch (final RuntimeException e) {
-            for (final Version v : versions) {
-                v.unmap();
-            }
-            for (final Version v : detached) {
-                v.unmap();
-            }
-            wal.close();
-            throw e;
         }
-        state.init(new TableState.Snapshot(txn.number(), def, versions, detached));
+    }
+
+    private static void closeWalAfterFailure(final Wal wal, final Throwable failure) {
         try {
-            replay(store, state, wal.scan(txn.number(), def));
-        } catch (final IOException | RuntimeException e) {
-            state.close(false);
             wal.close();
-            throw e;
+        } catch (final RuntimeException cleanup) {
+            failure.addSuppressed(cleanup);
+        } catch (final Error fatal) {
+            fatal.addSuppressed(failure);
+            throw fatal;
         }
-        return state;
+    }
+
+    private static void deleteReplayFile(final Path path, final Throwable failure) {
+        try {
+            if (Files.isDirectory(path)) {
+                StoreFiles.deleteFolder(path);
+            } else {
+                StoreFiles.delete(path);
+            }
+        } catch (final IOException | RuntimeException cleanup) {
+            failure.addSuppressed(cleanup);
+        }
+    }
+
+    private void degrade(
+            final Path dir,
+            final TableDef def,
+            final Set<String> checkpointed,
+            final long checkpointTxn,
+            final Throwable failure
+    ) {
+        final String name = def.name();
+        final String reason = StoreDiagnostics.cause(failure);
+        final Set<String> folders = checkpointed == null ? null : Set.copyOf(checkpointed);
+        degraded.put(TableState.key(name), new DegradedTable(dir, def, folders, checkpointTxn, degradedLogBytes(dir),
+                reason, failure));
+        StoreDiagnostics.log(LOG, System.Logger.Level.ERROR, "opened store with degraded table"
+                + " [table=" + StoreDiagnostics.printable(name) + ", cause=" + reason + ']', failure);
+    }
+
+    private static long degradedLogBytes(final Path dir) {
+        try {
+            return Files.size(dir.resolve(Wal.FILE));
+        } catch (final IOException _) {
+            return Long.MIN_VALUE;
+        }
     }
 
     // a Parquet entry's range lies in one partition, the one its folder names, and its columns hold the timestamp
@@ -1446,6 +1752,9 @@ public final class Store implements AutoCloseable {
                 // records at or before the durable _txn, left by a checkpoint that stopped before its reset: cut, so
                 // the next record follows _txn's transaction
                 state.wal.reset();
+            } else {
+                // A process restart can see a header-only log whose last truncate or header write was not forced.
+                StoreFiles.force(state.dir.resolve(Wal.FILE));
             }
             return;
         }
@@ -1500,13 +1809,10 @@ public final class Store implements AutoCloseable {
             }
         }
         final TableState.Snapshot replayed = state.current();
-        final IOException failedForce = Checkpoint.run(store, state, replayed);
+        final IOException failedForce = Checkpoint.recover(store, state, replayed);
         if (failedForce != null) {
-            // as after a failed checkpoint of a commit: a retry could take a failed force for good and cut the log
-            state.poison(failedForce.toString(), failedForce);
-            StoreDiagnostics.log(LOG, System.Logger.Level.ERROR,
-                    "refuse further commits, a folder force failed in the checkpoint after replay, log kept [table="
-                            + StoreDiagnostics.printable(table) + ", txn=" + replayed.txn() + ']', failedForce);
+            // Until the directory entry is durable, the previous checkpoint and WAL must remain recoverable.
+            throw failedForce;
         }
         LOG.log(System.Logger.Level.INFO, "replayed log [table=" + table + ", entries=" + entries.size() + ", txn="
                 + replayed.txn() + ']');
@@ -1553,27 +1859,30 @@ public final class Store implements AutoCloseable {
     private static void cutToCommitted(final Path partition, final TableDef def, final long rows) throws IOException {
         for (final ColumnDef column : def.columns()) {
             final Path data = partition.resolve(column.name() + ".d");
-            if (!Files.exists(data)) {
+            final long dataBytes = StoreFiles.sizeIfPresent(data);
+            if (dataBytes < 0L) {
                 continue;
             }
             if (column.type().isVarchar()) {
                 final Path index = partition.resolve(column.name() + ".i");
-                if (Files.exists(index) && Files.size(index) >= rows * Long.BYTES) {
-                    cut(index, rows * Long.BYTES);
-                    cut(data, Version.decodeEnd(StoreFiles.readLong(index, (rows - 1L) * Long.BYTES)));
+                final long indexBytes = StoreFiles.sizeIfPresent(index);
+                final long committedBytes = TableFiles.fixedBytes(column.type(), rows);
+                if (indexBytes >= committedBytes) {
+                    cut(index, indexBytes, committedBytes);
+                    cut(data, dataBytes, Version.decodeEnd(StoreFiles.readLong(index, committedBytes - Long.BYTES)));
                 }
             } else {
-                cut(data, rows * TableFiles.width(column.type()));
+                cut(data, dataBytes, TableFiles.fixedBytes(column.type(), rows));
             }
         }
     }
 
-    private static void cut(final Path file, final long committedBytes) throws IOException {
-        final long bytes = Files.size(file);
+    private static void cut(final Path file, final long bytes, final long committedBytes) throws IOException {
+        StoreFiles.trimTail(file, bytes, committedBytes);
         if (bytes > committedBytes) {
-            StoreFiles.truncate(file, committedBytes);
-            LOG.log(System.Logger.Level.INFO, "cut partition file past its committed rows [file=" + file + ", bytes="
-                    + bytes + ", committedBytes=" + committedBytes + ']');
+            LOG.log(System.Logger.Level.INFO, "cut partition file past its committed rows [file="
+                    + StoreDiagnostics.printable(file.toString()) + ", bytes=" + bytes + ", committedBytes="
+                    + committedBytes + ']');
         }
     }
 

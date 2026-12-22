@@ -18,6 +18,7 @@ import dev.marregui.cdb.exec.Field;
 import dev.marregui.cdb.sql.Ast;
 import dev.marregui.cdb.sql.Parser;
 import dev.marregui.cdb.store.ColumnDef;
+import dev.marregui.cdb.store.Store;
 import dev.marregui.cdb.store.TableDef;
 
 /**
@@ -858,7 +859,8 @@ public final class Planner {
 
     /** The listing {@code function} of the table {@code show} names, which must exist. */
     private Plan tableListing(final Ast.Show show, final String function) {
-        final TableDef def = tables.apply(show.table());
+        final TableDef def = function.equals("show_wal") && tables instanceof Store.PlannedDefs defs
+                ? defs.store().walDefinition(show.table()) : tables.apply(show.table());
         if (def == null) {
             throw new CdbException("cannot find table [table=" + show.table() + ']', show.pos());
         }

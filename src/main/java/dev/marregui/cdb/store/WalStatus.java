@@ -4,7 +4,8 @@ package dev.marregui.cdb.store;
  * One table's log and its application, as {@code wal_tables()} and {@code wal_apply_stats()} list them: a commit is
  * answered once its record is forced in the log; the store's applier then writes many commits at once into the column
  * files and publishes them. The batch counters move right after a batch is published, so a reader the publish woke
- * may see them a moment behind.
+ * may see them a moment behind. When startup recovery failed, the table is suspended and has no live transaction or
+ * apply counters. Unknown numeric fields are {@link Long#MIN_VALUE}, which the SQL listings present as NULL.
  *
  * @param table           the table's name
  * @param suspended       true when the table refuses commits until the store reopens: a failed force or apply
@@ -26,7 +27,7 @@ package dev.marregui.cdb.store;
  * @param logBytes        the log file's length
  * @param memoryPressure  0 below half the store's queued budget, 1 above it, 2 from a commit's wait for the applier
  *                        until the queue falls under half the budget again
- * @param lastError       the last apply or checkpoint failure, null when none
+ * @param lastError       the last startup replay, apply or checkpoint failure, null when none
  */
 public record WalStatus(String table, boolean suspended, long appliedTxn, long loggedTxn, long pendingTxns,
         long pendingRows, long pendingBytes, long lagMillis, long intervalMillis, long applies, long demandedApplies,

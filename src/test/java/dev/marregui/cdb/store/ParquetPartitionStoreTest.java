@@ -205,7 +205,7 @@ class ParquetPartitionStoreTest {
     }
 
     /// A `_txn` whose Parquet record names a range outside its folder's partition, or more columns than the table
-    /// has, is refused at open rather than let a write into the archived day through.
+    /// has, leaves the table degraded and refuses writes.
     @ParameterizedTest
     @ValueSource(strings = {"shifted", "spanning", "columns"})
     void aParquetRecordThatDisagreesWithItsFolderIsRefused(final String damage, @TempDir final Path root)
@@ -234,8 +234,11 @@ class ParquetPartitionStoreTest {
             }
         }
         Files.write(txn, lines);
-        assertThatThrownBy(() -> Store.open(root).close()).isInstanceOf(CdbException.class)
-                .hasStackTraceContaining("Parquet partition record");
+        try (final Store store = Store.open(root)) {
+            assertThatThrownBy(() -> store.writer(ALL.name(), WAIT_MILLIS).close()).isInstanceOf(CdbException.class)
+                    .hasMessageContaining("table=" + ALL.name())
+                    .hasMessageContaining("Parquet partition record");
+        }
     }
 
     /// TTL drops attached partitions only: a Parquet partition older than the window stays until attached.

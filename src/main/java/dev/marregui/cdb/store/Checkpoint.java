@@ -29,6 +29,24 @@ final class Checkpoint {
      */
     static IOException run(final Store store, final TableState state, final TableState.Snapshot snapshot)
             throws IOException {
+        return run(store, state, snapshot, false);
+    }
+
+    /**
+     * Checkpoints the replayed snapshot before admitting readers or writers. Also throws if the durable checkpoint's
+     * WAL cannot be reset. A returned IOException still means the checkpoint rename has not been forced.
+     */
+    static IOException recover(final Store store, final TableState state, final TableState.Snapshot snapshot)
+            throws IOException {
+        return run(store, state, snapshot, true);
+    }
+
+    private static IOException run(
+            final Store store,
+            final TableState state,
+            final TableState.Snapshot snapshot,
+            final boolean recovering
+    ) throws IOException {
         for (final String folder : state.written()) {
             if (TableState.names(snapshot, folder)) {
                 try (final DirectoryStream<Path> files = Files.newDirectoryStream(state.dir.resolve(folder))) {
@@ -98,15 +116,20 @@ final class Checkpoint {
                 snapshot.txn(), partitions, columns.size(), def.ttlMicrosOrMonths(), symbolBytes)));
         state.recordCheckpointMove(snapshot);
         try {
-            return finish(state, snapshot, tmp, txnFile);
+            return finish(state, snapshot, tmp, txnFile, recovering);
         } catch (final RuntimeException | Error e) {
             state.poison();
             throw e;
         }
     }
 
-    private static IOException finish(final TableState state, final TableState.Snapshot snapshot, final Path tmp,
-            final Path txnFile) {
+    private static IOException finish(
+            final TableState state,
+            final TableState.Snapshot snapshot,
+            final Path tmp,
+            final Path txnFile,
+            final boolean recovering
+    ) throws IOException {
         final IOException failure = StoreFiles.forceReplacement(tmp, txnFile);
         if (failure != null) {
             state.recordInDoubt(snapshot);
@@ -120,6 +143,9 @@ final class Checkpoint {
             // a commit logged after the snapshot keeps the log until a checkpoint with none after it
             state.wal.resetThrough(snapshot.txn());
         } catch (final IOException e) {
+            if (recovering) {
+                throw e;
+            }
             // the records left are at or before _txn's transaction, which a scan skips; the next checkpoint cuts them
             LOG.log(System.Logger.Level.WARNING, "cannot reset log after checkpoint [table=" + snapshot.def().name()
                     + ", txn=" + snapshot.txn() + ']', e);

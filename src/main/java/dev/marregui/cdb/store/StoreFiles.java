@@ -13,10 +13,15 @@ import java.nio.file.DirectoryStream;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 
 import org.jetbrains.annotations.TestOnly;
 
@@ -81,6 +86,10 @@ final class StoreFiles {
         /** A channel on {@code path}, a file or a folder, is about to be opened; it changes nothing on the disk. */
         default void opening(final Path path) {
         }
+
+        /** The owner is about to take this force channel. A leak check may observe whether it is closed. */
+        default void openedForForce(final Path path, final FileChannel channel) {
+        }
     }
 
     private StoreFiles() {
@@ -127,6 +136,30 @@ final class StoreFiles {
                 bytes[i] = segment.get(ValueLayout.JAVA_BYTE, i);
             }
             return new String(bytes, StandardCharsets.UTF_8);
+        }
+    }
+
+    /** Returns null only when the directory entry is absent, including a check for dangling links. */
+    static String readTextIfPresent(final Path file) throws IOException {
+        try {
+            return readText(file);
+        } catch (final NoSuchFileException e) {
+            if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
+                return null;
+            }
+            throw e;
+        }
+    }
+
+    /** Returns null for a confirmed absent entry and preserves catalog lookup failures. */
+    static BasicFileAttributes attributesIfPresent(final Path file, final LinkOption... options) throws IOException {
+        try {
+            return Files.readAttributes(file, BasicFileAttributes.class, options);
+        } catch (final NoSuchFileException e) {
+            if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
+                return null;
+            }
+            throw e;
         }
     }
 
@@ -282,7 +315,21 @@ final class StoreFiles {
      * the file often, so no force opens it; the owner closes it. An interrupt during a force through it closes it.
      */
     static FileChannel openForForce(final Path file) throws IOException {
-        return open(file, StandardOpenOption.WRITE);
+        final FileChannel channel = open(file, StandardOpenOption.WRITE);
+        final Recorder r = recorder;
+        if (r != null) {
+            try {
+                r.openedForForce(file, channel);
+            } catch (final RuntimeException | Error e) {
+                try {
+                    channel.close();
+                } catch (final IOException cleanup) {
+                    e.addSuppressed(cleanup);
+                }
+                throw e;
+            }
+        }
+        return channel;
     }
 
     /**
@@ -347,6 +394,49 @@ final class StoreFiles {
                 r.truncated(file, size);
             }
             force(channel, file);
+        }
+    }
+
+    /** Returns -1 for a missing file and preserves other lookup failures. */
+    static long sizeIfPresent(final Path file) throws IOException {
+        try {
+            return Files.size(file);
+        } catch (final NoSuchFileException _) {
+            return -1L;
+        }
+    }
+
+    /**
+     * Makes a recovery trim durable before a writer can append to the file. The empty marker's name survives a crash
+     * before the force, even when the file already shows the trimmed size on the next process start. If the marker
+     * deletion is lost, the next start forces the file again.
+     */
+    static void trimTail(final Path file, final long bytes, final long committedBytes) throws IOException {
+        final Path marker = trimMarker(file);
+        final boolean marked = sizeIfPresent(marker) >= 0L;
+        if (bytes > committedBytes) {
+            if (!marked) {
+                writeNew(marker, ByteBuffer.allocate(0), false);
+            }
+            forceFolder(file.getParent());
+            truncate(file, committedBytes);
+        } else if (marked) {
+            force(file);
+        } else {
+            return;
+        }
+        delete(marker);
+    }
+
+    private static Path trimMarker(final Path file) {
+        // A column filename can already take up the filesystem's whole component limit.
+        final byte[] name = file.getFileName().toString().getBytes(StandardCharsets.UTF_8);
+        try {
+            final byte[] digest = MessageDigest.getInstance("SHA-256").digest(name);
+            return file.resolveSibling(".trim-" + HexFormat.of().formatHex(digest));
+        } catch (final NoSuchAlgorithmException e) {
+            // Every Java implementation provides SHA-256.
+            throw new AssertionError(e);
         }
     }
 
@@ -448,9 +538,13 @@ final class StoreFiles {
         delete(dir);
     }
 
-    /** Deletes {@code folder} and the files in it (a partition version holds no folders). */
+    /** Deletes a partition folder and its files, or a symbolic link without visiting its target. */
     static void deleteFolder(final Path folder) throws IOException {
-        if (!Files.isDirectory(folder)) {
+        if (Files.isSymbolicLink(folder)) {
+            delete(folder);
+            return;
+        }
+        if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
             return;
         }
         try (final DirectoryStream<Path> files = Files.newDirectoryStream(folder)) {

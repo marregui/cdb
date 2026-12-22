@@ -82,11 +82,11 @@ class StoreTxnFolderForceTest {
                 }
             }
             assertThat(oldPartition).isDirectory();
-            assertThatThrownBy(() -> {
-                try (final Store reopened = Store.open(root)) {
-                    assertAttachedRows(reopened, 0);
-                }
-            }).isInstanceOf(CdbException.class).hasCauseInstanceOf(IOException.class);
+            try (final Store reopened = Store.open(root)) {
+                assertThat(reopened.tables()).containsExactly("m");
+                assertThatThrownBy(() -> assertAttachedRows(reopened, 0))
+                        .isInstanceOf(CdbException.class).hasCauseInstanceOf(IOException.class);
+            }
             assertThat(oldPartition).isDirectory();
         } finally {
             StoreFiles.recorder = null;
@@ -238,9 +238,12 @@ class StoreTxnFolderForceTest {
         }
     }
 
-    /// An acknowledged row replays even if forcing the replay checkpoint fails. Later SQL refusals retain that cause.
+    /// An unforced replay checkpoint leaves the table degraded and the WAL intact. Reads and writes report the
+    /// same cause. Storage counts the newly named partition as data. Both restart and power-cut recovery restore
+    /// the acknowledged rows.
     @Test
-    void replayCheckpointFailureExplainsWriteRefusalOverHttp(@TempDir final Path scratch) throws Exception {
+    void replayCheckpointFailureDegradesTheTableOverHttp(@TempDir final Path scratch) throws Exception {
+        final long liveBefore = RowBlock.liveBytes();
         final Path live = Files.createDirectory(scratch.resolve("live"));
         final Path recovered = scratch.resolve("recovered");
         final DiskModel disk = new DiskModel(live);
@@ -248,10 +251,17 @@ class StoreTxnFolderForceTest {
         StoreFiles.recorder = disk;
         try (final Store store = Store.open(live)) {
             store.applierPaused = true;
-            store.directRows = 2;
+            store.directRows = 0;
             store.create(table(), false);
+            store.create(new TableDef("healthy", List.of(new ColumnDef("n", CdbType.LONG)), -1,
+                    PartitionBy.NONE, List.of(), 0L), false);
             try (final TableWriter writer = store.writer("m", 1_000L)) {
-                row(writer, DAY1, 42.0, "queued");
+                row(writer, DAY1, 1.0, "seed");
+                writer.commit();
+            }
+            store.directRows = 2;
+            try (final TableWriter writer = store.writer("m", 1_000L)) {
+                row(writer, DAY1 + Retention.DAY_MICROS, 42.0, "queued");
                 writer.commit();
             }
             synchronized (disk) {
@@ -274,20 +284,50 @@ class StoreTxnFolderForceTest {
         recoveryDisk.failFolderForce(path -> folder.equals(path) && moved.get());
         final InetSocketAddress loopback = new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0);
         StoreFiles.recorder = recoveryDisk;
-        try (final Cdb cdb = Cdb.open(recovered);
+        try (final Capture log = new Capture(Store.class, true);
+                final Cdb cdb = Cdb.open(recovered);
                 final CdbServer server = CdbServer.start(cdb, loopback);
                 final HttpClient http = HttpClient.newHttpClient()) {
             assertThat(moved.get()).isTrue();
-            assertThat(cdb.run("SELECT * FROM m").rowCount()).isEqualTo(1);
+            assertThat(httpError(http, server, "SELECT * FROM m"))
+                    .contains("table=m", "refuse folder force in a power-cut test");
             assertThat(httpError(http, server, "TRUNCATE TABLE m"))
                     .contains("table=m", "refuse folder force in a power-cut test");
+            final LogRecord record = log.diagnostic.get();
+            assertThat(record).isNotNull();
+            assertThat(record.getMessage()).contains("degraded table", "table=m");
+            assertThat(record.getThrown()).hasMessageContaining("refuse folder force in a power-cut test");
+            assertThat(Files.size(wal)).isEqualTo(walBytes);
+            final CdbResult storage = cdb.run("SELECT version_bytes FROM storage() WHERE table_name = 'm'");
+            assertThat(storage.rowCount()).isEqualTo(1);
+            assertThat(storage.getLong(0, 0)).isZero();
+        } finally {
+            StoreFiles.recorder = null;
+        }
+        StoreFiles.recorder = recoveryDisk;
+        try (final Cdb cdb = Cdb.open(recovered)) {
+            cdb.run("INSERT INTO healthy VALUES (1)");
+            assertThat(cdb.run("SELECT n FROM healthy").getLong(0, 0)).isEqualTo(1L);
+            final CdbResult storage = cdb.run("SELECT state, error FROM storage() WHERE table_name = 'm'");
+            assertThat(storage.getText(0, 0)).isEqualTo("degraded");
+            assertThat(storage.getText(0, 1)).contains("refuse folder force");
             assertThat(Files.size(wal)).isEqualTo(walBytes);
         } finally {
             StoreFiles.recorder = null;
         }
-        try (final Cdb cdb = Cdb.open(recovered)) {
-            assertThat(cdb.run("SELECT * FROM m").rowCount()).isEqualTo(1);
+        final Path powerCut = scratch.resolve("power-cut");
+        DiskModel.write(powerCut, recoveryDisk.strictImage());
+        for (final Path root : List.of(recovered, powerCut)) {
+            try (final Cdb cdb = Cdb.open(root)) {
+                final CdbResult rows = cdb.run("SELECT value, note FROM m ORDER BY ts");
+                assertThat(rows.rowCount()).isEqualTo(2);
+                assertThat(rows.getDouble(0, 0)).isEqualTo(1.0);
+                assertThat(rows.getText(0, 1)).isEqualTo("seed");
+                assertThat(rows.getDouble(1, 0)).isEqualTo(42.0);
+                assertThat(rows.getText(1, 1)).isEqualTo("queued");
+            }
         }
+        BlockLeaks.assertNoBlockMemoryHeld(liveBefore);
     }
 
     private static String httpError(final HttpClient http, final CdbServer server, final String sql)

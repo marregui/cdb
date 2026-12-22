@@ -2,6 +2,7 @@ package dev.marregui.cdb.store;
 
 import java.io.IOException;
 import java.nio.file.AccessDeniedException;
+import java.nio.file.DirectoryIteratorException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
@@ -66,6 +67,8 @@ final class StorageBudget {
     private final Path root;
     // the store's tables, a live view
     private final Iterable<TableState> states;
+    // the tables whose logs failed during open, fixed before the walker starts
+    private final Iterable<Store.DegradedTable> degraded;
     // measures the root every WALK_AGE_NANOS and after a refusal; null without a limit
     private final Thread walker;
     // one walk at a time: the walker's and SHOW STORAGE's
@@ -85,18 +88,20 @@ final class StorageBudget {
     private volatile boolean stopped;
     // written by a refusal before it unparks the walker, cleared by the walker before it walks
     private volatile boolean walkWanted;
-    // written by the walking thread under walking, read by every admission: what the last walk found
+    // written by the walking thread under walking, read by every admission: bytes or Long.MIN_VALUE when incomplete
     private volatile long walkedBytes;
 
     StorageBudget(
             final Path root,
             final long limitBytes,
             final Iterable<TableState> states,
+            final Iterable<Store.DegradedTable> degraded,
             final String name
     ) throws IOException {
         this.root = root;
         this.limitBytes = limitBytes;
         this.states = states;
+        this.degraded = degraded;
         this.fileStore = Files.getFileStore(root);
         this.usableBytes = this::fileStoreUsable;
         this.walker = limitBytes <= 0L ? null
@@ -166,7 +171,14 @@ final class StorageBudget {
         // a partition written anew holds both versions until the old one is released
         final long growthBytes = pendingBytes + bytes + applyBytes;
         final long admitted = admittedBytes.get();
-        final long usedBytes = admitted + walkedBytes;
+        final long measuredBytes = walkedBytes;
+        if (measuredBytes == Long.MIN_VALUE) {
+            walkWanted = true;
+            LockSupport.unpark(walker);
+            throw new CdbException("refuse write, storage usage is unknown [table=" + table + ", limitBytes="
+                    + limitBytes + ']', -1);
+        }
+        final long usedBytes = admitted + measuredBytes;
         if (usedBytes + growthBytes > limitBytes) {
             // the measure may be stale and high (a drop, a delete or a checkpoint freed space since): the walker
             // measures again at once, so a retry counts what was freed
@@ -242,47 +254,79 @@ final class StorageBudget {
         final Set<Path> tableDirs = new HashSet<>();
         final List<StorageUsage.Table> tables = new ArrayList<>();
         long total = 0L;
+        boolean complete = true;
         for (final TableState state : states) {
             final TableState.Snapshot snapshot = state.current();
             if (snapshot == null) {
                 continue;
             }
             tableDirs.add(state.dir);
-            final StorageUsage.Table usage = walkTable(state.dir, snapshot, seen);
-            tables.add(new StorageUsage.Table(snapshot.def().name(), usage.dataBytes(), usage.versionBytes(),
-                    usage.logBytes()));
+            final Set<String> named = new HashSet<>();
+            for (final Version version : snapshot.orderedVersions()) {
+                named.add(version.folder);
+            }
+            final StorageUsage.Table usage = walkTable(state.dir, named, snapshot.def().name(), null, seen);
+            tables.add(usage);
             total += usage.totalBytes();
+        }
+        for (final Store.DegradedTable table : degraded) {
+            tableDirs.add(table.dir());
+            try {
+                if (table.checkpointed() == null) {
+                    // The disk usage is measurable even when the checkpoint cannot classify its files.
+                    total += treeBytes(table.dir(), seen, true);
+                    tables.add(unknownTableUsage(table));
+                } else {
+                    final StorageUsage.Table usage = walkTable(table.dir(), table.checkpointed(), table.def().name(),
+                            table.reason(), seen);
+                    tables.add(usage);
+                    total += usage.totalBytes();
+                }
+            } catch (final CdbException | DirectoryIteratorException e) {
+                if (!(e.getCause() instanceof IOException)) {
+                    throw e;
+                }
+                complete = false;
+                tables.add(unknownTableUsage(table));
+            }
         }
         // the rest of the root: its lock, and the folders of dropped tables not yet deleted
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(root)) {
             for (final Path entry : entries) {
                 if (!tableDirs.contains(entry)) {
-                    total += treeBytes(entry, seen);
+                    total += treeBytes(entry, seen, false);
                 }
             }
         } catch (final IOException e) {
             throw new CdbException("cannot measure data root [root=" + root + ']', e);
         }
         tables.sort(Comparator.comparing(StorageUsage.Table::table));
-        walkedBytes = total;
-        admittedBytes.addAndGet(-admittedBefore);
-        return new StorageUsage(List.copyOf(tables), total, limitBytes, usableBytes.getAsLong());
+        final long measured = complete ? total : Long.MIN_VALUE;
+        walkedBytes = measured;
+        if (complete) {
+            admittedBytes.addAndGet(-admittedBefore);
+        }
+        return new StorageUsage(List.copyOf(tables), measured, limitBytes, usableBytes.getAsLong());
+    }
+
+    private static StorageUsage.Table unknownTableUsage(final Store.DegradedTable table) {
+        return new StorageUsage.Table(table.def().name(), Long.MIN_VALUE, Long.MIN_VALUE, Long.MIN_VALUE,
+                table.reason());
     }
 
     // a table's files: the folders its snapshot names first, so a file they share with an older version counts there
-    private StorageUsage.Table walkTable(final Path dir, final TableState.Snapshot snapshot, final Set<Object> seen) {
-        final Set<String> named = new HashSet<>();
-        for (final Version v : snapshot.partitions()) {
-            named.add(v.folder);
-        }
-        for (final Version v : snapshot.detached()) {
-            named.add(v.folder);
-        }
+    private StorageUsage.Table walkTable(
+            final Path dir,
+            final Set<String> named,
+            final String table,
+            final String error,
+            final Set<Object> seen
+    ) {
         long data = 0L;
         long versions = 0L;
         long log = 0L;
         for (final String folder : named) {
-            data += treeBytes(dir.resolve(folder), seen);
+            data += treeBytes(dir.resolve(folder), seen, error != null);
         }
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(dir)) {
             for (final Path entry : entries) {
@@ -290,7 +334,7 @@ final class StorageBudget {
                 if (named.contains(name)) {
                     continue;
                 }
-                final long bytes = treeBytes(entry, seen);
+                final long bytes = treeBytes(entry, seen, error != null);
                 if (WAL.equals(name)) {
                     log += bytes;
                 } else if (Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)) {
@@ -304,12 +348,11 @@ final class StorageBudget {
         } catch (final IOException e) {
             throw new CdbException("cannot measure table folder [dir=" + dir + ']', e);
         }
-        return new StorageUsage.Table(snapshot.def().name(), data, versions, log);
+        return new StorageUsage.Table(table, data, versions, log, error);
     }
 
-    // the bytes of the files under path, each file key once; what vanishes while walked, or may not be read, counts
-    // nothing
-    private long treeBytes(final Path path, final Set<Object> seen) {
+    // Unreadable files outside degraded tables count nothing, including special directories such as lost+found.
+    private long treeBytes(final Path path, final Set<Object> seen, final boolean degradedTable) {
         if (stopped) {
             // a close ends the walk in flight: what it counted is not kept
             throw new CdbException("refuse to measure a closed store [root=" + root + ']', -1);
@@ -317,9 +360,10 @@ final class StorageBudget {
         final BasicFileAttributes attributes;
         try {
             attributes = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-        } catch (final NoSuchFileException | AccessDeniedException _) {
-            return 0L;
         } catch (final IOException e) {
+            if (e instanceof NoSuchFileException || !degradedTable && e instanceof AccessDeniedException) {
+                return 0L;
+            }
             throw new CdbException("cannot measure file [path=" + path + ']', e);
         }
         if (!attributes.isDirectory()) {
@@ -329,13 +373,12 @@ final class StorageBudget {
         long bytes = 0L;
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(path)) {
             for (final Path entry : entries) {
-                bytes += treeBytes(entry, seen);
+                bytes += treeBytes(entry, seen, degradedTable);
             }
-        } catch (final NoSuchFileException | AccessDeniedException _) {
-            // gone while walked, or a folder this process may not read (a mount point's lost+found): not counted
-            return bytes;
         } catch (final IOException e) {
-            throw new CdbException("cannot measure folder [dir=" + path + ']', e);
+            if (!(e instanceof NoSuchFileException || !degradedTable && e instanceof AccessDeniedException)) {
+                throw new CdbException("cannot measure folder [dir=" + path + ']', e);
+            }
         }
         return bytes;
     }

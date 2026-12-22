@@ -101,7 +101,7 @@ final class TableState {
     private Snapshot named;
     // written by the checkpoint thread after the move, under applyLock or during single-threaded recovery. Writers
     // read it to decide whether to undo. Version release reads it to keep the new folders if checkpointing stops
-    // before named or doubted records them. In that case the table is poisoned until reopen.
+    // before named or doubted records them. Startup uses it to account for the visible checkpoint after replay fails.
     private volatile Snapshot replaced;
     // guarded by lock: the snapshots whose _txn was moved into place without its folder force holding since named's,
     // so any of them or named may come back after a power cut; their folders are kept as named's until one holds
@@ -591,6 +591,12 @@ final class TableState {
         } finally {
             lock.unlock();
         }
+    }
+
+    /** The snapshot the visible {@code _txn} names, even if its rename could not be forced. */
+    Snapshot visibleCheckpoint() {
+        final Snapshot moved = replaced;
+        return moved == null ? checkpointed() : moved;
     }
 
     /**

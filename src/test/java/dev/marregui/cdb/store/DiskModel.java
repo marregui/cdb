@@ -1,7 +1,9 @@
 package dev.marregui.cdb.store;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -65,7 +67,10 @@ final class DiskModel implements StoreFiles.Recorder {
     private final FolderNode top = new FolderNode();
     private Predicate<Path> failForce = _ -> false;
     private Predicate<Path> failFolderForce = _ -> false;
+    private Predicate<Path> failDelete = _ -> false;
     private Consumer<Path> afterMove = _ -> {};
+    private Path watchedForceFile;
+    private FileChannel watchedForceChannel;
 
     /// A strict model of `root`, an existing empty folder.
     DiskModel(final Path root) {
@@ -157,11 +162,36 @@ final class DiskModel implements StoreFiles.Recorder {
         afterMove = action;
     }
 
+    /// Observes the channel an owner will keep for forcing a file.
+    synchronized void watchForceOpen(final Path path) {
+        watchedForceFile = path;
+        watchedForceChannel = null;
+    }
+
+    /// The observed channel, or null until its owner opens it.
+    synchronized FileChannel watchedForceChannel() {
+        return watchedForceChannel;
+    }
+
+    @Override
+    public synchronized void openedForForce(final Path path, final FileChannel channel) {
+        if (path.equals(watchedForceFile)) {
+            watchedForceChannel = channel;
+        }
+    }
+
     @Override
     public synchronized void deleted(final Path path) {
         final Path relative = relative(path);
         if (relative != null) {
             record(new Deleted(relative));
+        }
+    }
+
+    @Override
+    public synchronized void deleting(final Path path) {
+        if (failDelete.test(path)) {
+            throw new UncheckedIOException(new IOException("refuse delete in a power-cut test [path=" + path + ']'));
         }
     }
 
@@ -174,6 +204,11 @@ final class DiskModel implements StoreFiles.Recorder {
     /// Like [#failForce], but for making a folder's entries durable.
     synchronized void failFolderForce(final Predicate<Path> folders) {
         failFolderForce = folders;
+    }
+
+    /// Like [#failForce], but for removing a file or folder.
+    synchronized void failDelete(final Predicate<Path> paths) {
+        failDelete = paths;
     }
 
     /// A strict model of `root` whose durable state is `image`, once written there: what a reboot after a power cut

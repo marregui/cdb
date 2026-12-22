@@ -630,6 +630,15 @@ After a crash, cdb opens each table at its last checkpoint, replays the records 
 If the crash cut the last record in half, cdb discards that half. Such a record belongs to a commit that never got
 its answer.
 
+If cdb identifies a table but cannot read or force its checkpoint, trim its uncommitted rows or recover its
+write-ahead log at startup, cdb opens the other tables and logs the failed table and cause. The failed table is
+degraded until the next open. Reads and writes report its name and the recovery error. The name stays reserved, and a whole-store
+backup reports the same failure.
+Inspect the cause in `SHOW STORAGE`. Once the fault is cleared, reopen the store to recover its acknowledged
+writes from the checkpoint and log.
+If cdb cannot establish the catalog because a directory is inaccessible, it refuses to open the store before
+recovering any tables.
+
 > **Learn: the write-ahead log.** Writing a row into sorted column files touches several files, and a crash halfway
 > leaves a mess. So a database first writes down what it is about to do, in a file it only ever appends to. An
 > append is one write in one place, and it is quick to push to the disk. If the machine dies, the database reads
@@ -825,10 +834,10 @@ free space for them while it runs.
 `table_name`:
 
 ```text
-table_name | data_bytes | version_bytes | log_bytes | total_bytes | limit_bytes | free_bytes
-clicks     |         98 |             0 |    320039 |      320137 |  1073741824 | 214857756672
-rooms      |   10000289 |             0 |        16 |    10000305 |  1073741824 | 214857756672
-NULL       |   10000387 |             0 |    320055 |    10320442 |  1073741824 | 214857756672
+table_name | data_bytes | version_bytes | log_bytes | total_bytes | limit_bytes | free_bytes   | state     | error
+clicks     |         98 |             0 |    320039 |      320137 |  1073741824 | 214857756672 | available | NULL
+rooms      |   10000289 |             0 |        16 |    10000305 |  1073741824 | 214857756672 | available | NULL
+NULL       |   10000387 |             0 |    320055 |    10320442 |  1073741824 | 214857756672 | NULL      | NULL
 ```
 
 `data_bytes` counts the partitions the table's committed state names, attached and detached, and its own small
@@ -836,6 +845,13 @@ files. `version_bytes` counts older partition versions, kept while a query still
 checkpoint. `log_bytes` counts the table's log. Here `clicks` has its rows in its log, not yet checkpointed into
 partitions. A file that two versions share through a hard link ([§5.3](#53-partitions)) counts once, in the newer
 version. `limit_bytes` is 0 when no limit is set. The same listing is the table function `storage()`.
+For a table whose startup recovery failed, `state` is `degraded` and `error` gives the cause.
+Its disk breakdown uses the partition folders named by the visible checkpoint. If the checkpoint rename could
+not be forced, any older folders still needed after a power cut count as version bytes.
+If the checkpoint or previous definition cannot be read, cdb leaves the table's files in place. The table's byte
+counts and the root's breakdown are NULL, but the root's total still includes those files when they can be measured.
+If cdb cannot measure a degraded table, its byte counts and the root's byte totals are NULL. With a storage limit
+set, cdb refuses statements that add rows or rewrite columns until it completes a measurement.
 
 How the limit counts:
 

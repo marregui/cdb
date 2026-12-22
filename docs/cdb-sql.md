@@ -839,7 +839,7 @@ that needs no SQL: line protocol, in [cdb](cdb.md).
 | `SHOW CREATE TABLE weather` | the `CREATE TABLE` statement that rebuilds the table |
 | `SHOW PARTITIONS FROM weather` | one row per partition, attached and detached, oldest first; its columns are below |
 | `SHOW WAL`, `SHOW WAL FROM weather` | the state of each table's write log |
-| `SHOW STORAGE` | the bytes each table takes on disk, then the whole data root's, with the storage limit and the free space ([cdb guide](cdb.md#76-disk-space)) |
+| `SHOW STORAGE` | the bytes each table takes on disk, then the whole data root's, with the storage limit and free space. A table whose startup recovery failed is `degraded`, with the cause in `error` ([cdb guide](cdb.md#76-disk-space)) |
 
 `SHOW PARTITIONS` and `table_partitions` answer these columns:
 
@@ -870,7 +870,7 @@ weather     ts                   DAY
 
 | Table function | Answers |
 |---|---|
-| `tables()`, `show_tables()` | one row per table |
+| `tables()`, `show_tables()` | one row per table. In `tables()`, `table_suspended` is true if the table failed to recover at startup. Find the cause in `wal_tables()` or `SHOW STORAGE` |
 | `table_columns('weather')`, `show_columns('weather')` | the columns of a table |
 | `show_create_table('weather')` | the `CREATE TABLE` statement that rebuilds the table |
 | `table_partitions('weather')` | the rows of `SHOW PARTITIONS FROM weather` |
@@ -878,6 +878,9 @@ weather     ts                   DAY
 | `storage()` | the rows of `SHOW STORAGE` |
 | `long_sequence(n)` | the numbers 1 to `n` in a column `x` |
 | `json_each(doc)`, `json_each(doc COLUMNS(name TYPE, …))` | one row per element or member of a JSON value, its members as typed columns with `COLUMNS`, its argument a column of a table to the left, or of the row around a [subquery over one row's array](json.md#24-compute-over-the-array-of-each-row) ([JSON guide](json.md#23-turn-arrays-into-rows-and-rows-into-arrays)) |
+
+The WAL listings include tables whose recovery failed at startup. These rows have `suspended` set and report the
+cause in `errorMessage` or `last_error`, with NULL for unavailable runtime statistics.
 
 A PostgreSQL client learns a schema from `information_schema.columns`, and cdb answers it: one row per column of
 every table, with `table_catalog` (`cdb`), `table_schema` (`public`), `table_name`, `column_name`, `ordinal_position`

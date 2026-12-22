@@ -74,14 +74,15 @@ final class SymbolTable implements SymbolDictionary, AutoCloseable {
      */
     static SymbolTable open(final Path file, final long committedBytes) {
         try {
-            if (!Files.exists(file)) {
+            final long onDisk = StoreFiles.sizeIfPresent(file);
+            if (onDisk < 0L) {
                 if (committedBytes > 0L) {
                     throw lost(file, committedBytes, 0L);
                 }
                 return new SymbolTable(file, new String[INITIAL_CAPACITY], 0, 0L, false);
             }
-            if (committedBytes >= 0L && Files.size(file) > committedBytes) {
-                StoreFiles.truncate(file, committedBytes);
+            if (committedBytes >= 0L) {
+                StoreFiles.trimTail(file, onDisk, committedBytes);
             }
             String[] values = new String[INITIAL_CAPACITY];
             int count = 0;
@@ -109,8 +110,8 @@ final class SymbolTable implements SymbolDictionary, AutoCloseable {
             if (valid < committedBytes) {
                 throw lost(file, committedBytes, valid);
             }
-            if (valid < bytes) {
-                StoreFiles.truncate(file, valid);
+            if (committedBytes < 0L || valid < bytes) {
+                StoreFiles.trimTail(file, bytes, valid);
             }
             // a checkpoint records a dictionary's bytes only after forcing the folder that names it
             return new SymbolTable(file, values, count, valid, committedBytes > 0L);

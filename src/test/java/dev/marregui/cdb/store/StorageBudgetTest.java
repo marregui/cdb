@@ -8,6 +8,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.PosixFilePermission;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -31,8 +32,12 @@ import org.apache.parquet.io.LocalOutputFile;
 import org.apache.parquet.schema.MessageType;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.exec.Executor;
 import dev.marregui.cdb.plan.Plan;
@@ -43,6 +48,7 @@ import static dev.marregui.cdb.store.StoreRows.micros;
 import static dev.marregui.cdb.store.StoreRows.rows;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /// The storage budget on a store in a temporary folder: what the root takes, each file counted once though versions
 /// share it through hard links; a limit and the file system's free space refuse a statement that adds rows or rewrites
@@ -59,6 +65,56 @@ class StorageBudgetTest {
 
     @TempDir
     private Path root;
+
+    /// An unreadable degraded table keeps its diagnostic visible and its unknown size cannot bypass a storage limit.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void inaccessibleDegradedTableDoesNotHideStorageStatus(final boolean restrictPartition) throws IOException {
+        assumeTrue(Files.getFileStore(root).supportsFileAttributeView("posix"));
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE healthy (x LONG)");
+            cdb.run("CREATE TABLE damaged (x LONG)");
+            cdb.run("INSERT INTO healthy VALUES (1)");
+            cdb.run("INSERT INTO damaged VALUES (2)");
+        }
+        final Path damaged = root.resolve("damaged");
+        final Path restricted;
+        try (final Stream<Path> files = Files.list(damaged)) {
+            restricted = restrictPartition ? files.filter(Files::isDirectory).findFirst().orElseThrow() : damaged;
+        }
+        final Set<PosixFilePermission> original = Files.getPosixFilePermissions(restricted);
+        Files.setPosixFilePermissions(restricted,
+                restrictPartition ? Set.of() : Set.of(PosixFilePermission.OWNER_EXECUTE));
+        try {
+            assumeTrue(!Files.isReadable(restricted));
+            for (final long limit : new long[]{0L, PLENTY}) {
+                try (final Cdb cdb = Cdb.open(root, new StoreOptions(0L, limit))) {
+                    final CdbResult status = cdb.run(
+                            "SELECT state, error, total_bytes FROM storage() WHERE table_name = 'damaged'");
+                    assertThat(status.getText(0, 0)).isEqualTo("degraded");
+                    assertThat(status.getText(0, 1)).contains("damaged");
+                    assertThat(status.isNull(0, 2)).isTrue();
+                    assertThat(cdb.run("SELECT total_bytes FROM storage() WHERE table_name IS NULL").isNull(0, 0))
+                            .isTrue();
+                    assertThat(cdb.run("SELECT x FROM healthy WHERE x = 1").getLong(0, 0)).isEqualTo(1L);
+                    if (limit == 0L) {
+                        cdb.run("INSERT INTO healthy VALUES (3)");
+                        assertThat(cdb.run("SELECT x FROM healthy WHERE x = 3").getLong(0, 0)).isEqualTo(3L);
+                    } else {
+                        assertThatThrownBy(() -> cdb.run("INSERT INTO healthy VALUES (4)"))
+                                .isInstanceOf(CdbException.class).hasMessageContaining("storage usage is unknown");
+                    }
+                }
+            }
+        } finally {
+            Files.setPosixFilePermissions(restricted, original);
+        }
+        try (final Cdb cdb = Cdb.open(root, new StoreOptions(0L, PLENTY))) {
+            assertThat(cdb.run("SELECT x FROM damaged").getLong(0, 0)).isEqualTo(2L);
+            cdb.run("INSERT INTO healthy VALUES (4)");
+            assertThat(cdb.run("SELECT x FROM healthy WHERE x = 4").getLong(0, 0)).isEqualTo(4L);
+        }
+    }
 
     /// After an UPDATE of one day while a reader holds the version before, the table's bytes split into the versions
     /// its committed state names, the older version and the log; each file counts once, so the older version's bytes

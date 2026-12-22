@@ -179,7 +179,9 @@ final class Listings {
             new Field("log_bytes", CdbType.LONG),
             new Field("total_bytes", CdbType.LONG),
             new Field("limit_bytes", CdbType.LONG),
-            new Field("free_bytes", CdbType.LONG)
+            new Field("free_bytes", CdbType.LONG),
+            new Field("state", CdbType.VARCHAR),
+            new Field("error", CdbType.VARCHAR)
     );
 
     static final List<Field> SHOW_CREATE_TABLE = List.of(new Field("ddl", CdbType.VARCHAR));
@@ -206,28 +208,33 @@ final class Listings {
      * {@code tables()}: one row per table, in name order; {@code id} is the row's position, from 1. A table is WAL in
      * QuestDB's sense when it is partitioned; the columns of QuestDB's runtime statistics hold what QuestDB reports for
      * a table written once: 0 for the WAL, merge and replica figures, the newest row's timestamp for the last write.
+     * A degraded table lists its checkpoint definition and is suspended, with its recovery error and with no row
+     * count or write timestamps.
      */
     static Cursor tables(final Store store) {
         final PageBuilder rows = new PageBuilder(TABLES);
         long id = 0;
         for (final String name : store.tables()) {
-            final TableReader reader = readerOrNull(store, name);
-            if (reader == null) {
+            final TableDef degraded = store.degradedDefinition(name);
+            final TableReader reader = degraded == null ? readerOrNull(store, name) : null;
+            if (degraded == null && reader == null) {
                 continue;
             }
             try (reader) {
-                final TableDef def = reader.def();
+                final TableDef def = reader == null ? degraded : reader.def();
                 long minTimestamp = Vector.NULL_LONG;
                 long maxTimestamp = Vector.NULL_LONG;
-                for (final PartitionReader partition : reader.partitions()) {
-                    if (partition.rowCount() == 0) {
-                        continue;
-                    }
-                    if (minTimestamp == Vector.NULL_LONG || partition.minTimestamp() < minTimestamp) {
-                        minTimestamp = partition.minTimestamp();
-                    }
-                    if (maxTimestamp == Vector.NULL_LONG || partition.maxTimestamp() > maxTimestamp) {
-                        maxTimestamp = partition.maxTimestamp();
+                if (reader != null) {
+                    for (final PartitionReader partition : reader.partitions()) {
+                        if (partition.rowCount() == 0) {
+                            continue;
+                        }
+                        if (minTimestamp == Vector.NULL_LONG || partition.minTimestamp() < minTimestamp) {
+                            minTimestamp = partition.minTimestamp();
+                        }
+                        if (maxTimestamp == Vector.NULL_LONG || partition.maxTimestamp() > maxTimestamp) {
+                            maxTimestamp = partition.maxTimestamp();
+                        }
                     }
                 }
                 final boolean wal = isWal(def);
@@ -243,9 +250,9 @@ final class Listings {
                 rows.text(9, wal ? def.name() + '~' + id : def.name());
                 rows.integer(10, MAX_UNCOMMITTED_ROWS);
                 rows.integer(11, O3_MAX_LAG_MICROS);
-                rows.bool(12, false);
+                rows.bool(12, degraded != null);
                 rows.text(13, "T");
-                rows.integer(14, reader.rowCount());
+                rows.integer(14, reader == null ? Vector.NULL_LONG : reader.rowCount());
                 // QuestDB tracks no lower bound for a table it writes without WAL (its own qdb_server).
                 rows.integer(15, wal ? def.timestampMicros(minTimestamp) : Vector.NULL_LONG);
                 rows.integer(16, def.timestampMicros(maxTimestamp));
@@ -321,28 +328,45 @@ final class Listings {
      * {@code SHOW STORAGE}: one row per table in name order, then one row for the whole root with a NULL
      * {@code table_name}, its {@code data_bytes} holding the files outside the tables too (the root's lock, dropped
      * tables' folders not yet deleted). Every row carries the store's limit (0 for none) and the file system's free
-     * space. Walks the root: every file counted once, so a column file two versions share counts in the newer only.
+     * space. A table row shows whether startup recovery succeeded, with the cause when it failed. Walks the root:
+     * every file counted once, so a column file two versions share counts in the newer only.
      */
     static Cursor storage(final Store store) {
         final StorageUsage usage = store.storageUsage();
         final PageBuilder rows = new PageBuilder(STORAGE);
-        long data = 0L;
         long versions = 0L;
         long log = 0L;
+        boolean classified = true;
         for (final StorageUsage.Table table : usage.tables()) {
             storageRow(rows, table.table(), table.dataBytes(), table.versionBytes(), table.logBytes(),
-                    table.totalBytes(), usage);
-            data += table.dataBytes();
-            versions += table.versionBytes();
-            log += table.logBytes();
+                    table.totalBytes(), table.error(), usage);
+            if (table.totalBytes() != Vector.NULL_LONG) {
+                versions += table.versionBytes();
+                log += table.logBytes();
+            } else {
+                classified = false;
+            }
         }
         // what the tables do not hold is the root's own: counted as data
-        storageRow(rows, null, usage.totalBytes() - versions - log, versions, log, usage.totalBytes(), usage);
+        final long total = usage.totalBytes();
+        if (!classified || total == Vector.NULL_LONG) {
+            storageRow(rows, null, Vector.NULL_LONG, Vector.NULL_LONG, Vector.NULL_LONG, total, null, usage);
+        } else {
+            storageRow(rows, null, total - versions - log, versions, log, total, null, usage);
+        }
         return new PagesCursor(STORAGE, rows.finish());
     }
 
-    private static void storageRow(final PageBuilder rows, final String table, final long data, final long versions,
-            final long log, final long total, final StorageUsage usage) {
+    private static void storageRow(
+            final PageBuilder rows,
+            final String table,
+            final long data,
+            final long versions,
+            final long log,
+            final long total,
+            final String error,
+            final StorageUsage usage
+    ) {
         rows.text(0, table);
         rows.integer(1, data);
         rows.integer(2, versions);
@@ -350,6 +374,8 @@ final class Listings {
         rows.integer(4, total);
         rows.integer(5, usage.limitBytes());
         rows.integer(6, usage.freeBytes());
+        rows.text(7, table == null ? null : error == null ? "available" : "degraded");
+        rows.text(8, error);
         rows.endRow();
     }
 
@@ -385,7 +411,11 @@ final class Listings {
      * case). No reader of the table is opened.
      */
     static Cursor showWal(final Store store, final String table) {
-        final String name = table == null ? null : existing(store, table).name();
+        final TableDef def = table == null ? null : store.walDefinition(table);
+        if (table != null && def == null) {
+            throw new CdbException("table does not exist [table=" + table + "]", -1);
+        }
+        final String name = def == null ? null : def.name();
         final PageBuilder rows = new PageBuilder(SHOW_WAL);
         for (final WalStatus status : store.walStatus()) {
             if (name != null && !name.equals(status.table())) {
@@ -437,12 +467,13 @@ final class Listings {
     static Cursor informationSchemaColumns(final Store store) {
         final PageBuilder rows = new PageBuilder(INFORMATION_SCHEMA_COLUMNS);
         for (final String name : store.tables()) {
-            final TableReader reader = readerOrNull(store, name);
-            if (reader == null) {
+            final TableDef degraded = store.degradedDefinition(name);
+            final TableReader reader = degraded == null ? readerOrNull(store, name) : null;
+            if (degraded == null && reader == null) {
                 continue;
             }
             try (reader) {
-                final TableDef def = reader.def();
+                final TableDef def = reader == null ? degraded : reader.def();
                 final List<ColumnDef> columns = def.columns();
                 for (int i = 0; i < columns.size(); i++) {
                     final ColumnDef column = columns.get(i);

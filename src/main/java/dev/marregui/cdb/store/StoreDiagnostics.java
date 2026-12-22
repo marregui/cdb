@@ -36,6 +36,18 @@ final class StoreDiagnostics {
         return escaped.toString();
     }
 
+    /** A printable description of the failure and the distinct causes below it. */
+    static String cause(final Throwable failure) {
+        final Map<Throwable, Boolean> seen = new IdentityHashMap<>();
+        final StringBuilder reason = new StringBuilder(printable(failure.toString()));
+        seen.put(failure, true);
+        for (Throwable cause = failure.getCause(); cause != null && seen.put(cause, true) == null;
+             cause = cause.getCause()) {
+            reason.append("; ").append(printable(cause.toString()));
+        }
+        return reason.toString();
+    }
+
     private static Throwable printableTrace(final Throwable source, final Map<Throwable, Throwable> seen) {
         final Throwable existing = seen.get(source);
         if (existing != null) {

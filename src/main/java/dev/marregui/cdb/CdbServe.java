@@ -193,8 +193,12 @@ public final class CdbServe {
         if (!absentOrEmpty(to)) {
             throw new CdbException("refuse to restore into a data root that is not empty [root=" + to + ']', -1);
         }
-        try (Store store = Store.open(from)) {
+        try (final Store store = Store.open(from)) {
             final List<String> tables = store.tables();
+            for (final String table : tables) {
+                // A degraded table can be listed but cannot be copied. Validate before touching the destination.
+                store.def(table);
+            }
             try {
                 // the copy is renamed to the root, which must not exist then; a root filled meanwhile stays, refused
                 if (Files.isDirectory(to, LinkOption.NOFOLLOW_LINKS)) {

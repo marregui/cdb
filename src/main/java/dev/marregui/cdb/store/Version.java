@@ -223,18 +223,14 @@ final class Version implements PartitionReader {
                     final Path i = dir.resolve(column.name() + ".i");
                     final long indexSize = Files.size(i);
                     mapped += indexSize;
-                    checkCommitted(i, indexSize, rowCount * Long.BYTES);
+                    final long committedBytes = TableFiles.fixedBytes(column.type(), rowCount);
+                    checkCommitted(i, indexSize, committedBytes);
                     indexFiles[c] = i;
                     dataLength[c] = rowCount == 0L
                             ? 0L
-                            : decodeEnd(StoreFiles.readLong(i, (rowCount - 1L) * Long.BYTES));
+                            : decodeEnd(StoreFiles.readLong(i, committedBytes - Long.BYTES));
                 } else {
-                    dataLength[c] = switch (column.type()) {
-                        case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE -> rowCount * Long.BYTES;
-                        case BOOLEAN -> rowCount;
-                        case SYMBOL -> rowCount * Integer.BYTES;
-                        case VARCHAR, JSON -> throw new IllegalStateException("unreachable");
-                    };
+                    dataLength[c] = TableFiles.fixedBytes(column.type(), rowCount);
                 }
                 checkCommitted(d, dataSize, dataLength[c]);
             }
@@ -255,7 +251,7 @@ final class Version implements PartitionReader {
             final long max;
             if (ts >= 0 && dataFiles[ts] != null && rowCount > 0L) {
                 min = StoreFiles.readLong(dataFiles[ts], 0L);
-                max = StoreFiles.readLong(dataFiles[ts], (rowCount - 1L) * Long.BYTES);
+                max = StoreFiles.readLong(dataFiles[ts], dataLength[ts] - Long.BYTES);
             } else {
                 min = Long.MIN_VALUE;
                 max = Long.MIN_VALUE;

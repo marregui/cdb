@@ -131,7 +131,7 @@ public final class Cdb implements AutoCloseable {
      * and describes as no columns. Describe never runs the statement.
      */
     public CdbResult describe(final String sql) {
-        return CdbResult.described(Planner.describe(Parser.parse(sql), store::def, nowMicros()));
+        return CdbResult.described(Planner.describe(Parser.parse(sql), store.plannedDefs(), nowMicros()));
     }
 
     /**
@@ -143,7 +143,7 @@ public final class Cdb implements AutoCloseable {
         final long now = nowMicros();
         final Ast.Statement statement = Parser.parse(sql);
         final Ast.Statement explained = statement instanceof Ast.Explain ? statement : new Ast.Explain(statement, 0);
-        final Plan plan = Planner.plan(explained, store::def, now);
+        final Plan plan = Planner.plan(explained, store.plannedDefs(), now);
         return Executor.explain(plan instanceof Plan.Explain(final Plan inner, final List<Field> _) ? inner : plan,
                 store, now);
     }
