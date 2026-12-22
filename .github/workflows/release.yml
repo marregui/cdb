@@ -1,5 +1,6 @@
 # A tag v<version> builds the jar with that version in its manifest and attaches it, with its SHA-256, to the tag's
-# release; the full tests run in ci.yml on the same commit.
+# release; the full tests run in ci.yml on the same commit. The release's text is docs/releases/<tag>.md: a tag whose
+# commit lacks that file fails before anything is built.
 name: release
 on:
   push:
@@ -12,6 +13,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - run: test -s "docs/releases/$GITHUB_REF_NAME.md"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -23,4 +25,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: >-
           gh release create "$GITHUB_REF_NAME" "build/libs/cdb-${GITHUB_REF_NAME#v}.jar" build/libs/SHA256SUMS
-          --title "cdb ${GITHUB_REF_NAME#v}" --notes "cdb ${GITHUB_REF_NAME#v}"
+          --title "cdb ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/$GITHUB_REF_NAME.md"

@@ -37,7 +37,7 @@ Both jars carry `Implementation-Version` in the manifest. `SELECT version()` rea
 | Workflow | When | What |
 |---|---|---|
 | `.github/workflows/ci.yml` | a push to `main`, a pull request | `./gradlew build` on Ubuntu and macOS, Temurin 25; on Ubuntu, job `example` runs the [analytics example](../examples/analytics/README.md) as written (`smoke.sh`, Docker, Node 22, Grafana), whose first step builds the commit's image from the [Dockerfile](../Dockerfile) |
-| `.github/workflows/release.yml` | a tag `v<version>` | `./gradlew shadowJar -Pversion=<version>`, then a GitHub release with the runnable `cdb-<version>.jar` and its `SHA256SUMS` |
+| `.github/workflows/release.yml` | a tag `v<version>` | `./gradlew shadowJar -Pversion=<version>`, then a GitHub release with the runnable `cdb-<version>.jar`, its `SHA256SUMS` and the text of `docs/releases/v<version>.md` |
 
 After a failed build, CI prints the seed pairs recorded by `DestructiveHttpTest` and `DestructiveStressTest`.
 To replay a pair, set `CDB_DESTRUCTIVE_SEED0` and `CDB_DESTRUCTIVE_SEED1` to its values and run
@@ -46,6 +46,12 @@ When a write fails with `cannot commit`, the error names the table, transaction 
 includes the exception.
 
 A release is a tag on a `main` commit whose CI is green: `git tag v<version> && git push origin v<version>`.
+
+The commit must hold the release's notes, `docs/releases/v<version>.md`. Without them the workflow fails before it
+builds. Write them for a reader who runs cdb: what the release brings, an example per feature, what changes on
+upgrade and how to get the jar. Run every example against the candidate jar and paste what it printed. Keep each
+paragraph on one line, as GitHub shows every line break of a release's text. To correct published notes, change the
+file and run `gh release edit v<version> --notes-file docs/releases/v<version>.md`.
 
 After a release, add its data root to the compatibility fixtures: append the version to `RELEASES` in
 `tools/compat/make-fixtures.sh` and run `tools/compat/make-fixtures.sh <version>` (it needs `gh` signed in). It writes
