@@ -8,7 +8,7 @@ set -m
 
 case "$#" in
     0)
-        version=1.9.0
+        version=1.10.0
         build_label="v$version"
         timestamp_type=TIMESTAMP
         first='2026-01-01T00:00:00.123456Z'
