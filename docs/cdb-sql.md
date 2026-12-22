@@ -542,8 +542,9 @@ columns, not expressions. A query cannot mix window functions with plain aggrega
 ## 10. Time: SAMPLE BY, LATEST ON and time functions
 
 Data with a timestamp has two questions of its own: "how did it change over time?" and "what is the state now?".
-cdb uses `SAMPLE BY` for the first question and `LATEST ON` for the second. Both need a designated timestamp
-([section 11.1](#111-create-table)).
+cdb uses `SAMPLE BY` for the first question and `LATEST ON` for the second. `SAMPLE BY` needs a designated
+timestamp ([section 11.1](#111-create-table)). `LATEST ON` takes a `TIMESTAMP` or `TIMESTAMP_NS` column.
+To use a timestamp exposed by `json_each(... COLUMNS(...))`, select it in a subquery first.
 
 ### 10.1 SAMPLE BY: one row per stretch of time
 
@@ -669,6 +670,8 @@ one hour later.
 ## 11. Make and change tables
 
 ### 11.1 CREATE TABLE
+
+This is the table definition from [section 1](#1-the-example-two-days-of-weather).
 
 ```sql
 CREATE TABLE weather (
@@ -817,13 +820,16 @@ The rules that save you from surprises:
 
 - **Types must fit.** A `LONG` goes into a `DOUBLE` column. A text does not go into a number column:
   `cannot insert value of other type [column=temp, type=VARCHAR, target=DOUBLE]`.
-- **A timestamp** is a text such as `'2026-06-03T06:00:00Z'`, a `LONG` of microseconds, or `now()`.
+- **A timestamp** can be ISO text such as `'2026-06-03T06:00:00Z'` or a value from `now()`. A numeric timestamp
+  uses the target column's unit, microseconds for `TIMESTAMP` and nanoseconds for `TIMESTAMP_NS`.
 - **`UPDATE` cannot move a row in time**, nor change a `DEDUP` key. It sets each column once.
 - **No `WHERE` means every row.** `DELETE FROM lab` empties the table.
 - **Mind `NULL` in `DELETE`.** `DELETE FROM lab WHERE temp != 31.0` also removes the row whose `temp` is `NULL`
   ([section 4.2](#42-null-the-missing-value)).
-- **Each statement is one transaction.** It happens whole or not at all. A query that started earlier still sees
-  the table as it stood.
+- **Each statement publishes one snapshot.** A query that started earlier still sees the table as it stood.
+  If a checkpoint rename succeeds but the directory force fails, `commit in doubt` can report a change that
+  is already visible. After a power loss, either checkpoint may survive. Check the state before retrying.
+  See [write durability](cdb.md#6-how-a-write-becomes-durable).
 
 To remove a whole day, `DROP PARTITION` is cheaper than `DELETE`. For high-volume writes, cdb has a second door
 that needs no SQL: line protocol, in [cdb](cdb.md).
@@ -962,7 +968,7 @@ is in [cdb §7.4](cdb.md#74-backup).
 | `TRUNCATE TABLE` | the attached rows removed |
 | `INSERT` | the rows written |
 | `UPDATE`, `DELETE` | the rows changed or removed |
-| `SHOW TABLES` \| `COLUMNS` \| `CREATE TABLE` \| `PARTITIONS` \| `WAL` | rows |
+| `SHOW TABLES` \| `COLUMNS` \| `CREATE TABLE` \| `PARTITIONS` \| `WAL` \| `STORAGE` | rows |
 | `BACKUP [DATABASE] TO 'folder'` | the tables copied |
 | `EXPLAIN <statement>` | one `QUERY PLAN` row per line of the plan; the statement does not run |
 
@@ -970,6 +976,10 @@ The embedded API answers each count above. HTTP answers the same counts as `{"dm
 exception: `CREATE TABLE` answers `{"ddl":"OK"}`. On the PostgreSQL wire only `INSERT`, `UPDATE` and `DELETE`
 carry their count in the command tag. `CREATE`, `ALTER`, `DROP` and `TRUNCATE` answer a tag such as `ALTER TABLE`,
 and `BACKUP` answers the tag `BACKUP` alone.
+
+For prepared statements, PostgreSQL Describe reports parameterized cast result types, one text column for
+`EXPLAIN` and no result columns for writes. Execute evaluates the bound values and can reject them even if
+Describe succeeded. See [the PostgreSQL wire guide](cdb.md#33-the-postgresql-wire).
 
 Each request takes one statement. The PostgreSQL wire splits a simple query on `;` first. The PostgreSQL wire also
 answers a few statements itself, before cdb's SQL sees them, so they work only there: `SELECT version()` answers
@@ -1000,7 +1010,7 @@ select_tail    ::= [ "WHERE" expr ]
                    [ "SAMPLE" "BY" integer unit [ "FILL" "(" fill { "," fill } ")" ]
                                          [ "ALIGN" "TO" "CALENDAR" ] ]  -- ALIGN TO FIRST OBSERVATION is refused
                    [ "GROUP BY" expr { "," expr } ] [ "HAVING" expr ]
-unit           ::= "U" | "T" | "s" | "m" | "h" | "d" | "M" | "y"   -- case-sensitive
+unit           ::= "n" | "U" | "T" | "s" | "m" | "h" | "d" | "M" | "y"   -- case-sensitive, n requires TIMESTAMP_NS
 fill           ::= word | [ "-" ] number                            -- NONE, NULL, PREV, LINEAR or a constant
 from           ::= from_item { join_kind from_item [ "ON" expr ] -- ON required except for CROSS
                              | "ASOF" "JOIN" from_item [ "ON" asof_keys ] [ tolerance ] }
@@ -1042,7 +1052,7 @@ insert         ::= "INSERT" "INTO" name [ "(" name { "," name } ")" ]
 update         ::= "UPDATE" name "SET" name "=" expr { "," name "=" expr } [ "WHERE" expr ]
 delete         ::= "DELETE" "FROM" name [ "WHERE" expr ]
 show           ::= "SHOW" ( "TABLES" | "COLUMNS" "FROM" name | "CREATE" "TABLE" name | "PARTITIONS" "FROM" name
-                          | "WAL" [ "FROM" name ] )
+                          | "WAL" [ "FROM" name ] | "STORAGE" )
 
 expr           ::= and_expr { "OR" and_expr }
 and_expr       ::= not_expr { "AND" not_expr }
@@ -1114,7 +1124,7 @@ A statement that parses can still be refused later: for an unknown table, column
 | `INT`, `INTEGER`, `SHORT`, `BYTE`, `INT8`, `INT4`, `INT2` | `LONG` |
 | `FLOAT`, `FLOAT8`, `FLOAT4`, `REAL`, `DOUBLE PRECISION` | `DOUBLE` |
 | `BOOL` | `BOOLEAN` |
-| `DATE` | `TIMESTAMP` |
+| `DATE`, `TIMESTAMPTZ` | `TIMESTAMP` |
 | `STRING`, `CHAR` | `VARCHAR` |
 | any other type, such as `UUID` | refused: `cannot map unsupported type [type=UUID]` |
 
@@ -1181,7 +1191,8 @@ See [write a document in SQL](json.md#11-sql) for scalar literals and examples.
 | `replace(s, old, new)` | every `old` swapped for `new` | `replace('aaa', 'a', 'bb')`: `bbbbbb` |
 | `split_part(s, sep, n)` | part `n` of `s` cut at every `sep`, counted from 1, or from the end with `-1`, `-2`, …; an empty text past either end; `0` fails | `split_part('plant/line4/rpm', '/', -1)`: `rpm` |
 | `concat(a, b, …)` | all arguments as one text, of any type | `concat('x', 1, 2.5, true)`: `x12.5true` |
-| `json_extract(j, path)` | the value at `path` as `VARCHAR`, decoded for strings and as JSON text for other values. Returns `NULL` for JSON `null`, a missing path, or malformed input encountered before it has read the value | `json_extract('{"a":{"b":[1,"x"]}}', '.a.b[1]')`: `x` |
+| `json_extract(j, path)` | the value at `path` as `VARCHAR`, decoded for strings and as JSON text for other values. Returns SQL `NULL` for JSON `null`, a missing path, or input text that is not one complete valid JSON document | `json_extract('{"a":{"b":[1,"x"]}}', '.a.b[1]')`: `x` |
+| `json_scalar(x)` | converts a SQL value to JSON, quoting SQL text and preserving SQL `NULL` | `json_scalar('true')`: the JSON string `"true"` |
 | `json_extract_json(j, path)` | the value at `path` as JSON | `json_extract_json({"a":[1,2]}, '.a')`: `[1,2]` |
 | `json_object(k, v, …)`, `json_array(v, …)` | a JSON object or array from SQL values | `json_object('rpm', 1800)`: `{"rpm":1800}` |
 | `json_object(k, v, … ABSENT ON NULL)` | the same without the members whose value is `NULL` | `json_object('a', 1, 'b', NULL ABSENT ON NULL)`: `{"a":1}` |

@@ -36,6 +36,9 @@ Commits of 200,000 rows are written directly, without the log. On the same volum
   with its healthy tables. It refuses access to the failed table and reports its name and recovery error at startup
   and in `SHOW STORAGE`. Its checkpoint and log retain the acknowledged writes. After freeing space, reopen the
   store to make the table available again.
+- When cdb cannot measure a degraded table's files, `SHOW STORAGE` reports SQL `NULL` for unknown byte totals.
+  With a storage limit configured, cdb refuses growth writes across the data root while its usage is unknown.
+  Restore access to the files and reopen the store to recover the table.
 - Measuring reads every file's size: 100 ms for 10,000 files on a laptop's SSD (macOS, APFS). It runs on its own
   thread, only when a limit is set; `SHOW STORAGE` measures on the caller's thread.
 - A late row into a large partition is refused when the free space cannot hold a second copy of that partition. The first review's

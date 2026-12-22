@@ -231,7 +231,8 @@ Both are `false`. The same query without the `?` fails at `engine`.
 `(x.rpm >= 1700) = true` to compare a grouped test to a boolean. A number so large or so precise that writing it out
 takes more than 1,000 digits still compares exactly, and arithmetic on it is refused.
 
-Over the PostgreSQL wire a value in a comparison can be a bound parameter, as in `x => x = ?`. SQL `NULL` and
+In PostgreSQL extended query mode, bind a comparison value as in `x => x = $1`. In a JDBC `PreparedStatement`,
+write `x => x = ?`. SQL `NULL` and
 numeric `NaN` bindings give unknown. `(null)` has the same meaning when written directly. Bare `null` matches
 JSON null.
 

@@ -265,13 +265,22 @@ rooms,room=kitchen temperature=22 1795122400'
 | Parameter | Meaning |
 |---|---|
 | `precision` | the unit of the trailing time: `n` nanoseconds (the default), `u` microseconds, `ms`, `s` |
-| `durable=true` | answer only when the rows are on the disk |
+| `durable=true` | wait for the rows to reach disk before returning success |
 | `create=false` | refuse, with 404 and no row written, a body with a row for a table that does not exist, rather than make the table by day with no TTL; a writer whose table has its own DDL makes it and sends the body again |
 
 A table that cdb creates this way gets a time column named `timestamp` and `PARTITION BY DAY`. An explicit
 `precision=n` gives each new table in the request a `TIMESTAMP_NS` designation. With no explicit precision or
 with another unit, cdb creates a `TIMESTAMP` designation. For an existing table, cdb converts the trailing time
 to the unit of its designated column.
+
+For a durable write, `503` with `wrote rows, not yet durable` means the rows have committed and the durability
+wait expired or was interrupted. The rows may still be waiting for the applier. A `500` with `commit in doubt`
+means a durability operation failed. The error gives the cause, which might be a log force failure or a
+directory force failure after checkpoint replacement.
+
+Check the outcome with a fresh read before retrying. Deduplication prevents duplicates only if the retry
+supplies the same values for every deduplication key, including an explicit timestamp. A `503` that refuses
+the body budget occurs before the body is admitted.
 For both timestamp types, cdb returns HTTP `400` if a line gives a trailing time and a field named after the
 designated column. Without a trailing time, a field of the designated type (`t` for `TIMESTAMP`, `n` for
 `TIMESTAMP_NS`) supplies the row time. A field of another type with that name is refused. When the line supplies
@@ -304,7 +313,9 @@ cdb implements PostgreSQL's wire protocol 3.0 for clients such as `psql` and pgj
 | host, port | the `--bind` address and the `--pg-port` you started cdb with |
 | user, database | any name; cdb ignores both |
 | password | the owner secret or the read-only secret |
-| SSL | not offered; the client must allow a plain connection |
+| TLS | configured with `--tls-dir`. When an identity is loaded, cdb requires TLS for normal startup |
+
+Without a TLS identity, connect in plaintext:
 
 ```sh
 PGPASSWORD=$SECRET psql "host=127.0.0.1 port=8812 user=admin dbname=cdb sslmode=disable"
@@ -328,8 +339,8 @@ cdb reports two versions. At startup it sends `server_version` `11.3`, which `SH
 product version, such as pgjdbc's `getDatabaseProductVersion()`, also return. `SELECT version()` answers
 `PostgreSQL 12.3, compiled by cdb <version>, 64-bit`.
 
-The password travels as plain text, like everything else on this door. Beyond your own machine, carry the
-connection inside a tunnel you trust, such as SSH.
+For TLS, configure certificate trust and use `verify-full` as shown in [§4.1](#41-tls). On a plaintext connection,
+the password travels in plain text. Use a trusted tunnel, such as SSH, for plaintext beyond your own machine.
 
 A session has two settings of its own:
 
@@ -359,6 +370,9 @@ Parameter `n` takes the place of `$n` as a literal of its JSON kind:
 | `true`, `false` | `BOOLEAN` |
 | `null` | SQL `NULL` |
 | an object or an array | its text cast to `JSON` |
+
+SQL binding refuses comparisons between JSON and either timestamp type, including JSON supplied as a parameter.
+To pass an instant, bind its ISO text and cast it to the timestamp column's type.
 
 A lambda's body (`x => …`) takes no JSON value, bound or written; pass an array as the function's first argument.
 
@@ -400,7 +414,7 @@ curl -X POST http://127.0.0.1:9000/ingest/rooms -H "Authorization: Bearer $SECRE
 | `ts=<member>` | read the row's time from this member instead of `ts` |
 | `precision` | the unit of a numeric time: `ms` (the default), `s`, `u`, `n`; ignored for a `TIMESTAMP_NS` time column, which always reads nanoseconds |
 | `doc=<column>` | store each line whole in this `JSON` column; cdb makes the table and the column when missing, and the row's time is still read from its member |
-| `durable=true`, `create=false` | as for `/write` |
+| `durable=true`, `create=false` | as for [`/write`](#32-post-write-rows-in-as-line-protocol), including the outcomes of a durability wait |
 
 As with `/write`, a missing table is made with a `timestamp` column and `PARTITION BY DAY`, and a new member adds a
 column. The whole body is one commit: a malformed line, a repeated member, or a value of another type than its
@@ -616,8 +630,9 @@ does the heavy work later.
 5. Later, a background thread, the applier, moves logged commits into the column files, sorted and deduplicated.
 6. A checkpoint forces the column files, replaces `_txn`, and cuts the log short.
 
-Big changes skip the log: commits of 100,000 rows or more, definition changes, `TRUNCATE`, `DELETE`, `UPDATE` and
-`DROP PARTITION`. Each first applies the commits still in the log, then writes the table's files and checkpoints.
+Changes that skip the log include commits of 100,000 rows or more, commits whose estimated log record reaches
+16 MiB, definition changes, `TRUNCATE`, `DELETE`, `UPDATE` and `DROP PARTITION`. Each first applies the commits
+still in the log, then writes the table's files and checkpoints.
 `DETACH PARTITION`, `ATTACH PARTITION` and `DROP DETACHED PARTITION` skip the log too: each applies the commits
 still in the log, then checkpoints the table's new lists of attached and detached partitions. See
 [§7.2](#72-remove-data-yourself) for the work each statement does.
@@ -879,10 +894,11 @@ How the limit counts:
 - A commit already answered is always applied, whatever the limit and the free space.
 - The reserve covers what the estimates leave out, such as the files of a checkpoint.
 
-The disk can still fill when another program writes to it. Then a commit fails with
-`cannot commit [table=…, txn=…]`, caused by `No space left on device`, and keeps nothing it wrote. When applying the log
-fails, the table is suspended ([§8](#8-watch-it)). Nothing answered is lost: free space, then restart cdb. It
-replays the log, and it needs free space for the rows still in the log.
+The disk can still fill when another program writes to it. A commit can then fail with
+`cannot commit [table=…, txn=…, cause=…]` and the cause can include `No space left on device`. A failed log append
+refuses further writes to the table until reopen. If cdb logs that it could not cut the failed append and the
+commit is in doubt, check the recovered result before resending. If applying the log fails, the table is
+suspended ([§8](#8-watch-it)). Free space before restarting so cdb can replay and checkpoint the log.
 
 Why these checks: [a storage budget checked before each write](adr/0018-cdb-storage-budget.md).
 
@@ -920,10 +936,13 @@ Every limit refuses loudly. cdb never cuts a result short in silence.
 | Groups in memory (`GROUP BY`, `SAMPLE BY`, `LATEST ON`) | 1,000,000 | `cannot hold more groups in memory [limit=1000000]` |
 | Distinct rows in memory (`DISTINCT`) | 1,000,000 | `cannot hold more distinct rows in memory [limit=1000000]` |
 | Rows an `IN` subquery returns | 1,000,000 | `cannot run an IN subquery past its rows [limit=1000000]` |
+| Distinct right-side keys retained by a keyed `ASOF JOIN` | 1,000,000 | `ASOF join key limit reached [limit=1000000]` |
 | Body of one `/write` or `/ingest` | 16 MiB | the request is refused |
-| `/write` and `/ingest` bodies held at once | 64 MiB | `503` after 5 s of waiting |
+| Shared body budget for `/write`, `/ingest` and `/query` | 64 MiB | `503` after 5 s of waiting |
 | Body of one `/query` | 1 MiB | HTTP `413` |
 | HTTP requests in flight | 64 | the connection is closed |
+| Open HTTP connections, standalone server default | 128 | the connection is closed |
+| HTTP transport time, standalone server defaults | 30 s to read a request, 120 s to write a response | the connection is closed |
 | PostgreSQL wire connections | 64 | up to 4 more may send a cancel request within 1 s each |
 | An idle PostgreSQL wire connection | 300 s | cdb closes it |
 | Prepared statements on one connection | 1,024 | the statement is refused |
@@ -935,7 +954,8 @@ Every limit refuses loudly. cdb never cuts a result short in silence.
 | Disk the data root takes | `--storage-limit`, none by default | `refuse write, the storage limit is reached [...]` ([§7.6](#76-disk-space)) |
 | Free disk space | what the statement writes (logged rows twice), the log not yet applied, and 64 MiB | `refuse write, the disk is nearly full [...]` ([§7.6](#76-disk-space)) |
 
-A statement that changes data has no deadline: once started, it runs to its end.
+A network deadline can cancel a write while it waits for a writer lease or runs a source query. Once the
+commit starts, it runs to its normal outcome.
 
 ## 10. cdb inside comando
 
