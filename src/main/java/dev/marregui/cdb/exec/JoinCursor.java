@@ -221,7 +221,9 @@ final class JoinCursor implements Cursor {
 
     /**
      * The left's and the right's key column of a hash join when {@code on} is one {@code =} between a column of each
-     * side whose values are stored alike and are not JSON, which compares by value; else null.
+     * side whose values are stored alike and are not JSON, which compares by value; else null. A TIMESTAMP key and a
+     * TIMESTAMP_NS key hold their instants in different units, so their equality converts and is left to the
+     * compiled condition.
      */
     private static int[] hashKeys(final List<Field> leftFields, final List<Field> rightFields, final Bound on) {
         final int width = leftFields.size();
@@ -232,12 +234,16 @@ final class JoinCursor implements Cursor {
                 && (a < width) != (b < width)) {
             final int l = Math.min(a, b);
             final int r = Math.max(a, b) - width;
-            if (r < rightFields.size() && Rows.sameStorage(leftFields.get(l).type(), rightFields.get(r).type())
-                    && leftFields.get(l).type() != CdbType.JSON) {
+            if (r < rightFields.size() && hashable(leftFields.get(l).type(), rightFields.get(r).type())) {
                 return new int[] {l, r};
             }
         }
         return null;
+    }
+
+    private static boolean hashable(final CdbType left, final CdbType right) {
+        return Rows.sameStorage(left, right) && left != CdbType.JSON
+                && !(left.isTimestamp() && right.isTimestamp() && left != right);
     }
 
     /** Reads the whole of {@code right} and closes it; for a hash join ({@code rightKey >= 0}) chains its rows. */

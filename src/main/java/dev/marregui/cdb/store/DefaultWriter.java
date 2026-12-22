@@ -432,10 +432,16 @@ final class DefaultWriter implements TableWriter {
     // a call that is a transaction of its own ends a DELETE mark, whatever its outcome, when nothing is pending; with
     // anything pending it is refused, and the transaction, mark included, stays to be committed
     private void endDeleteMark() {
-        if (!inRow && pending.size == 0 && def == committedDef && !truncated && dropCount == 0
-                && replacements.isEmpty()) {
+        if (nothingPending()) {
             deleting = false;
         }
+    }
+
+    // the one test of an open transaction: a new kind of pending change is added here, so a commit writes it, a
+    // partition membership change or an import refuses it, and a DELETE mark stays with it
+    private boolean nothingPending() {
+        return !inRow && pending.size == 0 && def == committedDef && !truncated && dropCount == 0
+                && replacements.isEmpty();
     }
 
     @Override
@@ -569,8 +575,7 @@ final class DefaultWriter implements TableWriter {
             throw new CdbException("refuse partition membership change on an unpartitioned table [table="
                     + def.name() + ", action=" + action + ']', -1);
         }
-        if (inRow || pending.size != 0 || def != committedDef || truncated || dropCount != 0
-                || !replacements.isEmpty()) {
+        if (!nothingPending()) {
             throw new CdbException("finish or roll back pending changes before changing partition membership [table="
                     + def.name() + ", action=" + action + ']', -1);
         }
@@ -605,8 +610,7 @@ final class DefaultWriter implements TableWriter {
             throw new CdbException("refuse Parquet partition import into an unpartitioned table [table=" + def.name()
                     + ']', -1);
         }
-        if (inRow || pending.size != 0 || def != committedDef || truncated || dropCount != 0
-                || !replacements.isEmpty()) {
+        if (!nothingPending()) {
             throw new CdbException("finish or roll back pending changes before importing a Parquet partition [table="
                     + def.name() + ']', -1);
         }
@@ -701,7 +705,7 @@ final class DefaultWriter implements TableWriter {
         return source.rows();
     }
 
-    // the size of file, a Parquet partition to copy
+    // what an import admits before it copies: the file's own size, as the copy lands it byte for byte
     private long fileBytes(final Path file) {
         try {
             return Files.size(file);
@@ -930,7 +934,7 @@ final class DefaultWriter implements TableWriter {
             throw new CdbException("refuse commit inside a row [table=" + def.name() + ']', -1);
         }
         final boolean defChanged = def != committedDef;
-        if (!truncated && dropCount == 0 && pending.size == 0 && !defChanged && replacements.isEmpty()) {
+        if (nothingPending()) {
             deleting = false;
             return;
         }

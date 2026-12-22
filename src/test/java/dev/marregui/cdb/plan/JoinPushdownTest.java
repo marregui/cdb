@@ -209,6 +209,37 @@ class JoinPushdownTest {
         }
     }
 
+    /// With the microsecond key on the left, a row matches the exact nanosecond instant and pads the next microsecond.
+    @Test
+    void leftJoinMatchesNanosecondKeysFromTheMicrosecondSide() {
+        try (final Store store = Store.open(root)) {
+            run(store, "CREATE TABLE a (ats TIMESTAMP_NS, av LONG) TIMESTAMP(ats) PARTITION BY HOUR");
+            run(store, "CREATE TABLE b (bts TIMESTAMP, bv LONG) TIMESTAMP(bts) PARTITION BY HOUR");
+            run(store, "INSERT INTO a VALUES ('2026-12-15T00:00:00.123456000Z', 1),"
+                    + " ('2026-12-15T00:00:00.123456789Z', 2)");
+            run(store, "INSERT INTO b VALUES ('2026-12-15T00:00:00.123456Z', 10),"
+                    + " ('2026-12-15T00:00:00.123457Z', 11)");
+            final String sql = "SELECT bv, av FROM b LEFT JOIN a ON bts = ats ORDER BY bv";
+            assertThat(rows(Planner.plan(Parser.parse(sql), store::def, NOW), store))
+                    .containsExactly(List.of(10L, 1L), List.of(11L, Vector.NULL_LONG));
+        }
+    }
+
+    /// A LONG key against a TIMESTAMP_NS key compares raw values, the LONG read as nanoseconds.
+    @Test
+    void joinReadsALongKeyAsNanosecondsAgainstATimestampNsKey() {
+        try (final Store store = Store.open(root)) {
+            run(store, "CREATE TABLE a (ats TIMESTAMP_NS, av LONG) TIMESTAMP(ats) PARTITION BY HOUR");
+            run(store, "CREATE TABLE c (cts TIMESTAMP, cl LONG) TIMESTAMP(cts) PARTITION BY HOUR");
+            run(store, "INSERT INTO a VALUES ('2026-12-15T00:00:00.123456789Z', 2)");
+            run(store, "INSERT INTO c VALUES ('2026-12-15T00:00:00Z', 1797292800123456789),"
+                    + " ('2026-12-15T00:00:01Z', 1797292800123456)");
+            final String sql = "SELECT av, cl FROM a JOIN c ON ats = cl";
+            assertThat(rows(Planner.plan(Parser.parse(sql), store::def, NOW), store))
+                    .containsExactly(List.of(2L, 1797292800123456789L));
+        }
+    }
+
     /// A key equality in the join's condition cannot fail, so the left's time bound still narrows the left scan; a
     /// condition that reads a text as a TIMESTAMP can fail on a pair, so the whole WHERE stays above that join, and
     /// above a cross join over it too: a right term below the cross join could empty its right, and then the failing
