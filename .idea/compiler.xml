@@ -4,6 +4,6 @@
     <bytecodeTargetLevel target="25" />
   </component>
   <component name="JavacSettings">
-    <option name="ADDITIONAL_OPTIONS_STRING" value="-Xlint:all,-serial -Werror" />
+    <option name="ADDITIONAL_OPTIONS_STRING" value="-Xlint:all,-serial -Xdoclint:all/private,-missing -Werror" />
   </component>
 </project>
