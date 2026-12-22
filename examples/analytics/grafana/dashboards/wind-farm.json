@@ -71,7 +71,9 @@
           ],
           "values": false
         }
-      }
+      },
+      "timeFrom": "10m",
+      "hideTimeOverride": true
     },
     {
       "id": 2,
@@ -196,7 +198,7 @@
       "id": 4,
       "type": "stat",
       "title": "Gain from firmware 2.0",
-      "description": "Power at 8 to 9 m/s of wind, new firmware against old. ASOF JOIN gives every reading the firmware that was running at that moment.",
+      "description": "Power with the new firmware against the old at equal wind, averaged over bands of 0.2 m/s. ASOF JOIN gives every reading the firmware that was running at that moment.",
       "gridPos": {
         "x": 13,
         "y": 0,
@@ -217,7 +219,7 @@
           "format": "table",
           "editorMode": "code",
           "rawQuery": true,
-          "rawSql": "SELECT 100 * (n.kw / o.kw - 1) AS gain\nFROM (SELECT avg(r.power_kw) AS kw FROM readings r ASOF JOIN firmware f ON turbine WHERE r.wind >= 8 AND r.wind < 9 AND r.rpm > 0 AND f.version = '2.0') n\nCROSS JOIN (SELECT avg(r.power_kw) AS kw FROM readings r ASOF JOIN firmware f ON turbine WHERE r.wind >= 8 AND r.wind < 9 AND r.rpm > 0 AND f.version = '1.4') o"
+          "rawSql": "SELECT 100 * (avg(kw_new / kw_old) - 1) AS gain FROM (\n  SELECT round(r.wind * 5, 0) / 5 AS band,\n         avg(CASE WHEN f.version = '2.0' THEN r.power_kw END) AS kw_new,\n         avg(CASE WHEN f.version = '1.4' THEN r.power_kw END) AS kw_old\n  FROM readings r ASOF JOIN firmware f ON turbine\n  WHERE r.wind >= 6 AND r.wind < 11 AND r.rpm > 0\n  GROUP BY band)"
         }
       ],
       "fieldConfig": {
@@ -506,7 +508,7 @@
               }
             ]
           },
-          "unit": "megwatt"
+          "unit": "suffix: MW"
         },
         "overrides": []
       },
@@ -651,18 +653,7 @@
           "format": "table",
           "editorMode": "code",
           "rawQuery": true,
-          "rawSql": "SELECT round(r.wind * 2, 0) / 2 AS wind, avg(r.power_kw) / 1000 AS \"firmware 1.4\" FROM readings r ASOF JOIN firmware f ON turbine WHERE r.rpm > 0 AND r.wind >= 3 AND r.wind < 14 AND f.version = '1.4' GROUP BY wind ORDER BY wind"
-        },
-        {
-          "refId": "B",
-          "datasource": {
-            "type": "postgres",
-            "uid": "cdb"
-          },
-          "format": "table",
-          "editorMode": "code",
-          "rawQuery": true,
-          "rawSql": "SELECT round(r.wind * 2, 0) / 2 AS wind, avg(r.power_kw) / 1000 AS \"firmware 2.0\" FROM readings r ASOF JOIN firmware f ON turbine WHERE r.rpm > 0 AND r.wind >= 3 AND r.wind < 14 AND f.version = '2.0' GROUP BY wind ORDER BY wind"
+          "rawSql": "SELECT round(r.wind * 2, 0) / 2 AS wind,\n       avg(CASE WHEN f.version = '1.4' THEN r.power_kw END) / 1000 AS \"firmware 1.4\",\n       avg(CASE WHEN f.version = '2.0' THEN r.power_kw END) / 1000 AS \"firmware 2.0\"\nFROM readings r ASOF JOIN firmware f ON turbine\nWHERE r.rpm > 0 AND r.wind >= 3 AND r.wind < 14\nGROUP BY wind ORDER BY wind"
         }
       ],
       "fieldConfig": {
@@ -676,7 +667,7 @@
             "gradientMode": "opacity",
             "axisLabel": ""
           },
-          "unit": "megwatt",
+          "unit": "suffix: MW",
           "min": 0,
           "color": {
             "mode": "palette-classic"
@@ -736,16 +727,7 @@
         "tooltip": {
           "mode": "multi"
         }
-      },
-      "transformations": [
-        {
-          "id": "joinByField",
-          "options": {
-            "byField": "wind",
-            "mode": "outer"
-          }
-        }
-      ]
+      }
     },
     {
       "id": 11,
@@ -887,7 +869,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "Every panel is **one SQL statement** over the PostgreSQL wire. Open a panel's menu and choose *Edit* to read it.\n\nThe firmware question, in full:\n\n```sql\nSELECT f.version, avg(r.power_kw)\nFROM readings r\nASOF JOIN firmware f ON turbine\nWHERE r.wind >= 8 AND r.wind < 9\nGROUP BY f.version;\n```\n\n`SAMPLE BY` cuts time into buckets. `LATEST ON` finds the newest reading of each turbine. JSON is checked when it is written.\n\n[cdb on GitHub](https://github.com/marregui/cdb)"
+        "content": "Every number and every chart is **one SQL statement** over the PostgreSQL wire. Open a panel's menu and choose *Edit* to read it.\n\nThe firmware question, at one wind speed:\n\n```sql\nSELECT f.version, avg(r.power_kw)\nFROM readings r\nASOF JOIN firmware f ON turbine\nWHERE r.wind BETWEEN 8 AND 8.2\nGROUP BY f.version;\n```\n\n`SAMPLE BY` cuts time into buckets. `LATEST ON` finds the newest reading of each turbine. JSON is checked when it is written.\n\n[cdb on GitHub](https://github.com/marregui/cdb)"
       }
     }
   ]

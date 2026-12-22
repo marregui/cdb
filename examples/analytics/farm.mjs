@@ -1,6 +1,6 @@
 // A simulated wind farm that writes to cdb: a day of history first, then every turbine once a second until stopped.
 // Usage: node farm.mjs <cdb-url> <secret-file>; FARM_HOURS sets the hours of history (24, at most 48).
-// Every value is a function of the time and the turbine, so the farm has no state and a restart carries on.
+// Every value is a function of the time and the turbine, so a restart carries on where the farm would be by then.
 import { readFile, writeFile } from 'node:fs/promises';
 
 if (process.argv.length !== 4) {
@@ -16,6 +16,7 @@ const TURBINES = Array.from({ length: 24 }, (_, i) => 'T' + String(i + 1).padSta
 const HISTORY_STEP_MS = 2_000;
 const RATED_KW = 4_200;
 const LIMIT_C = 95;
+const COOL_C = 90;
 const HOUR = 3_600_000;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const round = (value, digits) => Number(value.toFixed(digits));
@@ -31,7 +32,7 @@ function noise(a, b) {
 // wind in m/s: slow weather that crosses the farm from the first turbine to the last, and gusts of each turbine's own
 function wind(t, i) {
     const m = t / 60_000 - i * 1.5;
-    return clamp(8.6 + 2.6 * Math.sin(m / 171) + 1.5 * Math.sin(m / 47 + 1) + 0.8 * Math.sin(m / 13 + 2)
+    return clamp(9 + 2.6 * Math.sin(m / 171) + 1.5 * Math.sin(m / 47 + 1) + 0.8 * Math.sin(m / 13 + 2)
         + 0.5 * Math.sin(t / 9_000 + i * 2.1) + 0.7 * (noise(Math.floor(t / 1000), i) - 0.5), 0, 24);
 }
 
@@ -73,17 +74,23 @@ function reading(t, i) {
         wind: round(v, 2),
         rpm: round(tripped ? 0 : 4 + 8.5 * Math.sqrt(load), 2),
         power_kw: round(load * RATED_KW, 1),
-        gearbox_c: round(46 + 20 * curve + 40 * heat + 1.5 * noise(Math.floor(t / 5000), i + 200), 1),
+        gearbox_c: round(46 + 20 * curve * (1 - heat) + 52 * heat + 1.5 * noise(Math.floor(t / 5000), i + 200), 1),
         vibration: round(0.8 + 1.2 * curve + 4 * heat + 0.3 * noise(Math.floor(t / 1000), i + 300), 2),
     };
 }
+
+// the turbines whose warning is raised: one warning until the gearbox is below COOL_C again
+const hot = new Set();
 
 // the documents a turbine's controller sends when something changes between two readings
 function events(before, now, i) {
     const documents = [];
     const add = (severity, code, detail, tags) =>
         documents.push({ ts: now.ts, turbine: now.turbine, doc: { severity, code, detail, tags } });
-    if (before.gearbox_c < LIMIT_C && now.gearbox_c >= LIMIT_C) {
+    if (now.gearbox_c < COOL_C) {
+        hot.delete(i);
+    } else if (now.gearbox_c >= LIMIT_C && !hot.has(i)) {
+        hot.add(i);
         add('warning', 'GEARBOX_HOT', { temp_c: now.gearbox_c, limit_c: LIMIT_C }, ['gearbox', 'temperature']);
     }
     if (before.rpm > 0 && now.rpm === 0) {

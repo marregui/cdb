@@ -28,7 +28,7 @@ jobs:
               grep -Eo '[A-Za-z0-9_]+ seeds \[cdb\.destructive\.seed0=-?[0-9]+, cdb\.destructive\.seed1=-?[0-9]+\]' "$result" || true
             fi
           done
-  # examples/analytics/README.md run as written (Docker, Node, Grafana); its first step builds this commit's image
+  # examples/analytics/README.md run as written (Docker Compose, Node, Grafana); its first step builds this commit's image
   example:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -38,5 +38,3 @@ jobs:
         with:
           node-version: 22
       - run: examples/analytics/smoke.sh
-        env:
-          SMOKE_DIR: ${{ runner.temp }}/cdb-demo

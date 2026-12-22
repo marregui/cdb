@@ -1,87 +1,83 @@
-# cdb analytics example
+# A live wind farm on cdb
 
-A disposable cdb server loads timestamped request latencies, each with a JSON payload naming its service. A benchmark
-script times the load and two queries; a Grafana dashboard shows the same two queries. Everything runs in Docker on a
-private network, with cdb's HTTP port mapped to loopback only.
+![The wind farm dashboard in Grafana: output and wind over a day, 24 turbine tiles with one tripped in red, a temperature map of every gearbox, and power curves of two firmware versions](../../docs/images/wind-farm.png)
 
-You need a clone of cdb (this page documents its `main` branch), Docker and Node.js 22 or later. Run the commands
-from this directory.
+Twenty-four simulated turbines write to cdb once a second. One command starts the farm with a day of history, a little
+over a million readings, and puts a Grafana dashboard on top of it. Every number and
+every chart is one SQL statement over the PostgreSQL wire.
 
-## 1. Start cdb
+You need a clone of cdb, Docker with Compose, and Node.js 22 or later for the check in step 2. Run the commands from
+this directory.
 
-Build cdb's image from this clone, then run it with the server's data and secrets in a folder of their own:
-
-```sh
-DEMO="$HOME/cdb-demo"
-docker build -t cdb-demo:local ../..
-mkdir -p "$DEMO"
-docker network create cdb-demo
-docker run -d --name cdb-demo-db --network cdb-demo --network-alias cdb --user "$(id -u):$(id -g)" \
-  -p 127.0.0.1:9100:9000 -v "$DEMO:/data" cdb-demo:local
-```
-
-The image ([Dockerfile](../../Dockerfile)) builds the jar from the clone and runs `CdbServe` on `/data/db`, HTTP on
-port `9000` and the PostgreSQL wire on `8812`, with the secrets in `/data/auth`. cdb listens on all addresses inside
-the container, so Grafana reaches it on the private network as `cdb:8812`; from the host, only HTTP is reachable, on
-`127.0.0.1:9100`. `--user` runs cdb as you, so the files it writes in `$DEMO` are yours. On its first start cdb
-writes the owner secret to `$DEMO/auth/secret` and the reader secret to `$DEMO/auth/secret.readonly`.
-
-## 2. Load the data and run the benchmark
+## 1. Start it
 
 ```sh
-until [ -s "$DEMO/auth/secret" ]; do sleep 1; done
-export CDB_SECRET="$(cat "$DEMO/auth/secret")"
-node benchmark.mjs http://127.0.0.1:9100 3600
+docker compose up --build --wait
 ```
 
-The first line waits until cdb has written its secret. The server's URL is required. The script creates `cdb_analytics_demo` and stops if the table already exists, so use a
-fresh data folder for each run. The row count defaults to 3,600 and accepts up to 1,000,000; the rows have
-one-second timestamps from midnight UTC on 1 June 2026. Each row goes in as one JSON line through
-`POST /ingest/cdb_analytics_demo`, and each query goes through `POST /query`.
+The first run downloads images and builds cdb from your clone, so give it a few minutes. When the command returns, open
+<http://127.0.0.1:3000/d/cdb-wind-farm?kiosk>. There is no login: both ports are open on your machine only.
 
-The script prints the durable ingest time and five timings per query after one warm-up, and checks that both queries
-account for every row loaded. The ingest time covers requests and acknowledgements, not data generation; a query's
-time covers the HTTP answer and its JSON decoding. For comparisons, record the cdb and JDK versions, the hardware,
-the row count and the server's settings.
+## 2. What to look for
 
-## 3. Open the Grafana dashboard
+| Panel | The question | How cdb answers it |
+|---|---|---|
+| Output and wind | What did the farm do all day? | `SAMPLE BY` folds a million readings into one point per pixel. Drag over an hour to zoom in, and the buckets shrink. |
+| Every turbine, now | Who is running? | `LATEST ON` finds the newest reading of each turbine. |
+| Gearbox temperature of every turbine | Who is in trouble? | The weather crosses the farm in diagonal bands. The bright streak on `T17` is not weather: it overheats and trips. |
+| Did the new firmware pay off? | Was the upgrade worth it? | Half of the turbines were upgraded, one by one. `ASOF JOIN` gives each reading the firmware its turbine ran at that moment. |
+| What the turbines say | What happened, and when? | Each event is a JSON document, checked against a schema when it was written and taken apart in SQL. |
 
-Grafana reads cdb as a PostgreSQL data source, with the reader secret as its password:
+Stay for three minutes. In every three, one more turbine heats up, trips, turns red in the tiles and restarts.
+
+The farm is made so that firmware 2.0 gives 7 % more power below full load. The dashboard is not told that number: it
+finds it in the readings. This script asks Grafana for every panel, checks that the gain comes out between 6 and 8 %,
+and checks that new readings keep arriving:
 
 ```sh
-export CDB_PG_ADDRESS=cdb:8812
-export CDB_PG_PASSWORD="$(cat "$DEMO/auth/secret.readonly")"
-docker run -d --name cdb-demo-grafana --network cdb-demo -p 127.0.0.1:3000:3000 \
-  -e CDB_PG_ADDRESS -e CDB_PG_PASSWORD \
-  -v "$PWD/grafana/provisioning:/etc/grafana/provisioning:ro" \
-  -v "$PWD/grafana/dashboards:/etc/grafana/dashboards:ro" \
-  grafana/grafana:12.3.1
+node grafana-check.mjs http://127.0.0.1:3000
 ```
 
-Open `http://127.0.0.1:3000/d/cdb-analytics-demo` and sign in (Grafana's first login is `admin`/`admin`). The default
-time range covers the 3,600-row load: the chart has 60 points, one per minute, and the table shows 1,200 events for
-each of `api`, `web` and `worker`. Widen the range for a larger load. The
-[Grafana PostgreSQL data source guide](https://grafana.com/docs/grafana/latest/datasources/postgres/configure/)
-describes the provisioning fields.
+## 3. Ask your own questions
 
-## 4. Clean up
+In Grafana, open a panel's menu and choose **Edit** to change its SQL. Or send SQL over HTTP, with the secret that may
+only read:
 
 ```sh
-docker rm -f cdb-demo-grafana cdb-demo-db
-docker network rm cdb-demo
-docker image rm cdb-demo:local
-rm -r "$DEMO"
+SECRET="$(docker compose exec -T farm cat /data/auth/secret.readonly)"
+curl -sS --fail-with-body -H "Authorization: Bearer $SECRET" http://127.0.0.1:9100/query --data-binary "
+  SELECT turbine, max(gearbox_c) AS hottest
+  FROM readings
+  WHERE ts > dateadd('h', -24, now())
+  GROUP BY turbine ORDER BY hottest DESC LIMIT 3"
 ```
 
-Docker keeps the build's cached layers, so building the image again is quick; `docker builder prune` empties Docker's
-whole build cache.
+`T17` comes first or close to it, next to any turbine that has tripped since you started the farm.
 
-## 5. How CI runs this page
+| Table | One row is | Columns |
+|---|---|---|
+| `readings` | one turbine at one moment | `ts`, `turbine`, `wind` (m/s), `rpm`, `power_kw`, `gearbox_c`, `vibration` |
+| `firmware` | a turbine's firmware from `ts` on | `ts`, `turbine`, `version` |
+| `events` | something a turbine reported | `ts`, `turbine`, `doc` (JSON) |
 
-`smoke.sh` runs the four blocks above in order, with `DEMO` set to `SMOKE_DIR`, and between steps 3 and 4 runs
-`grafana-check.mjs`, which asks Grafana for both panels and checks that each counts every row. Step 1 builds the image
-from the clone, so each commit is checked with its own build:
+## 4. Stop it
 
-```text
-SMOKE_DIR="$HOME/cdb-demo" ./smoke.sh
+```sh
+docker compose down --volumes --rmi local
 ```
+
+This removes the containers, the data and the image built from your clone. To stop the farm and keep its data, run
+`docker compose stop`; `docker compose start` carries on, with a gap for the time in between.
+
+## How it is put together
+
+| File | What it does |
+|---|---|
+| [compose.yml](compose.yml) | three services: cdb built from the [Dockerfile](../../Dockerfile), the farm, and Grafana, which reads cdb with the read-only secret |
+| [farm.mjs](farm.mjs) | the turbines: creates the tables, writes the history and then the live rows, through `POST /ingest` |
+| [grafana/](grafana) | the data source and the dashboard |
+| [grafana-check.mjs](grafana-check.mjs) | the check of step 2 |
+| [smoke.sh](smoke.sh) | runs the commands of this page in order; CI runs it for every change |
+
+`FARM_HOURS=6 docker compose up --build --wait` starts with six hours of history instead of 24. It takes effect on a new
+farm, so stop an old one as in step 4 first. `readings` keeps three days and drops older hours by itself.

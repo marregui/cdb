@@ -61,7 +61,7 @@ const stored = answers.get('Readings stored').first;
 expect(answers.get('Every turbine, now').rows === 24, 'not every turbine has a newest reading');
 expect(answers.get('Turbines running').first >= 22, 'more than two turbines stand still');
 const gain = answers.get('Gain from firmware 2.0').first;
-expect(gain > 5 && gain < 9, 'firmware 2.0 gains ' + gain + ' %, the farm is made with 7 %');
+expect(gain > 6 && gain < 8, 'firmware 2.0 gains ' + gain + ' %, the farm is made with 7 %');
 const codes = answers.get('What the turbines say').columns.find(column => column.name === 'code').values;
 expect(['GEARBOX_HOT', 'TRIPPED', 'RESTARTED', 'FIRMWARE'].every(code => codes.includes(code)), 'an event is missing: ' + codes);
 

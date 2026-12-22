@@ -1,37 +1,32 @@
 #!/usr/bin/env bash
-# Runs the README's shell blocks in order, checks Grafana's answers for both panels, then runs the README's cleanup.
-# SMOKE_DIR: a fresh folder for the demo (the README's DEMO). The README's first block builds cdb's image from this
-# clone, so the example runs against the commit checked out.
+# Runs the README's shell blocks in order: start, check, query, stop. The first builds cdb's image from this clone, so
+# the example runs against the commit checked out. The last removes the demo's data, so a demo already here is refused.
 set -euo pipefail
 cd "$(dirname "$0")"
-: "${SMOKE_DIR:?SMOKE_DIR names a fresh folder for the demo}"
-steps="$SMOKE_DIR.steps"
-mkdir "$steps"
-
-awk -v dir="$steps" '/^```sh$/ { n++; on = 1; next } /^```$/ { on = 0; next } on { print > (dir "/" n ".sh") }' README.md
-[ "$(ls "$steps" | wc -l)" -eq 4 ] || { echo "README has $(ls "$steps" | wc -l) sh blocks, expected 4" >&2; exit 1; }
-
-# Each replacement must match exactly one line, so a README change that breaks the script fails here
-replace() {
-    [ "$(grep -c -- "$2" "$1")" -eq 1 ] || { echo "$1: expected one line matching $2" >&2; exit 1; }
-    sed -i.bak "s|$2|$3|" "$1"
-}
-replace "$steps/1.sh" '^DEMO=.*' 'DEMO="$SMOKE_DIR"'
+if docker volume inspect cdb-demo_data > /dev/null 2>&1; then
+    echo "a wind farm is already here; stop it first: docker compose down --volumes" >&2
+    exit 1
+fi
+steps="$(mktemp -d "${RUNNER_TEMP:-$HOME}/cdb-demo-steps.XXXXXX")"
 
 finish() {
     status=$?
-    if [ "$status" -ne 0 ]; then
-        docker logs --tail 50 cdb-demo-db 2>&1 || true
-        docker logs --tail 50 cdb-demo-grafana 2>&1 || true
-    fi
     set +e
-    source "$steps/4.sh"
+    if [ "$status" -ne 0 ]; then
+        docker compose logs --tail 50
+        docker compose down --volumes --rmi local
+    fi
     rm -r "$steps"
     exit "$status"
 }
 trap finish EXIT
 
+awk -v dir="$steps" '/^```sh$/ { n++; on = 1; next } /^```$/ { on = 0; next } on { print > (dir "/" n ".sh") }' README.md
+blocks="$(find "$steps" -name '*.sh' | wc -l)"
+[ "$blocks" -eq 4 ] || { echo "README has $blocks sh blocks, expected 4" >&2; exit 1; }
+
 source "$steps/1.sh"
 source "$steps/2.sh"
-source "$steps/3.sh"
-node grafana-check.mjs http://127.0.0.1:3000 3600
+source "$steps/3.sh" | tee "$steps/answer"
+grep -q '"count":3' "$steps/answer" || { echo "the README's query did not return three turbines" >&2; exit 1; }
+source "$steps/4.sh"
