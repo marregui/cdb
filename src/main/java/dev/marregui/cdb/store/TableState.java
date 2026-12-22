@@ -1,6 +1,5 @@
 package dev.marregui.cdb.store;
 
-import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -33,6 +32,7 @@ final class TableState {
     // Both waits poll a statement's cancel flag at the freshness wait's 50 ms interval.
     private static final long CANCEL_POLL_NANOS = TimeUnit.MILLISECONDS.toNanos(50);
     private static final System.Logger LOG = System.getLogger(TableState.class.getName());
+    private static final Poison UNKNOWN_POISON = new Poison(null, null);
 
     final Path dir;
     final String key;
@@ -47,6 +47,7 @@ final class TableState {
     // the store's mappings, shared by every table's versions
     final Mappings mappings;
 
+    private final Store store;
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition writerFree = lock.newCondition();
     private final Condition applied = lock.newCondition();
@@ -117,8 +118,6 @@ final class TableState {
     // guarded by lock: set once the table is dropped, and once its folder's delete is claimed, by the last to let go
     private boolean dropped;
     private boolean folderDeleted;
-    // written by drop before it takes lock and sets dropped, read by the one thread whose claim under lock follows it
-    private Runnable onDeleted;
     // applyLock's, and the opening thread's before it: one dictionary per column index, null for non-SYMBOL
     private final List<SymbolTable> symbols = new ArrayList<>();
     // written under applyLock, read by a commit's storage estimate without it: folders a failed apply left bytes in
@@ -127,12 +126,9 @@ final class TableState {
     // applyLock's: the folders applies wrote to since the last checkpoint, and those of them they created
     private final Set<String> written = new HashSet<>();
     private final Set<String> created = new HashSet<>();
-    // written by the lease holder or the applier when a log force failed, or a checkpoint left its _txn in doubt; read
-    // by commits; until reopen
-    private volatile boolean poisoned;
-    // why the table was poisoned: written by the log forcer's thread on a failed timed force and by the applier under
-    // applyLock on a failed checkpoint, read by the status listing; never cleared, so an apply after it does not hide it
-    private volatile String poisonError;
+    // Set under lock by the writer, applier or log forcer and read by commits and status. The lock orders a failed
+    // force with WAL enqueue, which is the point at which the writer may answer its commit.
+    private volatile Poison poison;
 
     /**
      * A commit answered from the log, not yet applied: its rows, when it was queued, its rows' heap estimate and the
@@ -181,14 +177,14 @@ final class TableState {
 
     /**
      * The table in {@code dir} of definition {@code def}, its log {@code wal}; {@code symbolBytes} holds per column the
-     * length its symbol file had at the last checkpoint, the file cut to it (-1, or past its end: taken as it is);
-     * {@code mappings} is the store's.
+     * length its symbol file had at the last checkpoint, the file cut to it (-1, or past its end: taken as it is).
      */
-    TableState(final Path dir, final TableDef def, final long[] symbolBytes, final Wal wal, final Mappings mappings) {
+    TableState(final Store store, final Path dir, final TableDef def, final long[] symbolBytes, final Wal wal) {
+        this.store = store;
         this.dir = dir;
         this.key = key(def.name());
         this.wal = wal;
-        this.mappings = mappings;
+        this.mappings = store.mappings();
         final List<ColumnDef> columns = def.columns();
         for (int c = 0; c < columns.size(); c++) {
             addSymbols(columns.get(c), c < symbolBytes.length ? symbolBytes[c] : -1L);
@@ -222,17 +218,37 @@ final class TableState {
      * commit or after a replay. The page cache cannot be trusted after it, so commits are refused until reopen.
      */
     boolean poisoned() {
-        return poisoned;
+        return poison != null;
     }
 
     void poison() {
-        poisoned = true;
+        recordPoison(UNKNOWN_POISON);
     }
 
-    /** Poisons the table and keeps {@code error} as its status's last error until reopen, whatever applies after. */
-    void poison(final String error) {
-        poisonError = error;
-        poisoned = true;
+    /** Keeps the first known failure for commit refusals and status until reopen, whatever applies after. */
+    void poison(final String error, final Throwable cause) {
+        recordPoison(new Poison(error, cause));
+    }
+
+    private void recordPoison(final Poison failure) {
+        lock.lock();
+        try {
+            if (poison == null || poison == UNKNOWN_POISON) {
+                poison = failure;
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    CdbException failedCommit() {
+        final Poison failure = poison;
+        final String prefix = "refuse commit to failed table [table=" + StoreDiagnostics.printable(key);
+        if (failure == null || failure == UNKNOWN_POISON) {
+            return new CdbException(prefix + ']', -1);
+        }
+        return new CdbException(prefix + ", cause=" + StoreDiagnostics.printable(failure.error()) + ']',
+                failure.cause());
     }
 
     /**
@@ -284,9 +300,9 @@ final class TableState {
     }
 
     /**
-     * Queues {@code commit}, answered once this returns; its transaction becomes the logged one. Refused once the table
-     * closed: a writer left open past the store's close must not answer a commit no applier will publish; the writer
-     * then cuts the commit's record out of the log. True when its bytes count on the store's queued budget; false once
+     * Queues {@code commit}, answered once this returns; its transaction becomes the logged one. A closed or poisoned
+     * table refuses the commit, and the writer then cuts its record out of the log.
+     * True when its bytes count on the store's queued budget; false once
      * {@link #takeBudgetBytes} took the table off it, so the caller adds nothing that no later path takes off.
      */
     boolean enqueue(final Queued commit) {
@@ -295,6 +311,9 @@ final class TableState {
             if (current == null) {
                 throw new CdbException("refuse commit to closed table [table=" + key + ", txn=" + commit.txn() + ']',
                         -1);
+            }
+            if (poisoned()) {
+                throw failedCommit();
             }
             queue.addLast(commit);
             queuedRows += commit.rows().size;
@@ -535,12 +554,13 @@ final class TableState {
             lock.unlock();
         }
         final Snapshot checkpointedSnapshot = checkpointed();
-        return new WalStatus(table, poisoned || suspended, appliedTxn, loggedTxn, txns, rows, bytes,
+        final Poison failure = poison;
+        return new WalStatus(table, failure != null || suspended, appliedTxn, loggedTxn, txns, rows, bytes,
                 TimeUnit.NANOSECONDS.toMillis(nowNanos - oldest),
                 TimeUnit.NANOSECONDS.toMillis(schedule.intervalNanos()),
                 applies, demandedApplies, appliedTxns, appliedRows, lastApplyMicros, applyMicros, checkpoints,
                 checkpointedSnapshot == null ? 0L : checkpointedSnapshot.txn(), wal.bytes(), memoryPressure,
-                poisonError == null ? lastError : poisonError);
+                failure == null || failure == UNKNOWN_POISON ? lastError : failure.error());
     }
 
     /** Records {@code versions}, written by a commit, for the next checkpoint to force; {@code fresh} if it made them. */
@@ -747,19 +767,21 @@ final class TableState {
         }
         free(unmap, delete);
         if (deleteFolder) {
-            deleteFolder();
+            store.deleteDroppedTable(this);
         }
     }
 
     /**
      * Drops the table, the caller holding its lease and the table out of the store's catalog: closes it as
      * {@link #close} does, lease included, and its log; the folder is deleted now when no reader holds a version,
-     * else when the last one lets go, and {@code deleted} runs once that delete has ended, done or failed.
+     * else when the last one lets go. A drop in doubt leaves its folder intact for the next open.
      */
-    void drop(final Runnable deleted) {
-        onDeleted = deleted;
+    void drop(final boolean markerDurable) {
         close(true);
         wal.close();
+        if (!markerDurable) {
+            return;
+        }
         final boolean deleteFolder;
         lock.lock();
         try {
@@ -769,8 +791,11 @@ final class TableState {
             lock.unlock();
         }
         if (deleteFolder) {
-            deleteFolder();
+            store.deleteDroppedTable(this);
         }
+    }
+
+    private record Poison(String error, Throwable cause) {
     }
 
     // called with lock held: true, once, when the table is dropped and no reader holds a version of it
@@ -780,19 +805,6 @@ final class TableState {
         }
         folderDeleted = true;
         return true;
-    }
-
-    // a failure leaves the folder with its drop marker, so the next open deletes it
-    private void deleteFolder() {
-        try {
-            StoreFiles.deleteTable(dir, TableFiles.DROPPED);
-            LOG.log(System.Logger.Level.DEBUG, "deleted dropped table [table=" + key + ", dir=" + dir + ']');
-        } catch (final IOException | RuntimeException e) {
-            LOG.log(System.Logger.Level.WARNING, "cannot delete dropped table, the next open deletes it [table=" + key
-                    + ", dir=" + dir + ']', e);
-        } finally {
-            onDeleted.run();
-        }
     }
 
     /**
@@ -1141,11 +1153,7 @@ final class TableState {
             }
         }
         for (final Path folder : folders) {
-            try {
-                StoreFiles.deleteFolder(folder);
-            } catch (final IOException | RuntimeException e) {
-                LOG.log(System.Logger.Level.WARNING, "cannot delete partition version [dir=" + folder + ']', e);
-            }
+            store.deleteRetiredPartition(this, folder);
         }
     }
 }

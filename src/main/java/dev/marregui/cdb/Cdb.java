@@ -141,7 +141,9 @@ public final class Cdb implements AutoCloseable {
      */
     public String explain(final String sql) {
         final long now = nowMicros();
-        final Plan plan = Planner.plan(Parser.parse(sql), store::def, now);
+        final Ast.Statement statement = Parser.parse(sql);
+        final Ast.Statement explained = statement instanceof Ast.Explain ? statement : new Ast.Explain(statement, 0);
+        final Plan plan = Planner.plan(explained, store::def, now);
         return Executor.explain(plan instanceof Plan.Explain(final Plan inner, final List<Field> _) ? inner : plan,
                 store, now);
     }

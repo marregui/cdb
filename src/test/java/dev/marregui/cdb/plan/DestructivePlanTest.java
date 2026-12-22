@@ -36,16 +36,16 @@ class DestructivePlanTest {
                     new ColumnDef("qty", CdbType.LONG)), -1, PartitionBy.NONE, List.of(), 0)
     );
 
-    /// `DROP TABLE` names the table as the store has it; a missing one is refused unless `IF EXISTS`, which keeps the
-    /// name as written for the runner to find absent.
+    /// `DROP TABLE` uses the catalog spelling when available. It keeps the original name and position otherwise,
+    /// so the runner can distinguish a missing table from an uncertain drop and report the correct error.
     @Test
     void dropTable() {
-        assertThat(plan("DROP TABLE TRADES")).isEqualTo(new Plan.DropTable("trades", false));
-        assertThat(plan("DROP TABLE IF EXISTS trades")).isEqualTo(new Plan.DropTable("trades", true));
-        assertThat(plan("DROP TABLE IF EXISTS Nope")).isEqualTo(new Plan.DropTable("Nope", true));
-        assertThatThrownBy(() -> plan("DROP TABLE nope"))
-                .isInstanceOf(CdbException.class)
-                .hasMessage("cannot find table [table=nope]");
+        assertThat(plan("DROP TABLE TRADES")).isEqualTo(new Plan.DropTable("trades", false, 0));
+        assertThat(plan("DROP TABLE IF EXISTS trades")).isEqualTo(new Plan.DropTable("trades", true, 0));
+        assertThat(plan("DROP TABLE IF EXISTS Nope")).isEqualTo(new Plan.DropTable("Nope", true, 0));
+        assertThat(plan("  DROP TABLE Nope")).isEqualTo(new Plan.DropTable("Nope", false, 2));
+        assertThatThrownBy(() -> plan("EXPLAIN DROP TABLE Nope"))
+                .isInstanceOf(CdbException.class).hasMessage("cannot find table [table=Nope]");
     }
 
     /// `TRUNCATE TABLE` of a table that exists; a missing one is refused.

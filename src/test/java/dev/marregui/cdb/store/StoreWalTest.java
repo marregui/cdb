@@ -285,9 +285,10 @@ class StoreWalTest {
     /// statement does, leave a record each in the log and `_txn` as the table's creation wrote it: no commit pays a
     /// checkpoint. The store's close checkpoints them.
     @Test
-    void aWriterPerCommitLeavesEveryCommitInTheLog(@TempDir final Path root) throws IOException {
+    void aWriterPerCommitLeavesEveryCommitInTheLog(@TempDir final Path scratch) throws IOException {
+        final Path root = scratch.resolve("live");
         final Path dir = root.resolve("m");
-        final Path copy = root.resolve("copy");
+        final Path copy = scratch.resolve("copy");
         try (final Store store = Store.open(root)) {
             store.create(table("m", List.of()), false);
             final byte[] created = Files.readAllBytes(dir.resolve(TableFiles.TXN));
@@ -297,8 +298,13 @@ class StoreWalTest {
             assertThat(Files.readAllBytes(dir.resolve(TableFiles.TXN))).isEqualTo(created);
             copyTree(dir, copy);
         }
-        assertThat(Wal.open(copy).scan(0L, table("m", List.of()))).extracting(Wal.Entry::txn)
-                .containsExactly(1L, 2L, 3L, 4L, 5L);
+        final Wal copiedWal = Wal.open(copy);
+        try {
+            assertThat(copiedWal.scan(0L, table("m", List.of()))).extracting(Wal.Entry::txn)
+                    .containsExactly(1L, 2L, 3L, 4L, 5L);
+        } finally {
+            copiedWal.close();
+        }
         assertThat(Files.size(dir.resolve(Wal.FILE))).isEqualTo(HEADER_BYTES);
         try (final Store store = Store.open(root)) {
             assertThat(read(store, "m")).hasSize(5);

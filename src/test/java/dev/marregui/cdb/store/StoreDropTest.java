@@ -2,11 +2,13 @@ package dev.marregui.cdb.store;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -15,7 +17,10 @@ import java.util.function.BooleanSupplier;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
@@ -132,6 +137,479 @@ class StoreDropTest {
             assertThat(root.resolve("m")).doesNotExist();
             store.create(table("m"), false);
             assertThat(store.partitions("m")).isEmpty();
+        }
+    }
+
+    /// The reader from the first store no longer owns the path once a new store has locked the root.
+    @Test
+    @SuppressWarnings("try") // close the first store while its reader is still held
+    void releasingAnOldReaderKeepsTheRecreatedTable(@TempDir final Path root) {
+        try (final Store first = Store.open(root)) {
+            first.create(table("m"), false);
+            write(first, "m", DAY1);
+            try (final TableReader held = first.reader("m")) {
+                assertThat(timestamps(held)).containsExactly(DAY1);
+                assertThat(first.dropTable("m", WAIT_MILLIS)).isTrue();
+                first.close();
+                try (final Store next = Store.open(root)) {
+                    next.create(table("m"), false);
+                    write(next, "m", DAY2);
+                }
+            }
+        }
+        try (final Store reopened = Store.open(root); final TableReader reader = reopened.reader("m")) {
+            assertThat(timestamps(reader)).containsExactly(DAY2);
+        }
+    }
+
+    /// A stalled reader deletion leaves another table's applier free to retire a partition. Shutdown times out
+    /// while the first deletion runs and keeps ownership until a retry.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @SuppressWarnings("try") // close the reader and store independently to exercise their shutdown handoff
+    void storeCloseTimesOutWaitingForDeferredDeletion(
+            final boolean checkpointOtherTable,
+            @TempDir final Path root
+    ) throws IOException, InterruptedException {
+        final Duration join = Duration.ofMillis(HELD_WAIT_MILLIS);
+        final CountDownLatch forcing = new CountDownLatch(1);
+        final CountDownLatch resume = new CountDownLatch(1);
+        final CountDownLatch retiredDeleted = new CountDownLatch(1);
+        final AtomicReference<Throwable> deleteFailure = new AtomicReference<>();
+        final AtomicReference<Throwable> closeFailure = new AtomicReference<>();
+        try (final Store store = Store.open(root)) {
+            // Deliberately shorter than the deadline for the test to release the stalled force.
+            store.closeWaitMillis = 50L;
+            store.directRows = 0;
+            store.appendInPlace = false;
+            store.checkpointRecords = 1;
+            store.create(table("m"), false);
+            write(store, "m", DAY1);
+            final Path retired;
+            if (checkpointOtherTable) {
+                store.create(table("n"), false);
+                write(store, "n", DAY1);
+                try (final DirectoryStream<Path> partitions = Files.newDirectoryStream(root.resolve("n"),
+                        Files::isDirectory)) {
+                    retired = partitions.iterator().next();
+                }
+            } else {
+                retired = null;
+            }
+            store.directRows = 2;
+            try (final TableReader held = store.reader("m")) {
+                assertThat(store.dropTable("m", WAIT_MILLIS)).isTrue();
+                StoreFiles.recorder = new Silent() {
+                    @Override
+                    public void deleted(final Path path) {
+                        if (path.equals(retired)) {
+                            retiredDeleted.countDown();
+                        }
+                    }
+
+                    @Override
+                    public void folderForcing(final Path folder) {
+                        if (!folder.equals(root.resolve("m"))) {
+                            return;
+                        }
+                        forcing.countDown();
+                        try {
+                            if (!resume.await(HELD_WAIT_MILLIS, TimeUnit.MILLISECONDS)) {
+                                deleteFailure.set(new IllegalStateException("test did not release deletion"));
+                            }
+                        } catch (final InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            deleteFailure.set(e);
+                        }
+                    }
+                };
+                final Thread reader = Thread.ofPlatform().name("store-drop-test-reader-close").start(held::close);
+                final Thread closing = Thread.ofPlatform().name("store-drop-test-store-close").unstarted(() -> {
+                    try {
+                        store.close();
+                    } catch (final RuntimeException | Error e) {
+                        closeFailure.set(e);
+                    }
+                });
+                try {
+                    assertThat(forcing.await(HELD_WAIT_MILLIS, TimeUnit.MILLISECONDS)).isTrue();
+                    if (checkpointOtherTable) {
+                        write(store, "n", DAY1 + HOUR);
+                        assertThat(retiredDeleted.await(3L, TimeUnit.SECONDS))
+                                .as("second table retired its old partition").isTrue();
+                    }
+                    closing.start();
+                    // Bound the test even if shutdown ignores its own much shorter deadline.
+                    assertThat(closing.join(Duration.ofSeconds(3)))
+                            .as("shutdown timed out while deletion ran").isTrue();
+                    assertThat(closeFailure.get()).isInstanceOf(CdbException.class)
+                            .hasMessageContaining("retired folder deletion");
+                    assertThatThrownBy(() -> {
+                        try (final Store second = Store.open(root)) {
+                            assertThat(second.tables()).isEmpty();
+                        }
+                    }).isInstanceOf(CdbException.class).hasMessageContaining("another store holds");
+                } finally {
+                    resume.countDown();
+                    try {
+                        assertThat(reader.join(join)).isTrue();
+                        if (closing.getState() != Thread.State.NEW) {
+                            assertThat(closing.join(join)).isTrue();
+                        }
+                    } finally {
+                        StoreFiles.recorder = null;
+                    }
+                }
+                assertThat(deleteFailure.get()).isNull();
+            }
+        }
+        try (final Store reopened = Store.open(root)) {
+            assertThat(reopened.tables()).containsExactlyElementsOf(checkpointOtherTable ? List.of("n") : List.of());
+        }
+    }
+
+    /// A waiting drop lets close begin, and refuses after that handoff. If the apply deadline expires first,
+    /// it refuses and releases the writer lease while the checkpoint is still stalled.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @SuppressWarnings("try") // close on a second thread while the applier is stopped at the deletion latch
+    void droppingATableWithAStalledCheckpointDoesNotBlockShutdown(
+            final boolean closeFirst,
+            @TempDir final Path root
+    ) throws InterruptedException {
+        final Duration join = Duration.ofMillis(HELD_WAIT_MILLIS);
+        final CountDownLatch deleting = new CountDownLatch(1);
+        final CountDownLatch resume = new CountDownLatch(1);
+        final AtomicReference<Throwable> dropFailure = new AtomicReference<>();
+        final AtomicReference<Throwable> closeFailure = new AtomicReference<>();
+        try (final Store store = Store.open(root)) {
+            store.directRows = 0;
+            store.appendInPlace = false;
+            store.checkpointRecords = 1;
+            store.create(table("m"), false);
+            write(store, "m", DAY1);
+            final TableState state = store.states().iterator().next();
+            final Path retired = state.current().partitions().getFirst().dir;
+            store.directRows = 2;
+            StoreFiles.recorder = new Silent() {
+                @Override
+                public void deleted(final Path path) {
+                    if (path.equals(retired)) {
+                        deleting.countDown();
+                        awaitDeletionResume(resume);
+                    }
+                }
+            };
+            final Thread drop = Thread.ofPlatform().name("store-drop-test-checkpoint-drop").unstarted(() -> {
+                try {
+                    store.dropTable("m", HELD_WAIT_MILLIS);
+                } catch (final RuntimeException | Error e) {
+                    dropFailure.set(e);
+                }
+            });
+            final Thread close = Thread.ofPlatform().name("store-drop-test-checkpoint-close").unstarted(() -> {
+                try {
+                    store.close();
+                } catch (final RuntimeException | Error e) {
+                    closeFailure.set(e);
+                }
+            });
+            try {
+                write(store, "m", DAY1 + HOUR);
+                assertThat(deleting.await(HELD_WAIT_MILLIS, TimeUnit.MILLISECONDS)).isTrue();
+                drop.start();
+                assertEventually(() -> state.applyLock.hasQueuedThread(drop), "drop waits for the checkpoint");
+                if (closeFirst) {
+                    close.start();
+                    assertEventually(() -> catalogClosed(store), "shutdown begins while the checkpoint is stalled");
+                    assertThat(state.applyLock.hasQueuedThread(drop))
+                            .as("drop still waits for the apply lock").isTrue();
+                } else {
+                    assertThat(drop.join(join)).as("drop reaches its apply deadline").isTrue();
+                    try (final TableWriter writer = store.writer("m", 0L)) {
+                        assertThat(writer.def().name()).isEqualTo("m");
+                    }
+                }
+            } finally {
+                resume.countDown();
+                try {
+                    if (drop.getState() != Thread.State.NEW) {
+                        assertThat(drop.join(join)).isTrue();
+                    }
+                    if (close.getState() != Thread.State.NEW) {
+                        assertThat(close.join(join)).isTrue();
+                    }
+                } finally {
+                    StoreFiles.recorder = null;
+                }
+            }
+            assertThat(closeFailure.get()).isNull();
+            assertThat(dropFailure.get()).isInstanceOf(CdbException.class)
+                    .hasMessageContaining(closeFirst ? "closed store" : "cannot drop table while apply is running");
+            assertThat(root.resolve("m").resolve(TableFiles.DROPPED)).doesNotExist();
+        }
+        try (final Store reopened = Store.open(root); final TableReader reader = reopened.reader("m")) {
+            assertThat(timestamps(reader)).containsExactly(DAY1, DAY1 + HOUR);
+        }
+    }
+
+    private static boolean catalogClosed(final Store store) {
+        try {
+            store.tables();
+            return false;
+        } catch (final CdbException _) {
+            return true;
+        }
+    }
+
+    /// With a free writer lease, a short writer wait does not prevent a drop from following a healthy checkpoint.
+    @ParameterizedTest
+    @ValueSource(longs = {0L, 1L})
+    void dropWaitsForACheckpointEvenWithAShortWriterWait(
+            final long writerWaitMillis,
+            @TempDir final Path root
+    ) throws InterruptedException {
+        final CountDownLatch deleting = new CountDownLatch(1);
+        final CountDownLatch resume = new CountDownLatch(1);
+        final AtomicBoolean dropped = new AtomicBoolean();
+        final AtomicReference<Throwable> dropFailure = new AtomicReference<>();
+        try (final Store store = Store.open(root)) {
+            store.directRows = 0;
+            store.appendInPlace = false;
+            store.checkpointRecords = 1;
+            store.create(table("m"), false);
+            write(store, "m", DAY1);
+            final TableState state = store.states().iterator().next();
+            final Path retired = state.current().partitions().getFirst().dir;
+            store.directRows = 2;
+            StoreFiles.recorder = new Silent() {
+                @Override
+                public void deleted(final Path path) {
+                    if (path.equals(retired)) {
+                        deleting.countDown();
+                        awaitDeletionResume(resume);
+                    }
+                }
+            };
+            final Thread drop = Thread.ofPlatform().name("store-drop-test-short-writer-wait").unstarted(() -> {
+                try {
+                    dropped.set(store.dropTable("m", writerWaitMillis));
+                } catch (final RuntimeException | Error e) {
+                    dropFailure.set(e);
+                }
+            });
+            try {
+                write(store, "m", DAY1 + HOUR);
+                assertThat(deleting.await(HELD_WAIT_MILLIS, TimeUnit.MILLISECONDS)).isTrue();
+                drop.start();
+                assertEventually(() -> !drop.isAlive() || state.applyLock.hasQueuedThread(drop),
+                        "drop reaches the checkpoint or returns");
+                // Allow the short writer deadline to elapse while the checkpoint is still held.
+                assertThat(drop.join(Duration.ofNanos(SHORT_WAIT_NANOS)))
+                        .as("drop stays pending while the checkpoint holds the apply lock").isFalse();
+            } finally {
+                resume.countDown();
+                try {
+                    if (drop.getState() != Thread.State.NEW) {
+                        assertThat(drop.join(Duration.ofMillis(HELD_WAIT_MILLIS))).isTrue();
+                    }
+                } finally {
+                    StoreFiles.recorder = null;
+                }
+            }
+            assertThat(dropFailure.get()).isNull();
+            assertThat(dropped.get()).isTrue();
+            assertThat(store.tables()).isEmpty();
+        }
+    }
+
+    /// The reserved path covers a case-only spelling while deferred cleanup has removed the drop marker.
+    @Test
+    @SuppressWarnings("try") // close the held reader on the deletion thread
+    void caseOnlyRecreationSkipsTheFolderStillBeingDeleted(@TempDir final Path root) throws InterruptedException {
+        final CountDownLatch deleting = new CountDownLatch(1);
+        final CountDownLatch resume = new CountDownLatch(1);
+        try (final Store store = Store.open(root)) {
+            store.create(table("m"), false);
+            write(store, "m", DAY1);
+            try (final TableReader held = store.reader("m")) {
+                assertThat(store.dropTable("m", WAIT_MILLIS)).isTrue();
+                final Path marker = root.resolve("m").resolve(TableFiles.DROPPED);
+                StoreFiles.recorder = new Silent() {
+                    @Override
+                    public void deleted(final Path path) {
+                        if (path.equals(marker)) {
+                            deleting.countDown();
+                            awaitDeletionResume(resume);
+                        }
+                    }
+                };
+                final Thread reader = Thread.ofPlatform().name("store-drop-test-case-reader").start(held::close);
+                try {
+                    assertThat(deleting.await(HELD_WAIT_MILLIS, TimeUnit.MILLISECONDS)).isTrue();
+                    store.create(table("M"), false);
+                    assertThat(root.resolve("M~1")).isDirectory();
+                    write(store, "M", DAY2);
+                } finally {
+                    resume.countDown();
+                    try {
+                        assertThat(reader.join(Duration.ofMillis(HELD_WAIT_MILLIS))).isTrue();
+                    } finally {
+                        StoreFiles.recorder = null;
+                    }
+                }
+            }
+        }
+        try (final Store reopened = Store.open(root); final TableReader reader = reopened.reader("M")) {
+            assertThat(timestamps(reader)).containsExactly(DAY2);
+        }
+    }
+
+    private static void awaitDeletionResume(final CountDownLatch resume) {
+        try {
+            resume.await(HELD_WAIT_MILLIS, TimeUnit.MILLISECONDS);
+        } catch (final InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /// A table may already occupy the first suffixed path while the original folder is pinned by a reader.
+    @Test
+    void recreatingATableSkipsAnOccupiedSuffix(@TempDir final Path root) {
+        try (final Store store = Store.open(root)) {
+            store.create(table("m~1"), false);
+            write(store, "m~1", DAY1);
+            store.create(table("m"), false);
+            write(store, "m", DAY2);
+            try (final TableReader held = store.reader("m")) {
+                assertThat(timestamps(held)).containsExactly(DAY2);
+                assertThat(store.dropTable("m", WAIT_MILLIS)).isTrue();
+                store.create(table("m"), false);
+                write(store, "m", DAY3);
+            }
+        }
+        try (final Store store = Store.open(root);
+                final TableReader neighbour = store.reader("m~1");
+                final TableReader recreated = store.reader("m")) {
+            assertThat(timestamps(neighbour)).containsExactly(DAY1);
+            assertThat(timestamps(recreated)).containsExactly(DAY3);
+        }
+    }
+
+    /// An ambiguous catalog is refused before recovery changes either table's checkpoint or log.
+    @Test
+    void reopenRefusesDuplicateTableNames(@TempDir final Path scratch) throws IOException {
+        final Path live = Files.createDirectory(scratch.resolve("live"));
+        final Path root = scratch.resolve("recovered");
+        final DiskModel disk = new DiskModel(live);
+        StoreFiles.recorder = disk;
+        try (final Store store = Store.open(live)) {
+            store.applierPaused = true;
+            store.directRows = 2;
+            store.create(table("m"), false);
+            write(store, "m", DAY1);
+            DiskModel.write(root, disk.killImage());
+        } finally {
+            StoreFiles.recorder = null;
+        }
+        final Path original = root.resolve("m");
+        final Path duplicate = Files.createDirectory(root.resolve("m~1"));
+        final byte[] txn = Files.readAllBytes(original.resolve(TableFiles.TXN));
+        final byte[] wal = Files.readAllBytes(original.resolve(Wal.FILE));
+        assertThat(wal.length).isGreaterThan(Wal.HEADER);
+        try (final DirectoryStream<Path> files = Files.newDirectoryStream(original)) {
+            for (final Path file : files) {
+                Files.copy(file, duplicate.resolve(file.getFileName()));
+            }
+        }
+        assertThatThrownBy(() -> {
+            try (final Store reopened = Store.open(root)) {
+                assertThat(reopened.tables()).containsExactly("m");
+            }
+        }).isInstanceOf(CdbException.class).hasMessageContaining("m~1");
+        for (final Path dir : List.of(original, duplicate)) {
+            assertThat(Files.readAllBytes(dir.resolve(TableFiles.TXN))).isEqualTo(txn);
+            assertThat(Files.readAllBytes(dir.resolve(Wal.FILE))).isEqualTo(wal);
+        }
+    }
+
+    /// An unforced drop marker must become durable before any deletion, including on an intervening reopen.
+    @Test
+    void aFailedDropMarkerForceKeepsTheTableFiles(@TempDir final Path root) throws IOException {
+        final Path folder = root.resolve("m");
+        final Path marker = folder.resolve(TableFiles.DROPPED);
+        final DiskModel disk = new DiskModel(root);
+        StoreFiles.recorder = disk;
+        try {
+            try (final Store store = Store.open(root)) {
+                store.directRows = 0;
+                store.create(table("m"), false);
+                write(store, "m", DAY1);
+                final AtomicBoolean moved = new AtomicBoolean();
+                disk.afterMove(path -> {
+                    if (marker.equals(path)) {
+                        moved.set(true);
+                    }
+                });
+                disk.failFolderForce(path -> folder.equals(path) && moved.get());
+                assertThatThrownBy(() -> store.dropTable("m", WAIT_MILLIS)).isInstanceOf(CdbException.class)
+                        .hasCauseInstanceOf(IOException.class);
+                assertThat(store.tables()).isEmpty();
+                assertThatThrownBy(() -> store.dropTable("M", WAIT_MILLIS)).isInstanceOf(CdbException.class)
+                        .hasCauseInstanceOf(IOException.class);
+                assertThatThrownBy(() -> store.create(table("m"), false)).isInstanceOf(CdbException.class)
+                        .hasCauseInstanceOf(IOException.class);
+                assertThatThrownBy(() -> store.create(table("m"), true)).isInstanceOf(CdbException.class)
+                        .hasCauseInstanceOf(IOException.class);
+                assertThat(root.resolve("m~1")).doesNotExist();
+                assertThat(store.create(table("other"), false)).isTrue();
+            }
+            assertThat(folder.resolve(TableFiles.META)).exists();
+            assertThat(folder.resolve(TableFiles.TXN)).exists();
+            assertThatThrownBy(() -> {
+                try (final Store reopened = Store.open(root)) {
+                    assertThat(reopened.tables()).isEmpty();
+                }
+            }).isInstanceOf(CdbException.class).hasCauseInstanceOf(IOException.class);
+            assertThat(folder.resolve(TableFiles.META)).exists();
+            assertThat(folder.resolve(TableFiles.TXN)).exists();
+        } finally {
+            StoreFiles.recorder = null;
+        }
+        try (final Store reopened = Store.open(root)) {
+            assertThat(reopened.tables()).containsExactly("other");
+            assertThat(folder).doesNotExist();
+        }
+    }
+
+    /// SQL DROP retries keep reporting the original marker force error, with or without IF EXISTS.
+    @Test
+    void sqlDropRetriesReportTheMarkerForceFailure(@TempDir final Path root) {
+        final Path folder = root.resolve("m");
+        final Path marker = folder.resolve(TableFiles.DROPPED);
+        final DiskModel disk = new DiskModel(root);
+        StoreFiles.recorder = disk;
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThatThrownBy(() -> cdb.run("  DROP TABLE missing"))
+                    .isInstanceOfSatisfying(CdbException.class, failure -> assertThat(failure.position()).isEqualTo(2))
+                    .hasMessage("cannot find table [table=missing]");
+            assertThatThrownBy(() -> cdb.explain("  DROP TABLE missing"))
+                    .isInstanceOfSatisfying(CdbException.class, failure -> assertThat(failure.position()).isEqualTo(2))
+                    .hasMessage("cannot find table [table=missing]");
+            cdb.run("CREATE TABLE m (x LONG)");
+            final AtomicBoolean moved = new AtomicBoolean();
+            disk.afterMove(path -> {
+                if (marker.equals(path)) {
+                    moved.set(true);
+                }
+            });
+            disk.failFolderForce(path -> folder.equals(path) && moved.get());
+            for (final String sql : List.of("DROP TABLE m", "DROP TABLE M", "DROP TABLE IF EXISTS m")) {
+                assertThatThrownBy(() -> cdb.run(sql)).as(sql).isInstanceOf(CdbException.class)
+                        .hasCauseInstanceOf(IOException.class);
+            }
+        } finally {
+            StoreFiles.recorder = null;
         }
     }
 

@@ -259,8 +259,8 @@ final class Applier {
             state.suspend(String.valueOf(t));
             queuedBytes.addAndGet(-state.takeBudgetBytes());
             clearPressureWhenUnderHalf();
-            LOG.log(System.Logger.Level.ERROR, "suspend table, its apply failed, log kept [table=" + state.key + ']',
-                    t);
+            StoreDiagnostics.log(LOG, System.Logger.Level.ERROR, "suspend table, its apply failed, log kept [table="
+                    + StoreDiagnostics.printable(state.key) + ']', t);
             untilNanos = NOTHING_DUE;
         }
         final Deadline next = untilNanos == NOTHING_DUE
@@ -362,13 +362,14 @@ final class Applier {
             // its commits stay queued until the reopen replays them: they no longer press the other tables
             queuedBytes.addAndGet(-state.takeBudgetBytes());
             clearPressureWhenUnderHalf();
-            LOG.log(System.Logger.Level.ERROR, "suspend table, cannot apply its logged commits, log kept [table="
-                    + state.key + ", failures=" + state.failures + ']', e);
+            StoreDiagnostics.log(LOG, System.Logger.Level.ERROR,
+                    "suspend table, cannot apply its logged commits, log kept [table="
+                            + StoreDiagnostics.printable(state.key) + ", failures=" + state.failures + ']', e);
         } else {
             state.failed(error);
-            LOG.log(System.Logger.Level.WARNING, "cannot apply logged commits, retrying [table=" + state.key
-                    + ", failures=" + state.failures + ", retryMillis=" + TimeUnit.NANOSECONDS.toMillis(backoffNanos)
-                    + ']', e);
+            StoreDiagnostics.log(LOG, System.Logger.Level.WARNING, "cannot apply logged commits, retrying [table="
+                    + StoreDiagnostics.printable(state.key) + ", failures=" + state.failures + ", retryMillis="
+                    + TimeUnit.NANOSECONDS.toMillis(backoffNanos) + ']', e);
         }
     }
 
@@ -457,16 +458,24 @@ final class Applier {
             return;
         }
         try {
-            if (!Checkpoint.run(store, state, published)) {
-                state.poison("folder force failed in a checkpoint");
-                LOG.log(System.Logger.Level.ERROR, "refuse further commits, a folder force failed in a checkpoint,"
-                        + " log kept [table=" + state.key + ", txn=" + published.txn() + ']');
+            final IOException failedForce = Checkpoint.run(store, state, published);
+            if (failedForce != null) {
+                checkpointFailed(state, published, failedForce);
             }
         } catch (final IOException | RuntimeException e) {
-            state.poison(e.toString());
-            LOG.log(System.Logger.Level.ERROR, "refuse further commits, cannot checkpoint table, log kept [table="
-                    + state.key + ", txn=" + published.txn() + ']', e);
+            checkpointFailed(state, published, e);
         }
+    }
+
+    private static void checkpointFailed(
+            final TableState state,
+            final TableState.Snapshot snapshot,
+            final Exception failure
+    ) {
+        state.poison(failure.toString(), failure);
+        StoreDiagnostics.log(LOG, System.Logger.Level.ERROR,
+                "refuse further commits, cannot checkpoint table, log kept [table="
+                        + StoreDiagnostics.printable(state.key) + ", txn=" + snapshot.txn() + ']', failure);
     }
 
     /** Throws a read's failure to see the commits answered before it: the applier gave up or the wait ran out. */

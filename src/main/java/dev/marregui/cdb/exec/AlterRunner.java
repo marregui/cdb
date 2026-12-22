@@ -21,7 +21,7 @@ final class AlterRunner {
             for (final ColumnDef column : add.columns()) {
                 writer.addColumn(column);
             }
-            writer.commit();
+            UpdateRunner.commitCheckpoint(writer);
         }
         return 0;
     }
@@ -36,7 +36,7 @@ final class AlterRunner {
                         + set.table() + ", column=" + name + ']', -1);
             }
             writer.setJsonSchema(name, set.schema(), set.pending());
-            writer.commit();
+            UpdateRunner.commitCheckpoint(writer);
         }
         return 0;
     }
@@ -45,7 +45,7 @@ final class AlterRunner {
     static long setTtl(final Plan.SetTtl set, final Store store) {
         try (TableWriter writer = store.writer(set.table(), UpdateRunner.WAIT_MILLIS)) {
             writer.setTtl(set.ttlMicrosOrMonths());
-            writer.commit();
+            UpdateRunner.commitCheckpoint(writer);
         }
         return 0;
     }

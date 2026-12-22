@@ -25,7 +25,7 @@ final class ColumnRunner {
         try (TableWriter writer = store.writer(drop.table(), UpdateRunner.WAIT_MILLIS)) {
             if (writer.def().columnIndex(drop.column()) >= 0) {
                 writer.dropColumn(drop.column());
-                writer.commit();
+                UpdateRunner.commitCheckpoint(writer);
             }
         }
         return 0L;
@@ -41,7 +41,7 @@ final class ColumnRunner {
                         + def.columns().get(c).name() + ']', -1);
             }
             writer.renameColumn(rename.from(), rename.to());
-            writer.commit();
+            UpdateRunner.commitCheckpoint(writer);
         }
         return 0L;
     }

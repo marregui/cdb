@@ -622,6 +622,10 @@ Big changes skip the log: commits of 100,000 rows or more, definition changes, `
 still in the log, then checkpoints the table's new lists of attached and detached partitions. See
 [§7.2](#72-remove-data-yourself) for the work each statement does.
 
+If cdb replaces `_txn` but cannot force the directory entry, a direct SQL rewrite or definition change reports
+`commit in doubt` with the cause. The new snapshot is visible immediately. After a power loss, either checkpoint
+may survive. The table refuses further commits until cdb reopens the store.
+
 After a crash, cdb opens each table at its last checkpoint, replays the records still in the log, and checkpoints.
 If the crash cut the last record in half, cdb discards that half. Such a record belongs to a commit that never got
 its answer.
@@ -703,8 +707,14 @@ versions when it opens the table.
 Some failures also stop the table taking commits until cdb restarts: a disk error or running out of memory while the
 checkpoint is written, and running out of memory at any point of an `ATTACH`, which may have half-added values to a
 `SYMBOL` column's dictionary. Every later write to that table fails with
-`refuse commit to failed table [table=…]`. Reopening the store (restarting `CdbServe`) reads the table as it was
-before the statement. Any other failure leaves the table writable, and the statement can be retried.
+`refuse commit to failed table [table=…]`. Reopening the store (restarting `CdbServe`) reads whichever checkpoint
+survived. If the failure came before the `_txn` rename, that is the checkpoint from before the statement. Any other
+failure leaves the table writable, and the statement can be retried.
+
+If cdb writes the `DROP TABLE` marker but cannot force it, it reports `drop in doubt` with the cause. The table
+disappears from the running store's catalog, its files stay on disk, and its name stays reserved until reopen.
+On reopen, cdb forces any surviving marker before deleting those files. If the marker was lost in a power cut,
+the table is available again. If two folders hold the same table name, cdb refuses to open and names both folders.
 
 A plain `DETACH` keeps the partition's column files. `DETACH … TO PARQUET` keeps it as one local, GZIP-compressed
 Parquet file. It also converts partitions previously detached in column files. `ATTACH` and

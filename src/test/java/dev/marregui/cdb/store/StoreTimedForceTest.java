@@ -208,7 +208,7 @@ class StoreTimedForceTest {
             commit(store, M, 3.0, TS + 3L);
             state.applyLock.lock();
             try {
-                assertThat(Checkpoint.run(store, state, state.current())).isTrue();
+                assertThat(Checkpoint.run(store, state, state.current())).isNull();
             } finally {
                 state.applyLock.unlock();
             }

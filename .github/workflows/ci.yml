@@ -19,6 +19,15 @@ jobs:
           java-version: 25
       - uses: gradle/actions/setup-gradle@v4
       - run: ./gradlew build
+      - name: Print destructive test seeds
+        if: failure()
+        run: |
+          for result in build/test-results/test/TEST-*.DestructiveHttpTest.xml \
+                        build/test-results/test/TEST-*.DestructiveStressTest.xml; do
+            if [ -f "$result" ]; then
+              grep -Eo '[A-Za-z0-9_]+ seeds \[cdb\.destructive\.seed0=-?[0-9]+, cdb\.destructive\.seed1=-?[0-9]+\]' "$result" || true
+            fi
+          done
   # examples/analytics/README.md run as written (Docker, Node, Grafana); its first step builds this commit's image
   example:
     runs-on: ubuntu-latest

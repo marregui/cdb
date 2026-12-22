@@ -14,7 +14,10 @@ import java.util.concurrent.locks.LockSupport;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
+import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 
 import static dev.marregui.cdb.store.StoreRows.micros;
@@ -45,6 +48,99 @@ class StoreSuspendDirectTest {
     private static final long SHORT_WAIT_NANOS = TimeUnit.MILLISECONDS.toNanos(200L);
     // the bound of a wait for a thread to reach its point: only a hang reaches it
     private static final long LATCH_SECONDS = 60L;
+
+    private enum Waiting {DIRECT, DETACH, WAL, CLOSE}
+
+    /// A checkpoint's failed force poisons the table before the waiting writer gets the apply lock. Neither a
+    /// direct commit nor a partition membership change may start another checkpoint that cuts the WAL there.
+    @ParameterizedTest
+    @EnumSource(Waiting.class)
+    @SuppressWarnings("try") // The CLOSE case drives the first close from a competing thread.
+    void directChangeWaitingForTheApplierRefusesAPoisonedTable(
+            final Waiting waiting,
+            @TempDir final Path root
+    ) throws InterruptedException {
+        final CountDownLatch entered = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        final AtomicBoolean fail = new AtomicBoolean(true);
+        final Path txnTemp = root.resolve(M.name()).resolve(TableFiles.TXN + ".tmp");
+        StoreFiles.recorder = new Silent() {
+            @Override
+            public void forcing(final Path file) throws IOException {
+                if (txnTemp.equals(file) && Thread.currentThread().getName().startsWith("cdb-applier-")
+                        && fail.getAndSet(false)) {
+                    entered.countDown();
+                    await(release);
+                    throw new IOException("refuse checkpoint force [file=" + file + ']');
+                }
+            }
+        };
+        final AtomicReference<Throwable> refused = new AtomicReference<>();
+        final CountDownLatch beforeAppend = new CountDownLatch(1);
+        final CountDownLatch append = new CountDownLatch(1);
+        try (final Store store = Store.open(root)) {
+            store.create(M, false);
+            store.directRows = DIRECT_ROWS;
+            // Checkpoint as soon as the first logged row is applied, while holding the apply lock.
+            store.checkpointRecords = 1;
+            commit(store, 0, 1);
+            assertThat(entered.await(LATCH_SECONDS, TimeUnit.SECONDS)).isTrue();
+            final TableState state = store.states().iterator().next();
+            if (waiting == Waiting.WAL) {
+                store.beforeWalAppend = () -> {
+                    beforeAppend.countDown();
+                    await(append);
+                };
+            }
+            final Thread direct = Thread.ofPlatform().name("store-poison-direct-test-commit").start(() -> {
+                try {
+                    switch (waiting) {
+                        case DETACH -> {
+                            try (final TableWriter writer = store.writer(M.name(), WAIT_MILLIS)) {
+                                writer.changePartitionMembership(PartitionAction.DETACH, new long[] {TS});
+                            }
+                        }
+                        case DIRECT -> commit(store, 1, DIRECT_ROWS);
+                        case WAL -> commit(store, 1, 1);
+                        case CLOSE -> store.close();
+                    }
+                } catch (final RuntimeException | Error failure) {
+                    refused.set(failure);
+                }
+            });
+            try {
+                if (waiting == Waiting.WAL) {
+                    assertThat(beforeAppend.await(LATCH_SECONDS, TimeUnit.SECONDS)).isTrue();
+                    release.countDown();
+                    // This acquisition follows the checkpoint failure and the applier's release.
+                    assertThat(state.tryApplyLock(TimeUnit.SECONDS.toMillis(LATCH_SECONDS))).isTrue();
+                    state.applyLock.unlock();
+                } else {
+                    awaitApplyLockQueue(state, direct, System.nanoTime() + TimeUnit.SECONDS.toNanos(LATCH_SECONDS));
+                }
+            } finally {
+                release.countDown();
+                append.countDown();
+                direct.join(TimeUnit.SECONDS.toMillis(LATCH_SECONDS));
+            }
+            assertThat(direct.isAlive()).as("the direct change ended").isFalse();
+            assertThat(state.poisoned()).isTrue();
+            if (waiting == Waiting.CLOSE) {
+                assertThat(refused.get()).isNull();
+            } else {
+                assertThat(refused.get()).isInstanceOf(CdbException.class)
+                        .hasMessageContaining("refuse checkpoint force").hasCauseInstanceOf(IOException.class);
+            }
+            assertThat(state.wal.records()).isEqualTo(1);
+        } finally {
+            release.countDown();
+            append.countDown();
+            StoreFiles.recorder = null;
+        }
+        try (final Store reopened = Store.open(root)) {
+            assertThat(read(reopened)).containsExactly("0.0|" + TS);
+        }
+    }
 
     /// Column writes fail on the applier's thread only. Its third failed batch, the one that suspends the table, is
     /// held until a two-row direct commit waits on the apply lock, then let go: the direct commit is answered, and a
@@ -98,14 +194,7 @@ class StoreSuspendDirectTest {
                         refused.set(e);
                     }
                 });
-                long backoffNanos = TimeUnit.MICROSECONDS.toNanos(100L);
-                while (!state.applyLock.hasQueuedThread(direct)) {
-                    if (System.nanoTime() - deadlineNanos > 0L) {
-                        fail("the direct commit never waited on the apply lock [waitSeconds=" + LATCH_SECONDS + ']');
-                    }
-                    LockSupport.parkNanos(backoffNanos);
-                    backoffNanos = Math.min(2L * backoffNanos, TimeUnit.MILLISECONDS.toNanos(10L));
-                }
+                awaitApplyLockQueue(state, direct, deadlineNanos);
                 release.countDown();
                 direct.join(TimeUnit.SECONDS.toMillis(LATCH_SECONDS));
                 assertThat(direct.isAlive()).as("the direct commit ended").isFalse();
@@ -127,6 +216,17 @@ class StoreSuspendDirectTest {
             }
         } finally {
             StoreFiles.recorder = null;
+        }
+    }
+
+    private static void awaitApplyLockQueue(final TableState state, final Thread direct, final long deadlineNanos) {
+        long backoffNanos = TimeUnit.MICROSECONDS.toNanos(100L);
+        while (!state.applyLock.hasQueuedThread(direct)) {
+            if (System.nanoTime() - deadlineNanos > 0L) {
+                fail("the direct commit never waited on the apply lock [waitSeconds=" + LATCH_SECONDS + ']');
+            }
+            LockSupport.parkNanos(backoffNanos);
+            backoffNanos = Math.min(2L * backoffNanos, TimeUnit.MILLISECONDS.toNanos(10L));
         }
     }
 
@@ -182,7 +282,7 @@ class StoreSuspendDirectTest {
         }
 
         @Override
-        public void forcing(final Path file) {
+        public void forcing(final Path file) throws IOException {
         }
 
         @Override

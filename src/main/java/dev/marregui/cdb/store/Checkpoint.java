@@ -23,10 +23,11 @@ final class Checkpoint {
 
     /**
      * Checkpoints {@code snapshot}, the table's published one or the one a commit is about to publish. An IOException
-     * escapes only before moving {@code _txn}. False means the move succeeded but forcing its folder failed. An
+     * escapes only before moving {@code _txn}. A returned IOException means the move succeeded but forcing its
+     * folder failed. Null means the checkpoint is durable. An
      * unchecked failure after the move poisons the table and keeps the new snapshot's folders pinned for recovery.
      */
-    static boolean run(final Store store, final TableState state, final TableState.Snapshot snapshot)
+    static IOException run(final Store store, final TableState state, final TableState.Snapshot snapshot)
             throws IOException {
         for (final String folder : state.written()) {
             if (TableState.names(snapshot, folder)) {
@@ -62,8 +63,9 @@ final class Checkpoint {
         if (!def.equals(state.checkpointed().def())) {
             final Path meta = state.dir.resolve(TableFiles.META);
             // a _txn naming columns that a lost _meta rename leaves out would not open
-            if (!StoreFiles.replaceText(meta, TableFiles.encodeMeta(def))) {
-                throw new IOException("cannot force folder after replacing definition [file=" + meta + ']');
+            final IOException failedForce = StoreFiles.replaceText(meta, TableFiles.encodeMeta(def));
+            if (failedForce != null) {
+                throw failedForce;
             }
             // that folder force made the new entries durable with _meta
             entries = false;
@@ -103,11 +105,12 @@ final class Checkpoint {
         }
     }
 
-    private static boolean finish(final TableState state, final TableState.Snapshot snapshot, final Path tmp,
+    private static IOException finish(final TableState state, final TableState.Snapshot snapshot, final Path tmp,
             final Path txnFile) {
-        if (!StoreFiles.forceReplacement(tmp, txnFile)) {
+        final IOException failure = StoreFiles.forceReplacement(tmp, txnFile);
+        if (failure != null) {
             state.recordInDoubt(snapshot);
-            return false;
+            return failure;
         }
         state.recordCheckpoint(snapshot);
         state.written().clear();
@@ -123,6 +126,6 @@ final class Checkpoint {
         }
         LOG.log(System.Logger.Level.DEBUG, "checkpointed table [table=" + snapshot.def().name() + ", txn="
                 + snapshot.txn() + ", partitions=" + (snapshot.partitions().size() + snapshot.detached().size()) + ']');
-        return true;
+        return null;
     }
 }

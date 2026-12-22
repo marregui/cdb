@@ -39,6 +39,20 @@ final class UpdateRunner {
     private UpdateRunner() {
     }
 
+    /** A rewrite or definition change checkpoints inside commit. Read its ticket before answering. */
+    static void commitCheckpoint(final TableWriter writer) {
+        writer.commit();
+        try {
+            if (!writer.ticket().await(0L)) {
+                throw new CdbException("cannot confirm checkpoint [table=" + writer.def().name() + ']', -1);
+            }
+        } catch (final InterruptedException _) {
+            Thread.currentThread().interrupt();
+            throw new CdbException("cannot confirm checkpoint, wait interrupted [table=" + writer.def().name()
+                    + ']', -1);
+        }
+    }
+
     /** The number of rows changed. */
     static long run(final Plan.Update update, final Store store, final long nowMicros) {
         // the writer first: no commit can land between the snapshot read and the rewrite
@@ -162,7 +176,7 @@ final class UpdateRunner {
             if (hits == 0) {
                 writer.rollback();
             } else {
-                writer.commit();
+                commitCheckpoint(writer);
             }
             return hits;
         }
@@ -256,7 +270,7 @@ final class UpdateRunner {
             if (hits == 0) {
                 writer.rollback();
             } else {
-                writer.commit();
+                commitCheckpoint(writer);
             }
             return hits;
         }

@@ -8,7 +8,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.ListIterator;
 import java.util.Map;
@@ -39,6 +41,8 @@ public final class Store implements AutoCloseable {
     private static final long CLOSE_WAIT_MILLIS = 10_000L;
     // how long a checkpoint waits for the table's writer; as CLOSE_WAIT_MILLIS
     private static final long CHECKPOINT_WAIT_MILLIS = 10_000L;
+    // DROP waits for the same in-flight apply work as close, independently of the caller's writer deadline.
+    private static final long DROP_APPLY_WAIT_MILLIS = CLOSE_WAIT_MILLIS;
     // the root's lock file; a store holds it from open to close, so two never write one root
     private static final String LOCK = "_lock";
     // the process's limit on memory mappings, on Linux; absent elsewhere, so no limit is watched
@@ -178,11 +182,16 @@ public final class Store implements AutoCloseable {
     // written by the launcher before it serves, read by every reader
     private volatile long readMaxLagMillis;
     private final Object createLock = new Object();
+    // DROP reserves a failed marker under createLock before removing its table. Retries read without taking the lock.
+    private final Map<String, IOException> inDoubtDrops = new ConcurrentHashMap<>();
     // the folders of dropped tables not yet deleted: added under createLock at the drop, removed once the delete ends
     // (a failed one leaves the drop marker, which freeFolder also skips); read by freeFolder under createLock
     private final Set<Path> dying = ConcurrentHashMap.newKeySet();
     // serialises close: a close that kept the lock is finished by a later one
     private final Object closeLock = new Object();
+    // Admission and completion of retired folder deletions, with filesystem work outside the monitor.
+    private final Object deletionLock = new Object();
+    private final Map<TableState, FolderDeletions> folderDeletions = new HashMap<>();
     // the tables a close left unclosed, guarded by closeLock: a writer open past the wait, or an apply holding the
     // table's apply lock past it; the root's lock is kept while any is
     private final List<Unclosed> unclosedAtClose = new ArrayList<>();
@@ -227,18 +236,7 @@ public final class Store implements AutoCloseable {
             }
             store.budget = new StorageBudget(root, options.storageLimitBytes(), store.tables.values(),
                     root.getFileName() == null ? "store" : root.getFileName().toString());
-            try (final DirectoryStream<Path> dirs = Files.newDirectoryStream(root, Files::isDirectory)) {
-                for (final Path dir : dirs) {
-                    if (Files.exists(dir.resolve(TableFiles.DROPPED))) {
-                        // a drop answered before the stop, its folder not yet deleted: a reader held it, or a crash
-                        LOG.log(System.Logger.Level.INFO, "deleted dropped table [dir=" + dir + ']');
-                        StoreFiles.deleteTable(dir, TableFiles.DROPPED);
-                    } else if (Files.exists(dir.resolve(TableFiles.META))) {
-                        final TableState state = load(store, dir);
-                        store.tables.put(state.key, state);
-                    }
-                }
-            }
+            store.openTables();
             final String name = root.getFileName() == null ? "store" : root.getFileName().toString();
             store.applier = new Applier(store, name);
             store.applier.start();
@@ -327,13 +325,20 @@ public final class Store implements AutoCloseable {
         check(def);
         synchronized (createLock) {
             checkOpen();
-            if (tables.containsKey(TableState.key(def.name()))) {
+            final String key = TableState.key(def.name());
+            final IOException failedDrop = inDoubtDrops.get(key);
+            if (failedDrop != null) {
+                throw new CdbException("cannot create table, drop in doubt until reopen [table="
+                        + StoreDiagnostics.printable(def.name()) + ", cause="
+                        + StoreDiagnostics.printable(failedDrop.toString()) + ']', failedDrop);
+            }
+            if (tables.containsKey(key)) {
                 if (ifNotExists) {
                     return false;
                 }
                 throw new CdbException("refuse to create existing table [table=" + def.name() + ']', -1);
             }
-            if (tables.size() >= MAX_TABLES) {
+            if (tables.size() + inDoubtDrops.size() >= MAX_TABLES) {
                 throw new CdbException("cannot create table: too many tables [table=" + def.name() + ", limit="
                         + MAX_TABLES + ']', -1);
             }
@@ -343,12 +348,16 @@ public final class Store implements AutoCloseable {
                 StoreFiles.createFolder(dir);
                 // a folder force that fails after a rename leaves the create in doubt: a power cut may keep _meta
                 // without _txn, or lose both, so the create is refused rather than answered
-                if (!StoreFiles.replaceText(dir.resolve(TableFiles.TXN), TableFiles.encodeTxn(0L, List.of()))) {
-                    throw new IOException("cannot force table folder after writing _txn [dir=" + dir + ']');
+                final IOException txnForce = StoreFiles.replaceText(dir.resolve(TableFiles.TXN),
+                        TableFiles.encodeTxn(0L, List.of()));
+                if (txnForce != null) {
+                    throw txnForce;
                 }
                 // _meta last: open takes a folder with _meta for a table
-                if (!StoreFiles.replaceText(dir.resolve(TableFiles.META), TableFiles.encodeMeta(def))) {
-                    throw new IOException("cannot force table folder after writing _meta [dir=" + dir + ']');
+                final IOException metaForce = StoreFiles.replaceText(dir.resolve(TableFiles.META),
+                        TableFiles.encodeMeta(def));
+                if (metaForce != null) {
+                    throw metaForce;
                 }
                 wal = Wal.open(dir);
                 // the table folder's entry: without it a power cut loses the table
@@ -362,7 +371,7 @@ public final class Store implements AutoCloseable {
                 removeFolder(dir, refused);
                 throw refused;
             }
-            final TableState state = new TableState(dir, def, new long[0], wal, mappings);
+            final TableState state = new TableState(this, dir, def, new long[0], wal);
             state.init(new TableState.Snapshot(0L, def, List.of()));
             tables.put(state.key, state);
             LOG.log(System.Logger.Level.DEBUG, "created table [table=" + def.name() + ", dir=" + dir + ']');
@@ -371,41 +380,75 @@ public final class Store implements AutoCloseable {
     }
 
     /**
-     * Drops the table, waiting up to {@code waitMillis} for its writer as {@link #writer} does; false when there is no
-     * such table. Once it returns, {@link #def} and {@link #reader} no longer find the table and {@link #create} makes
+     * Drops the table, waiting up to {@code waitMillis} for its writer as {@link #writer} does. An apply already
+     * in progress has a separate deadline of ten seconds. Returns false when there is no such table.
+     * On success, {@link #def} and {@link #reader} no longer find the table and {@link #create} makes
      * a new one, while a reader that already held a snapshot reads it until it closes. The table's commits are gone,
      * the queued ones included; its folder is deleted when the last such reader closes, or at the next open. The drop
-     * holds once its marker is in the folder: a crash before leaves the table whole, one after leaves it gone.
+     * holds once its marker is forced. If that force fails, the files stay for reopen and subsequent drops refuse
+     * the name with the original force failure.
      */
     public boolean dropTable(final String table, final long waitMillis) {
         checkOpen();
-        final TableState state = tables.get(TableState.key(table));
+        final String key = TableState.key(table);
+        final TableState state = tables.get(key);
         if (state == null || !state.leaseUnlessClosed(waitMillis, statementCancel())) {
+            final IOException failedDrop = inDoubtDrops.get(key);
+            if (failedDrop != null) {
+                throw new CdbException("cannot drop table, drop in doubt until reopen [table="
+                        + StoreDiagnostics.printable(table) + ", cause="
+                        + StoreDiagnostics.printable(failedDrop.toString()) + ']', failedDrop);
+            }
             return false;
         }
-        synchronized (createLock) {
-            state.applyLock.lock();
-            try {
-                if (!StoreFiles.replaceText(state.dir.resolve(TableFiles.DROPPED), "")) {
-                    // the drop is in doubt: a power cut may bring the table back, a later open deletes it otherwise
-                    LOG.log(System.Logger.Level.WARNING, "dropped table, a folder force left the drop in doubt [table="
-                            + table + ", dir=" + state.dir + ']');
+        if (!state.tryApplyLock(DROP_APPLY_WAIT_MILLIS)) {
+            state.unlease();
+            throw new CdbException("cannot drop table while apply is running [table="
+                    + StoreDiagnostics.printable(table) + ", waitMillis=" + DROP_APPLY_WAIT_MILLIS + ']', -1);
+        }
+        final IOException failedForce;
+        boolean removed = false;
+        try {
+            // A stalled apply must not hold up the catalog lock that close needs to begin shutdown.
+            synchronized (createLock) {
+                checkOpen();
+                failedForce = StoreFiles.replaceText(state.dir.resolve(TableFiles.DROPPED), "");
+                if (failedForce != null) {
+                    inDoubtDrops.put(state.key, failedForce);
+                } else {
+                    dying.add(state.dir);
                 }
                 tables.remove(state.key);
-                dying.add(state.dir);
                 applier.forget(state);
                 if (forcer != null) {
                     forcer.forget(state);
                 }
-            } catch (final IOException | RuntimeException e) {
-                state.applyLock.unlock();
-                state.unlease();
-                throw new CdbException("cannot drop table [table=" + table + ", dir=" + state.dir + ']', e);
+                removed = true;
             }
+        } catch (final IOException e) {
+            throw new CdbException("cannot drop table [table=" + StoreDiagnostics.printable(table) + ", dir="
+                    + StoreDiagnostics.printable(state.dir.toString()) + ']', e);
+        } finally {
             state.applyLock.unlock();
+            if (!removed) {
+                state.unlease();
+            }
         }
-        state.drop(() -> dying.remove(state.dir));
-        LOG.log(System.Logger.Level.INFO, "dropped table [table=" + table + ", dir=" + state.dir + ']');
+        if (failedForce != null) {
+            final CdbException failure = new CdbException("drop in doubt, cannot force marker [table="
+                    + StoreDiagnostics.printable(table) + ", dir=" + StoreDiagnostics.printable(state.dir.toString())
+                    + ", cause=" + StoreDiagnostics.printable(failedForce.toString()) + ']', failedForce);
+            try {
+                state.drop(false);
+            } catch (final RuntimeException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+            StoreDiagnostics.log(LOG, System.Logger.Level.WARNING, failure.getMessage(), failure);
+            throw failure;
+        }
+        state.drop(true);
+        LOG.log(System.Logger.Level.INFO, "dropped table [table=" + StoreDiagnostics.printable(table)
+                + ", dir=" + StoreDiagnostics.printable(state.dir.toString()) + ']');
         return true;
     }
 
@@ -765,8 +808,10 @@ public final class Store implements AutoCloseable {
             state.applyLock.lock();
             try {
                 applier.applyAllHeld(state, false);
-                if (!Checkpoint.run(this, state, state.current())) {
-                    throw new CdbException("cannot force folder after checkpoint, log kept [table=" + table + ']', -1);
+                final IOException failedForce = Checkpoint.run(this, state, state.current());
+                if (failedForce != null) {
+                    throw new CdbException("cannot force folder after checkpoint, log kept [table=" + table + ']',
+                            failedForce);
                 }
             } finally {
                 state.applyLock.unlock();
@@ -781,9 +826,8 @@ public final class Store implements AutoCloseable {
     /**
      * Waits for open writers to close, then releases every file; idempotent. A writer still open past the wait may
      * still replace its table's {@code _txn}, an apply still holding a table's apply lock past it may still write its
-     * files, and a log force still running past it may still use a table's log: the close then fails naming what it
-     * waited for and keeps the root's lock, so no store opens the root under them. A later close waits for them again
-     * and, once they ended, closes what is left and releases the lock.
+     * files, and a log force or a retired folder deletion may still be in flight. The close then fails naming what
+     * it waited for and keeps the root's lock. A later close waits again, closes what is left and releases the lock.
      */
     @Override
     public void close() {
@@ -831,8 +875,7 @@ public final class Store implements AutoCloseable {
             if (!unclosedAtClose.isEmpty()) {
                 throw unclosedFailure(failures);
             }
-            final FileChannel held = lock;
-            lock = null;
+            final FileChannel held = detachRootLock();
             if (held != null) {
                 try {
                     held.close();
@@ -840,6 +883,31 @@ public final class Store implements AutoCloseable {
                     LOG.log(System.Logger.Level.WARNING, "cannot release store lock [root=" + root + ']', e);
                 }
             }
+        }
+    }
+
+    // Close has stopped new deletions. The final in-flight deletion must finish before another store owns the root.
+    private FileChannel detachRootLock() {
+        synchronized (deletionLock) {
+            final long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(closeWaitMillis);
+            while (!folderDeletions.isEmpty()) {
+                final long remainingNanos = deadlineNanos - System.nanoTime();
+                if (remainingNanos <= 0L) {
+                    throw new CdbException("cannot close store, retired folder deletion still running, root lock"
+                            + " kept [root=" + StoreDiagnostics.printable(root.toString()) + ", waitMillis="
+                            + closeWaitMillis + ']', -1);
+                }
+                try {
+                    TimeUnit.NANOSECONDS.timedWait(deletionLock, remainingNanos);
+                } catch (final InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new CdbException("cannot close store, interrupted waiting for retired folder deletion,"
+                            + " root lock kept [root=" + StoreDiagnostics.printable(root.toString()) + ']', e);
+                }
+            }
+            final FileChannel held = lock;
+            lock = null;
+            return held;
         }
     }
 
@@ -863,9 +931,91 @@ public final class Store implements AutoCloseable {
     }
 
     /** The mappings of every table's versions. */
-    @TestOnly
     Mappings mappings() {
         return mappings;
+    }
+
+    /**
+     * Removes a retired partition while this store still owns the root and the table is open. A reader can
+     * outlive that ownership and release its snapshot after a new table has reused the same path.
+     */
+    void deleteRetiredPartition(final TableState state, final Path dir) {
+        final FolderDeletions deleting;
+        synchronized (deletionLock) {
+            if (closed || state.closed()) {
+                return;
+            }
+            deleting = folderDeletions.computeIfAbsent(state, _ -> new FolderDeletions());
+            deleting.partitions++;
+        }
+        try {
+            StoreFiles.deleteFolder(dir);
+        } catch (final IOException | RuntimeException e) {
+            StoreDiagnostics.log(LOG, System.Logger.Level.WARNING, "cannot delete partition version [dir="
+                    + StoreDiagnostics.printable(dir.toString()) + ']', e);
+        } finally {
+            final boolean drop;
+            synchronized (deletionLock) {
+                deleting.partitions--;
+                drop = deleting.partitions == 0 && deleting.dropPending;
+                if (deleting.partitions == 0 && !drop) {
+                    finishFolderDeletion(state);
+                }
+            }
+            if (drop) {
+                deleteDroppedFolder(state);
+            }
+        }
+    }
+
+    /**
+     * Defers deleting the table folder until its last in-flight partition cleanup ends. Keeping the folder
+     * reserved until both deletions finish prevents a later create reusing a path an old reader can still unlink.
+     */
+    void deleteDroppedTable(final TableState state) {
+        synchronized (deletionLock) {
+            if (closed) {
+                dying.remove(state.dir);
+                return;
+            }
+            final FolderDeletions deleting = folderDeletions.computeIfAbsent(state, _ -> new FolderDeletions());
+            if (deleting.partitions != 0) {
+                deleting.dropPending = true;
+                return;
+            }
+        }
+        deleteDroppedFolder(state);
+    }
+
+    private void deleteDroppedFolder(final TableState state) {
+        try {
+            StoreFiles.deleteTable(state.dir, TableFiles.DROPPED);
+            LOG.log(System.Logger.Level.DEBUG, "deleted dropped table [table=" + StoreDiagnostics.printable(state.key)
+                    + ", dir=" + StoreDiagnostics.printable(state.dir.toString()) + ']');
+        } catch (final IOException | RuntimeException e) {
+            StoreDiagnostics.log(LOG, System.Logger.Level.WARNING, "cannot delete dropped table, the next open deletes"
+                    + " it [table=" + StoreDiagnostics.printable(state.key) + ", dir="
+                    + StoreDiagnostics.printable(state.dir.toString()) + ']', e);
+        } finally {
+            synchronized (deletionLock) {
+                dying.remove(state.dir);
+                finishFolderDeletion(state);
+            }
+        }
+    }
+
+    // Called with deletionLock held.
+    private void finishFolderDeletion(final TableState state) {
+        folderDeletions.remove(state);
+        if (folderDeletions.isEmpty()) {
+            deletionLock.notifyAll();
+        }
+    }
+
+    // Guarded by deletionLock. A queued drop inherits the last partition deletion's admission.
+    private static final class FolderDeletions {
+        private int partitions;
+        private boolean dropPending;
     }
 
     // closes a table at the store's close, after its checkpoint when the close holds its lease and no earlier close
@@ -964,26 +1114,36 @@ public final class Store implements AutoCloseable {
     // the closing thread holds the lease: a clean shutdown applies the queued commits and leaves every log empty, else
     // the next open replays it; false when an apply held the table's apply lock past the close's wait
     private boolean checkpointOnClose(final TableState state) {
-        if (state.poisoned() || state.suspended() || state.current() == null || state.wal.records() == 0) {
+        if (!needsCloseCheckpoint(state)) {
             return true;
         }
         if (!state.tryApplyLock(closeWaitMillis)) {
             return false;
         }
         try {
+            if (!needsCloseCheckpoint(state)) {
+                return true;
+            }
             applier.applyAllHeld(state, false);
             final TableState.Snapshot snapshot = state.current();
-            if (!Checkpoint.run(this, state, snapshot)) {
-                LOG.log(System.Logger.Level.WARNING, "cannot force folder after checkpoint, log kept [table="
-                        + state.key + ", txn=" + snapshot.txn() + ']');
+            final IOException failedForce = Checkpoint.run(this, state, snapshot);
+            if (failedForce != null) {
+                StoreDiagnostics.log(LOG, System.Logger.Level.WARNING,
+                        "cannot force folder after checkpoint, log kept [table=" + StoreDiagnostics.printable(state.key)
+                                + ", txn=" + snapshot.txn() + ']', failedForce);
             }
         } catch (final IOException | RuntimeException e) {
-            LOG.log(System.Logger.Level.WARNING, "cannot checkpoint table on close, log kept [table=" + state.key
-                    + ", txn=" + state.loggedTxn() + ']', e);
+            StoreDiagnostics.log(LOG, System.Logger.Level.WARNING,
+                    "cannot checkpoint table on close, log kept [table=" + StoreDiagnostics.printable(state.key)
+                            + ", txn=" + state.loggedTxn() + ']', e);
         } finally {
             state.applyLock.unlock();
         }
         return true;
+    }
+
+    private static boolean needsCloseCheckpoint(final TableState state) {
+        return !state.poisoned() && !state.suspended() && state.current() != null && state.wal.records() != 0;
     }
 
     // a refused create's folder, best effort: once gone, and its absence forced, no open takes it for a table; a
@@ -1015,16 +1175,26 @@ public final class Store implements AutoCloseable {
         return new CdbException("refuse use of closed store [root=" + root + ']', -1);
     }
 
-    // the folder of a new table: its name, unless a dropped table's folder is there, still being deleted (its last
-    // reader deletes the marker, then the folder, outside the create lock) or kept by a failed delete with its marker;
-    // then its name and the first free ~n, since an open takes the name from _meta. A stray folder a cut create left
-    // without _meta is taken as before
+    // The folder of a new table: its name or the first available suffix. An existing definition can occupy either
+    // path because the catalog takes names from _meta. A stray folder a cut create left without _meta is reusable.
     private Path freeFolder(final String name) {
         Path dir = root.resolve(name);
-        for (int n = 1; dying.contains(dir) || Files.exists(dir.resolve(TableFiles.DROPPED)); n++) {
+        for (int n = 1; deletingFolder(dir) || Files.exists(dir.resolve(TableFiles.DROPPED))
+                || Files.exists(dir.resolve(TableFiles.META)); n++) {
             dir = root.resolve(name + '~' + n);
         }
         return dir;
+    }
+
+    // Path equality can distinguish two spellings of the same directory on a case-insensitive filesystem.
+    private boolean deletingFolder(final Path dir) {
+        final String name = TableState.key(dir.getFileName().toString());
+        for (final Path retired : dying) {
+            if (name.equals(TableState.key(retired.getFileName().toString()))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void check(final TableDef def) {
@@ -1075,21 +1245,71 @@ public final class Store implements AutoCloseable {
         }
     }
 
-    /**
-     * Reads a table folder: {@code _meta} (trimmed to the definition {@code _txn} names), {@code _txn} (none:
-     * transaction 0), the versions it names mapped; deletes the folders and temporary files a crashed commit left that
-     * {@code _txn} does not name and the symbol files of no SYMBOL column of the definition it names, cuts the bytes
-     * appended past the committed ends of the folders it does, then replays the log and checkpoints what it replayed.
-     * A {@code _meta.prev} whose column change {@code _txn} does not reach is moved back over {@code _meta} first.
-     */
-    private static TableState load(final Store store, final Path dir) throws IOException {
+    private record PersistedTable(Path dir, TableFiles.Txn txn, TableDef def, TableFiles.Prev previous) {
+    }
+
+    // Resolve every table's checkpoint and catalog name before any recovery can change a file.
+    private void openTables() throws IOException {
+        final Map<String, PersistedTable> persisted = new LinkedHashMap<>();
+        final List<Path> dropped = new ArrayList<>();
+        try (final DirectoryStream<Path> dirs = Files.newDirectoryStream(root, Files::isDirectory)) {
+            for (final Path dir : dirs) {
+                if (Files.exists(dir.resolve(TableFiles.DROPPED))) {
+                    dropped.add(dir);
+                } else if (Files.exists(dir.resolve(TableFiles.META))) {
+                    final PersistedTable entry = readTable(dir);
+                    final String name = entry.def().name();
+                    final PersistedTable duplicate = persisted.putIfAbsent(TableState.key(name), entry);
+                    if (duplicate != null) {
+                        throw new CdbException("refuse duplicate table name [table=" + StoreDiagnostics.printable(name)
+                                + ", firstDir=" + StoreDiagnostics.printable(duplicate.dir().toString())
+                                + ", secondDir=" + StoreDiagnostics.printable(dir.toString()) + ']', -1);
+                    }
+                }
+            }
+        }
+        for (final Path dir : dropped) {
+            // A process kill can leave the marker in cache. Make it durable before deleting anything in the table.
+            StoreFiles.forceFolder(dir);
+            StoreFiles.deleteTable(dir, TableFiles.DROPPED);
+            LOG.log(System.Logger.Level.INFO, "deleted dropped table [dir="
+                    + StoreDiagnostics.printable(dir.toString()) + ']');
+        }
+        for (final PersistedTable entry : persisted.values()) {
+            final TableState state = load(this, entry);
+            tables.put(state.key, state);
+        }
+    }
+
+    private static PersistedTable readTable(final Path dir) throws IOException {
         final Path meta = dir.resolve(TableFiles.META);
         final Path txnFile = dir.resolve(TableFiles.TXN);
         final TableFiles.Txn txn = Files.exists(txnFile)
                 ? TableFiles.decodeTxn(StoreFiles.readText(txnFile), txnFile.toString())
                 : new TableFiles.Txn(0L, List.of());
-        final TableDef stored = TableFiles.decodeMeta(storedMeta(dir, txn), meta.toString());
-        final TableDef def = trim(stored, txn, txnFile);
+        final Path prevFile = dir.resolve(TableFiles.META_PREV);
+        final TableFiles.Prev previous = Files.exists(prevFile)
+                ? TableFiles.decodePrev(StoreFiles.readText(prevFile), prevFile.toString())
+                : null;
+        final String text = previous != null && txn.number() < previous.txn()
+                ? previous.meta() : StoreFiles.readText(meta);
+        final TableDef stored = TableFiles.decodeMeta(text, meta.toString());
+        return new PersistedTable(dir, txn, trim(stored, txn, txnFile), previous);
+    }
+
+    /**
+     * Recovers a table from the catalog scan. Restores its checkpoint's definition, discards uncommitted files and
+     * bytes, then opens the versions it names and replays and checkpoints the log.
+     */
+    private static TableState load(final Store store, final PersistedTable persisted) throws IOException {
+        final Path dir = persisted.dir();
+        final Path txnFile = dir.resolve(TableFiles.TXN);
+        final TableFiles.Txn txn = persisted.txn();
+        final TableDef def = persisted.def();
+        // A process kill can leave the visible _txn rename unforced. Make it durable before deleting any file
+        // the previous transaction might need, including _meta.prev when the new transaction names a column change.
+        StoreFiles.forceFolder(dir);
+        restoreMeta(dir, txn, persisted.previous());
         final Set<String> named = new HashSet<>();
         for (final TableFiles.Entry entry : txn.partitions()) {
             named.add(entry.folder());
@@ -1116,10 +1336,10 @@ public final class Store implements AutoCloseable {
                 }
             }
         }
-        // the _txn read here may be a rename a kill left unforced: forced before the log's records it covers are cut
+        // Finish the on-disk cleanup before opening, replaying or cutting the log.
         StoreFiles.forceFolder(dir);
         final Wal wal = Wal.open(dir);
-        final TableState state = new TableState(dir, def, txn.symbolBytes(), wal, store.mappings);
+        final TableState state = new TableState(store, dir, def, txn.symbolBytes(), wal);
         final List<Version> versions = new ArrayList<>(txn.partitions().size());
         final List<Version> detached = new ArrayList<>();
         try {
@@ -1178,28 +1398,27 @@ public final class Store implements AutoCloseable {
     }
 
     /**
-     * The text of {@code dir}'s definition as {@code txn} names it. A column change writes {@code _meta.prev}, then
+     * Restores {@code dir}'s definition as {@code txn} names it. A column change writes {@code _meta.prev}, then
      * {@code _meta}, then its {@code _txn}: a {@code _txn} older than the change pairs with the definition before it,
      * which is moved back over {@code _meta} (forced) before {@code _meta.prev} is deleted, so commits replayed or
      * made after this open, whose transactions reach the change's number, never pair with the dropped definition.
      */
-    private static String storedMeta(final Path dir, final TableFiles.Txn txn) throws IOException {
-        final Path meta = dir.resolve(TableFiles.META);
-        final Path prevFile = dir.resolve(TableFiles.META_PREV);
-        if (!Files.exists(prevFile)) {
-            return StoreFiles.readText(meta);
+    private static void restoreMeta(final Path dir, final TableFiles.Txn txn, final TableFiles.Prev prev)
+            throws IOException {
+        if (prev == null) {
+            return;
         }
-        final TableFiles.Prev prev = TableFiles.decodePrev(StoreFiles.readText(prevFile), prevFile.toString());
         if (txn.number() < prev.txn()) {
-            if (!StoreFiles.replaceText(meta, prev.meta())) {
-                throw new IOException("cannot force folder after restoring definition [file=" + meta + ']');
+            final IOException failedForce = StoreFiles.replaceText(dir.resolve(TableFiles.META), prev.meta());
+            if (failedForce != null) {
+                throw failedForce;
             }
-            LOG.log(System.Logger.Level.INFO, "restored definition of an unfinished column change [dir=" + dir
-                    + ", txn=" + txn.number() + ", changeTxn=" + prev.txn() + ']');
+            LOG.log(System.Logger.Level.INFO, "restored definition of an unfinished column change [dir="
+                    + StoreDiagnostics.printable(dir.toString()) + ", txn=" + txn.number()
+                    + ", changeTxn=" + prev.txn() + ']');
         }
         // forced with the folder after the cleanup that follows, before anything is replayed
-        StoreFiles.delete(prevFile);
-        return StoreFiles.readText(meta);
+        StoreFiles.delete(dir.resolve(TableFiles.META_PREV));
     }
 
     /** {@code stored} as of the checkpoint {@code txn} names: its first columns and its TTL. */
@@ -1281,11 +1500,13 @@ public final class Store implements AutoCloseable {
             }
         }
         final TableState.Snapshot replayed = state.current();
-        if (!Checkpoint.run(store, state, replayed)) {
+        final IOException failedForce = Checkpoint.run(store, state, replayed);
+        if (failedForce != null) {
             // as after a failed checkpoint of a commit: a retry could take a failed force for good and cut the log
-            state.poison();
-            LOG.log(System.Logger.Level.ERROR, "refuse further commits, a folder force failed in the checkpoint after"
-                    + " replay, log kept [table=" + table + ", txn=" + replayed.txn() + ']');
+            state.poison(failedForce.toString(), failedForce);
+            StoreDiagnostics.log(LOG, System.Logger.Level.ERROR,
+                    "refuse further commits, a folder force failed in the checkpoint after replay, log kept [table="
+                            + StoreDiagnostics.printable(table) + ", txn=" + replayed.txn() + ']', failedForce);
         }
         LOG.log(System.Logger.Level.INFO, "replayed log [table=" + table + ", entries=" + entries.size() + ", txn="
                 + replayed.txn() + ']');

@@ -121,13 +121,15 @@ public final class Planner {
             case Ast.Insert insert -> planner.insert(insert);
             case Ast.AlterTable alter -> Ddl.alterTable(alter, tables);
             case Ast.SetJsonSchema set -> Ddl.setJsonSchema(set, tables);
-            case Ast.DropTable drop -> Ddl.dropTable(drop, tables);
+            case Ast.DropTable drop -> Ddl.dropTable(drop, tables, false);
             case Ast.Truncate truncate -> Ddl.truncate(truncate, tables);
             case Ast.DropPartition drop -> Ddl.dropPartition(drop, tables, nowMicros);
             case Ast.Delete delete -> planner.delete(delete);
             case Ast.DropColumn drop -> Ddl.dropColumn(drop, tables);
             case Ast.RenameColumn rename -> Ddl.renameColumn(rename, tables);
             case Ast.Backup backup -> Ddl.backup(backup);
+            case Ast.Explain(final Ast.DropTable drop, final int _) -> new Plan.Explain(
+                    Ddl.dropTable(drop, tables, true), EXPLAIN_FIELDS);
             case Ast.Explain(final Ast.Statement inner, final int _) -> new Plan.Explain(
                     plan(inner, tables, nowMicros, sourceFields, mode), EXPLAIN_FIELDS);
         };

@@ -224,8 +224,13 @@ public sealed interface Plan {
     record SetJsonSchema(String table, ColumnDef column, JsonSchema schema, boolean pending) implements Change {
     }
 
-    /** {@code DROP TABLE}: {@code ifExists} makes an absent table no error. */
-    record DropTable(String table, boolean ifExists) implements Change {
+    /** {@code DROP TABLE}: {@code ifExists} makes an absent table no error; {@code pos} locates the SQL statement. */
+    record DropTable(String table, boolean ifExists, int pos) implements Change {
+
+        /** A DROP constructed directly has no SQL position. */
+        public DropTable(final String table, final boolean ifExists) {
+            this(table, ifExists, -1);
+        }
     }
 
     /** {@code TRUNCATE TABLE}: every row dropped in one transaction; the definition stays. */

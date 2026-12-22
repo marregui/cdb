@@ -352,10 +352,10 @@ final class StoreFiles {
 
     /**
      * Replaces {@code file} with {@code text} whole: written to {@code <file>.tmp}, forced, moved over it atomically,
-     * then its folder forced, so a crash leaves the old content or the new, never a mix. Returns false if forcing the
-     * folder throws an IOException: the new content is visible but the rename's survival of a power loss is in doubt.
+     * then its folder forced, so a crash leaves the old content or the new, never a mix. A returned IOException
+     * means the new content is visible but the rename's survival of a power loss is in doubt. Null means durable.
      */
-    static boolean replaceText(final Path file, final String text) throws IOException {
+    static IOException replaceText(final Path file, final String text) throws IOException {
         return forceReplacement(moveText(file, text), file);
     }
 
@@ -378,19 +378,20 @@ final class StoreFiles {
         return tmp;
     }
 
-    /** Reports the move and forces the folder. False leaves the rename's survival of a power loss in doubt. */
-    static boolean forceReplacement(final Path tmp, final Path file) {
+    /** Reports the move and forces the folder. Returns the force failure, or null if the rename is durable. */
+    static IOException forceReplacement(final Path tmp, final Path file) {
         final Recorder r = recorder;
         if (r != null) {
             r.moved(tmp, file);
         }
         try {
             forceFolder(file.getParent());
-            return true;
+            return null;
         } catch (final IOException e) {
             // an interrupt closing the channel keeps the thread's interrupt status set for the caller to see
-            LOG.log(System.Logger.Level.WARNING, "cannot force folder after replace [file=" + file + ']', e);
-            return false;
+            StoreDiagnostics.log(LOG, System.Logger.Level.WARNING, "cannot force folder after replace [file="
+                    + StoreDiagnostics.printable(file.toString()) + ']', e);
+            return e;
         }
     }
 

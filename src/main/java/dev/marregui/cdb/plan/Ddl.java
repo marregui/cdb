@@ -230,16 +230,13 @@ final class Ddl {
         return ttlMicrosOrMonths;
     }
 
-    /** {@code DROP TABLE}: a missing table is refused, except under {@code IF EXISTS}, which keeps the name given. */
-    static Plan dropTable(final Ast.DropTable drop, final Function<String, TableDef> tables) {
+    /** A catalog miss uses the given name so execution can distinguish an absent table from an uncertain drop. */
+    static Plan dropTable(final Ast.DropTable drop, final Function<String, TableDef> tables, final boolean explain) {
         final TableDef def = tables.apply(drop.table());
-        if (def != null) {
-            return new Plan.DropTable(def.name(), drop.ifExists());
-        }
-        if (!drop.ifExists()) {
+        if (explain && def == null && !drop.ifExists()) {
             throw new CdbException("cannot find table [table=" + drop.table() + ']', drop.pos());
         }
-        return new Plan.DropTable(drop.table(), true);
+        return new Plan.DropTable(def == null ? drop.table() : def.name(), drop.ifExists(), drop.pos());
     }
 
     static Plan truncate(final Ast.Truncate truncate, final Function<String, TableDef> tables) {

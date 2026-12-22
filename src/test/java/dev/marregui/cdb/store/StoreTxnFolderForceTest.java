@@ -2,10 +2,26 @@ package dev.marregui.cdb.store;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -13,8 +29,13 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.json.Json;
+import dev.marregui.cdb.json.JsonPath;
+import dev.marregui.cdb.serve.CdbServer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -28,6 +49,297 @@ class StoreTxnFolderForceTest {
     private enum Failure {IO, ERROR, RUNTIME}
 
     private enum Change {REWRITE, DETACH, RENAME}
+
+    /// A killed store may reopen with the new transaction still in cache. If that first force fails too, files
+    /// of the older durable checkpoint must remain on disk for recovery after a power cut.
+    @Test
+    void reopenKeepsOldPartitionFilesUntilTheVisibleTxnIsForced(@TempDir final Path scratch) throws IOException {
+        final Path root = Files.createDirectory(scratch.resolve("live"));
+        final Path folder = root.resolve("m");
+        final Path txn = folder.resolve(TableFiles.TXN);
+        final DiskModel disk = new DiskModel(root);
+        StoreFiles.recorder = disk;
+        try {
+            final Path oldPartition;
+            try (final Store store = Store.open(root)) {
+                store.directRows = 0;
+                store.create(table(), false);
+                try (final TableWriter writer = store.writer("m", 1_000L)) {
+                    row(writer, DAY1, 1.0, "seed");
+                    writer.commit();
+                    oldPartition = store.states().iterator().next().current().partitions().getFirst().dir;
+                    final AtomicBoolean moved = new AtomicBoolean();
+                    disk.afterMove(path -> {
+                        if (txn.equals(path)) {
+                            moved.set(true);
+                        }
+                    });
+                    disk.failFolderForce(path -> folder.equals(path) && moved.get());
+                    writer.truncate();
+                    writer.commit();
+                    assertThatThrownBy(() -> writer.ticket().await(0L)).hasCauseInstanceOf(IOException.class);
+                    assertAttachedRows(store, 0);
+                }
+            }
+            assertThat(oldPartition).isDirectory();
+            assertThatThrownBy(() -> {
+                try (final Store reopened = Store.open(root)) {
+                    assertAttachedRows(reopened, 0);
+                }
+            }).isInstanceOf(CdbException.class).hasCauseInstanceOf(IOException.class);
+            assertThat(oldPartition).isDirectory();
+        } finally {
+            StoreFiles.recorder = null;
+        }
+        try (final Store reopened = Store.open(root)) {
+            assertAttachedRows(reopened, 0);
+        }
+    }
+
+    /// An HTTP client gets the force failure even when logging throws. Log messages encode the path's line break
+    /// and the failed truncate or column rename leaves exactly the previous row.
+    @ParameterizedTest
+    @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+    void commitFailureExplainsTheFailedForceOverHttp(
+            final boolean rename,
+            final boolean logFails,
+            @TempDir final Path scratch
+    ) throws Exception {
+        final Path root = Files.createDirectory(scratch.resolve("store\nroot"));
+        final DiskModel disk = new DiskModel(root);
+        final Path txnTemp = root.resolve("m").resolve(TableFiles.TXN + ".tmp");
+        final InetSocketAddress loopback = new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0);
+        StoreFiles.recorder = disk;
+        try (final Capture log = new Capture(DefaultWriter.class, logFails);
+                final Cdb cdb = Cdb.open(root);
+                final CdbServer server = CdbServer.start(cdb, loopback);
+                final HttpClient http = HttpClient.newHttpClient()) {
+            cdb.run("CREATE TABLE m (x LONG, s SYMBOL)");
+            cdb.run("INSERT INTO m VALUES (42, 'seed')");
+            final Path metaTemp = txnTemp.resolveSibling(TableFiles.META + ".tmp");
+            final AtomicBoolean failedTxn = new AtomicBoolean();
+            disk.failForce(file -> {
+                if (txnTemp.equals(file)) {
+                    failedTxn.set(true);
+                    return true;
+                }
+                return rename && failedTxn.get() && metaTemp.equals(file);
+            });
+            final String change = rename ? "ALTER TABLE m RENAME COLUMN s TO label" : "TRUNCATE TABLE m";
+            assertThat(httpError(http, server, change))
+                    .contains("cannot commit", "table=m", "txn=", "refuse force in a power-cut test");
+            final CdbResult rows = cdb.run("SELECT x, s FROM m");
+            assertThat(rows.rowCount()).isEqualTo(1);
+            assertThat(rows.getLong(0, 0)).isEqualTo(42L);
+            assertThat(rows.getText(0, 1)).isEqualTo("seed");
+            assertThat(txnTemp.resolveSibling("label.sym")).doesNotExist();
+            final LogRecord record = log.diagnostic.get();
+            assertThat(record).isNotNull();
+            assertThat(record.getMessage()).contains("cannot commit", "table=m", "txn=").doesNotContain("\n");
+            assertThat(record.getThrown()).hasMessageContaining("refuse force in a power-cut test")
+                    .hasMessageNotContaining("\n");
+            assertThat(record.getThrown().getStackTrace()).isNotEmpty();
+        } finally {
+            StoreFiles.recorder = null;
+        }
+    }
+
+    /// A failed folder force after the transaction rename leaves the change visible and explains the uncertainty.
+    @ParameterizedTest
+    @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+    void folderForceFailureAfterRenameExplainsInDoubtOverHttp(
+            final boolean rename,
+            final boolean logFails,
+            @TempDir final Path scratch
+    ) throws Exception {
+        final Path root = Files.createDirectory(scratch.resolve("store\nroot"));
+        final Path folder = root.resolve("m");
+        final Path txn = folder.resolve(TableFiles.TXN);
+        final DiskModel disk = new DiskModel(root);
+        final InetSocketAddress loopback = new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0);
+        StoreFiles.recorder = disk;
+        try (final Capture log = new Capture(StoreFiles.class, logFails);
+                final Cdb cdb = Cdb.open(root);
+                final CdbServer server = CdbServer.start(cdb, loopback);
+                final HttpClient http = HttpClient.newHttpClient()) {
+            cdb.run("CREATE TABLE m (x LONG)");
+            cdb.run("INSERT INTO m VALUES (42)");
+            final AtomicBoolean moved = new AtomicBoolean();
+            disk.afterMove(path -> {
+                if (txn.equals(path)) {
+                    moved.set(true);
+                }
+            });
+            disk.failFolderForce(path -> folder.equals(path) && moved.get());
+            final String change = rename ? "ALTER TABLE m RENAME COLUMN x TO y" : "TRUNCATE TABLE m";
+            assertThat(httpError(http, server, change)).contains(
+                    "commit in doubt", "table=m", "txn=", "refuse folder force in a power-cut test");
+            if (rename) {
+                final CdbResult rows = cdb.run("SELECT y FROM m");
+                assertThat(rows.rowCount()).isEqualTo(1);
+                assertThat(rows.getLong(0, 0)).isEqualTo(42L);
+            } else {
+                assertThat(cdb.run("SELECT x FROM m").rowCount()).isZero();
+            }
+            assertThatThrownBy(() -> cdb.run("INSERT INTO m VALUES (43)")).isInstanceOf(CdbException.class);
+            assertThat(httpError(http, server, "TRUNCATE TABLE m"))
+                    .contains("table=m", "refuse folder force in a power-cut test");
+            final LogRecord record = log.diagnostic.get();
+            assertThat(record).isNotNull();
+            assertThat(record.getThrown()).hasStackTraceContaining("refuse folder force in a power-cut test")
+                    .hasStackTraceContaining("store\\u000aroot");
+        } finally {
+            StoreFiles.recorder = null;
+        }
+    }
+
+    /// An asynchronous checkpoint failure includes the transaction's I/O error with a printable path in the log.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void applierLogsEncodedCheckpointFailure(final boolean fatal, @TempDir final Path scratch) throws Exception {
+        final Path root = Files.createDirectory(scratch.resolve("store\nroot"));
+        final DiskModel disk = new DiskModel(root);
+        final Path txnTemp = root.resolve("m").resolve(TableFiles.TXN + ".tmp");
+        StoreFiles.recorder = disk;
+        try (final Capture log = new Capture(Applier.class, true); final Store store = Store.open(root)) {
+            store.checkpointRecords = 1;
+            // A one-row commit goes through the WAL and needs the applier to become visible.
+            store.directRows = 2;
+            store.create(table(), false);
+            store.create(table("healthy"), false);
+            if (fatal) {
+                final AtomicBoolean first = new AtomicBoolean(true);
+                store.beforeTxnReplace = () -> {
+                    if (first.getAndSet(false)) {
+                        throw new AssertionError("refuse force in a power-cut test [file=" + txnTemp + ']');
+                    }
+                };
+            } else {
+                disk.failForce(txnTemp::equals);
+            }
+            try (final TableWriter w = store.writer("m", 1_000L)) {
+                row(w, DAY1, 1.0, "seed");
+                w.commit();
+            }
+            assertThat(log.recorded.await(10L, TimeUnit.SECONDS)).isTrue();
+            final LogRecord record = log.diagnostic.get();
+            assertThat(record.getMessage()).contains("table=m");
+            try (final TableWriter w = store.writer("healthy", 1_000L)) {
+                row(w, DAY1, 2.0, "healthy");
+                w.commit();
+            }
+            try (final TableReader r = store.reader("healthy")) {
+                assertThat(r.rowCount()).isEqualTo(1L);
+            }
+            assertThat(record.getThrown()).hasStackTraceContaining("refuse force in a power-cut test")
+                    .hasStackTraceContaining("store\\u000aroot");
+        } finally {
+            StoreFiles.recorder = null;
+        }
+    }
+
+    /// An acknowledged row replays even if forcing the replay checkpoint fails. Later SQL refusals retain that cause.
+    @Test
+    void replayCheckpointFailureExplainsWriteRefusalOverHttp(@TempDir final Path scratch) throws Exception {
+        final Path live = Files.createDirectory(scratch.resolve("live"));
+        final Path recovered = scratch.resolve("recovered");
+        final DiskModel disk = new DiskModel(live);
+        final DiskModel recoveryDisk;
+        StoreFiles.recorder = disk;
+        try (final Store store = Store.open(live)) {
+            store.applierPaused = true;
+            store.directRows = 2;
+            store.create(table(), false);
+            try (final TableWriter writer = store.writer("m", 1_000L)) {
+                row(writer, DAY1, 42.0, "queued");
+                writer.commit();
+            }
+            synchronized (disk) {
+                DiskModel.write(recovered, disk.killImage());
+                recoveryDisk = disk.afterKill(recovered);
+            }
+        } finally {
+            StoreFiles.recorder = null;
+        }
+        final Path folder = recovered.resolve("m");
+        final Path txn = folder.resolve(TableFiles.TXN);
+        final Path wal = folder.resolve(Wal.FILE);
+        final long walBytes = Files.size(wal);
+        final AtomicBoolean moved = new AtomicBoolean();
+        recoveryDisk.afterMove(path -> {
+            if (txn.equals(path)) {
+                moved.set(true);
+            }
+        });
+        recoveryDisk.failFolderForce(path -> folder.equals(path) && moved.get());
+        final InetSocketAddress loopback = new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0);
+        StoreFiles.recorder = recoveryDisk;
+        try (final Cdb cdb = Cdb.open(recovered);
+                final CdbServer server = CdbServer.start(cdb, loopback);
+                final HttpClient http = HttpClient.newHttpClient()) {
+            assertThat(moved.get()).isTrue();
+            assertThat(cdb.run("SELECT * FROM m").rowCount()).isEqualTo(1);
+            assertThat(httpError(http, server, "TRUNCATE TABLE m"))
+                    .contains("table=m", "refuse folder force in a power-cut test");
+            assertThat(Files.size(wal)).isEqualTo(walBytes);
+        } finally {
+            StoreFiles.recorder = null;
+        }
+        try (final Cdb cdb = Cdb.open(recovered)) {
+            assertThat(cdb.run("SELECT * FROM m").rowCount()).isEqualTo(1);
+        }
+    }
+
+    private static String httpError(final HttpClient http, final CdbServer server, final String sql)
+            throws IOException, InterruptedException {
+        final URI uri = URI.create("http://127.0.0.1:" + server.port() + "/exec?query="
+                + URLEncoder.encode(sql, StandardCharsets.UTF_8));
+        // Loopback normally takes milliseconds. The deadline bounds a stalled server.
+        final HttpRequest request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(10)).build();
+        final HttpResponse<byte[]> response = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
+        assertThat(response.statusCode()).isEqualTo(400);
+        final byte[] body = response.body();
+        final Json json = new Json();
+        final long span = json.find(body, 0, body.length, JsonPath.member("error"));
+        assertThat(span).isNotEqualTo(Json.ABSENT);
+        final int from = Json.start(span) + 1;
+        final int to = Json.end(span) - 1;
+        final int length = json.unescape(body, from, to);
+        return length == Json.RAW ? new String(body, from, to - from, StandardCharsets.UTF_8)
+                : new String(json.buffer(), 0, length, StandardCharsets.UTF_8);
+    }
+
+    private static final class Capture extends Handler implements AutoCloseable {
+
+        private final Logger logger;
+        private final boolean logFails;
+        private final CountDownLatch recorded = new CountDownLatch(1);
+        private final AtomicReference<LogRecord> diagnostic = new AtomicReference<>();
+
+        Capture(final Class<?> owner, final boolean logFails) {
+            this.logger = Logger.getLogger(owner.getName());
+            this.logFails = logFails;
+            logger.addHandler(this);
+        }
+
+        @Override
+        public void publish(final LogRecord record) {
+            diagnostic.set(record);
+            recorded.countDown();
+            if (logFails) {
+                throw new IllegalStateException("injected logging failure");
+            }
+        }
+
+        @Override
+        public void flush() {
+        }
+
+        @Override
+        public void close() {
+            logger.removeHandler(this);
+        }
+    }
 
     /// A failure before the rename keeps the old snapshot. An I/O failure or error also refuses further writes.
     @ParameterizedTest
@@ -86,7 +398,10 @@ class StoreTxnFolderForceTest {
                 assertAttachedRows(store, 1);
                 final boolean poisoned = fault != Failure.RUNTIME;
                 assertThat(store.states().iterator().next().poisoned()).isEqualTo(poisoned);
-                if (poisoned) {
+                if (fault == Failure.IO) {
+                    assertThatThrownBy(() -> w.changePartitionMembership(PartitionAction.DETACH, new long[] {DAY1}))
+                            .isInstanceOf(CdbException.class).hasCauseInstanceOf(IOException.class);
+                } else if (poisoned) {
                     assertThatThrownBy(() -> w.changePartitionMembership(PartitionAction.DETACH, new long[] {DAY1}))
                             .isInstanceOf(CdbException.class).hasNoCause();
                 } else {
@@ -182,11 +497,12 @@ class StoreTxnFolderForceTest {
                             .containsExactly("value", "note", "ts");
                     assertThat(store.states().iterator().next().poisoned()).isTrue();
                     w.rollback();
+                    final Throwable cause = error ? fatal : failure;
                     if (change == Change.DETACH) {
                         assertThatThrownBy(() -> w.newRow(DAY1 + 30L)).isInstanceOf(CdbException.class).hasNoCause();
                     }
                     assertThatThrownBy(() -> w.changePartitionMembership(PartitionAction.DETACH, new long[] {DAY1}))
-                            .isInstanceOf(CdbException.class).hasNoCause();
+                            .isInstanceOf(CdbException.class).hasCause(cause);
                     assertChangedSnapshot(store, change);
                 }
             }
@@ -290,7 +606,7 @@ class StoreTxnFolderForceTest {
                     try {
                         assertThatThrownBy(() ->
                                 w.changePartitionMembership(PartitionAction.DETACH, new long[] {DAY1}))
-                                .isInstanceOf(CdbException.class).hasNoCause();
+                                .isInstanceOf(CdbException.class).hasCauseInstanceOf(IOException.class);
                     } finally {
                         store.beforeTxnReplace = beforeReplace;
                         permissions(tableDir, "rwx------");
@@ -326,7 +642,11 @@ class StoreTxnFolderForceTest {
     }
 
     private static TableDef table() {
-        return new TableDef("m", List.of(
+        return table("m");
+    }
+
+    private static TableDef table(final String name) {
+        return new TableDef(name, List.of(
                 new ColumnDef("value", CdbType.DOUBLE),
                 new ColumnDef("note", CdbType.VARCHAR),
                 new ColumnDef("ts", CdbType.TIMESTAMP)), 2, PartitionBy.DAY, List.of(), 0L);

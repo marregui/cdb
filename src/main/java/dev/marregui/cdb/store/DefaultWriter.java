@@ -580,15 +580,14 @@ final class DefaultWriter implements TableWriter {
                     + def.name() + ", action=" + action + ']', -1);
         }
         if (state.poisoned() || state.suspended()) {
-            throw new CdbException("refuse commit to failed table [table=" + def.name() + ']', -1);
+            throw state.failedCommit();
         }
         final long[] starts = startsMicros.clone();
         Arrays.sort(starts);
         final boolean interrupted = Thread.interrupted();
         state.applyLock.lock();
         try {
-            committed();
-            store.applier().applyAllHeld(state, false);
+            applyBeforeCheckpoint();
             return changePartitionMembershipHeld(action, starts);
         } finally {
             state.applyLock.unlock();
@@ -615,7 +614,7 @@ final class DefaultWriter implements TableWriter {
                     + def.name() + ']', -1);
         }
         if (state.poisoned() || state.suspended()) {
-            throw new CdbException("refuse commit to failed table [table=" + def.name() + ']', -1);
+            throw state.failedCommit();
         }
         if (source.rows() <= 0L || source.columns() <= 0 || source.columns() > def.columns().size()
                 || source.minTimestamp() > source.maxTimestamp()
@@ -629,8 +628,7 @@ final class DefaultWriter implements TableWriter {
         final boolean interrupted = Thread.interrupted();
         state.applyLock.lock();
         try {
-            committed();
-            store.applier().applyAllHeld(state, false);
+            applyBeforeCheckpoint();
             return importHeld(source, origin);
         } finally {
             state.applyLock.unlock();
@@ -777,11 +775,11 @@ final class DefaultWriter implements TableWriter {
     private void commitMembership(final TableState.Snapshot next, final String operation) {
         final long txn = next.txn();
         final long[] nextDetachedStarts = partitionStarts(next.detached());
-        final boolean durable;
+        final IOException failedForce;
         try {
-            durable = directCheckpoint(next, operation);
+            failedForce = directCheckpoint(next, operation);
         } catch (final IOException e) {
-            throw new CdbException("cannot commit partition membership [table=" + def.name() + ", txn=" + txn + ']', e);
+            throw commitFailure("cannot commit partition membership", txn, e);
         } catch (final Error e) {
             // the table's state may be half-written: refused until the store is opened again; the caller logs it
             state.poison();
@@ -791,9 +789,8 @@ final class DefaultWriter implements TableWriter {
                 detachedStarts = nextDetachedStarts;
             }
         }
-        if (!durable) {
-            throw new CdbException("partition membership commit in doubt [table=" + def.name() + ", txn=" + txn + ']',
-                    -1);
+        if (failedForce != null) {
+            throw commitFailure("partition membership commit in doubt", txn, failedForce);
         }
     }
 
@@ -836,7 +833,8 @@ final class DefaultWriter implements TableWriter {
     // a membership change that failed: the table is left as it was unless the log says it was poisoned, an error then
     private void logFailure(final String operation, final long txn, final Throwable failure) {
         final System.Logger.Level level = state.poisoned() ? System.Logger.Level.ERROR : System.Logger.Level.WARNING;
-        LOG.log(level, "failed " + operation + " [table=" + def.name() + ", txn=" + txn
+        StoreDiagnostics.log(LOG, level, "failed " + operation + " [table="
+                + StoreDiagnostics.printable(def.name()) + ", txn=" + txn
                 + ", movedTxn=" + state.checkpointMoved(txn) + ", poisoned=" + state.poisoned() + ']', failure);
     }
 
@@ -951,7 +949,7 @@ final class DefaultWriter implements TableWriter {
             return;
         }
         if (state.poisoned() || state.suspended()) {
-            throw new CdbException("refuse commit to failed table [table=" + def.name() + ']', -1);
+            throw state.failedCommit();
         }
         // definition changes stay off the log: rare, and a checkpoint writes _meta before the _txn that needs it; a
         // truncate and a partition drop are checkpoints too, so no record left in the log can bring a dropped row back
@@ -972,10 +970,7 @@ final class DefaultWriter implements TableWriter {
         final boolean interrupted = Thread.interrupted();
         state.applyLock.lock();
         try {
-            // a store closed under the writer refuses the commit before its queue is applied
-            committed();
-            // the queued commits come first, so a batch never spans a definition change, a truncate or a drop
-            store.applier().applyAllHeld(state, false);
+            applyBeforeCheckpoint();
             final long txn = committed().txn() + 1L;
             if (sources != null) {
                 if (schemaCheck >= 0 && !truncated) {
@@ -985,7 +980,7 @@ final class DefaultWriter implements TableWriter {
                 schemaCheck = -1;
             } else {
                 // a checkpoint that held made it durable; one whose folder force failed left it in doubt
-                ticket = write(txn, true) ? ForceTicket.DONE : inDoubt(def.name(), txn);
+                ticket = directTicket(txn, write(txn, true));
             }
         } finally {
             state.applyLock.unlock();
@@ -997,6 +992,16 @@ final class DefaultWriter implements TableWriter {
                 Thread.currentThread().interrupt();
             }
         }
+    }
+
+    // The writer holds the apply lock. A force can fail while it waits for that lock. An apply-only suspension
+    // can still be drained here, but retrying a failed force could take it for good and cut the WAL.
+    private void applyBeforeCheckpoint() {
+        committed();
+        if (state.poisoned()) {
+            throw state.failedCommit();
+        }
+        store.applier().applyAllHeld(state, false);
     }
 
     // Runs under the writer lease and apply lock, after all earlier WAL transactions become visible.
@@ -1047,8 +1052,10 @@ final class DefaultWriter implements TableWriter {
         final List<SymbolTable> next = new ArrayList<>(def.columns().size());
         try {
             before = StoreFiles.readText(metaFile);
-            if (!StoreFiles.replaceText(prevFile, TableFiles.encodePrev(new TableFiles.Prev(txn, before)))) {
-                throw new IOException("cannot force folder after keeping definition [file=" + prevFile + ']');
+            final IOException failedForce = StoreFiles.replaceText(prevFile,
+                    TableFiles.encodePrev(new TableFiles.Prev(txn, before)));
+            if (failedForce != null) {
+                throw failedForce;
             }
             final List<SymbolTable> committedSymbols = state.symbols();
             for (int n = 0; n < sources.length; n++) {
@@ -1075,24 +1082,27 @@ final class DefaultWriter implements TableWriter {
                 }
             }
         } catch (final IOException e) {
-            throw new CdbException("cannot commit [table=" + def.name() + ", txn=" + txn + ']', e);
+            throw logCommitFailure(commitFailure(txn, e));
         }
         final List<SymbolTable> replaced = state.replaceSymbols(next);
-        final boolean held;
+        final IOException failedForce;
         try {
-            held = write(txn, true);
+            failedForce = write(txn, true);
         } catch (final RuntimeException e) {
             if (!state.checkpointMoved(txn)) {
                 state.replaceSymbols(replaced);
                 undoColumnChange(metaFile, before, prevFile, next, replaced, e);
             }
+            if (e instanceof CdbException failure) {
+                throw logCommitFailure(failure);
+            }
             throw e;
         }
         sources = null;
-        if (!held) {
+        if (failedForce != null) {
             // _txn may hold either transaction after a power cut: the next open decides with _meta.prev, and both
             // definitions' dictionaries stay
-            return inDoubt(def.name(), txn);
+            return directTicket(txn, failedForce);
         }
         for (final SymbolTable symbols : replaced) {
             if (symbols != null && !next.contains(symbols)) {
@@ -1107,23 +1117,25 @@ final class DefaultWriter implements TableWriter {
     private void undoColumnChange(final Path metaFile, final String before, final Path prevFile,
             final List<SymbolTable> next, final List<SymbolTable> replaced, final RuntimeException failure) {
         try {
-            if (!StoreFiles.replaceText(metaFile, before)) {
-                throw new IOException("cannot force folder after restoring definition [file=" + metaFile + ']');
+            final IOException failedForce = StoreFiles.replaceText(metaFile, before);
+            if (failedForce != null) {
+                throw failedForce;
             }
             StoreFiles.delete(prevFile);
         } catch (final IOException | RuntimeException e) {
-            failure.addSuppressed(e);
             // the next open still moves _meta.prev back; this process cannot checkpoint the old definition again
             state.poison();
-            LOG.log(System.Logger.Level.ERROR, "refuse further commits, a failed column change left its definition"
-                    + " [table=" + def.name() + ']', e);
+            failure.addSuppressed(new CdbException("refuse further commits, a failed column change left its definition"
+                    + " [table=" + StoreDiagnostics.printable(def.name()) + ']', e));
         }
         for (final SymbolTable symbols : next) {
             if (symbols != null && !replaced.contains(symbols)) {
                 try {
                     StoreFiles.delete(symbols.file());
-                } catch (final IOException e) {
-                    failure.addSuppressed(e);
+                } catch (final IOException | RuntimeException e) {
+                    if (e != failure) {
+                        failure.addSuppressed(e);
+                    }
                 }
             }
         }
@@ -1179,7 +1191,7 @@ final class DefaultWriter implements TableWriter {
         try {
             answered = log(txn, forcer);
         } catch (final IOException e) {
-            throw new CdbException("cannot commit [table=" + def.name() + ", txn=" + txn + ']', e);
+            throw logCommitFailure(commitFailure(txn, e));
         }
         if (forcer != null) {
             forcer.dirty(state);
@@ -1254,8 +1266,8 @@ final class DefaultWriter implements TableWriter {
     }
 
     // called with the apply lock held, or by the recovery: writes the pending rows as transaction txn and publishes it,
-    // named by a checkpoint when direct; false when that checkpoint left the commit in doubt
-    private boolean write(final long txn, final boolean direct) {
+    // named by a checkpoint when direct; returns the folder force failure if that checkpoint left the commit in doubt
+    private IOException write(final long txn, final boolean direct) {
         final TableState.Snapshot current = committed();
         // versions in new folders, and versions of a committed folder its rows were appended to
         final List<Version> written = new ArrayList<>();
@@ -1266,7 +1278,7 @@ final class DefaultWriter implements TableWriter {
             next.removeIf(v -> dropped(v.lowerBound()));
         }
         final TableState.Snapshot snapshot;
-        final boolean held;
+        final IOException failedForce;
         try {
             if (!truncated && relinks()) {
                 relink(txn, next, written);
@@ -1279,14 +1291,14 @@ final class DefaultWriter implements TableWriter {
             state.wrote(written, true);
             state.wrote(appended, false);
             snapshot = new TableState.Snapshot(txn, def, next, current.detached());
-            held = !direct || directCheckpoint(snapshot, "commit");
+            failedForce = direct ? directCheckpoint(snapshot, "commit") : null;
         } catch (final IOException | RuntimeException e) {
-            final CdbException failure = new CdbException("cannot commit [table=" + def.name() + ", txn=" + txn
-                    + ']', e);
+            final CdbException failure = commitFailure(txn, e);
             if (!direct || !state.checkpointMoved(txn)) {
                 drop(written, appended, failure);
             }
-            throw failure;
+            // The column change still needs to restore its definition before it can log the failure.
+            throw sources == null ? logCommitFailure(failure) : failure;
         } catch (final Error e) {
             poisonAfterWriteError("commit", txn, e);
             if (!direct || !state.checkpointMoved(txn)) {
@@ -1303,7 +1315,24 @@ final class DefaultWriter implements TableWriter {
         deleting = false;
         dropCount = 0;
         freeReplacements();
-        return held;
+        return failedForce;
+    }
+
+    private CdbException commitFailure(final long txn, final Exception cause) {
+        return commitFailure("cannot commit", txn, cause);
+    }
+
+    private CdbException commitFailure(final String description, final long txn, final Exception cause) {
+        final String detail = cause.getMessage();
+        final String message = description + " [table=" + StoreDiagnostics.printable(def.name()) + ", txn=" + txn
+                + ", cause=" + cause.getClass().getSimpleName()
+                + (detail == null ? "" : ": " + StoreDiagnostics.printable(detail)) + ']';
+        return new CdbException(message, cause);
+    }
+
+    private static CdbException logCommitFailure(final CdbException failure) {
+        StoreDiagnostics.log(LOG, System.Logger.Level.ERROR, failure.getMessage(), failure);
+        return failure;
     }
 
     // true when a column drop or rename is pending: the committed files keep their old names until relinked
@@ -1495,6 +1524,9 @@ final class DefaultWriter implements TableWriter {
      */
     private ForceTicket log(final long txn, final LogForcer forcer) throws IOException {
         store.beforeWalAppend.run();
+        if (state.poisoned()) {
+            throw state.failedCommit();
+        }
         // an interrupt would close the log's channel mid-write or mid-force and fail a commit nobody cancelled
         final boolean interrupted = Thread.interrupted();
         try {
@@ -1530,18 +1562,22 @@ final class DefaultWriter implements TableWriter {
         }
     }
 
-    // the durability of direct commit txn of table, whose checkpoint's folder force failed: no force can settle it
-    private static ForceTicket inDoubt(final String table, final long txn) {
+    // the checkpoint already ran; if its folder force failed, a later force cannot settle the uncertainty
+    private ForceTicket directTicket(final long txn, final IOException failedForce) {
+        if (failedForce == null) {
+            return ForceTicket.DONE;
+        }
+        final CdbException failure = commitFailure(
+                "refuse durable commit, commit in doubt after failed checkpoint", txn, failedForce);
         return _ -> {
-            throw new CdbException("refuse durable commit, commit in doubt after failed checkpoint [table=" + table
-                    + ", txn=" + txn + ']', -1);
+            throw failure;
         };
     }
 
     /**
-     * Cuts the record of commit {@code txn}, refused by a table the store closed after it was logged, out of the log:
-     * the caller sees the commit fail, so the next open must not replay it. Only this writer appends to its table and the
-     * store's applier has stopped, so the record is the log's last. A failed cut leaves the commit in doubt.
+     * Cuts the record of commit {@code txn}, refused after it was logged, so the next open will not replay it.
+     * Only this writer can append, and the applier never publishes a record the writer did not enqueue.
+     * A failed cut leaves the commit in doubt.
      */
     private void retract(final long txn, final CdbException refused) {
         // an interrupt would close the cut's channel and leave the refused record to a replay: cleared, then restored
@@ -1759,19 +1795,25 @@ final class DefaultWriter implements TableWriter {
      * The checkpoint of a direct commit: a failed disk operation refuses the table's further commits, as one after a
      * logged commit does (a later checkpoint would force again the files of the commits still in the log), and is
      * thrown for the commit's cleanup. Once the rename has succeeded, publish the snapshot even if checkpoint
-     * completion fails. A false result means the rename succeeded but the folder force failed.
+     * completion fails. Returns the folder force failure after the rename, or null once the rename is durable.
      */
-    private boolean directCheckpoint(final TableState.Snapshot snapshot, final String operation) throws IOException {
-        final boolean held;
+    private IOException directCheckpoint(
+            final TableState.Snapshot snapshot,
+            final String operation
+    ) throws IOException {
+        final IOException failedForce;
         try {
-            held = runCheckpoint(snapshot);
-            poisonIfCheckpointInDoubt(held, operation, snapshot.txn());
+            failedForce = runCheckpoint(snapshot);
+            if (failedForce != null) {
+                // Without a log record, this transaction is lost if the rename of _txn does not survive a cut.
+                state.poison(failedForce.toString(), failedForce);
+            }
         } catch (final IOException e) {
-            state.poison();
+            state.poison(e.toString(), e);
             throw e;
         } catch (final RuntimeException | Error e) {
             if (state.checkpointMoved(snapshot.txn())) {
-                state.poison();
+                state.poison(e.toString(), e);
                 try {
                     publishDirect(snapshot);
                 } catch (final RuntimeException | Error publication) {
@@ -1783,7 +1825,12 @@ final class DefaultWriter implements TableWriter {
             throw e;
         }
         publishDirect(snapshot);
-        return held;
+        if (failedForce != null) {
+            StoreDiagnostics.log(LOG, System.Logger.Level.ERROR, "refuse further commits, a folder force left a "
+                    + operation + " in doubt [table=" + StoreDiagnostics.printable(def.name()) + ", txn="
+                    + snapshot.txn() + ']', failedForce);
+        }
+        return failedForce;
     }
 
     private void publishDirect(final TableState.Snapshot snapshot) {
@@ -1792,17 +1839,8 @@ final class DefaultWriter implements TableWriter {
         try {
             state.publish(snapshot);
         } catch (final RuntimeException | Error e) {
-            state.poison();
+            state.poison(e.toString(), e);
             throw e;
-        }
-    }
-
-    private void poisonIfCheckpointInDoubt(final boolean durable, final String operation, final long txn) {
-        if (!durable) {
-            // without a log record, this transaction is lost if the rename of _txn does not survive a power cut
-            state.poison();
-            LOG.log(System.Logger.Level.ERROR, "refuse further commits, a folder force left a " + operation
-                    + " in doubt [table=" + def.name() + ", txn=" + txn + ']');
         }
     }
 
@@ -1813,7 +1851,7 @@ final class DefaultWriter implements TableWriter {
                 + def.name() + ", txn=" + txn + ']', failure);
     }
 
-    private boolean runCheckpoint(final TableState.Snapshot snapshot) throws IOException {
+    private IOException runCheckpoint(final TableState.Snapshot snapshot) throws IOException {
         // as in log: an interrupt would close a channel mid-force
         final boolean interrupted = Thread.interrupted();
         try {

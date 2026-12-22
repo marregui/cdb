@@ -251,7 +251,7 @@ public final class PlanText {
                 }
                 end(sink, plan, notes);
             }
-            case Plan.DropTable(final String table, final boolean ifExists) -> {
+            case Plan.DropTable(final String table, final boolean ifExists, final int _) -> {
                 sink.append("DropTable ").append(table).append(ifExists ? " ifExists" : "");
                 end(sink, plan, notes);
             }

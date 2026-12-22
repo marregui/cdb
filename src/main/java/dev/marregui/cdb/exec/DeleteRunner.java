@@ -33,7 +33,7 @@ final class DeleteRunner {
                     writer.rollback();
                 } else {
                     writer.truncate();
-                    writer.commit();
+                    UpdateRunner.commitCheckpoint(writer);
                 }
                 return rows;
             }

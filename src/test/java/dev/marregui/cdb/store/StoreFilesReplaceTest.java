@@ -34,7 +34,7 @@ class StoreFilesReplaceTest {
         final Path file = dir.resolve("_txn");
         Files.writeString(file, "old");
         final List<String> ops = record();
-        assertThat(StoreFiles.replaceText(file, "new text")).isTrue();
+        assertThat(StoreFiles.replaceText(file, "new text")).isNull();
         assertThat(ops).containsExactly("created _txn.tmp", "wrote _txn.tmp", "forcing _txn.tmp",
                 "moved _txn.tmp _txn", "folderForcing");
         assertThat(Files.readString(file, StandardCharsets.UTF_8)).isEqualTo("new text");
@@ -49,7 +49,7 @@ class StoreFilesReplaceTest {
         Files.writeString(file, "old");
         Files.writeString(dir.resolve("_meta.tmp"), "a leftover longer than the new text");
         final List<String> ops = record();
-        assertThat(StoreFiles.replaceText(file, "new")).isTrue();
+        assertThat(StoreFiles.replaceText(file, "new")).isNull();
         assertThat(ops).containsExactly("deleting _meta.tmp", "deleted _meta.tmp", "created _meta.tmp", "wrote _meta.tmp",
                 "forcing _meta.tmp", "moved _meta.tmp _meta", "folderForcing");
         assertThat(Files.readString(file, StandardCharsets.UTF_8)).isEqualTo("new");

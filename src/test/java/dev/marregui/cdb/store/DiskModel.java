@@ -64,6 +64,7 @@ final class DiskModel implements StoreFiles.Recorder {
     private final FolderNode start;
     private final FolderNode top = new FolderNode();
     private Predicate<Path> failForce = _ -> false;
+    private Predicate<Path> failFolderForce = _ -> false;
     private Consumer<Path> afterMove = _ -> {};
 
     /// A strict model of `root`, an existing empty folder.
@@ -122,7 +123,10 @@ final class DiskModel implements StoreFiles.Recorder {
     }
 
     @Override
-    public synchronized void folderForcing(final Path folder) {
+    public synchronized void folderForcing(final Path folder) throws IOException {
+        if (failFolderForce.test(folder)) {
+            throw new IOException("refuse folder force in a power-cut test [folder=" + folder + ']');
+        }
         final Path relative = relative(folder);
         if (relative != null) {
             record(new FolderForced(relative));
@@ -165,6 +169,11 @@ final class DiskModel implements StoreFiles.Recorder {
     /// force is recorded: the file keeps its durable bytes.
     synchronized void failForce(final Predicate<Path> files) {
         failForce = files;
+    }
+
+    /// Like [#failForce], but for making a folder's entries durable.
+    synchronized void failFolderForce(final Predicate<Path> folders) {
+        failFolderForce = folders;
     }
 
     /// A strict model of `root` whose durable state is `image`, once written there: what a reboot after a power cut
