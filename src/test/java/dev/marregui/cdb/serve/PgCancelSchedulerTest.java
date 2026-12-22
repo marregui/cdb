@@ -124,6 +124,32 @@ class PgCancelSchedulerTest {
         runChild(root, "http-close");
     }
 
+    /// A backup has no deadline over PG wire: with one of a millisecond, a query is cancelled and every table is still
+    /// copied.
+    @Test
+    void aBackupHasNoDeadline(@TempDir final Path root) throws Exception {
+        final int tables = 8;
+        try (final Cdb cdb = Cdb.open(root.resolve("db"))) {
+            for (int i = 0; i < tables; i++) {
+                cdb.run("CREATE TABLE t" + i + " (ts TIMESTAMP, x LONG) TIMESTAMP(ts) PARTITION BY DAY");
+                cdb.run("INSERT INTO t" + i + " SELECT dateadd('s', CAST(x AS INT), '2026-01-01T00:00:00Z'), x"
+                        + " FROM long_sequence(20000)");
+            }
+            try (final PgServer server = PgServer.start(cdb, LOOPBACK, null, 3_000, 10_000, 1L, 10);
+                 final Connection connection = connect(server);
+                 final Statement statement = connection.createStatement()) {
+                assertThatThrownBy(() -> statement.executeQuery(LONG_QUERY)).isInstanceOfSatisfying(SQLException.class,
+                        cancelled -> assertThat(cancelled.getSQLState()).isEqualTo("57014"));
+                statement.execute("backup to '" + root.resolve("backup") + "'");
+            }
+        }
+        try (final Cdb backup = Cdb.open(root.resolve("backup"))) {
+            for (int i = 0; i < tables; i++) {
+                assertThat(backup.run("SELECT count() FROM t" + i).getLong(0, 0)).isEqualTo(20_000L);
+            }
+        }
+    }
+
     /// Closing a server cancels its running read and joins the connection thread.
     @Test
     void pgCloseStopsRunningQuery(@TempDir final Path root) throws Exception {
@@ -239,7 +265,8 @@ class PgCancelSchedulerTest {
         final LongQuery backend = new LongQuery(cdb);
         final CdbServer.Bounds defaults = CdbServer.Bounds.DEFAULT;
         final CdbServer.Bounds bounds = new CdbServer.Bounds(pgCheck != null || stopHttp ? 25_000 : 500,
-                defaults.maxRows(), defaults.bodyBudgetBytes(), defaults.bodyWaitMillis());
+                defaults.maxRows(), defaults.bodyBudgetBytes(), defaults.bodyWaitMillis(),
+                defaults.responseWriteMillis());
         try (final CdbServer http = CdbServer.start(backend, LOOPBACK, null, bounds);
              final HttpClient client = HttpClient.newHttpClient()) {
             final HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + http.port()

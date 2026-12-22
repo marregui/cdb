@@ -388,7 +388,8 @@ final class PgSession {
         final CdbCancel cancel = new CdbCancel();
         running = cancel;
         final long startNanos = System.nanoTime();
-        final Runnable ended = deadlines.start(cancel);
+        final long deadlineMillis = Limits.deadlineMillis(sql, policy.deadlineMillis());
+        final Runnable ended = deadlines.start(cancel, deadlineMillis);
         final CdbResult result;
         try {
             result = maxLagMillis == null ? cdb.run(sql, 0L, policy.maxRows(), cancel)
@@ -398,9 +399,9 @@ final class PgSession {
         } catch (final CdbException e) {
             if (e.isCancellation()) {
                 final long ranMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
-                throw ranMillis >= policy.deadlineMillis()
+                throw ranMillis >= deadlineMillis
                         ? new Refused(QUERY_CANCELED, "cancel statement past its deadline [deadlineMillis="
-                                + policy.deadlineMillis() + ", ranMillis=" + ranMillis + ']', e)
+                                + deadlineMillis + ", ranMillis=" + ranMillis + ']', e)
                         : new Refused(QUERY_CANCELED, e.getMessage(), e);
             }
             throw e;
@@ -806,13 +807,17 @@ final class PgSession {
     @FunctionalInterface
     interface Deadlines {
 
-        /** Cancels {@code cancel} once the deadline passes, unless the returned action, the statement's end, ran. */
-        Runnable start(CdbCancel cancel);
+        /**
+         * Cancels {@code cancel} once {@code deadlineMillis} pass, unless the returned action, the statement's end,
+         * ran.
+         */
+        Runnable start(CdbCancel cancel, long deadlineMillis);
     }
 
     /**
      * What the server sets for each of its sessions: the secrets a password must match ({@code null}: no password
-     * asked, every client the owner), how long a statement may run, and how many rows a result may hold.
+     * asked, every client the owner), how long a statement other than a {@code BACKUP} may run, and how many rows a
+     * result may hold.
      */
     record Policy(Secrets secrets, long deadlineMillis, int maxRows) {
     }

@@ -44,7 +44,8 @@ import dev.marregui.cdb.CdbException;
  * session's process id and secret key cancels the statement that
  * session runs, as PostgreSQL's does. Served with {@link Secrets}, a client's password is the owner's or the
  * read-only secret, else it is refused; served without, any client is the owner. A query is cancelled at
- * {@link Limits#QUERY_DEADLINE_MILLIS}. The same deadline can stop a change reading its sources before commit.
+ * {@link Limits#QUERY_DEADLINE_MILLIS}. The same deadline can stop a change reading its sources before commit; a
+ * {@code BACKUP} has none.
  * A result is refused past {@link Limits#MAX_ROWS} rows. Started and stopped by its owner, beside {@link CdbServer};
  * one per Cdb.
  */
@@ -420,7 +421,7 @@ public final class PgServer implements AutoCloseable {
     }
 
     // Register before checking close. A statement either sees close here or its cancel is in the shutdown sweep.
-    private Runnable watch(final CdbCancel cancel) {
+    private Runnable watch(final CdbCancel cancel, final long deadlineMillis) {
         queries.add(cancel);
         if (closed) {
             cancel.cancel();
@@ -429,7 +430,7 @@ public final class PgServer implements AutoCloseable {
         }
         final ScheduledFuture<?> deadline;
         try {
-            deadline = deadlines.schedule(cancel::cancel, policy.deadlineMillis(), TimeUnit.MILLISECONDS);
+            deadline = deadlines.schedule(cancel::cancel, deadlineMillis, TimeUnit.MILLISECONDS);
         } catch (final RuntimeException | Error e) {
             cancel.cancel();
             queries.remove(cancel);

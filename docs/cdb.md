@@ -802,7 +802,34 @@ cdb copies every table into that folder while reads and writes go on. The answer
 - A backup rewrites the column files of every table. It copies each Parquet file byte for byte and reads every row
   of it back. Only the owner secret may run it.
 - A damaged Parquet file fails the backup and leaves the target path absent.
+- A backup has no deadline: it runs as long as the store needs, and the client is answered at its end.
+- A cancel request ends a backup and removes the copy, at the next page of rows or the next Parquet file. So does the
+  server's stop, unless the backup finishes within the second that requests in flight get to answer.
+- If the client loses its connection, look at the folder. While the backup runs it is empty. A finished backup fills
+  it, and a failed one removes it. A crash can leave it empty, with a `.tmp-` folder beside it; delete both.
 - Which releases open a backup: [§5.5](#55-data-roots-from-earlier-releases).
+
+**Tables that belong together.** Rows written to two tables while the backup runs can end up with one table's row in
+the copy and the other's missing. To copy related tables at the same moment, pause their writers for the whole
+backup:
+
+1. Stop sending writes, and wait until every write already sent is answered. A backup reads every answered write.
+2. Run `BACKUP TO`, and wait for its answer.
+3. Resume the writers.
+
+If you cannot stop every writer, stop the server and start it on a port the writers do not use, run the backup there,
+then restart it on its usual port.
+
+**On a schedule.** A backup on the same disk does not survive the disk. For each run:
+
+1. Back up into a new folder.
+2. Restore the copy into an empty folder, start a server on it, and compare its tables and row counts with the source.
+3. Copy the backup to another machine and delete the old ones.
+4. Report a failed run somewhere you will see it.
+
+The time between two backups is the most data you can lose. The time to fetch, restore and start one is how long you
+are down. Measure both on your own data: on an Apple silicon laptop, a store of 36 tables and 1.7 million rows
+(320 MB) took 12 s from the compressed copy to every table counted.
 
 ### 7.5 Restore
 
@@ -823,6 +850,17 @@ new root after.
 
 A restore reads every row of each Parquet file back. A damaged one fails the restore, and an absent target root stays
 absent. An older release may refuse a backup written by `main` ([§5.5](#55-data-roots-from-earlier-releases)).
+
+**Go back to an earlier release.** Do not rely on the older release opening the upgraded data root. A table written
+in a newer format stops it from starting: `refuse table of unknown format`. Take a backup with the old release before
+you upgrade, and keep the old jar. To go back:
+
+1. Stop the server.
+2. Restore the backup into a new folder with the old jar.
+3. Start the old jar on that folder.
+
+Rows written after the backup are not in it. Keep the upgraded root, as the newer release still opens it and you can
+export those rows. [`tools/backup/rollback.sh`](../tools/backup/rollback.sh) rehearses this from 1.9.0.
 
 The reasons: [column changes, backup and IN subqueries](adr/0013-cdb-column-changes-backup-and-in-subqueries.md).
 
@@ -939,7 +977,7 @@ Every limit refuses loudly. cdb never cuts a result short in silence.
 
 | What | Limit | When you reach it |
 |---|---|---|
-| Time for one query, on a network door | 60 s | HTTP `408`; PostgreSQL wire SQLSTATE `57014` |
+| Time for one statement other than `BACKUP`, on a network door | 60 s | HTTP `408`; PostgreSQL wire SQLSTATE `57014` |
 | Rows in one result, on a network door | 1,000,000 | HTTP `400`; PostgreSQL wire SQLSTATE `54000` |
 | Groups in memory (`GROUP BY`, `SAMPLE BY`, `LATEST ON`) | 1,000,000 | `cannot hold more groups in memory [limit=1000000]` |
 | Distinct rows in memory (`DISTINCT`) | 1,000,000 | `cannot hold more distinct rows in memory [limit=1000000]` |
@@ -950,7 +988,8 @@ Every limit refuses loudly. cdb never cuts a result short in silence.
 | Body of one `/query` | 1 MiB | HTTP `413` |
 | HTTP requests in flight | 64 | the connection is closed |
 | Open HTTP connections, standalone server default | 128 | the connection is closed |
-| HTTP transport time, standalone server defaults | 30 s to read a request, 120 s to write a response | the connection is closed |
+| Time to read an HTTP request, standalone server default | 30 s | the connection is closed |
+| Time to write an HTTP response, counted from when the answer is ready (for an unknown path or a malformed request, from when the request starts) | 120 s | the connection is closed |
 | PostgreSQL wire connections | 64 | up to 4 more may send a cancel request within 1 s each |
 | An idle PostgreSQL wire connection | 300 s | cdb closes it |
 | Prepared statements on one connection | 1,024 | the statement is refused |

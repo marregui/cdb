@@ -48,7 +48,7 @@ three defects fixed and every security gap closed.
 | HTTP | `Authorization: Bearer <secret>`; 401 without a valid one, 403 for a read-only secret on a change or on `/write`; on a loopback bind the `Host` must be the loopback address with the port, and a request with an `Origin` is refused |
 | PG wire | The password is the secret, any user name; a read-only session refuses changes (SQLSTATE 42501) |
 | Bind | A non-loopback `--bind` is refused unless `--auth-dir` is given |
-| Limits | A query runs at most 60 s (a change takes no cancel and runs to its end) and returns at most 1,000,000 rows; HTTP requests are read within 30 s and written within 120 s, 128 connections at most; request bodies held at once at most 64 MiB; at most 1,000 tables, 1,024 columns a table, names of 127 characters |
+| Limits | A query runs at most 60 s (a change stops at it only before it begins to commit, and a `BACKUP` has no deadline) and returns at most 1,000,000 rows; HTTP requests are read within 30 s and responses written within 120 s of the answer being ready, 128 connections at most; request bodies held at once at most 64 MiB; at most 1,000 tables, 1,024 columns a table, names of 127 characters |
 | Logs | A failed request logs its path, never its query string or statement text |
 | Clients | comando's launcher passes `--auth-dir`; `MachineCdb`, the metrics sink and a JDBC connection to the machine server with an empty password use the owner secret; local metrics scripts read it from the machine folder |
 

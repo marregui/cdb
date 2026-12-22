@@ -387,7 +387,7 @@ public final class Executor {
             case Plan.Delete d -> DeleteRunner.run(d, store, nowMicros);
             case Plan.DropColumn d -> ColumnRunner.dropColumn(d, store);
             case Plan.RenameColumn r -> ColumnRunner.renameColumn(r, store);
-            case Plan.Backup b -> BackupRunner.run(b, store, ParquetPartition.Origin.CDB);
+            case Plan.Backup b -> BackupRunner.run(b, store, ParquetPartition.Origin.CDB, ctx::check);
         };
     }
 

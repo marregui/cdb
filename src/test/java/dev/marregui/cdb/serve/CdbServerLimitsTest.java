@@ -30,8 +30,8 @@ import dev.marregui.cdb.exec.Executor;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// The bounds the server holds a client's work to, each shortened for the test: a query's deadline (408), a result's
-/// rows (400), the bytes of the bodies held at once (503), the JDK server's own bounds set by the launcher; and log
-/// lines that name a request by its path, never by its statement.
+/// rows (400), the bytes of the bodies held at once (503), the time to write an answer (the connection dropped), the
+/// JDK server's own bounds set by the launcher; and log lines that name a request by its path, never by its statement.
 class CdbServerLimitsTest {
 
     /// Short enough for a test, long enough that a query of the fake answers well inside it.
@@ -40,10 +40,14 @@ class CdbServerLimitsTest {
     private static final int MAX_ROWS = 3;
     private static final long BUDGET_BYTES = 1_000;
     private static final long BODY_WAIT_MILLIS = 300;
+    /// Short enough for a test, long enough to write any answer of the fake to a client that reads it.
+    private static final long WRITE_MILLIS = 1_000;
+    /// Far more than the sockets between server and client buffer.
+    private static final int UNBUFFERED_BYTES = 32 << 20;
     /// A fake query waits this long at most for its cancel, then answers: the bound of a deadline that never came.
     private static final long STUCK_MILLIS = 10_000;
     private static final CdbServer.Bounds BOUNDS = new CdbServer.Bounds(DEADLINE_MILLIS, MAX_ROWS, BUDGET_BYTES,
-            BODY_WAIT_MILLIS);
+            BODY_WAIT_MILLIS, WRITE_MILLIS);
 
     private Slow backend;
     private CdbServer server;
@@ -206,8 +210,73 @@ class CdbServerLimitsTest {
         });
     }
 
-    /// The launcher sets the JDK server's request time, response time and connection bounds from `Limits`, and keeps
-    /// a bound its operator set on the command line.
+    /// A backup takes as long as the store is large: it runs past a query's deadline uncancelled, and past the time a
+    /// response may take to write, as that starts with the response, and its client hears that it is done.
+    @Test
+    void aBackupRunsPastEveryDeadlineAndIsAnswered() throws IOException {
+        backend.updated = true;
+        backend.runMillis = WRITE_MILLIS + WRITE_MILLIS / 2;
+        final CdbServerAccessTest.Answer answer = exec("backup to '/b'");
+        assertThat(answer.status()).isEqualTo(200);
+        assertThat(answer.body()).contains("{\"dml\":\"OK\",\"updated\":1}");
+        assertThat(backend.cancels).hasSize(1).allSatisfy(cancel -> assertThat(cancel.cancelled()).isFalse());
+    }
+
+    /// Only a backup has no deadline: a query of a table named `backup` or `backup_data` keeps it, as does a statement
+    /// that starts as a backup and does not parse.
+    @Test
+    void onlyABackupStatementHasNoDeadline() {
+        for (final String sql : List.of("backup to '/b'", " /* nightly */ BACKUP TO '/b';",
+                "bac\u212aup to '/b'")) {
+            assertThat(Limits.deadlineMillis(sql, DEADLINE_MILLIS)).as(sql).isEqualTo(Long.MAX_VALUE);
+        }
+        for (final String sql : List.of("backup", "backup_data order by ts", "backup order by ts", "backup to",
+                "select 1", "")) {
+            assertThat(Limits.deadlineMillis(sql, DEADLINE_MILLIS)).as(sql).isEqualTo(DEADLINE_MILLIS);
+        }
+    }
+
+    /// A request the JDK's server has not handed over is bounded too, as when it reads a head that never ends or writes
+    /// an answer of its own: the connection is dropped at the write bound.
+    @Test
+    void aRequestNeverHandedOverIsDroppedAtTheWriteBound() throws IOException {
+        final long startNanos = System.nanoTime();
+        try (final Socket client = new Socket(InetAddress.getLoopbackAddress(), server.port())) {
+            client.setSoTimeout((int) STUCK_MILLIS);
+            client.getOutputStream().write("GET /exec?query=select HTTP/1.1\r\n".getBytes(StandardCharsets.US_ASCII));
+            assertThat(client.getInputStream().read()).isEqualTo(-1);
+        }
+        assertThat(System.nanoTime() - startNanos).isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(WRITE_MILLIS));
+        assertThat(exec("select 1").status()).isEqualTo(200);
+    }
+
+    /// A client that does not read its answer loses its connection at the write bound: a byte it sends then fails.
+    @Test
+    void anAnswerNobodyReadsIsDroppedAtTheWriteBound() throws IOException {
+        backend.text = "x".repeat(UNBUFFERED_BYTES);
+        final long startNanos = System.nanoTime();
+        try (final Socket client = new Socket(InetAddress.getLoopbackAddress(), server.port())) {
+            final OutputStream request = client.getOutputStream();
+            request.write(("GET /exec?query=select HTTP/1.1\r\nHost: " + host() + "\r\n\r\n")
+                    .getBytes(StandardCharsets.US_ASCII));
+            boolean dropped = false;
+            while (!dropped && System.nanoTime() - startNanos < TimeUnit.MILLISECONDS.toNanos(STUCK_MILLIS)) {
+                try {
+                    request.write('x');
+                    LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+                } catch (final IOException _) {
+                    dropped = true;
+                }
+            }
+            assertThat(dropped).isTrue();
+            assertThat(System.nanoTime() - startNanos).isGreaterThanOrEqualTo(
+                    TimeUnit.MILLISECONDS.toNanos(WRITE_MILLIS));
+        }
+        assertThat(exec("select 1").status()).isEqualTo(200);
+    }
+
+    /// The launcher sets the JDK server's request time and connection bounds from `Limits`, and keeps a bound its
+    /// operator set on the command line. It leaves the JDK's response time unset, as that one counts the statement.
     @Test
     void theJdkBoundsAreSetUnlessGiven() {
         final List<String> names = List.of("sun.net.httpserver.maxReqTime", "sun.net.httpserver.maxRspTime",
@@ -224,7 +293,7 @@ class CdbServerLimitsTest {
             CdbServer.applyJdkLimits();
 
             assertThat(System.getProperty(names.get(0))).isEqualTo(Integer.toString(Limits.HTTP_MAX_REQUEST_SECONDS));
-            assertThat(System.getProperty(names.get(1))).isEqualTo(Integer.toString(Limits.HTTP_MAX_RESPONSE_SECONDS));
+            assertThat(System.getProperty(names.get(1))).isNull();
             assertThat(System.getProperty(names.get(2))).isEqualTo("7");
         } finally {
             for (int i = 0; i < names.size(); i++) {
@@ -252,17 +321,21 @@ class CdbServerLimitsTest {
     }
 
     /// Answers a query of `rows` rows, or a change; with `stuck`, runs until its cancel or `STUCK_MILLIS`, then fails
-    /// as the engine does; with `crash`, throws it. Records the rows each query asked for and each cancel.
+    /// as the engine does; with `crash`, throws it; with `runMillis`, runs that long; with `text`, answers it
+    /// once. Records the rows each query asked for and each cancel.
     private static final class Slow implements CdbServer.Backend {
 
         final List<Integer> asked = new CopyOnWriteArrayList<>();
         final List<CdbCancel> cancels = new CopyOnWriteArrayList<>();
-        // the fields below: written by the test thread between requests, read by the request's virtual thread
+        // the fields below: written by the test thread between requests, read by the request's virtual thread, which
+        // also clears text
         volatile boolean stuck;
         volatile boolean updated;
         volatile boolean failAfterCancel;
         volatile int rows = 1;
         volatile RuntimeException crash;
+        volatile long runMillis;
+        volatile String text;
 
         @Override
         public Rows run(final String sql, final int maxRows, final Long maxLagMillis) {
@@ -289,6 +362,16 @@ class CdbServerLimitsTest {
                     LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
                 }
                 throw CdbException.queryCancelled();
+            }
+            final long runNanos = TimeUnit.MILLISECONDS.toNanos(runMillis);
+            final long fromNanos = System.nanoTime();
+            while (System.nanoTime() - fromNanos < runNanos) {
+                LockSupport.parkNanos(runNanos - (System.nanoTime() - fromNanos));
+            }
+            if (text != null) {
+                final String answer = text;
+                text = null;
+                return FakeRows.query(-1, List.of("s", CdbType.VARCHAR), List.of(List.of(answer)));
             }
             if (updated) {
                 return FakeRows.updated(1);
