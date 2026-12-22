@@ -100,17 +100,19 @@ class JsonValuesTest {
         }
     }
 
-    /// JSON against a TIMESTAMP is read as one in an IN over a subquery, as in every other comparison: a number is
-    /// its text, and a JSON string, quotes included, is no timestamp.
+    /// Timestamp comparisons require SQL text from a JSON field, including membership against a subquery.
     @Test
-    void timestampKeepsItsOwnRule() {
+    void timestampRejectsJsonAtBind() {
         try (final Cdb cdb = Cdb.open(root)) {
             cdb.run(CREATE);
             cdb.run("insert into t values (1, '{\"y\":2026,\"s\":\"2026-01-01\"}', '2026-01-01T00:00:00Z')");
-            assertThat(rows(cdb.run("select id from t where doc -> 'y' = ts"))).containsExactly("1");
-            assertThat(rows(cdb.run("select id from t where doc -> 'y' in (select ts from t)"))).containsExactly("1");
-            assertThatThrownBy(() -> cdb.run("select id from t where doc -> 's' in (select ts from t)"))
-                    .isInstanceOf(CdbException.class);
+            for (final String predicate : List.of("doc -> 'y' = ts", "doc -> 'y' in (select ts from t)",
+                    "ts in (select doc -> 's' from t)")) {
+                assertThatThrownBy(() -> cdb.describe("select id from t where " + predicate))
+                        .isInstanceOf(CdbException.class)
+                        .hasMessageStartingWith("cannot apply function to argument types");
+            }
+            assertThat(rows(cdb.run("select id from t where doc ->> 's' = ts"))).containsExactly("1");
         }
     }
 

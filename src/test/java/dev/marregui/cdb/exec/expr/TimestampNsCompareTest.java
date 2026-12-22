@@ -5,6 +5,8 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbException;
@@ -22,6 +24,102 @@ class TimestampNsCompareTest {
 
     @TempDir
     private Path root;
+
+    /// Both timestamp units reject JSON operands while describing an empty table.
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "%s = doc",
+        "doc <> %s",
+        "%s < doc",
+        "%s IN (doc)",
+        "%s BETWEEN doc AND doc",
+        "CASE %s WHEN doc THEN 1 ELSE 0 END",
+        "CASE WHEN true THEN %s ELSE doc END",
+        "coalesce(%s, doc)",
+        "%s = JSON: \"2026-01-01\"",
+        "%s IN (JSON: \"2026-01-01\")",
+        "%s IN (1, JSON: 42)",
+        "label IN (%s, doc)",
+        "label IN (%s, JSON: 42)",
+        "label BETWEEN %s AND doc",
+        "lag(%s, 1, JSON: 42) OVER ()",
+        "lead(%s, 1, JSON: 42) OVER ()"
+    })
+    void refusesTimestampAndJsonAtBind(final String expression) {
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE instants (n TIMESTAMP_NS, u TIMESTAMP, doc JSON, label VARCHAR)");
+            for (final String timestamp : List.of("n", "u")) {
+                final String sql = "SELECT " + expression.formatted(timestamp) + " FROM instants";
+                assertThatThrownBy(() -> cdb.describe(sql)).as(sql)
+                        .isInstanceOfSatisfying(CdbException.class, e -> assertThat(e.position()).isNotNegative())
+                        .hasMessageStartingWith("cannot apply function to argument types");
+            }
+        }
+    }
+
+    /// Timestamp comparison lists cannot choose DOUBLE as their common domain through a LONG subject.
+    @ParameterizedTest
+    @ValueSource(strings = {"TIMESTAMP", "TIMESTAMP_NS"})
+    void refusesDoubleWhenOnlyABoundIsTimestamp(final String timestamp) {
+        try (final Cdb cdb = Cdb.open(root)) {
+            for (final String expression : List.of(
+                    "9007199254740993 IN (9007199254740992::%s, 0.0)",
+                    "9007199254740993 BETWEEN 0.0 AND 9007199254740992::%s")) {
+                assertThatThrownBy(() -> cdb.describe("SELECT " + expression.formatted(timestamp)))
+                        .isInstanceOf(CdbException.class)
+                        .hasMessageStartingWith("cannot apply function to argument types");
+            }
+        }
+    }
+
+    /// A timestamp argument lets a LONG and SQL text meet in the timestamp's unit.
+    @ParameterizedTest
+    @ValueSource(strings = {"TIMESTAMP", "TIMESTAMP_NS"})
+    void comparesLongSubjectAndTextInTimestampDomain(final String timestamp) {
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE instants (x LONG, ts " + timestamp + ", label VARCHAR)");
+            final String literal = "TIMESTAMP".equals(timestamp) ? "1970-01-01T00:00:00.000001Z"
+                    : "1970-01-01T00:00:00.000000001Z";
+            cdb.run("INSERT INTO instants VALUES (1, 2, '" + literal + "')");
+            final CdbResult result = cdb.run("SELECT x IN (ts, label), x BETWEEN label AND ts FROM instants");
+            checkRow(result, 0, true, true);
+        }
+    }
+
+    /// A JSON window value refuses a timestamp default while ordinary SQL NULL remains valid.
+    @Test
+    void refusesTimestampDefaultForJsonWindow() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE instants (n TIMESTAMP_NS, doc JSON)");
+            cdb.run("INSERT INTO instants VALUES (0, JSON: 42)");
+            assertThat(cdb.run("SELECT lag(n, 1, NULL) OVER () FROM instants").isNull(0, 0)).isTrue();
+            for (final String expression : List.of(
+                    "lag(doc, 1, '1970-01-01'::TIMESTAMP)",
+                    "lead(doc, 1, NULL::TIMESTAMP_NS)")) {
+                assertThatThrownBy(() -> cdb.describe("SELECT " + expression + " OVER () FROM instants"))
+                        .isInstanceOf(CdbException.class)
+                        .hasMessageStartingWith("cannot apply function to argument types");
+            }
+        }
+    }
+
+    /// Join keys cannot compare JSON with either timestamp unit, even on empty tables.
+    @Test
+    void refusesTimestampAndJsonJoinKeysAtBind() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE instants (ts TIMESTAMP, n TIMESTAMP_NS) TIMESTAMP(ts) PARTITION BY DAY");
+            cdb.run("CREATE TABLE documents (ts TIMESTAMP, doc JSON) TIMESTAMP(ts) PARTITION BY DAY");
+            for (final String timestamp : List.of("a.n", "a.ts")) {
+                final String sides = " documents b ON " + timestamp + " = b.doc";
+                assertThatThrownBy(() -> cdb.describe("SELECT a.ts FROM instants a JOIN" + sides))
+                        .isInstanceOfSatisfying(CdbException.class, e -> assertThat(e.position()).isNotNegative())
+                        .hasMessageStartingWith("cannot apply function to argument types");
+                assertThatThrownBy(() -> cdb.describe("SELECT a.ts FROM instants a ASOF JOIN" + sides))
+                        .isInstanceOfSatisfying(CdbException.class, e -> assertThat(e.position()).isNotNegative())
+                        .hasMessageStartingWith("incompatible ASOF key");
+            }
+        }
+    }
 
     /// Micros, raw longs and six- or nine-digit texts produce the corresponding precise order.
     @Test
@@ -90,6 +188,30 @@ class TimestampNsCompareTest {
                            (-1)::TIMESTAMP_NS - (-1)::TIMESTAMP
                     """);
             final long[] values = {-1, 998, 1, -2, -1000, -1, 23, 0, -2, 999};
+            for (int c = 0; c < values.length; c++) {
+                assertThat(result.getLong(0, c)).as("column %s", c).isEqualTo(values[c]);
+            }
+        }
+    }
+
+    /// Mixed subtraction checks the exact difference, including when a timestamp is outside the nanosecond range.
+    @Test
+    void subtractsMixedPrecisionWithoutClampingAnOperand() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            final CdbResult result = cdb.run("""
+                    SELECT 9223372036854776::TIMESTAMP - 1::TIMESTAMP_NS,
+                           9223372036854776::TIMESTAMP - 9223372036854775807::TIMESTAMP_NS,
+                           9223372036854775807::TIMESTAMP_NS - 9223372036854776::TIMESTAMP,
+                           (-9223372036854776)::TIMESTAMP - (-9223372036854775807)::TIMESTAMP_NS,
+                           (-9223372036854775807)::TIMESTAMP_NS - (-9223372036854776)::TIMESTAMP,
+                           9223372036854776::TIMESTAMP - 193::TIMESTAMP_NS,
+                           193::TIMESTAMP_NS - 9223372036854776::TIMESTAMP,
+                           192::TIMESTAMP_NS - 9223372036854776::TIMESTAMP,
+                           0::TIMESTAMP - NULL::TIMESTAMP_NS,
+                           NULL::TIMESTAMP - 0::TIMESTAMP_NS
+                    """);
+            final long[] values = {Vector.NULL_LONG, 193, -193, -193, 193, Long.MAX_VALUE, -Long.MAX_VALUE,
+                Vector.NULL_LONG, Vector.NULL_LONG, Vector.NULL_LONG};
             for (int c = 0; c < values.length; c++) {
                 assertThat(result.getLong(0, c)).as("column %s", c).isEqualTo(values[c]);
             }

@@ -58,8 +58,11 @@ final class Arithmetic {
         final CdbType natural = Cast.isLongs(type) ? type : CdbType.LONG;
         final CdbType operands = left.type() == CdbType.TIMESTAMP_NS || right.type() == CdbType.TIMESTAMP_NS
                 ? CdbType.TIMESTAMP_NS : CdbType.LONG;
-        final VectorFn a = Cast.arg(left, operands, nowMicros);
-        final VectorFn b = Cast.arg(right, operands, nowMicros);
+        final boolean mixedDifference = op == SUB && left.type().isTimestamp() && right.type().isTimestamp()
+                && left.type() != right.type();
+        final boolean leftMicros = left.type() == CdbType.TIMESTAMP;
+        final VectorFn a = Cast.arg(left, mixedDifference ? left.type() : operands, nowMicros);
+        final VectorFn b = Cast.arg(right, mixedDifference ? right.type() : operands, nowMicros);
         final Vector out = Vector.of(natural, Page.CAPACITY);
         return Cast.exact(page -> {
             final Vector x = a.eval(page);
@@ -68,7 +71,10 @@ final class Arithmetic {
                 final long aValue = x.getLong(i);
                 final long bValue = y.getLong(i);
                 // TIMESTAMP_NS + and - give NULL on overflow, where longOp wraps (ADR 0020)
-                if (operands == CdbType.TIMESTAMP_NS && op == ADD) {
+                if (mixedDifference) {
+                    out.setLong(i, leftMicros ? subtractNanosFromMicros(aValue, bValue)
+                            : -subtractNanosFromMicros(bValue, aValue));
+                } else if (operands == CdbType.TIMESTAMP_NS && op == ADD) {
                     out.setLong(i, Timestamps.addNanosOrNull(aValue, bValue));
                 } else if (operands == CdbType.TIMESTAMP_NS && op == SUB) {
                     out.setLong(i, Timestamps.subtractNanosOrNull(aValue, bValue));
@@ -173,6 +179,21 @@ final class Arithmetic {
         final double magnitude = Math.abs(value);
         final double rounded = scale > 0 ? roundPositive(magnitude, (int) scale) : roundNegative(magnitude, (int) -scale);
         return Math.copySign(rounded, value);
+    }
+
+    // Subtract in the coarser unit first so an out-of-range instant can still yield a representable duration.
+    private static long subtractNanosFromMicros(final long micros, final long nanos) {
+        if (micros == Vector.NULL_LONG || nanos == Vector.NULL_LONG) {
+            return Vector.NULL_LONG;
+        }
+        final long wholeMicros = Timestamps.microsFloor(nanos);
+        final long deltaMicros = micros - wholeMicros;
+        if (((micros ^ wholeMicros) & (micros ^ deltaMicros)) < 0 || deltaMicros == Vector.NULL_LONG) {
+            return Vector.NULL_LONG;
+        }
+        final long remainderNanos = Math.floorMod(nanos, Timestamps.NANOS_PER_MICRO);
+        return remainderNanos == 0 ? Timestamps.nanosOrNull(deltaMicros, 0)
+                : Timestamps.nanosOrNull(deltaMicros - 1, Timestamps.NANOS_PER_MICRO - remainderNanos);
     }
 
     private static double roundPositive(final double value, final int scale) {

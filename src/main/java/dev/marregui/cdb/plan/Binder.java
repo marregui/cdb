@@ -133,6 +133,7 @@ final class Binder {
         CdbType first = null;
         CdbType timestamp = null;
         boolean hasDouble = false;
+        boolean hasJson = false;
         for (final Bound a : args) {
             if (first == null) {
                 first = a.type();
@@ -141,9 +142,12 @@ final class Binder {
                 timestamp = a.type();
             }
             hasDouble |= a.type() == CdbType.DOUBLE;
+            hasJson |= a.type() == CdbType.JSON;
         }
-        final boolean coerce = timestamp != null && (Signatures.isComparison(function) || "between".equals(function)
-                || "in".equals(function) || "not_in".equals(function));
+        final boolean mixedJsonTimestamp = timestamp != null && hasJson;
+        final boolean coerce = timestamp != null && !mixedJsonTimestamp
+                && (Signatures.isComparison(function) || "between".equals(function) || "in".equals(function)
+                || "not_in".equals(function));
         // A constructor preserves each argument's type. A bare NULL must stay nullable even next to BOOLEAN.
         final boolean constructor = "json_array".equals(function) || "json_object".equals(function)
                 || ScalarFunctions.JSON_OBJECT_ABSENT.equals(function);
@@ -153,7 +157,8 @@ final class Binder {
             final Bound t = typed(a, nullType);
             if (coerce && timestamp == CdbType.TIMESTAMP) {
                 out.add(toTimestamp(t, pos));
-            } else if (coerce && !hasDouble && t instanceof Bound.Constant(final String s, final CdbType _)) {
+            } else if (coerce && !hasDouble && t instanceof Bound.Constant(final String s, final CdbType type)
+                    && isSqlText(type)) {
                 out.add(new Bound.Constant(Times.comparisonNanos(s, pos), CdbType.TIMESTAMP_NS));
             } else {
                 out.add(t);
@@ -163,7 +168,7 @@ final class Binder {
         if (timestamp == null && (Signatures.isComparison(function) || listed || "between".equals(function))) {
             jsonValues(out, pos);
         }
-        if (timestamp != CdbType.TIMESTAMP_NS && (Signatures.isComparison(function) || listed)) {
+        if (timestamp != CdbType.TIMESTAMP_NS && !mixedJsonTimestamp && (Signatures.isComparison(function) || listed)) {
             textsAsNumbers(function, out, pos);
         }
         return new Bound.Call(function, List.copyOf(out), type(function, out, pos));
@@ -223,9 +228,9 @@ final class Binder {
         final boolean listed = "in".equals(function) || "not_in".equals(function);
         for (int i = 0; i < args.size(); i++) {
             if (args.get(i) instanceof Bound.Constant(final Object value, final CdbType type)) {
-                if (value instanceof final String s) {
+                if (value instanceof final String s && isSqlText(type)) {
                     args.set(i, number(s, target, ordering || listed && i > 0, listed && i > 0, pos));
-                } else if (value == null && (type == CdbType.VARCHAR || type == CdbType.SYMBOL)) {
+                } else if (value == null && isSqlText(type)) {
                     args.set(i, new Bound.Constant(null, target));
                 }
             }
@@ -234,6 +239,10 @@ final class Binder {
 
     private static boolean isNumber(final CdbType type) {
         return type == CdbType.LONG || type == CdbType.DOUBLE;
+    }
+
+    private static boolean isSqlText(final CdbType type) {
+        return type == CdbType.VARCHAR || type == CdbType.SYMBOL;
     }
 
     /**
@@ -441,10 +450,10 @@ final class Binder {
 
     private static Bound toTimestamp(final Bound b, final int pos) {
         if (b instanceof Bound.Constant(final Object value, final CdbType type)) {
-            if (value instanceof final String s) {
+            if (value instanceof final String s && isSqlText(type)) {
                 return new Bound.Constant(Times.parse(s, pos), CdbType.TIMESTAMP);
             }
-            if (value == null && (type == null || type == CdbType.VARCHAR || type == CdbType.SYMBOL)) {
+            if (value == null && (type == null || isSqlText(type))) {
                 return new Bound.Constant(null, CdbType.TIMESTAMP);
             }
         }
@@ -453,10 +462,10 @@ final class Binder {
 
     private static Bound timestampNanosLiteral(final Bound b, final int pos) {
         if (b instanceof Bound.Constant(final Object value, final CdbType type)) {
-            if (value instanceof final String text) {
+            if (value instanceof final String text && isSqlText(type)) {
                 return new Bound.Constant(Times.parseNanos(text, pos), CdbType.TIMESTAMP_NS);
             }
-            if (value == null && (type == null || type == CdbType.VARCHAR || type == CdbType.SYMBOL)) {
+            if (value == null && (type == null || isSqlText(type))) {
                 return new Bound.Constant(null, CdbType.TIMESTAMP_NS);
             }
         }
@@ -497,7 +506,7 @@ final class Binder {
         for (final Ast.Expr v : in.values()) {
             final Bound b = bind(v);
             values.add(b);
-            if (b instanceof Bound.Constant(final String s, final CdbType _)) {
+            if (b instanceof Bound.Constant(final String s, final CdbType type) && isSqlText(type)) {
                 texts.add(s);
             }
         }
@@ -545,7 +554,7 @@ final class Binder {
                     in.pos());
         }
         final CdbType valueType = query.cols().getFirst().type();
-        if (subject.type() != null && subject.type().isTimestamp() && valueType.isText()) {
+        if (subject.type() != null && subject.type().isTimestamp() && isSqlText(valueType)) {
             // a written-out text reads as an interval at plan time ('2026-11-15' is that day); a subquery's texts are
             // known only when it runs, so the shape is refused rather than given another meaning
             throw new CdbException("cannot compare a timestamp with an IN subquery of text; cast its column to"

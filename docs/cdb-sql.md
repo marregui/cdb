@@ -193,9 +193,12 @@ such as `+02:00`. Without one it is UTC. A `TIMESTAMP` also compares with a `LON
 
 `TIMESTAMP_NS` reads a `LONG` as nanoseconds since 1970 and accepts up to nine fractional digits in text.
 Comparisons between the two timestamp types scale the microsecond value to nanoseconds. An instant outside the
-nanosecond range compares equal to its nearest endpoint. A `TIMESTAMP_NS` compares with either timestamp type, a
-`LONG` (nanoseconds) or text. A comparison with `DOUBLE`, `BOOLEAN` or `JSON` is refused:
+nanosecond range compares equal to its nearest endpoint. Either timestamp type compares with a `LONG` in its own
+unit or with `VARCHAR` or `SYMBOL` text. The planner refuses comparisons with `DOUBLE`, `BOOLEAN` or `JSON`:
 `cannot apply function to argument types […]`.
+
+Subtracting timestamps of different precision returns the exact difference in nanoseconds. Overflow and the
+reserved NULL value (`-9223372036854775808`) both return SQL `NULL`.
 
 A time filter on the designated timestamp is cheap: cdb opens only the partitions inside it
 ([section 11.2](#112-partitions-and-ttl)).

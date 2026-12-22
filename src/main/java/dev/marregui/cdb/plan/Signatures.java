@@ -172,10 +172,7 @@ public final class Signatures {
 
     private static CdbType comparison(final String function, final List<CdbType> args) {
         expect(function, args, 2);
-        if (!comparable(args.getFirst(), args.getLast())) {
-            throw mismatch(function, args);
-        }
-        return CdbType.BOOLEAN;
+        return compareArguments(function, args);
     }
 
     private static CdbType logical(final String function, final List<CdbType> args, final int arity) {
@@ -192,18 +189,22 @@ public final class Signatures {
         if (args.size() < 2) {
             throw mismatch(function, args);
         }
-        for (int i = 1; i < args.size(); i++) {
-            if (!comparable(args.getFirst(), args.get(i))) {
-                throw mismatch(function, args);
-            }
-        }
-        return CdbType.BOOLEAN;
+        return compareArguments(function, args);
     }
 
     private static CdbType between(final String function, final List<CdbType> args) {
         expect(function, args, 3);
-        if (!comparable(args.get(0), args.get(1)) || !comparable(args.get(0), args.get(2))) {
-            throw mismatch(function, args);
+        return compareArguments(function, args);
+    }
+
+    /** IN and BETWEEN choose one comparison domain for every argument, including when their subject is text. */
+    private static CdbType compareArguments(final String function, final List<CdbType> args) {
+        final CdbType first = args.getFirst();
+        final boolean timestamp = args.stream().anyMatch(CdbType::isTimestamp);
+        for (final CdbType other : args) {
+            if (timestamp ? !timestampOperand(other) : !comparable(first, other)) {
+                throw mismatch(function, args);
+            }
         }
         return CdbType.BOOLEAN;
     }
@@ -295,7 +296,14 @@ public final class Signatures {
         if (args.isEmpty() || args.size() > 3 || args.size() >= 2 && args.get(1) != CdbType.LONG) {
             throw mismatch(function, args);
         }
-        return args.getFirst();
+        final CdbType value = args.getFirst();
+        if (args.size() == 3) {
+            final CdbType fallback = args.getLast();
+            if (value.isTimestamp() && fallback == CdbType.JSON || fallback.isTimestamp() && value == CdbType.JSON) {
+                throw mismatch(function, args);
+            }
+        }
+        return value;
     }
 
     /** {@code out} null: the argument's own type. */
@@ -310,19 +318,14 @@ public final class Signatures {
     }
 
     /**
-     * Equal types, two numbers, two texts, a TIMESTAMP and a text, which is read as a TIMESTAMP, or a TIMESTAMP and a
-     * LONG, read as microseconds: QuestDB's overload table casts either to the other implicitly. A TIMESTAMP_NS
-     * compares with either timestamp type, a LONG read as nanoseconds, or a SYMBOL or VARCHAR read as a TIMESTAMP_NS;
-     * never with a BOOLEAN, a DOUBLE or JSON.
+     * Without a timestamp, equal types, two numbers or two texts share a comparison domain.
      */
     private static boolean comparable(final CdbType a, final CdbType b) {
-        if (a == CdbType.TIMESTAMP_NS || b == CdbType.TIMESTAMP_NS) {
-            final CdbType other = a == CdbType.TIMESTAMP_NS ? b : a;
-            return other.isTimestamp() || other == CdbType.LONG || other == CdbType.SYMBOL || other == CdbType.VARCHAR;
-        }
-        return a == b || isNumeric(a) && isNumeric(b) || a.isText() && b.isText()
-                || a == CdbType.TIMESTAMP && (b.isText() || b == CdbType.LONG)
-                || b == CdbType.TIMESTAMP && (a.isText() || a == CdbType.LONG);
+        return a == b || isNumeric(a) && isNumeric(b) || a.isText() && b.isText();
+    }
+
+    private static boolean timestampOperand(final CdbType type) {
+        return type.isTimestamp() || type == CdbType.LONG || type == CdbType.SYMBOL || type == CdbType.VARCHAR;
     }
 
     private static void expect(final String function, final List<CdbType> args, final int arity) {
