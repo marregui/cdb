@@ -72,9 +72,10 @@ class PgServerTest {
             + " ok BOOLEAN, note VARCHAR, at TIMESTAMP) TIMESTAMP(ts) PARTITION BY DAY";
     // 2e11 rows: minutes of work at the ~1.4 G rows/s measured on an M-series Mac, so only a cancel ends it in time
     private static final String LONG_QUERY = "select max(x) from long_sequence(200000000000)";
-    // the cancel tests' bound on any one read of pgjdbc, in seconds: a cancelled statement answers within one, so a
-    // response missing for 30 fails the test instead of hanging it
-    private static final String CANCEL_TEST_OPTIONS = "?socketTimeout=30";
+    // the cancel tests' bound on any one read of pgjdbc, in seconds: a cancelled statement answers within one, but the
+    // wrong-key test's 33 requests may each take up to their one-second deadline before the statement's answer, so a
+    // response missing for 120 fails the test instead of hanging it
+    private static final String CANCEL_TEST_OPTIONS = "?socketTimeout=120";
     // the raw CancelRequest socket's connect and read bound: the server closes it as soon as it has read the packet
     private static final int CANCEL_SOCKET_TIMEOUT_MILLIS = 10_000;
 
@@ -92,7 +93,9 @@ class PgServerTest {
 
     @AfterEach
     void stop() {
-        server.close();
+        if (server != null) {
+            server.close();
+        }
         cdb.close();
     }
 
@@ -1010,9 +1013,16 @@ class PgServerTest {
 
     /// A CancelRequest with the session's process id and a wrong secret key, sent while the statement runs on the
     /// server, cancels nothing, as in PostgreSQL: the statement's cancel token stays clear after each one, and the
-    /// right key then sets it and stops the statement.
+    /// right key then sets it and stops the statement. The server's statement deadline, which sets the same token, is
+    /// an hour here, so only a cancel request can set it while the test runs.
     @Test
     void aCancelRequestWithTheWrongKeyCancelsNothing() throws Exception {
+        final PgServer fixture = server;
+        server = null;
+        fixture.close();
+        server = PgServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), null,
+                PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS, TimeUnit.HOURS.toMillis(1),
+                Limits.MAX_ROWS);
         try (Connection connection = connect(CANCEL_TEST_OPTIONS);
              Statement statement = connection.createStatement()) {
             final int processId = connection.unwrap(PGConnection.class).getBackendPID();
@@ -1034,6 +1044,11 @@ class PgServerTest {
                 for (int bit = 0; bit < Integer.SIZE; bit++) {
                     sendDispatchedCancel(processId, secretKey ^ (1 << bit));
                     assertThat(token.get().cancelled()).as("cancelled after wrong key [bit=" + bit + ']').isFalse();
+                }
+                // the key's negation too, which differs in several bits, unless it is the key itself
+                if (-secretKey != secretKey) {
+                    sendDispatchedCancel(processId, -secretKey);
+                    assertThat(token.get().cancelled()).as("cancelled after the negated key").isFalse();
                 }
                 assertThat(running).isNotDone();
                 sendDispatchedCancel(processId, secretKey);
