@@ -51,7 +51,7 @@ public final class ResponseBound {
 
     /**
      * Starts the bound, after any earlier one has ended; answers its turn. Once the server stops there is no bound: the
-     * server's close interrupts what still runs after its drain.
+     * server's close has closed the connection the response goes to.
      */
     public synchronized int start() {
         final int started = turn;

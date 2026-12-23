@@ -19,6 +19,7 @@ import org.jetbrains.annotations.TestOnly;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.CommitInDoubtException;
+import dev.marregui.cdb.internal.store.files.StoreDiagnostics;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.files.TableFiles;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
@@ -91,6 +92,8 @@ public final class Wal {
     // as the header holds them (null in format 1)
     private int header;
     private byte[] salt;
+    // guarded by this: a commit's frame, or the cut before it, began and neither held nor was cut back
+    private boolean inDoubt;
     // guarded by this: the largest the last scan's read buffer grew
     private int scanBufferBytes;
     // the durable waiters' monitor, taken inside this one (a write, a cut) or alone (a force, a waiter), never the
@@ -418,7 +421,8 @@ public final class Wal {
             try {
                 open.close();
             } catch (final IOException e) {
-                LOG.log(System.Logger.Level.WARNING, "cannot close log channel [file=" + file + ']', e);
+                LOG.log(System.Logger.Level.WARNING, "cannot close log channel [file=" + file
+                        + ", cause=" + StoreDiagnostics.cause(e) + ']');
             }
         }
     }
@@ -506,39 +510,64 @@ public final class Wal {
         if (records > 0 && txn != lastTxn + 1L) {
             // a direct commit came between: its checkpoint's _txn, durable, covers the records left when its reset
             // failed; cut, so a scan never meets a gap
+            inDoubt = true;
             cut();
+            inDoubt = false;
         }
         final ByteBuffer frame = encode(txn, truncate, def, rows);
         final int length = frame.remaining();
         // the file's own end, not bytes: a reset whose truncate held and whose force failed left bytes past it
         final long before = Files.size(file);
+        inDoubt = true;
         try {
             StoreFiles.appendTellingForce(file, frame, force);
         } catch (final IOException thrown) {
             final boolean forceFailed = thrown instanceof StoreFiles.ForceFailed;
             final IOException e = forceFailed ? (IOException) thrown.getCause() : thrown;
-            // an interrupt that closed the force's channel would close the cut's too: cleared for the cut, restored
-            final boolean interrupted = Thread.interrupted();
-            try {
-                cutBack(before);
-            } catch (final IOException cut) {
-                e.addSuppressed(cut);
-                LOG.log(System.Logger.Level.ERROR, "cannot cut log after failed append, commit in doubt [file=" + file
-                        + ", txn=" + txn + ", bytes=" + before + ']', cut);
-                throw e;
-            } finally {
-                if (interrupted) {
-                    Thread.currentThread().interrupt();
-                }
-            }
             // a failed write's bytes, never forced, are cut by a forced truncate; a failed force may have lost pages of
             // the file, which no later force would show, as may a force the log failed before
-            throw forceFailed || failedBefore() ? e : new Undone(e);
+            if (!undone(txn, before, e) || forceFailed || failedBefore()) {
+                throw e;
+            }
+            inDoubt = false;
+            throw new Undone(e);
+        } catch (final RuntimeException | Error e) {
+            // whether the write or its force ran is unknown: cut, so no replay finds the commit, and left in doubt
+            undone(txn, before, e);
+            throw e;
         }
         records++;
         lastTxn = txn;
         lastStart = before;
         bytes = before + length;
+        inDoubt = false;
+    }
+
+    // called with the monitor held: cuts what the failed append of txn left past before; false when the cut failed too
+    private boolean undone(final long txn, final long before, final Throwable failed) {
+        // an interrupt that closed the force's channel would close the cut's too: cleared for the cut, restored
+        final boolean interrupted = Thread.interrupted();
+        try {
+            cutBack(before);
+            return true;
+        } catch (final IOException | RuntimeException | Error cut) {
+            failed.addSuppressed(cut);
+            LOG.log(System.Logger.Level.ERROR, "cannot cut log after failed append, commit in doubt [file=" + file
+                    + ", txn=" + txn + ", bytes=" + before + ']', cut);
+            return false;
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /**
+     * After a {@link #write} or {@link #append} that threw a RuntimeException or an Error: true when bytes of its
+     * record may have reached the file, false when it failed before the first one and the log is as it was.
+     */
+    public synchronized boolean inDoubt() {
+        return inDoubt;
     }
 
     /**

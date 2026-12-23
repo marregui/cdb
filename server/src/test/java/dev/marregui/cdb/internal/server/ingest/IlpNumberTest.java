@@ -276,6 +276,11 @@ class IlpNumberTest {
         }
 
         @Override
+        public boolean awaitDurable(final long timeoutMillis) {
+            return true;
+        }
+
+        @Override
         public void close() {
         }
     }

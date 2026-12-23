@@ -410,7 +410,6 @@ final class TableState {
         }
     }
 
-    /** The rows of the queued commits. */
     long queuedRows() {
         lock.lock();
         try {
@@ -956,7 +955,7 @@ final class TableState {
         }
     }
 
-    /** Lets go of the writer lease and wakes one waiter. */
+    /** Lets go of the writer lease and wakes its waiters. */
     void unlease() {
         lock.lock();
         try {

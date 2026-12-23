@@ -1,7 +1,6 @@
 package dev.marregui.cdb.internal.store.wal;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.nio.channels.ClosedByInterruptException;
 import java.nio.file.Path;
 import java.util.List;
@@ -14,6 +13,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.store.SilentRecorder;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
@@ -102,7 +102,7 @@ class WalChannelTest {
         final long seq = wal.write(1L, false, null, rows(1, 10L));
         final AtomicBoolean interruptNext = new AtomicBoolean(true);
         final AtomicInteger opens = new AtomicInteger();
-        StoreFiles.recorder = new Silent() {
+        StoreFiles.recorder = new SilentRecorder() {
             @Override
             public void forcing(final Path forced) {
                 if (forced.equals(file) && interruptNext.getAndSet(false)) {
@@ -173,7 +173,7 @@ class WalChannelTest {
     /// Installs a recorder that counts the forces and the opens of `file`, and the opens while a test's force runs.
     private static Counts install(final Path file) {
         final Counts counts = new Counts();
-        StoreFiles.recorder = new Silent() {
+        StoreFiles.recorder = new SilentRecorder() {
             @Override
             public void forcing(final Path forced) {
                 if (forced.equals(file)) {
@@ -222,37 +222,5 @@ class WalChannelTest {
         final AtomicInteger opens = new AtomicInteger();
         final AtomicInteger opensInForce = new AtomicInteger();
         final AtomicBoolean inForce = new AtomicBoolean();
-    }
-
-    /// A recorder that ignores every operation; a test overrides the ones it watches.
-    private static class Silent implements StoreFiles.Recorder {
-
-        @Override
-        public void created(final Path path) {
-        }
-
-        @Override
-        public void wrote(final Path file, final long position, final ByteBuffer bytes) {
-        }
-
-        @Override
-        public void truncated(final Path file, final long size) {
-        }
-
-        @Override
-        public void forcing(final Path file) throws IOException {
-        }
-
-        @Override
-        public void folderForcing(final Path folder) throws IOException {
-        }
-
-        @Override
-        public void moved(final Path from, final Path to) {
-        }
-
-        @Override
-        public void deleted(final Path path) {
-        }
     }
 }

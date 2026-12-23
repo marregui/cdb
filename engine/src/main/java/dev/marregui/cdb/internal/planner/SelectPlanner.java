@@ -50,6 +50,7 @@ final class SelectPlanner {
             in = latestOn(in);
         }
         final List<Item> items = items(in);
+        planner.count(items.size() + select.groupBy().size() + select.orderBy().size(), select.pos());
         final List<Ast.Expr> exprs = new ArrayList<>();
         for (final Item i : items) {
             exprs.add(i.expr());
@@ -62,11 +63,13 @@ final class SelectPlanner {
             exprs.add(o.expr());
         }
         final List<Ast.Call> aggregates = calls(exprs, AGGREGATE);
+        planner.count(aggregates.size(), select.pos());
         final boolean grouped = select.sampleBy() != null || !select.groupBy().isEmpty() || !aggregates.isEmpty();
         if (having != null && !grouped) {
             throw new CdbException("cannot use HAVING without grouping or an aggregate", having.pos());
         }
         final List<Ast.Call> windows = calls(exprs, WINDOW);
+        planner.count(windows.size(), select.pos());
         if (grouped && !windows.isEmpty()) {
             throw new CdbException("cannot mix window functions with aggregates", select.pos());
         }

@@ -24,7 +24,6 @@ final class RowsBuffer {
         this.fields = fields;
     }
 
-    /** Adds every row of {@code source}. */
     void addAll(final Page source) {
         int from = 0;
         while (from < source.size) {

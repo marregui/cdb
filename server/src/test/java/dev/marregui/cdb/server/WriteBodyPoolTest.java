@@ -340,6 +340,11 @@ class WriteBodyPoolTest {
         }
 
         @Override
+        public boolean awaitDurable(final long timeoutMillis) {
+            return true;
+        }
+
+        @Override
         public void discard() {
             pending = 0L;
         }

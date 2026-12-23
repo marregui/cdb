@@ -24,6 +24,7 @@ import java.util.function.LongSupplier;
 import org.jetbrains.annotations.TestOnly;
 
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.internal.store.files.StoreDiagnostics;
 import dev.marregui.cdb.internal.store.partition.Version;
 
 /**
@@ -120,7 +121,8 @@ final class StorageBudget {
         try {
             usage();
         } catch (final RuntimeException e) {
-            LOG.log(System.Logger.Level.WARNING, "cannot measure data root [root=" + root + ']', e);
+            LOG.log(System.Logger.Level.WARNING, "cannot measure data root [root=" + root + ", cause="
+                    + StoreDiagnostics.cause(e) + ']');
         }
         walker.start();
     }
@@ -240,8 +242,11 @@ final class StorageBudget {
             walkWanted = false;
             try {
                 usage();
-            } catch (final RuntimeException | Error e) {
+            } catch (final RuntimeException e) {
                 // a failed walk sets nothing, so the last measure stands until the next one
+                LOG.log(System.Logger.Level.WARNING, "cannot measure data root [root=" + root + ", cause="
+                        + StoreDiagnostics.cause(e) + ']');
+            } catch (final Error e) {
                 LOG.log(System.Logger.Level.WARNING, "cannot measure data root [root=" + root + ']', e);
             }
             dueNanos = System.nanoTime() + WALK_AGE_NANOS;

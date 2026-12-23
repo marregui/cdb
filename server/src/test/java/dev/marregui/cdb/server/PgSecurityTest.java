@@ -236,6 +236,8 @@ class PgSecurityTest {
     private Connection connect(final String options, final String password) throws SQLException {
         final Properties properties = new Properties();
         properties.setProperty("user", "admin");
+        properties.setProperty("connectTimeout", "5");
+        properties.setProperty("socketTimeout", "30");
         properties.setProperty("password", password);
         return DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + server.port() + "/qdb" + options,
                 properties);

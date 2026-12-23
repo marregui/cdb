@@ -179,6 +179,8 @@ class ReadLagTest {
     private static Connection connect(final int port) throws SQLException {
         final Properties properties = new Properties();
         properties.setProperty("user", "admin");
+        properties.setProperty("connectTimeout", "5");
+        properties.setProperty("socketTimeout", "30");
         properties.setProperty("password", "quest");
         return DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + port + "/qdb", properties);
     }

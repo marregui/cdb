@@ -12,6 +12,7 @@ import java.util.Objects;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.store.files.Growth;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.files.TableFiles;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
@@ -341,7 +342,7 @@ public final class PartitionRewrite {
 
     private void addRun(final long a, final long b) {
         if (runCount == runs.length) {
-            runs = Arrays.copyOf(runs, runs.length * 2);
+            runs = Arrays.copyOf(runs, Growth.doubled(runs.length, "row runs"));
         }
         runs[runCount++] = a;
         runs[runCount++] = b;

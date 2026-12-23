@@ -206,7 +206,7 @@ class StoreDropTest {
             store.directRows = 2;
             try (final TableReader held = store.reader("m")) {
                 assertThat(store.dropTable("m", WAIT_MILLIS)).isTrue();
-                StoreFiles.recorder = new Silent() {
+                StoreFiles.recorder = new SilentRecorder() {
                     @Override
                     public void deleted(final Path path) {
                         if (path.equals(retired)) {
@@ -298,7 +298,7 @@ class StoreDropTest {
             final TableState state = store.states().iterator().next();
             final Path retired = state.current().partitions().getFirst().dir;
             store.directRows = 2;
-            StoreFiles.recorder = new Silent() {
+            StoreFiles.recorder = new SilentRecorder() {
                 @Override
                 public void deleted(final Path path) {
                     if (path.equals(retired)) {
@@ -389,7 +389,7 @@ class StoreDropTest {
             final TableState state = store.states().iterator().next();
             final Path retired = state.current().partitions().getFirst().dir;
             store.directRows = 2;
-            StoreFiles.recorder = new Silent() {
+            StoreFiles.recorder = new SilentRecorder() {
                 @Override
                 public void deleted(final Path path) {
                     if (path.equals(retired)) {
@@ -442,7 +442,7 @@ class StoreDropTest {
             try (final TableReader held = store.reader("m")) {
                 assertThat(store.dropTable("m", WAIT_MILLIS)).isTrue();
                 final Path marker = root.resolve("m").resolve(TableFiles.DROPPED);
-                StoreFiles.recorder = new Silent() {
+                StoreFiles.recorder = new SilentRecorder() {
                     @Override
                     public void deleted(final Path path) {
                         if (path.equals(marker)) {
@@ -670,7 +670,7 @@ class StoreDropTest {
         try (final Store store = Store.open(root)) {
             store.create(table("m"), false);
             final Path folder = root.resolve("m");
-            StoreFiles.recorder = new Silent() {
+            StoreFiles.recorder = new SilentRecorder() {
                 @Override
                 public void wrote(final Path file, final long position, final ByteBuffer bytes) {
                     if (file.startsWith(folder) && file.getFileName().toString().endsWith(".d")) {
@@ -1121,37 +1121,5 @@ class StoreDropTest {
     // whether the applier suspended the store's one table
     private static boolean suspended(final Store store) {
         return store.walStatus().getFirst().suspended();
-    }
-
-    /// A recorder that sees nothing; a test overrides the operation it fails.
-    private static class Silent implements StoreFiles.Recorder {
-
-        @Override
-        public void created(final Path path) {
-        }
-
-        @Override
-        public void wrote(final Path file, final long position, final ByteBuffer bytes) {
-        }
-
-        @Override
-        public void truncated(final Path file, final long size) {
-        }
-
-        @Override
-        public void forcing(final Path file) {
-        }
-
-        @Override
-        public void folderForcing(final Path folder) {
-        }
-
-        @Override
-        public void moved(final Path from, final Path to) {
-        }
-
-        @Override
-        public void deleted(final Path path) {
-        }
     }
 }

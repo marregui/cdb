@@ -1,9 +1,11 @@
 package dev.marregui.cdb.internal.planner;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 import dev.marregui.cdb.CdbException;
@@ -54,20 +56,24 @@ final class Names {
      */
     static List<String> unique(final List<String> names, final boolean[] aliased, final int pos) {
         final Set<String> seen = new HashSet<>();
+        // where a repeated name's next search starts: the suffixes below are taken, and stay so
+        final Map<String, Integer> next = new HashMap<>();
         final List<String> out = new ArrayList<>(names.size());
         for (int i = 0; i < names.size(); i++) {
             final String name = names.get(i);
-            if (seen.add(name.toLowerCase(Locale.ROOT))) {
+            final String key = name.toLowerCase(Locale.ROOT);
+            if (seen.add(key)) {
                 out.add(name);
                 continue;
             }
             if (aliased[i]) {
                 throw new CdbException("cannot repeat column name [name=" + name + ']', pos);
             }
-            int n = 2;
-            while (!seen.add((name + '_' + n).toLowerCase(Locale.ROOT))) {
+            int n = next.getOrDefault(key, 2);
+            while (!seen.add(key + '_' + n)) {
                 n++;
             }
+            next.put(key, n + 1);
             out.add(name + '_' + n);
         }
         return out;

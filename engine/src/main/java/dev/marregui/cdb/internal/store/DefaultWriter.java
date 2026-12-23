@@ -13,11 +13,14 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 
+import org.jetbrains.annotations.TestOnly;
+
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.CommitInDoubtException;
 import dev.marregui.cdb.internal.json.Json;
 import dev.marregui.cdb.internal.json.JsonSchema;
+import dev.marregui.cdb.internal.store.files.Growth;
 import dev.marregui.cdb.internal.store.files.StoreDiagnostics;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.files.TableFiles;
@@ -107,6 +110,12 @@ final class DefaultWriter implements TableWriter {
         this.def = committedDef;
         this.pending = new RowBlock(def.name(), def.columns(), INITIAL_ROWS);
         this.capacity = INITIAL_ROWS;
+    }
+
+    /** The rows not yet committed; a test closes them to fail the encoding of their log record. */
+    @TestOnly
+    RowBlock pending() {
+        return pending;
     }
 
     @Override
@@ -474,7 +483,7 @@ final class DefaultWriter implements TableWriter {
             throw new CdbException("refuse partition drop of a table not partitioned [table=" + def.name() + ']', -1);
         }
         if (dropCount + 2 > drops.length) {
-            drops = Arrays.copyOf(drops, drops.length * 2);
+            drops = Arrays.copyOf(drops, Growth.doubled(drops.length, "dropped ranges"));
         }
         drops[dropCount++] = fromMicros;
         drops[dropCount++] = toMicros;
@@ -916,7 +925,7 @@ final class DefaultWriter implements TableWriter {
                         + def.name() + ", folder=" + p.folder + ", columns=" + rows.columnCount() + ", expected="
                         + p.fileColumns + ']', -1);
             }
-            ParquetInflate.write(dir, def, state.symbols(), rows, p.rowCount());
+            ParquetInflate.write(dir, def, state.symbols(), rows, p.rowCount(), store.textLimitBytes);
         }
         final Version v = Version.open(dir, def, p.rowCount(), state.symbols(), def.columns().size(),
                 state.mappings);
@@ -1173,7 +1182,7 @@ final class DefaultWriter implements TableWriter {
             StoreFiles.delete(file);
         } catch (final IOException e) {
             LOG.log(System.Logger.Level.WARNING, "cannot delete file a column change left [table=" + def.name()
-                    + ", file=" + file + ']', e);
+                    + ", file=" + file + ", cause=" + StoreDiagnostics.cause(e) + ']');
         }
     }
 
@@ -1213,28 +1222,43 @@ final class DefaultWriter implements TableWriter {
         checkApplicable();
         final long txn = state.loggedTxn() + 1L;
         final LogForcer forcer = store.forcer();
+        final long bytes = heapBytes();
+        // copied before the record is written, so memory running out here leaves no record; the queue owns the copy
+        // once enqueued: the applier closes it once its batch is published
+        final RowBlock queued = resize(pending, def.columns(), capacity, pending.size);
         final ForceTicket answered;
         try {
             answered = log(txn, forcer);
         } catch (final IOException e) {
-            throw logCommitFailure(commitFailure(txn, e));
-        }
-        if (forcer != null) {
-            forcer.dirty(state);
-        }
-        final int n = pending.size;
-        final long bytes = heapBytes();
-        // the queue owns the copy once enqueued: the applier closes it once its batch is published
-        final RowBlock queued = resize(pending, def.columns(), capacity, n);
-        final boolean onBudget;
-        try {
-            onBudget = state.enqueue(new TableState.Queued(txn, queued, System.nanoTime(), bytes, applyBytes));
-        } catch (final CdbException refused) {
             queued.close();
-            retract(txn, refused);
-            throw refused;
+            throw logCommitFailure(commitFailure(txn, e));
         } catch (final RuntimeException | Error e) {
             queued.close();
+            throw e;
+        }
+        final TableState.Queued commit;
+        try {
+            store.beforeEnqueue.run();
+            if (forcer != null) {
+                forcer.dirty(state);
+            }
+            commit = new TableState.Queued(txn, queued, System.nanoTime(), bytes, applyBytes);
+        } catch (final RuntimeException | Error e) {
+            queued.close();
+            retract(txn, e);
+            throw e;
+        }
+        final boolean onBudget;
+        try {
+            onBudget = state.enqueue(commit);
+        } catch (final RuntimeException e) {
+            queued.close();
+            retract(txn, e);
+            throw e;
+        } catch (final Error e) {
+            // the queue may hold the commit or not: nothing more is accepted on top of it, and the copy is left to it
+            state.poison();
+            retract(txn, e);
             throw e;
         }
         pending.size = 0;
@@ -1548,9 +1572,9 @@ final class DefaultWriter implements TableWriter {
 
     /**
      * Appends the pending rows to the log as commit {@code txn}, forced when {@code forcer} is null, else written
-     * unforced for {@code forcer} to force; returns the durability of the record. A failed write the log cut back
-     * refuses this commit only; any other failure poisons the table: the log is in doubt, or after a failed force the
-     * page cache cannot be trusted.
+     * unforced for {@code forcer} to force; returns the durability of the record. A failure before the first byte, or
+     * a failed write the log cut back, refuses this commit only; any other poisons the table: the log is in doubt, or
+     * after a failed force the page cache cannot be trusted.
      */
     private ForceTicket log(final long txn, final LogForcer forcer) throws IOException {
         store.beforeWalAppend.run();
@@ -1567,8 +1591,16 @@ final class DefaultWriter implements TableWriter {
             return new Ticket(forcer, state, state.wal.write(txn, false, null, pending));
         } catch (final Wal.Undone e) {
             throw (IOException) e.getCause();
-        } catch (final IOException | RuntimeException e) {
+        } catch (final IOException e) {
             state.poison();
+            throw e;
+        } catch (final RuntimeException | Error e) {
+            if (state.wal.inDoubt()) {
+                state.poison();
+            } else {
+                // no record, or one whose ticket found no memory
+                retract(txn, e);
+            }
             throw e;
         } finally {
             if (interrupted) {
@@ -1611,14 +1643,14 @@ final class DefaultWriter implements TableWriter {
      * Only this writer can append, and the applier never publishes a record the writer did not enqueue.
      * A failed cut leaves the commit in doubt.
      */
-    private void retract(final long txn, final CdbException refused) {
+    private void retract(final long txn, final Throwable refused) {
         // an interrupt would close the cut's channel and leave the refused record to a replay: cleared, then restored
         final boolean interrupted = Thread.interrupted();
         try {
             state.wal.retract(txn);
-        } catch (final IOException e) {
-            refused.addSuppressed(e);
+        } catch (final IOException | RuntimeException | Error e) {
             state.poison();
+            refused.addSuppressed(e);
             LOG.log(System.Logger.Level.ERROR, "cannot cut refused commit from log, commit in doubt [table="
                     + def.name() + ", txn=" + txn + ']', e);
         } finally {
@@ -2058,7 +2090,7 @@ final class DefaultWriter implements TableWriter {
     /** The rows {@code order} of fixed-width column {@code c} of {@code block}, as its file holds them. */
     private ByteBuffer fixed(final RowBlock block, final int c, final int[] order) {
         final int m = order.length;
-        final ByteBuffer buffer = ByteBuffer.allocate(m * TableFiles.width(block.types[c]))
+        final ByteBuffer buffer = ByteBuffer.allocate(columnBytes(m, TableFiles.width(block.types[c])))
                 .order(ByteOrder.LITTLE_ENDIAN);
         switch (block.types[c]) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> {
@@ -2087,6 +2119,16 @@ final class DefaultWriter implements TableWriter {
         return buffer.flip();
     }
 
+    // the size of the buffer one commit's rows of a column are appended from
+    private static int columnBytes(final int rows, final int width) {
+        final long bytes = (long) rows * width;
+        if (bytes > Integer.MAX_VALUE) {
+            throw new CdbException("refuse commit over 2 GB of one column in one partition [rows=" + rows + ", bytes="
+                    + bytes + ']', -1);
+        }
+        return (int) bytes;
+    }
+
     /** A VARCHAR column's rows as its files hold them: the {@code .i} end offsets and the {@code .d} UTF-8 bytes. */
     private record Text(ByteBuffer ends, ByteBuffer bytes) {
     }
@@ -2097,7 +2139,8 @@ final class DefaultWriter implements TableWriter {
      */
     private static Text varchar(final Path dataFile, final RowBlock block, final int c, final int[] order,
             final long base) {
-        final ByteBuffer ends = ByteBuffer.allocate(order.length * Long.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+        final ByteBuffer ends = ByteBuffer.allocate(columnBytes(order.length, Long.BYTES))
+                .order(ByteOrder.LITTLE_ENDIAN);
         long end = base;
         for (final int r : order) {
             final int length = block.textLength(c, r);

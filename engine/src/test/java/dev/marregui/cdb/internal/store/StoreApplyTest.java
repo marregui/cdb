@@ -246,7 +246,7 @@ class StoreApplyTest {
     @Test
     void anApplyThatKeepsFailingSuspendsTheTable(@TempDir final Path root) {
         final AtomicBoolean failing = new AtomicBoolean(true);
-        StoreFiles.recorder = new Silent() {
+        StoreFiles.recorder = new SilentRecorder() {
             @Override
             public void wrote(final Path file, final long position, final ByteBuffer bytes) {
                 if (failing.get() && file.getFileName().toString().endsWith(".d")) {
@@ -394,7 +394,7 @@ class StoreApplyTest {
             store.create(M, false);
             store.create(other, false);
             final Path broken = root.resolve(M.name());
-            StoreFiles.recorder = new Silent() {
+            StoreFiles.recorder = new SilentRecorder() {
                 @Override
                 public void wrote(final Path file, final long position, final ByteBuffer bytes) {
                     if (file.startsWith(broken) && file.getFileName().toString().endsWith(".d")) {
@@ -507,7 +507,7 @@ class StoreApplyTest {
             cdb.run("create table target (x long)");
             cdb.run("insert into target values (1)");
             assertThat(cdb.run("select x from target").rowCount()).isEqualTo(1);
-            StoreFiles.recorder = new Silent() {
+            StoreFiles.recorder = new SilentRecorder() {
                 @Override
                 public void wrote(final Path file, final long position, final ByteBuffer bytes) {
                     if (file.startsWith(root) && file.getFileName().toString().endsWith(".d")
@@ -579,7 +579,7 @@ class StoreApplyTest {
             statement.execute("set cdb.durable = on");
             final Path log = root.resolve("readings").resolve(Wal.FILE);
             final AtomicBoolean failNext = new AtomicBoolean(true);
-            StoreFiles.recorder = new Silent() {
+            StoreFiles.recorder = new SilentRecorder() {
                 @Override
                 public void forcing(final Path file) throws IOException {
                     if (file.equals(log) && Thread.currentThread().getName().startsWith("cdb-log-force-")
@@ -635,7 +635,7 @@ class StoreApplyTest {
              final Statement statement = connection.createStatement()) {
             cdb.run("create table readings (x long, ts timestamp) timestamp(ts) partition by day");
             final Path log = root.resolve("readings").resolve(Wal.FILE);
-            StoreFiles.recorder = new Silent() {
+            StoreFiles.recorder = new SilentRecorder() {
                 @Override
                 public void forcing(final Path file) throws IOException {
                     if (file.equals(log) && Thread.currentThread().getName().startsWith("test-writer-lease-client-")) {
@@ -800,38 +800,6 @@ class StoreApplyTest {
                     Files.copy(path, target);
                 }
             }
-        }
-    }
-
-    /// A recorder that sees nothing; a test overrides the operation it fails.
-    private static class Silent implements StoreFiles.Recorder {
-
-        @Override
-        public void created(final Path path) {
-        }
-
-        @Override
-        public void wrote(final Path file, final long position, final ByteBuffer bytes) {
-        }
-
-        @Override
-        public void truncated(final Path file, final long size) {
-        }
-
-        @Override
-        public void forcing(final Path file) throws IOException {
-        }
-
-        @Override
-        public void folderForcing(final Path folder) {
-        }
-
-        @Override
-        public void moved(final Path from, final Path to) {
-        }
-
-        @Override
-        public void deleted(final Path path) {
         }
     }
 }

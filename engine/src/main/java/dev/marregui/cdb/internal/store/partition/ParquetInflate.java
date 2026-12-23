@@ -30,10 +30,12 @@ public final class ParquetInflate {
 
     /**
      * Writes into the empty folder {@code dir} the rows of {@code rows}, which must yield {@code expectedRows} rows;
-     * returns their count. On a throw the files are left as far as they got: the caller deletes the folder.
+     * returns their count. A text column over {@code maxTextBytes} is refused.
+     * On a throw the files are left as far as they got: the caller deletes the folder.
      */
     public static long write(final Path dir, final TableDef def, final List<SymbolTable> symbols,
-            final ParquetFormat.Rows rows, final long expectedRows) throws IOException {
+            final ParquetFormat.Rows rows, final long expectedRows, final long maxTextBytes)
+            throws IOException {
         final List<ColumnDef> columns = def.columns();
         final int n = columns.size();
         final CdbType[] types = new CdbType[n];
@@ -74,8 +76,13 @@ public final class ParquetInflate {
                             index[c].putLong(~ends[c]);
                         } else {
                             final byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
-                            data[c].putBytes(utf8);
                             ends[c] += utf8.length;
+                            if (ends[c] > maxTextBytes) {
+                                throw new CdbException("refuse text column over 2 GB in one partition [table="
+                                        + def.name() + ", dir=" + dir + ", column=" + columns.get(c).name()
+                                        + ", bytes=" + ends[c] + ", limit=" + maxTextBytes + ']', -1);
+                            }
+                            data[c].putBytes(utf8);
                             index[c].putLong(ends[c]);
                         }
                     }

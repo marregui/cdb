@@ -22,6 +22,7 @@ import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
 import java.util.Properties;
@@ -47,6 +48,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /// is a self-signed certificate for `127.0.0.1` made by the JDK's `keytool` in a temporary folder.
 class TlsTest {
 
+    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10L);
     private static final String PASSWORD = "cdb-test-password";
     // 2e11 rows: minutes of work, so only the cancel ends it in time
     private static final String LONG_QUERY = "select max(x) from long_sequence(200000000000)";
@@ -142,14 +144,16 @@ class TlsTest {
         final String query = "/exec?query=select%201%20x%20from%20long_sequence(1)";
         try (final HttpClient client = HttpClient.newBuilder().sslContext(clientTls).build()) {
             final HttpResponse<String> answer = client.send(
-                    HttpRequest.newBuilder(URI.create("https://127.0.0.1:" + http.port() + query)).build(),
+                    HttpRequest.newBuilder(URI.create("https://127.0.0.1:" + http.port() + query))
+                            .timeout(REQUEST_TIMEOUT).build(),
                     HttpResponse.BodyHandlers.ofString());
             assertThat(answer.statusCode()).isEqualTo(200);
             assertThat(answer.body()).contains("\"dataset\":[[1]]");
         }
         try (final HttpClient plain = HttpClient.newHttpClient()) {
             assertThatThrownBy(() -> plain.send(
-                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + http.port() + query)).build(),
+                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + http.port() + query))
+                            .timeout(REQUEST_TIMEOUT).build(),
                     HttpResponse.BodyHandlers.ofString())).isInstanceOf(IOException.class);
         }
     }
@@ -212,6 +216,8 @@ class TlsTest {
     private Connection connect(final String sslmode) throws SQLException {
         final Properties properties = new Properties();
         properties.setProperty("user", "admin");
+        properties.setProperty("connectTimeout", "5");
+        properties.setProperty("socketTimeout", "30");
         properties.setProperty("password", "quest");
         // the client's own key and certificate files default to the user's home: point them into the test's folder
         properties.setProperty("sslcert", tlsDir.resolve("absent.crt").toString());

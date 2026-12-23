@@ -999,6 +999,7 @@ Every limit refuses loudly. cdb never cuts a result short in silence.
 | Prepared statements on one connection | 1,024 | the statement is refused |
 | Tables in one data root | 1,000 | `CREATE TABLE` is refused |
 | Columns in one table | 1,024 | the statement is refused |
+| Columns in one statement: those of every `SELECT` in it, with their group keys, sort expressions, aggregates and window functions, and those each join adds | 16,384 | the statement is refused |
 | A table or column name | 127 characters | the statement is refused |
 | `TIMESTAMP_NS` instant (UTC) | `1677-09-21T00:12:43.145224193Z` through `2262-04-11T23:47:16.854775807Z` | timestamp literals and exact conversions from `TIMESTAMP` refuse values outside the range |
 | Processes on one data root | 1 | `refuse to open store another store holds [root=…]` |

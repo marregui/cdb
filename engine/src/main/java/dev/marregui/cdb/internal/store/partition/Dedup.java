@@ -79,13 +79,14 @@ public final class Dedup {
         final int[] scratch = new int[n];
         int[] src = idx;
         int[] dst = scratch;
-        for (int width = 1; width < n; width <<= 1) {
-            for (int lo = 0; lo < n; lo += width << 1) {
-                final int mid = Math.min(lo + width, n);
-                final int hi = Math.min(lo + (width << 1), n);
-                int a = lo;
+        // long: past 2^30 rows a run's end is over the largest int
+        for (long width = 1L; width < n; width <<= 1) {
+            for (long lo = 0L; lo < n; lo += width << 1) {
+                final int mid = (int) Math.min(lo + width, n);
+                final int hi = (int) Math.min(lo + (width << 1), n);
+                int a = (int) lo;
                 int b = mid;
-                int out = lo;
+                int out = a;
                 while (a < mid && b < hi) {
                     // ties take the left run first: the earlier written row stays first
                     dst[out++] = keys[src[b]] < keys[src[a]] ? src[b++] : src[a++];

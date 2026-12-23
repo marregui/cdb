@@ -35,6 +35,8 @@ final class LogForcer implements AutoCloseable {
     private static final long JOIN_MILLIS = 10_000L;
     // forceDue's answer when no log is armed
     private static final long NOTHING_DUE = -1L;
+    // the pause after a pass that failed, so a lasting failure does not keep a core busy; not measured
+    private static final long FAILED_PASS_NANOS = TimeUnit.MILLISECONDS.toNanos(10L);
 
     /** Forces one table's log: {@link Wal#force()}, replaced by a test to count or fail the forces. */
     // written by a test before its commits, read by the thread and by a force after close
@@ -234,7 +236,14 @@ final class LogForcer implements AutoCloseable {
         while (!stopped) {
             if (signalled || armed && dueNanos - System.nanoTime() <= 0L) {
                 signalled = false;
-                final long untilNanos = forceDue();
+                long untilNanos;
+                try {
+                    untilNanos = forceDue();
+                } catch (final Throwable t) {
+                    // every timed commit relies on this thread: it reads the logs again after a pause
+                    report(t);
+                    untilNanos = FAILED_PASS_NANOS;
+                }
                 armed = untilNanos != NOTHING_DUE;
                 dueNanos = System.nanoTime() + untilNanos;
             }
@@ -245,7 +254,26 @@ final class LogForcer implements AutoCloseable {
                 LockSupport.parkNanos(this, parkNanos);
             }
         }
-        forceAll();
+        boolean forced = false;
+        while (!forced) {
+            try {
+                forceAll();
+                forced = true;
+            } catch (final Throwable t) {
+                // a log still armed is not forced yet: the close waits for this round, within its bound
+                report(t);
+                LockSupport.parkNanos(this, FAILED_PASS_NANOS);
+            }
+        }
+    }
+
+    // called where a throw would end the thread: the log line itself may fail when memory ran out
+    private static void report(final Throwable failure) {
+        try {
+            LOG.log(System.Logger.Level.ERROR, "log forcer pass failed, it goes on", failure);
+        } catch (final Throwable _) {
+            // nothing is left to report it with
+        }
     }
 
     // forces every armed log whose deadline came; the nanos until the next deadline, NOTHING_DUE when none is armed
@@ -321,12 +349,20 @@ final class LogForcer implements AutoCloseable {
             forcedTxn = log.forcedTxn;
         }
         final TableState state = log.state;
-        state.poison("timed log force failed [cause=" + cause + ']', cause);
-        // the commits since the last force that held, or the checkpoint, whichever is later, up to the last answered
-        final TableState.Snapshot named = state.checkpointed();
-        final long fromTxn = Math.max(forcedTxn, named == null ? 0L : named.txn()) + 1L;
-        LOG.log(System.Logger.Level.ERROR, "refuse further commits, a timed log force failed, commits in doubt [table="
-                + state.key + ", fromTxn=" + fromTxn + ", toTxn=" + state.loggedTxn() + ']', cause);
+        // first, and without allocating: the failure may be memory running out, and what follows may fail of it too
+        state.poison();
+        try {
+            state.poison("timed log force failed [cause=" + cause + ']', cause);
+            // the commits since the last force that held, or the checkpoint, whichever is later, up to the last
+            // answered
+            final TableState.Snapshot named = state.checkpointed();
+            final long fromTxn = Math.max(forcedTxn, named == null ? 0L : named.txn()) + 1L;
+            LOG.log(System.Logger.Level.ERROR, "refuse further commits, a timed log force failed, commits in doubt"
+                    + " [table=" + state.key + ", fromTxn=" + fromTxn + ", toTxn=" + state.loggedTxn() + ']', cause);
+        } catch (final Throwable t) {
+            // the table refuses its commits already: only the report is lost, and the other logs are still forced
+            report(t);
+        }
     }
 
     /** The forcing step of one log. */

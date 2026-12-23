@@ -1,12 +1,17 @@
 package dev.marregui.cdb.internal.store.partition;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+
+import dev.marregui.cdb.internal.store.SilentRecorder;
+import dev.marregui.cdb.internal.store.files.StoreFiles;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -85,6 +90,35 @@ class SymbolTableTest {
         try (final SymbolTable last = SymbolTable.open(file, -1L)) {
             assertThat(last.size()).isEqualTo(3);
             assertThat(last.value(2)).isEqualTo("c");
+        }
+    }
+
+    /// A sync larger than one chunk is written in several, each ending at a key, and a reopen finds every key.
+    @Test
+    void aLargeSyncIsWrittenInChunks(@TempDir final Path dir) throws IOException {
+        final Path file = dir.resolve("s.sym");
+        final int keys = 10;
+        final int entryBytes = Integer.BYTES + 2;
+        final AtomicInteger appends = new AtomicInteger();
+        StoreFiles.recorder = new SilentRecorder() {
+            @Override
+            public void wrote(final Path written, final long position, final ByteBuffer bytes) {
+                appends.incrementAndGet();
+            }
+        };
+        try (final SymbolTable symbols = SymbolTable.open(file)) {
+            for (int i = 0; i < keys; i++) {
+                symbols.intern("k" + i);
+            }
+            symbols.sync(2 * entryBytes);
+            assertThat(appends.get()).isEqualTo(keys / 2);
+            assertThat(symbols.syncedBytes()).isEqualTo((long) keys * entryBytes).isEqualTo(Files.size(file));
+        } finally {
+            StoreFiles.recorder = null;
+        }
+        try (final SymbolTable reopened = SymbolTable.open(file)) {
+            assertThat(reopened.size()).isEqualTo(keys);
+            assertThat(reopened.value(keys - 1)).isEqualTo("k" + (keys - 1));
         }
     }
 

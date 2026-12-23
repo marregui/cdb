@@ -64,6 +64,32 @@ class PgServerLifecycleTest {
         }
     }
 
+    /// A failed accept, as when the process is out of file descriptors or memory, leaves the door open for the next
+    /// client.
+    @Test
+    void listenerSurvivesAFailedAccept(@TempDir final Path root) throws Exception {
+        final AtomicInteger failures = new AtomicInteger(2);
+        try (final Cdb cdb = Cdb.open(root); final ServerSocket listener = new ServerSocket() {
+            @Override
+            public Socket accept() throws IOException {
+                return switch (failures.getAndDecrement()) {
+                    case 2 -> throw new SocketException("Too many open files");
+                    case 1 -> throw new OutOfMemoryError("injected");
+                    default -> super.accept();
+                };
+            }
+        }) {
+            listener.bind(LOOPBACK);
+            try (final PgServer server = start(cdb, listener, null);
+                 final Connection connection = connect(server);
+                 final Statement statement = connection.createStatement();
+                 final ResultSet rows = statement.executeQuery("select 1")) {
+                assertThat(rows.next()).isTrue();
+                assertThat(failures.get()).isNegative();
+            }
+        }
+    }
+
     /// Persistent thread exhaustion logs one stack and reports the suppressed failures on recovery or shutdown.
     @ParameterizedTest
     @ValueSource(booleans = {false, true})

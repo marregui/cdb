@@ -77,7 +77,7 @@ import dev.marregui.cdb.internal.store.Store;
  * none of its table's rows of the body. Concurrent bodies for one table are written together in one commit, different
  * tables in parallel ({@link CommitQueue}); a body that touches several tables is written table by table, not
  * atomically across them, and answers when every table is done. {@code /write?durable=true} answers 204 only once its
- * rows are durable, waiting a bounded time for the store's log force: 503 when the wait runs out and 500 ("commit in
+ * rows are durable, waiting a bounded time for the store's log force: 202 when the wait runs out and 500 ("commit in
  * doubt") when the force failed, the rows written either way; {@code durable=false} or none answers once they are
  * committed. Each request runs on a virtual thread of its own; past {@link Limits#MAX_REQUESTS} in flight, a new
  * connection is closed unanswered.
@@ -237,8 +237,8 @@ public final class CdbServer implements AutoCloseable {
                 server = HttpServer.create(address, 0);
             } else {
                 final HttpsServer https = HttpsServer.create(address, 0);
-                https.setHttpsConfigurator(new HttpsConfigurator(tls));
                 server = https;
+                https.setHttpsConfigurator(new HttpsConfigurator(tls));
             }
             final InetSocketAddress bound = server.getAddress();
             final Admission requests = new Admission(bound.getPort(), bounds.responseWriteMillis());
@@ -760,11 +760,11 @@ public final class CdbServer implements AutoCloseable {
         // the buffers the body is read into, as many as its declared length needs, or those of the longest pooled body
         // when it has none; null for a body declared longer, under a budget smaller than its buffers, or when too few
         // are free; a body read into buffers holds their size of the budget, so the buffers in use count against it
-        final int chunks = declared < 0L ? UNKNOWN_LENGTH_CHUNKS
-                : (int) Math.max(1L, (declared + Limits.BODY_CHUNK_BYTES - 1L) / Limits.BODY_CHUNK_BYTES);
-        final long chunkBytes = (long) chunks * Limits.BODY_CHUNK_BYTES;
+        final long chunks = declared < 0L ? UNKNOWN_LENGTH_CHUNKS
+                : Math.max(1L, Math.ceilDiv(declared, (long) Limits.BODY_CHUNK_BYTES));
+        final long chunkBytes = chunks * Limits.BODY_CHUNK_BYTES;
         final byte[][] pooled = bodies != null && declared <= Limits.POOLED_BODY_BYTES
-                && chunkBytes <= bounds.bodyBudgetBytes() ? bodies.take(chunks) : null;
+                && chunkBytes <= bounds.bodyBudgetBytes() ? bodies.take(Math.toIntExact(chunks)) : null;
         try {
             final int share = pooled == null ? share(declared, bounds)
                     : (int) Math.max(share(declared, bounds), chunkBytes);
@@ -1251,7 +1251,8 @@ public final class CdbServer implements AutoCloseable {
             } catch (final InterruptedException _) {
                 Thread.currentThread().interrupt();
             } finally {
-                threads.shutdownNow();
+                // a request past the drain is left to end by itself, its query cancelled: an interrupt during a log
+                // force would close the log's channel and fail the table's commits
                 deadlines.shutdownNow();
             }
         }
@@ -1384,6 +1385,12 @@ public final class CdbServer implements AutoCloseable {
         @Override
         public void flush() {
             // nothing is written here
+        }
+
+        @Override
+        public boolean awaitDurable(final long timeoutMillis) {
+            // it writes nothing, so nothing is durable
+            return false;
         }
 
         @Override

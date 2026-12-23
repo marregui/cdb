@@ -17,6 +17,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -662,7 +663,7 @@ class PgProtocolTest {
                 }
             }
             assertThat(System.nanoTime() - deadline).as("served before the deadline").isNegative();
-            Thread.sleep(backoffMillis);
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(backoffMillis));
             backoffMillis = Math.min(backoffMillis * 2, MAX_BACKOFF_MILLIS);
         }
     }

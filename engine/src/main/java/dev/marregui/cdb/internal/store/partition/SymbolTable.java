@@ -9,11 +9,14 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 import org.jetbrains.annotations.TestOnly;
 
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.internal.store.files.Growth;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.vector.SymbolDictionary;
 
@@ -31,6 +34,11 @@ public final class SymbolTable implements SymbolDictionary, AutoCloseable {
 
     private static final ValueLayout.OfInt INT_LE = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
     private static final int INITIAL_CAPACITY = 16;
+    // the largest power of two an array takes, and the keys that leave half of it empty
+    private static final int MAX_SLOTS = 1 << 30;
+    private static final int MAX_KEYS = MAX_SLOTS / 2;
+    // what one append of a sync holds in memory at most, its last key aside; not measured
+    private static final int CHUNK_BYTES = 1 << 26;
 
     private final Path file;
     // written by the table's writer thread, read by reader threads: a value is stored in the array before the array is
@@ -55,7 +63,7 @@ public final class SymbolTable implements SymbolDictionary, AutoCloseable {
         this.synced = size;
         this.syncedBytes = syncedBytes;
         this.nameDurable = nameDurable;
-        this.slots = new int[Integer.highestOneBit(Math.max(INITIAL_CAPACITY, size) * 2) * 2];
+        this.slots = new int[slotsFor(size)];
         for (int key = 0; key < size; key++) {
             insertSlot(values[key], key);
         }
@@ -102,7 +110,7 @@ public final class SymbolTable implements SymbolDictionary, AutoCloseable {
                         utf8[i] = segment.get(ValueLayout.JAVA_BYTE, valid + Integer.BYTES + i);
                     }
                     if (count == values.length) {
-                        values = Arrays.copyOf(values, grow(count));
+                        values = Arrays.copyOf(values, Growth.doubled(count, "symbols"));
                     }
                     values[count++] = new String(utf8, StandardCharsets.UTF_8);
                     valid += Integer.BYTES + length;
@@ -137,9 +145,12 @@ public final class SymbolTable implements SymbolDictionary, AutoCloseable {
             slot = (slot + 1) & mask;
         }
         final int key = size;
+        if (key == MAX_KEYS) {
+            throw overCapacity(key);
+        }
         String[] target = current;
         if (key == target.length) {
-            target = Arrays.copyOf(target, grow(key));
+            target = Arrays.copyOf(target, Growth.doubled(key, "symbols"));
         }
         target[key] = value;
         values = target;
@@ -201,18 +212,28 @@ public final class SymbolTable implements SymbolDictionary, AutoCloseable {
 
     /** Makes every key added so far durable; called before the transaction that uses them is committed. */
     public void sync() {
+        sync(CHUNK_BYTES);
+    }
+
+    /** {@link #sync()} in chunks of about {@code chunkBytes}, so a test needs few keys to fill several. */
+    void sync(final int chunkBytes) {
         final int upTo = size;
-        if (upTo == synced) {
-            return;
-        }
         final String[] current = values;
-        final byte[][] encoded = new byte[upTo - synced][];
-        int bytes = 0;
-        for (int key = synced; key < upTo; key++) {
-            final byte[] utf8 = current[key].getBytes(StandardCharsets.UTF_8);
-            encoded[key - synced] = utf8;
-            bytes += Integer.BYTES + utf8.length;
+        while (synced < upTo) {
+            final List<byte[]> encoded = new ArrayList<>();
+            long bytes = 0L;
+            for (int key = synced; key < upTo && bytes < chunkBytes; key++) {
+                final byte[] utf8 = current[key].getBytes(StandardCharsets.UTF_8);
+                encoded.add(utf8);
+                bytes += Integer.BYTES + utf8.length;
+            }
+            write(encoded, Math.toIntExact(bytes));
         }
+    }
+
+    // the next keys, appended and forced: counted once durable, so a failure later leaves them synced
+    private void write(final List<byte[]> encoded, final int bytes) {
+        final int upTo = synced + encoded.size();
         final ByteBuffer buffer = ByteBuffer.allocate(bytes).order(ByteOrder.LITTLE_ENDIAN);
         for (final byte[] utf8 : encoded) {
             buffer.putInt(utf8.length).put(utf8);
@@ -266,11 +287,16 @@ public final class SymbolTable implements SymbolDictionary, AutoCloseable {
                 + validBytes + ", committedBytes=" + committedBytes + ']', -1);
     }
 
-    private static int grow(final int length) {
-        if (length >= Integer.MAX_VALUE / 2) {
-            throw new CdbException("refuse symbol table over capacity [keys=" + length + ']', -1);
+    // a power of two over twice the keys, up to the largest
+    static int slotsFor(final int keys) {
+        if (keys > MAX_KEYS) {
+            throw overCapacity(keys);
         }
-        return length * 2;
+        return (int) Math.min(MAX_SLOTS, Long.highestOneBit(Math.max(INITIAL_CAPACITY, keys) * 2L) * 2L);
+    }
+
+    private static CdbException overCapacity(final int keys) {
+        return new CdbException("refuse symbol table over capacity [keys=" + keys + ", limit=" + MAX_KEYS + ']', -1);
     }
 
     private static int mix(final int hash) {

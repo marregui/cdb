@@ -10,7 +10,7 @@ package dev.marregui.cdb;
  */
 public interface CdbAppender extends AutoCloseable {
 
-    /** Starts a row of {@code table}. */
+    /** Starts a row of {@code table}: the values set next are its, until {@code at} ends it. */
     CdbAppender table(String table);
 
     /** Sets a SYMBOL column of the current row. */
@@ -59,9 +59,7 @@ public interface CdbAppender extends AutoCloseable {
      * true once it is. Under the force per commit a flushed row already is. Fails with a {@link CdbException} when a
      * force failed and the rows are in doubt.
      */
-    default boolean awaitDurable(final long timeoutMillis) throws InterruptedException {
-        return true;
-    }
+    boolean awaitDurable(long timeoutMillis) throws InterruptedException;
 
     /** Flushes, then releases the tables' writers. */
     @Override

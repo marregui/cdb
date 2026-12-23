@@ -219,6 +219,8 @@ class JsonWireTest {
     private Connection connect(final String options) throws SQLException {
         final Properties properties = new Properties();
         properties.setProperty("user", "admin");
+        properties.setProperty("connectTimeout", "5");
+        properties.setProperty("socketTimeout", "30");
         properties.setProperty("password", "quest");
         return DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + pg.port() + "/qdb" + options, properties);
     }

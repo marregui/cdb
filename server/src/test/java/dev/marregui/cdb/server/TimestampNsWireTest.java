@@ -336,8 +336,9 @@ class TimestampNsWireTest {
              final PgServer server = PgServer.start(cdb, BIND)) {
             cdb.run("CREATE TABLE probe (ts TIMESTAMP_NS) TIMESTAMP(ts) PARTITION BY DAY");
             cdb.run("INSERT INTO probe VALUES (-1), (123456789)");
-            final String url = "jdbc:postgresql://127.0.0.1:" + server.port() + "/qdb";
-            try (final Connection text = DriverManager.getConnection(url + "?preferQueryMode=simple", "admin", "quest");
+            final String url = "jdbc:postgresql://127.0.0.1:" + server.port()
+                + "/qdb?connectTimeout=5&socketTimeout=30";
+            try (final Connection text = DriverManager.getConnection(url + "&preferQueryMode=simple", "admin", "quest");
                  final Statement query = text.createStatement();
                  final ResultSet rows = query.executeQuery("SELECT ts FROM probe")) {
                 assertThat(rows.getMetaData().getColumnTypeName(1)).isEqualTo("timestamp");
@@ -349,7 +350,7 @@ class TimestampNsWireTest {
                 assertThat(rows.next()).isFalse();
             }
             try (final Connection binary = DriverManager.getConnection(
-                         url + "?prepareThreshold=-1&binaryTransferEnable=1114", "admin", "quest");
+                         url + "&prepareThreshold=-1&binaryTransferEnable=1114", "admin", "quest");
                  final PreparedStatement query = binary.prepareStatement("SELECT ts FROM probe");
                  final ResultSet rows = query.executeQuery();
                  final PreparedStatement insert = binary.prepareStatement("INSERT INTO probe VALUES (?)")) {
@@ -374,9 +375,10 @@ class TimestampNsWireTest {
              final PgServer server = PgServer.start(cdb, BIND)) {
             cdb.run("CREATE TABLE probe (ts TIMESTAMP_NS) TIMESTAMP(ts) PARTITION BY DAY");
             cdb.run("INSERT INTO probe VALUES (-9223372036854775807), (9223372036854775807)");
-            final String url = "jdbc:postgresql://127.0.0.1:" + server.port() + "/qdb";
+            final String url = "jdbc:postgresql://127.0.0.1:" + server.port()
+                + "/qdb?connectTimeout=5&socketTimeout=30";
             try (final Connection connection = DriverManager.getConnection(
-                         url + "?prepareThreshold=-1&binaryTransferEnable=1114", "admin", "quest");
+                         url + "&prepareThreshold=-1&binaryTransferEnable=1114", "admin", "quest");
                  final PreparedStatement query = connection.prepareStatement(
                          "SELECT ts::LONG FROM probe WHERE ts = ?")) {
                 query.setObject(1, LocalDateTime.parse("2262-04-12T00:00:00"));
@@ -402,7 +404,8 @@ class TimestampNsWireTest {
              final PgServer server = PgServer.start(cdb, BIND)) {
             cdb.run("CREATE TABLE probe (ts TIMESTAMP_NS) TIMESTAMP(ts) PARTITION BY DAY");
             cdb.run("INSERT INTO probe VALUES (123456788), (123456789), (123456790)");
-            final String url = "jdbc:postgresql://127.0.0.1:" + server.port() + "/qdb?stringtype=unspecified";
+            final String url = "jdbc:postgresql://127.0.0.1:" + server.port()
+                + "/qdb?stringtype=unspecified&connectTimeout=5&socketTimeout=30";
             try (final Connection connection = DriverManager.getConnection(url, "admin", "quest");
                  final PreparedStatement nanos = connection.prepareStatement("SELECT (?)::TIMESTAMP_NS::VARCHAR");
                  final PreparedStatement micros = connection.prepareStatement("SELECT (?)::TIMESTAMP::VARCHAR");
@@ -426,7 +429,8 @@ class TimestampNsWireTest {
              final PgServer server = PgServer.start(cdb, BIND)) {
             cdb.run("CREATE TABLE probe (ts TIMESTAMP_NS) TIMESTAMP(ts) PARTITION BY DAY");
             cdb.run("INSERT INTO probe VALUES (123456000), (123456001), (123456999)");
-            final String url = "jdbc:postgresql://127.0.0.1:" + server.port() + "/qdb?stringtype=unspecified";
+            final String url = "jdbc:postgresql://127.0.0.1:" + server.port()
+                + "/qdb?stringtype=unspecified&connectTimeout=5&socketTimeout=30";
             try (final Connection connection = DriverManager.getConnection(url, "admin", "quest");
                  final PreparedStatement match = connection.prepareStatement(
                          "SELECT ts::LONG FROM probe WHERE ts IN (?)");
@@ -563,6 +567,11 @@ class TimestampNsWireTest {
 
         @Override
         public void discard() {
+        }
+
+        @Override
+        public boolean awaitDurable(final long timeoutMillis) {
+            return true;
         }
 
         @Override

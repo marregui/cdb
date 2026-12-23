@@ -262,7 +262,8 @@ class CdbServerWritesTest {
                 final int n = i;
                 Thread.ofVirtual().name("sql-test-" + i).start(() -> {
                     try (Connection connection = DriverManager.getConnection(
-                            "jdbc:postgresql://127.0.0.1:" + pg.port() + "/qdb", credentials());
+                            "jdbc:postgresql://127.0.0.1:" + pg.port()
+                                    + "/qdb?connectTimeout=5&socketTimeout=30", credentials());
                          Statement statement = connection.createStatement()) {
                         for (int k = 0; k < 5; k++) {
                             final String table = (n + k) % 2 == 0 ? "a" : "b";
@@ -406,8 +407,8 @@ class CdbServerWritesTest {
                 if (go != null) {
                     go.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
                 }
-                if (inFlight != null) {
-                    inFlight.acquire();
+                if (inFlight != null && !inFlight.tryAcquire(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("no permit within its bound [request=" + n + ']');
                 }
                 try {
                     final long start = System.nanoTime();

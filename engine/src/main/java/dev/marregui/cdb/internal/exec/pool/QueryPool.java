@@ -97,7 +97,6 @@ public final class QueryPool implements AutoCloseable {
         }
     }
 
-    /** The number of workers. */
     public int threads() {
         return threads;
     }

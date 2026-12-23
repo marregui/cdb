@@ -376,6 +376,12 @@ public final class CommitQueue implements AutoCloseable {
         }
 
         @Override
+        public boolean awaitDurable(final long timeoutMillis) {
+            // the rows are in memory only
+            return false;
+        }
+
+        @Override
         public void close() {
             // nothing is held
         }

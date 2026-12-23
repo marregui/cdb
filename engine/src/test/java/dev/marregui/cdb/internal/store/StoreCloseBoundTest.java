@@ -111,7 +111,7 @@ class StoreCloseBoundTest {
         final AtomicBoolean blocking = new AtomicBoolean();
         final CountDownLatch forcing = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
-        StoreFiles.recorder = new Silent() {
+        StoreFiles.recorder = new SilentRecorder() {
             @Override
             public void forcing(final Path file) {
                 if (file.getFileName().toString().equals(Wal.FILE) && blocking.compareAndSet(true, false)) {
@@ -158,7 +158,7 @@ class StoreCloseBoundTest {
     void aTableWhoseCloseThrowsLeavesEveryTableForTheNextClose(@TempDir final Path root) {
         final Thread closing = Thread.currentThread();
         final AtomicBoolean failing = new AtomicBoolean();
-        StoreFiles.recorder = new Silent() {
+        StoreFiles.recorder = new SilentRecorder() {
             @Override
             public void wrote(final Path file, final long position, final ByteBuffer bytes) {
                 if (Thread.currentThread() == closing && file.getFileName().toString().endsWith(".d")
@@ -227,38 +227,6 @@ class StoreCloseBoundTest {
     private static List<String> read(final Store store, final TableDef def) {
         try (final TableReader reader = store.reader(def.name())) {
             return rows(reader);
-        }
-    }
-
-    /// A recorder that sees nothing; a test overrides the operation it blocks.
-    private static class Silent implements StoreFiles.Recorder {
-
-        @Override
-        public void created(final Path path) {
-        }
-
-        @Override
-        public void wrote(final Path file, final long position, final ByteBuffer bytes) {
-        }
-
-        @Override
-        public void truncated(final Path file, final long size) {
-        }
-
-        @Override
-        public void forcing(final Path file) {
-        }
-
-        @Override
-        public void folderForcing(final Path folder) {
-        }
-
-        @Override
-        public void moved(final Path from, final Path to) {
-        }
-
-        @Override
-        public void deleted(final Path path) {
         }
     }
 }

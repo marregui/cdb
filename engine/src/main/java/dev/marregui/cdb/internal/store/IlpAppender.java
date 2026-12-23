@@ -17,6 +17,7 @@ import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Timestamps;
+import dev.marregui.cdb.internal.store.files.Growth;
 import dev.marregui.cdb.internal.store.files.TableFiles;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
@@ -354,7 +355,7 @@ final class IlpAppender implements CdbAppender {
         }
         TableFiles.checkName(column, "column");
         if (fields == names.length) {
-            final int grown = fields * 2;
+            final int grown = Growth.doubled(fields, "fields of a row");
             names = Arrays.copyOf(names, grown);
             types = Arrays.copyOf(types, grown);
             longs = Arrays.copyOf(longs, grown);

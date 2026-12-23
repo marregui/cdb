@@ -761,6 +761,12 @@ public final class IlpParser {
         }
 
         @Override
+        public boolean awaitDurable(final long timeoutMillis) {
+            // the rows are in memory only
+            return false;
+        }
+
+        @Override
         public void discard() {
             fields = 0;
         }

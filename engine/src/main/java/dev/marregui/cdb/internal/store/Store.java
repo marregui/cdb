@@ -91,6 +91,10 @@ public final class Store implements AutoCloseable {
     @TestOnly
     Runnable afterWalForce = () -> {
     };
+    // run by a logged commit between its record and its queueing; a throw is a failure there
+    @TestOnly
+    Runnable beforeEnqueue = () -> {
+    };
 
     /**
      * The applier checkpoints the table once this many commits were applied since the last checkpoint: a recovery
@@ -158,7 +162,7 @@ public final class Store implements AutoCloseable {
     volatile long textLimitBytes = Integer.MAX_VALUE;
 
     /**
-     * How long close waits for each table's open writer, and for an apply holding its apply lock:
+     * How long close waits for the tables' open writers, and for the applies holding their apply locks, in all:
      * {@code CLOSE_WAIT_MILLIS}, lowered by tests only.
      */
     @TestOnly
@@ -411,18 +415,22 @@ public final class Store implements AutoCloseable {
                 wal = Wal.open(dir);
                 // the table folder's entry: without it a power cut loses the table
                 StoreFiles.forceFolder(root);
-            } catch (final IOException e) {
+                final TableState state = new TableState(this, dir, def, new long[0], wal);
+                state.init(new TableState.Snapshot(0L, def, List.of()));
+                tables.put(state.key, state);
+            } catch (final IOException | RuntimeException | Error e) {
                 if (wal != null) {
                     wal.close();
                 }
                 final CdbException refused = new CdbException("cannot create table [table=" + def.name() + ", dir="
                         + dir + ']', e);
                 removeFolder(dir, refused);
+                if (e instanceof final Error error) {
+                    error.addSuppressed(refused);
+                    throw error;
+                }
                 throw refused;
             }
-            final TableState state = new TableState(this, dir, def, new long[0], wal);
-            state.init(new TableState.Snapshot(0L, def, List.of()));
-            tables.put(state.key, state);
             LOG.log(System.Logger.Level.DEBUG, "created table [table=" + def.name() + ", dir=" + dir + ']');
             return true;
         }
@@ -630,7 +638,7 @@ public final class Store implements AutoCloseable {
         final DefaultWriter writer;
         try {
             writer = new DefaultWriter(this, state);
-        } catch (final RuntimeException e) {
+        } catch (final RuntimeException | Error e) {
             state.unlease();
             throw e;
         }
@@ -910,16 +918,18 @@ public final class Store implements AutoCloseable {
             // every table is tried, a failing one recorded as unclosed: a later close then finds each table it must
             // still close, and never releases the lock over an open log
             final List<CloseFailure> failures = new ArrayList<>();
+            // one deadline for all the tables, after the threads' own: past it each is still tried, without a wait
+            final long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(closeWaitMillis);
             if (!tablesClosed) {
                 tablesClosed = true;
                 for (final TableState state : tables.values()) {
-                    closeAtFirst(state, failures);
+                    closeAtFirst(state, failures, deadlineNanos);
                 }
             } else {
                 for (final ListIterator<Unclosed> it = unclosedAtClose.listIterator(); it.hasNext(); ) {
                     final Unclosed table = it.next();
                     try {
-                        if (finishClose(table)) {
+                        if (finishClose(table, deadlineNanos)) {
                             it.remove();
                         }
                     } catch (final Throwable t) {
@@ -936,7 +946,8 @@ public final class Store implements AutoCloseable {
                 try {
                     held.close();
                 } catch (final IOException e) {
-                    LOG.log(System.Logger.Level.WARNING, "cannot release store lock [root=" + root + ']', e);
+                    LOG.log(System.Logger.Level.WARNING, "cannot release store lock [root=" + root
+                            + ", cause=" + StoreDiagnostics.cause(e) + ']');
                 }
             }
         }
@@ -1007,8 +1018,8 @@ public final class Store implements AutoCloseable {
         try {
             StoreFiles.deleteFolder(dir);
         } catch (final IOException | RuntimeException e) {
-            StoreDiagnostics.log(LOG, System.Logger.Level.WARNING, "cannot delete partition version [dir="
-                    + StoreDiagnostics.printable(dir.toString()) + ']', e);
+            LOG.log(System.Logger.Level.WARNING, "cannot delete partition version [dir="
+                    + StoreDiagnostics.printable(dir.toString()) + ", cause=" + StoreDiagnostics.cause(e) + ']');
         } finally {
             final boolean drop;
             synchronized (deletionLock) {
@@ -1049,9 +1060,9 @@ public final class Store implements AutoCloseable {
             LOG.log(System.Logger.Level.DEBUG, "deleted dropped table [table=" + StoreDiagnostics.printable(state.key)
                     + ", dir=" + StoreDiagnostics.printable(state.dir.toString()) + ']');
         } catch (final IOException | RuntimeException e) {
-            StoreDiagnostics.log(LOG, System.Logger.Level.WARNING, "cannot delete dropped table, the next open deletes"
-                    + " it [table=" + StoreDiagnostics.printable(state.key) + ", dir="
-                    + StoreDiagnostics.printable(state.dir.toString()) + ']', e);
+            LOG.log(System.Logger.Level.WARNING, "cannot delete dropped table, the next open deletes it [table="
+                    + StoreDiagnostics.printable(state.key) + ", dir="
+                    + StoreDiagnostics.printable(state.dir.toString()) + ", cause=" + StoreDiagnostics.cause(e) + ']');
         } finally {
             synchronized (deletionLock) {
                 dying.remove(state.dir);
@@ -1077,20 +1088,25 @@ public final class Store implements AutoCloseable {
     // closes a table at the store's close, after its checkpoint when the close holds its lease and no earlier close
     // of it threw (an Error may have left its files half-written: the next open replays its log instead); false when
     // an apply held the table's apply lock past the wait: the table is left open, and a later close tries again
-    private boolean closeTable(final Unclosed table) {
+    private boolean closeTable(final Unclosed table, final long deadlineNanos) {
         final TableState state = table.state();
-        return (!table.leased() || table.threw() || checkpointOnClose(state))
-                && state.close(table.leased(), closeWaitMillis);
+        return (!table.leased() || table.threw() || checkpointOnClose(state, deadlineNanos))
+                && state.close(table.leased(), millisUntil(deadlineNanos));
+    }
+
+    // 0 once it passed
+    private static long millisUntil(final long deadlineNanos) {
+        return Math.max(0L, TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()));
     }
 
     // a later close's pass over a table the first left: closed once its apply let the lock go, its log closed once
     // its writer did
-    private boolean finishClose(final Unclosed table) {
+    private boolean finishClose(final Unclosed table, final long deadlineNanos) {
         final TableState state = table.state();
-        if (!state.closed() && !closeTable(table)) {
+        if (!state.closed() && !closeTable(table, deadlineNanos)) {
             return false;
         }
-        if (!table.leased() && !state.leaseForClose(closeWaitMillis)) {
+        if (!table.leased() && !state.leaseForClose(millisUntil(deadlineNanos))) {
             return false;
         }
         state.wal.close();
@@ -1098,12 +1114,13 @@ public final class Store implements AutoCloseable {
     }
 
     // the first close's pass over a table: closed, or recorded as unclosed for a later close, also when it throws
-    private void closeAtFirst(final TableState state, final List<CloseFailure> failures) {
+    private void closeAtFirst(final TableState state, final List<CloseFailure> failures,
+            final long deadlineNanos) {
         boolean leased = false;
         try {
-            leased = state.leaseForClose(closeWaitMillis);
+            leased = state.leaseForClose(millisUntil(deadlineNanos));
             final Unclosed table = new Unclosed(state, leased, false);
-            if (closeTable(table) && leased) {
+            if (closeTable(table, deadlineNanos) && leased) {
                 state.wal.close();
             } else {
                 unclosedAtClose.add(table);
@@ -1169,11 +1186,11 @@ public final class Store implements AutoCloseable {
 
     // the closing thread holds the lease: a clean shutdown applies the queued commits and leaves every log empty, else
     // the next open replays it; false when an apply held the table's apply lock past the close's wait
-    private boolean checkpointOnClose(final TableState state) {
+    private boolean checkpointOnClose(final TableState state, final long deadlineNanos) {
         if (!needsCloseCheckpoint(state)) {
             return true;
         }
-        if (!state.tryApplyLock(closeWaitMillis)) {
+        if (!state.tryApplyLock(millisUntil(deadlineNanos))) {
             return false;
         }
         try {

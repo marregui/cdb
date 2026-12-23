@@ -233,7 +233,8 @@ class DurableWriteTest {
              Cdb cdb = Cdb.open(root, new CdbOptions(LOG_FORCE_MILLIS));
              PgServer pg = PgServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
              Connection connection = DriverManager.getConnection(
-                     "jdbc:postgresql://127.0.0.1:" + pg.port() + "/qdb", credentials());
+                     "jdbc:postgresql://127.0.0.1:" + pg.port() + "/qdb?connectTimeout=5&socketTimeout=30",
+                     credentials());
              Statement statement = connection.createStatement()) {
             statement.execute("CREATE TABLE t (ts TIMESTAMP, x LONG) TIMESTAMP(ts) PARTITION BY DAY");
             statement.execute("SET cdb.durable = on");

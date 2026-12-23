@@ -302,6 +302,16 @@ public final class BackupRunner {
         }
 
         @Override
+        public List<PartitionReader> detachedPartitions() {
+            return reader.detachedPartitions();
+        }
+
+        @Override
+        public List<ParquetPartition> parquetPartitions() {
+            return reader.parquetPartitions();
+        }
+
+        @Override
         public long rowCount() {
             return reader.rowCount();
         }

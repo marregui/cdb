@@ -8,6 +8,7 @@ import java.util.function.IntFunction;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.store.TableReader;
 import dev.marregui.cdb.internal.store.TableWriter;
+import dev.marregui.cdb.internal.store.partition.ParquetPartition;
 import dev.marregui.cdb.internal.store.partition.PartitionReader;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.Compare;
@@ -396,6 +397,16 @@ final class RowsFakes {
         @Override
         public List<PartitionReader> partitions() {
             return partitions;
+        }
+
+        @Override
+        public List<PartitionReader> detachedPartitions() {
+            return List.of();
+        }
+
+        @Override
+        public List<ParquetPartition> parquetPartitions() {
+            return List.of();
         }
 
         @Override

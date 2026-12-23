@@ -118,7 +118,6 @@ public final class FrameSource implements AutoCloseable {
         };
     }
 
-    /** The segment's output columns. */
     public List<Field> fields() {
         return segment.fields();
     }

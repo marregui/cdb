@@ -74,6 +74,8 @@ final class Applier {
     // batch applied by the applier, a direct commit or the close; a suspend; the waiting commit after its wait);
     // read by the status listing
     private volatile boolean waitedForBudget;
+    // the thread's alone: when a pass next sweeps idle mappings, by System.nanoTime()
+    private long sweepDueNanos;
     // written by the thread alone, read by tests: its loop's passes and the table turns it served
     private volatile long passes;
     private volatile long turns;
@@ -152,8 +154,14 @@ final class Applier {
     // the set before the queue, so a table is queued once; the thread takes it off the set before its turn, so a
     // commit during the turn queues it again
     private void enqueue(final TableState state) {
-        if (inQueue.add(state)) {
-            queue.offer(state);
+        try {
+            if (inQueue.add(state)) {
+                queue.offer(state);
+            }
+        } catch (final OutOfMemoryError _) {
+            // the commit stands: off the set, so the next one queues the table, and served by a pass over every table
+            inQueue.remove(state);
+            scanAll = true;
         }
         signalled = true;
         LockSupport.unpark(thread);
@@ -206,46 +214,66 @@ final class Applier {
     // serves the queued tables, then the due deadlines, then parks until the earliest deadline or a signal; a wake
     // first serves every table once
     private void run() {
-        // when the pass next sweeps idle mappings, by System.nanoTime()
-        long sweepDueNanos = System.nanoTime() + Store.MAP_SWEEP_NANOS;
+        sweepDueNanos = System.nanoTime() + Store.MAP_SWEEP_NANOS;
         while (!stopped) {
-            passes++;
-            signalled = false;
-            if (scanAll) {
-                scanAll = false;
-                for (final TableState state : store.states()) {
-                    if (stopped) {
-                        break;
-                    }
-                    turn(state);
+            try {
+                pass();
+            } catch (final Throwable t) {
+                // every logged commit relies on this thread: it goes on, after a pause, and serves every table once,
+                // so one whose turn this pass took off the queue is not missed
+                report(t);
+                scanAll = true;
+                LockSupport.parkNanos(this, BUSY_RETRY_NANOS);
+            }
+        }
+    }
+
+    private void pass() {
+        passes++;
+        signalled = false;
+        if (scanAll) {
+            scanAll = false;
+            for (final TableState state : store.states()) {
+                if (stopped) {
+                    break;
                 }
+                turn(state);
             }
-            TableState queued;
-            while (!stopped && (queued = queue.poll()) != null) {
-                inQueue.remove(queued);
-                turn(queued);
-            }
-            // a turn's new deadline is at least 1 ns after the clock it read, so the due ones end
-            final long nowNanos = System.nanoTime();
-            while (!stopped && !deadlines.isEmpty() && deadlines.peek().dueNanos() - nowNanos <= 0L) {
-                final Deadline due = deadlines.poll();
-                deadlineOf.remove(due.state());
-                turn(due.state());
-            }
-            // idle versions' mappings and an idle row-block epoch released here, on the applier's own pass: unmapping
-            // a few files or closing one arena is short next to an apply, and the pass comes at least once a second
-            if (!stopped && nowNanos - sweepDueNanos >= 0L) {
-                store.sweepIdle(nowNanos);
-                BlockArenas.shared().sweep();
-                sweepDueNanos = System.nanoTime() + Store.MAP_SWEEP_NANOS;
-            }
-            if (!signalled && !stopped) {
-                final Deadline next = deadlines.peek();
-                final long parkNanos = next == null
-                        ? IDLE_PARK_NANOS
-                        : Math.min(IDLE_PARK_NANOS, Math.max(0L, next.dueNanos() - System.nanoTime()));
-                LockSupport.parkNanos(this, parkNanos);
-            }
+        }
+        TableState queued;
+        while (!stopped && (queued = queue.poll()) != null) {
+            inQueue.remove(queued);
+            turn(queued);
+        }
+        // a turn's new deadline is at least 1 ns after the clock it read, so the due ones end
+        final long nowNanos = System.nanoTime();
+        while (!stopped && !deadlines.isEmpty() && deadlines.peek().dueNanos() - nowNanos <= 0L) {
+            final Deadline due = deadlines.poll();
+            deadlineOf.remove(due.state());
+            turn(due.state());
+        }
+        // idle versions' mappings and an idle row-block epoch released here, on the applier's own pass: unmapping a
+        // few files or closing one arena is short next to an apply, and the pass comes at least once a second
+        if (!stopped && nowNanos - sweepDueNanos >= 0L) {
+            sweepDueNanos = nowNanos + Store.MAP_SWEEP_NANOS;
+            store.sweepIdle(nowNanos);
+            BlockArenas.shared().sweep();
+        }
+        if (!signalled && !stopped) {
+            final Deadline next = deadlines.peek();
+            final long parkNanos = next == null
+                    ? IDLE_PARK_NANOS
+                    : Math.min(IDLE_PARK_NANOS, Math.max(0L, next.dueNanos() - System.nanoTime()));
+            LockSupport.parkNanos(this, parkNanos);
+        }
+    }
+
+    // called where a throw would end the thread: the log line itself may fail when memory ran out
+    private static void report(final Throwable failure) {
+        try {
+            LOG.log(System.Logger.Level.ERROR, "applier pass failed, it goes on", failure);
+        } catch (final Throwable _) {
+            // nothing is left to report it with
         }
     }
 
@@ -258,12 +286,19 @@ final class Applier {
         } catch (final Throwable t) {
             // an Error (out of memory, a mapping limit) leaves the table's files half-written: it is suspended, as
             // after repeated failures, and the thread goes on serving the others
-            state.suspend(String.valueOf(t));
+            // first, and without allocating: what describes the failure may fail of it too
+            state.suspend("apply failed");
             queuedBytes.addAndGet(-state.takeBudgetBytes());
             clearPressureWhenUnderHalf();
-            StoreDiagnostics.log(LOG, System.Logger.Level.ERROR, "suspend table, its apply failed, log kept [table="
-                    + StoreDiagnostics.printable(state.key) + ']', t);
             untilNanos = NOTHING_DUE;
+            try {
+                state.failed(String.valueOf(t));
+                StoreDiagnostics.log(LOG, System.Logger.Level.ERROR,
+                        "suspend table, its apply failed, log kept [table=" + StoreDiagnostics.printable(state.key)
+                                + ']', t);
+            } catch (final Throwable unreported) {
+                report(unreported);
+            }
         }
         final Deadline next = untilNanos == NOTHING_DUE
                 ? null
@@ -369,9 +404,9 @@ final class Applier {
                             + StoreDiagnostics.printable(state.key) + ", failures=" + state.failures + ']', e);
         } else {
             state.failed(error);
-            StoreDiagnostics.log(LOG, System.Logger.Level.WARNING, "cannot apply logged commits, retrying [table="
+            LOG.log(System.Logger.Level.WARNING, "cannot apply logged commits, retrying [table="
                     + StoreDiagnostics.printable(state.key) + ", failures=" + state.failures + ", retryMillis="
-                    + TimeUnit.NANOSECONDS.toMillis(backoffNanos) + ']', e);
+                    + TimeUnit.NANOSECONDS.toMillis(backoffNanos) + ", cause=" + StoreDiagnostics.cause(e) + ']');
         }
     }
 

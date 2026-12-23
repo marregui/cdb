@@ -26,7 +26,7 @@ public record StorageUsage(List<Table> tables, long totalBytes, long limitBytes,
      */
     public record Table(String table, long dataBytes, long versionBytes, long logBytes, String error) {
 
-        /** The table's bytes. */
+        /** The three together, {@link Long#MIN_VALUE} (NULL) when the table could not be measured. */
         public long totalBytes() {
             return dataBytes == Long.MIN_VALUE ? Long.MIN_VALUE : dataBytes + versionBytes + logBytes;
         }

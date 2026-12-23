@@ -44,8 +44,13 @@ import dev.marregui.cdb.server.Tls;
  */
 public final class CdbServe {
 
-    /** How long the shutdown hook waits for the server and the store to close; a stop signal should not hang. */
-    private static final long CLOSE_WAIT_SECONDS = 10;
+    /**
+     * How long the shutdown hook waits for the servers and the store to close; a stop signal should not hang. No
+     * shorter than their own bounds together (the wire 5 s, HTTP 1 s and 5 s, the store 10 s each for its applier, its
+     * storage walk, its log forcer, its tables and its folder deletions), so the JVM does not end before the last log
+     * force and the checkpoints after it.
+     */
+    private static final long CLOSE_WAIT_SECONDS = 65;
     private static final String USAGE = "<root> <port> [--pg-port <port>] [--bind <address>]"
             + " [--read-max-lag-ms <millis>] [--query-threads <threads>] [--log-force-ms <millis>]"
             + " [--auth-dir <folder>] [--tls-dir <folder>] [--storage-limit <size>]";

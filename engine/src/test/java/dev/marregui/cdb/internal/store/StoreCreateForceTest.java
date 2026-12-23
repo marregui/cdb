@@ -1,7 +1,6 @@
 package dev.marregui.cdb.internal.store;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -38,7 +37,7 @@ class StoreCreateForceTest {
     @Test
     void aCreateWhoseFolderForceFailsIsRefusedAndLeavesNoTable(@TempDir final Path root) throws IOException {
         final AtomicBoolean failing = new AtomicBoolean(true);
-        StoreFiles.recorder = new Silent() {
+        StoreFiles.recorder = new SilentRecorder() {
             @Override
             public void folderForcing(final Path folder) throws IOException {
                 if (failing.get() && folder.getFileName().toString().equals(M.name())) {
@@ -65,38 +64,6 @@ class StoreCreateForceTest {
     private static List<Path> folders(final Path root) throws IOException {
         try (final Stream<Path> paths = Files.list(root)) {
             return paths.filter(Files::isDirectory).toList();
-        }
-    }
-
-    /// A recorder that sees nothing; a test overrides the operation it fails.
-    private static class Silent implements StoreFiles.Recorder {
-
-        @Override
-        public void created(final Path path) {
-        }
-
-        @Override
-        public void wrote(final Path file, final long position, final ByteBuffer bytes) {
-        }
-
-        @Override
-        public void truncated(final Path file, final long size) {
-        }
-
-        @Override
-        public void forcing(final Path file) {
-        }
-
-        @Override
-        public void folderForcing(final Path folder) throws IOException {
-        }
-
-        @Override
-        public void moved(final Path from, final Path to) {
-        }
-
-        @Override
-        public void deleted(final Path path) {
         }
     }
 }

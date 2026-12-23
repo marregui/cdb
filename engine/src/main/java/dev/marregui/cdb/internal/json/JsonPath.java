@@ -81,7 +81,6 @@ public final class JsonPath {
         return new JsonPath(Arrays.copyOf(keys, steps), Arrays.copyOf(indexes, steps));
     }
 
-    /** The number of steps. */
     int steps() {
         return indexes.length;
     }

@@ -101,6 +101,20 @@ class PgServerTest {
         cdb.close();
     }
 
+    /// A statement of more columns than cdb plans, and the protocol counts, is refused, and the session goes on.
+    @Test
+    void aResultOverTheColumnLimitIsRefused() throws SQLException {
+        try (Connection connection = connect("?preferQueryMode=simple");
+             Statement statement = connection.createStatement()) {
+            final String columns = "1,".repeat(Short.MAX_VALUE) + '1';
+            assertThatThrownBy(() -> statement.executeQuery("select " + columns)).isInstanceOf(SQLException.class)
+                    .hasMessageContaining("over the column limit");
+            try (ResultSet rows = statement.executeQuery("select 1")) {
+                assertThat(rows.next()).isTrue();
+            }
+        }
+    }
+
     /// Quotes, statement delimiters and comment markers inside an inline JSON schema belong to the schema.
     @Test
     void simpleQueryTreatsInlineSchemaAsJson() throws SQLException {
@@ -1168,7 +1182,10 @@ class PgServerTest {
     }
 
     private String url(final String options) {
-        return "jdbc:postgresql://127.0.0.1:" + server.port() + "/qdb" + options;
+        // a server that stops answering fails the test instead of hanging it
+        final String bounded = options.contains("socketTimeout") ? options
+                : options + (options.isEmpty() ? '?' : '&') + "connectTimeout=5&socketTimeout=30";
+        return "jdbc:postgresql://127.0.0.1:" + server.port() + "/qdb" + bounded;
     }
 
     // three rows a few seconds apart: every type set in the first, nulls and an infinity in the second

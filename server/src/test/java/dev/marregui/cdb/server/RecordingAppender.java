@@ -116,6 +116,11 @@ public final class RecordingAppender implements CdbAppender {
     }
 
     @Override
+    public boolean awaitDurable(final long timeoutMillis) {
+        return true;
+    }
+
+    @Override
     public void close() {
         closes.incrementAndGet();
         flush();

@@ -27,7 +27,6 @@ public final class Signatures {
     private Signatures() {
     }
 
-    /** True when {@code function} is an aggregate. */
     public static boolean isAggregate(final String function) {
         return AGGREGATES.contains(function);
     }

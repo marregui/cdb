@@ -112,7 +112,8 @@ class PgErrorPositionTest {
     }
 
     private static String url(final PgServer server, final String mode) {
-        return "jdbc:postgresql://127.0.0.1:" + server.port() + "/qdb?preferQueryMode=" + mode;
+        return "jdbc:postgresql://127.0.0.1:" + server.port()
+                + "/qdb?connectTimeout=5&socketTimeout=30&preferQueryMode=" + mode;
     }
 
     private static Properties credentials() {

@@ -18,7 +18,6 @@ final class ApplySchedule {
 
     private long intervalNanos = BASE_NANOS;
 
-    /** The current interval. */
     long intervalNanos() {
         return intervalNanos;
     }

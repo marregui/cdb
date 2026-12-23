@@ -38,11 +38,16 @@ public final class Planner {
     static final String JSON_EACH = "json_each";
     /** The columns a {@code json_each} adds: {@code pos}, {@code key} and {@code value}. */
     static final int EACH_COLUMNS = 3;
+    // sixteen tables of the most columns; each column takes a page of memory before the first row, so without a limit
+    // a statement of 100 KB takes gigabytes. Below the 32,767 columns the PostgreSQL wire can count
+    static final int MAX_COLUMNS = 16 * TableDef.MAX_COLUMNS;
 
     private final Function<String, TableDef> tables;
     private final long nowMicros;
     private final BiFunction<String, List<String>, List<Field>> sourceFields;
     private final Mode mode;
+    // the planning thread's: what the statement's selects compute so far
+    private int columns;
 
     private enum Mode {EXECUTE, PLAIN, DESCRIBE}
 
@@ -159,6 +164,19 @@ public final class Planner {
             return new Planned(rel.plan(), rel.timestamp());
         }
         return new Planned(plan(statement, tables, nowMicros), -1);
+    }
+
+    /**
+     * Counts {@code more} columns of the statement: a select's, its keys, sort expressions, aggregates and window
+     * functions among them, and those a join adds to its left side; refuses the statement past {@link #MAX_COLUMNS},
+     * before their pages are allocated.
+     */
+    void count(final int more, final int pos) {
+        columns += more;
+        if (columns > MAX_COLUMNS) {
+            throw new CdbException("refuse statement over the column limit [columns=" + columns + ", limit="
+                    + MAX_COLUMNS + ']', pos);
+        }
     }
 
     /** A common table expression's body and the CTEs in scope where it is defined, the ones it may read. */
@@ -415,7 +433,8 @@ public final class Planner {
         return List.copyOf(fields);
     }
 
-    private static Rel join(final Rel left, final Rel right, final String kind, final Ast.Expr on, final int pos) {
+    private Rel join(final Rel left, final Rel right, final String kind, final Ast.Expr on, final int pos) {
+        count(right.width(), pos);
         final List<Rel.Col> cols = new ArrayList<>(left.cols());
         cols.addAll(right.cols());
         final List<Field> fields = joinedFields(cols, pos);
@@ -429,7 +448,8 @@ public final class Planner {
         return new Rel(join, cols, left.timestamp(), left.typed());
     }
 
-    private static Rel asOfJoin(final Ast.AsOfJoin join, final Rel left, final Rel right) {
+    private Rel asOfJoin(final Ast.AsOfJoin join, final Rel left, final Rel right) {
+        count(right.width(), join.pos());
         final List<Rel.Col> cols = new ArrayList<>(left.cols());
         cols.addAll(right.cols());
         final List<Plan.AsOfKey> keys = new ArrayList<>();

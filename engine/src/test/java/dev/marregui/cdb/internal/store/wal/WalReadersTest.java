@@ -2,7 +2,6 @@ package dev.marregui.cdb.internal.store.wal;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -14,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.store.SilentRecorder;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
@@ -52,7 +52,7 @@ class WalReadersTest {
         final Path file = dir.resolve(Wal.FILE);
         final CountDownLatch forcing = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
-        StoreFiles.recorder = new Silent() {
+        StoreFiles.recorder = new SilentRecorder() {
             @Override
             public void forcing(final Path forced) throws IOException {
                 if (forced.equals(file)) {
@@ -87,37 +87,5 @@ class WalReadersTest {
         append.get(WAIT_SECONDS, TimeUnit.SECONDS);
         assertThat(wal.records()).isEqualTo(1);
         assertThat(wal.bytes()).isGreaterThan(empty);
-    }
-
-    /// A recorder that sees nothing; a test overrides what it watches.
-    private static class Silent implements StoreFiles.Recorder {
-
-        @Override
-        public void created(final Path path) {
-        }
-
-        @Override
-        public void wrote(final Path file, final long position, final ByteBuffer bytes) {
-        }
-
-        @Override
-        public void truncated(final Path file, final long size) {
-        }
-
-        @Override
-        public void forcing(final Path file) throws IOException {
-        }
-
-        @Override
-        public void folderForcing(final Path folder) throws IOException {
-        }
-
-        @Override
-        public void moved(final Path from, final Path to) {
-        }
-
-        @Override
-        public void deleted(final Path path) {
-        }
     }
 }

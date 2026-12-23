@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
+import dev.marregui.cdb.internal.store.files.StoreDiagnostics;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.files.TableFiles;
 import dev.marregui.cdb.internal.store.partition.SymbolTable;
@@ -155,7 +156,7 @@ final class Checkpoint {
             }
             // the records left are at or before _txn's transaction, which a scan skips; the next checkpoint cuts them
             LOG.log(System.Logger.Level.WARNING, "cannot reset log after checkpoint [table=" + snapshot.def().name()
-                    + ", txn=" + snapshot.txn() + ']', e);
+                    + ", txn=" + snapshot.txn() + ", cause=" + StoreDiagnostics.cause(e) + ']');
         }
         LOG.log(System.Logger.Level.DEBUG, "checkpointed table [table=" + snapshot.def().name() + ", txn="
                 + snapshot.txn() + ", partitions=" + (snapshot.partitions().size() + snapshot.detached().size()) + ']');

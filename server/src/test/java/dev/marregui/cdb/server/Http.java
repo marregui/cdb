@@ -6,8 +6,13 @@ import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /// A loopback HTTP client for the server's tests, as the kit's clients call it: form-encoded query parameters, bodies
 /// as UTF-8.
@@ -50,8 +55,20 @@ final class Http implements AutoCloseable {
     }
 
     private HttpResponse<String> send(final HttpRequest.Builder request) throws IOException, InterruptedException {
-        return client.send(request.timeout(TIMEOUT).build(),
+        final CompletableFuture<HttpResponse<String>> answer = client.sendAsync(request.timeout(TIMEOUT).build(),
                 HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        try {
+            // the request's own timeout ends when the headers arrive: this one covers the body too
+            return answer.get(2L * TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (final TimeoutException _) {
+            answer.cancel(true);
+            throw new HttpTimeoutException("no whole answer within its bound");
+        } catch (final ExecutionException e) {
+            if (e.getCause() instanceof final IOException failure) {
+                throw failure;
+            }
+            throw new IOException(e.getCause());
+        }
     }
 
     private static URI uri(final int port, final String pathAndQuery) {

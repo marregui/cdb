@@ -163,7 +163,8 @@ class StoreTxnFolderForceTest {
         try (final Cdb cdb = Cdb.open(root);
              final PgServer pg = PgServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
              final Connection connection = DriverManager.getConnection(
-                     "jdbc:postgresql://127.0.0.1:" + pg.port() + "/qdb", "admin", "quest");
+                     "jdbc:postgresql://127.0.0.1:" + pg.port() + "/qdb?connectTimeout=5&socketTimeout=30",
+                     "admin", "quest");
              final Statement statement = connection.createStatement()) {
             cdb.run("CREATE TABLE m (x LONG)");
             cdb.run("INSERT INTO m VALUES (42)");

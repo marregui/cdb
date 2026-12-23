@@ -24,6 +24,7 @@ import org.junit.jupiter.api.io.TempDir;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.CommitInDoubtException;
+import dev.marregui.cdb.internal.store.SilentRecorder;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
@@ -94,7 +95,7 @@ class WalTimedTest {
         assertThat(wal.write(1L, false, null, rows(1, 10L))).isEqualTo(1L);
         final CountDownLatch forcing = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
-        StoreFiles.recorder = new Silent() {
+        StoreFiles.recorder = new SilentRecorder() {
             @Override
             public void forcing(final Path forced) {
                 if (forced.equals(file)) {
@@ -189,7 +190,7 @@ class WalTimedTest {
         });
         assertEventually(() -> waiter.getState() == Thread.State.TIMED_WAITING, "waiter parked");
         final AtomicInteger forces = new AtomicInteger();
-        StoreFiles.recorder = new Silent() {
+        StoreFiles.recorder = new SilentRecorder() {
             @Override
             public void forcing(final Path forced) throws IOException {
                 if (forced.equals(file)) {
@@ -230,7 +231,7 @@ class WalTimedTest {
             wal.write(1L, false, null, first);
             final IOException writeFailure = new IOException("injected write failure");
             final IOException cutFailure = new IOException("injected cut force failure");
-            StoreFiles.recorder = new Silent() {
+            StoreFiles.recorder = new SilentRecorder() {
                 @Override
                 public void wrote(final Path written, final long position, final ByteBuffer bytes) throws IOException {
                     if (written.equals(file)) {
@@ -248,7 +249,7 @@ class WalTimedTest {
             assertThatThrownBy(() -> wal.write(2L, false, null, second)).isSameAs(writeFailure);
             assertThat(writeFailure.getSuppressed()).containsExactly(cutFailure);
             final AtomicInteger forces = new AtomicInteger();
-            StoreFiles.recorder = new Silent() {
+            StoreFiles.recorder = new SilentRecorder() {
                 @Override
                 public void forcing(final Path forced) {
                     forces.incrementAndGet();
@@ -348,7 +349,7 @@ class WalTimedTest {
             final Thread retracter = Thread.currentThread();
             final CountDownLatch forcing = new CountDownLatch(1);
             final CountDownLatch retracted = new CountDownLatch(1);
-            StoreFiles.recorder = new Silent() {
+            StoreFiles.recorder = new SilentRecorder() {
                 @Override
                 public void forcing(final Path forced) throws IOException {
                     if (forced.equals(file) && Thread.currentThread() != retracter) {
@@ -384,7 +385,7 @@ class WalTimedTest {
         final Wal wal = Wal.open(dir);
         wal.write(1L, false, null, rows(1, 10L));
         final AtomicInteger forces = new AtomicInteger();
-        StoreFiles.recorder = new Silent() {
+        StoreFiles.recorder = new SilentRecorder() {
             @Override
             public void forcing(final Path forced) throws IOException {
                 // the cut's truncate is forced first, its header second
@@ -436,7 +437,7 @@ class WalTimedTest {
             assertThat(wal.forcedSeq()).isEqualTo(1L);
         } finally {
             release.countDown();
-            drain.join();
+            assertThat(drain.join(Duration.ofSeconds(WAIT_SECONDS))).as("drain ended").isTrue();
         }
     }
 
@@ -600,7 +601,7 @@ class WalTimedTest {
     /// Installs a recorder that counts the forces of `file`.
     private static AtomicInteger countForces(final Path file) {
         final AtomicInteger forces = new AtomicInteger();
-        StoreFiles.recorder = new Silent() {
+        StoreFiles.recorder = new SilentRecorder() {
             @Override
             public void forcing(final Path forced) {
                 if (forced.equals(file)) {
@@ -638,7 +639,7 @@ class WalTimedTest {
     /// Fails the log's next write with `writeFailure` when given; at the force of the cut its thread then makes, asks
     /// for a force of the log on another thread, goes on once that force waits or ended, and fails the cut's with
     /// `cutFailure` when given.
-    private static final class ForcedDuringCut extends Silent {
+    private static final class ForcedDuringCut extends SilentRecorder {
 
         private final Wal wal;
         private final Path file;
@@ -682,38 +683,6 @@ class WalTimedTest {
         Throwable forceOutcome() throws InterruptedException {
             assertThat(forcer.join(Duration.ofSeconds(WAIT_SECONDS))).as("force ended").isTrue();
             return outcome.get();
-        }
-    }
-
-    /// A recorder that sees nothing; a test overrides what it watches.
-    private static class Silent implements StoreFiles.Recorder {
-
-        @Override
-        public void created(final Path path) {
-        }
-
-        @Override
-        public void wrote(final Path file, final long position, final ByteBuffer bytes) throws IOException {
-        }
-
-        @Override
-        public void truncated(final Path file, final long size) {
-        }
-
-        @Override
-        public void forcing(final Path file) throws IOException {
-        }
-
-        @Override
-        public void folderForcing(final Path folder) throws IOException {
-        }
-
-        @Override
-        public void moved(final Path from, final Path to) {
-        }
-
-        @Override
-        public void deleted(final Path path) {
         }
     }
 }

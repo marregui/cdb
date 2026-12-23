@@ -26,7 +26,8 @@ import java.util.HexFormat;
 import org.jetbrains.annotations.TestOnly;
 
 /**
- * Every file operation of the store. A partition's column files grow only past their committed end, and are cut only
+ * The file operations of the store that change the disk, map or lock a file, and those a power-cut test watches
+ * ({@link Recorder}). A partition's column files grow only past their committed end, and are cut only
  * when the store opens, before anything maps them: a version folder is deleted only when no reader maps it. So a
  * mapping never meets a file cut under it.
  */
@@ -109,8 +110,12 @@ public final class StoreFiles {
             }
         } catch (final OverlappingFileLockException _) {
             // this JVM already holds it, through another store on the same root
-        } catch (final IOException | RuntimeException e) {
-            channel.close();
+        } catch (final IOException | RuntimeException | Error e) {
+            try {
+                channel.close();
+            } catch (final IOException closing) {
+                e.addSuppressed(closing);
+            }
             throw e;
         }
         channel.close();
@@ -313,7 +318,7 @@ public final class StoreFiles {
                 throw (FileSystemException) e;
             }
             LOG.log(System.Logger.Level.DEBUG, "cannot link file, copying it [source=" + source + ", target="
-                    + target + ']', e);
+                    + target + ", cause=" + StoreDiagnostics.cause(e) + ']');
             copyNew(source, target);
             return;
         }

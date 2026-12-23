@@ -251,6 +251,11 @@ class CommitQueueTest {
         }
 
         @Override
+        public boolean awaitDurable(final long timeoutMillis) {
+            return delegate.awaitDurable(timeoutMillis);
+        }
+
+        @Override
         public void close() {
             delegate.close();
         }

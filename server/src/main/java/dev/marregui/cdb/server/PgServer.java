@@ -23,6 +23,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
 
@@ -69,6 +70,8 @@ public final class PgServer implements AutoCloseable {
     static final int CANCEL_STARTUP_TIMEOUT_MILLIS = 1_000;
     /** Not measured: a query of the corpus runs in milliseconds; five seconds outlasts any of them. */
     private static final long DRAIN_MILLIS = 5_000L;
+    /** The pause after a failed accept, so a lasting failure does not keep a core busy; not measured. */
+    private static final long ACCEPT_RETRY_MILLIS = 100L;
 
     private final ExecutorService acceptor;
     // At saturation use the cancel-only reserve. Close further arrivals unanswered when that reserve is full.
@@ -265,34 +268,45 @@ public final class PgServer implements AutoCloseable {
         } catch (final InterruptedException _) {
             Thread.currentThread().interrupt();
         } finally {
+            // a session past the drain is left to end by itself, its query cancelled and its socket closed: an
+            // interrupt during a log force would close the log's channel and fail the table's commits
             acceptor.shutdownNow();
-            connections.shutdownNow();
             deadlines.shutdownNow();
         }
         LOG.log(Level.INFO, "stopped serving cdb over pg wire [port=" + port + ']');
     }
 
     private void accept() {
+        boolean failing = false;
         try {
             while (!closed) {
                 final Socket connection;
                 try {
                     connection = socket.accept();
-                } catch (final IOException e) {
-                    if (!closed) {
-                        LOG.log(Level.WARNING, "stopped accepting pg connections [port=" + port + ']', e);
+                } catch (final IOException | RuntimeException | Error e) {
+                    if (closed || socket.isClosed()) {
+                        return;
                     }
-                    return;
+                    // the process out of file descriptors or memory, as a rule: the door stays open for when some is
+                    // free
+                    if (!failing) {
+                        failing = true;
+                        LOG.log(Level.WARNING, "cannot accept pg connections, retrying [port=" + port
+                                + ", retryMillis=" + ACCEPT_RETRY_MILLIS + ']', e);
+                    }
+                    LockSupport.parkNanos(this, TimeUnit.MILLISECONDS.toNanos(ACCEPT_RETRY_MILLIS));
+                    continue;
                 }
-                try {
-                    admit(connection);
-                } catch (final RuntimeException | Error e) {
-                    closeListener(socket);
-                    LOG.log(Level.ERROR, "stopped accepting pg connections after admission failed [port=" + port + ']',
-                            e);
-                    return;
+                if (failing) {
+                    failing = false;
+                    LOG.log(Level.INFO, "resumed accepting pg connections [port=" + port + ']');
                 }
+                admit(connection);
             }
+        } catch (final RuntimeException | Error e) {
+            // closed first: a client is refused rather than left waiting on a door nobody answers
+            closeListener(socket);
+            LOG.log(Level.ERROR, "stopped accepting pg connections after a failure [port=" + port + ']', e);
         } finally {
             if (failedAdmissions > 1L) {
                 LOG.log(Level.INFO, "ended pg admission after thread allocation failures [port=" + port
