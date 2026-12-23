@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="760" viewBox="0 0 1100 760" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
-<title>cdb internals: the clients, the three doors of serve, the Cdb facade, the engine's packages and the store</title>
+<title>cdb internals: the clients, the three doors of the server, the Cdb facade, the engine's packages and the store</title>
 <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
 <rect width="1100" height="760" fill="#161616"/>
 <text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">CDB · INTERNALS</text>
@@ -20,8 +20,8 @@
 <line x1="900" y1="170" x2="900" y2="336" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
 
 <rect x="40" y="210" width="670" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
-<text x="56" y="236" font-size="15" fill="#E7C55A" font-family="Menlo, Consolas, monospace">serve</text>
-<text x="112" y="236" font-size="13" fill="#E8E8E8">the three doors, started by CdbServe</text>
+<text x="56" y="236" font-size="15" fill="#E7C55A" font-family="Menlo, Consolas, monospace">server</text>
+<text x="122" y="236" font-size="13" fill="#E8E8E8">the three doors, started by CdbServe</text>
 <text x="56" y="262" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">CdbServer: GET /exec, POST /write · PgServer: PostgreSQL wire</text>
 <text x="56" y="286" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">CommitQueue · IlpParser · Access · Secrets · Limits</text>
 <line x1="375" y1="302" x2="375" y2="336" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
@@ -30,7 +30,7 @@
 <text x="56" y="368" font-size="16" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Cdb</text>
 <text x="100" y="368" font-size="13" fill="#E8E8E8">the public API: thread-safe, any number of queries, one writer per table</text>
 <text x="56" y="394" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">open · run · describe · explain · appender · tables · close</text>
-<text x="56" y="416" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">CdbResult · CdbAppender · CdbType · CdbCancel · CdbException · CdbServe</text>
+<text x="56" y="416" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">CdbResult · CdbAppender · CdbType · CdbCancel · CdbException · CdbOptions</text>
 
 <line x1="134" y1="430" x2="134" y2="466" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
 
@@ -42,14 +42,14 @@
 <line x1="228" y1="522" x2="246" y2="522" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
 
 <rect x="248" y="470" width="188" height="104" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
-<text x="264" y="498" font-size="15" fill="#E7C55A" font-family="Menlo, Consolas, monospace">plan</text>
+<text x="264" y="498" font-size="15" fill="#E7C55A" font-family="Menlo, Consolas, monospace">plan · planner</text>
 <text x="264" y="520" font-size="13" fill="#E8E8E8">names, types, time</text>
 <text x="264" y="544" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">Planner · Binder</text>
 <text x="264" y="562" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">Plan · Pruning</text>
 <line x1="436" y1="522" x2="454" y2="522" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
 
 <rect x="456" y="470" width="188" height="104" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
-<text x="472" y="498" font-size="15" fill="#E7C55A" font-family="Menlo, Consolas, monospace">exec</text>
+<text x="472" y="498" font-size="15" fill="#E7C55A" font-family="Menlo, Consolas, monospace">exec · expr · agg</text>
 <text x="472" y="520" font-size="13" fill="#E8E8E8">cursors over pages</text>
 <text x="472" y="544" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">Executor · Cursor</text>
 <text x="472" y="562" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">Page · QueryPool</text>
@@ -72,7 +72,7 @@
 <rect x="40" y="610" width="1020" height="80" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.6"/>
 <text x="56" y="640" font-size="16" fill="#E7C55A" font-family="Menlo, Consolas, monospace">store</text>
 <text x="118" y="640" font-size="13" fill="#E8E8E8">snapshots for readers, a log and an applier for writers, one folder per table on the disk</text>
-<text x="56" y="668" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">Store · TableState · Wal · Applier · Version · PartitionReader · SymbolTable · ZoneMap</text>
+<text x="56" y="668" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">schema · files · wal · partition · and the optional module parquet</text>
 
 <rect x="40" y="722" width="14" height="14" rx="3" fill="#E7C55A"/><text x="60" y="734" font-size="13" fill="#9AA0A6">cdb</text>
 <rect x="110" y="722" width="14" height="14" rx="3" fill="#AEB6C1"/><text x="130" y="734" font-size="13" fill="#9AA0A6">clients and embedders</text>

@@ -7,6 +7,8 @@ import java.lang.classfile.MethodModel;
 import java.lang.classfile.instruction.InvokeInstruction;
 import java.lang.classfile.instruction.NewObjectInstruction;
 import java.net.URISyntaxException;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -16,33 +18,50 @@ import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 
+import dev.marregui.cdb.internal.parquet.ParquetPartitionCodec;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// Only the classes that own threads create them: the launcher's shutdown hook, the HTTP and PostgreSQL servers'
 /// connection threads, each store's applier, log forcer and storage walker, and the query pool's workers. Read from
-/// the bytecode of every main class of the module, nested and lambda bodies included: a `new Thread`, a
+/// the bytecode of every main class of the three modules, nested and lambda bodies included: a `new Thread`, a
 /// `Thread.ofPlatform`, `Thread.ofVirtual` or `Thread.startVirtualThread` call, or any `Executors.new*` factory,
 /// anywhere else fails the test.
 class CdbThreadConfinementTest {
 
+    // one class of each module
+    private static final List<Class<?>> MODULES = List.of(Cdb.class, ParquetPartitionCodec.class, CdbServe.class);
     // a class and its nested classes, by binary name prefix
     private static final Set<String> OWNERS = Set.of(
             "dev/marregui/cdb/CdbServe",
-            "dev/marregui/cdb/serve/CdbServer",
-            "dev/marregui/cdb/serve/PgServer",
-            "dev/marregui/cdb/store/Applier",
-            "dev/marregui/cdb/store/LogForcer",
-            "dev/marregui/cdb/store/StorageBudget",
-            "dev/marregui/cdb/exec/QueryPool");
+            "dev/marregui/cdb/server/CdbServer",
+            "dev/marregui/cdb/server/PgServer",
+            "dev/marregui/cdb/internal/store/Applier",
+            "dev/marregui/cdb/internal/store/LogForcer",
+            "dev/marregui/cdb/internal/store/StorageBudget",
+            "dev/marregui/cdb/internal/exec/pool/QueryPool");
 
     /// No main class outside the seven owners creates a thread or an executor, and the owners' thread creation is
     /// found.
     @Test
     void onlyTheOwnersCreateThreads() throws IOException, URISyntaxException {
-        final Path classes = Path.of(Cdb.class.getProtectionDomain().getCodeSource().getLocation().toURI());
         final List<String> offenders = new ArrayList<>();
         final List<String> creators = new ArrayList<>();
-        try (final Stream<Path> files = Files.walk(classes)) {
+        for (final Class<?> member : MODULES) {
+            read(Path.of(member.getProtectionDomain().getCodeSource().getLocation().toURI()), offenders, creators);
+        }
+        assertThat(offenders).as("threads created outside their owners").isEmpty();
+        for (final String owner : OWNERS) {
+            assertThat(creators).as("thread creation read from an owner's bytecode")
+                    .anyMatch(site -> site.startsWith(owner));
+        }
+    }
+
+    // a module on the class path is its jar
+    private static void read(final Path jar, final List<String> offenders, final List<String> creators)
+            throws IOException {
+        try (final FileSystem module = FileSystems.newFileSystem(jar);
+             final Stream<Path> files = Files.walk(module.getPath("/"))) {
             for (final Path file : files.filter(f -> f.toString().endsWith(".class")).toList()) {
                 final ClassModel model = ClassFile.of().parse(file);
                 final String owner = model.thisClass().asInternalName();
@@ -57,8 +76,6 @@ class CdbThreadConfinementTest {
                 }
             }
         }
-        assertThat(offenders).as("threads created outside their owners").isEmpty();
-        assertThat(creators).as("the owners' thread creation, read from their bytecode").isNotEmpty();
     }
 
     // the thread or executor an instruction creates, null when none

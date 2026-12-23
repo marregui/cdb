@@ -19,10 +19,15 @@ jobs:
           distribution: temurin
           java-version: 25
       - uses: gradle/actions/setup-gradle@v4
-      - run: ./gradlew shadowJar -Pversion=${GITHUB_REF_NAME#v}
+      - run: ./gradlew assemble -Pversion=${GITHUB_REF_NAME#v}
       - run: cd build/libs && sha256sum "cdb-${GITHUB_REF_NAME#v}.jar" > SHA256SUMS
+      # the modules, for a program that embeds the engine alone; their sums are apart, as SHA256SUMS is checked beside the
+      # runnable jar
+      - run: mv {engine,parquet,server}/build/libs/cdb-*.jar build/libs/
+      - run: cd build/libs && sha256sum cdb-{engine,parquet,server}-*.jar > SHA256SUMS.modules
       - env:
           GH_TOKEN: ${{ github.token }}
         run: >-
           gh release create "$GITHUB_REF_NAME" "build/libs/cdb-${GITHUB_REF_NAME#v}.jar" build/libs/SHA256SUMS
+          build/libs/cdb-{engine,parquet,server}-*.jar build/libs/SHA256SUMS.modules
           --title "cdb ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/$GITHUB_REF_NAME.md"

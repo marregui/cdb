@@ -1,0 +1,268 @@
+package dev.marregui.cdb.internal.plan;
+
+import java.util.List;
+
+import org.jetbrains.annotations.TestOnly;
+
+import dev.marregui.cdb.internal.json.JsonSchema;
+import dev.marregui.cdb.internal.store.schema.ColumnDef;
+import dev.marregui.cdb.internal.store.schema.Compare;
+import dev.marregui.cdb.internal.store.schema.PartitionAction;
+import dev.marregui.cdb.internal.store.schema.TableDef;
+import dev.marregui.cdb.internal.vector.Field;
+
+/**
+ * A query as a tree of operators, every name resolved and every type checked; the executor builds one cursor per node.
+ * Each node's {@link #fields()} is its output; a {@link Bound.Column} index in a node refers to its child's output
+ * ({@link Join}: the left's fields, then the right's).
+ */
+public sealed interface Plan {
+
+    List<Field> fields();
+
+    /** A sort key gives the input column and direction. NULLs sort first in ascending order. */
+    record SortKey(int column, boolean descending) {
+    }
+
+    /**
+     * A table scan in designated-timestamp order over {@code [fromColumnUnit, toColumnUnit)}, both in the designated
+     * column's unit: nanoseconds when {@code nanosecondBounds}, else microseconds.
+     * With no time filter, the bounds are {@link Long#MIN_VALUE} and {@link Long#MAX_VALUE}.
+     * Numeric {@code terms} keep NULL and NaN rows for the {@link Filter} above to decide.
+     * Text terms are exact, so a filter made entirely of them is elided.
+     * {@code newestFirst} reads in descending timestamp order, starting with the newest partition.
+     */
+    record Scan(
+            String table,
+            int[] columns,
+            long fromColumnUnit,
+            long toColumnUnit,
+            List<ScanTerm> terms,
+            boolean newestFirst,
+            List<Field> fields,
+            boolean nanosecondBounds
+    ) implements Plan {
+
+        /** A scan with microsecond bounds. */
+        @TestOnly
+        public Scan(
+                final String table,
+                final int[] columns,
+                final long fromMicros,
+                final long toMicros,
+                final List<ScanTerm> terms,
+                final boolean newestFirst,
+                final List<Field> fields
+        ) {
+            this(table, columns, fromMicros, toMicros, terms, newestFirst, fields, false);
+        }
+    }
+
+    /**
+     * A top-level AND term of a scan's filter: output column {@code column} (an index into the scan's fields) compared
+     * by {@code op} with a constant of its type: {@code longValue} for LONG and TIMESTAMP, {@code doubleValue} for
+     * DOUBLE, {@code textValue} for SYMBOL and VARCHAR ({@link Compare#EQ} and {@link Compare#NE} only).
+     */
+    record ScanTerm(int column, Compare op, long longValue, double doubleValue, String textValue) {
+    }
+
+    /**
+     * A table function or a catalog listing: {@code tables}, {@code table_columns} (args: the table),
+     * {@code show_tables}, {@code show_columns} (args: the table), {@code long_sequence} (args: the count, as text),
+     * {@code one_row} (a single row with no column, for a SELECT without FROM).
+     */
+    record Source(String function, List<String> args, List<Field> fields) implements Plan {
+    }
+
+    record Filter(Plan child, Bound predicate) implements Plan {
+        @Override
+        public List<Field> fields() {
+            return child.fields();
+        }
+    }
+
+    record Project(Plan child, List<Bound> exprs, List<Field> fields) implements Plan {
+    }
+
+    /**
+     * Output: the keys, then the aggregates; one row with only aggregates when there are no keys, even with no input.
+     */
+    record Aggregate(Plan child, List<Bound> keys, List<Bound.Agg> aggs, List<Field> fields) implements Plan {
+    }
+
+    /**
+     * {@code SAMPLE BY}: buckets of {@code strideMicros} (or calendar months and years for units {@code M} and
+     * {@code y}) of column {@code timestampColumn}, aligned to calendar (UTC); output the bucket's start, the keys,
+     * then the aggregates; {@code fill} as written, empty for none.
+     */
+    record SampleBy(
+            Plan child,
+            int timestampColumn,
+            long count,
+            String unit,
+            List<Bound> keys,
+            List<Bound.Agg> aggs,
+            List<String> fill,
+            List<Field> fields
+    ) implements Plan {
+    }
+
+    /**
+     * For each distinct value of the partition columns, the row with the largest {@code timestampColumn}. {@code
+     * newestFirst}: the child yields rows in descending timestamp order (a {@link Scan} with {@code newestFirst}, maybe
+     * under a {@link Filter}), so the first row of each key is its latest.
+     */
+    record LatestOn(Plan child, int timestampColumn, int[] partitionColumns, boolean newestFirst) implements Plan {
+        @Override
+        public List<Field> fields() {
+            return child.fields();
+        }
+    }
+
+    record Distinct(Plan child) implements Plan {
+        @Override
+        public List<Field> fields() {
+            return child.fields();
+        }
+    }
+
+    /** Rows ordered by {@code keys}, stable; {@code limit} at least 0: only the first {@code limit} rows are needed. */
+    record Sort(Plan child, List<SortKey> keys, long limit) implements Plan {
+        @Override
+        public List<Field> fields() {
+            return child.fields();
+        }
+    }
+
+    /** Rows {@code [lo, hi)} of the input. Negative bounds count from the end. */
+    record Limit(Plan child, long lo, long hi) implements Plan {
+        @Override
+        public List<Field> fields() {
+            return child.fields();
+        }
+    }
+
+    /** {@code op}: {@code union}, {@code union all}, {@code except}, {@code intersect}; fields are the left's. */
+    record SetOp(String op, Plan left, Plan right) implements Plan {
+        @Override
+        public List<Field> fields() {
+            return left.fields();
+        }
+    }
+
+    /** {@code kind}: {@code inner}, {@code left}, {@code cross}; {@code on} null for cross. */
+    record Join(Plan left, Plan right, String kind, Bound on, List<Field> fields) implements Plan {
+    }
+
+    /** Column indices local to each side of an ASOF join. */
+    record AsOfKey(int left, int right) {
+    }
+
+    /** An ascending timestamp merge, preserving the left side with at most one right match per row. */
+    record AsOfJoin(
+            Plan left,
+            Plan right,
+            int leftTimestamp,
+            int rightTimestamp,
+            List<AsOfKey> keys,
+            long toleranceMicros,
+            List<Field> fields
+    ) implements Plan {
+    }
+
+    /**
+     * {@code json_each}: the child's rows, each once per child of its JSON value {@code array}; output the child's
+     * columns, then {@code pos}, {@code key} and {@code value}. {@code outer} keeps a row without any, those NULL.
+     */
+    record JsonEach(Plan child, Bound array, boolean outer, List<Field> fields) implements Plan {
+    }
+
+    /** The input's columns, then one per window call. */
+    record Window(Plan child, List<Bound.WindowCall> calls, List<Field> fields) implements Plan {
+    }
+
+    /**
+     * {@code EXPLAIN}: one VARCHAR row per line of {@code plan}'s text, the executor's choices included; {@code fields}
+     * is the one column {@code QUERY PLAN}.
+     */
+    record Explain(Plan plan, List<Field> fields) implements Plan {
+    }
+
+    /** A statement that changes the store and returns no rows: DDL and DML. */
+    sealed interface Change extends Plan {
+        @Override
+        default List<Field> fields() {
+            return List.of();
+        }
+    }
+
+    /** DDL: no output rows. */
+    record CreateTable(TableDef def, boolean ifNotExists) implements Change {
+    }
+
+    /** {@code UPDATE}: {@code values[i]} for column {@code columns[i]} where {@code where} holds (null: every row). */
+    record Update(String table, int[] columns, List<Bound> values, Bound where) implements Change {
+    }
+
+    /**
+     * {@code INSERT}: every row of each source, in order, its field {@code i} written to column {@code columns[i]};
+     * each field already has its column's type. A VALUES list is one source per row, over {@code one_row}.
+     */
+    record Insert(String table, int[] columns, List<Plan> sources) implements Change {
+    }
+
+    /** {@code ALTER TABLE ADD COLUMN}: the columns the table lacks, added last in order. */
+    record AddColumns(String table, List<ColumnDef> columns) implements Change {
+    }
+
+    /** {@code ALTER TABLE SET TTL}: {@code ttlMicrosOrMonths} as {@link TableDef#ttlMicrosOrMonths} holds it. */
+    record SetTtl(String table, long ttlMicrosOrMonths) implements Change {
+    }
+
+    /**
+     * Applies against the planned {@code column} definition. A null schema drops it, a pending schema checks new
+     * writes, and VALIDATE reuses the current schema with the pending flag cleared so the commit checks history.
+     */
+    record SetJsonSchema(String table, ColumnDef column, JsonSchema schema, boolean pending) implements Change {
+    }
+
+    /** {@code DROP TABLE}: {@code ifExists} makes an absent table no error; {@code pos} locates the SQL statement. */
+    record DropTable(String table, boolean ifExists, int pos) implements Change {
+
+        /** A DROP constructed directly has no SQL position. */
+        public DropTable(final String table, final boolean ifExists) {
+            this(table, ifExists, -1);
+        }
+    }
+
+    /** {@code TRUNCATE TABLE}: every row dropped in one transaction; the definition stays. */
+    record Truncate(String table) implements Change {
+    }
+
+    /**
+     * Changes a table's partitions in one transaction. An attached drop can cover ranges; membership changes and
+     * detached drops take exact partition starts in {@code fromMicros}.
+     */
+    record DropPartitions(String table, long[] fromMicros, long[] toMicros, PartitionAction action) implements Change {
+
+        public DropPartitions(final String table, final long[] fromMicros, final long[] toMicros) {
+            this(table, fromMicros, toMicros, PartitionAction.DROP);
+        }
+    }
+
+    /** {@code DELETE}: the rows where {@code where} holds (null: every row), removed in one transaction. */
+    record Delete(String table, Bound where) implements Change {
+    }
+
+    /** {@code ALTER TABLE DROP COLUMN}: {@code column} as the table names it, removed in one transaction. */
+    record DropColumn(String table, String column) implements Change {
+    }
+
+    /** {@code ALTER TABLE RENAME COLUMN}: {@code from} as the table names it becomes {@code to}, in one transaction. */
+    record RenameColumn(String table, String from, String to) implements Change {
+    }
+
+    /** {@code BACKUP TO}: every table's committed state copied into {@code folder}, which must not exist. */
+    record Backup(String folder) implements Change {
+    }
+}

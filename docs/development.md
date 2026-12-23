@@ -1,12 +1,13 @@
 # Developing cdb
 
-![A local build makes the runnable jar and a thin jar; a version tag makes a release of the runnable jar and its checksums](images/dev-build.svg)
+![A local build makes the runnable jar and a jar per module; a version tag makes a release of the jars and their checksums](images/dev-build.svg)
 
 ## In one paragraph
 
 This page covers what you need to develop cdb, how to build and release it, and the rules for code and documentation.
-cdb is one Gradle project on JDK 25. For its runtime libraries, see
-[cdb internals §7](modules/cdb.md#7-dependencies-allowed).
+cdb is a Gradle build of three modules on JDK 25: `engine`, `parquet` and `server`, packed into one runnable jar. What
+each holds is in [cdb internals §2](modules/cdb.md#2-what-it-offers), and its runtime libraries in
+[§7](modules/cdb.md#7-dependencies-allowed).
 
 ## 1. Prerequisites
 
@@ -20,16 +21,16 @@ cdb is one Gradle project on JDK 25. For its runtime libraries, see
 
 | Task | What it does |
 |---|---|
-| `./gradlew build` | compiles with `-Xlint:all,-serial -Werror`, runs Checkstyle, the tests and `testPageReuse`, and builds both jars |
-| `./gradlew test` | the test suite |
+| `./gradlew build` | compiles with `-Xlint:all,-serial -Werror`, runs Checkstyle, the tests and `testPageReuse`, and builds the jars |
+| `./gradlew test` | the test suite; `./gradlew :engine:test` runs one module's |
 | `./gradlew testPageReuse` | the page-borrowing operators' tests with `Page`'s assertions off, so lent pages are refilled |
 | `./gradlew check` | Checkstyle, `test` and `testPageReuse` |
 | `./gradlew shadowJar` | the runnable jar, `build/libs/cdb-<version>.jar`, with its runtime libraries bundled |
-| `./gradlew jar` | the runnable jar and `build/libs/cdb-<version>-thin.jar`. The thin jar needs the [runtime libraries](modules/cdb.md#7-dependencies-allowed) on the classpath |
+| `./gradlew assemble` | the runnable jar, and each module's `cdb-<module>-<version>.jar` in `<module>/build/libs/`. The `parquet` jar needs the [runtime libraries](modules/cdb.md#7-dependencies-allowed) on the classpath |
 | `./gradlew serve -Proot=<folder> -Pport=9100 [-PpgPort=8813] [-Pbind=<address>]` | runs `CdbServe` on a folder, without secrets ([cdb §2](cdb.md#2-run-it)) |
 | `./gradlew javadoc` | the API documentation |
 
-Both jars carry `Implementation-Version` in the manifest. `SELECT version()` reads it. A local build uses
+Every jar carries `Implementation-Version` in the manifest. `SELECT version()` reads it. A local build uses
 `0.0.0-SNAPSHOT` unless you pass `-Pversion=<v>`. See the runnable jar in [cdb §2.1](cdb.md#21-get-cdb).
 
 ## 3. CI and release
@@ -37,11 +38,11 @@ Both jars carry `Implementation-Version` in the manifest. `SELECT version()` rea
 | Workflow | When | What |
 |---|---|---|
 | `.github/workflows/ci.yml` | a push to `main`, a pull request | `./gradlew build` on Ubuntu and macOS, Temurin 25; on Ubuntu, job `example` runs the [wind farm example](../examples/analytics/README.md) as written (`smoke.sh`, Docker Compose, Node 22, Grafana), whose first step builds the commit's image from the [Dockerfile](../Dockerfile) |
-| `.github/workflows/release.yml` | a tag `v<version>` | `./gradlew shadowJar -Pversion=<version>`, then a GitHub release with the runnable `cdb-<version>.jar`, its `SHA256SUMS` and the text of `docs/releases/v<version>.md` |
+| `.github/workflows/release.yml` | a tag `v<version>` | `./gradlew assemble -Pversion=<version>`, then a GitHub release with the runnable `cdb-<version>.jar`, its `SHA256SUMS`, the three modules' jars with theirs, `SHA256SUMS.modules`, and the text of `docs/releases/v<version>.md` |
 
 After a failed build, CI prints the seed pairs recorded by `DestructiveHttpTest` and `DestructiveStressTest`.
 To replay a pair, set `CDB_DESTRUCTIVE_SEED0` and `CDB_DESTRUCTIVE_SEED1` to its values and run
-`./gradlew test --tests '*DestructiveHttpTest' --tests '*DestructiveStressTest' --rerun`.
+`./gradlew :server:test --tests '*DestructiveHttpTest' --rerun :engine:test --tests '*DestructiveStressTest' --rerun`.
 When a write fails with `cannot commit`, the error names the table, transaction and cause, and the server log
 includes the exception.
 
@@ -55,7 +56,7 @@ file and run `gh release edit v<version> --notes-file docs/releases/v<version>.m
 
 After a release, add its data root to the compatibility fixtures: append the version to `RELEASES` in
 `tools/compat/make-fixtures.sh` and run `tools/compat/make-fixtures.sh <version>` (it needs `gh` signed in). It writes
-`src/test/resources/compat/<version>/`, which `CompatTest` then opens on every run
+`engine/src/test/resources/compat/<version>/`, which `CompatTest` then opens on every run
 ([cdb §5.5](cdb.md#55-data-roots-from-earlier-releases)).
 
 Run [`tools/backup/smoke.sh`](../tools/backup/smoke.sh) to check backup and restore with the published v1.10.2 jar.
@@ -76,24 +77,38 @@ Java runtime cut by `jlink` to the modules `jdeps` finds in the jar, and Google'
 
 ## 4. The coding standard
 
-cdb follows the [Java Coding Standard v2.0.3](https://github.com/marregui/java-standard/blob/v2.0.3/STANDARD.md).
+cdb follows the [Java Coding Standard v3.0.0](https://github.com/marregui/java-standard/blob/v3.0.0/STANDARD.md).
 
 **The Apply section.**
 
 | Part | cdb |
 |---|---|
-| 1. Version | v2.0.3, JDK 25 |
-| 2. Hot paths | Per-row code, hot by its throughput: the store's ingest, apply and replay loops (`cdb.store`), the executor's kernels and cursors (`cdb.exec`), the server's row encoders and line-protocol parser (`cdb.serve`) |
-| 3. Applied and enforced | G-10.10 (`-Xlint:all -Werror`, `serial` excluded); G-9.5 (`this-escape`); G-10.2, G-10.8's braces and G-10.11 (the standard's Checkstyle configuration in `config/checkstyle/checkstyle.xml`, main and test code); page borrowing (`CdbArchitectureTest`, record 9) |
-| 4. Departures kept on purpose | The store opens and maps its own column files and copies mappings in bulk; the applier, the timed log force and the query pool run platform threads (records 3, 5, 6); G-11.4: most tests draw from one printed seed; G-15.9: the store format is one-way since the write-ahead log (record 2), and an older engine refuses a newer store; G-5.7: `CdbException` carries no error code, so its message is the user-facing error and the contract the tests assert (a fragment, or the whole text in differential tests) |
+| 1. Version | v3.0.0, JDK 25 |
+| 2. Hot paths | Per-row code, hot by its throughput: the store's ingest, apply and replay loops (`internal.store` and its packages), the executor's kernels and cursors (`internal.vector`, `internal.expr`, `internal.agg`, `internal.exec`), the server's row encoders and line-protocol parser (`internal.server`) |
+| 3. Applied | G-10.10 (`-Xlint:all -Werror`, `serial` excluded); G-9.5 (`this-escape`); G-10.2, G-10.8's braces and line limit, G-10.11 and G-16.10's module imports (the standard's Checkstyle configuration in `config/checkstyle/checkstyle.xml`, main and test code); page borrowing, threads and the order of the packages (`CdbArchitectureTest`, `CdbThreadConfinementTest`, `CdbLayersTest`; records 4, 9, 21); every other rule by review |
+| 4. Departures | The store opens and maps its own column files and copies mappings in bulk; the applier, the timed log force and the query pool run platform threads (records 3, 5, 6); G-11.4: most tests draw from one printed seed; G-15.9: the store format is one-way since the write-ahead log (record 2), and an older engine refuses a newer store; G-5.7: `CdbException` carries no error code, so its message is the user-facing error and the contract the tests assert (a fragment, or the whole text in differential tests) |
+| 5. Not applied | None |
 | 6. Project packages | `^dev\.marregui\.cdb\.` |
-| 7. Preview features | None |
-| 8. Doc comments in main code | `/** */` |
-| 9. Nullability annotations | None; `org.jetbrains:annotations` `compileOnly` |
-| 10. Licence header | None |
-| 11. Logging | `System.Logger` (G-6.5) |
-| 12. Test framework | JUnit Jupiter, AssertJ, ArchUnit, Lincheck |
-| 14. Line limit | 120 characters (the default) |
+| 7. Member order | Alphabetical inside a band; related constants and lock fields keep their declaration order |
+| 8. Import order | The standard's |
+| 9. Preview features | None |
+| 10. Doc comments | `/** */` |
+| 11. Nullability | None; `org.jetbrains:annotations` `compileOnly` |
+| 12. Licence header | None |
+| 13. Logging | `System.Logger` (G-6.5) |
+| 14. Metrics | No metrics system: `SHOW WAL`, `wal_apply_stats()` and `SHOW STORAGE` answer the counts and the bounds' usage |
+| 15. Test framework | JUnit Jupiter, AssertJ, ArchUnit, Lincheck |
+| 16. Entry points | `dev.marregui.cdb`, `dev.marregui.cdb.server` |
+| 17. Configuration interface | None: `CdbOptions` and the command line of `CdbServe` |
+| 18. Latency budgets | None |
+| 19. Hang limit | None, as no operation has a budget |
+| 20. Line limit | 120 characters (the default) |
+
+**Where code goes.** A new class goes into the lowest package that has all it needs, and depends only on its own package
+and those below it, in the order of [cdb internals §2](modules/cdb.md#2-what-it-offers). When a lower package needs
+something from a higher one, move the shared part down or pass it in through an interface the lower package owns. A
+class is `public` only when another package uses it. Only what a program may rely on goes into `dev.marregui.cdb` or
+`dev.marregui.cdb.server`.
 
 ## 5. Documentation
 

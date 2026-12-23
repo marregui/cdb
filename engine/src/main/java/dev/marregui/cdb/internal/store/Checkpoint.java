@@ -1,0 +1,164 @@
+package dev.marregui.cdb.internal.store;
+
+import java.io.IOException;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+
+import dev.marregui.cdb.internal.store.files.StoreFiles;
+import dev.marregui.cdb.internal.store.files.TableFiles;
+import dev.marregui.cdb.internal.store.partition.SymbolTable;
+import dev.marregui.cdb.internal.store.partition.Version;
+import dev.marregui.cdb.internal.store.schema.ColumnDef;
+import dev.marregui.cdb.internal.store.schema.TableDef;
+
+/**
+ * A table's checkpoint: makes durable what its commits since the last one wrote unforced, then names their snapshot in
+ * {@code _txn}, so the log can be cut back to its header. In order: the column files of the folders written that the
+ * snapshot names, the entries of those of them created, the symbol dictionaries, {@code _meta} when the definition
+ * changed, the table's folder when it holds new partition folders {@code _meta}'s replace did not force, then
+ * {@code _txn}. Runs under the table's apply lock.
+ */
+final class Checkpoint {
+
+    private static final System.Logger LOG = System.getLogger(Checkpoint.class.getName());
+
+    private Checkpoint() {
+    }
+
+    /**
+     * Checkpoints {@code snapshot}, the table's published one or the one a commit is about to publish. An IOException
+     * escapes only before moving {@code _txn}. A returned IOException means the move succeeded but forcing its
+     * folder failed. Null means the checkpoint is durable. An
+     * unchecked failure after the move poisons the table and keeps the new snapshot's folders pinned for recovery.
+     */
+    static IOException run(final Store store, final TableState state, final TableState.Snapshot snapshot)
+            throws IOException {
+        return run(store, state, snapshot, false);
+    }
+
+    /**
+     * Checkpoints the replayed snapshot before admitting readers or writers. Also throws if the durable checkpoint's
+     * WAL cannot be reset. A returned IOException still means the checkpoint rename has not been forced.
+     */
+    static IOException recover(final Store store, final TableState state, final TableState.Snapshot snapshot)
+            throws IOException {
+        return run(store, state, snapshot, true);
+    }
+
+    private static IOException run(
+            final Store store,
+            final TableState state,
+            final TableState.Snapshot snapshot,
+            final boolean recovering
+    ) throws IOException {
+        for (final String folder : state.written()) {
+            if (TableState.names(snapshot, folder)) {
+                try (final DirectoryStream<Path> files = Files.newDirectoryStream(state.dir.resolve(folder))) {
+                    for (final Path file : files) {
+                        StoreFiles.force(file);
+                    }
+                }
+            }
+        }
+        boolean entries = false;
+        for (final String folder : state.created()) {
+            if (TableState.names(snapshot, folder)) {
+                StoreFiles.forceFolder(state.dir.resolve(folder));
+                entries = true;
+            }
+        }
+        final TableDef def = snapshot.def();
+        final List<ColumnDef> columns = def.columns();
+        final long[] symbolBytes = new long[columns.size()];
+        for (int c = 0; c < columns.size(); c++) {
+            final SymbolTable symbols = state.symbols().get(c);
+            if (symbols == null) {
+                symbolBytes[c] = -1L;
+            } else {
+                // a dictionary's first sync creates its file, an entry of the table folder like a new partition's; a
+                // first sync that failed leaves the file there, its entry not yet durable
+                entries |= symbols.size() > 0 && !symbols.nameDurable();
+                symbols.sync();
+                symbolBytes[c] = symbols.syncedBytes();
+            }
+        }
+        if (!def.equals(state.checkpointed().def())) {
+            final Path meta = state.dir.resolve(TableFiles.META);
+            // a _txn naming columns that a lost _meta rename leaves out would not open
+            final IOException failedForce = StoreFiles.replaceText(meta, TableFiles.encodeMeta(def));
+            if (failedForce != null) {
+                throw failedForce;
+            }
+            // that folder force made the new entries durable with _meta
+            entries = false;
+        }
+        if (entries) {
+            // unforced entries of one folder persist in any order: a _txn naming a folder whose entry a power cut
+            // lost would not open
+            StoreFiles.forceFolder(state.dir);
+        }
+        // every synced dictionary's name is durable now: forced above or with _meta, else durable already
+        for (final SymbolTable symbols : state.symbols()) {
+            if (symbols != null) {
+                symbols.folderForced();
+            }
+        }
+        final List<TableFiles.Entry> partitions = new ArrayList<>(
+                snapshot.partitions().size() + snapshot.detached().size());
+        for (final Version v : snapshot.partitions()) {
+            partitions.add(new TableFiles.Entry(v.folder, v.rowCount(), v.fileColumns));
+        }
+        for (final Version v : snapshot.detached()) {
+            partitions.add(v.isParquet()
+                    ? new TableFiles.Entry(v.folder, v.rowCount(), v.fileColumns, true, true, v.minTimestamp(),
+                            v.maxTimestamp())
+                    : new TableFiles.Entry(v.folder, v.rowCount(), v.fileColumns, true));
+        }
+        store.beforeTxnReplace.run();
+        final Path txnFile = state.dir.resolve(TableFiles.TXN);
+        final Path tmp = StoreFiles.moveText(txnFile, TableFiles.encodeTxn(new TableFiles.Txn(
+                snapshot.txn(), partitions, columns.size(), def.ttlMicrosOrMonths(), symbolBytes)));
+        state.recordCheckpointMove(snapshot);
+        try {
+            return finish(state, snapshot, tmp, txnFile, recovering);
+        } catch (final RuntimeException | Error e) {
+            state.poison();
+            throw e;
+        }
+    }
+
+    private static IOException finish(
+            final TableState state,
+            final TableState.Snapshot snapshot,
+            final Path tmp,
+            final Path txnFile,
+            final boolean recovering
+    ) throws IOException {
+        final IOException failure = StoreFiles.forceReplacement(tmp, txnFile);
+        if (failure != null) {
+            state.recordInDoubt(snapshot);
+            return failure;
+        }
+        state.recordCheckpoint(snapshot);
+        state.written().clear();
+        state.created().clear();
+        state.countCheckpoint(snapshot.txn());
+        try {
+            // a commit logged after the snapshot keeps the log until a checkpoint with none after it
+            state.wal.resetThrough(snapshot.txn());
+        } catch (final IOException e) {
+            if (recovering) {
+                throw e;
+            }
+            // the records left are at or before _txn's transaction, which a scan skips; the next checkpoint cuts them
+            LOG.log(System.Logger.Level.WARNING, "cannot reset log after checkpoint [table=" + snapshot.def().name()
+                    + ", txn=" + snapshot.txn() + ']', e);
+        }
+        LOG.log(System.Logger.Level.DEBUG, "checkpointed table [table=" + snapshot.def().name() + ", txn="
+                + snapshot.txn() + ", partitions=" + (snapshot.partitions().size() + snapshot.detached().size()) + ']');
+        return null;
+    }
+}
