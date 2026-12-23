@@ -593,7 +593,8 @@ distinct aggregate call to fill each differently, in the order the calls first a
 
 For an aggregate that answers a timestamp, such as `max(ts)`, a constant counts the aggregate's unit since 1970:
 microseconds, or nanoseconds for `TIMESTAMP_NS`. A fraction is truncated toward zero, so `FILL(1.5)` gives 1, as it
-does for `TIMESTAMP`. A value outside the type is clamped to its nearest valid instant, never to `NULL`.
+does for `TIMESTAMP`. A value outside the type is clamped to its nearest valid instant, never to `NULL`. For a `LONG` aggregate a
+constant outside the type is refused.
 
 Without `SAMPLE BY`, a function does the same job: `GROUP BY timestamp_floor('d', ts)`.
 

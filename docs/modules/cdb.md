@@ -1,13 +1,13 @@
 # cdb internals
 
-![cdb's internals: the clients, the three doors of serve, the Cdb facade, the engine's packages and the store](../images/mod-cdb-map.svg)
+![cdb's internals: the clients, the three doors of the server, the Cdb facade, the engine's packages and the store](../images/mod-cdb-map.svg)
 
 ## In one paragraph
 
 cdb is a database of tables of timestamped rows, stored by column, one folder per time slice. It speaks SQL, answers
 over HTTP and the PostgreSQL wire, and its published jar needs only a JDK to run. This page is for you if you change
 the engine: its packages, the path of a query, the path of a commit, the files, the threads, the dependencies and
-the tests. The engine is one Gradle project, with package `dev.marregui.cdb` under `src/main/java/dev/marregui/cdb/`.
+the tests.
 To use cdb, read
 [cdb](../cdb.md) and the [SQL guide](../cdb-sql.md). Why cdb exists:
 [ADR 0001](../adr/0001-cdb-comandos-own-database.md).
@@ -33,8 +33,7 @@ A detached partition keeps its version folder, and `_txn` names it in an `@detac
 kept as Parquet is named in an `@parquet=` entry instead, with its row count, its column count and its smallest and
 largest timestamps in the designated column's unit. A Parquet `TIMESTAMP_NS` column is `INT64` with logical type
 `TIMESTAMP(NANOS)`. Partition boundaries and folder names use microseconds. Cdb reads the earlier partition
-records. An engine without Parquet support refuses an
-`@parquet=` entry before
+records. A cdb release from before Parquet partitions refuses an `@parquet=` entry before
 cleaning up that table's files. For opening a store on an older release, see [cdb §5.5](../cdb.md#55-data-roots-from-earlier-releases).
 
 Numbers in the native column files are little-endian. `PartitionBy` offers `NONE`, `HOUR`, `DAY`, `WEEK`, `MONTH`
@@ -53,13 +52,13 @@ holds at most 1,000 tables, a table at most 1,024 columns, a name at most 127 ch
 
 ## 2. What it offers
 
-`Cdb` is the entry point of a program that runs cdb in its own process. The root package `dev.marregui.cdb` has six
-more public types: `CdbResult`, `CdbAppender`, `CdbType`, `CdbCancel`, `CdbException` and `CdbServe`, the server's
-`main`.
+`Cdb` is the entry point of a program that runs cdb in its own process. The root package `dev.marregui.cdb` holds
+its other public types: `CdbOptions`, `CdbResult`, `CdbAppender`, `CdbType`, `CdbCancel`, `CdbException`,
+`CommitInDoubtException` and `Timestamps`.
 
 | Call | Does |
 |---|---|
-| `Cdb.open(root)`, `Cdb.open(root, StoreOptions)` | Opens the store in a folder, creating it when missing, and replays its logs. |
+| `Cdb.open(root)`, `Cdb.open(root, CdbOptions)` | Opens the store in a folder, creating it when missing, and replays its logs. |
 | `run(sql)`, `run(sql, maxRows)`, `run(sql, offset, maxRows, cancel)` | Runs one statement and returns a `CdbResult`. |
 | `run(sql, maxRows, maxLagMillis)`, `run(sql, maxRows, maxLagMillis, cancel)` | The same, reading rows at most that many milliseconds old. |
 | `readMaxLagMillis(millis)` | The read lag of a call that names none; 0 by default. |
@@ -69,18 +68,46 @@ more public types: `CdbResult`, `CdbAppender`, `CdbType`, `CdbCancel`, `CdbExcep
 
 `Cdb` is thread-safe: any number of queries at once, one writer per table.
 
+**Modules.** The repository builds three modules and packs them into the runnable jar:
+
+| Module | Jar | Holds | Needs at run time |
+|---|---|---|---|
+| `engine` | `cdb-engine-<version>.jar`, about 1 MB | the database and its Java API | the JDK |
+| `parquet` | `cdb-parquet-<version>.jar` | partitions kept as Parquet files | `engine`, Apache Parquet Java, Hadoop's client |
+| `server` | `cdb-server-<version>.jar` | HTTP, the line protocol, the PostgreSQL wire, `CdbServe` | `engine`; `parquet` for roots with Parquet partitions |
+
+The store finds `parquet` as a service (`ParquetFormats`). Without it, a statement that writes or reads a Parquet
+partition is refused and changes nothing, and everything else works. A `BACKUP` of a table with a Parquet partition is
+refused too, once it comes to that table, and its unfinished copy is removed.
+
+**Packages.** A program may use the two public packages. Everything under `dev.marregui.cdb.internal` can change in any
+release. The packages are listed from the bottom up: a class uses only its own package and the ones above it in this
+table, and `CdbLayersTest` checks it.
+
 | Package | Role | Main classes |
 |---|---|---|
-| `dev.marregui.cdb` | The facade and the server's entry point | `Cdb`, `CdbAppender`, `CdbResult`, `CdbType`, `CdbCancel`, `CdbException`, `CdbServe` |
-| `sql` | Text to a syntax tree | `Lexer`, `Parser`, `Ast` |
-| `plan` | Names, types and the shape of the work | `Planner`, `SelectPlanner`, `Binder`, `EachQueryBinder`, `Bound`, `Plan`, `Ddl`, `Signatures`, `Pruning`, `ScanTerms`, `Pushdown`, `ColumnUse`, `Times`, `PlanText` |
-| `exec` | Operators over pages of rows, and the runners of statements that change data | `Executor`, `Cursor`, `Page`, `Vector`, `ScanCursor`, `FilterCursor`, `GroupByCursor`, `SampleByCursor`, `LatestOnCursor`, `SortCursor`, `LateReadCursor`, `JoinCursor`, `AsOfJoinCursor`, `JsonEachCursor`, `EachRows`, `WindowCursor`, `ExchangeCursor`, `QueryPool`, `Frames`; `InsertRunner`, `UpdateRunner`, `DeleteRunner`, `AlterRunner`, `ColumnRunner`, `DropRunner`, `BackupRunner` |
-| `exec.agg` | Aggregate functions | `Accumulator`, `Aggregates`, `VarianceAccumulator` and other implementations |
-| `exec.expr` | Expressions and functions | `Arithmetic`, `Comparison`, `Logic`, `Cast`, `InSet`, `Like`, `TimeFns`, `DateFormat`, `TextFns`, `JsonFns`, `GeneratorFns`, `Functions`, `ScalarFunctions` |
-| `json` | Checks and predicates over UTF-8 JSON | `Json`, `JsonPath`, `JsonSchema`, `JsonPredicate`, `JsonOperand`, `JsonEvaluator`, `JsonValue`, `JsonNumber`, `JsonEquality`, `JsonContainment`, `JsonEdit`, `JsonChildren`, `TextPattern` |
-| `store` | Files, log, snapshots | `Store`, `TableState`, `Wal`, `Applier`, `ApplySchedule`, `LogForcer`, `DefaultWriter`, `IlpAppender`, `RowBlock`, `BlockArenas`, `Dedup`, `PartitionRewrite`, `Version`, `PartitionReader`, `Mappings`, `SymbolTable`, `ZoneMap`, `Retention`, `ParquetPartition`, `ParquetPartitionCodec`, `ParquetInflate`, `StorageBudget` |
-| `catalog` | Table, column, partition, write-ahead log and storage listings | `Catalog`, `Listings` (`tables()`, `SHOW COLUMNS`, `show_wal()`, `SHOW STORAGE`) |
-| `serve` | The network listeners: the three doors | `CdbServer`, `PgServer`, `PgSession`, `PgSql`, `IlpParser`, `CommitQueue`, `JsonWriter`, `Access`, `Role`, `Secrets`, `Limits` |
+| `dev.marregui.cdb` | Public. The API's values, which every package uses, and `Timestamps` | `CdbType`, `CdbException`, `CommitInDoubtException`, `CdbCancel`, `CdbAppender`, `CdbOptions` |
+| `internal.json` | Checks and predicates over UTF-8 JSON | `Json`, `JsonPath`, `JsonSchema`, `JsonPredicate`, `JsonOperand`, `JsonEvaluator`, `JsonValue`, `JsonNumber`, `JsonEquality`, `JsonContainment`, `JsonEdit`, `JsonChildren`, `TextPattern` |
+| `internal.vector` | A page of rows, by column | `Vector`, `Page`, `Field`, `Cursor`, `TextColumn`, `SymbolDictionary` |
+| `internal.store.schema` | A table's definition | `TableDef`, `ColumnDef`, `PartitionBy` |
+| `internal.store.files` | The files' formats, writes and forces | `TableFiles`, `StoreFiles`, `StoreDiagnostics` |
+| `internal.store.wal` | The log and the rows it holds until they are applied | `Wal`, `RowBlock`, `BlockArenas` |
+| `internal.store.partition` | One partition: reading it, rewriting it, keeping it as Parquet | `Version`, `PartitionReader`, `PartitionRewrite`, `Dedup`, `Mappings`, `SymbolTable`, `ZoneMap`, `Retention`, `ParquetFormat`, `ParquetInflate` |
+| `internal.parquet` | The Parquet file of a detached partition (module `parquet`) | `ParquetPartitionCodec` |
+| `internal.store` | Snapshots, commits and the threads behind them, which share the locks of section 5 | `Store`, `TableState`, `DefaultWriter`, `Applier`, `ApplySchedule`, `Checkpoint`, `LogForcer`, `IlpAppender`, `StorageBudget` |
+| `internal.sql` | Text to a syntax tree | `Lexer`, `Parser`, `Ast` |
+| `internal.plan` | The plan tree | `Plan`, `Bound`, `ColumnUse`, `PlanText` |
+| `internal.expr` | Expressions and functions, with their type rules | `Functions`, `ScalarFunctions`, `Signatures`, `Arithmetic`, `Comparison`, `Logic`, `Cast`, `InSet`, `Like`, `TimeFns`, `DateFormat`, `TextFns`, `JsonFns`, `GeneratorFns` |
+| `internal.agg` | Aggregate functions | `Accumulator`, `Aggregates`, `VarianceAccumulator` and other implementations |
+| `internal.exec.pool` | The threads of parallel queries | `QueryPool`, `QueryContext` |
+| `internal.catalog` | Table, column, partition, write-ahead log and storage listings | `Catalog`, `Listings` (`tables()`, `SHOW COLUMNS`, `show_wal()`, `SHOW STORAGE`) |
+| `internal.planner` | A syntax tree to a plan: names, types and the shape of the work | `Planner`, `SelectPlanner`, `Binder`, `EachQueryBinder`, `Ddl`, `Pruning`, `ScanTerms`, `Pushdown`, `Times` |
+| `internal.exec` | Operators over pages of rows, and the runners of statements that change data | `Executor`, `ScanCursor`, `FilterCursor`, `GroupByCursor`, `SampleByCursor`, `LatestOnCursor`, `SortCursor`, `LateReadCursor`, `JoinCursor`, `AsOfJoinCursor`, `JsonEachCursor`, `EachRows`, `WindowCursor`, `ExchangeCursor`, `Frames`; `InsertRunner`, `UpdateRunner`, `DeleteRunner`, `AlterRunner`, `ColumnRunner`, `DropRunner`, `BackupRunner` |
+| `dev.marregui.cdb` | Public. The API's entry points | `Cdb`, `CdbResult` |
+| `internal.server.wire` | What both listeners share: SQL text with parameters, values as text and binary, limits, access | `PgSql`, `PgTypes`, `PgOutput`, `JsonWriter`, `QueryBody`, `Limits`, `Access`, `Role` |
+| `internal.server.ingest` | Rows from a request to a commit | `IlpParser`, `JsonLines`, `CommitQueue` |
+| `dev.marregui.cdb.server` | Public. The listeners (module `server`) | `CdbServer`, `PgServer`, `Secrets`, `Tls` |
+| `dev.marregui.cdb` | The server's `main` (module `server`); its name is the one every start command uses | `CdbServe` |
 
 `CdbType` has eight types: `BOOLEAN`, `LONG`, `DOUBLE`, `TIMESTAMP`, `SYMBOL`, `VARCHAR`, `JSON` and
 `TIMESTAMP_NS`. Each type has a reserved NULL value. Both timestamp types reserve the smallest signed long.
@@ -175,7 +202,7 @@ Before either path, a commit that adds or rewrites rows passes `StorageBudget` (
 system's free space must hold the bytes its values take on disk (`diskBytes`), twice for a logged commit; the
 committed partitions its apply writes anew (`rewriteBytes`, by `appendable`, the rule `writePartitions` uses, with the
 columns a partition lacks written NULL); the bytes the queued commits' applies will write
-(`TableState.Queued.diskBytes`); and a 64 MiB reserve. With a storage limit (`StoreOptions.storageLimitBytes`), the
+(`TableState.Queued.diskBytes`); and a 64 MiB reserve. With a storage limit (`CdbOptions.storageLimitBytes`), the
 root's measured bytes plus the queued bytes plus the commit must fit. An `UPDATE` passes it once at its commit, for
 the columns it writes in all its partitions (by its new values when the table has no partitions); a commit that
 truncates or drops partitions and appends rows passes it by those rows, unless it is a `DELETE`
@@ -294,7 +321,7 @@ each version no read used for 60 s, so a version's files are released 60 to 70 s
 ## 6. The server
 
 `CdbServe` runs the engine as a process of its own: `java --enable-native-access=ALL-UNNAMED -cp cdb-<version>.jar
-dev.marregui.cdb.CdbServe <root> <port>` (the flag keeps JDK 25 from warning when the bundled Hadoop code loads), or `./gradlew serve -Proot=<folder>` from the repository. It opens two listeners from `serve`, the three
+dev.marregui.cdb.CdbServe <root> <port>` (the flag keeps JDK 25 from warning when the bundled Hadoop code loads), or `./gradlew serve -Proot=<folder>` from the repository. It opens two listeners, the three
 doors:
 
 | Listener | Speaks |
@@ -320,17 +347,17 @@ layout are in [cdb](../cdb.md). The reasons are in [ADR 0012](../adr/0012-cdb-de
   versions are in `gradle/libs.versions.toml` and the reasons in
   [ADR 0015](../adr/0015-cdb-detached-parquet.md).
 - The published `cdb-<version>.jar` carries these libraries inside it, with the Parquet, Hadoop and SLF4J packages
-  moved under `dev.marregui.cdb.internal`, so they do not meet an embedder's own copies. The jar is about 61 MB,
+  moved under `dev.marregui.cdb.internal.shaded`, so they do not meet an embedder's own copies. The jar is about 61 MB,
   42 MB of it Hadoop, against about 1 MB for cdb's own classes. Some libraries they bring keep their package names: Commons
   Logging, Commons Pool, aircompressor, JTS, `javax.annotation`, and the copies of Jackson, fastutil, Thrift and
   OpenHFT that Parquet itself ships under `shaded.parquet`. The jar registers no JVM-wide service providers (StAX,
   name service) for them.
-  `cdb-<version>-thin.jar` holds cdb's classes alone and needs the libraries on the classpath
-  ([development §2](../development.md#2-gradle-tasks)).
+  A program that takes the module jars instead brings `parquet`'s libraries itself, or leaves `parquet` out.
 - At compile time it adds JetBrains `annotations` (`compileOnly`), which never reach the jar.
 - The tests add JUnit 6, AssertJ, ArchUnit, Lincheck and the PostgreSQL JDBC driver, the client the wire tests
   connect with. The versions are in `gradle/libs.versions.toml`.
-- A program that embeds cdb depends on the jar and calls `Cdb`; anything else reaches cdb over a door of `serve`.
+- A program that embeds cdb depends on the runnable jar, or on `cdb-engine` alone, and calls `Cdb`; anything else
+  reaches cdb over a door of the server.
   comando is one such embedder; the rule of which of its classes may call cdb lives in
   [comando's docs](https://github.com/marregui/comando/blob/main/docs/modules/db.md).
 
@@ -338,7 +365,7 @@ layout are in [cdb](../cdb.md). The reasons are in [ADR 0012](../adr/0012-cdb-de
 
 | Command | Runs |
 |---|---|
-| `./gradlew test` | Every test class. |
+| `./gradlew test` | Every test class of the three modules, and the rules between them. |
 | `./gradlew testPageReuse` | The page-borrowing operators' tests again with `Page`'s assertions off, so lent pages are refilled. |
 | `./gradlew check` | `test`, `testPageReuse` and Checkstyle. |
 
@@ -353,7 +380,7 @@ lists every one, `CDB_<NAME>_SEED` for most.
 | `StoreApplyEquivalenceTest` | Applying in batches equals applying one commit at a time. | `CDB_APPLY_SEED` |
 | `ColumnShareTest` | `UPDATE`, `DELETE`, `DROP COLUMN` and `RENAME COLUMN` rewrite only the partitions and columns they change; the rest keep their files (same inode), the rows match a table written directly, and a held reader keeps its rows. | |
 | `ColumnChangePowerCutTest` | Column changes, an `UPDATE` in place, an append after it and a `DELETE` survive a power cut at every point of a simulated disk that models hard links. | `CDB_POWERCUT_SEED` |
-| `CompatTest` | Every data root written by an earlier release, kept under `src/test/resources/compat/`, opens, reads back, takes writes and reopens ([cdb §5.5](../cdb.md#55-data-roots-from-earlier-releases)). | |
+| `CompatTest` | Every data root written by an earlier release, kept under `engine/src/test/resources/compat/`, opens, reads back, takes writes and reopens ([cdb §5.5](../cdb.md#55-data-roots-from-earlier-releases)). | |
 | `StoreLincheckTest` | Appends, `DELETE`, `TRUNCATE`, `DROP PARTITION`, `DROP TABLE`, `DROP COLUMN`, `RENAME COLUMN` and `count()` are linearizable (Lincheck). | |
 | `ParallelEquivalenceTest` | Pools of 0, 1, 3 and 11 workers give the same answers. | `CDB_PARALLEL_SEED0`, `CDB_PARALLEL_SEED1` |
 | `AnswerDigestTest` | Answers pinned by SHA-256 on pools of 1, 2 and 11 workers. | |
@@ -362,10 +389,13 @@ lists every one, `CDB_<NAME>_SEED` for most.
 | `TutorialFunctionsTest` | The tutorial's data generators and the `L` suffix on integer literals. | |
 | `VarianceTest` | Sample and population statistics, nulls, extreme values and merges across partitions. | |
 | `CorpusParseTest` | A corpus of query shapes parses; skipped unless `CDB_CORPUS` names the corpus. | |
+| `CdbLayersTest` | A class uses only its own package and those below it, and the public packages' signatures name no internal type. | |
 | `CdbArchitectureTest` | Only the nine operators of section 3 call `Cursor.borrow()`. | |
 | `CdbThreadConfinementTest` | Only the six owners of section 5 create threads. | |
 
-Each package has its own suites beside these: one per cursor in `exec`, the parser in `sql`, the planner in `plan`.
+Each package has its own suites beside these: one per cursor in `internal.exec`, the parser in `internal.sql`, the
+planner in `internal.planner`. Helpers that two modules' tests share are the engine's test fixtures
+(`engine/src/testFixtures`).
 
 ## Where next
 

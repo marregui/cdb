@@ -1,7 +1,7 @@
 # the image builds from the sources and the Gradle wrapper; local builds, IDE files and the docs stay out
 .git/
 .gradle/
-build/
+**/build
 bin/
 examples/
 docs/

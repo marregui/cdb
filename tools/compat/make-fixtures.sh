@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Writes the storage-compatibility fixtures CompatTest opens: for each cdb release, downloads its jar from GitHub,
 # checks it against the release's SHA256SUMS, writes a data root with that jar (tools/compat/fixture.jsh), and copies
-# the closed root and its EXPECTED file to src/test/resources/compat/<version>/.
+# the closed root and its EXPECTED file to engine/src/test/resources/compat/<version>/.
 #
 # Usage: tools/compat/make-fixtures.sh [version ...]   (no version: every release below)
 # Needs gh (signed in), jshell 25 and shasum. CDB_COMPAT_SCRATCH names the download and work folder
@@ -16,7 +16,7 @@ MAX_KB=2048
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 scratch="${CDB_COMPAT_SCRATCH:-$repo/build/compat-fixtures}"
-resources="$repo/src/test/resources/compat"
+resources="$repo/engine/src/test/resources/compat"
 script="$repo/tools/compat/fixture.jsh"
 
 # true when version $1 is at least version $2 (both major.minor.patch)

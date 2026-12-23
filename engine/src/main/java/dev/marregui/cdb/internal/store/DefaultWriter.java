@@ -1,0 +1,2265 @@
+package dev.marregui.cdb.internal.store;
+
+import java.io.IOException;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+
+import org.jetbrains.annotations.TestOnly;
+
+import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.CommitInDoubtException;
+import dev.marregui.cdb.internal.json.Json;
+import dev.marregui.cdb.internal.json.JsonSchema;
+import dev.marregui.cdb.internal.store.files.Growth;
+import dev.marregui.cdb.internal.store.files.StoreDiagnostics;
+import dev.marregui.cdb.internal.store.files.StoreFiles;
+import dev.marregui.cdb.internal.store.files.TableFiles;
+import dev.marregui.cdb.internal.store.partition.Dedup;
+import dev.marregui.cdb.internal.store.partition.ParquetFormat;
+import dev.marregui.cdb.internal.store.partition.ParquetFormats;
+import dev.marregui.cdb.internal.store.partition.ParquetInflate;
+import dev.marregui.cdb.internal.store.partition.ParquetPartition;
+import dev.marregui.cdb.internal.store.partition.PartitionRewrite;
+import dev.marregui.cdb.internal.store.partition.Retention;
+import dev.marregui.cdb.internal.store.partition.SymbolTable;
+import dev.marregui.cdb.internal.store.partition.Version;
+import dev.marregui.cdb.internal.store.schema.ColumnDef;
+import dev.marregui.cdb.internal.store.schema.PartitionAction;
+import dev.marregui.cdb.internal.store.schema.PartitionBy;
+import dev.marregui.cdb.internal.store.schema.TableDef;
+import dev.marregui.cdb.internal.store.wal.RowBlock;
+import dev.marregui.cdb.internal.store.wal.Wal;
+import dev.marregui.cdb.internal.vector.Vector;
+
+/**
+ * The writer of one table. Pending rows are held by column in a {@link RowBlock}. A commit appends them to the table's
+ * log and forces it, queues them and is answered: the store's {@link Applier} later writes many queued commits at once
+ * into the column files and publishes them. In a store with a {@link LogForcer} the record is written unforced and
+ * the commit answered before its force, which {@link #ticket()} waits for. A bulk commit, a definition change or a
+ * truncate is direct instead: the queue is applied first, then the commit is written and named by a
+ * {@link Checkpoint}, as every commit was before the log. Writing a batch (the applier's writer, in replay mode, also
+ * the recovery's) orders and deduplicates the rows of each partition they fall in, then appends them in place to the
+ * partition's column files when they all come after its committed rows, else rewrites the partition as a new version
+ * folder (its committed rows merged with the new, streamed by {@link PartitionRewrite} in memory bounded whatever the
+ * partition's size), all unforced, its symbols interned in memory. A failed commit deletes the folders it wrote. A
+ * crash leaves the last checkpoint and the log: the store's next open cuts the bytes appended past the committed ends,
+ * deletes the orphan folders and replays the log.
+ */
+final class DefaultWriter implements TableWriter {
+
+    private static final VarHandle BYTE_WORD =
+            MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.nativeOrder());
+    private static final long BYTE_ONES = 0x0101_0101_0101_0101L;
+    private static final long BYTE_HIGH_BITS = 0x8080_8080_8080_8080L;
+    private static final long BYTE_BIT_SIX = 0x4040_4040_4040_4040L;
+    private static final long QUESTION_MARKS = '?' * BYTE_ONES;
+    private static final System.Logger LOG = System.getLogger(DefaultWriter.class.getName());
+    private static final int INITIAL_ROWS = 1024;
+    private static final long[] NO_DETACHED_STARTS = new long[0];
+
+    private final Store store;
+    private final TableState state;
+    // the applier's and the recovery's writer: writes and publishes logged commits, never logs nor checkpoints, holds
+    // no lease
+    private final boolean replay;
+    private long[] detachedStarts;
+    // replay mode: the transaction the next commit publishes as
+    private long replayTxn;
+    private TableDef def;
+    private TableDef committedDef;
+    private RowBlock pending;
+    private int capacity;
+    private boolean truncated;
+    // the truncate or the partition drops since the last commit, and the rows after them, are a DELETE
+    private boolean deleting;
+    // the ranges of the partition drops since the last commit, as from and to pairs: drops[0..dropCount)
+    private long[] drops = new long[4];
+    private int dropCount;
+    private boolean inRow;
+    // a column drop or rename since the last commit: for each column of def, its index in committedDef; else null
+    private int[] sources;
+    // the column replacements since the last commit, in call order; each owns its rows until the commit or a discard
+    private final List<Replacement> replacements = new ArrayList<>();
+    // column to scan after draining the WAL, or -1 when no schema needs validation
+    private int schemaCheck = -1;
+    private boolean closed;
+    // the durability of the last answered commit: a logged commit's under the timed force, else done
+    private ForceTicket ticket = ForceTicket.DONE;
+
+    DefaultWriter(final Store store, final TableState state) {
+        this(store, state, false);
+    }
+
+    DefaultWriter(final Store store, final TableState state, final boolean replay) {
+        this.store = store;
+        this.state = state;
+        this.replay = replay;
+        final TableState.Snapshot snapshot = state.current();
+        this.detachedStarts = partitionStarts(snapshot.detached());
+        this.committedDef = snapshot.def();
+        this.def = committedDef;
+        this.pending = new RowBlock(def.name(), def.columns(), INITIAL_ROWS);
+        this.capacity = INITIAL_ROWS;
+    }
+
+    /** The rows not yet committed; a test closes them to fail the encoding of their log record. */
+    @TestOnly
+    RowBlock pending() {
+        return pending;
+    }
+
+    @Override
+    public TableDef def() {
+        return def;
+    }
+
+    @Override
+    public int addColumn(final ColumnDef column) {
+        checkOpen();
+        if (sources != null) {
+            throw new CdbException("refuse second definition change in one transaction [table=" + def.name()
+                    + ", column=" + column.name() + ']', -1);
+        }
+        TableFiles.checkName(column.name(), "column");
+        if (column.name().length() > TableDef.MAX_NAME_LENGTH) {
+            throw new CdbException("cannot add column: name too long [table=" + def.name() + ", column="
+                    + column.name() + ", length=" + column.name().length() + ", limit=" + TableDef.MAX_NAME_LENGTH
+                            + ']',
+                    -1);
+        }
+        if (def.columns().size() >= TableDef.MAX_COLUMNS) {
+            throw new CdbException("cannot add column: too many columns [table=" + def.name() + ", column="
+                    + column.name() + ", limit=" + TableDef.MAX_COLUMNS + ']', -1);
+        }
+        if (def.columnIndex(column.name()) >= 0) {
+            throw new CdbException("refuse duplicate column [table=" + def.name() + ", column=" + column.name() + ']',
+                    -1);
+        }
+        def = def.withColumn(column);
+        replacePending(capacity);
+        final int c = def.columns().size() - 1;
+        fillNull(pending, c, 0, inRow ? pending.size + 1 : pending.size);
+        // the applier reads the dictionaries of the columns before it
+        state.applyLock.lock();
+        try {
+            state.addSymbols(column);
+        } finally {
+            state.applyLock.unlock();
+        }
+        return c;
+    }
+
+    @Override
+    public void setTtl(final long ttlMicrosOrMonths) {
+        checkOpen();
+        def = def.withTtlMicrosOrMonths(ttlMicrosOrMonths);
+    }
+
+    /**
+     * Refused with rows pending, after another column change in the transaction, for the designated timestamp, a dedup
+     * key or the last column. The commit writes no rows: each partition gets a version of the kept columns' files,
+     * shared, unless the caller truncates and appends every row again.
+     */
+    @Override
+    public void dropColumn(final String name) {
+        final int c = changeable(name);
+        final String column = def.columns().get(c).name();
+        if (c == def.timestampIndex()) {
+            throw new CdbException("cannot drop the designated timestamp [table=" + def.name() + ", column=" + column
+                    + ']', -1);
+        }
+        for (final String key : def.dedupKeys()) {
+            if (key.equalsIgnoreCase(column)) {
+                throw new CdbException("cannot drop a dedup key [table=" + def.name() + ", column=" + column + ']',
+                        -1);
+            }
+        }
+        if (def.columns().size() == 1) {
+            throw new CdbException("cannot drop the last column [table=" + def.name() + ", column=" + column + ']',
+                    -1);
+        }
+        final int[] from = new int[def.columns().size() - 1];
+        for (int n = 0; n < from.length; n++) {
+            from[n] = n < c ? n : n + 1;
+        }
+        changeColumns(def.withoutColumn(c), from);
+    }
+
+    /**
+     * Refused with rows pending, after another column change in the transaction, or for a name {@code to} another
+     * column has in any case, the column's own included. The commit writes no rows: each partition gets a version of
+     * the same files under the new name, shared, a SYMBOL column's dictionary copied under its new name with its keys;
+     * unless the caller truncates and appends every row again, the values interned anew in an empty dictionary.
+     */
+    @Override
+    public void renameColumn(final String from, final String to) {
+        final int c = changeable(from);
+        TableFiles.checkName(to, "column");
+        if (to.length() > TableDef.MAX_NAME_LENGTH) {
+            throw new CdbException("cannot rename column: name too long [table=" + def.name() + ", column=" + from
+                    + ", length=" + to.length() + ", limit=" + TableDef.MAX_NAME_LENGTH + ']', -1);
+        }
+        if (def.columnIndex(to) >= 0) {
+            throw new CdbException("cannot rename to an existing column [table=" + def.name() + ", column=" + from
+                    + ", to=" + to + ']', -1);
+        }
+        changeColumns(def.withColumnRenamed(c, to), sameSources());
+    }
+
+    @Override
+    public void setJsonSchema(final String name, final JsonSchema schema, final boolean pending) {
+        final int c = changeable(name);
+        final ColumnDef column = def.columns().get(c);
+        if (column.type() != CdbType.JSON) {
+            throw new CdbException("cannot change schema of a column other than JSON [table=" + def.name()
+                    + ", column=" + name + ']', -1);
+        }
+        final ColumnDef next = column.withSchema(schema, pending);
+        if (!column.equals(next)) {
+            changeColumns(def.withColumnSchema(c, next), sameSources());
+            schemaCheck = schema == null || pending ? -1 : c;
+        }
+    }
+
+    private int[] sameSources() {
+        final int[] same = new int[def.columns().size()];
+        for (int c = 0; c < same.length; c++) {
+            same[c] = c;
+        }
+        return same;
+    }
+
+    // Drop, rename and schema changes share the writer's checks for detached partitions, rows and column changes.
+    private int changeable(final String name) {
+        checkOpen();
+        if (detachedStarts.length > 0) {
+            throw new CdbException("refuse column change with detached partitions [table=" + def.name() + ']', -1);
+        }
+        if (pending.size > 0 || inRow || !replacements.isEmpty()) {
+            throw new CdbException("refuse column change with rows pending [table=" + def.name() + ']', -1);
+        }
+        if (sources != null || !def.columns().equals(committedDef.columns())) {
+            throw new CdbException("refuse second definition change in one transaction [table=" + def.name()
+                    + ", column=" + name + ']', -1);
+        }
+        final int c = def.columnIndex(name);
+        if (c < 0) {
+            throw new CdbException("cannot find column [table=" + def.name() + ", column=" + name + ']', -1);
+        }
+        return c;
+    }
+
+    // def becomes next, whose column n was column from[n] of the committed definition; pending rows are none
+    private void changeColumns(final TableDef next, final int[] from) {
+        final RowBlock rows = new RowBlock(next.name(), next.columns(), capacity);
+        final RowBlock old = pending;
+        pending = rows;
+        def = next;
+        sources = from;
+        old.close();
+    }
+
+    @Override
+    public void newRow(final long columnUnitTimestamp) {
+        checkOpen();
+        if (inRow) {
+            throw new CdbException("refuse new row before the current one ended [table=" + def.name() + ']', -1);
+        }
+        final int ts = def.timestampIndex();
+        if (ts >= 0) {
+            checkTimestamp(columnUnitTimestamp);
+        }
+        final int row = pending.size;
+        if (row == capacity) {
+            if (row >= Integer.MAX_VALUE / 2) {
+                throw new CdbException("refuse pending rows over capacity [table=" + def.name() + ", rows=" + row + ']',
+                        -1);
+            }
+            replacePending(row * 2);
+        }
+        for (int c = 0; c < pending.types.length; c++) {
+            fillNull(pending, c, row, row + 1);
+        }
+        if (ts >= 0) {
+            pending.setLong(ts, row, columnUnitTimestamp);
+        }
+        inRow = true;
+    }
+
+    @Override
+    public void putLong(final int column, final long value) {
+        check(column, CdbType.LONG, CdbType.TIMESTAMP);
+        if (column == def.timestampIndex()) {
+            checkTimestamp(value);
+        }
+        pending.setLong(column, pending.size, value);
+    }
+
+    private void checkTimestamp(final long columnUnitTimestamp) {
+        if (columnUnitTimestamp == Long.MIN_VALUE) {
+            throw new CdbException("refuse row without designated timestamp [table=" + def.name() + ']', -1);
+        }
+        if (detachedStarts.length > 0
+                && Arrays.binarySearch(detachedStarts, partitionFloor(columnUnitTimestamp)) >= 0) {
+            throw new CdbException("refuse row in detached partition [table=" + def.name() + ", timestamp="
+                    + columnUnitTimestamp + ']', -1);
+        }
+    }
+
+    private long partitionFloor(final long columnUnitTimestamp) {
+        return Retention.floor(def.timestampMicros(columnUnitTimestamp), def.partitionBy());
+    }
+
+    @Override
+    public void putDouble(final int column, final double value) {
+        check(column, CdbType.DOUBLE, CdbType.DOUBLE);
+        pending.setDouble(column, pending.size, value);
+    }
+
+    @Override
+    public void putBoolean(final int column, final boolean value) {
+        check(column, CdbType.BOOLEAN, CdbType.BOOLEAN);
+        pending.setBoolean(column, pending.size, value);
+    }
+
+    @Override
+    public void putText(final int column, final String value) {
+        putText(column, value, false);
+    }
+
+    @Override
+    public void copyJson(final int column, final String value) {
+        putText(column, value, true);
+    }
+
+    private void putText(final int column, final String value, final boolean copy) {
+        check(column, CdbType.SYMBOL, CdbType.VARCHAR);
+        final byte[] utf8 = value == null ? null : value.getBytes(StandardCharsets.UTF_8);
+        final int chars = value == null ? 0 : value.length();
+        if (utf8 != null && hasQuestionMark(utf8)) {
+            final int invalid = Json.invalidUtf16(value);
+            if (invalid != Json.VALID) {
+                inRow = false;
+                throw new CdbException("refuse unpaired surrogate in text [table=" + def.name() + ", column="
+                        + def.columns().get(column).name() + ", character=" + invalid + ']', -1);
+            }
+        }
+        if (pending.types[column] != CdbType.JSON) {
+            pending.setText(column, pending.size, utf8, chars);
+            return;
+        }
+        final ColumnDef definition = def.columns().get(column);
+        final JsonSchema schema = definition.schema();
+        if (schema != null && value != null && !replay && !(copy && definition.pending())) {
+            final String violation = pending.setCheckedJson(column, pending.size, utf8, chars, schema);
+            if (violation != null) {
+                inRow = false;
+                throw new CdbException("refuse JSON schema violation [table=" + def.name() + ", column="
+                        + def.columns().get(column).name() + ", violation=" + violation + ']', -1);
+            }
+            return;
+        }
+        final int invalidAt = pending.setJson(column, pending.size, utf8, chars);
+        if (invalidAt != Json.VALID) {
+            // the row is dropped whole: a refused value leaves the writer as it was before the row began
+            inRow = false;
+            throw new CdbException("refuse invalid JSON [table=" + def.name() + ", column="
+                    + def.columns().get(column).name() + ", at=" + invalidAt + ']', -1);
+        }
+    }
+
+    // The JDK UTF-8 encoder replaces an unpaired surrogate with '?'. Look for that byte eight at a time.
+    private static boolean hasQuestionMark(final byte[] utf8) {
+        long hits = 0L;
+        int i = 0;
+        // ASCII letters have bit six set, while '?' does not. Such a block needs no exact comparisons.
+        for (; i <= utf8.length - 4 * Long.BYTES; i += 4 * Long.BYTES) {
+            final long a = (long) BYTE_WORD.get(utf8, i);
+            final long b = (long) BYTE_WORD.get(utf8, i + Long.BYTES);
+            final long c = (long) BYTE_WORD.get(utf8, i + 2 * Long.BYTES);
+            final long d = (long) BYTE_WORD.get(utf8, i + 3 * Long.BYTES);
+            if ((a & b & c & d & BYTE_BIT_SIX) != BYTE_BIT_SIX) {
+                hits |= questionBits(a) | questionBits(b) | questionBits(c) | questionBits(d);
+            }
+        }
+        for (; i <= utf8.length - Long.BYTES; i += Long.BYTES) {
+            hits |= questionBits((long) BYTE_WORD.get(utf8, i));
+        }
+        if ((hits & BYTE_HIGH_BITS) != 0L) {
+            return true;
+        }
+        for (; i < utf8.length; i++) {
+            if (utf8[i] == '?') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static long questionBits(final long bytes) {
+        final long word = bytes ^ QUESTION_MARKS;
+        // Subtracting one per byte sets a high bit where the original byte was zero.
+        return (word - BYTE_ONES) & ~word;
+    }
+
+    @Override
+    public void endRow() {
+        checkOpen();
+        if (!inRow) {
+            throw new CdbException("refuse end of row not started [table=" + def.name() + ']', -1);
+        }
+        pending.size++;
+        inRow = false;
+    }
+
+    /** Discards a refused appender row and any columns it added, keeping the earlier pending rows and columns. */
+    void cancelAppend(final TableDef previous) {
+        inRow = false;
+        if (def == previous) {
+            return;
+        }
+        final RowBlock old = pending;
+        final int columns = previous.columns().size();
+        final RowBlock kept = new RowBlock(previous.name(), previous.columns(), capacity);
+        try {
+            kept.copyRows(old, 0, 0, old.size, columns);
+        } catch (final RuntimeException | Error e) {
+            kept.close();
+            throw e;
+        }
+        kept.size = old.size;
+        pending = kept;
+        def = previous;
+        old.close();
+        trimSymbols();
+    }
+
+    @Override
+    public void truncate() {
+        checkOpen();
+        pending.size = 0;
+        inRow = false;
+        truncated = true;
+    }
+
+    @Override
+    public void markDelete() {
+        checkOpen();
+        deleting = true;
+    }
+
+    // a call that is a transaction of its own ends a DELETE mark, whatever its outcome, when nothing is pending; with
+    // anything pending it is refused, and the transaction, mark included, stays to be committed
+    private void endDeleteMark() {
+        if (nothingPending()) {
+            deleting = false;
+        }
+    }
+
+    // the one test of an open transaction: a new kind of pending change is added here, so a commit writes it, a
+    // partition membership change or an import refuses it, and a DELETE mark stays with it
+    private boolean nothingPending() {
+        return !inRow && pending.size == 0 && def == committedDef && !truncated && dropCount == 0
+                && replacements.isEmpty();
+    }
+
+    @Override
+    public void dropPartitions(final long fromMicros, final long toMicros) {
+        checkOpen();
+        if (inRow) {
+            throw new CdbException("refuse partition drop inside a row [table=" + def.name() + ']', -1);
+        }
+        if (def.partitionBy() == PartitionBy.NONE || def.timestampIndex() < 0) {
+            throw new CdbException("refuse partition drop of a table not partitioned [table=" + def.name() + ']', -1);
+        }
+        if (dropCount + 2 > drops.length) {
+            drops = Arrays.copyOf(drops, Growth.doubled(drops.length, "dropped ranges"));
+        }
+        drops[dropCount++] = fromMicros;
+        drops[dropCount++] = toMicros;
+        // the pending rows against this call's range alone: a row appended after an earlier call stays
+        final int ts = def.timestampIndex();
+        int kept = 0;
+        for (int r = 0; r < pending.size; r++) {
+            if (!covered(partitionFloor(pending.getLong(ts, r)), fromMicros, toMicros)) {
+                kept++;
+            }
+        }
+        if (kept == pending.size) {
+            return;
+        }
+        final RowBlock rows = new RowBlock(def.name(), def.columns(), capacity);
+        try {
+            int w = 0;
+            for (int r = 0; r < pending.size; r++) {
+                if (!covered(partitionFloor(pending.getLong(ts, r)), fromMicros, toMicros)) {
+                    rows.copyRow(pending, r, w++);
+                }
+            }
+        } catch (final RuntimeException | Error e) {
+            rows.close();
+            throw e;
+        }
+        rows.size = kept;
+        final RowBlock old = pending;
+        pending = rows;
+        old.close();
+    }
+
+    @Override
+    public void dropPartition(final long lowerBound) {
+        dropPartitions(lowerBound, Retention.next(lowerBound, def.partitionBy()));
+    }
+
+    @Override
+    public void replaceColumns(final long lowerBound, final int[] columns) {
+        checkOpen();
+        if (inRow || replay || def.timestampIndex() < 0) {
+            throw new CdbException("refuse column replacement inside a row, a replay or without a designated timestamp"
+                    + " [table=" + def.name() + ']', -1);
+        }
+        if (truncated || dropCount > 0 || sources != null || def != committedDef) {
+            throw new CdbException("refuse column replacement with another change pending [table=" + def.name()
+                    + ']', -1);
+        }
+        Version old = null;
+        for (final Version v : committed().partitions()) {
+            if (v.lowerBound() == lowerBound) {
+                old = v;
+            }
+        }
+        for (final Replacement replacement : replacements) {
+            if (replacement.lowerBound() == lowerBound) {
+                old = null;
+            }
+        }
+        if (old == null) {
+            throw new CdbException("cannot replace columns of a partition the table lacks or replaces already [table="
+                    + def.name() + ", lowerBound=" + lowerBound + ']', -1);
+        }
+        final int ts = def.timestampIndex();
+        if (pending.size != old.rowCount() || pending.size == 0 || pending.getLong(ts, 0) != old.minTimestamp()
+                || pending.getLong(ts, pending.size - 1) != old.maxTimestamp()) {
+            throw new CdbException("refuse column replacement whose rows are not the partition's [table=" + def.name()
+                    + ", partition=" + old.folder + ", rows=" + pending.size + ", expected=" + old.rowCount() + ']',
+                    -1);
+        }
+        final int[] keys = keyColumns();
+        for (final int c : columns) {
+            boolean key = false;
+            for (final int k : keys) {
+                key |= k == c;
+            }
+            if (c < 0 || c >= def.columns().size() || c == ts || key) {
+                throw new CdbException("refuse column replacement of the designated timestamp, a dedup key or an"
+                        + " unknown column [table=" + def.name() + ", column=" + c + ']', -1);
+            }
+        }
+        // the new block first: a failed allocation leaves pending as it was, owned once
+        final RowBlock fresh = new RowBlock(def.name(), def.columns(), INITIAL_ROWS);
+        try {
+            replacements.add(new Replacement(lowerBound, columns.clone(), pending));
+        } catch (final Throwable t) {
+            fresh.close();
+            throw t;
+        }
+        pending = fresh;
+        capacity = INITIAL_ROWS;
+    }
+
+    // true when the partition starting at lowerBound lies wholly in one of the ranges dropped since the last commit
+    private boolean dropped(final long lowerBound) {
+        for (int i = 0; i < dropCount; i += 2) {
+            if (covered(lowerBound, drops[i], drops[i + 1])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // true when the partition starting at lowerBound lies wholly in [fromMicros, toMicros)
+    private boolean covered(final long lowerBound, final long fromMicros, final long toMicros) {
+        return lowerBound >= fromMicros && Retention.next(lowerBound, def.partitionBy()) <= toMicros;
+    }
+
+    @Override
+    public long changePartitionMembership(final PartitionAction action, final long[] startsMicros) {
+        checkOpen();
+        endDeleteMark();
+        if (replay || action == null || action == PartitionAction.DROP || startsMicros == null) {
+            throw new CdbException("refuse invalid partition membership request [table=" + def.name() + ", action="
+                    + action + ", replay=" + replay + ", hasBounds=" + (startsMicros != null) + ']', -1);
+        }
+        if (def.partitionBy() == PartitionBy.NONE) {
+            throw new CdbException("refuse partition membership change on an unpartitioned table [table="
+                    + def.name() + ", action=" + action + ']', -1);
+        }
+        if (!nothingPending()) {
+            throw new CdbException("finish or roll back pending changes before changing partition membership [table="
+                    + def.name() + ", action=" + action + ']', -1);
+        }
+        if (state.poisoned() || state.suspended()) {
+            throw state.failedCommit();
+        }
+        if (action == PartitionAction.DETACH_PARQUET) {
+            // refuses here, before any folder is written, when the program carries no Parquet support
+            ParquetFormats.installed();
+        }
+        final long[] starts = startsMicros.clone();
+        Arrays.sort(starts);
+        final boolean interrupted = Thread.interrupted();
+        state.applyLock.lock();
+        try {
+            applyBeforeCheckpoint();
+            return changePartitionMembershipHeld(action, starts);
+        } finally {
+            state.applyLock.unlock();
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    @Override
+    public long importDetachedParquet(final ParquetPartition source, final ParquetPartition.Origin origin) {
+        checkOpen();
+        endDeleteMark();
+        if (replay || source == null) {
+            throw new CdbException("refuse invalid Parquet partition import [table=" + def.name() + ", replay=" + replay
+                    + ", hasSource=" + (source != null) + ']', -1);
+        }
+        ParquetFormats.installed();
+        if (def.partitionBy() == PartitionBy.NONE) {
+            throw new CdbException("refuse Parquet partition import into an unpartitioned table [table=" + def.name()
+                    + ']', -1);
+        }
+        if (!nothingPending()) {
+            throw new CdbException("finish or roll back pending changes before importing a Parquet partition [table="
+                    + def.name() + ']', -1);
+        }
+        if (state.poisoned() || state.suspended()) {
+            throw state.failedCommit();
+        }
+        if (source.rows() <= 0L || source.columns() <= 0 || source.columns() > def.columns().size()
+                || source.minTimestamp() > source.maxTimestamp()
+                || partitionFloor(source.minTimestamp()) != source.lowerBoundMicros()
+                || partitionFloor(source.maxTimestamp()) != source.lowerBoundMicros()) {
+            throw new CdbException("refuse Parquet partition that does not fit the table [table=" + def.name()
+                    + ", file=" + source.file() + ", rows=" + source.rows() + ", columns=" + source.columns()
+                    + ", lowerBound=" + source.lowerBoundMicros() + ", min=" + source.minTimestamp() + ", max="
+                    + source.maxTimestamp() + ']', -1);
+        }
+        final boolean interrupted = Thread.interrupted();
+        state.applyLock.lock();
+        try {
+            applyBeforeCheckpoint();
+            return importHeld(source, origin);
+        } finally {
+            state.applyLock.unlock();
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private long importHeld(final ParquetPartition source, final ParquetPartition.Origin origin) {
+        final TableState.Snapshot current = committed();
+        for (final Version v : current.orderedVersions()) {
+            if (v.lowerBound() == source.lowerBoundMicros()) {
+                throw new CdbException("refuse Parquet partition import over an existing partition [table="
+                        + def.name() + ", partition="
+                        + TableFiles.partitionName(source.lowerBoundMicros(), def.partitionBy()) + ']', -1);
+            }
+        }
+        final long txn = current.txn() + 1L;
+        // the copy writes the file's bytes, as a direct commit writes its own
+        final long copyBytes = fileBytes(source.file());
+        store.admitGrowth(def.name(), 0L, copyBytes);
+        final List<Path> written = new ArrayList<>(1);
+        final String folder;
+        try {
+            final Path dir = newFolder(source.lowerBoundMicros(), txn, written);
+            final Path file = dir.resolve(TableFiles.PARQUET_FILE);
+            StoreFiles.copyNew(source.file(), file);
+            StoreFiles.force(file);
+            try (ParquetFormat.Rows rows = ParquetFormats.installed().open(file, def, source.lowerBoundMicros(),
+                    source.rows(), source.minTimestamp(), source.maxTimestamp(), origin)) {
+                if (rows.columnCount() != source.columns()) {
+                    throw new CdbException("refuse Parquet partition whose columns differ from its record [table="
+                            + def.name() + ", file=" + source.file() + ", columns=" + rows.columnCount()
+                            + ", expected=" + source.columns() + ']', -1);
+                }
+                long count = 0L;
+                while (rows.next()) {
+                    count++;
+                }
+                if (count != source.rows()) {
+                    throw new CdbException("refuse Parquet partition whose rows differ from its record [table="
+                            + def.name() + ", file=" + source.file() + ", rows=" + count + ", expected="
+                            + source.rows() + ']', -1);
+                }
+            }
+            final Version imported = Version.parquet(dir, def, source.rows(), source.minTimestamp(),
+                    source.maxTimestamp(), source.columns(), state.mappings);
+            folder = imported.folder;
+            stage(written);
+            final List<Version> detached = new ArrayList<>(current.detached());
+            detached.add(imported);
+            detached.sort(Comparator.comparingLong(Version::lowerBound));
+            commitMembership(new TableState.Snapshot(txn, def, current.partitions(), detached),
+                    "Parquet partition import");
+        } catch (final IOException e) {
+            final CdbException failure = new CdbException("cannot import Parquet partition [table=" + def.name()
+                    + ", file=" + source.file() + ", error=" + e.getMessage() + ']', e);
+            unstage(txn, written, failure);
+            logFailure("Parquet partition import", txn, failure);
+            throw failure;
+        } catch (final RuntimeException | Error e) {
+            unstage(txn, written, e);
+            logFailure("Parquet partition import", txn, e);
+            throw e;
+        } finally {
+            store.landed(copyBytes);
+            store.applyQueued(copyBytes);
+        }
+        LOG.log(System.Logger.Level.INFO, "imported Parquet partition [table=" + def.name() + ", folder=" + folder
+                + ", rows=" + source.rows() + ", txn=" + txn + ']');
+        return source.rows();
+    }
+
+    // what an import admits before it copies: the file's own size, as the copy lands it byte for byte
+    private long fileBytes(final Path file) {
+        try {
+            return Files.size(file);
+        } catch (final IOException e) {
+            throw new CdbException("cannot import Parquet partition [table=" + def.name() + ", file=" + file
+                    + ", error=" + e.getMessage() + ']', e);
+        }
+    }
+
+    private long changePartitionMembershipHeld(final PartitionAction action, final long[] starts) {
+        final TableState.Snapshot current = committed();
+        final List<Version> attached = new ArrayList<>(current.partitions());
+        final List<Version> detached = new ArrayList<>(current.detached());
+        final long txn = current.txn() + 1L;
+        final List<Version> moved = new ArrayList<>();
+        if (action == PartitionAction.DETACH_PARQUET) {
+            // attached ones move; native detached ones are converted where they are
+            take(attached, starts, moved, false);
+            take(detached, starts, moved, true);
+        } else {
+            take(action == PartitionAction.DETACH ? attached : detached, starts, moved, false);
+        }
+        if (moved.isEmpty()) {
+            return 0L;
+        }
+        final List<Version> target = action == PartitionAction.ATTACH ? attached : detached;
+        // an ATTACH of Parquet partitions writes their column files; a native attach writes none and is not checked
+        final long attachBytes = action == PartitionAction.ATTACH ? Store.attachBytes(def, moved) : 0L;
+        if (attachBytes > 0L) {
+            store.admitGrowth(def.name(), 0L, attachBytes);
+        }
+        final List<Path> written = new ArrayList<>(moved.size());
+        try {
+            if (action != PartitionAction.DROP_DETACHED) {
+                target.addAll(action == PartitionAction.DETACH ? moved : convert(action, moved, txn, written));
+            }
+            stage(written);
+            target.sort(Comparator.comparingLong(Version::lowerBound));
+            commitMembership(new TableState.Snapshot(txn, def, attached, detached), "partition change");
+        } catch (final IOException e) {
+            final CdbException failure = new CdbException("cannot convert partitions [table=" + def.name()
+                    + ", action=" + action + ", txn=" + txn + ", error=" + e.getMessage() + ']', e);
+            unstage(txn, written, failure);
+            logFailure("partition " + action, txn, failure);
+            throw failure;
+        } catch (final RuntimeException e) {
+            unstage(txn, written, e);
+            logFailure("partition " + action, txn, e);
+            throw e;
+        } catch (final Error e) {
+            if (action == PartitionAction.ATTACH) {
+                // Attach can leave a symbol dictionary half-written, even if cleanup also runs out of memory.
+                state.poison();
+            }
+            unstage(txn, written, e);
+            logFailure("partition " + action, txn, e);
+            throw e;
+        } finally {
+            // as a direct commit's write: counted as admitted once written, or failed
+            store.landed(attachBytes);
+            store.applyQueued(attachBytes);
+        }
+        LOG.log(System.Logger.Level.INFO, "changed partition membership [table=" + def.name() + ", action=" + action
+                + ", count=" + moved.size() + ", txn=" + txn + ']');
+        return moved.size();
+    }
+
+    // checkpoints next, a change of partition membership, and publishes it; the detached ranges follow the rename
+    private void commitMembership(final TableState.Snapshot next, final String operation) {
+        final long txn = next.txn();
+        final long[] nextDetachedStarts = partitionStarts(next.detached());
+        final IOException failedForce;
+        try {
+            failedForce = directCheckpoint(next, operation);
+        } catch (final IOException e) {
+            throw commitFailure("cannot commit partition membership", txn, e);
+        } catch (final Error e) {
+            // the table's state may be half-written: refused until the store is opened again; the caller logs it
+            state.poison();
+            throw e;
+        } finally {
+            if (state.checkpointMoved(txn)) {
+                detachedStarts = nextDetachedStarts;
+            }
+        }
+        if (failedForce != null) {
+            throw new CommitInDoubtException(
+                    commitFailureMessage("partition membership commit in doubt", txn, failedForce), failedForce);
+        }
+    }
+
+    /**
+     * Moves the versions of {@code from} whose lower bound is in {@code starts} into {@code moved}; with
+     * {@code nativeOnly}, only those kept in column files.
+     */
+    private static void take(final List<Version> from, final long[] starts, final List<Version> moved,
+            final boolean nativeOnly) {
+        from.removeIf(v -> {
+            if (Arrays.binarySearch(starts, v.lowerBound()) < 0 || nativeOnly && v.isParquet()) {
+                return false;
+            }
+            moved.add(v);
+            return true;
+        });
+    }
+
+    /**
+     * The new versions, at transaction {@code txn}, of the partitions {@code moved} changes into: for
+     * {@link PartitionAction#DETACH_PARQUET} each as one Parquet file, for {@link PartitionAction#ATTACH} each kept
+     * as Parquet back in column files, the others as they are. Each new folder is added to {@code written} as soon as
+     * it exists, written whole before the checkpoint; the caller deletes them if the change fails before its rename.
+     */
+    private List<Version> convert(final PartitionAction action, final List<Version> moved, final long txn,
+            final List<Path> written) throws IOException {
+        final List<Version> out = new ArrayList<>(moved.size());
+        for (final Version v : moved) {
+            if (action == PartitionAction.DETACH_PARQUET) {
+                out.add(toParquet(v, txn, written));
+            } else if (v.isParquet()) {
+                out.add(toNative(v, txn, written));
+            } else {
+                out.add(v);
+            }
+        }
+        return out;
+    }
+
+    // a membership change that failed: the table is left as it was unless the log says it was poisoned, an error then
+    private void logFailure(final String operation, final long txn, final Throwable failure) {
+        final System.Logger.Level level = state.poisoned() ? System.Logger.Level.ERROR : System.Logger.Level.WARNING;
+        StoreDiagnostics.log(LOG, level, "failed " + operation + " [table="
+                + StoreDiagnostics.printable(def.name()) + ", txn=" + txn
+                + ", movedTxn=" + state.checkpointMoved(txn) + ", poisoned=" + state.poisoned() + ']', failure);
+    }
+
+    // the folders a change wrote, named to the checkpoint, which forces their files and entries
+    private void stage(final List<Path> written) {
+        for (final Path dir : written) {
+            final String folder = dir.getFileName().toString();
+            state.created().add(folder);
+            state.written().add(folder);
+        }
+    }
+
+    /**
+     * Deletes the folders a failed change wrote, unless its {@code _txn} rename succeeded and names them; each
+     * failure to delete is added to {@code failure}, and the next open deletes any left.
+     */
+    private void unstage(final long txn, final List<Path> written, final Throwable failure) {
+        if (state.checkpointMoved(txn)) {
+            return;
+        }
+        for (final Path dir : written) {
+            final String folder = dir.getFileName().toString();
+            state.created().remove(folder);
+            state.written().remove(folder);
+            try {
+                StoreFiles.deleteFolder(dir);
+            } catch (final IOException | RuntimeException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+        }
+    }
+
+    // v, a native version, written as one Parquet file in a new folder, which joins written once it exists
+    private Version toParquet(final Version v, final long txn, final List<Path> written) throws IOException {
+        final Path dir = newFolder(v.lowerBound(), txn, written);
+        final Path file = dir.resolve(TableFiles.PARQUET_FILE);
+        ParquetFormats.installed().write(file, def, v);
+        StoreFiles.adopt(file);
+        StoreFiles.force(file);
+        LOG.log(System.Logger.Level.INFO, "wrote Parquet partition [table=" + def.name() + ", folder="
+                + dir.getFileName() + ", rows=" + v.rowCount() + ", txn=" + txn + ']');
+        return Version.parquet(dir, def, v.rowCount(), v.minTimestamp(), v.maxTimestamp(), def.columns().size(),
+                state.mappings);
+    }
+
+    // p, a Parquet version, written back as column files in a new folder, which joins written once it exists
+    private Version toNative(final Version p, final long txn, final List<Path> written) throws IOException {
+        final Path dir = newFolder(p.lowerBound(), txn, written);
+        try (ParquetFormat.Rows rows = ParquetFormats.installed().open(p.parquetFile, def, p.lowerBound(),
+                p.rowCount(), p.minTimestamp(), p.maxTimestamp(), ParquetPartition.Origin.CDB)) {
+            if (rows.columnCount() != p.fileColumns) {
+                throw new CdbException("refuse Parquet partition whose columns differ from its record [table="
+                        + def.name() + ", folder=" + p.folder + ", columns=" + rows.columnCount() + ", expected="
+                        + p.fileColumns + ']', -1);
+            }
+            ParquetInflate.write(dir, def, state.symbols(), rows, p.rowCount(), store.textLimitBytes);
+        }
+        final Version v = Version.open(dir, def, p.rowCount(), state.symbols(), def.columns().size(),
+                state.mappings);
+        if (v.minTimestamp() != p.minTimestamp() || v.maxTimestamp() != p.maxTimestamp()) {
+            v.unmap();
+            throw new CdbException("refuse Parquet partition whose rows leave its recorded range [table=" + def.name()
+                    + ", folder=" + p.folder + ", min=" + v.minTimestamp() + ", max=" + v.maxTimestamp() + ']', -1);
+        }
+        LOG.log(System.Logger.Level.INFO, "restored Parquet partition to column files [table=" + def.name()
+                + ", folder=" + dir.getFileName() + ", rows=" + p.rowCount() + ", txn=" + txn + ']');
+        return v;
+    }
+
+    // a new, empty version folder of the partition at lowerBound for transaction txn, added to written
+    private Path newFolder(final long lowerBound, final long txn, final List<Path> written) throws IOException {
+        final Path dir = state.dir.resolve(TableFiles.folder(lowerBound, def.partitionBy(), txn));
+        // a folder of this name is an orphan of a change that crashed before naming it in _txn
+        StoreFiles.deleteFolder(dir);
+        StoreFiles.createFolder(dir);
+        written.add(dir);
+        return dir;
+    }
+
+    private static long[] partitionStarts(final List<Version> partitions) {
+        if (partitions.isEmpty()) {
+            return NO_DETACHED_STARTS;
+        }
+        final long[] starts = new long[partitions.size()];
+        for (int i = 0; i < starts.length; i++) {
+            starts[i] = partitions.get(i).lowerBound();
+        }
+        return starts;
+    }
+
+    @Override
+    public void commit() {
+        checkOpen();
+        if (inRow) {
+            throw new CdbException("refuse commit inside a row [table=" + def.name() + ']', -1);
+        }
+        final boolean defChanged = def != committedDef;
+        if (nothingPending()) {
+            deleting = false;
+            return;
+        }
+        if (!replacements.isEmpty() && pending.size > 0) {
+            throw new CdbException("refuse rows appended after a column replacement [table=" + def.name() + ']', -1);
+        }
+        if (relinks() && pending.size > 0 && !truncated) {
+            throw new CdbException("refuse rows with a column drop or rename that keeps the rows [table=" + def.name()
+                    + ']', -1);
+        }
+        if (replay) {
+            // the applier publishes the commits a poisoned table answered before its poison: they are in the log
+            write(replayTxn, false);
+            return;
+        }
+        if (state.poisoned() || state.suspended()) {
+            throw state.failedCommit();
+        }
+        // definition changes stay off the log: rare, and a checkpoint writes _meta before the _txn that needs it; a
+        // truncate and a partition drop are checkpoints too, so no record left in the log can bring a dropped row back
+        final boolean logged = pending.size < store.directRows && !defChanged && !truncated && dropCount == 0
+                && replacements.isEmpty() && !logBytesAtLeast(store.checkpointBytes);
+        final long applyBytes = admit(logged);
+        if (logged) {
+            try {
+                logged(applyBytes);
+            } finally {
+                // queued by now, or never to be: the queue counts them from here
+                store.applyQueued(applyBytes);
+            }
+            deleting = false;
+            return;
+        }
+        // as in log: an interrupt would close a channel mid-write or mid-force
+        final boolean interrupted = Thread.interrupted();
+        state.applyLock.lock();
+        try {
+            applyBeforeCheckpoint();
+            final long txn = committed().txn() + 1L;
+            if (sources != null) {
+                if (schemaCheck >= 0 && !truncated) {
+                    checkCommittedJson(committed().partitions(), schemaCheck);
+                }
+                ticket = writeColumnChange(txn);
+                schemaCheck = -1;
+            } else {
+                // a checkpoint that held made it durable; one whose folder force failed left it in doubt
+                ticket = directTicket(txn, write(txn, true));
+            }
+        } finally {
+            state.applyLock.unlock();
+            // written, or never to be: counted as admitted from here, so a walk that began before the files landed
+            // takes nothing off for them; a failed write's files count until the next walk
+            store.landed(applyBytes);
+            store.applyQueued(applyBytes);
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    // The writer holds the apply lock. A force can fail while it waits for that lock. An apply-only suspension
+    // can still be drained here, but retrying a failed force could take it for good and cut the WAL.
+    private void applyBeforeCheckpoint() {
+        committed();
+        if (state.poisoned()) {
+            throw state.failedCommit();
+        }
+        store.applier().applyAllHeld(state, false);
+    }
+
+    // Runs under the writer lease and apply lock, after all earlier WAL transactions become visible.
+    private void checkCommittedJson(final List<Version> partitions, final int c) {
+        final ColumnDef column = def.columns().get(c);
+        final Json scanner = new Json();
+        final Vector values = Vector.of(CdbType.JSON, INITIAL_ROWS);
+        for (final Version partition : partitions) {
+            if (dropped(partition.lowerBound())) {
+                continue;
+            }
+            for (long from = 0L; from < partition.rowCount(); from += values.capacity()) {
+                final int count = (int) Math.min(values.capacity(), partition.rowCount() - from);
+                values.clear();
+                partition.read(c, from, count, values, 0);
+                for (int r = 0; r < count; r++) {
+                    final byte[] bytes = values.utf8(r);
+                    if (bytes == null) {
+                        continue;
+                    }
+                    final int start = values.utf8Start(r);
+                    final String violation = column.schema().violation(scanner, bytes, start,
+                            start + values.utf8Length(r));
+                    if (violation != null) {
+                        throw new CdbException("refuse existing JSON schema violation [table=" + def.name()
+                                + ", column=" + column.name() + ", partition=" + partition.folder + ", row="
+                                + (from + r) + ", violation=" + violation + ']', -1);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Writes a column drop, rename or schema change as direct commit {@code txn}, the apply lock held and the queue
+     * applied. The checkpoint writes {@code _meta} before {@code _txn}. Column counts alone cannot recover the old
+     * definition after any of these changes. The writer forces {@code _meta.prev} first so an open that finds
+     * {@code _txn} short of {@code txn} can restore the old definition. The dictionaries follow the
+     * columns' names: a kept column keeps its own, a renamed one gets a file of its new name, holding the old one's
+     * values under the same keys when the rows keep their files, else empty; those the
+     * change leaves behind are deleted once its {@code _txn} holds. A failure moves the old definition back, in memory
+     * and on disk; a failure of that refuses further commits.
+     */
+    private ForceTicket writeColumnChange(final long txn) {
+        final Path metaFile = state.dir.resolve(TableFiles.META);
+        final Path prevFile = state.dir.resolve(TableFiles.META_PREV);
+        final String before;
+        final List<SymbolTable> next = new ArrayList<>(def.columns().size());
+        try {
+            before = StoreFiles.readText(metaFile);
+            final IOException failedForce = StoreFiles.replaceText(prevFile,
+                    TableFiles.encodePrev(new TableFiles.Prev(txn, before)));
+            if (failedForce != null) {
+                throw failedForce;
+            }
+            final List<SymbolTable> committedSymbols = state.symbols();
+            for (int n = 0; n < sources.length; n++) {
+                final ColumnDef column = def.columns().get(n);
+                if (column.type() != CdbType.SYMBOL) {
+                    next.add(null);
+                } else if (committedDef.columns().get(sources[n]).name().equals(column.name())) {
+                    next.add(committedSymbols.get(sources[n]));
+                } else {
+                    // a file of that name is an orphan: a failed change's, or a dropped column's of another case
+                    final Path file = state.dir.resolve(column.name() + ".sym");
+                    StoreFiles.delete(file);
+                    final SymbolTable renamed = SymbolTable.open(file, -1L);
+                    if (!truncated) {
+                        // the rows keep their files, so their keys: the values go to the new name in key order,
+                        // the checkpoint's sync writing them
+                        final SymbolTable kept = committedSymbols.get(sources[n]);
+                        final String[] values = kept.values();
+                        for (int key = 0; key < kept.size(); key++) {
+                            renamed.intern(values[key]);
+                        }
+                    }
+                    next.add(renamed);
+                }
+            }
+        } catch (final IOException e) {
+            throw logCommitFailure(commitFailure(txn, e));
+        }
+        final List<SymbolTable> replaced = state.replaceSymbols(next);
+        final IOException failedForce;
+        try {
+            failedForce = write(txn, true);
+        } catch (final RuntimeException e) {
+            if (!state.checkpointMoved(txn)) {
+                state.replaceSymbols(replaced);
+                undoColumnChange(metaFile, before, prevFile, next, replaced, e);
+            }
+            if (e instanceof CdbException failure) {
+                throw logCommitFailure(failure);
+            }
+            throw e;
+        }
+        sources = null;
+        if (failedForce != null) {
+            // _txn may hold either transaction after a power cut: the next open decides with _meta.prev, and both
+            // definitions' dictionaries stay
+            return directTicket(txn, failedForce);
+        }
+        for (final SymbolTable symbols : replaced) {
+            if (symbols != null && !next.contains(symbols)) {
+                deleteLeftover(symbols.file());
+            }
+        }
+        deleteLeftover(prevFile);
+        return ForceTicket.DONE;
+    }
+
+    // a failed column change: _meta back to before, _meta.prev and the new dictionaries' files deleted
+    private void undoColumnChange(final Path metaFile, final String before, final Path prevFile,
+            final List<SymbolTable> next, final List<SymbolTable> replaced, final RuntimeException failure) {
+        try {
+            final IOException failedForce = StoreFiles.replaceText(metaFile, before);
+            if (failedForce != null) {
+                throw failedForce;
+            }
+            StoreFiles.delete(prevFile);
+        } catch (final IOException | RuntimeException e) {
+            // the next open still moves _meta.prev back; this process cannot checkpoint the old definition again
+            state.poison();
+            failure.addSuppressed(new CdbException("refuse further commits, a failed column change left its definition"
+                    + " [table=" + StoreDiagnostics.printable(def.name()) + ']', e));
+        }
+        for (final SymbolTable symbols : next) {
+            if (symbols != null && !replaced.contains(symbols)) {
+                try {
+                    StoreFiles.delete(symbols.file());
+                } catch (final IOException | RuntimeException e) {
+                    if (e != failure) {
+                        failure.addSuppressed(e);
+                    }
+                }
+            }
+        }
+    }
+
+    // a file a held column change left: the next open deletes it when this cannot
+    private void deleteLeftover(final Path file) {
+        try {
+            StoreFiles.delete(file);
+        } catch (final IOException e) {
+            LOG.log(System.Logger.Level.WARNING, "cannot delete file a column change left [table=" + def.name()
+                    + ", file=" + file + ", cause=" + StoreDiagnostics.cause(e) + ']');
+        }
+    }
+
+    /**
+     * Commits the pending rows as transaction {@code txn}, in replay mode, the caller holding the table's apply lock:
+     * the applier's batch of queued commits.
+     */
+    void commitAs(final long txn) {
+        replayTxn = txn;
+        commit();
+    }
+
+    /**
+     * Adds {@code rows}, in this writer's columns, after the pending rows: a queued commit of the applier's batch. The
+     * rows are copied: {@code rows} stays its caller's to close.
+     */
+    void addRows(final RowBlock rows) {
+        checkOpen();
+        final int n = pending.size + rows.size;
+        if (n > capacity) {
+            if (capacity > Integer.MAX_VALUE / 2) {
+                throw new CdbException("refuse pending rows over capacity [table=" + def.name() + ", rows=" + n + ']',
+                        -1);
+            }
+            replacePending(Math.max(n, capacity * 2));
+        }
+        pending.copyRows(rows, 0, pending.size, rows.size);
+        pending.size = n;
+    }
+
+    /**
+     * A logged commit: appends the pending rows to the log as the next transaction, then queues them for the applier;
+     * answered once this returns, visible once applied. Durable by then under the force per commit; under the timed
+     * force the record is written unforced, the forcer told, and {@link #ticket()} waits for its force.
+     */
+    private void logged(final long applyBytes) {
+        checkApplicable();
+        final long txn = state.loggedTxn() + 1L;
+        final LogForcer forcer = store.forcer();
+        final long bytes = heapBytes();
+        // copied before the record is written, so memory running out here leaves no record; the queue owns the copy
+        // once enqueued: the applier closes it once its batch is published
+        final RowBlock queued = resize(pending, def.columns(), capacity, pending.size);
+        final ForceTicket answered;
+        try {
+            answered = log(txn, forcer);
+        } catch (final IOException e) {
+            queued.close();
+            throw logCommitFailure(commitFailure(txn, e));
+        } catch (final RuntimeException | Error e) {
+            queued.close();
+            throw e;
+        }
+        final TableState.Queued commit;
+        try {
+            store.beforeEnqueue.run();
+            if (forcer != null) {
+                forcer.dirty(state);
+            }
+            commit = new TableState.Queued(txn, queued, System.nanoTime(), bytes, applyBytes);
+        } catch (final RuntimeException | Error e) {
+            queued.close();
+            retract(txn, e);
+            throw e;
+        }
+        final boolean onBudget;
+        try {
+            onBudget = state.enqueue(commit);
+        } catch (final RuntimeException e) {
+            queued.close();
+            retract(txn, e);
+            throw e;
+        } catch (final Error e) {
+            // the queue may hold the commit or not: nothing more is accepted on top of it, and the copy is left to it
+            state.poison();
+            retract(txn, e);
+            throw e;
+        }
+        pending.size = 0;
+        ticket = answered;
+        // a suspend that came between the writer's check and the queue already took the table off the budget
+        store.applier().committed(state, onBudget ? bytes : 0L);
+        // the commit is logged and queued from here: a failure of this hook leaves it to the applier
+        store.afterWalForce.run();
+        if (store.applyOnCommit) {
+            store.applyNow(state);
+        }
+    }
+
+    /**
+     * Refuses, before it is logged and answered, a commit the applier could refuse: rows over an {@code int} or text
+     * over 2 GB in one partition. Conservative: the largest partition's committed rows and text, plus every queued
+     * commit's (text at 3 UTF-8 bytes a char, bounded by 1.5 times their heap estimate), plus this commit's, as if
+     * all fell in one partition.
+     */
+    private void checkApplicable() {
+        // a close racing past this check is refused when the commit queues
+        final TableState.Snapshot current = committed();
+        final List<ColumnDef> columns = def.columns();
+        final int committedColumns = current.def().columns().size();
+        long rows = 0L;
+        final long[] text = new long[columns.size()];
+        for (final Version v : current.partitions()) {
+            rows = Math.max(rows, v.rowCount());
+            for (int c = 0; c < committedColumns; c++) {
+                if (columns.get(c).type().isVarchar()) {
+                    text[c] = Math.max(text[c], v.dataBytes(c));
+                }
+            }
+        }
+        final long queuedText = state.queuedBytes() * 3L / 2L;
+        rows += state.queuedRows() + pending.size;
+        if (rows > Integer.MAX_VALUE) {
+            throw new CdbException("refuse commit over a partition's row capacity [table=" + def.name() + ", rows="
+                    + rows + ", limit=" + Integer.MAX_VALUE + ']', -1);
+        }
+        for (int c = 0; c < columns.size(); c++) {
+            if (!columns.get(c).type().isVarchar()) {
+                continue;
+            }
+            long bytes = text[c] + queuedText;
+            for (int r = 0; r < pending.size; r++) {
+                bytes += 3L * pending.textChars(c, r);
+            }
+            if (bytes >= store.textLimitBytes) {
+                throw new CdbException("refuse commit over a partition's text capacity [table=" + def.name()
+                        + ", column=" + columns.get(c).name() + ", bytes=" + bytes + ", limit=" + store.textLimitBytes
+                        + ']', -1);
+            }
+        }
+    }
+
+    // called with the apply lock held, or by the recovery: writes the pending rows as transaction txn and publishes it,
+    // named by a checkpoint when direct; returns the folder force failure if that checkpoint left the commit in doubt
+    private IOException write(final long txn, final boolean direct) {
+        final TableState.Snapshot current = committed();
+        // versions in new folders, and versions of a committed folder its rows were appended to
+        final List<Version> written = new ArrayList<>();
+        final List<Version> appended = new ArrayList<>();
+        final List<Version> next = new ArrayList<>(truncated ? List.of() : current.partitions());
+        if (dropCount > 0) {
+            // before the pending rows are written: a row appended after the drop starts its partition again
+            next.removeIf(v -> dropped(v.lowerBound()));
+        }
+        final TableState.Snapshot snapshot;
+        final IOException failedForce;
+        try {
+            if (!truncated && relinks()) {
+                relink(txn, next, written);
+            }
+            replace(txn, next, written);
+            if (pending.size > 0) {
+                writePartitions(txn, next, written, appended);
+            }
+            expire(next, written, appended);
+            state.wrote(written, true);
+            state.wrote(appended, false);
+            snapshot = new TableState.Snapshot(txn, def, next, current.detached());
+            failedForce = direct ? directCheckpoint(snapshot, "commit") : null;
+        } catch (final IOException | RuntimeException e) {
+            final CdbException failure = commitFailure(txn, e);
+            if (!direct || !state.checkpointMoved(txn)) {
+                drop(written, appended, failure);
+            }
+            // The column change still needs to restore its definition before it can log the failure.
+            throw sources == null ? logCommitFailure(failure) : failure;
+        } catch (final Error e) {
+            poisonAfterWriteError("commit", txn, e);
+            if (!direct || !state.checkpointMoved(txn)) {
+                drop(written, appended, e);
+            }
+            throw e;
+        }
+        if (!direct) {
+            state.publish(snapshot);
+            committedDef = def;
+        }
+        pending.size = 0;
+        truncated = false;
+        deleting = false;
+        dropCount = 0;
+        freeReplacements();
+        return failedForce;
+    }
+
+    private CdbException commitFailure(final long txn, final Exception cause) {
+        return commitFailure("cannot commit", txn, cause);
+    }
+
+    private CdbException commitFailure(final String description, final long txn, final Exception cause) {
+        return new CdbException(commitFailureMessage(description, txn, cause), cause);
+    }
+
+    private String commitFailureMessage(final String description, final long txn, final Exception cause) {
+        final String detail = cause.getMessage();
+        return description + " [table=" + StoreDiagnostics.printable(def.name()) + ", txn=" + txn
+                + ", cause=" + cause.getClass().getSimpleName()
+                + (detail == null ? "" : ": " + StoreDiagnostics.printable(detail)) + ']';
+    }
+
+    private static CdbException logCommitFailure(final CdbException failure) {
+        StoreDiagnostics.log(LOG, System.Logger.Level.ERROR, failure.getMessage(), failure);
+        return failure;
+    }
+
+    // true when a column drop or rename is pending: the committed files keep their old names until relinked
+    private boolean relinks() {
+        if (sources == null) {
+            return false;
+        }
+        final List<ColumnDef> before = committedDef.columns();
+        final List<ColumnDef> after = def.columns();
+        if (before.size() != after.size()) {
+            return true;
+        }
+        for (int n = 0; n < after.size(); n++) {
+            if (sources[n] != n || !before.get(n).name().equals(after.get(n).name())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Gives each partition of {@code next} a version {@code txn} under the changed definition whose files are those of
+     * its committed version under their new names, shared: a column drop or rename writes no row. A failure deletes
+     * the folder being made before it leaves; those made before are in {@code written}, for the caller to drop.
+     */
+    private void relink(final long txn, final List<Version> next, final List<Version> written) throws IOException {
+        final List<ColumnDef> before = committedDef.columns();
+        final List<ColumnDef> after = def.columns();
+        for (int i = 0; i < next.size(); i++) {
+            final Version old = next.get(i);
+            final Path dir = state.dir.resolve(TableFiles.folder(old.lowerBound(), def.partitionBy(), txn));
+            final Version v;
+            try {
+                // a folder of this name is an orphan of a commit that crashed before naming it in _txn
+                StoreFiles.deleteFolder(dir);
+                StoreFiles.createFolder(dir);
+                for (int n = 0; n < after.size(); n++) {
+                    if (sources[n] < old.fileColumns) {
+                        linkColumn(old.dir, before.get(sources[n]), dir, after.get(n));
+                    }
+                }
+                v = Version.open(dir, def, old.rowCount(), state.symbols(), state.mappings);
+            } catch (final IOException | RuntimeException | Error e) {
+                deleteFailed(dir, e);
+                throw e;
+            }
+            written.add(v);
+            next.set(i, v);
+        }
+    }
+
+    /**
+     * Gives each partition a column replacement names a version {@code txn}: the replaced columns written from the
+     * replacement's rows, the other columns' files those of the committed version, shared. A column with no file there
+     * that comes before a replaced one is written too, as the NULLs the rows hold, so the files stay a leading run of
+     * the definition's columns. A failure deletes the folder being made, as {@link #relink} does.
+     */
+    private void replace(final long txn, final List<Version> next, final List<Version> written) throws IOException {
+        final List<ColumnDef> columns = def.columns();
+        for (final Replacement replacement : replacements) {
+            int at = -1;
+            for (int i = 0; i < next.size(); i++) {
+                if (next.get(i).lowerBound() == replacement.lowerBound()) {
+                    at = i;
+                }
+            }
+            if (at < 0) {
+                throw new CdbException("cannot replace columns of a partition the commit drops [table=" + def.name()
+                        + ", lowerBound=" + replacement.lowerBound() + ']', -1);
+            }
+            final Version old = next.get(at);
+            final int[] writes = written(replacement.columns(), old.fileColumns, columns.size());
+            final boolean[] write = new boolean[columns.size()];
+            for (final int c : writes) {
+                write[c] = true;
+            }
+            final Path dir = state.dir.resolve(TableFiles.folder(old.lowerBound(), def.partitionBy(), txn));
+            final Version v;
+            try {
+                StoreFiles.deleteFolder(dir);
+                StoreFiles.createFolder(dir);
+                for (int c = 0; c < old.fileColumns; c++) {
+                    if (!write[c]) {
+                        linkColumn(old.dir, columns.get(c), dir, columns.get(c));
+                    }
+                }
+                PartitionRewrite.writeColumns(dir, def, state.symbols(), replacement.rows(), writes);
+                v = Version.open(dir, def, old.rowCount(), state.symbols(), state.mappings);
+            } catch (final IOException | RuntimeException | Error e) {
+                deleteFailed(dir, e);
+                throw e;
+            }
+            written.add(v);
+            next.set(at, v);
+        }
+    }
+
+    // the files of column from in folder source, named for column to in folder target
+    private static void linkColumn(final Path source, final ColumnDef from, final Path target, final ColumnDef to)
+            throws IOException {
+        StoreFiles.link(source.resolve(from.name() + ".d"), target.resolve(to.name() + ".d"));
+        if (from.type().isVarchar()) {
+            StoreFiles.link(source.resolve(from.name() + ".i"), target.resolve(to.name() + ".i"));
+        }
+    }
+
+    // a version folder a failure left half made: deleted, a failure to delete added to failure
+    private static void deleteFailed(final Path dir, final Throwable failure) {
+        try {
+            StoreFiles.deleteFolder(dir);
+        } catch (final IOException | RuntimeException cleanup) {
+            failure.addSuppressed(cleanup);
+        }
+    }
+
+    private void freeReplacements() {
+        for (final Replacement replacement : replacements) {
+            replacement.rows().close();
+        }
+        replacements.clear();
+    }
+
+    /** A partition's columns replaced at the next commit, by the values of {@code rows}, its rows in its order. */
+    private record Replacement(long lowerBound, int[] columns, RowBlock rows) {
+    }
+
+    // a failed write's versions: unmapped, the new folders deleted; each cleanup failure added to failure
+    private void drop(final List<Version> written, final List<Version> appended, final Throwable failure) {
+        // the appended bytes stay past the committed ends, where no reader looks; the next commit rewrites these
+        for (final Version v : appended) {
+            state.torn().add(v.folder);
+            try {
+                v.unmap();
+            } catch (final RuntimeException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+        }
+        for (final Version v : written) {
+            try {
+                v.unmap();
+                StoreFiles.deleteFolder(v.dir);
+            } catch (final IOException | RuntimeException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+        }
+    }
+
+    // the table's committed snapshot; refused once the store closed under the writer
+    private TableState.Snapshot committed() {
+        final TableState.Snapshot current = state.current();
+        if (current == null) {
+            throw new CdbException("refuse commit to closed table [table=" + def.name() + ']', -1);
+        }
+        return current;
+    }
+
+    @Override
+    public ForceTicket ticket() {
+        return ticket;
+    }
+
+    @Override
+    public void rollback() {
+        checkOpen();
+        discard();
+    }
+
+    @Override
+    public void close() {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        // no checkpoint here: a writer per group commit or statement would pay one per commit; the log keeps them
+        try {
+            discard();
+        } finally {
+            pending.close();
+            if (!replay) {
+                state.unlease();
+            }
+        }
+    }
+
+    /**
+     * Appends the pending rows to the log as commit {@code txn}, forced when {@code forcer} is null, else written
+     * unforced for {@code forcer} to force; returns the durability of the record. A failure before the first byte, or
+     * a failed write the log cut back, refuses this commit only; any other poisons the table: the log is in doubt, or
+     * after a failed force the page cache cannot be trusted.
+     */
+    private ForceTicket log(final long txn, final LogForcer forcer) throws IOException {
+        store.beforeWalAppend.run();
+        if (state.poisoned()) {
+            throw state.failedCommit();
+        }
+        // an interrupt would close the log's channel mid-write or mid-force and fail a commit nobody cancelled
+        final boolean interrupted = Thread.interrupted();
+        try {
+            if (forcer == null) {
+                state.wal.append(txn, false, null, pending);
+                return ForceTicket.DONE;
+            }
+            return new Ticket(forcer, state, state.wal.write(txn, false, null, pending));
+        } catch (final Wal.Undone e) {
+            throw (IOException) e.getCause();
+        } catch (final IOException e) {
+            state.poison();
+            throw e;
+        } catch (final RuntimeException | Error e) {
+            if (state.wal.inDoubt()) {
+                state.poison();
+            } else {
+                // no record, or one whose ticket found no memory
+                retract(txn, e);
+            }
+            throw e;
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /**
+     * The force covering record {@code seq} of {@code state}'s log, written unforced by a commit under the timed force:
+     * a wait asks {@code forcer} to force the log now rather than at its deadline. Safe to wait on from any thread.
+     */
+    private record Ticket(LogForcer forcer, TableState state, long seq) implements ForceTicket {
+
+        @Override
+        public boolean await(final long timeoutNanos) throws InterruptedException {
+            // a record a force already covered costs the forcer no force of its own
+            if (state.wal.forcedSeq() >= seq) {
+                return true;
+            }
+            forcer.urgent(state);
+            return state.wal.awaitForced(seq, timeoutNanos);
+        }
+    }
+
+    // the checkpoint already ran; if its folder force failed, a later force cannot settle the uncertainty
+    private ForceTicket directTicket(final long txn, final IOException failedForce) {
+        if (failedForce == null) {
+            return ForceTicket.DONE;
+        }
+        final CommitInDoubtException failure = new CommitInDoubtException(commitFailureMessage(
+                "refuse durable commit, commit in doubt after failed checkpoint", txn, failedForce), failedForce);
+        return _ -> {
+            throw failure;
+        };
+    }
+
+    /**
+     * Cuts the record of commit {@code txn}, refused after it was logged, so the next open will not replay it.
+     * Only this writer can append, and the applier never publishes a record the writer did not enqueue.
+     * A failed cut leaves the commit in doubt.
+     */
+    private void retract(final long txn, final Throwable refused) {
+        // an interrupt would close the cut's channel and leave the refused record to a replay: cleared, then restored
+        final boolean interrupted = Thread.interrupted();
+        try {
+            state.wal.retract(txn);
+        } catch (final IOException | RuntimeException | Error e) {
+            state.poison();
+            refused.addSuppressed(e);
+            LOG.log(System.Logger.Level.ERROR, "cannot cut refused commit from log, commit in doubt [table="
+                    + def.name() + ", txn=" + txn + ']', e);
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /**
+     * True when the pending rows' log record would take at least {@code limit} bytes, counting each text char as 3
+     * UTF-8 bytes (the most a UTF-16 char encodes to): such a commit is written as a checkpoint, so its text is not
+     * copied twice more into a record.
+     */
+    private boolean logBytesAtLeast(final long limit) {
+        final int n = pending.size;
+        long bytes = 0L;
+        for (int c = 0; c < pending.types.length; c++) {
+            final CdbType type = pending.types[c];
+            if (type.isText()) {
+                for (int r = 0; r < n; r++) {
+                    bytes += Integer.BYTES + 3L * pending.textChars(c, r);
+                }
+            } else {
+                bytes += (long) n * (type == CdbType.BOOLEAN ? 1 : Long.BYTES);
+            }
+            if (bytes >= limit) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The bytes of the committed partitions the apply of the pending rows writes anew, whole, beside the version it
+     * replaces: each partition the rows fall in that {@link #appendable} refuses, by the earliest of its rows, as
+     * {@link #writePartitions} decides. Read from the published snapshot: a queued commit not yet applied may change
+     * a partition's end.
+     */
+    private long rewriteBytes() {
+        final List<Version> partitions = committed().partitions();
+        if (partitions.isEmpty() || pending.size == 0) {
+            return 0L;
+        }
+        final int ts = def.timestampIndex();
+        final int keyCount = keyColumns().length;
+        // per committed partition, by position, whether a pending row falls in it, and the earliest that does
+        final boolean[] hit = new boolean[partitions.size()];
+        final long[] earliest = new long[partitions.size()];
+        for (int r = 0; r < pending.size; r++) {
+            final long t = ts < 0 ? Long.MIN_VALUE : pending.getLong(ts, r);
+            final int at = partitionAt(partitions, ts < 0 ? Long.MIN_VALUE : partitionFloor(t));
+            if (at >= 0 && (!hit[at] || t < earliest[at])) {
+                hit[at] = true;
+                earliest[at] = t;
+            }
+        }
+        long bytes = 0L;
+        for (int i = 0; i < hit.length; i++) {
+            // a dropped partition is not written anew: the rows in its range start a new one
+            if (hit[i] && !dropped(partitions.get(i).lowerBound())
+                    && (!store.appendInPlace || !appendable(partitions.get(i), earliest[i], ts, keyCount))) {
+                bytes += partitions.get(i).mappedBytes() + missingBytes(partitions.get(i));
+            }
+        }
+        return bytes;
+    }
+
+    // the bytes a rewrite of v writes for the columns added since v was written, NULL in every row: 8 a row of index
+    // for a text column, its width for the others
+    private long missingBytes(final Version v) {
+        final List<ColumnDef> columns = def.columns();
+        long bytes = 0L;
+        for (int c = v.fileColumns; c < columns.size(); c++) {
+            final int width = TableFiles.width(columns.get(c).type());
+            bytes += v.rowCount() * (width < 0 ? Long.BYTES : width);
+        }
+        return bytes;
+    }
+
+    // the position of the partition starting at floor in partitions, ordered by start; -1 when none does
+    private static int partitionAt(final List<Version> partitions, final long floor) {
+        int lo = 0;
+        int hi = partitions.size() - 1;
+        while (lo <= hi) {
+            final int mid = (lo + hi) >>> 1;
+            final long start = partitions.get(mid).lowerBound();
+            if (start == floor) {
+                return mid;
+            }
+            if (start < floor) {
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Refuses, before anything is written, a commit that grows the disk past the free space or the storage limit: rows
+     * added, which a logged commit holds twice until its checkpoint (the record, then the columns), with the committed
+     * partitions their apply writes anew; the columns an UPDATE writes, all its partitions at once; and the rows
+     * appended after a truncate or a partition drop, the new version beside the old. A commit that only drops, or a
+     * DELETE ({@link #markDelete}), frees space and is never refused. Returns the bytes written after the check, which
+     * count as applying until they land: a logged commit's apply, or all a direct commit writes.
+     */
+    private long admit(final boolean logged) {
+        final boolean freeing = deleting && (truncated || dropCount > 0);
+        final long rowBytes = pending.size == 0 || freeing ? 0L : diskBytes(pending, null);
+        final long rewrite = rowBytes == 0L || truncated ? 0L : rewriteBytes();
+        if (logged) {
+            // the record now; the apply, the rows again and the partitions written anew, once the applier writes them
+            store.admitGrowth(def.name(), rowBytes, rowBytes + rewrite);
+            return rowBytes + rewrite;
+        }
+        long bytes = rowBytes + rewrite;
+        if (!replacements.isEmpty()) {
+            final List<Version> partitions = committed().partitions();
+            for (final Replacement replacement : replacements) {
+                final int at = partitionAt(partitions, replacement.lowerBound());
+                // a partition the snapshot lacks is refused by replace before it writes
+                if (at >= 0) {
+                    final int[] writes = written(replacement.columns(), partitions.get(at).fileColumns,
+                            def.columns().size());
+                    bytes += diskBytes(replacement.rows(), writes);
+                }
+            }
+        }
+        if (bytes > 0L) {
+            store.admitGrowth(def.name(), 0L, bytes);
+        }
+        return bytes;
+    }
+
+    /**
+     * The disk the values of {@code columns} of {@code rows} take once written: a fixed value its width in the column
+     * file; a VARCHAR or JSON value its UTF-8 bytes plus its 8-byte end offset; a SYMBOL its 4-byte key, plus its UTF-8
+     * bytes and their 4-byte length, as a value new to the dictionary adds them there (an upper bound: a known value
+     * adds neither). {@code columns} null: every column.
+     */
+    private static long diskBytes(final RowBlock rows, final int[] columns) {
+        final int n = rows.size;
+        final int count = columns == null ? rows.types.length : columns.length;
+        long bytes = 0L;
+        for (int i = 0; i < count; i++) {
+            final int c = columns == null ? i : columns[i];
+            final CdbType type = rows.types[c];
+            final int width = TableFiles.width(type);
+            if (type.isText()) {
+                final int fixed = width < 0 ? Long.BYTES : width + Integer.BYTES;
+                for (int r = 0; r < n; r++) {
+                    bytes += fixed + Math.max(0, rows.textLength(c, r));
+                }
+            } else {
+                bytes += (long) n * width;
+            }
+        }
+        return bytes;
+    }
+
+    /**
+     * The columns a replacement of {@code replaced} writes in a partition whose files hold the first
+     * {@code fileColumns} of {@code columnCount}: the replaced ones, and every column added since up to the last of
+     * them, written NULL, as a partition's files cover a prefix of the definition. Ascending.
+     */
+    private static int[] written(final int[] replaced, final int fileColumns, final int columnCount) {
+        final boolean[] write = new boolean[columnCount];
+        int last = -1;
+        for (final int c : replaced) {
+            write[c] = true;
+            last = Math.max(last, c);
+        }
+        int count = 0;
+        for (int c = 0; c < columnCount; c++) {
+            write[c] |= c >= fileColumns && c <= last;
+            count += write[c] ? 1 : 0;
+        }
+        final int[] writes = new int[count];
+        for (int c = 0, w = 0; c < columnCount; c++) {
+            if (write[c]) {
+                writes[w++] = c;
+            }
+        }
+        return writes;
+    }
+
+    /** The heap the pending rows take, estimated: 8 bytes a fixed value, 1 a boolean, 48 plus 2 a char a text. */
+    private long heapBytes() {
+        final int n = pending.size;
+        long bytes = 0L;
+        for (int c = 0; c < pending.types.length; c++) {
+            final CdbType type = pending.types[c];
+            if (type.isText()) {
+                for (int r = 0; r < n; r++) {
+                    bytes += Integer.BYTES + (pending.textLength(c, r) < 0 ? 0L : 48L + 2L * pending.textChars(c, r));
+                }
+            } else {
+                bytes += (long) n * (type == CdbType.BOOLEAN ? 1 : Long.BYTES);
+            }
+        }
+        return bytes;
+    }
+
+    /**
+     * The checkpoint of a direct commit: a failed disk operation refuses the table's further commits, as one after a
+     * logged commit does (a later checkpoint would force again the files of the commits still in the log), and is
+     * thrown for the commit's cleanup. Once the rename has succeeded, publish the snapshot even if checkpoint
+     * completion fails. Returns the folder force failure after the rename, or null once the rename is durable.
+     */
+    private IOException directCheckpoint(
+            final TableState.Snapshot snapshot,
+            final String operation
+    ) throws IOException {
+        final IOException failedForce;
+        try {
+            failedForce = runCheckpoint(snapshot);
+            if (failedForce != null) {
+                // Without a log record, this transaction is lost if the rename of _txn does not survive a cut.
+                state.poison(failedForce.toString(), failedForce);
+            }
+        } catch (final IOException e) {
+            state.poison(e.toString(), e);
+            throw e;
+        } catch (final RuntimeException | Error e) {
+            if (state.checkpointMoved(snapshot.txn())) {
+                state.poison(e.toString(), e);
+                try {
+                    publishDirect(snapshot);
+                } catch (final RuntimeException | Error publication) {
+                    if (publication != e) {
+                        e.addSuppressed(publication);
+                    }
+                }
+            }
+            throw e;
+        }
+        publishDirect(snapshot);
+        if (failedForce != null) {
+            StoreDiagnostics.log(LOG, System.Logger.Level.ERROR, "refuse further commits, a folder force left a "
+                    + operation + " in doubt [table=" + StoreDiagnostics.printable(def.name()) + ", txn="
+                    + snapshot.txn() + ']', failedForce);
+        }
+        return failedForce;
+    }
+
+    private void publishDirect(final TableState.Snapshot snapshot) {
+        // The writer's rollback must keep the definition and dictionaries the renamed _txn uses.
+        committedDef = snapshot.def();
+        try {
+            state.publish(snapshot);
+        } catch (final RuntimeException | Error e) {
+            state.poison(e.toString(), e);
+            throw e;
+        }
+    }
+
+    private void poisonAfterWriteError(final String operation, final long txn, final Error failure) {
+        // the table's state may be half-written: refused until the store is opened again
+        state.poison();
+        LOG.log(System.Logger.Level.ERROR, "refuse further commits, an error stopped a " + operation + " [table="
+                + def.name() + ", txn=" + txn + ']', failure);
+    }
+
+    private IOException runCheckpoint(final TableState.Snapshot snapshot) throws IOException {
+        // as in log: an interrupt would close a channel mid-force
+        final boolean interrupted = Thread.interrupted();
+        try {
+            return Checkpoint.run(store, state, snapshot);
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /**
+     * Writes every partition the pending rows fall in, replacing it in {@code next}: appended in place when the rows
+     * come after its committed ones, else rewritten as version {@code txn}. A rewrite that fails deletes its folder
+     * before the failure leaves.
+     */
+    private void writePartitions(final long txn, final List<Version> next, final List<Version> written,
+            final List<Version> appended) throws IOException {
+        final int n = pending.size;
+        final int ts = def.timestampIndex();
+        final long[] floors = new long[n];
+        for (int r = 0; r < n; r++) {
+            floors[r] = ts < 0 ? Long.MIN_VALUE : partitionFloor(pending.getLong(ts, r));
+        }
+        final int[] byFloor = Dedup.stableOrder(floors, n);
+        final int[] keys = keyColumns();
+        int from = 0;
+        while (from < n) {
+            final long floor = floors[byFloor[from]];
+            int to = from + 1;
+            while (to < n && floors[byFloor[to]] == floor) {
+                to++;
+            }
+            Version old = null;
+            for (final Version v : next) {
+                if (v.lowerBound() == floor) {
+                    old = v;
+                    break;
+                }
+            }
+            final Version v;
+            try (final RowBlock rows = pendingRows(byFloor, from, to)) {
+                final int[] order = Dedup.order(rows, ts, keys);
+                if (old != null && store.appendInPlace
+                        && appendable(old, ts < 0 ? Long.MIN_VALUE : rows.getLong(ts, order[0]), ts, keys.length)) {
+                    append(old, rows, order);
+                    v = Version.appended(old, def, old.rowCount() + order.length, state.symbols(), state.mappings);
+                    appended.add(v);
+                } else {
+                    final Path dir = state.dir.resolve(TableFiles.folder(floor, def.partitionBy(), txn));
+                    try {
+                        final int merged = PartitionRewrite.write(dir, def, state.symbols(), old, rows, order, keys);
+                        v = Version.open(dir, def, merged, state.symbols(), state.mappings);
+                    } catch (final IOException | RuntimeException | Error e) {
+                        // the folder is not yet in written, whose folders drop deletes, and no later commit reuses
+                        // its name: left here, it would stay on the disk until the store reopens
+                        try {
+                            StoreFiles.deleteFolder(dir);
+                        } catch (final IOException | RuntimeException cleanup) {
+                            e.addSuppressed(cleanup);
+                        }
+                        throw e;
+                    }
+                    written.add(v);
+                }
+            }
+            if (old != null) {
+                next.remove(old);
+            }
+            next.add(v);
+            from = to;
+        }
+        next.sort(Comparator.comparingLong(Version::lowerBound));
+    }
+
+    /**
+     * Drops from {@code next} the partitions the table's TTL expires; a version written by this commit is freed, its
+     * folder deleted when it is new.
+     */
+    private void expire(final List<Version> next, final List<Version> written, final List<Version> appended)
+            throws IOException {
+        if (def.ttlMicrosOrMonths() == 0L || next.isEmpty()) {
+            return;
+        }
+        long newest = Long.MIN_VALUE;
+        for (final Version v : next) {
+            newest = Math.max(newest, v.maxTimestamp());
+        }
+        final long referenceMicros = Retention.referenceMicros(def.timestampMicros(newest));
+        final List<Version> kept = new ArrayList<>(next.size());
+        for (final Version v : next) {
+            if (Retention.expired(v.lowerBound(), def.partitionBy(), def.ttlMicrosOrMonths(), referenceMicros)) {
+                if (written.remove(v)) {
+                    v.unmap();
+                    StoreFiles.deleteFolder(v.dir);
+                } else if (appended.remove(v)) {
+                    v.unmap();
+                }
+            } else {
+                kept.add(v);
+            }
+        }
+        next.clear();
+        next.addAll(kept);
+    }
+
+    /** The pending rows {@code byFloor[from..to)}, in that order. */
+    private RowBlock pendingRows(final int[] byFloor, final int from, final int to) {
+        final int k = to - from;
+        final RowBlock rows = new RowBlock(def.name(), def.columns(), k);
+        try {
+            for (int i = 0; i < k; i++) {
+                rows.copyRow(pending, byFloor[from + i], i);
+            }
+        } catch (final RuntimeException | Error e) {
+            rows.close();
+            throw e;
+        }
+        rows.size = k;
+        return rows;
+    }
+
+    /**
+     * True when rows whose earliest designated timestamp is {@code min} can go after the committed rows of {@code old}
+     * unchanged: every column has its files there, no failed commit left bytes past their ends, and every row comes
+     * after the committed ones, or at the same timestamp when no dedup key can make it replace one. Without a
+     * designated timestamp rows keep their written order, so they always can. Else the partition is written anew.
+     */
+    private boolean appendable(final Version old, final long min, final int ts, final int keyCount) {
+        final List<ColumnDef> columns = def.columns();
+        for (int c = 0; c < columns.size(); c++) {
+            final String name = columns.get(c).name();
+            if (!Files.exists(old.dir.resolve(name + ".d"))
+                    || columns.get(c).type().isVarchar() && !Files.exists(old.dir.resolve(name + ".i"))) {
+                return false;
+            }
+        }
+        if (state.torn().contains(old.folder)) {
+            return false;
+        }
+        if (ts < 0) {
+            return true;
+        }
+        return min > old.maxTimestamp() || min == old.maxTimestamp() && keyCount == 0;
+    }
+
+    /**
+     * Writes the rows {@code order} of {@code rows} into {@code old}'s column files from its committed ends, unforced:
+     * the commit's log record, or its checkpoint, makes them durable.
+     */
+    private void append(final Version old, final RowBlock rows, final int[] order) throws IOException {
+        final long committed = old.rowCount();
+        if (committed > Integer.MAX_VALUE - order.length) {
+            throw new CdbException("refuse partition over capacity [table=" + def.name() + ", rows="
+                    + (committed + order.length) + ']', -1);
+        }
+        final List<ColumnDef> columns = def.columns();
+        for (int c = 0; c < columns.size(); c++) {
+            final Path data = old.dir.resolve(columns.get(c).name() + ".d");
+            if (rows.types[c].isVarchar()) {
+                final Path indexFile = old.dir.resolve(columns.get(c).name() + ".i");
+                final long end = Version.decodeEnd(StoreFiles.readLong(indexFile, (committed - 1L) * Long.BYTES));
+                final Text text = varchar(data, rows, c, order, end);
+                StoreFiles.writeAt(data, end, text.bytes(), false);
+                StoreFiles.writeAt(indexFile, committed * Long.BYTES, text.ends(), false);
+            } else {
+                StoreFiles.writeAt(data, committed * TableFiles.width(rows.types[c]), fixed(rows, c, order), false);
+            }
+        }
+    }
+
+    /** The rows {@code order} of fixed-width column {@code c} of {@code block}, as its file holds them. */
+    private ByteBuffer fixed(final RowBlock block, final int c, final int[] order) {
+        final int m = order.length;
+        final ByteBuffer buffer = ByteBuffer.allocate(columnBytes(m, TableFiles.width(block.types[c])))
+                .order(ByteOrder.LITTLE_ENDIAN);
+        switch (block.types[c]) {
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> {
+                for (final int r : order) {
+                    buffer.putLong(block.getLong(c, r));
+                }
+            }
+            case DOUBLE -> {
+                for (final int r : order) {
+                    buffer.putDouble(block.getDouble(c, r));
+                }
+            }
+            case BOOLEAN -> {
+                for (final int r : order) {
+                    buffer.put(block.getBoolean(c, r) ? (byte) 1 : (byte) 0);
+                }
+            }
+            case SYMBOL -> {
+                final SymbolTable symbols = state.symbols().get(c);
+                for (final int r : order) {
+                    buffer.putInt(symbols.intern(block.textAt(c, r)));
+                }
+            }
+            case VARCHAR, JSON -> throw new IllegalArgumentException("refuse text as fixed width [column=" + c + ']');
+        }
+        return buffer.flip();
+    }
+
+    // the size of the buffer one commit's rows of a column are appended from
+    private static int columnBytes(final int rows, final int width) {
+        final long bytes = (long) rows * width;
+        if (bytes > Integer.MAX_VALUE) {
+            throw new CdbException("refuse commit over 2 GB of one column in one partition [rows=" + rows + ", bytes="
+                    + bytes + ']', -1);
+        }
+        return (int) bytes;
+    }
+
+    /** A VARCHAR column's rows as its files hold them: the {@code .i} end offsets and the {@code .d} UTF-8 bytes. */
+    private record Text(ByteBuffer ends, ByteBuffer bytes) {
+    }
+
+    /**
+     * The rows {@code order} of text column {@code c} of {@code block}, their end offsets counted from {@code base},
+     * where they will start; the UTF-8 bytes copied as the block holds them.
+     */
+    private static Text varchar(final Path dataFile, final RowBlock block, final int c, final int[] order,
+            final long base) {
+        final ByteBuffer ends = ByteBuffer.allocate(columnBytes(order.length, Long.BYTES))
+                .order(ByteOrder.LITTLE_ENDIAN);
+        long end = base;
+        for (final int r : order) {
+            final int length = block.textLength(c, r);
+            if (length < 0) {
+                ends.putLong(~end);
+            } else {
+                end += length;
+                ends.putLong(end);
+            }
+        }
+        if (end > Integer.MAX_VALUE) {
+            throw new CdbException("refuse text column over 2 GB in one partition [file=" + dataFile + ", bytes=" + end
+                    + ']', -1);
+        }
+        final byte[] bytes = new byte[(int) (end - base)];
+        int at = 0;
+        for (final int r : order) {
+            final int length = block.textLength(c, r);
+            if (length > 0) {
+                block.copyText(c, r, bytes, at);
+                at += length;
+            }
+        }
+        return new Text(ends.flip(), ByteBuffer.wrap(bytes));
+    }
+
+    private int[] keyColumns() {
+        final List<String> names = def.dedupKeys();
+        final int[] keys = new int[names.size()];
+        for (int i = 0; i < keys.length; i++) {
+            keys[i] = def.columnIndex(names.get(i));
+        }
+        return keys;
+    }
+
+    private void discard() {
+        freeReplacements();
+        sources = null;
+        schemaCheck = -1;
+        pending.size = 0;
+        inRow = false;
+        truncated = false;
+        deleting = false;
+        dropCount = 0;
+        if (def != committedDef) {
+            def = committedDef;
+            final RowBlock old = pending;
+            pending = new RowBlock(def.name(), def.columns(), INITIAL_ROWS);
+            capacity = INITIAL_ROWS;
+            old.close();
+            trimSymbols();
+        }
+    }
+
+    private void trimSymbols() {
+        state.applyLock.lock();
+        try {
+            state.trimSymbols(def.columns().size());
+        } finally {
+            state.applyLock.unlock();
+        }
+    }
+
+    private void check(final int column, final CdbType a, final CdbType b) {
+        checkOpen();
+        if (!inRow) {
+            throw new CdbException("refuse value outside a row [table=" + def.name() + ", column=" + column + ']', -1);
+        }
+        if (column < 0 || column >= pending.types.length) {
+            throw new CdbException("refuse unknown column index [table=" + def.name() + ", column=" + column + ']', -1);
+        }
+        // a JSON column takes text as a VARCHAR column does; putText checks the text
+        final CdbType type = pending.types[column] == CdbType.JSON ? CdbType.VARCHAR : pending.types[column];
+        if (type != a && type != b && !(type == CdbType.TIMESTAMP_NS && b == CdbType.TIMESTAMP)) {
+            throw new CdbException("refuse value of another type [table=" + def.name() + ", column="
+                    + def.columns().get(column).name() + ", type=" + type + ", value=" + a + ']', -1);
+        }
+    }
+
+    private void checkOpen() {
+        if (closed) {
+            throw new CdbException("refuse use of closed writer [table=" + def.name() + ']', -1);
+        }
+    }
+
+    /**
+     * A block of {@code columns} and {@code rows} capacity holding the rows of {@code block}, of {@code oldRows}
+     * capacity, the row being written included; columns added are left for the caller to fill.
+     */
+    private static RowBlock resize(final RowBlock block, final List<ColumnDef> columns, final int oldRows,
+            final int rows) {
+        final RowBlock out = new RowBlock(block.tag(), columns, rows);
+        final int keep = Math.min(block.size + 1, Math.min(oldRows, rows));
+        try {
+            out.copyRows(block, 0, 0, keep);
+        } catch (final RuntimeException | Error e) {
+            out.close();
+            throw e;
+        }
+        out.size = block.size;
+        return out;
+    }
+
+    // the pending rows moved to a new block of rows capacity in the current columns, the old block closed after
+    private void replacePending(final int rows) {
+        final RowBlock old = pending;
+        pending = resize(old, def.columns(), capacity, rows);
+        capacity = rows;
+        old.close();
+    }
+
+    private static void fillNull(final RowBlock block, final int c, final int from, final int to) {
+        for (int r = from; r < to; r++) {
+            switch (block.types[c]) {
+                case LONG, TIMESTAMP, TIMESTAMP_NS -> block.setLong(c, r, Long.MIN_VALUE);
+                case DOUBLE -> block.setDouble(c, r, Double.NaN);
+                case BOOLEAN -> block.setBoolean(c, r, false);
+                case SYMBOL, VARCHAR, JSON -> block.setText(c, r, null);
+            }
+        }
+    }
+}

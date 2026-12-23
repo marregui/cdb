@@ -120,7 +120,11 @@ above.
 ### 2.3 Inside your program
 
 The same engine is a library. Put the jar on your classpath and open a folder with `dev.marregui.cdb.Cdb`. There is
-no server and no port: your code calls the engine directly. The jar carries the libraries cdb reads and writes
+no server and no port: your code calls the engine directly. A program may use the packages `dev.marregui.cdb` and
+`dev.marregui.cdb.server`; `dev.marregui.cdb.internal` can change in any release.
+
+A program that keeps no Parquet partition can take `cdb-engine-<version>.jar` instead, about 1 MB with no library to
+bring: `DETACH PARTITION … TO PARQUET` is then refused. The runnable jar carries the libraries cdb reads and writes
 Parquet with; which of them keep their own package names is in
 [cdb internals §7](modules/cdb.md#7-dependencies-allowed). Start the JVM with `--enable-native-access=ALL-UNNAMED`:
 without it, JDK 25 prints a warning the first time a statement reads or writes Parquet, because the bundled Hadoop
@@ -139,7 +143,7 @@ try (Cdb cdb = Cdb.open(Path.of("/Users/you/data/lab"))) {
 
 | `Cdb` method | Does |
 |---|---|
-| `open(root)`, `open(root, new StoreOptions(logForceMillis))` | opens the data root, creating the folder when it is missing; the second form is `--log-force-ms` |
+| `open(root)`, `open(root, new CdbOptions(logForceMillis))` | opens the data root, creating the folder when it is missing; the second form is `--log-force-ms` |
 | `run(sql)`, `run(sql, maxRows)` | runs one statement; a query keeps at most `maxRows` rows when it is positive |
 | `run(sql, offset, maxRows, cancel)` | skips the first `offset` query rows and checks `CdbCancel` during query execution, including a change's source queries |
 | `run(sql, maxRows, maxLagMillis)` | lets this query's reads lag by up to `maxLagMillis` ms |
@@ -167,7 +171,7 @@ change count or `-1` for a query), `truncated()`, and the values through `isNull
 
 Embedded, nothing bounds a query's time or its rows unless you do: the deadline and the result limit of
 [§9](#9-limits) belong to the two network doors. A program can open those doors itself, with
-`dev.marregui.cdb.serve.CdbServer.start(cdb, address, secrets)` and `PgServer.start(cdb, address, secrets)`, as
+`dev.marregui.cdb.server.CdbServer.start(cdb, address, secrets)` and `PgServer.start(cdb, address, secrets)`, as
 `CdbServe` does.
 
 > **Learn: an embedded database or a server.** A database server is a program of its own: your program sends it
@@ -676,7 +680,7 @@ By default cdb is as safe and as fresh as it can be. You can trade a little of e
 
 | Dial | Default | You may relax it | Where |
 |---|---|---|---|
-| Safety of a write | every commit reaches the disk before its answer | answer first, reach the disk within `N` ms | `--log-force-ms N`; embedded, `new StoreOptions(N)` |
+| Safety of a write | every commit reaches the disk before its answer | answer first, reach the disk within `N` ms | `--log-force-ms N`; embedded, `new CdbOptions(N)` |
 | Freshness of a read | a read sees every write answered before it began | a read may miss writes younger than `N` ms | `--read-max-lag-ms N`, `max_lag_ms=N`, `SET cdb.max_lag_ms`; embedded, `readMaxLagMillis(N)` |
 
 With `--log-force-ms N`, a crash of the cdb process still loses nothing. A power cut can lose the answered writes
@@ -877,7 +881,7 @@ changes nothing, and reads go on.
   such rows also needs space for those partitions. A restore that copies a Parquet partition from a backup needs space
   for the file, or the restore fails. Without the space a commit needs, the commit is refused:
   `refuse write, the disk is nearly full [table=rooms, freeBytes=74162176, neededBytes=76708864]`.
-- **A storage limit**, when you set one: `--storage-limit 50G`, or `new StoreOptions(0, limitBytes)` in a program.
+- **A storage limit**, when you set one: `--storage-limit 50G`, or `new CdbOptions(0, limitBytes)` in a program.
   An `INSERT`, a line-protocol or JSON write, an `UPDATE` and an `ATTACH PARTITION` of a Parquet partition are
   refused when the data root, the commits waiting in the log and what the statement writes would pass it:
   `refuse write, the storage limit is reached [table=rooms, usedBytes=…, queuedBytes=…, bytes=…, limitBytes=…]`.
@@ -939,8 +943,8 @@ How the limit counts:
 
 The disk can still fill when another program writes to it. A commit can then fail with `cannot commit [table=…,
 txn=…, cause=…]` and the cause can include `No space left on device`. A log write that fails before its force is cut
-back and refuses that commit only; the table goes on taking writes. An embedded `TableWriter` keeps the refused rows
-for its next `commit()` or `rollback()`; `/write`, `/ingest` and SQL answer the error, and the request can be sent
+back and refuses that commit only; the table goes on taking writes. An embedded `CdbAppender` keeps the refused rows
+for its next `flush()` or `discard()`; `/write`, `/ingest` and SQL answer the error, and the request can be sent
 again once space is free. A failed log force refuses further writes to the table until reopen. If cdb logs that it
 could not cut the failed append and the commit is in doubt, the table also refuses writes until reopen; check the
 recovered result before resending. If applying the log fails, the table is suspended ([§8](#8-watch-it)). Free space
@@ -995,6 +999,7 @@ Every limit refuses loudly. cdb never cuts a result short in silence.
 | Prepared statements on one connection | 1,024 | the statement is refused |
 | Tables in one data root | 1,000 | `CREATE TABLE` is refused |
 | Columns in one table | 1,024 | the statement is refused |
+| Columns in one statement: those of every `SELECT` in it, with their group keys, sort expressions, aggregates and window functions, and those each join adds | 16,384 | the statement is refused |
 | A table or column name | 127 characters | the statement is refused |
 | `TIMESTAMP_NS` instant (UTC) | `1677-09-21T00:12:43.145224193Z` through `2262-04-11T23:47:16.854775807Z` | timestamp literals and exact conversions from `TIMESTAMP` refuse values outside the range |
 | Processes on one data root | 1 | `refuse to open store another store holds [root=…]` |

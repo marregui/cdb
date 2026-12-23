@@ -1,26 +1,39 @@
 <?xml version="1.0"?>
 <!DOCTYPE module PUBLIC "-//Checkstyle//DTD Checkstyle Configuration 1.3//EN"
         "https://checkstyle.org/dtds/configuration_1_3.dtd">
-<!-- A copy of the Java Coding Standard v2.0.3 configuration (marregui/java-standard, config/checkstyle/checkstyle.xml),
-     unchanged; update it with the version docs/architecture.md section 9 pins. -->
 <!-- The checks of the Java Coding Standard that javac cannot make (STANDARD.md, rule IDs beside each).
-     One property is set per repository, from its Apply section (Gradle: checkstyle { configProperties = [...] }):
-       projectPackagePattern  required: the project's own packages, e.g. ^dev\.example\.  (G-10.11; without it
-                              the project's imports count as third-party and their separate group is reported)
-     Checked with Checkstyle 14.3.0. -->
+     Two properties are set per repository, from its Apply section (Gradle: checkstyle { configProperties = [...] }).
+     Both are optional: the config loads with neither set.
+       projectPackagePattern  the project's own packages, e.g. ^dev\.example\.  (G-10.11). Default ^$: no project
+                              packages, so the project's imports sort with the third-party group, and a separate
+                              project group is reported until the property is set.
+       lineLimit              the line limit in characters (G-10.8). Default 120.
+     Requires Checkstyle 14.3.0 or later: 11.0.1 and earlier fail to parse JDK 25 constructor prologues (statements
+     before super(...), G-16.8) and module imports; no version between them was tested. -->
 <module name="Checker">
     <property name="charset" value="UTF-8"/>
     <property name="severity" value="error"/>
+    <!-- G-10.8: every line within the line limit; package and import lines are exempt -->
+    <module name="LineLength">
+        <property name="fileExtensions" value="java"/>
+        <property name="max" value="${lineLimit}" default="120"/>
+        <property name="ignorePattern" value="^(package|import) "/>
+    </module>
     <module name="TreeWalker">
-        <!-- G-10.11: an import nothing uses; a name used only in Javadoc ({@link}) counts as used -->
+        <!-- G-10.11: an import nothing uses. A name used in a {@link} of a /** */ comment counts as used; one named
+             only in a /// comment does not (Checkstyle 14.3.0 reads links in /** */ only), so a type named only in a
+             /// comment is linked by its fully qualified name ([java.util.Map]) and not imported. -->
         <module name="UnusedImports">
             <property name="processJavadoc" value="true"/>
         </module>
         <!-- G-10.11: no wildcards -->
         <module name="AvoidStarImport"/>
-        <!-- G-10.11: JDK, then third-party, then the project's own, then static imports, each sorted. The JDK group is
-             the packages the java.* and jdk.* modules of JDK 25 export (java_home/bin/java describe-module), not every
-             com.sun package: com.sun.jna and com.sun.activation are third-party. -->
+        <!-- G-10.11: JDK, then third-party, then the project's own, then static imports sorted alphabetically as one
+             group. The JDK group is the packages the java.* and jdk.* modules of JDK 25 export (java_home/bin/java
+             describe-module), plus every javax package, third-party ones such as javax.annotation included; not
+             every com.sun package: com.sun.jna and com.sun.activation are third-party. A repository whose Apply
+             section names an import-order formatter removes CustomImportOrder from its copy of this config: the
+             formatter's order is not a finding, and this module would report it. -->
         <module name="CustomImportOrder">
             <property name="customImportOrderRules"
                       value="STANDARD_JAVA_PACKAGE###THIRD_PARTY_PACKAGE###SPECIAL_IMPORTS###STATIC"/>
@@ -30,13 +43,23 @@
             <property name="sortImportsInGroupAlphabetically" value="true"/>
             <property name="separateLineBetweenGroups" value="true"/>
         </module>
+        <!-- G-16.10: an import module declaration. It starts at column 1, so an indented line in a text block that
+             holds Java source is not reported; an indented declaration in an unformatted file is not reported either.
+             A comment line that starts with import module is not reported. -->
+        <module name="RegexpSinglelineJava">
+            <property name="id" value="G-16.10"/>
+            <property name="format" value="^import\s+module\s"/>
+            <property name="message" value="import module hides which types the file uses (G-16.10)"/>
+            <property name="ignoreComments" value="true"/>
+        </module>
         <!-- G-10.8: braces always -->
         <module name="NeedBraces"/>
         <!-- G-10.2: final on locals, enhanced-for variables, single-type catch parameters and method and constructor
              parameters never reassigned; a parameter that is reassigned, and the parameters of a method without a body,
              are not reported (FinalParameters, used until 2.0.1, reported every parameter without final). Left to
              review, because FinalLocalVariable does not report them (Checkstyle 14.3.0): fields, try-with-resources
-             variables, multi-catch parameters and basic-for initialisers. -->
+             variables, multi-catch parameters, basic-for initialisers, an unnamed (_) enhanced-for variable and an
+             unnamed (_) local. -->
         <module name="FinalLocalVariable">
             <property name="validateEnhancedForLoopVariable" value="true"/>
             <property name="tokens" value="VARIABLE_DEF,PARAMETER_DEF"/>

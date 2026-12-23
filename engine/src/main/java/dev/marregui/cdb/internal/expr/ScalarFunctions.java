@@ -1,0 +1,254 @@
+package dev.marregui.cdb.internal.expr;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import org.jetbrains.annotations.TestOnly;
+
+import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.plan.Bound;
+import dev.marregui.cdb.internal.sql.Parser;
+
+import static dev.marregui.cdb.CdbType.BOOLEAN;
+import static dev.marregui.cdb.CdbType.DOUBLE;
+import static dev.marregui.cdb.CdbType.JSON;
+import static dev.marregui.cdb.CdbType.LONG;
+import static dev.marregui.cdb.CdbType.SYMBOL;
+import static dev.marregui.cdb.CdbType.TIMESTAMP;
+import static dev.marregui.cdb.CdbType.VARCHAR;
+import static java.util.Map.entry;
+
+/** Built-in scalar calls, with the type rules the binder uses and the factories the executor uses. */
+public final class ScalarFunctions {
+
+    private static final Definition CONCAT = new Definition(1, Integer.MAX_VALUE, (_, _) -> VARCHAR,
+            (call, now) -> TextFns.concat(call.args(), call.type(), now), true, true);
+    private static final Argument ANY = _ -> true;
+    private static final Argument DOCUMENT = type -> type == JSON;
+    private static final Argument INTEGER = type -> type == LONG;
+    private static final Argument TEXT = CdbType::isText;
+    private static final Argument TIME = CdbType::isTimestamp;
+    private static final Map<String, Definition> DEFINITIONS = Map.ofEntries(
+            entry("abs", new Definition(1, 1, ScalarFunctions::numeric,
+                    (call, now) -> Arithmetic.abs(call.args().getFirst(), call.type(), now), true, true)),
+            entry("round", new Definition(1, 2, ScalarFunctions::round,
+                    (call, now) -> Arithmetic.round(call.args(), call.type(), now), true, true)),
+            // SQL requires two arguments, but the vector factory also accepts a single pre-bound argument.
+            entry("coalesce", new Definition(1, Integer.MAX_VALUE, ScalarFunctions::coalesce,
+                    (call, now) -> Logic.coalesce(call.args(), call.type(), now), true, true)),
+            entry("concat", CONCAT),
+            entry("||", CONCAT),
+            entry("substring", fixedRowLocal(VARCHAR,
+                    (call, now) -> TextFns.substring(call.args(), call.type(), now), false, TEXT, INTEGER, INTEGER)),
+            entry("replace", fixedRowLocal(VARCHAR,
+                    (call, now) -> TextFns.replace(call.args(), call.type(), now), true, TEXT, TEXT, TEXT)),
+            entry("split_part", fixedRowLocal(VARCHAR,
+                    (call, now) -> TextFns.splitPart(call.args(), call.type(), now), false, TEXT, TEXT, INTEGER)),
+            entry("length", fixedRowLocal(LONG,
+                    (call, now) -> TextFns.length(call.args().getFirst(), call.type(), now), true, TEXT)),
+            entry("upper", fixedRowLocal(VARCHAR,
+                    (call, now) -> TextFns.changeCase(call.args().getFirst(), true, call.type(), now), true, TEXT)),
+            entry("lower", fixedRowLocal(VARCHAR,
+                    (call, now) -> TextFns.changeCase(call.args().getFirst(), false, call.type(), now), true, TEXT)),
+            entry("to_str", fixedRowLocal(VARCHAR,
+                    (call, now) -> TextFns.toStr(call.args(), call.type(), now), false, TIME, TEXT)),
+            entry("json_extract", fixedRowLocal(VARCHAR, ScalarFunctions::extract, false, TEXT, TEXT)),
+            entry("json_extract_json", fixedRowLocal(JSON, ScalarFunctions::extract, false, TEXT, TEXT)),
+            entry("json_type", fixedRowLocal(VARCHAR, ScalarFunctions::inspect, true, TEXT)),
+            entry("json_array_length", fixedRowLocal(LONG, ScalarFunctions::inspect, true, TEXT)),
+            entry("json_array", new Definition(0, Integer.MAX_VALUE, (_, _) -> JSON,
+                    (call, now) -> JsonFns.construct(call.args(), false, false, now), true, false)),
+            entry("json_object", new Definition(0, Integer.MAX_VALUE, ScalarFunctions::jsonObject,
+                    (call, now) -> JsonFns.construct(call.args(), true, false, now), true, false)),
+            entry(Parser.JSON_OBJECT_ABSENT, new Definition(0, Integer.MAX_VALUE, ScalarFunctions::jsonObject,
+                    (call, now) -> JsonFns.construct(call.args(), true, true, now), true, false)),
+            entry("json_exists", fixedRowLocal(BOOLEAN,
+                    (call, now) -> JsonFns.exists(call.args(), call.type(), now), false, TEXT, TEXT)),
+            entry("json_contains", fixedRowLocal(BOOLEAN,
+                    (call, now) -> JsonFns.contains(call.args(), now), false, TEXT, DOCUMENT)),
+            entry("json_remove", fixedRowLocal(JSON,
+                    (call, now) -> JsonFns.edit(call.args(), call.function(), now), false, TEXT, TEXT)),
+            // What the binder wraps a SQL value in where it meets JSON.
+            entry("json_scalar", fixedRowLocal(JSON,
+                    (call, now) -> JsonFns.scalar(call.args().getFirst(), now), false, ANY)),
+            entry("json_set", fixedRowLocal(JSON,
+                    (call, now) -> JsonFns.edit(call.args(), call.function(), now), false, TEXT, TEXT, ANY)),
+            entry("json_project", new Definition(2, 3, ScalarFunctions::jsonProject,
+                    (call, now) -> JsonFns.project(call.args(), now), true, false)),
+            // SQL requires zero arguments. The vector factory reads the statement time independently of its arguments.
+            entry("now", new Definition(0, Integer.MAX_VALUE, (name, args) -> {
+                if (!args.isEmpty()) {
+                    throw Signatures.mismatch(name, args);
+                }
+                return TIMESTAMP;
+            }, (call, now) -> TimeFns.now(call.type(), now), true, true)),
+            // Whether dateadd can fail depends on its unit expression, which Functions.cannotFail inspects.
+            entry("dateadd", fixedRowLocal(null,
+                    (call, now) -> TimeFns.dateAdd(call.args(), call.type(), now), false, TEXT, INTEGER, TIME)),
+            entry("datediff", fixedRowLocal(LONG,
+                    (call, now) -> TimeFns.dateDiff(call.args(), call.type(), now), false, TEXT, TIME, TIME)),
+            entry("timestamp_floor", fixedRowLocal(null,
+                    (call, now) -> TimeFns.timestampFloor(call.args(), call.type(), now), false, TEXT, TIME)),
+            entry("date_trunc", fixedRowLocal(null,
+                    (call, now) -> TimeFns.dateTrunc(call.args(), call.type(), now), false, TEXT, TIME)),
+            entry("hour", fixedRowLocal(LONG,
+                    (call, now) -> TimeFns.hour(call.args().getFirst(), call.type(), now), true, TIME)),
+            entry("rnd_symbol", new Definition(1, Integer.MAX_VALUE, ScalarFunctions::rndSymbol,
+                    (call, _) -> GeneratorFns.rndSymbol(call.args(), call.type()), false, false)),
+            entry("rnd_double", new Definition(0, 0, (_, _) -> DOUBLE,
+                    (call, _) -> GeneratorFns.rndDouble(call.type()), false, false)),
+            entry("timestamp_sequence", new Definition(2, 2, ScalarFunctions::timestampSequence,
+                    (call, now) -> GeneratorFns.timestampSequence(call.args(), call.type(), now), false, false))
+    );
+
+    private ScalarFunctions() {
+    }
+
+    /** Returns null for a name outside the registry, and rejects invalid arguments for a registered name. */
+    public static CdbType returnType(final String name, final List<CdbType> args) {
+        final Definition definition = get(name);
+        if (definition == null) {
+            return null;
+        }
+        if (args.size() < definition.min() || args.size() > definition.max()) {
+            throw Signatures.mismatch(name, args);
+        }
+        return definition.type().resolve(name, args);
+    }
+
+    static Definition get(final String name) {
+        return DEFINITIONS.get(name);
+    }
+
+    @TestOnly
+    static Set<String> names() {
+        return DEFINITIONS.keySet();
+    }
+
+    /** {@code result} null: the last argument's type. */
+    private static Definition fixedRowLocal(
+            final CdbType result,
+            final Compiler compiler,
+            final boolean cannotFail,
+            final Argument... parameters
+    ) {
+        return new Definition(parameters.length, parameters.length, (name, args) -> {
+            for (int i = 0; i < parameters.length; i++) {
+                if (!parameters[i].accepts(args.get(i))) {
+                    throw Signatures.mismatch(name, args);
+                }
+            }
+            return result == null ? args.getLast() : result;
+        }, compiler, true, cannotFail);
+    }
+
+    /**
+     * Unifies arguments in one type family. Text produces VARCHAR in the mixed-text and SYMBOL-only cases, while
+     * all-JSON arguments keep JSON. A timestamp requires other timestamps.
+     */
+    private static CdbType coalesce(final String name, final List<CdbType> args) {
+        if (args.size() < 2) {
+            throw Signatures.mismatch(name, args);
+        }
+        CdbType out = args.getFirst();
+        for (int i = 1; i < args.size() && out != null; i++) {
+            out = Signatures.unify(out, args.get(i));
+        }
+        if (out == null) {
+            throw Signatures.mismatch(name, args);
+        }
+        return out.isText() && out != JSON ? VARCHAR : out;
+    }
+
+    private static VectorFn extract(final Bound.Call call, final long nowMicros) {
+        return JsonFns.extract(call.args(), call.function(), call.type(), nowMicros);
+    }
+
+    private static VectorFn inspect(final Bound.Call call, final long nowMicros) {
+        return JsonFns.inspect(call.args().getFirst(), call.type(), nowMicros);
+    }
+
+    private static CdbType jsonObject(final String name, final List<CdbType> args) {
+        if ((args.size() & 1) != 0) {
+            throw Signatures.mismatch(name, args);
+        }
+        for (int i = 0; i < args.size(); i += 2) {
+            final CdbType key = args.get(i);
+            if (!key.isText() || key == JSON) {
+                throw Signatures.mismatch(name, args);
+            }
+        }
+        return JSON;
+    }
+
+    private static CdbType jsonProject(final String name, final List<CdbType> args) {
+        for (final CdbType type : args) {
+            if (!type.isText()) {
+                throw Signatures.mismatch(name, args);
+            }
+        }
+        return JSON;
+    }
+
+    private static CdbType numeric(final String name, final List<CdbType> args) {
+        final CdbType type = args.getFirst();
+        if (!Signatures.isNumeric(type)) {
+            throw Signatures.mismatch(name, args);
+        }
+        return type;
+    }
+
+    private static CdbType rndSymbol(final String name, final List<CdbType> args) {
+        for (final CdbType type : args) {
+            if (!type.isText()) {
+                throw Signatures.mismatch(name, args);
+            }
+        }
+        return SYMBOL;
+    }
+
+    /** Returns DOUBLE even for a LONG input, as in QuestDB. */
+    private static CdbType round(final String name, final List<CdbType> args) {
+        if (args.size() == 2 && args.getLast() != LONG) {
+            throw Signatures.mismatch(name, args);
+        }
+        numeric(name, args.subList(0, 1));
+        return DOUBLE;
+    }
+
+    private static CdbType timestampSequence(final String name, final List<CdbType> args) {
+        final CdbType start = args.getFirst();
+        if (start != TIMESTAMP && start != LONG && !start.isText() || args.getLast() != LONG) {
+            throw Signatures.mismatch(name, args);
+        }
+        return TIMESTAMP;
+    }
+
+    /**
+     * A function's arity bounds, type rule and vector factory, and two flags the planner trusts without checking.
+     * {@code rowLocal}: the value at a row depends only on that row and the statement, so the rows may be computed
+     * in any split and order ({@link Functions#rowLocal}). A random value, a row number or state kept across pages is
+     * not. Marked true by mistake, the planner splits a scan's rows into frames run apart and evaluates the function
+     * in each, so a {@code timestamp_sequence} counts its rows per frame instead of per result; false by mistake
+     * costs only speed. {@code cannotFail}: neither the call's compilation nor any row can make it fail where its
+     * arguments do not ({@link Functions#cannotFail}). Marked true by mistake, a filter term with it is moved below
+     * a join ({@code Pushdown}), and a statement that succeeds fails on a row it would never have evaluated; false by
+     * mistake costs only speed. Every name is classified for both in {@code ScalarFunctionsFlagsTest} and
+     * {@code FunctionsCannotFailTest}, so a new entry or a swapped pair fails there.
+     */
+    record Definition(int min, int max, TypeRule type, Compiler compiler, boolean rowLocal, boolean cannotFail) {
+    }
+
+    private interface Argument {
+        boolean accepts(CdbType type);
+    }
+
+    interface Compiler {
+        VectorFn compile(Bound.Call call, long nowMicros);
+    }
+
+    private interface TypeRule {
+        CdbType resolve(String name, List<CdbType> args);
+    }
+}

@@ -1,0 +1,44 @@
+// The database and its Java API. It needs nothing at run time but the JDK; the parquet module adds Parquet partitions.
+plugins {
+    `java-test-fixtures`
+}
+
+dependencies {
+    testFixturesImplementation(libs.assertj)
+    // the store's tests convert partitions, and some follow a commit from the server's doors to the files
+    testImplementation(projects.parquet)
+    testImplementation(projects.server)
+    // StorageBudgetTest writes a Parquet file as another program would; the codecs cdb leaves out stay out here too
+    testImplementation(libs.parquet.hadoop) {
+        exclude(group = "org.xerial.snappy", module = "snappy-java")
+        exclude(group = "com.github.luben", module = "zstd-jni")
+    }
+    testImplementation(libs.hadoop.client.api) {
+        exclude(group = "org.xerial.snappy", module = "snappy-java")
+    }
+    // StoreApplyTest cancels waits over the PostgreSQL wire
+    testImplementation(libs.postgresql.cosa)
+    testImplementation(libs.lincheck)
+}
+
+tasks.withType<Test>().configureEach {
+    maxParallelForks = 3
+}
+
+// Under -ea Page.relend poisons a lent page and lends a new one, so the refill itself runs only with assertions off for
+// Page: the borrowing operators' tests once more over refilled pages (record 9)
+val testPageReuse = tasks.register<Test>("testPageReuse") {
+    description = "Runs the page-borrowing operators' tests with Page's assertions off, so lent pages are refilled"
+    group = "verification"
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    jvmArgs("-da:dev.marregui.cdb.internal.vector.Page")
+    filter {
+        listOf("PageBorrowTest", "FilterCursorTest", "ProjectCursorTest", "GroupByCursorTest", "SampleByCursorTest",
+            "DistinctCursorTest", "SortCursorTest", "SortCursorTopKTest", "LatestOnCursorTest", "ParallelEquivalenceTest",
+            "ParallelGroupByTest", "AggSymbolKeyTest", "TutorialFunctionsTest", "ScanCursorTest", "JsonEachTest",
+            "JsonSubqueryTest")
+            .forEach { includeTestsMatching("dev.marregui.cdb.internal.*.$it") }
+    }
+}
+tasks.named("check") { dependsOn(testPageReuse) }
