@@ -1,5 +1,6 @@
 # A tag v<version> builds the jar with that version in its manifest and attaches it, with its SHA-256, to the tag's
-# release; the full tests run in ci.yml on the same commit. The release's text is docs/releases/<tag>.md: a tag whose
+# release; the full tests run in ci.yml on the same commit. Before it publishes,
+# tools/release/rehearse.sh runs on this jar and on an image of the commit. The release's text is docs/releases/<tag>.md: a tag whose
 # commit lacks that file fails before anything is built.
 name: release
 on:
@@ -10,7 +11,7 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: test -s "docs/releases/$GITHUB_REF_NAME.md"
@@ -20,6 +21,10 @@ jobs:
           java-version: 25
       - uses: gradle/actions/setup-gradle@v4
       - run: ./gradlew assemble -Pversion=${GITHUB_REF_NAME#v}
+      - run: docker build --quiet --build-arg VERSION="${GITHUB_REF_NAME#v}" --tag cdb:rehearsal .
+      - run: tools/release/rehearse.sh "build/libs/cdb-${GITHUB_REF_NAME#v}.jar" cdb:rehearsal
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: cd build/libs && sha256sum "cdb-${GITHUB_REF_NAME#v}.jar" > SHA256SUMS
       # the modules, for a program that embeds the engine alone; their sums are apart, as SHA256SUMS is checked beside the
       # runnable jar

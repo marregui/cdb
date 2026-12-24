@@ -374,7 +374,7 @@ lists every one, `CDB_<NAME>_SEED` for most.
 
 | Test | Proves | Replay |
 |---|---|---|
-| `StorePowerCutTest` | A seeded workload survives a power cut at every point of a simulated disk; adversarial images and cuts during recovery are checked at every sixth point, every third with `CDB_POWERCUT_FULL=true`. | `CDB_POWERCUT_SEED` |
+| `StorePowerCutTest` | A seeded workload survives a power cut at every point of a simulated disk; adversarial images and cuts during recovery are checked at every sixth point, every third with `CDB_POWERCUT_FULL=true`, which CI runs every night. | `CDB_POWERCUT_SEED` |
 | `StoreDropPowerCutTest` | Simulated power cuts preserve a valid partition membership and the rows it names. | `CDB_POWERCUT_SEED` |
 | `StoreWalTest` | The log's format, torn tails and replay. | `CDB_WAL_SEED` |
 | `StoreApplyEquivalenceTest` | Applying in batches equals applying one commit at a time. | `CDB_APPLY_SEED` |

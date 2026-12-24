@@ -135,6 +135,20 @@ class SignaturesTest {
                 .isInstanceOf(CdbException.class);
     }
 
+    /// `floor`, `ceil` and `ceiling` take one number and return a DOUBLE, a LONG's too; anything else is refused.
+    @Test
+    void floorAndCeilReturnDouble() {
+        for (final String name : List.of("floor", "ceil", "ceiling")) {
+            assertThat(Signatures.returnType(name, List.of(DOUBLE))).as(name).isEqualTo(DOUBLE);
+            assertThat(Signatures.returnType(name, List.of(LONG))).as(name).isEqualTo(DOUBLE);
+            for (final List<CdbType> refused : List.of(List.<CdbType>of(), List.of(DOUBLE, LONG), List.of(VARCHAR),
+                    List.of(BOOLEAN), List.of(TIMESTAMP))) {
+                assertThatThrownBy(() -> Signatures.returnType(name, refused)).as(name + refused)
+                        .isInstanceOf(CdbException.class);
+            }
+        }
+    }
+
     /// Arguments of the wrong type or number, and an unknown function, are refused.
     @Test
     void mismatchIsRefused() {

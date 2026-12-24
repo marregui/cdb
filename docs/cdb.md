@@ -51,14 +51,15 @@ at `/data` and map the ports to loopback:
 
 ```sh
 mkdir -p cdb-data
-docker run -d --name cdb --user "$(id -u):$(id -g)" -p 127.0.0.1:9000:9000 -p 127.0.0.1:8812:8812 \
-  -v "$PWD/cdb-data:/data" cdb
+docker run -d --name cdb --stop-timeout 70 --user "$(id -u):$(id -g)" -p 127.0.0.1:9000:9000 \
+  -p 127.0.0.1:8812:8812 -v "$PWD/cdb-data:/data" cdb
 ```
 
 The owner secret is then in `cdb-data/auth/secret`. Arguments after the image name are added to the server's
 options ([§2.2](#22-a-server-of-your-own)), such as `--query-threads 4`; `--auth-dir` is always set, as
 `CdbServe` refuses a non-loopback address without it. So is `--tls-dir /data/tls`: a keystore put in
-`cdb-data/tls` turns TLS on at the next start ([§4.1](#41-tls)).
+`cdb-data/tls` turns TLS on at the next start ([§4.1](#41-tls)). `--stop-timeout` gives cdb the time a stop can
+take ([§2.2](#22-a-server-of-your-own)); Docker's own default is 10 s.
 
 ### 2.2 A server of your own
 
@@ -74,6 +75,11 @@ It creates the folder when it is missing, and prints one line when it is ready:
 ```text
 cdb serving [root=/Users/you/data/lab, address=127.0.0.1, port=9000, pgPort=8812, auth=true, tls=false]
 ```
+
+Stop it with Ctrl+C or a `TERM` signal. cdb ends its connections, writes the tables' checkpoints and exits. That
+is quick on an idle server and can take up to 65 s on a busy one, so give a service manager or a container at
+least 70 s before it kills the process. A kill loses no answered write; the next start replays the log, and takes
+longer for it.
 
 The examples on this page use ports `9000` and `8812`. When another process already holds one of them, such as
 comando's machine cdb ([§10](#10-cdb-inside-comando)), choose free ports and use them in the examples too.

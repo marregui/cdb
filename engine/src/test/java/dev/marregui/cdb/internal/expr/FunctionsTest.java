@@ -57,6 +57,24 @@ class FunctionsTest {
         assertThat(out.getDouble(2)).isEqualTo(17.4);
     }
 
+    /// `floor` and `ceil` of a DOUBLE column: whole numbers stay, NULL stays NULL.
+    @Test
+    void floorAndCeilOfEveryRow() {
+        final Vector values = Vector.of(CdbType.DOUBLE, Page.CAPACITY);
+        values.setDouble(0, 7.25);
+        values.setDouble(1, -7.25);
+        values.setDouble(2, 7);
+        values.setNull(3);
+        final Page page = new Page(new Vector[] {values}, 4);
+        final Bound column = col(0, CdbType.DOUBLE);
+        final Vector floor = Functions.compile(call("floor", CdbType.DOUBLE, column), NOW_MICROS).eval(page);
+        assertThat(List.of(floor.getDouble(0), floor.getDouble(1), floor.getDouble(2))).containsExactly(7.0, -8.0, 7.0);
+        assertThat(floor.isNull(3)).isTrue();
+        final Vector ceil = Functions.compile(call("ceil", CdbType.DOUBLE, column), NOW_MICROS).eval(page);
+        assertThat(List.of(ceil.getDouble(0), ceil.getDouble(1), ceil.getDouble(2))).containsExactly(8.0, -7.0, 7.0);
+        assertThat(ceil.isNull(3)).isTrue();
+    }
+
     /// A pattern read from a column is compiled per row, and `%` backtracks past an early partial match.
     @Test
     void likeMatchesAPatternFromAColumn() {

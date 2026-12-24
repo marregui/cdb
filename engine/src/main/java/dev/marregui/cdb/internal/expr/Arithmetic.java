@@ -11,11 +11,12 @@ import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
- * Arithmetic, {@code abs} and {@code round}, with QuestDB's results: a NULL operand gives NULL; LONG division is
- * integer division truncated toward zero and {@code %} takes the dividend's sign; dividing by zero gives NULL (NaN for
- * DOUBLE); a LONG result that lands on {@link Long#MIN_VALUE} reads as NULL, so {@code MAX + 1} is NULL. The operands
- * meet in DOUBLE when either is DOUBLE or the result is; otherwise in longs, TIMESTAMP and LONG alike. One result
- * differs: {@code round} of a value too large for QuestDB's arithmetic is right here, saturated or a digit off there.
+ * Arithmetic, {@code abs}, {@code round}, {@code floor} and {@code ceil}, with QuestDB's results: a NULL operand gives
+ * NULL; LONG division is integer division truncated toward zero and {@code %} takes the dividend's sign; dividing by
+ * zero gives NULL (NaN for DOUBLE); a LONG result that lands on {@link Long#MIN_VALUE} reads as NULL, so
+ * {@code MAX + 1} is NULL. The operands meet in DOUBLE when either is DOUBLE or the result is; otherwise in longs,
+ * TIMESTAMP and LONG alike. One result differs: {@code round} of a value too large for QuestDB's arithmetic is right
+ * here, saturated or a digit off there.
  */
 final class Arithmetic {
 
@@ -92,6 +93,23 @@ final class Arithmetic {
             }
             return out;
         }, natural, type);
+    }
+
+    /**
+     * {@code floor(x)}, or {@code ceil(x)} when {@code up}: a DOUBLE for every argument, as in QuestDB, so a LONG past
+     * 2^53 is the nearest DOUBLE.
+     */
+    static VectorFn floorOrCeil(final Bound arg, final boolean up, final CdbType type, final long nowMicros) {
+        final VectorFn a = Cast.arg(arg, CdbType.DOUBLE, nowMicros);
+        final Vector out = Vector.of(CdbType.DOUBLE, Page.CAPACITY);
+        return Cast.exact(page -> {
+            final Vector in = a.eval(page);
+            for (int i = 0, n = page.size; i < n; i++) {
+                final double value = in.getDouble(i);
+                out.setDouble(i, up ? Math.ceil(value) : Math.floor(value));
+            }
+            return out;
+        }, CdbType.DOUBLE, type);
     }
 
     static VectorFn negate(final Bound arg, final CdbType type, final long nowMicros) {

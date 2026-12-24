@@ -464,6 +464,27 @@ class FunctionsQuestDbParityTest {
                 // (OutOfRangeNumbersTest)
                 row("round(123.456, 20)", call("round", D, lit(123.456), lit(20)), "null"),
                 row("round(5)", call("round", D, lit(5)), "5.0"),
+                // SELECT floor(2.7), floor(-2.7), floor(5), floor(CAST(NULL AS DOUBLE)), floor(CAST(NULL AS LONG)),
+                // floor(1e300), floor(-0.5), floor(9007199254740993)
+                // -> [2.0, -3.0, 5.0, null, null, 1e+300, -1.0, 9007199254740992.0]
+                row("floor(2.7)", call("floor", D, lit(2.7)), "2.0"),
+                row("floor(-2.7)", call("floor", D, lit(-2.7)), "-3.0"),
+                row("floor(5)", call("floor", D, lit(5)), "5.0"),
+                row("floor(NULL DOUBLE)", call("floor", D, nul(D)), "null"),
+                row("floor(NULL LONG)", call("floor", D, nul(L)), "null"),
+                row("floor(1e300)", call("floor", D, lit(1e300)), "1.0E300"),
+                row("floor(-0.5)", call("floor", D, lit(-0.5)), "-1.0"),
+                row("floor(9007199254740993)", call("floor", D, lit(9007199254740993L)), "9.007199254740992E15"),
+                // SELECT ceil(2.1), ceil(-2.1), ceil(5), ceil(CAST(NULL AS DOUBLE)), ceil(CAST(NULL AS LONG)),
+                // ceil(1e300), ceil(-0.5), ceiling(2.1) -> [3.0, -2.0, 5.0, null, null, 1e+300, -0.0, 3.0]
+                row("ceil(2.1)", call("ceil", D, lit(2.1)), "3.0"),
+                row("ceil(-2.1)", call("ceil", D, lit(-2.1)), "-2.0"),
+                row("ceil(5)", call("ceil", D, lit(5)), "5.0"),
+                row("ceil(NULL DOUBLE)", call("ceil", D, nul(D)), "null"),
+                row("ceil(NULL LONG)", call("ceil", D, nul(L)), "null"),
+                row("ceil(1e300)", call("ceil", D, lit(1e300)), "1.0E300"),
+                row("ceil(-0.5)", call("ceil", D, lit(-0.5)), "-0.0"),
+                row("ceiling(2.1)", call("ceiling", D, lit(2.1)), "3.0"),
                 // SELECT abs(-3), abs(-2.5), abs(CAST(NULL AS LONG)), coalesce(CAST(NULL AS LONG), 5),
                 // coalesce(CAST(NULL AS VARCHAR), 'x', 'y'), coalesce(CAST(NULL AS DOUBLE), CAST(NULL AS DOUBLE))
                 // -> [3, 2.5, null, 5, "x", null]

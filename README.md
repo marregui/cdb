@@ -158,11 +158,12 @@ root:
 ```sh
 docker build -t cdb .
 mkdir -p cdb-data
-docker run -d --name cdb --user "$(id -u):$(id -g)" -p 127.0.0.1:9100:9000 -p 127.0.0.1:8813:8812 \
-  -v "$PWD/cdb-data:/data" cdb
+docker run -d --name cdb --stop-timeout 70 --user "$(id -u):$(id -g)" -p 127.0.0.1:9100:9000 \
+  -p 127.0.0.1:8813:8812 -v "$PWD/cdb-data:/data" cdb
 ```
 
-The commands above then work unchanged. Every option is in [the guide](docs/cdb.md).
+The commands above then work unchanged. A busy cdb can take up to 65 s to stop, and `--stop-timeout` allows for it.
+Every option is in [the guide](docs/cdb.md).
 
 ## What you can rely on
 

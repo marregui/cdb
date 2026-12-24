@@ -7,6 +7,8 @@ services:
   cdb:
     build: ../..
     command: ["--storage-limit", "4G"]
+    # a busy cdb can take up to 65 s to stop; Compose kills after 10 s unless told
+    stop_grace_period: 70s
     volumes: ["data:/data"]
     ports: ["127.0.0.1:9100:9000"]
 
