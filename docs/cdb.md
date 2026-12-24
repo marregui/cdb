@@ -43,17 +43,20 @@ To build the jar yourself, run `./gradlew shadowJar` in the repository. It lands
 This guide describes the `main` branch. A release is cut from it now and then, so a feature described here can be
 missing from the latest release until the next one; build from `main` to have all of them.
 
-To run cdb in a container, build its image from the repository: `docker build -t cdb .`. The image builds the jar
-from the clone and runs `CdbServe` on `/data/db`, HTTP on port `9000` and the PostgreSQL wire on `8812`, bound to
-all addresses inside the container, with the secrets in `/data/auth` ([§4](#4-access-two-secrets)). Its Java
-runtime holds only the modules the jar needs, on a distroless base with no shell, as user `65532`. Mount a folder
-at `/data` and map the ports to loopback:
+Each release is also a container image for Intel and ARM machines, `ghcr.io/marregui/cdb:<version>`; the tag `latest`
+is the newest release. The image runs `CdbServe` on `/data/db`, HTTP on port `9000` and the PostgreSQL wire on
+`8812`, bound to all addresses inside the container, with the secrets in `/data/auth`
+([§4](#4-access-two-secrets)). Its Java runtime holds only the modules the jar needs, on a distroless base with no
+shell, as user `65532`. Mount a folder at `/data` and map the ports to loopback:
 
 ```sh
 mkdir -p cdb-data
 docker run -d --name cdb --stop-timeout 70 --user "$(id -u):$(id -g)" -p 127.0.0.1:9000:9000 \
-  -p 127.0.0.1:8812:8812 -v "$PWD/cdb-data:/data" cdb
+  -p 127.0.0.1:8812:8812 -v "$PWD/cdb-data:/data" ghcr.io/marregui/cdb:latest
 ```
+
+To run what is on `main`, build the image from a clone with `docker build -t cdb .` and name `cdb` instead. A service
+should name a version rather than `latest`, so that an upgrade happens when you decide it.
 
 The owner secret is then in `cdb-data/auth/secret`. Arguments after the image name are added to the server's
 options ([§2.2](#22-a-server-of-your-own)), such as `--query-threads 4`; `--auth-dir` is always set, as
@@ -158,6 +161,7 @@ try (Cdb cdb = Cdb.open(Path.of("/Users/you/data/lab"))) {
 | `explain(sql)` | the plan as text, as `EXPLAIN` answers it |
 | `appender()` | a line-protocol writer: `table(…)`, `symbol(…)`, `doubleColumn(…)`, `at(micros)`, then `flush()` |
 | `tables()` | the tables' names, sorted |
+| `health()` | a `CdbHealth`: suspended tables, the logs' backlog, free space and refusals, without measuring the data root ([§8.2](#82-metrics-get-metrics)) |
 | `close()` | checkpoints every table and lets the folder go |
 
 Use `timestampNanosColumn(name, nanos)` for a nanosecond field and `atNanos(nanos)` for the designated
@@ -196,6 +200,7 @@ cdb listens on HTTP and on the PostgreSQL wire. There is no line-protocol TCP po
 | `POST /write` | rows, one per line | status `204` | fast ingestion |
 | PostgreSQL wire | SQL, as a PostgreSQL client | rows | pgjdbc, Grafana, `psql`, SQL tools |
 | `POST /query` | SQL in the body, with parameters | JSON, or JSON lines | programs, gateways, JSON documents ([§3.4](#34-post-query-sql-in-the-body)) |
+| `GET /ready`, `GET /metrics` | nothing | the server's state | probes and Prometheus ([§8](#8-watch-it)) |
 | `POST /ingest/<table>` | one JSON object per line | status `204` | gateways and programs that speak JSON ([§3.5](#35-post-ingesttable-json-lines-in)) |
 
 The examples below talk to the server started in [§2.2](#22-a-server-of-your-own). They read the owner secret
@@ -980,6 +985,78 @@ cdb: it reopens the table and replays the log.
 
 The server's own log is its standard output and standard error: send them to a file if you want to keep them. It
 names request paths and never the text of a query.
+
+### 8.1 A probe: `GET /ready`
+
+`/ready` tells a container platform or a load balancer whether to send work here. It needs no secret and names no
+table:
+
+```sh
+curl http://127.0.0.1:9000/ready
+```
+
+```json
+{"status":"ready"}
+```
+
+| Answer | Means | Do |
+|---|---|---|
+| `200`, `ready` | the store is open and takes writes | |
+| `200`, `degraded` | reads go on, but some writes are refused: a table is suspended, or there is no space for new rows | read the metrics below to see which |
+| `503`, `unavailable` | the store is closing, or cannot read its disk's free space | wait for the next start; if cdb is not stopping, `/metrics` answers `500` and cdb's log names the cause |
+| connection refused | cdb is stopped, or still replaying its logs | wait; after a kill with much in the log, a start takes longer |
+| connection closed with no answer | 64 requests are already in flight ([§9](#9-limits)) | ask again; a probe should fail only after a few misses in a row |
+
+A probe of a server bound to a loopback address must name it as `127.0.0.1`, `localhost` or `[::1]` with its port, as
+every client does ([§4](#4-access-two-secrets)).
+
+### 8.2 Metrics: `GET /metrics`
+
+`/metrics` answers the Prometheus text format to either secret. Give the scraper the read-only one:
+
+```yaml
+scrape_configs:
+  - job_name: cdb
+    authorization:
+      credentials_file: /etc/prometheus/cdb-secret.readonly
+    static_configs:
+      - targets: ['127.0.0.1:9000']
+```
+
+| Metric | Shows |
+|---|---|
+| `cdb_tables`, `cdb_tables_suspended` | the tables, and those that refuse commits |
+| `cdb_wal_pending_commits`, `cdb_wal_pending_rows`, `cdb_wal_pending_bytes` | what is answered and logged, and not yet in the column files, a suspended table's left out |
+| `cdb_wal_lag_seconds` | the age of the oldest such commit |
+| `cdb_storage_free_bytes` | the disk's free space |
+| `cdb_storage_limit_bytes`, `cdb_storage_used_bytes` | the storage limit and what the data root takes; only with `--storage-limit` |
+| `cdb_storage_accepts_rows` | `1`, or `0` once every statement that adds rows is refused |
+| `cdb_storage_refusals_total{reason}` | commits refused because the `disk` was nearly full or by the `limit`, from every door; `/write` requests that arrive together can share one commit |
+| `cdb_http_requests_total{path,status}` | HTTP requests; status `cut` is a connection dropped before its answer was whole |
+| `cdb_http_request_duration_seconds{path}` | a histogram of how long they took |
+| `cdb_http_overload_total` | connections closed because 64 requests were in flight |
+
+The counters start at zero with the process. Statements over the PostgreSQL wire are not in the `cdb_http_` metrics.
+
+These alerts cover what an operator must act on:
+
+| Alert when | It means | Do |
+|---|---|---|
+| `up == 0` | cdb is down, or replaying its logs | read its log; if it is starting, wait |
+| `cdb_tables_suspended > 0` | a table refuses writes and keeps the logged ones | read `last_error` in `wal_apply_stats()`, fix the cause, then restart cdb |
+| `cdb_storage_accepts_rows == 0` for a minute | every new row is refused; reads go on | free space on the disk, or make room with `DROP PARTITION`, `DELETE` or a shorter TTL; `SHOW STORAGE` names the largest tables; with a limit, raise it |
+| `increase(cdb_storage_refusals_total[5m]) > 0` | some writes no longer fit | the same, before all of them are refused |
+| `cdb_wal_lag_seconds > 60` | the column files fall behind the log | read `wal_apply_stats()` for the table; send fewer, larger batches |
+| `increase(cdb_http_requests_total{status="503"}[5m]) > 0` | large bodies waited more than 5 s for memory | send smaller bodies, or fewer at once |
+| `increase(cdb_http_requests_total{status="408"}[5m]) > 0` | queries ran past 60 s | narrow their time range |
+| `increase(cdb_http_overload_total[5m]) > 0` | too many requests at once | fewer clients, or reuse connections |
+
+The 99th percentile of write latency is
+`histogram_quantile(0.99, rate(cdb_http_request_duration_seconds_bucket{path="/write"}[5m]))`.
+
+An embedded program gets the store's numbers from `Cdb.health()`.
+
+Why they are shaped this way: [readiness and metrics](adr/0022-cdb-readiness-and-metrics.md).
 
 ## 9. Limits
 

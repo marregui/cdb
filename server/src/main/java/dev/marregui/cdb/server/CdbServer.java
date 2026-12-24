@@ -39,6 +39,7 @@ import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.CdbHealth;
 import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.server.ingest.CommitQueue;
@@ -49,6 +50,7 @@ import dev.marregui.cdb.internal.server.ingest.Precision;
 import dev.marregui.cdb.internal.server.wire.Access;
 import dev.marregui.cdb.internal.server.wire.JsonWriter;
 import dev.marregui.cdb.internal.server.wire.Limits;
+import dev.marregui.cdb.internal.server.wire.Metrics;
 import dev.marregui.cdb.internal.server.wire.PgSql;
 import dev.marregui.cdb.internal.server.wire.QueryBody;
 import dev.marregui.cdb.internal.server.wire.ReadLag;
@@ -67,6 +69,8 @@ import dev.marregui.cdb.internal.store.Store;
  * with status 400.
  * {@code POST /write} takes line protocol (204 on success). {@code POST /query} takes the statement in its body and
  * answers as {@code /exec} does; {@code POST /ingest/<table>} takes JSON lines and answers as {@code /write} does.
+ * {@code GET /ready} tells a probe whether the store is open and takes writes, without a secret and without naming a
+ * table; {@code GET /metrics} answers {@link Metrics} to either secret.
  * Started and stopped by its owner; one per Cdb.
  *
  * <p>{@code /exec} takes {@code limit=n} (at most n rows), {@code limit=lo,hi} (rows lo to hi, counted from 1) and
@@ -241,21 +245,28 @@ public final class CdbServer implements AutoCloseable {
                 https.setHttpsConfigurator(new HttpsConfigurator(tls));
             }
             final InetSocketAddress bound = server.getAddress();
-            final Admission requests = new Admission(bound.getPort(), bounds.responseWriteMillis());
+            final Metrics metrics = new Metrics();
+            final Admission requests = new Admission(bound.getPort(), bounds.responseWriteMillis(), metrics);
             admission = requests;
             final Gate gate = new Gate(secrets, bound.getAddress().isLoopbackAddress(), bound.getPort());
+            // a probe holds no secret, and learns no more than that the server works
+            final Gate open = new Gate(null, gate.loopback(), gate.port());
             server.setExecutor(requests);
             server.createContext("/exec",
-                    exchange -> handle(exchange, gate, role -> exec(backend, requests, bounds, role, exchange)));
+                    exchange -> counted(exchange, gate, metrics, Metrics.Endpoint.EXEC,
+                            role -> exec(backend, requests, bounds, role, exchange)));
             server.createContext("/write",
-                    exchange -> handle(exchange, gate,
+                    exchange -> counted(exchange, gate, metrics, Metrics.Endpoint.WRITE,
                             role -> write(backend, commits, bodies, budget, bounds, role, exchange)));
             server.createContext("/query",
-                    exchange -> handle(exchange, gate,
+                    exchange -> counted(exchange, gate, metrics, Metrics.Endpoint.QUERY,
                             role -> query(backend, requests, budget, bounds, role, exchange)));
             server.createContext("/ingest",
-                    exchange -> handle(exchange, gate,
+                    exchange -> counted(exchange, gate, metrics, Metrics.Endpoint.INGEST,
                             role -> ingest(backend, requests, commits, budget, bounds, role, exchange)));
+            server.createContext("/ready", exchange -> handle(exchange, open, _ -> ready(backend, exchange)));
+            server.createContext("/metrics",
+                    exchange -> handle(exchange, gate, _ -> metrics(backend, metrics, exchange)));
             requests.deadlines.prestartCoreThread();
             server.start();
             LOG.log(Level.INFO, "serving cdb [address=" + server.getAddress() + ']');
@@ -284,6 +295,20 @@ public final class CdbServer implements AutoCloseable {
     private static void limit(final String property, final int value) {
         if (System.getProperty(property) == null) {
             System.setProperty(property, Integer.toString(value));
+        }
+    }
+
+    // handle, its request counted once it ends; one whose answer was cut short, by a failure or by its client,
+    // leaves handle with an exception
+    private static void counted(final HttpExchange exchange, final Gate gate, final Metrics metrics,
+            final Metrics.Endpoint endpoint, final Handler handler) throws IOException {
+        final long startNanos = System.nanoTime();
+        boolean answered = false;
+        try {
+            handle(exchange, gate, handler);
+            answered = true;
+        } finally {
+            metrics.count(endpoint, exchange.getResponseCode(), answered, System.nanoTime() - startNanos);
         }
     }
 
@@ -896,6 +921,34 @@ public final class CdbServer implements AutoCloseable {
         writeBounded(() -> exchange.sendResponseHeaders(204, -1));
     }
 
+    /**
+     * {@code GET /ready}: 200 while the store is open, {@code ready} or, when some writes are refused until an operator
+     * acts ({@link CdbHealth#degraded}), {@code degraded}, as reads and the other tables go on; 503 once it closes. The
+     * port opens after the logs are replayed, so a connection refused is a server not ready either.
+     */
+    private static void ready(final Backend backend, final HttpExchange exchange) throws IOException {
+        if (refused(exchange, "/ready", "GET")) {
+            return;
+        }
+        final CdbHealth health;
+        try {
+            health = backend.health();
+        } catch (final CdbException e) {
+            LOG.log(Level.DEBUG, "not ready", e);
+            send(exchange, 503, "{\"status\":\"unavailable\"}");
+            return;
+        }
+        send(exchange, 200, health.degraded() ? "{\"status\":\"degraded\"}" : "{\"status\":\"ready\"}");
+    }
+
+    /** {@code GET /metrics}: {@link Metrics#text}, for a Prometheus scraper. */
+    private static void metrics(final Backend backend, final Metrics metrics, final HttpExchange exchange)
+            throws IOException {
+        if (!refused(exchange, "/metrics", "GET")) {
+            send(exchange, 200, Metrics.CONTENT_TYPE, metrics.text(backend.health()));
+        }
+    }
+
     // true when the request is not for this endpoint or not of its method, answered 404 or 405
     private static boolean refused(final HttpExchange exchange, final String path, final String method)
             throws IOException {
@@ -958,8 +1011,13 @@ public final class CdbServer implements AutoCloseable {
     }
 
     private static void send(final HttpExchange exchange, final int status, final String json) throws IOException {
-        final byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
-        exchange.getResponseHeaders().set("Content-Type", JSON);
+        send(exchange, status, JSON, json);
+    }
+
+    private static void send(final HttpExchange exchange, final int status, final String type, final String body)
+            throws IOException {
+        final byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", type);
         writeBounded(() -> {
             exchange.sendResponseHeaders(status, bytes.length);
             try (final OutputStream output = exchange.getResponseBody()) {
@@ -1015,6 +1073,11 @@ public final class CdbServer implements AutoCloseable {
          */
         default boolean exists(final String table) {
             return true;
+        }
+
+        /** The store's state for {@code /ready} and {@code /metrics}; a backend that cannot tell refuses. */
+        default CdbHealth health() {
+            throw new CdbException("cannot tell the store's health", -1);
         }
     }
 
@@ -1104,6 +1167,11 @@ public final class CdbServer implements AutoCloseable {
             }
             return false;
         }
+
+        @Override
+        public CdbHealth health() {
+            return cdb.health();
+        }
     }
 
     private record CdbRows(CdbResult result, boolean isDdl, int timestampIndex) implements Rows {
@@ -1171,13 +1239,15 @@ public final class CdbServer implements AutoCloseable {
         private static final ScopedValue<ResponseBound> RESPONSE = ScopedValue.newInstance();
 
         private final ScheduledThreadPoolExecutor deadlines;
+        private final Metrics metrics;
         private final Semaphore permits = new Semaphore(Limits.MAX_REQUESTS);
         private final Set<CdbCancel> queries = ConcurrentHashMap.newKeySet();
         private final ExecutorService threads =
                 Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("cdb-http-", 0).factory());
         private final long responseWriteMillis;
 
-        private Admission(final int port, final long responseWriteMillis) {
+        private Admission(final int port, final long responseWriteMillis, final Metrics metrics) {
+            this.metrics = metrics;
             this.responseWriteMillis = responseWriteMillis;
             deadlines = new ScheduledThreadPoolExecutor(1,
                     Thread.ofPlatform().daemon().name("cdb-http-deadline-" + port).factory());
@@ -1188,6 +1258,7 @@ public final class CdbServer implements AutoCloseable {
         @Override
         public void execute(final Runnable exchange) {
             if (!permits.tryAcquire()) {
+                metrics.countOverload();
                 LOG.log(Level.DEBUG, "refuse request over the limit [limit=" + Limits.MAX_REQUESTS + ']');
                 throw new RejectedExecutionException("refuse request [limit=" + Limits.MAX_REQUESTS + ']');
             }

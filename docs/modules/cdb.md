@@ -326,7 +326,7 @@ doors:
 
 | Listener | Speaks |
 |---|---|
-| `CdbServer` | `GET /exec?query=…` answers JSON; `POST /query` takes the statement and its parameters in the body (`QueryBody`) and answers JSON or JSON lines; `POST /write` takes line protocol; `POST /ingest/<table>` takes JSON lines (`JsonLines`) |
+| `CdbServer` | `GET /exec?query=…` answers JSON; `POST /query` takes the statement and its parameters in the body (`QueryBody`) and answers JSON or JSON lines; `POST /write` takes line protocol; `POST /ingest/<table>` takes JSON lines (`JsonLines`); `GET /ready` and `GET /metrics` (`Metrics`) tell the server's state from `Cdb.health()` |
 | `PgServer` | A subset of the PostgreSQL wire protocol 3.0, with `--pg-port` |
 
 `Limits`, `CdbServer` and `PgServer` hold the bounds a request meets; their values are in

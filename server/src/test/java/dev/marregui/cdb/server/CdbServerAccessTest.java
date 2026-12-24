@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.CdbAppender;
+import dev.marregui.cdb.CdbHealth;
 import dev.marregui.cdb.CdbServe;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.server.wire.Rows;
@@ -89,6 +90,28 @@ class CdbServerAccessTest {
         }
         assertThat(backend.calls).isEmpty();
         assertThat(backend.appenders).isEmpty();
+    }
+
+    /// `/ready` answers a probe that has no secret, but neither a page nor a host name of another machine;
+    /// `/metrics` asks for a secret, and the read-only one is enough.
+    @Test
+    void readyNeedsNoSecretAndMetricsEither() throws IOException {
+        final byte[] none = new byte[0];
+        final Answer ready = Raw.send(server.port(), "GET", "/ready", Map.of("Host", host()), none);
+        assertThat(ready.status()).isEqualTo(200);
+        assertThat(ready.body()).isEqualTo("{\"status\":\"ready\"}");
+        assertThat(Raw.send(server.port(), "GET", "/ready", Map.of("Host", "example.com"), none).status())
+                .isEqualTo(403);
+        assertThat(Raw.send(server.port(), "GET", "/ready", Map.of("Host", host(), "Origin", "http://a"), none)
+                .status()).isEqualTo(403);
+
+        assertThat(Raw.send(server.port(), "GET", "/metrics", Map.of("Host", host()), none).status()).isEqualTo(401);
+        for (final String secret : List.of(owner, readOnly)) {
+            final Answer metrics = Raw.send(server.port(), "GET", "/metrics", with(bearer(secret), "Host", host()),
+                    none);
+            assertThat(metrics.status()).isEqualTo(200);
+            assertThat(metrics.body()).contains("cdb_tables 1\n");
+        }
     }
 
     /// The owner's secret runs every statement and writes line protocol; the scheme's name matches in any case.
@@ -335,6 +358,11 @@ class CdbServerAccessTest {
             final RecordingAppender appender = new RecordingAppender();
             appenders.add(appender);
             return appender;
+        }
+
+        @Override
+        public CdbHealth health() {
+            return new CdbHealth(1, 0, 0L, 0L, 0L, 0L, 1L << 30, -1L, 0L, true, 0L, 0L);
         }
     }
 }

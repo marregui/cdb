@@ -160,6 +160,13 @@ public final class Cdb implements AutoCloseable {
         return store.tables();
     }
 
+    /**
+     * The state a monitor reads: suspended tables, the logs' backlog, the disk; cheap enough to ask every few seconds.
+     */
+    public CdbHealth health() {
+        return store.health();
+    }
+
     /** Closes the store; idempotent. */
     @Override
     public void close() {
