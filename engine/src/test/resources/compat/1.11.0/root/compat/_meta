@@ -1,0 +1,14 @@
+format=3
+name=compat
+partitionBy=DAY
+timestamp=0
+ttl=0
+dedup=
+col=ts:TIMESTAMP
+col=sym:SYMBOL:capacity=256
+col=d:DOUBLE
+col=l:LONG
+col=b:BOOLEAN
+col=v:VARCHAR
+col=j:JSON
+col=js:JSON:schema=eyJ0eXBlIjoib2JqZWN0IiwicmVxdWlyZWQiOlsiayJdfQ==
