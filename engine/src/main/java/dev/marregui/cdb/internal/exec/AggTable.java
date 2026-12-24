@@ -14,6 +14,7 @@ import dev.marregui.cdb.internal.expr.Functions;
 import dev.marregui.cdb.internal.expr.VectorFn;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /** Groups by key tuple and the accumulators of each aggregate per group, fed a page at a time. */
@@ -33,6 +34,8 @@ final class AggTable {
     private final VectorFn[] args;
     // the group of each row of the page last added, written only when its runs are short
     private final int[] groupOfRow = new int[Page.CAPACITY];
+    // what the keys and the accumulators keep, restated after each page and during a merge
+    private final QueryMemory.Holding holding = QueryMemory.hold();
     private final AggKeys keys;
     // the group and the first row of each run of the page last added; runStarts ends with the page's size
     private final int[] runGroups = new int[Page.CAPACITY];
@@ -134,6 +137,7 @@ final class AggTable {
                 accumulator.addAll(groupOfRow, value, rows);
             }
         }
+        holding.set(heapBytes());
     }
 
     /** Makes sure group 0 exists, so a table without keys answers one row for no input. */
@@ -177,6 +181,7 @@ final class AggTable {
         for (int g = 0; g < count; g++) {
             if ((g & (MERGE_CHECK_GROUPS - 1)) == 0) {
                 ctx.check();
+                holding.set(heapBytes());
             }
             into[g] = keys.groupOf(partial.keys, g);
         }
@@ -188,10 +193,12 @@ final class AggTable {
             for (int g = 0; g < count; g++) {
                 if ((g & (MERGE_CHECK_GROUPS - 1)) == 0) {
                     ctx.check();
+                    holding.set(heapBytes());
                 }
                 accumulator.merge(into[g], from, g);
             }
         }
+        holding.set(heapBytes());
     }
 
     /** Merges partials in frame order so group order and floating-point rounding do not depend on worker timing. */
@@ -202,7 +209,21 @@ final class AggTable {
                 if (partial.groups() > 0) {
                     merge(partial, source.context());
                 }
+                partial.release();
             }
         }
+    }
+
+    /** Stops counting the table: it is let go. */
+    void release() {
+        holding.release();
+    }
+
+    private long heapBytes() {
+        long bytes = keys.heapBytes();
+        for (final Accumulator accumulator : accumulators) {
+            bytes += accumulator.heapBytes();
+        }
+        return bytes;
     }
 }

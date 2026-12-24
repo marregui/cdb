@@ -31,6 +31,8 @@ final class TextCountDistinctAccumulator implements Accumulator {
     private int size;
     // per slot its text, a String copied out of the page, so it outlives the page
     private String[] strings = new String[INITIAL_SLOTS];
+    // the bytes of the texts in strings that no dictionary holds
+    private long textBytes;
 
     @Override
     public void add(final int group, final Vector value, final int row) {
@@ -54,6 +56,12 @@ final class TextCountDistinctAccumulator implements Accumulator {
         if (groupCount > counts.length) {
             counts = Arrays.copyOf(counts, Values.grownCapacity(counts.length, groupCount));
         }
+    }
+
+    @Override
+    public long heapBytes() {
+        return textBytes + (long) Long.BYTES * counts.length
+                + (long) (3 * Integer.BYTES + Values.REFERENCE_BYTES) * strings.length;
     }
 
     @Override
@@ -155,6 +163,7 @@ final class TextCountDistinctAccumulator implements Accumulator {
         hashes[slot] = hash;
         keys[slot] = key;
         strings[slot] = text;
+        textBytes += key == Vector.NO_KEY ? Values.textBytes(text) : 0L;
         counts[group]++;
         chainHeads = null;
         chainNext = null;

@@ -22,11 +22,16 @@ import dev.marregui.cdb.internal.vector.Page;
  */
 public final class ExchangeCursor implements Cursor {
 
+    // the pages of the frames read ahead are counted from when a worker reads them until they are handed out; a frame
+    // that finds no room is read here instead, a page at a time
+    private final AheadPages ahead = new AheadPages();
     private final FrameSource source;
     // submitted at the first next, so a cursor never read costs the pool nothing
     private Job<List<Page>> job;
     private int frame;
     private List<Page> pages;
+    // the rows of the frame the workers had no room for, else null
+    private Cursor streaming;
     private int page;
     private boolean closed;
     private RuntimeException failedRuntime;
@@ -54,9 +59,22 @@ public final class ExchangeCursor implements Cursor {
             while (!closed) {
                 if (pages != null && page < pages.size()) {
                     // the list lets go of a page handed out, so the frame's pages are freed as they are read
-                    return pages.set(page++, null);
+                    final Page out = pages.set(page++, null);
+                    ahead.remove(out.heapBytes());
+                    return out;
                 }
                 pages = null;
+                if (streaming != null) {
+                    source.context().check();
+                    final Page out = streaming.next();
+                    if (out != null) {
+                        return out;
+                    }
+                    final Cursor finished = streaming;
+                    streaming = null;
+                    finished.close();
+                    continue;
+                }
                 if (frame >= source.frames()) {
                     close();
                     return null;
@@ -66,6 +84,9 @@ public final class ExchangeCursor implements Cursor {
                     job = source.context().pool().submit(source.frames(), this::pages, source.context());
                 }
                 pages = job.await(frame);
+                if (pages == null) {
+                    streaming = source.open(frame);
+                }
                 page = 0;
                 frame++;
             }
@@ -88,21 +109,31 @@ public final class ExchangeCursor implements Cursor {
         }
         closed = true;
         pages = null;
-        try {
+        final Cursor open = streaming;
+        streaming = null;
+        try (open) {
             if (job != null) {
                 job.close();
             }
         } finally {
+            ahead.release();
             source.close();
         }
     }
 
-    /** Frame {@code f}'s pages through the segment, on whichever thread runs it. */
+    /** Frame {@code f}'s pages through the segment, on any thread; null when there is no room for them. */
     private List<Page> pages(final int f) {
         final List<Page> out = new ArrayList<>();
+        long bytes = 0L;
         try (final Cursor cursor = source.open(f)) {
             Page p;
             while ((p = cursor.next()) != null) {
+                final long pageBytes = p.heapBytes();
+                if (!ahead.add(pageBytes)) {
+                    ahead.remove(bytes);
+                    return null;
+                }
+                bytes += pageBytes;
                 out.add(p);
                 source.context().check();
             }

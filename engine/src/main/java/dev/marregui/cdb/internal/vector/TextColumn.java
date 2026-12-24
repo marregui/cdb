@@ -21,6 +21,8 @@ final class TextColumn {
     private static final int MIN_BYTES = 64; // sizing hint for the first allocation
     private static final int MAX_ARRAY_SIZE = Integer.MAX_VALUE - 8; // the largest array size every JVM allocates
     private static final byte[] NO_BYTES = {};
+    // a smaller array is made without asking the query's memory: 1 MiB, what a query holds free of its budget
+    private static final long LONG_BYTES = QueryMemory.FREE_BYTES;
     private static final int NULL_LENGTH = -1;
     private static final ValueLayout.OfInt INT_LE = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
 
@@ -29,6 +31,8 @@ final class TextColumn {
     private static final int FIRST_VALUES = 16;
 
     private final int capacity;
+    // true when the operator that owns the column counts its bytes; else it is a page's, on its way through a thread
+    private final boolean kept;
     private int[] keys; // null for VARCHAR
     private int[] lengths;
     private int[] starts;
@@ -37,12 +41,13 @@ final class TextColumn {
     private int used;
 
     TextColumn(final int capacity, final boolean symbol) {
-        this(capacity, symbol, false);
+        this(capacity, symbol, false, false);
     }
 
     /** {@code full}: the per-value arrays sized for every value at once, for a column that is filled. */
-    TextColumn(final int capacity, final boolean symbol, final boolean full) {
+    TextColumn(final int capacity, final boolean symbol, final boolean full, final boolean kept) {
         this.capacity = capacity;
+        this.kept = kept;
         final int first = full ? capacity : Math.min(capacity, FIRST_VALUES);
         lengths = new int[first];
         starts = new int[first];
@@ -57,6 +62,17 @@ final class TextColumn {
 
     int capacity() {
         return capacity;
+    }
+
+    /** The heap the column's arrays take, their headers aside. */
+    long heapBytes() {
+        final int perValue = keys == null ? 2 : 3;
+        return bytes.length + (long) Integer.BYTES * perValue * lengths.length;
+    }
+
+    /** The heap of the first {@code n} values: their places in the arrays and every text byte written. */
+    long usedBytes(final int n) {
+        return used + (long) Integer.BYTES * (keys == null ? 2 : 3) * Math.min(n, lengths.length);
     }
 
     /** Copies value {@code from} of {@code source}, which may be this column, to index {@code to}. */
@@ -620,6 +636,16 @@ final class TextColumn {
             // the first array holds what is asked, at least MIN_BYTES: a page of a few rows keeps a small one
             final long doubled = Math.max((long) bytes.length << 1, MIN_BYTES);
             final long size = target <= bytes.length >> 1 ? bytes.length : Math.max(doubled, target);
+            // one long text repeated in every row outgrows the heap within a page, before any operator measures it. A
+            // column of one value is a cell the store reads row after row, not a page's. A kept column counts the
+            // whole array; a page passed on asks for its values alone, as its spare half is let go with it
+            if (size > LONG_BYTES && capacity > 1) {
+                if (kept) {
+                    QueryMemory.current().require(size);
+                } else {
+                    QueryMemory.current().requirePassing(target);
+                }
+            }
             compact((int) Math.min(size, MAX_ARRAY_SIZE));
         }
         final int at = used;

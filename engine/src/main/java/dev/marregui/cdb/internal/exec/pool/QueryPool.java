@@ -13,6 +13,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.IntFunction;
 
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 
 /**
  * The process's query workers: platform daemon threads named {@code cdb-query-<n>}, by default one fewer than the
@@ -280,6 +281,8 @@ public final class QueryPool implements AutoCloseable {
 
         private final QueryContext ctx;
         private final int frames;
+        // the account of the query that submitted the job, bound on whichever thread runs a frame
+        private final QueryMemory memory = QueryMemory.current();
         private final QueryPool pool;
         // results[f] is written by frame f's runner before its DONE state; read by the consumer after it read DONE
         private final Object[] results;
@@ -429,7 +432,7 @@ public final class QueryPool implements AutoCloseable {
         void run(final int frame) {
             try {
                 ctx.check();
-                results[frame] = work.apply(frame);
+                results[frame] = memory.within(() -> work.apply(frame));
                 // the result before the state: whoever reads DONE reads the result
                 STATE.setVolatile(states, frame, DONE);
             } catch (final Throwable t) {

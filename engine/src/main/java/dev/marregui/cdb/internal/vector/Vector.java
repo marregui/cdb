@@ -35,17 +35,22 @@ public final class Vector {
     private final long[] longs;
     private final TextColumn texts;
 
-    private Vector(final CdbType type, final int capacity, final boolean full) {
+    private Vector(final CdbType type, final int capacity, final boolean full, final boolean kept) {
         this.type = type;
         longs = type == CdbType.LONG || type.isTimestamp() ? new long[capacity] : null;
         doubles = type == CdbType.DOUBLE ? new double[capacity] : null;
         booleans = type == CdbType.BOOLEAN ? new boolean[capacity] : null;
-        texts = type.isText() ? new TextColumn(capacity, type == CdbType.SYMBOL, full) : null;
+        texts = type.isText() ? new TextColumn(capacity, type == CdbType.SYMBOL, full, kept) : null;
     }
 
     /** A vector of {@code type} for up to {@code capacity} values. */
     public static Vector of(final CdbType type, final int capacity) {
-        return new Vector(type, capacity, false);
+        return new Vector(type, capacity, false, false);
+    }
+
+    /** {@link #of}, for a vector whose owner keeps it and counts its {@link #heapBytes} in the query's memory. */
+    public static Vector ofKept(final CdbType type, final int capacity) {
+        return new Vector(type, capacity, false, true);
     }
 
     /**
@@ -53,7 +58,7 @@ public final class Vector {
      * vector that is filled, as a page a scan lends.
      */
     static Vector ofFull(final CdbType type, final int capacity) {
-        return new Vector(type, capacity, true);
+        return new Vector(type, capacity, true, false);
     }
 
     /** The number of values the vector has room for. */
@@ -63,6 +68,25 @@ public final class Vector {
             case DOUBLE -> doubles.length;
             case BOOLEAN -> booleans.length;
             case SYMBOL, VARCHAR, JSON -> texts.capacity();
+        };
+    }
+
+    /** The heap the first {@code n} values take; the rest of the arrays is room not used. */
+    long usedBytes(final int n) {
+        return switch (type) {
+            case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE -> (long) Long.BYTES * n;
+            case BOOLEAN -> n;
+            case SYMBOL, VARCHAR, JSON -> texts.usedBytes(n);
+        };
+    }
+
+    /** The heap the vector's values take, a SYMBOL's dictionary aside: the store keeps it for every query. */
+    public long heapBytes() {
+        return switch (type) {
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> (long) Long.BYTES * longs.length;
+            case DOUBLE -> (long) Double.BYTES * doubles.length;
+            case BOOLEAN -> booleans.length;
+            case SYMBOL, VARCHAR, JSON -> texts.heapBytes();
         };
     }
 

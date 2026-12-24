@@ -416,6 +416,11 @@ class AccumulatorDifferentialTest {
         }
 
         @Override
+        public long heapBytes() {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
         public void merge(final int group, final Accumulator from, final int fromGroup) {
             if (!(from instanceof final SortedPercentile other)) {
                 throw new IllegalArgumentException("refuse merge of another kind [from=" + from + ']');

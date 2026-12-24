@@ -12,12 +12,12 @@ public sealed class CdbException extends RuntimeException permits CommitInDoubtE
     @Serial
     private static final long serialVersionUID = 1L;
 
+    private final Kind kind;
     private final int position;
-    private final boolean cancellation;
 
     /** A failure at {@code position} in the SQL text, -1 when it has none. */
     public CdbException(final String message, final int position) {
-        this(message, position, false);
+        this(message, position, Kind.STATEMENT);
     }
 
     /** A failure with no position, caused by {@code cause} (an I/O failure of the store). */
@@ -29,27 +29,54 @@ public sealed class CdbException extends RuntimeException permits CommitInDoubtE
     public CdbException(final String message, final int position, final Throwable cause) {
         super(message, cause);
         this.position = position;
-        cancellation = false;
+        // a failure restated with its position stays the kind it was
+        kind = cause instanceof CdbException e ? e.kind : Kind.STATEMENT;
     }
 
-    private CdbException(final String message, final int position, final boolean cancellation) {
+    private CdbException(final String message, final int position, final Kind kind) {
         super(message);
         this.position = position;
-        this.cancellation = cancellation;
+        this.kind = kind;
     }
 
     /** A statement that stopped at a cancellation check. */
     public static CdbException queryCancelled() {
-        return new CdbException("query cancelled", -1, true);
+        return new CdbException("query cancelled", -1, Kind.CANCELLED);
+    }
+
+    /**
+     * A query refused for the memory it needs: {@code busy} when it would fit were other queries not using it, else
+     * too large however often it is run.
+     */
+    public static CdbException overMemory(final String message, final boolean busy) {
+        return new CdbException(message, -1, busy ? Kind.MEMORY_BUSY : Kind.OVER_MEMORY);
     }
 
     /** Whether cancellation stopped the statement, independent of when its token was set. */
     public boolean isCancellation() {
-        return cancellation;
+        return kind == Kind.CANCELLED;
+    }
+
+    /** Whether the query was refused because other queries use the memory it needs, so running it again may work. */
+    public boolean isMemoryBusy() {
+        return kind == Kind.MEMORY_BUSY;
+    }
+
+    /** Whether the query was refused because it needs more memory than all queries may use together. */
+    public boolean isOverMemory() {
+        return kind == Kind.OVER_MEMORY;
     }
 
     /** The offset in the SQL text the failure is at, -1 when it has none. */
     public int position() {
         return position;
+    }
+
+    // what a caller may do about the failure
+    private enum Kind {
+        STATEMENT,
+        CANCELLED,
+        MEMORY_BUSY,
+        OVER_MEMORY
     }
 }

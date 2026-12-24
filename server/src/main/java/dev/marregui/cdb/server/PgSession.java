@@ -28,6 +28,7 @@ import dev.marregui.cdb.internal.server.wire.PgSql;
 import dev.marregui.cdb.internal.server.wire.PgTypes;
 import dev.marregui.cdb.internal.server.wire.Role;
 import dev.marregui.cdb.internal.sql.Parser;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 
 /**
  * One PostgreSQL wire (protocol 3.0) connection to a cdb, as QuestDB's port 8812 serves one: any user name, the
@@ -81,6 +82,8 @@ final class PgSession {
     private static final String INSUFFICIENT_PRIVILEGE = "42501";
     /** PostgreSQL's {@code program_limit_exceeded}: a result over the row limit. */
     private static final String PROGRAM_LIMIT_EXCEEDED = "54000";
+    /** PostgreSQL's {@code out_of_memory}: other queries hold the memory the statement needs, so a retry may work. */
+    private static final String OUT_OF_MEMORY = "53200";
     private static final String PROTOCOL_VIOLATION = "08P01";
     private static final String INTERNAL_ERROR = "XX000";
     private static final short[] TEXT = {};
@@ -334,7 +337,11 @@ final class PgSession {
         }
         for (final PgSql.Located part : parts) {
             try {
-                simple(part.sql());
+                // the statement's memory is held until its rows are sent
+                QueryMemory.<Void, IOException>scoped(() -> {
+                    simple(part.sql());
+                    return null;
+                });
             } catch (final Refused e) {
                 error(e.code, e.getMessage(), -1);
                 break;
@@ -406,6 +413,9 @@ final class PgSession {
                         ? new Refused(QUERY_CANCELED, "cancel statement past its deadline [deadlineMillis="
                                 + deadlineMillis + ", ranMillis=" + ranMillis + ']', e)
                         : new Refused(QUERY_CANCELED, e.getMessage(), e);
+            }
+            if (e.isMemoryBusy() || e.isOverMemory()) {
+                throw new Refused(e.isMemoryBusy() ? OUT_OF_MEMORY : PROGRAM_LIMIT_EXCEEDED, e.getMessage(), e);
             }
             throw e;
         } finally {
@@ -550,7 +560,15 @@ final class PgSession {
         return describe && sql.parameterAt(pos) >= 0 && sql.sql().charAt(pos) == '\'' ? CdbType.VARCHAR : null;
     }
 
+    // the statement's memory is held until this call's rows are sent; rows kept for a later fetch are not counted
     private void execute(final ByteBuffer body) throws IOException {
+        QueryMemory.<Void, IOException>scoped(() -> {
+            executeCounted(body);
+            return null;
+        });
+    }
+
+    private void executeCounted(final ByteBuffer body) throws IOException {
         final String name = cstring(body);
         final int maxRows = body.getInt();
         final Portal portal = portals.get(name);

@@ -98,6 +98,7 @@ comando's machine cdb ([§10](#10-cdb-inside-comando)), choose free ports and us
 | `--log-force-ms N` | how long an answered write may wait for the disk ([§6](#6-how-a-write-becomes-durable)) | `0`: never |
 | `--read-max-lag-ms N` | how stale a read may be ([§6](#6-how-a-write-becomes-durable)) | `0`: never |
 | `--query-threads N` | workers that run parts of a query in parallel; `0` runs each query on its caller's thread | cores − 1 |
+| `--query-memory SIZE` | the memory all running queries may hold together, written as `--storage-limit` is ([§9.1](#91-query-memory)) | half the Java heap |
 | `--restore <backup> <root>` | restores a backup and exits ([§7.5](#75-restore)) | |
 
 A negative `--log-force-ms`, `--read-max-lag-ms` or `--query-threads` is refused before anything opens.
@@ -1033,6 +1034,8 @@ scrape_configs:
 | `cdb_storage_limit_bytes`, `cdb_storage_used_bytes` | the storage limit and what the data root takes; only with `--storage-limit` |
 | `cdb_storage_accepts_rows` | `1`, or `0` once every statement that adds rows is refused |
 | `cdb_storage_refusals_total{reason}` | commits refused because the `disk` was nearly full or by the `limit`, from every door; `/write` requests that arrive together can share one commit |
+| `cdb_query_memory_limit_bytes`, `cdb_query_memory_used_bytes` | the memory queries may hold together, and what they hold of it now, estimated ([§9.1](#91-query-memory)) |
+| `cdb_query_memory_refusals_total` | queries refused for want of memory, from every door |
 | `cdb_http_requests_total{path,status}` | HTTP requests; status `cut` is a connection dropped before its answer was whole |
 | `cdb_http_request_duration_seconds{path}` | a histogram of how long they took |
 | `cdb_http_overload_total` | connections closed because 64 requests were in flight |
@@ -1048,7 +1051,8 @@ These alerts cover what an operator must act on:
 | `cdb_storage_accepts_rows == 0` for a minute | every new row is refused; reads go on | free space on the disk, or make room with `DROP PARTITION`, `DELETE` or a shorter TTL; `SHOW STORAGE` names the largest tables; with a limit, raise it |
 | `increase(cdb_storage_refusals_total[5m]) > 0` | some writes no longer fit | the same, before all of them are refused |
 | `cdb_wal_lag_seconds > 60` | the column files fall behind the log | read `wal_apply_stats()` for the table; send fewer, larger batches |
-| `increase(cdb_http_requests_total{status="503"}[5m]) > 0` | large bodies waited more than 5 s for memory | send smaller bodies, or fewer at once |
+| `increase(cdb_query_memory_refusals_total[5m]) > 0` | queries need more memory than they may hold | narrow or stagger the heavy ones, or raise `--query-memory` and the heap |
+| `increase(cdb_http_requests_total{status="503"}[5m]) > 0` | large bodies waited more than 5 s for memory, or a query found it in use | send smaller bodies, or fewer at once; for `/exec` and `/query`, see the alert above |
 | `increase(cdb_http_requests_total{status="408"}[5m]) > 0` | queries ran past 60 s | narrow their time range |
 | `increase(cdb_http_overload_total[5m]) > 0` | too many requests at once | fewer clients, or reuse connections |
 
@@ -1067,6 +1071,7 @@ Every limit refuses loudly. cdb never cuts a result short in silence.
 |---|---|---|
 | Time for one statement other than `BACKUP`, on a network door | 60 s | HTTP `408`; PostgreSQL wire SQLSTATE `57014` |
 | Rows in one result, on a network door | 1,000,000 | HTTP `400`; PostgreSQL wire SQLSTATE `54000` |
+| Memory all running queries hold together | half the Java heap, or `--query-memory` | HTTP `400` or `503`; PostgreSQL wire SQLSTATE `54000` or `53200` ([§9.1](#91-query-memory)) |
 | Groups in memory (`GROUP BY`, `SAMPLE BY`, `LATEST ON`) | 1,000,000 | `cannot hold more groups in memory [limit=1000000]` |
 | Distinct rows in memory (`DISTINCT`) | 1,000,000 | `cannot hold more distinct rows in memory [limit=1000000]` |
 | Rows an `IN` subquery returns | 1,000,000 | `cannot run an IN subquery past its rows [limit=1000000]` |
@@ -1092,6 +1097,33 @@ Every limit refuses loudly. cdb never cuts a result short in silence.
 
 A network deadline can cancel a write while it waits for a writer lease or runs a source query. Once the
 commit starts, it runs to its normal outcome.
+
+### 9.1 Query memory
+
+A query that sorts, groups, joins or removes duplicates keeps rows in memory, and so does its answer until it is sent.
+cdb estimates what each query keeps and holds all of them to one budget, so that a heavy report is refused before it
+takes the memory that writes and other queries need. The budget is half the Java heap; `--query-memory 2G` sets another.
+Give Java a larger heap with `-Xmx` when you raise it.
+
+| Refusal | Means | HTTP | PostgreSQL wire |
+|---|---|---|---|
+| `cannot hold the query's rows in memory [...]` | the query needs more than the whole budget | `400` | `54000` |
+| `cannot hold the query's rows in memory while other queries use it [...]` | it would fit if it ran alone; try it again later | `503` | `53200` |
+
+When several heavy queries fill the budget together, the one that started first waits up to 5 s for the others, which
+are refused, so the first goes on if it fits the budget by itself.
+
+The first 1 MiB of each query is free of the budget, so a small query runs however much the others hold. Rows that a
+query only reads or passes on are not counted. With texts of ten thousand characters and more, each thread needs tens
+of megabytes for a moment: give Java a larger heap, or lower `--query-threads`. To make a query keep less, read a
+shorter time range, select fewer columns, or add a `LIMIT` to an `ORDER BY`: cdb then keeps only the rows it will
+answer.
+
+The budget covers the rows an `INSERT` keeps until its commit. It does not cover the rows an `UPDATE` or a
+`DELETE` rewrites, or an answer a PostgreSQL client fetches in parts, once the first part is sent. An embedded program
+gets the default budget, shared by every data root it opens.
+
+Why it works this way: [one memory budget for all queries](adr/0023-cdb-query-memory.md).
 
 ## 10. cdb inside comando
 

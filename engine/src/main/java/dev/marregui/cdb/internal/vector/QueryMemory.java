@@ -1,0 +1,364 @@
+package dev.marregui.cdb.internal.vector;
+
+import java.util.concurrent.ConcurrentSkipListSet;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
+import java.util.concurrent.locks.LockSupport;
+
+import org.jetbrains.annotations.TestOnly;
+
+import dev.marregui.cdb.CdbCancel;
+import dev.marregui.cdb.CdbException;
+
+/**
+ * The heap one query holds: the rows, groups and results its operators keep, in estimated bytes. All queries of the
+ * process draw on one {@link Budget}, as they share one heap. A query that would pass it is refused with an error,
+ * before the heap runs out under every other query and the writers. When several queries fill the budget together, the
+ * one that started first waits a moment while the others are refused and give theirs back, so one of them always ends.
+ *
+ * <p>A query's first {@link #FREE_BYTES} are not drawn from the budget, so a small query runs however much the others
+ * hold. What an operator is given a page at a time and does not keep is not counted, nor are the store's own
+ * structures.</p>
+ *
+ * <p>The account is bound to the thread that runs the query and to each pool worker while it runs one of the query's
+ * frames ({@link #within}); operators find it with {@link #current()} when they are built. Its counts are changed by
+ * any of those threads.</p>
+ */
+public final class QueryMemory {
+
+    /**
+     * What a query holds without drawing on the budget: 1 MiB, some pages of an ordinary table. The servers run at most
+     * 128 queries at once, so at most 128 MiB is held outside the budget; set with the budget, not measured.
+     */
+    static final long FREE_BYTES = 1L << 20;
+
+    // the part of the budget one query's pages read ahead may take; set with the budget, not measured
+    private static final long AHEAD_SHARE = 4L;
+    // how long the oldest query waits for the others to give memory back: as a request body waits for its budget
+    private static final long WAIT_NANOS = TimeUnit.SECONDS.toNanos(5L);
+    // how often it looks: a refused query gives its memory back within milliseconds
+    private static final long POLL_NANOS = TimeUnit.MILLISECONDS.toNanos(2L);
+
+    private static final ScopedValue<QueryMemory> CURRENT = ScopedValue.newInstance();
+    // the account of code that runs outside a query: it counts and refuses nothing
+    private static final QueryMemory UNCOUNTED = new QueryMemory(null);
+    // written by configure before queries run, read by every query as it starts
+    private static volatile Budget shared = new Budget(defaultBytes());
+
+    private final Budget budget;
+    // the order the queries of a budget started in
+    private final long number;
+    // set once the statement was refused, as a refusal passes every scope it was run in
+    private final AtomicBoolean refused = new AtomicBoolean();
+    // the pages read ahead of the query, in the budget and in no part of held; written under this account's monitor by
+    // the query's threads
+    private long ahead;
+    // written by the thread that runs the query before its operators are built, read by its threads while they wait
+    private volatile CdbCancel cancel;
+    // written under this account's monitor by the query's threads, read by any
+    private volatile long held;
+
+    private QueryMemory(final Budget budget) {
+        this.budget = budget;
+        number = budget == null ? 0L : budget.started.incrementAndGet();
+    }
+
+    /** The process's budget. */
+    public static Budget budget() {
+        return shared;
+    }
+
+    /** Sets the process's budget, {@code bytes} above 0; queries already running keep the one they started with. */
+    public static void configure(final long bytes) {
+        if (bytes <= 0L) {
+            throw new IllegalArgumentException("refuse a query memory budget that is not positive [bytes=" + bytes
+                    + ']');
+        }
+        shared = new Budget(bytes);
+    }
+
+    /** The account of the query this thread runs; one that counts nothing outside a query. */
+    public static QueryMemory current() {
+        return CURRENT.orElse(UNCOUNTED);
+    }
+
+    /** What the structure that asks keeps in the query's heap, nothing yet. */
+    public static Holding hold() {
+        return new Holding(current());
+    }
+
+    /**
+     * Runs {@code op} with an account of its own on the process's budget, given back whole when it ends. Inside an
+     * account already bound it uses that one, so a caller that keeps a result while it sends it holds the result's
+     * bytes until it is done.
+     */
+    public static <R, X extends Throwable> R scoped(final ScopedValue.CallableOp<R, X> op) throws X {
+        return scoped(shared, op);
+    }
+
+    /** {@link #scoped(ScopedValue.CallableOp)} on {@code budget}. */
+    @TestOnly
+    public static <R, X extends Throwable> R scoped(final Budget budget, final ScopedValue.CallableOp<R, X> op)
+            throws X {
+        if (CURRENT.isBound()) {
+            return current().within(op, true);
+        }
+        final QueryMemory memory = new QueryMemory(budget);
+        try {
+            return memory.within(op, true);
+        } finally {
+            memory.settle(0L);
+        }
+    }
+
+    /**
+     * Counts {@code bytes} more; past the budget it counts none of them and throws. The oldest of the queries that draw
+     * on the budget waits first, up to {@link #WAIT_NANOS}, for the others to give theirs back.
+     */
+    public void add(final long bytes) {
+        if (budget != null && bytes != 0L && !fits(bytes)) {
+            await(bytes);
+        }
+    }
+
+    /**
+     * Counts {@code bytes} of a page read before the query asks for it, true; or counts nothing, false, when the budget
+     * has no room for it or the query's pages read ahead would pass their share, {@link #AHEAD_SHARE}. The reader then
+     * stops, and the page is read again when the query comes to it, so reading ahead never refuses a query.
+     */
+    public boolean addAhead(final long bytes) {
+        if (budget == null) {
+            return true;
+        }
+        synchronized (this) {
+            if (ahead + bytes > budget.limitBytes / AHEAD_SHARE || !budget.draw(bytes, 0L)) {
+                return false;
+            }
+            ahead += bytes;
+            return true;
+        }
+    }
+
+    /** Gives up a wait for memory once {@code by}, which may be null, is cancelled. */
+    public void cancelledBy(final CdbCancel by) {
+        if (budget != null) {
+            cancel = by;
+        }
+    }
+
+    /** The bytes the query holds. */
+    public long heldBytes() {
+        return held;
+    }
+
+    /** Counts {@code bytes} less. */
+    public void remove(final long bytes) {
+        add(-bytes);
+    }
+
+    /** Counts {@code bytes} of {@link #addAhead} no more: the query has come to the page, or its reader stopped. */
+    public void removeAhead(final long bytes) {
+        if (budget != null) {
+            synchronized (this) {
+                ahead -= bytes;
+                budget.used.addAndGet(-bytes);
+            }
+        }
+    }
+
+    /**
+     * Refuses the query, as {@link #add} does, when it could not hold {@code bytes} more now, and counts nothing: asked
+     * before an array is made whose owner counts it once it is written.
+     */
+    public void require(final long bytes) {
+        add(bytes);
+        remove(bytes);
+    }
+
+    /**
+     * Refuses the query when an array of {@code bytes} would by itself pass the whole budget, and counts nothing: asked
+     * for a page the query passes on, as a long text repeated in every row outgrows the heap within one.
+     */
+    void requirePassing(final long bytes) {
+        if (budget != null) {
+            refuseTooLarge(bytes);
+        }
+    }
+
+    /**
+     * Sets what the query holds to {@code bytes}, no more than it does, and nothing read ahead: its operators have
+     * ended.
+     */
+    public void settle(final long bytes) {
+        if (budget == null) {
+            return;
+        }
+        synchronized (this) {
+            budget.used.addAndGet(-ahead);
+            ahead = 0L;
+            fits(Math.min(0L, bytes - held));
+        }
+        budget.running.remove(number);
+    }
+
+    /** Runs {@code op}, a part of this account's query, on the calling thread. */
+    public <R, X extends Throwable> R within(final ScopedValue.CallableOp<R, X> op) throws X {
+        return within(op, false);
+    }
+
+    // half the heap: the rest is for the commits waiting to be applied and the request bodies, 64 MiB each, and for
+    // what is not counted
+    private static long defaultBytes() {
+        return Math.max(1L, Runtime.getRuntime().maxMemory() / 2L);
+    }
+
+    // counts bytes once there is room, waiting for it when the query is the oldest; else throws
+    private void await(final long bytes) {
+        final long needed = held + bytes;
+        refuseTooLarge(needed);
+        final long startNanos = System.nanoTime();
+        while (budget.isOldest(number) && System.nanoTime() - startNanos < WAIT_NANOS
+                && !Thread.currentThread().isInterrupted()) {
+            final CdbCancel by = cancel;
+            if (by != null && by.cancelled()) {
+                throw CdbException.queryCancelled();
+            }
+            LockSupport.parkNanos(this, POLL_NANOS);
+            if (fits(bytes)) {
+                return;
+            }
+        }
+        throw CdbException.overMemory("cannot hold the query's rows in memory while other queries use it"
+                + " [neededBytes=" + needed + ", limitBytes=" + (budget.limitBytes + FREE_BYTES) + ']', true);
+    }
+
+    private void countRefusal() {
+        if (refused.compareAndSet(false, true)) {
+            budget.refused.increment();
+        }
+    }
+
+    private void refuseTooLarge(final long needed) {
+        if (needed - FREE_BYTES > budget.limitBytes) {
+            throw CdbException.overMemory("cannot hold the query's rows in memory [neededBytes=" + needed
+                    + ", limitBytes=" + (budget.limitBytes + FREE_BYTES) + ']', false);
+        }
+    }
+
+    // counts bytes when they are given back, free, or within the budget; else counts nothing and is false. The budget
+    // moves by what the query holds past its free bytes. The query's own pages read ahead leave it room: the thread
+    // that would use them up may be the one that asks
+    private synchronized boolean fits(final long bytes) {
+        final long now = held + bytes;
+        final long drawn = Math.max(0L, now - FREE_BYTES) - Math.max(0L, held - FREE_BYTES);
+        if (drawn > 0L) {
+            budget.running.add(number);
+            if (!budget.draw(drawn, ahead)) {
+                return false;
+            }
+        } else {
+            budget.used.addAndGet(drawn);
+        }
+        held = now;
+        return true;
+    }
+
+    // `whole` for a statement, false for a part of one
+    private <R, X extends Throwable> R within(final ScopedValue.CallableOp<R, X> op, final boolean whole) throws X {
+        if (budget == null) {
+            return op.call();
+        }
+        try {
+            return ScopedValue.where(CURRENT, this).call(op);
+        } catch (final CdbException e) {
+            // counted where the statement ends, as the refusal of a part passes through here first
+            if (whole && (e.isMemoryBusy() || e.isOverMemory())) {
+                countRefusal();
+            }
+            throw e;
+        }
+    }
+
+    /** The bytes the queries of the process may hold together, and what they hold now. */
+    public static final class Budget {
+
+        private final long limitBytes;
+        private final LongAdder refused = new LongAdder();
+        // the numbers of the queries that draw on the budget and have not ended, a result still being sent aside
+        private final ConcurrentSkipListSet<Long> running = new ConcurrentSkipListSet<>();
+        private final AtomicLong started = new AtomicLong();
+        // changed by every query's threads
+        private final AtomicLong used = new AtomicLong();
+
+        /** A budget of {@code limitBytes}. */
+        public Budget(final long limitBytes) {
+            this.limitBytes = limitBytes;
+        }
+
+        public long limitBytes() {
+            return limitBytes;
+        }
+
+        /** The queries refused for want of memory. */
+        public long refused() {
+            return refused.sum();
+        }
+
+        public long usedBytes() {
+            return used.get();
+        }
+
+        // draws bytes, true; or draws nothing, false, when they would pass the limit, `own` bytes of the budget aside
+        private boolean draw(final long bytes, final long own) {
+            long now = used.get();
+            while (now - own + bytes <= limitBytes) {
+                if (used.compareAndSet(now, now + bytes)) {
+                    return true;
+                }
+                now = used.get();
+            }
+            return false;
+        }
+
+        // a query whose last bytes were just given back may leave the set empty
+        private boolean isOldest(final long number) {
+            final Long oldest = running.ceiling(0L);
+            return oldest == null || oldest >= number;
+        }
+    }
+
+    /** What one structure keeps, restated as it grows. Used by one thread at a time. */
+    public static final class Holding {
+
+        private final QueryMemory memory;
+        private long bytes;
+
+        private Holding(final QueryMemory memory) {
+            this.memory = memory;
+        }
+
+        /** Counts {@code more} bytes on top of what is kept. */
+        public void add(final long more) {
+            set(bytes + more);
+        }
+
+        public long bytes() {
+            return bytes;
+        }
+
+        /** Counts nothing any more: the structure is let go. */
+        public void release() {
+            set(0L);
+        }
+
+        /** Restates what is kept as {@code now} bytes. */
+        public void set(final long now) {
+            if (now != bytes) {
+                memory.add(now - bytes);
+                bytes = now;
+            }
+        }
+    }
+}

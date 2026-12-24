@@ -70,6 +70,11 @@ final class LongCountDistinctAccumulator implements Accumulator {
     }
 
     @Override
+    public long heapBytes() {
+        return (long) Long.BYTES * (counts.length + keys.length) + (long) Integer.BYTES * groups.length;
+    }
+
+    @Override
     public void merge(final int group, final Accumulator from, final int fromGroup) {
         assert from != this : "cannot merge an accumulator into itself";
         final LongCountDistinctAccumulator other = (LongCountDistinctAccumulator) from;

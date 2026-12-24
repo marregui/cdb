@@ -6,6 +6,7 @@ import java.util.List;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 
 /**
  * The rows of one statement, by column, in the pages the query produced: no copy and no row object. Immutable once
@@ -43,9 +44,14 @@ public final class CdbResult {
     /**
      * Drains {@code cursor} as {@link #drain(Cursor, int)} does after skipping its first {@code offset} rows, and
      * throws a {@link CdbException} once {@code cancel} is cancelled, checked before each page; {@code cancel} may be
-     * null. {@code maxRows} counts the rows kept after the skipped ones.
+     * null. {@code maxRows} counts the rows kept after the skipped ones. The query's memory then holds the pages kept
+     * and nothing else its operators held.
      */
     static CdbResult drain(final Cursor cursor, final long offset, final int maxRows, final CdbCancel cancel) {
+        final QueryMemory memory = QueryMemory.current();
+        final long before = memory.heldBytes();
+        final QueryMemory.Holding kept = QueryMemory.hold();
+        final CdbResult result;
         try (cursor) {
             final List<Page> pages = new ArrayList<>();
             long skipped = 0L;
@@ -66,15 +72,19 @@ public final class CdbResult {
                     truncated = true;
                 }
                 if (page.size > 0) {
-                    pages.add(page);
+                    final Page own = page.trimmed();
+                    kept.add(own.heapBytes());
+                    pages.add(own);
                     rows += page.size;
                 }
                 if (truncated) {
                     break;
                 }
             }
-            return new CdbResult(cursor.fields(), pages, -1, truncated, designated(cursor.fields()));
+            result = new CdbResult(cursor.fields(), pages, -1, truncated, designated(cursor.fields()));
         }
+        memory.settle(before + kept.bytes());
+        return result;
     }
 
     /**

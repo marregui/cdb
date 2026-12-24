@@ -20,6 +20,7 @@ import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
@@ -33,6 +34,9 @@ import dev.marregui.cdb.internal.vector.Vector;
  */
 final class WindowCursor implements Cursor {
 
+    // how many values are written to a text result between two measures; not measured
+    private static final int MEASURE_VALUES = 64;
+
     private final Bound.WindowCall[] calls;
     private final Cursor child;
     private final List<Field> fields;
@@ -40,9 +44,16 @@ final class WindowCursor implements Cursor {
     /** Where a call with PARTITION BY computes its partitions; null computes every call on the calling thread. */
     private final QueryContext ctx;
     private final List<Page> pages = new ArrayList<>();
+    // the input's pages and each call's results
+    private final QueryMemory.Holding kept = QueryMemory.hold();
+    // what one call's evaluation keeps besides its result: its arguments, sort keys and row orders
+    private final QueryMemory.Holding working = QueryMemory.hold();
     private boolean closed;
     private int emitted;
     private int[] pageStarts;
+    // the bytes of the text result being written when last measured, and the values written since
+    private long measured;
+    private int unmeasured;
     private Vector[] results;
 
     WindowCursor(final Cursor child, final Plan.Window spec, final long nowMicros) {
@@ -106,6 +117,8 @@ final class WindowCursor implements Cursor {
         if (!closed) {
             closed = true;
             pages.clear();
+            kept.release();
+            working.release();
             child.close();
         }
     }
@@ -163,7 +176,9 @@ final class WindowCursor implements Cursor {
         int n = 0;
         Page page;
         while ((page = child.next()) != null) {
-            pages.add(page);
+            final Page own = page.trimmed();
+            kept.add(own.heapBytes());
+            pages.add(own);
             n = Math.addExact(n, page.size);
         }
         pageStarts = new int[pages.size()];
@@ -172,9 +187,17 @@ final class WindowCursor implements Cursor {
         }
         final Vector[] computed = new Vector[calls.length];
         for (int c = 0; c < calls.length; c++) {
+            // per row the partition, the order and its scratch copies, an int each
+            working.set(4L * Integer.BYTES * n);
+            measured = 0L;
+            unmeasured = 0;
+            kept.add((long) Long.BYTES * n);
             computed[c] = ctx != null && !calls[c].partitionBy().isEmpty()
                     ? evaluateByPartition(calls[c], n)
                     : evaluate(calls[c], n);
+            // a number a row is counted above; a text result is measured once it is whole
+            working.release();
+            kept.add(Math.max(0L, computed[c].heapBytes() - (long) Long.BYTES * n));
         }
         results = computed;
     }
@@ -184,7 +207,7 @@ final class WindowCursor implements Cursor {
         final int partitions = partition(call.partitionBy(), partition);
         final List<Plan.SortKey> orderBy = call.orderBy();
         final Vector[] sortColumns = sortColumns(orderBy, n);
-        final Vector out = Vector.of(call.type(), Math.max(n, 1));
+        final Vector out = Vector.ofKept(call.type(), Math.max(n, 1));
         switch (call.function()) {
             case "row_number" -> {
                 final int[] order = order(partition, sortColumns, orderBy, n);
@@ -226,7 +249,7 @@ final class WindowCursor implements Cursor {
         }
         final List<Plan.SortKey> orderBy = call.orderBy();
         final Vector[] sortColumns = sortColumns(orderBy, n);
-        final Vector out = Vector.of(call.type(), Math.max(n, 1));
+        final Vector out = Vector.ofKept(call.type(), Math.max(n, 1));
         final IntFunction<Boolean> task = switch (call.function()) {
             case "row_number" -> p -> {
                 final int[] order = partitionOrder(members, starts[p], starts[p + 1], sortColumns, orderBy);
@@ -239,7 +262,7 @@ final class WindowCursor implements Cursor {
                 final Shift shift = shift(call, n);
                 yield p -> {
                     final int[] order = partitionOrder(members, starts[p], starts[p + 1], sortColumns, orderBy);
-                    shift.write(order, 0, order.length, out);
+                    shift.write(this, order, 0, order.length, out);
                     return Boolean.TRUE;
                 };
             }
@@ -256,6 +279,7 @@ final class WindowCursor implements Cursor {
                         for (final int row : order) {
                             accumulator.add(0, value, row);
                             accumulator.write(0, out, row);
+                            wrote(out);
                         }
                         return Boolean.TRUE;
                     }
@@ -264,6 +288,7 @@ final class WindowCursor implements Cursor {
                     }
                     for (final int row : order) {
                         accumulator.write(0, out, row);
+                        wrote(out);
                     }
                     return Boolean.TRUE;
                 };
@@ -340,6 +365,7 @@ final class WindowCursor implements Cursor {
             for (final int row : order) {
                 accumulator.add(partition[row], value, row);
                 accumulator.write(partition[row], out, row);
+                wrote(out);
             }
             return;
         }
@@ -348,12 +374,16 @@ final class WindowCursor implements Cursor {
         }
         for (int row = 0; row < n; row++) {
             accumulator.write(partition[row], out, row);
+            wrote(out);
         }
     }
 
     private Vector gather(final Bound expr, final int n) {
         final VectorFn fn = Functions.compile(expr, nowMicros);
-        final Vector all = Vector.of(expr.type(), Math.max(n, 1));
+        final long fixedBytes = (long) Long.BYTES * n;
+        working.add(fixedBytes);
+        final long before = working.bytes();
+        final Vector all = Vector.ofKept(expr.type(), Math.max(n, 1));
         for (int p = 0; p < pages.size(); p++) {
             final Page page = pages.get(p);
             final Vector values = fn.eval(page);
@@ -361,6 +391,7 @@ final class WindowCursor implements Cursor {
             for (int i = 0; i < page.size; i++) {
                 all.copy(values, i, base + i);
             }
+            working.set(before + Math.max(0L, all.heapBytes() - fixedBytes));
         }
         return all;
     }
@@ -377,7 +408,7 @@ final class WindowCursor implements Cursor {
         int runStart = 0;
         for (int pos = 1; pos <= n; pos++) {
             if (pos == n || partition[order[pos - 1]] != partition[order[pos]]) {
-                shift.write(order, runStart, pos, out);
+                shift.write(this, order, runStart, pos, out);
                 runStart = pos;
             }
         }
@@ -399,6 +430,17 @@ final class WindowCursor implements Cursor {
         }
         final Vector fallback = args.size() > 2 ? constant(args.get(2), call.type()) : nullOf(call.type());
         return new Shift(value, offset, "lead".equals(function), fallback);
+    }
+
+    // a value was written to out: a text result is measured as it grows, as one long text may be repeated in every row.
+    // Text results are written by the consumer alone; a pool task writes numbers and changes nothing here
+    private void wrote(final Vector out) {
+        if (out.type.isText() && ++unmeasured == MEASURE_VALUES) {
+            unmeasured = 0;
+            final long now = out.heapBytes();
+            working.add(now - measured);
+            measured = now;
+        }
     }
 
     /** The aggregate a window call runs: {@code first_value} runs {@code first}, {@code last_value} {@code last}. */
@@ -450,7 +492,7 @@ final class WindowCursor implements Cursor {
     private record Shift(Vector value, long offset, boolean ahead, Vector fallback) {
 
         /** Writes the rows {@code order[from .. to)}, one partition walked in its order. */
-        void write(final int[] order, final int from, final int to, final Vector out) {
+        void write(final WindowCursor cursor, final int[] order, final int from, final int to, final Vector out) {
             for (int pos = from; pos < to; pos++) {
                 final int row = order[pos];
                 // compared as distances, so an offset near Long.MAX_VALUE does not overflow
@@ -460,6 +502,7 @@ final class WindowCursor implements Cursor {
                 } else {
                     out.copy(fallback, 0, row);
                 }
+                cursor.wrote(out);
             }
         }
     }

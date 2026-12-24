@@ -164,6 +164,20 @@ final class AggKeys {
         return true;
     }
 
+    /** The heap the table takes, estimated. */
+    long heapBytes() {
+        long bytes = (long) Integer.BYTES * (hashes.length + slots.length)
+                + (groupByKey == null ? 0L : (long) Integer.BYTES * groupByKey.length)
+                + (groupByBucketKey == null ? 0L : (long) Long.BYTES * groupByBucketKey.length);
+        for (int k = 0; k < columns.length; k++) {
+            bytes += columns[k].heapBytes();
+            if (symbolKeys[k] != null) {
+                bytes += (long) Integer.BYTES * symbolKeys[k].length;
+            }
+        }
+        return bytes;
+    }
+
     int size() {
         return size;
     }

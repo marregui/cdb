@@ -61,6 +61,7 @@ import dev.marregui.cdb.internal.sql.Ast;
 import dev.marregui.cdb.internal.sql.Parser;
 import dev.marregui.cdb.internal.store.IngestKind;
 import dev.marregui.cdb.internal.store.Store;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 
 /**
  * cdb over HTTP. A query sent to {@code GET /exec?query=…} returns JSON with
@@ -484,8 +485,26 @@ public final class CdbServer implements AutoCloseable {
                 "ndjson".equals(format) ? Format.LINES : Format.JSON);
     }
 
-    // runs located's statement and answers it in format, once the role may run it and limit is valid
+    // runs located's statement and answers it in format, once the role may run it and limit is valid; the query's
+    // memory is held until the answer is written, as its rows are
     private static void answer(
+            final Backend backend,
+            final Admission admission,
+            final Bounds bounds,
+            final Role role,
+            final HttpExchange exchange,
+            final PgSql.Located located,
+            final String limit,
+            final String lag,
+            final Format format
+    ) throws IOException {
+        QueryMemory.<Void, IOException>scoped(() -> {
+            answerCounted(backend, admission, bounds, role, exchange, located, limit, lag, format);
+            return null;
+        });
+    }
+
+    private static void answerCounted(
             final Backend backend,
             final Admission admission,
             final Bounds bounds,
@@ -521,8 +540,9 @@ public final class CdbServer implements AutoCloseable {
             if (e.isCancellation()) {
                 cancelled(exchange, query, deadlineMillis, startNanos);
             } else {
+                // a query the others left no memory for may run when they end; any other fails again.
                 // /exec keeps the position it always answered; /query's counts characters of the sent text
-                send(exchange, 400, JsonWriter.error(query, e.getMessage(),
+                send(exchange, e.isMemoryBusy() ? 503 : 400, JsonWriter.error(query, e.getMessage(),
                         format == Format.QUESTDB ? e.position() : located.offset(e.position())));
             }
             return;
@@ -945,7 +965,7 @@ public final class CdbServer implements AutoCloseable {
     private static void metrics(final Backend backend, final Metrics metrics, final HttpExchange exchange)
             throws IOException {
         if (!refused(exchange, "/metrics", "GET")) {
-            send(exchange, 200, Metrics.CONTENT_TYPE, metrics.text(backend.health()));
+            send(exchange, 200, Metrics.CONTENT_TYPE, metrics.text(backend.health(), QueryMemory.budget()));
         }
     }
 

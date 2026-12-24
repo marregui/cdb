@@ -12,6 +12,7 @@ import dev.marregui.cdb.internal.store.TableWriter;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
@@ -46,6 +47,8 @@ public final class InsertRunner {
             final int[] columns = insert.columns();
             final int timestamp = timestampField(columns, writer.def().timestampIndex());
             long inserted = 0;
+            // the writer keeps every row until the commit: what the pages took stands for what it keeps
+            final QueryMemory.Holding pending = QueryMemory.hold();
             for (final Plan source : insert.sources()) {
                 ctx.check();
                 try (Cursor cursor = Executor.open(source, store, nowMicros, ctx)) {
@@ -53,6 +56,7 @@ public final class InsertRunner {
                     Page page;
                     while ((page = cursor.next()) != null) {
                         ctx.check();
+                        pending.add(page.usedBytes());
                         for (int r = 0; r < page.size; r++) {
                             writer.newRow(timestamp < 0 ? Vector.NULL_LONG : page.columns[timestamp].getLong(r));
                             for (int i = 0; i < columns.length; i++) {

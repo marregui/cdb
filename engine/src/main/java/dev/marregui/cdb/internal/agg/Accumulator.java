@@ -27,6 +27,9 @@ public interface Accumulator {
         }
     }
 
+    /** The heap the state of every group takes, estimated. */
+    long heapBytes();
+
     /**
      * Adds the state of group {@code fromGroup} of {@code from}, an accumulator of the same aggregate that saw a later
      * frame's rows, to {@code group}: the result is the one this accumulator would give had it seen both frames' rows

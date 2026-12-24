@@ -182,6 +182,12 @@ order. Pool size leaves the frame boundaries and merge order fixed. Floating-poi
 from an unframed calculation
 ([ADR 0005](../adr/0005-cdb-parallel-queries.md)). By default the pool has one thread fewer than the machine has cores.
 
+**Query memory.** Every structure that keeps rows restates its size to the query's account, `QueryMemory`, after each
+page: `RowsBuffer`, `AggTable`, the frames read ahead, `CdbResult`. An operator finds the account with
+`QueryMemory.current()` when it is built. `Cdb.run` opens the account, and each pool worker binds it while it runs one of
+the query's frames. A new operator that keeps rows must hold them the same way, and `QueryMemoryLimitTest` gets a
+statement for it ([cdb §9.1](../cdb.md#91-query-memory), [ADR 0023](../adr/0023-cdb-query-memory.md)).
+
 > **Learn: a snapshot.** Imagine photographing a whiteboard before someone keeps writing on it. You read your photo;
 > they write on the board; neither waits. cdb gives each query such a photo: the list of partition folders and row
 > counts at that moment. A writer never changes rows a photo shows. It appends past the counted rows, or builds a new
