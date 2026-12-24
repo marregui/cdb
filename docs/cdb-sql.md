@@ -167,7 +167,7 @@ ts                    city    temp
 | a `BOOLEAN` column alone | true where the column is true | `WHERE NOT sunny`: 6 rows |
 | `IN (a, b, …)` | equal to one of a list | `city IN ('Lima', 'Oslo')`: 7 rows |
 | `BETWEEN a AND b` | from a to b, both included | `temp BETWEEN 18 AND 19.5`: 4 rows |
-| `LIKE` | text pattern: `%` any run, `_` one character, `\` escapes | `note LIKE 'dr%'`: the two drizzles |
+| `LIKE` | text pattern: `%` any run, `_` one character, `\` escapes; an empty pattern matches nothing | `note LIKE 'dr%'`: the two drizzles |
 | `ILIKE` | `LIKE` that ignores upper and lower case | `note ILIKE 'CLEAR'`: 3 rows |
 | `IS NULL`, `IS NOT NULL` | the value is missing, or present | `temp IS NULL`: the Oslo fault |
 
@@ -1175,7 +1175,7 @@ From tightest to loosest. Brackets override the order.
 | `*` `/` `%` | `LONG` with `LONG` stays `LONG`: `7 / 2` is `3`; `%` is the remainder, signed like its left side |
 | `+` `-` | a `DOUBLE` on either side makes the answer a `DOUBLE` |
 | `||`, `->`, `->>` | `||` joins texts; `->` and `->>` read inside JSON, left to right: `p -> 'a' ->> 'b'` |
-| `=` `!=` `<>` `<` `<=` `>` `>=`, `IS [NOT] NULL`, `[NOT] IN`, `[NOT] BETWEEN`, `[NOT] LIKE`, `[NOT] ILIKE` | `1 = 1.0` is true; `BETWEEN` accepts its bounds in either order |
+| `=` `!=` `<>` `<` `<=` `>` `>=`, `IS [NOT] NULL`, `[NOT] IN`, `[NOT] BETWEEN`, `[NOT] LIKE`, `[NOT] ILIKE` | `1 = 1.0` is true, and so is `0.0 = -0.0`, though `DISTINCT`, `count(DISTINCT)`, `GROUP BY`, `PARTITION BY` and the set operators keep those two apart; `BETWEEN` accepts its bounds in either order |
 | `NOT` | |
 | `AND` | |
 | `OR` | |
@@ -1188,7 +1188,7 @@ See [write a document in SQL](json.md#11-sql) for scalar literals and examples.
 | Function | Answers | Example |
 |---|---|---|
 | `abs(x)` | the distance from zero, in the type of `x` | `abs(-2.5)`: `2.5` |
-| `round(x)`, `round(x, n)` | a `DOUBLE` rounded to `n` decimals; negative `n` rounds tens | `round(3.14159, 2)`: `3.14`; `round(1234.5, -2)`: `1200.0` |
+| `round(x)`, `round(x, n)` | a `DOUBLE` rounded to `n` decimals; negative `n` rounds tens. Halfway, `round(x)` goes up and `round(x, n)` away from zero: `round(-2.5)` is `-2.0`, `round(-2.5, 0)` is `-3.0` | `round(3.14159, 2)`: `3.14`; `round(1234.5, -2)`: `1200.0` |
 | `floor(x)`, `ceil(x)` | the nearest whole number down, or up, as a `DOUBLE`; `ceiling` is `ceil` | `floor(-2.5)`: `-3.0`; `ceil(2.1)`: `3.0` |
 | `coalesce(a, b, …)` | the first argument that is not `NULL`; two arguments or more | `coalesce(NULL, NULL, 3)`: `3` |
 | `length(s)` | the number of characters; `-1` for `NULL` | `length('Madrid')`: `6` |
