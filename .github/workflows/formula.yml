@@ -1,0 +1,32 @@
+# The Homebrew formula, installed and started as a user does, on macOS and on Linux, whenever it changes.
+name: formula
+on:
+  push:
+    branches: [main]
+    paths: ['Formula/**', '.github/workflows/formula.yml']
+  pull_request:
+    paths: ['Formula/**', '.github/workflows/formula.yml']
+permissions:
+  contents: read
+jobs:
+  formula:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: echo /home/linuxbrew/.linuxbrew/bin >> "$GITHUB_PATH"
+      - run: brew update
+      # a tap of its own, as Homebrew takes a formula from a tap alone, and trusted, as audit and test load it by itself
+      - run: |
+          brew tap-new --no-git cdb/check
+          cp Formula/cdb-server.rb "$(brew --repository cdb/check)/Formula/"
+          brew trust cdb/check
+      - run: brew style --formula cdb/check/cdb-server
+      - run: brew audit --strict --formula cdb/check/cdb-server
+      - run: brew install --formula cdb/check/cdb-server
+      - run: brew test cdb/check/cdb-server

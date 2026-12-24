@@ -127,16 +127,18 @@ public final class CdbServer implements AutoCloseable {
     private final Admission admission;
     private final BodyBuffers bodies;
     private final CommitQueue commits;
+    private final Metrics metrics;
     private final int port;
     private final HttpServer server;
     private boolean closed;
 
     private CdbServer(final HttpServer server, final Admission admission, final CommitQueue commits,
-            final BodyBuffers bodies) {
+            final BodyBuffers bodies, final Metrics metrics) {
         this.server = server;
         this.admission = admission;
         this.commits = commits;
         this.bodies = bodies;
+        this.metrics = metrics;
         this.port = server.getAddress().getPort();
     }
 
@@ -218,6 +220,11 @@ public final class CdbServer implements AutoCloseable {
         return bodies.longest();
     }
 
+    /** What {@code GET /metrics} shows, for a {@link PgServer} to count in. */
+    Metrics metrics() {
+        return metrics;
+    }
+
     static CdbServer start(final Backend backend, final InetSocketAddress address) {
         return start(backend, address, null, Bounds.DEFAULT, null);
     }
@@ -271,7 +278,7 @@ public final class CdbServer implements AutoCloseable {
             requests.deadlines.prestartCoreThread();
             server.start();
             LOG.log(Level.INFO, "serving cdb [address=" + server.getAddress() + ']');
-            return new CdbServer(server, admission, commits, bodies);
+            return new CdbServer(server, admission, commits, bodies, metrics);
         } catch (final IOException e) {
             abandon(server, admission);
             throw new CdbException("could not serve cdb [address=" + address + ']', e);

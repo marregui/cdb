@@ -53,7 +53,7 @@ class QueryMemoryServerTest {
         QueryMemory.configure(LIMIT_BYTES);
         cdb = Cdb.open(root);
         http = CdbServer.start(cdb, loopback(), null, null);
-        wire = PgServer.start(cdb, loopback());
+        wire = PgServer.start(cdb, loopback(), null, null, http);
     }
 
     @AfterEach
@@ -95,9 +95,9 @@ class QueryMemoryServerTest {
     }
 
     /// Over the PostgreSQL wire the two refusals carry the SQLSTATE a client tells them apart by, in both query modes,
-    /// and the session goes on.
+    /// and the session goes on. `/metrics` counts each under its SQLSTATE.
     @Test
-    void theWireTellsTooLargeFromBusy() throws SQLException {
+    void theWireTellsTooLargeFromBusy() throws IOException, InterruptedException, SQLException {
         for (final String mode : new String[] {"simple", "extended"}) {
             final Properties user = new Properties();
             user.setProperty("user", "cdb");
@@ -120,6 +120,14 @@ class QueryMemoryServerTest {
                     assertThat(row.getLong(1)).isEqualTo(100_000L);
                 }
             }
+        }
+        // a statement counts right after its answer: once the sessions have ended every one has
+        wire.close();
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            assertThat(client.send(HttpRequest.newBuilder(uri("/metrics")).timeout(WAIT).build(),
+                    HttpResponse.BodyHandlers.ofString()).body()).contains(
+                    "cdb_pg_statements_total{status=\"53200\"} 2\n",
+                    "cdb_pg_statements_total{status=\"54000\"} 2\n");
         }
     }
 

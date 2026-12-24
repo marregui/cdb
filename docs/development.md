@@ -38,6 +38,7 @@ Every jar carries `Implementation-Version` in the manifest. `SELECT version()` o
 | Workflow | When | What |
 |---|---|---|
 | `.github/workflows/ci.yml` | a push to `main`, a pull request | `./gradlew build` on Ubuntu and macOS, Temurin 25; on Ubuntu, job `example` runs the [wind farm example](../examples/analytics/README.md) as written (`smoke.sh`, Docker Compose, Node 22, Grafana), whose first step builds the commit's image from the [Dockerfile](../Dockerfile); job `rehearsal` runs `tools/release/rehearse.sh` on the commit's jar and image |
+| `.github/workflows/formula.yml` | a change to `Formula/` | on Ubuntu and macOS, installs the [Homebrew formula](../Formula/cdb-server.rb), starts its server, writes a row and reads it back |
 | `.github/workflows/nightly.yml` | every night, or by hand | the full power-cut suite (`CDB_POWERCUT_FULL=true`) on a new seed; the run's summary records the seed and the command that replays it |
 | `.github/workflows/release.yml` | a tag `v<version>` | on an Intel and on an ARM machine, `./gradlew assemble -Pversion=<version>` and an image of the same commit, and `tools/release/rehearse.sh` on both; then the image `ghcr.io/marregui/cdb:<version>` for the two, also tagged `latest` when no release has a higher version, and a GitHub release with the runnable `cdb-<version>.jar`, its `SHA256SUMS`, the three modules' jars with theirs, `SHA256SUMS.modules`, and the text of `docs/releases/v<version>.md` |
 
@@ -55,7 +56,11 @@ upgrade and how to get the jar. Run every example against the candidate jar and 
 paragraph on one line, as GitHub shows every line break of a release's text. To correct published notes, change the
 file and run `gh release edit v<version> --notes-file docs/releases/v<version>.md`.
 
-After a release, add its data root to the compatibility fixtures: append the version to `RELEASES` in
+After a release, move the Homebrew formula to it: `tools/release/formula.sh <version>` writes the jar's address and
+the checksum from the release's `SHA256SUMS` into [`Formula/cdb-server.rb`](../Formula/cdb-server.rb). The repository
+is its own tap, so users get the new version from `main` with their next `brew upgrade`.
+
+Then add the release's data root to the compatibility fixtures: append the version to `RELEASES` in
 `tools/compat/make-fixtures.sh` and run `tools/compat/make-fixtures.sh <version>` (it needs `gh` signed in). It writes
 `engine/src/test/resources/compat/<version>/`, which `CompatTest` then opens on every run
 ([cdb §5.5](cdb.md#55-data-roots-from-earlier-releases)). Set `previous_version` in `tools/release/rehearse.sh` to it

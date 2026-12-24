@@ -43,6 +43,21 @@ To build the jar yourself, run `./gradlew shadowJar` in the repository. It lands
 This guide describes the `main` branch. A release is cut from it now and then, so a feature described here can be
 missing from the latest release until the next one; build from `main` to have all of them.
 
+With [Homebrew](https://brew.sh), on macOS or Linux, the repository is a tap. The formula installs the latest
+release's jar, Java 25 and a command, `cdb-server`, which takes the arguments of
+[`CdbServe`](#22-a-server-of-your-own):
+
+```sh
+brew tap marregui/cdb https://github.com/marregui/cdb
+brew install marregui/cdb/cdb-server
+cdb-server ~/data/lab 9000 --pg-port 8812 --auth-dir ~/data/lab-secrets
+```
+
+Or let Homebrew keep it running, from login to logout, with `brew services start cdb-server`. The service listens
+on `127.0.0.1`, ports `9000` and `8812`. Its data is in `$(brew --prefix)/var/cdb/db`, its secrets in
+`$(brew --prefix)/var/cdb/auth` and its log in `$(brew --prefix)/var/log/cdb-server.log`. Java options go in the
+variable `JDK_JAVA_OPTIONS`, such as `JDK_JAVA_OPTIONS=-Xmx2g`. Homebrew's own formula `cdb` is another program.
+
 Each release is also a container image for Intel and ARM machines, `ghcr.io/marregui/cdb:<version>`; the tag `latest`
 is the newest release. The image runs `CdbServe` on `/data/db`, HTTP on port `9000` and the PostgreSQL wire on
 `8812`, bound to all addresses inside the container, with the secrets in `/data/auth`
@@ -1039,8 +1054,24 @@ scrape_configs:
 | `cdb_http_requests_total{path,status}` | HTTP requests; status `cut` is a connection dropped before its answer was whole |
 | `cdb_http_request_duration_seconds{path}` | a histogram of how long they took |
 | `cdb_http_overload_total` | connections closed because 64 requests were in flight |
+| `cdb_pg_connections` | open PostgreSQL wire connections, those sending a cancel request included |
+| `cdb_pg_connections_refused_total` | PostgreSQL wire connections refused because 64 were open, those closed then for a slow startup included |
+| `cdb_pg_statements_total{status}` | PostgreSQL wire statements; status is `ok`, the SQLSTATE of the error answered, or `cut` for a connection dropped before its answer was whole |
+| `cdb_pg_statement_duration_seconds` | a histogram of how long they took |
 
-The counters start at zero with the process. Statements over the PostgreSQL wire are not in the `cdb_http_` metrics.
+The counters start at zero with the process. Statements over the PostgreSQL wire are in the `cdb_pg_` metrics, not in
+the `cdb_http_` ones. The `cdb_pg_` metrics show only when that wire is served: with `--pg-port`, or, embedded, when
+`PgServer.start` is given the `CdbServer` that shows them.
+
+Each statement of a simple query counts. A prepared statement counts when its first `Execute` is answered: fetching its
+later rows does not count again, nor does an error or a lost connection during those fetches. `SET`, `SHOW`, `BEGIN`
+and the like count each time they are executed. A prepared statement refused before it is executed, as one with a
+syntax error usually is, counts once with its SQLSTATE, and so does a query text or an `Execute` that cannot be read.
+One prepared and never executed does not count, nor does an empty statement.
+
+When a connection drops, a statement whose answer was already sent whole keeps its own status; only the others are
+`cut`. A statement's time ends when its answer is written to the output. The send that follows is added when it carries
+that answer alone; when it carries the answers of several statements, it is in none of their times.
 
 These alerts cover what an operator must act on:
 
@@ -1055,6 +1086,7 @@ These alerts cover what an operator must act on:
 | `increase(cdb_http_requests_total{status="503"}[5m]) > 0` | large bodies waited more than 5 s for memory, or a query found it in use | send smaller bodies, or fewer at once; for `/exec` and `/query`, see the alert above |
 | `increase(cdb_http_requests_total{status="408"}[5m]) > 0` | queries ran past 60 s | narrow their time range |
 | `increase(cdb_http_overload_total[5m]) > 0` | too many requests at once | fewer clients, or reuse connections |
+| `increase(cdb_pg_statements_total{status=~"57014\|54000\|53200"}[5m]) > 0` | PostgreSQL wire statements were cancelled or ran past 60 s (`57014`), had too many rows or needed too much memory (`54000`), or found the memory in use (`53200`) | narrow their time range, or aggregate; for `53200`, stagger the heavy ones |
 
 The 99th percentile of write latency is
 `histogram_quantile(0.99, rate(cdb_http_request_duration_seconds_bucket{path="/write"}[5m]))`.
