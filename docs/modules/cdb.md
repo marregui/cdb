@@ -104,7 +104,7 @@ table, and `CdbLayersTest` checks it.
 | `internal.planner` | A syntax tree to a plan: names, types and the shape of the work | `Planner`, `SelectPlanner`, `Binder`, `EachQueryBinder`, `Ddl`, `Pruning`, `ScanTerms`, `Pushdown`, `Times` |
 | `internal.exec` | Operators over pages of rows, and the runners of statements that change data | `Executor`, `ScanCursor`, `FilterCursor`, `GroupByCursor`, `SampleByCursor`, `LatestOnCursor`, `SortCursor`, `LateReadCursor`, `JoinCursor`, `AsOfJoinCursor`, `JsonEachCursor`, `EachRows`, `WindowCursor`, `ExchangeCursor`, `Frames`; `InsertRunner`, `UpdateRunner`, `DeleteRunner`, `AlterRunner`, `ColumnRunner`, `DropRunner`, `BackupRunner` |
 | `dev.marregui.cdb` | Public. The API's entry points | `Cdb`, `CdbResult` |
-| `internal.server.wire` | What both listeners share: SQL text with parameters, values as text and binary, limits, access | `PgSql`, `PgTypes`, `PgOutput`, `JsonWriter`, `QueryBody`, `Limits`, `Access`, `Role` |
+| `internal.server.wire` | What both listeners share: SQL text with parameters, values as text and binary, limits, access | `PgSql`, `PgTypes`, `PgOutput`, `JsonWriter`, `QueryBody`, `Limits`, `Access`, `Role`, `Metrics` |
 | `internal.server.ingest` | Rows from a request to a commit | `IlpParser`, `JsonLines`, `CommitQueue` |
 | `dev.marregui.cdb.server` | Public. The listeners (module `server`) | `CdbServer`, `PgServer`, `Secrets`, `Tls` |
 | `dev.marregui.cdb` | The server's `main` (module `server`); its name is the one every start command uses | `CdbServe` |
@@ -327,7 +327,7 @@ doors:
 | Listener | Speaks |
 |---|---|
 | `CdbServer` | `GET /exec?query=…` answers JSON; `POST /query` takes the statement and its parameters in the body (`QueryBody`) and answers JSON or JSON lines; `POST /write` takes line protocol; `POST /ingest/<table>` takes JSON lines (`JsonLines`); `GET /ready` and `GET /metrics` (`Metrics`) tell the server's state from `Cdb.health()` |
-| `PgServer` | A subset of the PostgreSQL wire protocol 3.0, with `--pg-port` |
+| `PgServer` | A subset of the PostgreSQL wire protocol 3.0, with `--pg-port`; counts its connections and statements in the `Metrics` of the `CdbServer` it is started with |
 
 `Limits`, `CdbServer` and `PgServer` hold the bounds a request meets; their values are in
 [cdb §9](../cdb.md#9-limits). `PgServer` gives a new connection 10 s to finish its startup. At capacity, up to four

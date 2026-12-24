@@ -107,7 +107,8 @@ public final class CdbServe {
              final CdbServer server = CdbServer.start(cdb, new InetSocketAddress(address, options.port()), secrets,
                      tls);
              final PgServer pg = options.pgPort() < 0
-                     ? null : PgServer.start(cdb, new InetSocketAddress(address, options.pgPort()), secrets, tls)) {
+                     ? null : PgServer.start(cdb, new InetSocketAddress(address, options.pgPort()), secrets, tls,
+                             server)) {
             System.out.println("cdb serving [root=" + options.root() + ", address=" + address.getHostAddress()
                     + ", port=" + server.port() + (pg == null ? "" : ", pgPort=" + pg.port()) + ", auth="
                     + (secrets != null) + ", tls=" + (tls != null) + ']');
