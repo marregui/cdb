@@ -33,6 +33,7 @@ import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.internal.server.wire.Limits;
+import dev.marregui.cdb.internal.server.wire.Metrics;
 import dev.marregui.cdb.internal.server.wire.PgOutput;
 
 /**
@@ -147,8 +148,17 @@ public final class PgServer implements AutoCloseable {
      */
     public static PgServer start(final Cdb cdb, final InetSocketAddress address, final Secrets secrets,
             final SSLContext tls) {
+        return start(cdb, address, secrets, tls, null);
+    }
+
+    /**
+     * As {@link #start(Cdb, InetSocketAddress, Secrets, SSLContext)}, with this server's connections and statements
+     * shown by {@code http}'s {@code GET /metrics}; {@code http} null shows them nowhere, as the other starts do.
+     */
+    public static PgServer start(final Cdb cdb, final InetSocketAddress address, final Secrets secrets,
+            final SSLContext tls, final CdbServer http) {
         return start(cdb, address, secrets, STARTUP_TIMEOUT_MILLIS, IDLE_TIMEOUT_MILLIS,
-                Limits.QUERY_DEADLINE_MILLIS, Limits.MAX_ROWS, tls);
+                Limits.QUERY_DEADLINE_MILLIS, Limits.MAX_ROWS, tls, http == null ? new Metrics() : http.metrics());
     }
 
     // the timeouts and the bounds are the tests' to shorten
@@ -160,7 +170,8 @@ public final class PgServer implements AutoCloseable {
             final int idleTimeoutMillis,
             final long deadlineMillis,
             final int maxRows) {
-        return start(cdb, address, secrets, startupTimeoutMillis, idleTimeoutMillis, deadlineMillis, maxRows, null);
+        return start(cdb, address, secrets, startupTimeoutMillis, idleTimeoutMillis, deadlineMillis, maxRows, null,
+                new Metrics());
     }
 
     private static PgServer start(
@@ -171,7 +182,8 @@ public final class PgServer implements AutoCloseable {
             final int idleTimeoutMillis,
             final long deadlineMillis,
             final int maxRows,
-            final SSLContext tls) {
+            final SSLContext tls,
+            final Metrics metrics) {
         final ServerSocket socket;
         try {
             socket = new ServerSocket();
@@ -186,7 +198,7 @@ public final class PgServer implements AutoCloseable {
             throw new CdbException("could not serve cdb over pg wire [address=" + address + ']', e);
         }
         return startBound(cdb, socket, secrets, startupTimeoutMillis, idleTimeoutMillis, deadlineMillis, maxRows, null,
-                tls);
+                tls, metrics);
     }
 
     /** Takes ownership of a bound socket and lets tests control connection thread creation. */
@@ -196,7 +208,7 @@ public final class PgServer implements AutoCloseable {
             final ServerSocket socket,
             final ThreadFactory connectionFactory) {
         return startBound(cdb, socket, null, STARTUP_TIMEOUT_MILLIS, IDLE_TIMEOUT_MILLIS, Limits.QUERY_DEADLINE_MILLIS,
-                Limits.MAX_ROWS, connectionFactory, null);
+                Limits.MAX_ROWS, connectionFactory, null, new Metrics());
     }
 
     private static PgServer startBound(
@@ -208,10 +220,11 @@ public final class PgServer implements AutoCloseable {
             final long deadlineMillis,
             final int maxRows,
             final ThreadFactory connectionFactory,
-            final SSLContext tls) {
+            final SSLContext tls,
+            final Metrics metrics) {
         final PgServer server;
         try {
-            final PgSession.Policy policy = new PgSession.Policy(secrets, deadlineMillis, maxRows);
+            final PgSession.Policy policy = new PgSession.Policy(secrets, deadlineMillis, maxRows, metrics);
             server = new PgServer(cdb, socket, startupTimeoutMillis, idleTimeoutMillis, policy, connectionFactory,
                     tls);
         } catch (final RuntimeException | Error e) {
@@ -220,6 +233,7 @@ public final class PgServer implements AutoCloseable {
         }
         try {
             server.deadlines.prestartCoreThread();
+            metrics.servePg();
             server.acceptor.execute(server::accept);
         } catch (final RuntimeException | Error e) {
             server.close();
@@ -325,9 +339,11 @@ public final class PgServer implements AutoCloseable {
         } else {
             LOG.log(Level.DEBUG, "refuse pg connection over the limit [sessionLimit=" + MAX_CONNECTIONS
                     + ", cancelLimit=" + MAX_CANCEL_CONNECTIONS + ']');
+            policy.metrics().countPgRefused();
             quietly(connection);
             return;
         }
+        policy.metrics().countPgOpened();
         boolean submitted = false;
         try {
             synchronized (open) {
@@ -379,6 +395,7 @@ public final class PgServer implements AutoCloseable {
             synchronized (open) {
                 open.remove(connection);
             }
+            policy.metrics().countPgClosed();
             admission.release();
         }
     }
@@ -392,10 +409,18 @@ public final class PgServer implements AutoCloseable {
             final PgSession session = new PgSession(cdb, in, new PgOutput(connection.getOutputStream()), id,
                     cancelOnly ? 0 : keys.nextInt(), policy, this::cancel, this::watch,
                     tls == null ? null : () -> secure(connection));
+            final long startNanos = System.nanoTime();
             final Runnable started = startupDeadline(connection, id, timeoutMillis);
             final boolean isStarted;
             try {
                 isStarted = session.startup(cancelOnly);
+            } catch (final IOException e) {
+                // too slow for a place kept for cancel requests: the socket's timeout and the startup's deadline both
+                // end it, each with its own exception, so the time tells it from a client that left
+                if (cancelOnly && System.nanoTime() - startNanos >= TimeUnit.MILLISECONDS.toNanos(timeoutMillis)) {
+                    policy.metrics().countPgRefused();
+                }
+                throw e;
             } finally {
                 started.run();
             }
