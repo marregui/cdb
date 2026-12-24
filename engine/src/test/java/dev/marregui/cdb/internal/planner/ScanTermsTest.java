@@ -57,7 +57,8 @@ class ScanTermsTest {
                      Plan.AddColumns _,
                      Plan.SetTtl _, Plan.SetJsonSchema _, Plan.Explain _, Plan.DropTable _, Plan.Truncate _,
                      Plan.DropPartitions _,
-                     Plan.Delete _, Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _ ->
+                     Plan.Delete _, Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _,
+                     Plan.FileScan _ ->
                         throw new AssertionError("cannot find " + type.getSimpleName() + " in " + plan);
             };
         }

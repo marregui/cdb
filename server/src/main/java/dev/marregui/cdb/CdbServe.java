@@ -37,7 +37,9 @@ import dev.marregui.cdb.server.Tls;
  * names the folder of the TLS identity ({@link Tls}): when it holds a keystore, HTTP is served as HTTPS only and the
  * PostgreSQL wire requires TLS; without one, both serve plain, as without the option. {@code --storage-limit SIZE},
  * bytes or a number with {@code K}, {@code M}, {@code G} or {@code T} (powers of 1024), is the most disk the root may
- * take before statements that add rows are refused ({@link CdbOptions}; none by default).
+ * take before statements that add rows are refused ({@link CdbOptions}; none by default). {@code --files-dir DIR} is
+ * the folder {@code read_parquet} and {@code read_csv} read files from; without it both are refused. It may share no
+ * folder with the root, {@code --auth-dir} or {@code --tls-dir}.
  *
  * <p>{@code --restore <backup> <root>} instead restores a backup ({@code BACKUP TO}) into a data root that is absent or
  * an empty folder, then exits; it starts no server ({@link #restore}).
@@ -53,7 +55,7 @@ public final class CdbServe {
     private static final long CLOSE_WAIT_SECONDS = 65;
     private static final String USAGE = "<root> <port> [--pg-port <port>] [--bind <address>]"
             + " [--read-max-lag-ms <millis>] [--query-threads <threads>] [--log-force-ms <millis>]"
-            + " [--auth-dir <folder>] [--tls-dir <folder>] [--storage-limit <size>]";
+            + " [--auth-dir <folder>] [--tls-dir <folder>] [--storage-limit <size>] [--files-dir <folder>]";
     private static final String RESTORE = "--restore";
     private static final String RESTORE_USAGE = RESTORE + " <backup> <root>";
     /** The exit status of a command line refused before anything is opened. */
@@ -130,6 +132,7 @@ public final class CdbServe {
         Path authDir = null;
         Path tlsDir = null;
         long storageLimitBytes = 0L;
+        Path filesDir = null;
         final List<String> positional = new ArrayList<>();
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
@@ -143,6 +146,7 @@ public final class CdbServe {
                 case "--auth-dir" -> authDir = Path.of(value(args, i++));
                 case "--tls-dir" -> tlsDir = Path.of(value(args, i++));
                 case "--storage-limit" -> storageLimitBytes = size("--storage-limit", value(args, i++));
+                case "--files-dir" -> filesDir = Path.of(value(args, i++));
                 default -> positional.add(args[i]);
             }
         }
@@ -153,22 +157,26 @@ public final class CdbServe {
             throw new IllegalArgumentException("refuse negative read lag [millis=" + readMaxLagMillis + ']');
         }
         return new Options(Path.of(positional.get(0)), Integer.parseInt(positional.get(1)), pgPort, bind,
-                readMaxLagMillis, queryThreads, logForceMillis, authDir, tlsDir, storageLimitBytes);
+                readMaxLagMillis, queryThreads, logForceMillis, authDir, tlsDir, storageLimitBytes, filesDir);
     }
 
     /**
      * Sizes the query pool when {@code options} name a size, then opens the store at their root with their log force
      * interval and read lag: what {@link #main} serves. A pool already running with another size fails it, nothing
-     * opened.
+     * opened; so does a files folder that shares files with the folder of the secrets or of the TLS identity.
      */
     public static Cdb open(final Options options) {
+        if (options.filesDir() != null) {
+            keepApart(options.filesDir(), "--auth-dir", options.authDir());
+            keepApart(options.filesDir(), "--tls-dir", options.tlsDir());
+        }
         // the pool is sized before the store opens, so nothing has made it with the default size yet
         if (options.queryThreads() >= 0) {
             QueryPool.configure(options.queryThreads());
         }
         // the store's default read lag is set before anything serves
         final Cdb cdb = Cdb.open(options.root(), new CdbOptions(options.logForceMillis(),
-                options.storageLimitBytes()));
+                options.storageLimitBytes(), options.filesDir()));
         try {
             cdb.readMaxLagMillis(options.readMaxLagMillis());
             return cdb;
@@ -230,6 +238,19 @@ public final class CdbServe {
         }
     }
 
+    // any client may read the files folder, so no secret or key may lie in it
+    private static void keepApart(final Path filesDir, final String option, final Path secretDir) {
+        if (secretDir == null) {
+            return;
+        }
+        final Path files = real(filesDir);
+        final Path secrets = real(secretDir);
+        if (files.startsWith(secrets) || secrets.startsWith(files)) {
+            throw new CdbException("refuse files folder that shares files with a secret folder [filesDir=" + filesDir
+                    + ", option=" + option + ", folder=" + secretDir + ']', -1);
+        }
+    }
+
     private static int notNegative(final String option, final int value) {
         if (value < 0) {
             throw new IllegalArgumentException("refuse negative option value [option=" + option + ", value=" + value
@@ -244,6 +265,18 @@ public final class CdbServe {
                     + ']');
         }
         return value;
+    }
+
+    // links followed; a folder that does not exist yet is placed under its nearest parent that does
+    private static Path real(final Path folder) {
+        final Path path = folder.toAbsolutePath();
+        try {
+            return path.toRealPath();
+        } catch (final IOException _) {
+            // a `..` is resolved against the real parent: after a link it is not the folder the text names
+            final Path parent = path.getParent();
+            return parent == null ? path : real(parent).resolve(path.getFileName()).normalize();
+        }
     }
 
     // bytes, or a positive number of K, M, G or T, each 1024 of the one before; refused when it overflows a long
@@ -283,7 +316,8 @@ public final class CdbServe {
 
     /**
      * What the command line asked for; {@code pgPort} and {@code queryThreads} are -1 and {@code bind},
-     * {@code authDir} and {@code tlsDir} null when not given, {@code logForceMillis} and {@code storageLimitBytes} 0.
+     * {@code authDir}, {@code tlsDir} and {@code filesDir} null when not given, {@code logForceMillis} and
+     * {@code storageLimitBytes} 0.
      */
     public record Options(
             Path root,
@@ -295,7 +329,8 @@ public final class CdbServe {
             long logForceMillis,
             Path authDir,
             Path tlsDir,
-            long storageLimitBytes
+            long storageLimitBytes,
+            Path filesDir
     ) {
 
         /** The options of a 1.9.0 command line, which had neither {@code --tls-dir} nor {@code --storage-limit}. */
@@ -309,7 +344,8 @@ public final class CdbServe {
                 final long logForceMillis,
                 final Path authDir
         ) {
-            this(root, port, pgPort, bind, readMaxLagMillis, queryThreads, logForceMillis, authDir, null, 0L);
+            this(root, port, pgPort, bind, readMaxLagMillis, queryThreads, logForceMillis, authDir, null, 0L,
+                    null);
         }
 
         /** The options of a command line without {@code --storage-limit}: no limit. */
@@ -324,7 +360,25 @@ public final class CdbServe {
                 final Path authDir,
                 final Path tlsDir
         ) {
-            this(root, port, pgPort, bind, readMaxLagMillis, queryThreads, logForceMillis, authDir, tlsDir, 0L);
+            this(root, port, pgPort, bind, readMaxLagMillis, queryThreads, logForceMillis, authDir, tlsDir, 0L,
+                    null);
+        }
+
+        /** The options of a command line without {@code --files-dir}: no files folder. */
+        public Options(
+                final Path root,
+                final int port,
+                final int pgPort,
+                final String bind,
+                final long readMaxLagMillis,
+                final int queryThreads,
+                final long logForceMillis,
+                final Path authDir,
+                final Path tlsDir,
+                final long storageLimitBytes
+        ) {
+            this(root, port, pgPort, bind, readMaxLagMillis, queryThreads, logForceMillis, authDir, tlsDir,
+                    storageLimitBytes, null);
         }
     }
 }

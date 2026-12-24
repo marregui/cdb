@@ -11,6 +11,7 @@ import org.jetbrains.annotations.TestOnly;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.catalog.Catalog;
+import dev.marregui.cdb.internal.catalog.FileCursor;
 import dev.marregui.cdb.internal.exec.pool.QueryContext;
 import dev.marregui.cdb.internal.exec.pool.QueryPool;
 import dev.marregui.cdb.internal.expr.Functions;
@@ -71,7 +72,7 @@ public final class Executor {
             final QueryContext ctx
     ) {
         return switch (plan) {
-            case Plan.Scan _, Plan.Source _, Plan.Explain _, Plan.Change _ -> plan;
+            case Plan.Scan _, Plan.Source _, Plan.FileScan _, Plan.Explain _, Plan.Change _ -> plan;
             case Plan.Filter(final Plan child, final Bound predicate) -> {
                 final Plan c = runSubqueries(child, store, nowMicros, ctx);
                 final Bound p = runSubqueries(predicate, store, nowMicros, ctx);
@@ -246,6 +247,7 @@ public final class Executor {
             case Plan.Filter f when FrameSource.isSegment(f) -> exchange(f, store, nowMicros, reads, ctx);
             case Plan.Project p when FrameSource.isSegment(p) -> exchange(p, store, nowMicros, reads, ctx);
             case Plan.Source s -> Catalog.open(s, store, ctx);
+            case Plan.FileScan s -> new FileCursor(s, use.fileScans().get(s), ctx);
             case Plan.Filter f -> over(build(f.child(), store, nowMicros, use, ctx), c -> filter(f, c, nowMicros));
             case Plan.Project p -> over(build(p.child(), store, nowMicros, use, ctx), c -> project(p, c, nowMicros));
             case Plan.Aggregate a -> parallel(a.child(), splittable(a.keys(), a.aggs()), store, nowMicros, use, ctx,
@@ -458,9 +460,14 @@ public final class Executor {
             case Plan.Change _ -> {
                 // its runner reads the table itself
             }
-            case Plan.Scan _, Plan.Source _, Plan.Filter _, Plan.Project _, Plan.Aggregate _, Plan.SampleBy _,
-                 Plan.LatestOn _, Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _, Plan.Join _,
-                 Plan.AsOfJoin _, Plan.JsonEach _, Plan.Window _ -> noteQuery(plan, ColumnUse.of(plan), notes);
+            case Plan.Scan _, Plan.Source _, Plan.FileScan _, Plan.Filter _, Plan.Project _, Plan.Aggregate _,
+                 Plan.SampleBy _, Plan.LatestOn _, Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _,
+                 Plan.Join _, Plan.AsOfJoin _, Plan.JsonEach _, Plan.Window _ -> {
+                final ColumnUse use = ColumnUse.analyse(plan);
+                use.fileScans().forEach((scan, read) ->
+                        notes.put(scan, "reads " + names(scan.fields(), read) + ", serial"));
+                noteQuery(plan, use.scans(), notes);
+            }
         }
     }
 
@@ -484,6 +491,9 @@ public final class Executor {
                 noteQuery(p.child(), reads, notes);
             }
             case Plan.Source s -> notes.put(s, "serial");
+            case Plan.FileScan _ -> {
+                // noted with its statement, from the columns the statement reads
+            }
             case Plan.Filter f -> {
                 notes.put(f, "serial");
                 noteQuery(f.child(), reads, notes);

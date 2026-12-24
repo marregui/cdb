@@ -1,0 +1,549 @@
+package dev.marregui.cdb.internal.catalog;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.Arrays;
+import java.util.List;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
+
+import org.apache.parquet.column.ParquetProperties.WriterVersion;
+import org.apache.parquet.example.data.Group;
+import org.apache.parquet.format.ColumnMetaData;
+import org.apache.parquet.format.CompressionCodec;
+import org.apache.parquet.format.FileMetaData;
+import org.apache.parquet.format.PageHeader;
+import org.apache.parquet.format.Util;
+import org.apache.parquet.hadoop.ParquetFileReader;
+import org.apache.parquet.hadoop.metadata.BlockMetaData;
+import org.apache.parquet.hadoop.metadata.CompressionCodecName;
+import org.apache.parquet.io.LocalInputFile;
+import org.apache.parquet.io.api.Binary;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import dev.marregui.cdb.Cdb;
+import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.CdbOptions;
+import dev.marregui.cdb.CdbResult;
+import dev.marregui.cdb.CdbType;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/// `read_parquet` answers the values Parquet's own writer and cdb's archive wrote, reads only what a statement needs
+/// and refuses what it cannot read by name.
+class ReadParquetTest {
+
+    private static final long DAY_MICROS = 86_400_000_000L;
+    private static final long START_MICROS = 1_780_272_000_000_000L;
+    private static final int NULL_EVERY = 7;
+    private static final String EVERY_TYPE = """
+            message t {
+              optional boolean b;
+              optional int32 i;
+              optional int64 l;
+              optional float f;
+              optional double d;
+              optional binary s (STRING);
+              optional binary raw;
+              optional binary j (JSON);
+              optional int64 ms (TIMESTAMP(MILLIS,true));
+              optional int64 us (TIMESTAMP(MICROS,true));
+              optional int64 ns (TIMESTAMP(NANOS,false));
+              optional int32 day (DATE);
+              optional int32 d9 (DECIMAL(9,2));
+              optional int64 d18 (DECIMAL(18,3));
+              optional binary dbin (DECIMAL(30,4));
+              optional fixed_len_byte_array(16) dfix (DECIMAL(38,2));
+              required int32 u (INTEGER(32,false));
+            }
+            """;
+    private static final String GROUPS = """
+            message t {
+              required int64 l;
+              required double d;
+              required binary s (STRING);
+              required int64 ts (TIMESTAMP(MICROS,true));
+            }
+            """;
+
+    /// Every type, in every codec and both page versions, comes back value by value, an absent value as NULL.
+    @ParameterizedTest
+    @CsvSource({
+            "UNCOMPRESSED,PARQUET_1_0", "GZIP,PARQUET_1_0", "SNAPPY,PARQUET_1_0", "ZSTD,PARQUET_1_0",
+            "UNCOMPRESSED,PARQUET_2_0", "GZIP,PARQUET_2_0", "SNAPPY,PARQUET_2_0", "ZSTD,PARQUET_2_0",
+    })
+    void everyTypeInEveryCodecComesBackValueByValue(final CompressionCodecName codec, final WriterVersion version)
+            throws IOException {
+        final int rows = 5_000;
+        FileFixture.parquet(files.resolve("all.parquet"), EVERY_TYPE, codec, version, 64L << 10, rows,
+                ReadParquetTest::fill);
+        final CdbResult result = cdb.run("SELECT * FROM read_parquet('all.parquet')");
+        assertThat(result.rowCount()).isEqualTo(rows);
+        assertThat(Stream.iterate(0, c -> c + 1).limit(result.columnCount()).map(result::type)).containsExactly(
+                CdbType.BOOLEAN, CdbType.LONG, CdbType.LONG, CdbType.DOUBLE, CdbType.DOUBLE, CdbType.VARCHAR,
+                CdbType.VARCHAR, CdbType.JSON, CdbType.TIMESTAMP, CdbType.TIMESTAMP, CdbType.TIMESTAMP_NS,
+                CdbType.TIMESTAMP, CdbType.DOUBLE, CdbType.DOUBLE, CdbType.DOUBLE, CdbType.DOUBLE, CdbType.LONG);
+        final List<String> found = FileFixture.rows(result);
+        for (int i = 0; i < rows; i++) {
+            assertThat(found.get(i)).as("row %d", i).isEqualTo(expected(i));
+        }
+    }
+    /// A column of a shape cdb has no type for is left out of a statement that does not name it; naming it, or taking
+    /// every column, is refused with its name.
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "optional group odd (LIST) { repeated group list { optional int32 element; } }",
+            "optional group odd { optional int64 inner; }",
+            "repeated int32 odd;",
+            "optional int96 odd;",
+            "optional int32 odd (TIME(MILLIS,true));",
+            "optional int64 odd (INTEGER(64,false));",
+            "optional fixed_len_byte_array(16) odd (UUID);",
+    })
+    void aColumnCdbCannotReadIsRefusedOnlyWhenNamed(final String column) throws IOException {
+        FileFixture.parquet(files.resolve("odd.parquet"), "message t { required int64 n; " + column + " }", 3,
+                (group, i) -> group.append("n", (long) i));
+        assertThat(cdb.run("SELECT sum(n) FROM read_parquet('odd.parquet')").getLong(0, 0)).isEqualTo(3L);
+        for (final String query : List.of("SELECT *", "SELECT odd", "SELECT n, f.odd", "SELECT f.*")) {
+            assertThatThrownBy(() -> cdb.run(query + " FROM read_parquet('odd.parquet') f"))
+                    .as(query).isInstanceOf(CdbException.class).hasMessageContaining("column=odd");
+        }
+        assertThatThrownBy(() -> cdb.run("SELECT n FROM read_parquet('odd.parquet') WHERE odd = 1"))
+                .isInstanceOf(CdbException.class).hasMessageContaining("column=odd");
+    }
+    /// Row groups the WHERE range excludes are never read: with every row group but the last overwritten, a range on
+    /// the last answers, and one that needs the others fails. EXPLAIN shows the file, the columns and the range.
+    @ParameterizedTest
+    @CsvSource(delimiter = ';', value = {
+            "l >= 19990; 10", "l > 19989 AND l < 19995; 5", "l = 19999; 1", "d >= 9995.0; 10", "s >= 's019990'; 10",
+            "ts >= '2026-06-01T05:33:10Z'; 10",
+    })
+    void rowGroupsOutsideTheRangeAreNotRead(final String where, final long count) throws IOException {
+        final Path file = files.resolve("g.parquet");
+        writeGroups(file, 20_000);
+        final String sql = "SELECT count(), max(l) FROM read_parquet('g.parquet') WHERE " + where;
+        assertThat(cdb.run(sql).getLong(0, 0)).isEqualTo(count);
+        final String plan = cdb.explain(sql);
+        assertThat(plan).contains("FileScan read_parquet[g.parquet] terms [").contains(" reads [");
+        spoilAllButTheLastRowGroup(file);
+        assertThat(cdb.run(sql).getLong(0, 0)).isEqualTo(count);
+        assertThatThrownBy(() -> cdb.run("SELECT max(l) FROM read_parquet('g.parquet')"))
+                .isInstanceOf(CdbException.class).hasMessageContaining("g.parquet");
+    }
+    private Cdb cdb;
+    @TempDir
+    private Path dir;
+    private Path files;
+
+    /// Opens a store with an empty files folder beside it.
+    @BeforeEach
+    void open() throws IOException {
+        files = Files.createDirectory(dir.resolve("files"));
+        cdb = Cdb.open(dir.resolve("root"), new CdbOptions(0L, 0L, files));
+    }
+
+    /// Closes the store.
+    @AfterEach
+    void close() {
+        cdb.close();
+    }
+
+    /// A partition cdb archived reads as the attached rows did: the same columns, types, values and order, and its
+    /// designated timestamp, so the clauses that need one work on the file.
+    @Test
+    void anArchivedPartitionReadsAsItsAttachedRows() throws IOException {
+        archive("trades", 1, 3_000);
+        final CdbResult attached = cdb.run("SELECT * FROM trades");
+        final String byHour = " SAMPLE BY 1h";
+        final List<String> sampled = FileFixture.rows(cdb.run("SELECT ts, count(), sum(l) FROM trades" + byHour));
+        final List<String> latest = FileFixture.rows(cdb.run("SELECT * FROM trades LATEST ON ts PARTITION BY sym"));
+        final List<String> grouped = FileFixture.rows(cdb.run("SELECT sym, count() FROM trades ORDER BY sym"));
+        copyArchive("trades", 1, "day.parquet");
+        final CdbResult read = cdb.run("SELECT * FROM read_parquet('day.parquet')");
+        assertThat(read.rowCount()).isEqualTo(3_000);
+        for (int c = 0; c < attached.columnCount(); c++) {
+            assertThat(read.columnName(c)).isEqualTo(attached.columnName(c));
+            assertThat(read.type(c)).as(read.columnName(c)).isEqualTo(attached.type(c));
+        }
+        assertThat(read.timestampIndex()).isEqualTo(attached.timestampIndex());
+        assertThat(FileFixture.rows(read)).isEqualTo(FileFixture.rows(attached));
+        final String from = " FROM read_parquet('day.parquet')";
+        assertThat(FileFixture.rows(cdb.run("SELECT ts, count(), sum(l)" + from + byHour))).isEqualTo(sampled);
+        assertThat(FileFixture.rows(cdb.run("SELECT *" + from + " LATEST ON ts PARTITION BY sym"))).isEqualTo(latest);
+        assertThat(FileFixture.rows(cdb.run("SELECT sym, count()" + from + " ORDER BY sym"))).isEqualTo(grouped);
+    }
+
+    /// Archived days joined by a pattern keep the designated timestamp when their names follow their times, and are one
+    /// table without one when they do not.
+    @Test
+    void archivedDaysKeepTheirTimestampOnlyInOrder() throws IOException {
+        archive("trades", 2, 2_000);
+        final List<String> attached = FileFixture.rows(cdb.run("SELECT * FROM trades"));
+        copyArchive("trades", 2, "day.parquet");
+        final List<Path> days = parquetFiles(files);
+        assertThat(days).hasSize(2);
+        final CdbResult ordered = cdb.run("SELECT * FROM read_parquet('*day.parquet')");
+        assertThat(FileFixture.rows(ordered)).isEqualTo(attached);
+        assertThat(ordered.type(ordered.timestampIndex())).isEqualTo(CdbType.TIMESTAMP);
+        final String sampled = "SELECT ts, count() FROM read_parquet('*.parquet') SAMPLE BY 1d";
+        assertThat(cdb.run(sampled).rowCount()).isEqualTo(2);
+        Files.move(days.getFirst(), files.resolve("z.parquet"));
+        assertThat(cdb.run("SELECT * FROM read_parquet('*.parquet')").rowCount()).isEqualTo(attached.size());
+        assertThatThrownBy(() -> cdb.run(sampled)).isInstanceOf(CdbException.class);
+    }
+
+    /// A file works wherever a table does: joined to live rows, in a sub-query, in WITH, and as the source of an
+    /// INSERT.
+    @Test
+    void aFileReadsAsATableInEveryClause() throws IOException {
+        FileFixture.parquet(files.resolve("p.parquet"), GROUPS, 100, ReadParquetTest::fillGroup);
+        cdb.run("CREATE TABLE live (l LONG, name VARCHAR, ts TIMESTAMP) TIMESTAMP(ts) PARTITION BY DAY");
+        cdb.run("INSERT INTO live VALUES (3, 'three', '2026-06-01T00:00:00Z'), (500, 'none', '2026-06-01T00:00:01Z')");
+        assertThat(FileFixture.rows(cdb.run("SELECT live.name, p.s FROM live JOIN read_parquet('p.parquet') p"
+                + " ON p.l = live.l"))).containsExactly("three|s000003");
+        assertThat(FileFixture.rows(cdb.run("SELECT live.name, p.s FROM live LEFT JOIN read_parquet('p.parquet') p"
+                + " ON p.l = live.l ORDER BY live.l"))).containsExactly("three|s000003", "none|null");
+        assertThat(cdb.run("SELECT max(m) FROM (SELECT l AS m FROM read_parquet('p.parquet') WHERE l < 50)")
+                .getLong(0, 0)).isEqualTo(49L);
+        assertThat(cdb.run("WITH f AS (SELECT * FROM read_parquet('p.parquet')) SELECT count() FROM f WHERE l >= 90")
+                .getLong(0, 0)).isEqualTo(10L);
+        assertThat(cdb.run("SELECT count() FROM live WHERE l IN (SELECT l FROM read_parquet('p.parquet'))")
+                .getLong(0, 0)).isEqualTo(1L);
+        assertThat(cdb.run("INSERT INTO live SELECT l, s, ts FROM read_parquet('p.parquet')").updateCount())
+                .isEqualTo(100L);
+        assertThat(cdb.run("SELECT count() FROM live").getLong(0, 0)).isEqualTo(102L);
+        assertThat(cdb.describe("SELECT s FROM read_parquet('p.parquet')").columnName(0)).isEqualTo("s");
+    }
+
+    /// Several files read in name order as one table; one with another type or another column is refused, naming the
+    /// file and the column.
+    @Test
+    void severalFilesAreOneTableOfOneSetOfColumns() throws IOException {
+        for (final String name : List.of("b1.parquet", "a2.parquet", "a1.parquet")) {
+            FileFixture.parquet(files.resolve(name), "message t { required binary s (STRING); required int64 n; }", 2,
+                    (group, i) -> group.append("s", name).append("n", (long) i));
+        }
+        FileFixture.parquet(files.resolve("a3.parquet"),
+                "message t { required int64 n; required binary s (STRING); }", 1,
+                (group, i) -> group.append("n", (long) i).append("s", "swapped"));
+        assertThat(FileFixture.rows(cdb.run("SELECT * FROM read_parquet('a*.parquet')"))).containsExactly(
+                "a1.parquet|0", "a1.parquet|1", "a2.parquet|0", "a2.parquet|1", "swapped|0");
+        FileFixture.parquet(files.resolve("a4.parquet"),
+                "message t { required double n; required binary s (STRING); }", 1,
+                (group, _) -> group.append("n", 1.5).append("s", "x"));
+        assertThatThrownBy(() -> cdb.run("SELECT * FROM read_parquet('a*.parquet')"))
+                .isInstanceOf(CdbException.class).hasMessageContaining("file=a4.parquet, column=n, type=DOUBLE");
+        Files.delete(files.resolve("a4.parquet"));
+        FileFixture.parquet(files.resolve("a4.parquet"), "message t { required int64 n; }", 1,
+                (group, _) -> group.append("n", 1L));
+        assertThatThrownBy(() -> cdb.run("SELECT n FROM read_parquet('a*.parquet')"))
+                .isInstanceOf(CdbException.class).hasMessageContaining("file=a4.parquet, column=s, type=none");
+    }
+
+    /// Whatever the comparison, a file answers what a table of the same rows answers.
+    @Test
+    void everyComparisonAnswersAsATableDoes() throws IOException {
+        writeGroups(files.resolve("g.parquet"), 5_000);
+        cdb.run("CREATE TABLE g (l LONG, d DOUBLE, s VARCHAR, ts TIMESTAMP) TIMESTAMP(ts) PARTITION BY DAY");
+        cdb.run("INSERT INTO g SELECT * FROM read_parquet('g.parquet')");
+        final String[][] values = {
+                {"l", "-1", "0", "1", "2499", "4999", "5000"},
+                {"d", "-0.5", "0", "0.5", "1249.5", "2499.5", "2500"},
+                {"s", "''", "'s000000'", "'s002499'", "'s0025'", "'s004999'", "'t'"},
+                {"ts", "'2026-06-01T00:00:00Z'", "'2026-06-01T00:41:39Z'", "'2026-06-01T01:23:19Z'", "'2027-01-01'"},
+        };
+        for (final String[] column : values) {
+            for (int v = 1; v < column.length; v++) {
+                for (final String op : List.of("=", "!=", "<", "<=", ">", ">=")) {
+                    final String where = " WHERE " + column[0] + ' ' + op + ' ' + column[v];
+                    assertThat(FileFixture.rows(cdb.run("SELECT * FROM read_parquet('g.parquet')" + where)))
+                            .as(where).isEqualTo(FileFixture.rows(cdb.run("SELECT * FROM g" + where)));
+                }
+            }
+        }
+    }
+
+    /// Zero has two spellings; a row group whose only value is one of them holds the other for a comparison.
+    @Test
+    void negativeZeroIsZeroForTheRowGroupFilter() throws IOException {
+        FileFixture.parquet(files.resolve("z.parquet"), "message t { required double d; }", 4,
+                (group, _) -> group.append("d", -0.0));
+        assertThat(cdb.run("SELECT count() FROM read_parquet('z.parquet') WHERE d = 0").getLong(0, 0)).isEqualTo(4L);
+        assertThat(cdb.run("SELECT count() FROM read_parquet('z.parquet') WHERE d >= 0").getLong(0, 0)).isEqualTo(4L);
+        assertThat(cdb.run("SELECT count() FROM read_parquet('z.parquet') WHERE d < 0").getLong(0, 0)).isZero();
+    }
+
+    /// A date past the last timestamp is refused when it is read, and never makes a filter skip its row group: the rows
+    /// beside it would be missing from the answer.
+    @Test
+    void aDateOutOfRangeDoesNotHideItsRowGroup() throws IOException {
+        FileFixture.parquet(files.resolve("far.parquet"), "message t { required int64 n; required int32 day (DATE); }",
+                2, (group, i) -> group.append("n", (long) i).append("day", i == 0 ? 20_000 : 200_000_000));
+        for (final String where : List.of("day > '2021-01-01'", "day < '2021-01-01'", "day = '2024-10-04'")) {
+            assertThatThrownBy(() -> cdb.run("SELECT n FROM read_parquet('far.parquet') WHERE " + where)).as(where)
+                    .isInstanceOf(CdbException.class).hasMessageContaining("file=far.parquet, column=day");
+        }
+    }
+
+    /// 1,024 rows that share one text of 900,000 characters: a small file, whose texts are larger than this JVM's heap.
+    @Test
+    void aTextRepeatedByADictionaryIsReadInParts() throws IOException {
+        assertThat(Runtime.getRuntime().maxMemory()).isLessThan(1_024L * 900_000);
+        final String text = "a".repeat(900_000);
+        final Path file = files.resolve("same.parquet");
+        FileFixture.parquet(file, "message t { required int64 n; required binary s (STRING); }", 1_024,
+                (group, i) -> group.append("n", (long) i).append("s", text));
+        assertThat(Files.size(file)).isLessThan(2L << 20);
+        final CdbResult result = cdb.run("SELECT count(), sum(n), sum(length(s)) FROM read_parquet('same.parquet')");
+        assertThat(result.getLong(0, 0)).isEqualTo(1_024L);
+        assertThat(result.getLong(0, 1)).isEqualTo(1_023L * 512);
+        assertThat(result.getLong(0, 2)).isEqualTo(1_024L * 900_000);
+    }
+
+    /// A footer that gives a row group fewer than no rows is damage, not a number to add up.
+    @Test
+    void aNegativeRowCountIsRefused() throws IOException {
+        final Path file = files.resolve("g.parquet");
+        writeGroups(file, 5_000);
+        changeFooter(file, footer -> footer.getRow_groups().getFirst().setNum_rows(-1L));
+        for (final String columns : List.of("count()", "sum(l)")) {
+            assertThatThrownBy(() -> cdb.run("SELECT " + columns + " FROM read_parquet('g.parquet')")).as(columns)
+                    .isInstanceOf(CdbException.class).hasMessageContaining("file=g.parquet");
+        }
+    }
+
+    /// A codec cdb has no decoder for, a row group whose chunks take more than half the heap, and one row whose text
+    /// takes more than an eighth of it are refused with the file's name and what to do about it.
+    @Test
+    void whatDoesNotFitIsRefusedByName() throws IOException {
+        final Path codec = files.resolve("codec.parquet");
+        writeGroups(codec, 100);
+        changeFooter(codec, footer -> footer.getRow_groups().getFirst().getColumns().getFirst().getMeta_data()
+                .setCodec(CompressionCodec.BROTLI));
+        assertThatThrownBy(() -> cdb.run("SELECT sum(l) FROM read_parquet('codec.parquet')"))
+                .isInstanceOf(CdbException.class)
+                .hasMessageContaining("unsupported codec [file=codec.parquet, column=l, codec=BROTLI]");
+        final Path group = files.resolve("group.parquet");
+        writeGroups(group, 100);
+        changeFooter(group, footer -> footer.getRow_groups().getFirst().getColumns().getFirst().getMeta_data()
+                .setTotal_compressed_size(Runtime.getRuntime().maxMemory()));
+        assertThatThrownBy(() -> cdb.run("SELECT sum(l) FROM read_parquet('group.parquet')"))
+                .isInstanceOf(CdbException.class).hasMessageContaining("row group over the limit")
+                .hasMessageContaining("file=group.parquet");
+        final String text = "a".repeat(Math.toIntExact(Runtime.getRuntime().maxMemory() / 8 + 1));
+        FileFixture.parquet(files.resolve("row.parquet"), "message t { required binary s (STRING); }", 1,
+                (row, _) -> row.append("s", text));
+        assertThatThrownBy(() -> cdb.run("SELECT length(s) FROM read_parquet('row.parquet')"))
+                .isInstanceOf(CdbException.class).hasMessageContaining("texts over the limit")
+                .hasMessageContaining("file=row.parquet");
+    }
+
+    /// A dictionary that claims more values than the heap has room for is refused before an array is made for them.
+    @ParameterizedTest
+    @ValueSource(ints = {500_000_000, Integer.MAX_VALUE, -1})
+    void aFalseDictionarySizeIsRefused(final int claimed) throws IOException {
+        final Path file = files.resolve("d.parquet");
+        FileFixture.parquet(file, "message t { required binary s (STRING); }", 1_000,
+                (group, i) -> group.append("s", "v" + i % 3));
+        final String sql = "SELECT max(s) FROM read_parquet('d.parquet')";
+        assertThat(cdb.run(sql).getText(0, 0)).isEqualTo("v2");
+        final byte[] whole = Files.readAllBytes(file);
+        final int end = footerStart(whole);
+        final FileMetaData footer = Util.readFileMetaData(new ByteArrayInputStream(whole, end, whole.length - end));
+        final ColumnMetaData column = footer.getRow_groups().getFirst().getColumns().getFirst().getMeta_data();
+        final int at = Math.toIntExact(column.getDictionary_page_offset());
+        final ByteArrayInputStream in = new ByteArrayInputStream(whole, at, end - at);
+        final PageHeader header = Util.readPageHeader(in);
+        header.getDictionary_page_header().setNum_values(claimed);
+        final int body = end - in.available();
+        final ByteArrayOutputStream pages = new ByteArrayOutputStream();
+        pages.write(whole, 0, at);
+        Util.writePageHeader(header, pages);
+        final int moved = pages.size() - body;
+        pages.write(whole, body, end - body);
+        column.setData_page_offset(column.getData_page_offset() + moved);
+        column.setTotal_compressed_size(column.getTotal_compressed_size() + moved);
+        writeWithFooter(file, pages.toByteArray(), footer);
+        assertThatThrownBy(() -> cdb.run(sql)).isInstanceOf(CdbException.class)
+                .hasMessageContaining("file=d.parquet");
+    }
+
+    /// Only the columns a statement uses are decoded: with the text column's pages overwritten, the others still read.
+    @Test
+    void onlyTheColumnsUsedAreDecoded() throws IOException {
+        final Path file = files.resolve("c.parquet");
+        FileFixture.parquet(file, GROUPS, 1_000, ReadParquetTest::fillGroup);
+        try (ParquetFileReader reader = ParquetFileReader.open(new LocalInputFile(file))) {
+            final BlockMetaData block = reader.getFooter().getBlocks().getFirst();
+            overwrite(file, block.getColumns().get(2).getStartingPos(), block.getColumns().get(2).getTotalSize());
+        }
+        assertThat(cdb.run("SELECT sum(l) FROM read_parquet('c.parquet')").getLong(0, 0)).isEqualTo(499_500L);
+        assertThatThrownBy(() -> cdb.run("SELECT max(s) FROM read_parquet('c.parquet')"))
+                .isInstanceOf(CdbException.class).hasMessageContaining("c.parquet");
+    }
+
+    /// A file that is no Parquet, or is cut short, is refused by name.
+    @Test
+    void aFileThatIsNotReadableParquetIsRefusedByName() throws IOException {
+        Files.writeString(files.resolve("text.parquet"), "not a parquet file at all, only text");
+        Files.writeString(files.resolve("empty.parquet"), "");
+        FileFixture.parquet(files.resolve("whole.parquet"), GROUPS, 100, ReadParquetTest::fillGroup);
+        final byte[] whole = Files.readAllBytes(files.resolve("whole.parquet"));
+        Files.write(files.resolve("cut.parquet"), Arrays.copyOf(whole, whole.length / 2));
+        for (final String name : List.of("text.parquet", "empty.parquet", "cut.parquet")) {
+            assertThatThrownBy(() -> cdb.run("SELECT * FROM read_parquet('" + name + "')"))
+                    .isInstanceOf(CdbException.class).hasMessageContaining(name);
+        }
+    }
+
+    // rewrites the footer: its bytes, their length in four bytes and the closing mark
+    private static void changeFooter(final Path file, final Consumer<FileMetaData> change) throws IOException {
+        final byte[] whole = Files.readAllBytes(file);
+        final int start = footerStart(whole);
+        final FileMetaData footer = Util.readFileMetaData(new ByteArrayInputStream(whole, start, whole.length - start));
+        change.accept(footer);
+        writeWithFooter(file, Arrays.copyOf(whole, start), footer);
+    }
+
+    private static String expected(final int i) {
+        if (i % NULL_EVERY == 0) {
+            return "false|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|"
+                    + Integer.toUnsignedLong(-i);
+        }
+        final long sign = i % 2 == 0 ? 1L : -1L;
+        return (i % 3 == 0) + "|" + sign * i + '|' + sign * i * 10_000_000_000L + '|' + (double) (i * 0.1f) + '|'
+                + i / 3.0 + "|text " + i + "|raw\u00e9" + i + "|{\"i\": " + i + "}|" + i * 1_000L + '|'
+                + (START_MICROS + i) + '|' + (START_MICROS * 1_000L + i) + '|'
+                + LocalDate.of(2026, 1, 1).plusDays(i).toEpochDay() * DAY_MICROS + '|'
+                + new BigDecimal(BigInteger.valueOf(sign * i), 2).doubleValue() + '|'
+                + new BigDecimal(BigInteger.valueOf(sign * i * 1_000_001L), 3).doubleValue() + '|'
+                + new BigDecimal(BigInteger.valueOf(sign * i).multiply(BigInteger.TEN.pow(20)), 4).doubleValue() + '|'
+                + new BigDecimal(BigInteger.valueOf(sign * i), 2).doubleValue() + '|' + Integer.toUnsignedLong(-i);
+    }
+
+    private static void fill(final Group group, final int i) {
+        group.append("u", -i);
+        if (i % NULL_EVERY == 0) {
+            return;
+        }
+        final long sign = i % 2 == 0 ? 1L : -1L;
+        final byte[] fixed = new byte[16];
+        final byte[] number = BigInteger.valueOf(sign * i).toByteArray();
+        Arrays.fill(fixed, (byte) (sign < 0 ? -1 : 0));
+        System.arraycopy(number, 0, fixed, fixed.length - number.length, number.length);
+        group.append("b", i % 3 == 0)
+                .append("i", (int) sign * i)
+                .append("l", sign * i * 10_000_000_000L)
+                .append("f", i * 0.1f)
+                .append("d", i / 3.0)
+                .append("s", "text " + i)
+                .append("raw", Binary.fromConstantByteArray(("raw\u00e9" + i).getBytes(StandardCharsets.UTF_8)))
+                .append("j", "{\"i\": " + i + "}")
+                .append("ms", (long) i)
+                .append("us", START_MICROS + i)
+                .append("ns", START_MICROS * 1_000L + i)
+                .append("day", (int) LocalDate.of(2026, 1, 1).plusDays(i).toEpochDay())
+                .append("d9", (int) sign * i)
+                .append("d18", sign * i * 1_000_001L)
+                .append("dbin", Binary.fromConstantByteArray(
+                        BigInteger.valueOf(sign * i).multiply(BigInteger.TEN.pow(20)).toByteArray()))
+                .append("dfix", Binary.fromConstantByteArray(fixed));
+    }
+
+    private static void fillGroup(final Group group, final int i) {
+        group.append("l", (long) i).append("d", i / 2.0).append("s", "s%06d".formatted(i))
+                .append("ts", START_MICROS + i * 1_000_000L);
+    }
+
+    private static int footerStart(final byte[] whole) {
+        final int tail = whole.length - 2 * Integer.BYTES;
+        return tail - ByteBuffer.wrap(whole).order(ByteOrder.LITTLE_ENDIAN).getInt(tail);
+    }
+
+    private static void overwrite(final Path file, final long from, final long bytes) throws IOException {
+        try (FileChannel channel = FileChannel.open(file, StandardOpenOption.WRITE)) {
+            final ByteBuffer junk = ByteBuffer.allocate(Math.toIntExact(bytes));
+            Arrays.fill(junk.array(), (byte) 0xFF);
+            channel.write(junk, from);
+        }
+    }
+
+    private static List<Path> parquetFiles(final Path folder) throws IOException {
+        try (Stream<Path> found = Files.walk(folder)) {
+            return found.filter(path -> path.toString().endsWith(".parquet")).sorted().toList();
+        }
+    }
+
+    private static void spoilAllButTheLastRowGroup(final Path file) throws IOException {
+        try (ParquetFileReader reader = ParquetFileReader.open(new LocalInputFile(file))) {
+            final List<BlockMetaData> blocks = reader.getFooter().getBlocks();
+            assertThat(blocks).hasSizeGreaterThan(2);
+            final long from = blocks.getFirst().getStartingPos();
+            overwrite(file, from, blocks.getLast().getStartingPos() - from);
+        }
+    }
+
+    private static void writeGroups(final Path file, final int rows) throws IOException {
+        FileFixture.parquet(file, GROUPS, CompressionCodecName.UNCOMPRESSED, WriterVersion.PARQUET_1_0, 16L << 10, rows,
+                ReadParquetTest::fillGroup);
+    }
+
+    private static void writeWithFooter(final Path file, final byte[] pages, final FileMetaData footer)
+            throws IOException {
+        final ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(pages);
+        Util.writeFileMetaData(footer, out);
+        out.write(ByteBuffer.allocate(Integer.BYTES).order(ByteOrder.LITTLE_ENDIAN).putInt(out.size() - pages.length)
+                .array());
+        out.write("PAR1".getBytes(StandardCharsets.US_ASCII));
+        Files.write(file, out.toByteArray());
+    }
+
+    private void archive(final String table, final int days, final int rowsPerDay) {
+        cdb.run("CREATE TABLE " + table + " (sym SYMBOL, l LONG, d DOUBLE, v VARCHAR, ok BOOLEAN, doc JSON,"
+                + " ns TIMESTAMP_NS, ts TIMESTAMP) TIMESTAMP(ts) PARTITION BY DAY");
+        for (int day = 0; day < days; day++) {
+            final StringBuilder insert = new StringBuilder("INSERT INTO " + table + " VALUES ");
+            for (int i = 0; i < rowsPerDay; i++) {
+                final String at = Instant.EPOCH.plus(START_MICROS + day * DAY_MICROS + i * 20_000_000L,
+                        ChronoUnit.MICROS).toString();
+                insert.append(i == 0 ? "" : ", ").append(i % NULL_EVERY == 0
+                        ? "(NULL, NULL, NULL, NULL, false, NULL, NULL, '" + at + "')"
+                        : "('S" + i % 5 + "', " + i + ", " + i / 8.0 + ", 'text " + i + "', " + (i % 2 == 0)
+                                + ", '{\"i\": " + i + "}', '" + at + "', '" + at + "')");
+            }
+            cdb.run(insert.toString());
+        }
+    }
+
+    // each archived partition's file, its day before the name
+    private void copyArchive(final String table, final int days, final String name) throws IOException {
+        cdb.run("ALTER TABLE " + table + " DETACH PARTITION LIST '2026-06-01'"
+                + (days == 1 ? "" : ", '2026-06-02'") + " TO PARQUET");
+        final List<Path> found = parquetFiles(dir.resolve("root"));
+        assertThat(found).isNotEmpty();
+        for (int i = 0; i < found.size(); i++) {
+            Files.copy(found.get(i), files.resolve((found.size() == 1 ? "" : i + "-") + name));
+        }
+    }
+}

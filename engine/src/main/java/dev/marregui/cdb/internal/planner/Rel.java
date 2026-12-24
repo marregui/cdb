@@ -14,17 +14,23 @@ import dev.marregui.cdb.internal.vector.Field;
  * when it has none) and name, the index of the designated timestamp among them, -1 when there is none, and the columns
  * {@code json_each(x COLUMNS(…))} names, which are expressions over the plan's columns and none of them themselves.
  * {@link #find} numbers these after the plan's columns, so a name's index is only good for {@link #bound} of the same
- * Rel.
+ * Rel. {@code unreadable} are the columns of external files that cdb has no type for: they are in no plan, and naming
+ * one, or {@code *} over one, is refused with its name.
  */
-record Rel(Plan plan, List<Col> cols, int timestamp, List<Typed> typed) {
+record Rel(Plan plan, List<Col> cols, int timestamp, List<Typed> typed, List<Unreadable> unreadable) {
 
     Rel {
         cols = List.copyOf(cols);
         typed = List.copyOf(typed);
+        unreadable = List.copyOf(unreadable);
     }
 
     Rel(final Plan plan, final List<Col> cols, final int timestamp) {
-        this(plan, cols, timestamp, List.of());
+        this(plan, cols, timestamp, List.of(), List.of());
+    }
+
+    Rel(final Plan plan, final List<Col> cols, final int timestamp, final List<Typed> typed) {
+        this(plan, cols, timestamp, typed, List.of());
     }
 
     /** The plan's fields, all qualified by {@code qualifier}. */
@@ -38,7 +44,7 @@ record Rel(Plan plan, List<Col> cols, int timestamp, List<Typed> typed) {
 
     /** The same names over {@code other}, a plan with the same columns. */
     Rel with(final Plan other) {
-        return new Rel(other, cols, timestamp, typed);
+        return new Rel(other, cols, timestamp, typed, unreadable);
     }
 
     /** A query's columns under {@code qualifier}, when it is not null. */
@@ -55,6 +61,23 @@ record Rel(Plan plan, List<Col> cols, int timestamp, List<Typed> typed) {
 
     int width() {
         return cols.size();
+    }
+
+    /** The unreadable columns of this and of {@code right}, for a join of the two. */
+    List<Unreadable> unreadableWith(final Rel right) {
+        final List<Unreadable> both = new ArrayList<>(unreadable);
+        both.addAll(right.unreadable);
+        return both;
+    }
+
+    /** Refuses {@code *}, or {@code qualifier.*} when that is not null, over an unreadable column. */
+    void checkStar(final String qualifier, final int pos) {
+        for (final Unreadable u : unreadable) {
+            if (qualifier == null || qualifier.equalsIgnoreCase(u.qualifier())) {
+                throw new CdbException("cannot select * over a column of unsupported type; name the columns"
+                        + " instead [column=" + u.name() + ", type=" + u.type() + ']', pos);
+            }
+        }
     }
 
     /** What {@code *} covers: the columns in order, the typed ones of a {@code json_each} in place of its own. */
@@ -107,6 +130,9 @@ record Rel(Plan plan, List<Col> cols, int timestamp, List<Typed> typed) {
             }
             found = i;
         }
+        if (found >= 0 && findUnreadable(parts) != null) {
+            throw new CdbException("cannot resolve ambiguous column [column=" + String.join(".", parts) + ']', pos);
+        }
         return found;
     }
 
@@ -114,9 +140,25 @@ record Rel(Plan plan, List<Col> cols, int timestamp, List<Typed> typed) {
     int resolve(final List<String> parts, final int pos) {
         final int i = find(parts, pos);
         if (i < 0) {
+            final Unreadable u = findUnreadable(parts);
+            if (u != null) {
+                throw new CdbException("cannot read column of unsupported type [column=" + u.name()
+                        + ", type=" + u.type() + ']', pos);
+            }
             throw new CdbException("cannot find column [column=" + String.join(".", parts) + ']', pos);
         }
         return i;
+    }
+
+    private Unreadable findUnreadable(final List<String> parts) {
+        final String qualifier = parts.size() > 1 ? parts.get(parts.size() - 2) : null;
+        for (final Unreadable u : unreadable) {
+            if (u.name().equalsIgnoreCase(parts.getLast())
+                    && (qualifier == null || qualifier.equalsIgnoreCase(u.qualifier()))) {
+                return u;
+            }
+        }
+        return null;
     }
 
     private boolean hidden(final int i) {
@@ -135,5 +177,9 @@ record Rel(Plan plan, List<Col> cols, int timestamp, List<Typed> typed) {
 
     /** A column of a {@code json_each}'s COLUMNS: its value, and the index of that {@code json_each}'s {@code pos}. */
     record Typed(Col col, Bound value, int each) {
+    }
+
+    /** A column of an external file cdb does not read, with its type as the file states it. */
+    record Unreadable(String qualifier, String name, String type) {
     }
 }

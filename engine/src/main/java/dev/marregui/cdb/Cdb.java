@@ -64,10 +64,10 @@ public final class Cdb implements AutoCloseable {
 
     /**
      * Runs {@code sql} as {@link #run(String, int)} does, skipping a query's first {@code offset} rows.
-     * Cancellation is checked during query execution, before changes begin, while waiting for a writer lease, and
-     * during an INSERT's source scan through the check immediately before commit. A change that has begun committing
-     * reports its normal outcome, including any durability error. A written change whose durability wait fails
-     * reports {@link CommitInDoubtException}. {@code cancel} may be null.
+     * Cancellation is checked while the files a query reads are found, during query execution, before changes begin,
+     * while waiting for a writer lease, and during an INSERT's source scan through the check immediately before commit.
+     * A change that has begun committing reports its normal outcome, including any durability error. A written change
+     * whose durability wait fails reports {@link CommitInDoubtException}. {@code cancel} may be null.
      */
     public CdbResult run(final String sql, final long offset, final int maxRows, final CdbCancel cancel) {
         beforeQuery.accept(cancel);
@@ -77,7 +77,8 @@ public final class Cdb implements AutoCloseable {
             // the definitions it planned under are checked as its readers and writers are taken: a column change
             // committed in between refuses them, and the statement is planned again
             final Store.PlannedDefs defs = store.plannedDefs();
-            final Planner.Planned planned = Planner.planned(statement, defs, now);
+            final Planner.Planned planned = ScopedValue.where(Store.READ_CANCEL, cancel)
+                    .call(() -> Planner.planned(statement, defs, now));
             try {
                 return ScopedValue.where(Store.PLANNED_UNDER, defs)
                         .where(Store.READ_CANCEL, cancel)
