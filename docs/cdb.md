@@ -133,7 +133,8 @@ no server and no port: your code calls the engine directly. A program may use th
 `dev.marregui.cdb.server`; `dev.marregui.cdb.internal` can change in any release.
 
 A program that keeps no Parquet partition can take `cdb-engine-<version>.jar` instead, about 1 MB with no library to
-bring: `DETACH PARTITION … TO PARQUET` is then refused. The runnable jar carries the libraries cdb reads and writes
+bring: `DETACH PARTITION … TO PARQUET` is then refused, and so are attaching a Parquet partition and backing up a
+store that holds one. The runnable jar carries the libraries cdb reads and writes
 Parquet with; which of them keep their own package names is in
 [cdb internals §7](modules/cdb.md#7-dependencies-allowed). Start the JVM with `--enable-native-access=ALL-UNNAMED`:
 without it, JDK 25 prints a warning the first time a statement reads or writes Parquet, because the bundled Hadoop

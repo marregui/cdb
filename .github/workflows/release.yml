@@ -85,7 +85,12 @@ jobs:
               tags+=(--tag "$IMAGE:latest")
           fi
           docker buildx imagetools create "${tags[@]}" "$IMAGE:$version-amd64" "$IMAGE:$version-arm64"
-      - run: >-
-          gh release create "$GITHUB_REF_NAME" "build/libs/cdb-${GITHUB_REF_NAME#v}.jar" build/libs/SHA256SUMS
-          build/libs/cdb-{engine,parquet,server}-*.jar build/libs/SHA256SUMS.modules
-          --title "cdb ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/$GITHUB_REF_NAME.md"
+      # a candidate is marked as one, so the list above leaves it out when its final version comes
+      - run: |
+          kind=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+              kind+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" "build/libs/cdb-${GITHUB_REF_NAME#v}.jar" build/libs/SHA256SUMS \
+              build/libs/cdb-{engine,parquet,server}-*.jar build/libs/SHA256SUMS.modules "${kind[@]}" \
+              --title "cdb ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/$GITHUB_REF_NAME.md"
