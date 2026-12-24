@@ -360,7 +360,7 @@ layout are in [cdb](../cdb.md). The reasons are in [ADR 0012](../adr/0012-cdb-de
   name service) for them.
   A program that takes the module jars instead brings `parquet`'s libraries itself, or leaves `parquet` out.
 - At compile time it adds JetBrains `annotations` (`compileOnly`), which never reach the jar.
-- The tests add JUnit 6, AssertJ, ArchUnit, Lincheck and the PostgreSQL JDBC driver, the client the wire tests
+- The tests add JUnit 6, AssertJ, ArchUnit, Lincheck, DuckDB and the PostgreSQL JDBC driver, the client the wire tests
   connect with. The versions are in `gradle/libs.versions.toml`.
 - A program that embeds cdb depends on the runnable jar, or on `cdb-engine` alone, and calls `Cdb`; anything else
   reaches cdb over a door of the server.
@@ -389,6 +389,7 @@ lists every one, `CDB_<NAME>_SEED` for most.
 | `CompatTest` | Every data root written by an earlier release, kept under `engine/src/test/resources/compat/`, opens, reads back, takes writes and reopens ([cdb §5.5](../cdb.md#55-data-roots-from-earlier-releases)). | |
 | `StoreLincheckTest` | Appends, `DELETE`, `TRUNCATE`, `DROP PARTITION`, `DROP TABLE`, `DROP COLUMN`, `RENAME COLUMN` and `count()` are linearizable (Lincheck). | |
 | `ParallelEquivalenceTest` | Pools of 0, 1, 3 and 11 workers give the same answers. | `CDB_PARALLEL_SEED0`, `CDB_PARALLEL_SEED1` |
+| `SqlDifferentialTest` | Generated statements of every query kind answer as DuckDB does; `CDB_SQL_STATEMENTS` raises their number, 4,000 by default. `SqlTimeLoopsTest` checks `SAMPLE BY`, `LATEST ON` and `NULL` against plain loops, `SqlQuestDbRulesTest` keeps the answers cdb shares with QuestDB and not with DuckDB. | `CDB_SQL_SEED0`, `CDB_SQL_SEED1` |
 | `AnswerDigestTest` | Answers pinned by SHA-256 on pools of 1, 2 and 11 workers. | |
 | `PageBorrowTest`, task `testPageReuse` | A page kept past its loan reads poison; the task runs again with the lender refilling one page. | |
 | `PgProtocolTest` | Malformed and oversized PostgreSQL messages are refused, and the session stays usable. | |
