@@ -1,5 +1,6 @@
 # cdb's server in a minimal image: the jar built from this checkout, run by a Java runtime trimmed to the modules the
 # jar needs, on a distroless base (no shell, no package manager) as user 65532.
+# Every release publishes it as ghcr.io/marregui/cdb:<version>.
 #   docker build -t cdb .
 #   mkdir -p cdb-data
 #   docker run -d --stop-timeout 70 --user "$(id -u):$(id -g)" -p 127.0.0.1:9000:9000 -p 127.0.0.1:8812:8812 \
@@ -24,6 +25,10 @@ RUN jlink --strip-debug --no-man-pages --no-header-files --compress=zip-9 --outp
 
 # glibc, CA certificates and tzdata, user nonroot (65532); the multi-platform index digest
 FROM gcr.io/distroless/base-debian12:nonroot@sha256:7f0c72cd138b442ae0deeb69c08b1acf5525439ba251a49ad93c320a061567e5
+# the first ties the published image to its repository
+LABEL org.opencontainers.image.source="https://github.com/marregui/cdb" \
+      org.opencontainers.image.description="cdb, a columnar SQL database for measurements and events" \
+      org.opencontainers.image.licenses="Apache-2.0"
 COPY --from=build /jre /jre
 COPY --from=build /cdb.jar /cdb.jar
 COPY --from=build --chown=65532:65532 /data /data

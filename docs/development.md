@@ -39,7 +39,7 @@ Every jar carries `Implementation-Version` in the manifest. `SELECT version()` r
 |---|---|---|
 | `.github/workflows/ci.yml` | a push to `main`, a pull request | `./gradlew build` on Ubuntu and macOS, Temurin 25; on Ubuntu, job `example` runs the [wind farm example](../examples/analytics/README.md) as written (`smoke.sh`, Docker Compose, Node 22, Grafana), whose first step builds the commit's image from the [Dockerfile](../Dockerfile); job `rehearsal` runs `tools/release/rehearse.sh` on the commit's jar and image |
 | `.github/workflows/nightly.yml` | every night, or by hand | the full power-cut suite (`CDB_POWERCUT_FULL=true`) on a new seed; the run's summary records the seed and the command that replays it |
-| `.github/workflows/release.yml` | a tag `v<version>` | `./gradlew assemble -Pversion=<version>` and an image of the same commit, `tools/release/rehearse.sh` on both, then a GitHub release with the runnable `cdb-<version>.jar`, its `SHA256SUMS`, the three modules' jars with theirs, `SHA256SUMS.modules`, and the text of `docs/releases/v<version>.md` |
+| `.github/workflows/release.yml` | a tag `v<version>` | on an Intel and on an ARM machine, `./gradlew assemble -Pversion=<version>` and an image of the same commit, and `tools/release/rehearse.sh` on both; then the image `ghcr.io/marregui/cdb:<version>` for the two, also tagged `latest` when no release has a higher version, and a GitHub release with the runnable `cdb-<version>.jar`, its `SHA256SUMS`, the three modules' jars with theirs, `SHA256SUMS.modules`, and the text of `docs/releases/v<version>.md` |
 
 After a failed build, CI prints the seed pairs recorded by `DestructiveHttpTest` and `DestructiveStressTest`.
 To replay a pair, set `CDB_DESTRUCTIVE_SEED0` and `CDB_DESTRUCTIVE_SEED1` to its values and run
@@ -90,7 +90,7 @@ backup taken before the upgrade. It needs the same tools.
 The [Dockerfile](../Dockerfile) builds an image from the checkout: `./gradlew shadowJar` in Temurin 25's JDK image, a
 Java runtime cut by `jlink` to the modules `jdeps` finds in the jar, and Google's distroless `base-debian12` as user
 `nonroot`, with no shell. Both base images are pinned by digest; to move one, replace its digest with the current one
-(`docker buildx imagetools inspect <image>:<tag>`). The release workflow tests the image and does not publish it.
+(`docker buildx imagetools inspect <image>:<tag>`). The release workflow publishes the image after its rehearsal.
 
 ## 4. The coding standard
 
@@ -113,7 +113,7 @@ cdb follows the [Java Coding Standard v3.0.0](https://github.com/marregui/java-s
 | 11. Nullability | None; `org.jetbrains:annotations` `compileOnly` |
 | 12. Licence header | None |
 | 13. Logging | `System.Logger` (G-6.5) |
-| 14. Metrics | No metrics system: `SHOW WAL`, `wal_apply_stats()` and `SHOW STORAGE` answer the counts and the bounds' usage |
+| 14. Metrics | `Metrics`, written by hand in the Prometheus text format on `/metrics` (record 22); in SQL, `SHOW WAL`, `wal_apply_stats()` and `SHOW STORAGE` |
 | 15. Test framework | JUnit Jupiter, AssertJ, ArchUnit, Lincheck |
 | 16. Entry points | `dev.marregui.cdb`, `dev.marregui.cdb.server` |
 | 17. Configuration interface | None: `CdbOptions` and the command line of `CdbServe` |

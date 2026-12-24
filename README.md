@@ -118,10 +118,10 @@ subquery or a window function. Here it is one join, and cdb reads each table onc
 You need JDK 25. Download the [latest release](https://github.com/marregui/cdb/releases/latest), check it and start it:
 
 ```sh
-curl -fLO https://github.com/marregui/cdb/releases/download/v1.10.2/cdb-1.10.2.jar
-curl -fLO https://github.com/marregui/cdb/releases/download/v1.10.2/SHA256SUMS
+curl -fLO https://github.com/marregui/cdb/releases/download/v1.11.0/cdb-1.11.0.jar
+curl -fLO https://github.com/marregui/cdb/releases/download/v1.11.0/SHA256SUMS
 shasum -a 256 -c SHA256SUMS
-java --enable-native-access=ALL-UNNAMED -cp cdb-1.10.2.jar dev.marregui.cdb.CdbServe \
+java --enable-native-access=ALL-UNNAMED -cp cdb-1.11.0.jar dev.marregui.cdb.CdbServe \
   cdb-data/db 9100 --pg-port 8813 --auth-dir cdb-data/auth
 ```
 
@@ -152,14 +152,12 @@ that may only read. Before you accept clients from other machines, turn on [TLS]
 
 ### With Docker
 
-Build the image from a clone of this repository. It holds a cut-down Java runtime and no shell, and does not run as
-root:
+The image runs on Intel and ARM machines. It holds a cut-down Java runtime and no shell, and does not run as root:
 
 ```sh
-docker build -t cdb .
 mkdir -p cdb-data
 docker run -d --name cdb --stop-timeout 70 --user "$(id -u):$(id -g)" -p 127.0.0.1:9100:9000 \
-  -p 127.0.0.1:8813:8812 -v "$PWD/cdb-data:/data" cdb
+  -p 127.0.0.1:8813:8812 -v "$PWD/cdb-data:/data" ghcr.io/marregui/cdb:1.11.0
 ```
 
 The commands above then work unchanged. A busy cdb can take up to 65 s to stop, and `--stop-timeout` allows for it.
@@ -174,6 +172,8 @@ Every option is in [the guide](docs/cdb.md).
 - **You can get your data out.** `BACKUP TO` copies the store while it serves, and an archived partition is an ordinary
   Parquet file.
 - **A full disk is refused, not discovered.** cdb checks the free space before a write, and reads go on.
+- **It tells you before your users do.** [`/ready`](docs/cdb.md#81-a-probe-get-ready) answers a container platform's
+  probe, and [`/metrics`](docs/cdb.md#82-metrics-get-metrics) answers Prometheus.
 - **Errors say what happened.** A refused statement names what is wrong and where. If cdb cannot confirm that a write
   reached the disk, it tells you so.
 - **It is tested as a database should be.** More than 2,800 tests run on Linux and macOS for every change, with crash,

@@ -1,17 +1,31 @@
-# A tag v<version> builds the jar with that version in its manifest and attaches it, with its SHA-256, to the tag's
-# release; the full tests run in ci.yml on the same commit. Before it publishes,
-# tools/release/rehearse.sh runs on this jar and on an image of the commit. The release's text is docs/releases/<tag>.md: a tag whose
-# commit lacks that file fails before anything is built.
+# A tag v<version> builds the jar with that version in its manifest and an image of the commit for Intel and for ARM,
+# each on a machine of its kind. tools/release/rehearse.sh runs on both before anything a user takes is published: the
+# release, with the rehearsed jar and its SHA-256, and the image under its version. The full tests run in ci.yml on the
+# same commit. The release's text is docs/releases/<tag>.md: a tag whose commit lacks that file fails before anything is
+# built.
 name: release
 on:
   push:
     tags: ['v*']
 permissions:
-  contents: write
+  contents: read
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
 jobs:
-  release:
-    runs-on: ubuntu-latest
+  # each machine pushes its image under <version>-<arch>, which the release job joins under <version>
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
       - run: test -s "docs/releases/$GITHUB_REF_NAME.md"
@@ -20,19 +34,63 @@ jobs:
           distribution: temurin
           java-version: 25
       - uses: gradle/actions/setup-gradle@v4
-      - run: ./gradlew assemble -Pversion=${GITHUB_REF_NAME#v}
-      - run: docker build --quiet --build-arg VERSION="${GITHUB_REF_NAME#v}" --tag cdb:rehearsal .
-      - run: tools/release/rehearse.sh "build/libs/cdb-${GITHUB_REF_NAME#v}.jar" cdb:rehearsal
+      - run: ./gradlew assemble "-Pversion=${GITHUB_REF_NAME#v}"
+      - run: docker build --quiet --build-arg VERSION="${GITHUB_REF_NAME#v}" --tag "$IMAGE:${GITHUB_REF_NAME#v}-${{ matrix.arch }}" .
+      - run: tools/release/rehearse.sh "build/libs/cdb-${GITHUB_REF_NAME#v}.jar" "$IMAGE:${GITHUB_REF_NAME#v}-${{ matrix.arch }}"
         env:
           GH_TOKEN: ${{ github.token }}
-      - run: cd build/libs && sha256sum "cdb-${GITHUB_REF_NAME#v}.jar" > SHA256SUMS
+      - run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: docker push "$IMAGE:${GITHUB_REF_NAME#v}-${{ matrix.arch }}"
+      # the release publishes the jars rehearsed here, not another build of them
+      - if: matrix.arch == 'amd64'
+        run: mv {engine,parquet,server}/build/libs/cdb-*.jar build/libs/
+      - if: matrix.arch == 'amd64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: jars
+          path: build/libs/*.jar
+          if-no-files-found: error
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: jars
+          path: build/libs
       # the modules, for a program that embeds the engine alone; their sums are apart, as SHA256SUMS is checked beside the
       # runnable jar
-      - run: mv {engine,parquet,server}/build/libs/cdb-*.jar build/libs/
-      - run: cd build/libs && sha256sum cdb-{engine,parquet,server}-*.jar > SHA256SUMS.modules
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: >-
-          gh release create "$GITHUB_REF_NAME" "build/libs/cdb-${GITHUB_REF_NAME#v}.jar" build/libs/SHA256SUMS
-          build/libs/cdb-{engine,parquet,server}-*.jar build/libs/SHA256SUMS.modules
-          --title "cdb ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/$GITHUB_REF_NAME.md"
+      - run: |
+          cd build/libs
+          sha256sum "cdb-${GITHUB_REF_NAME#v}.jar" > SHA256SUMS
+          sha256sum cdb-{engine,parquet,server}-*.jar > SHA256SUMS.modules
+      - run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
+      # latest moves only to a version above every published release: not to an older line's fix, nor to a candidate,
+      # whose version holds a hyphen
+      - run: |
+          version="${GITHUB_REF_NAME#v}"
+          published="$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName')"
+          newest="$(printf '%s\n' "$published" "$GITHUB_REF_NAME" | sort --version-sort | tail -n 1)"
+          tags=(--tag "$IMAGE:$version")
+          if [[ "$version" != *-* && "$newest" == "$GITHUB_REF_NAME" ]]; then
+              tags+=(--tag "$IMAGE:latest")
+          fi
+          docker buildx imagetools create "${tags[@]}" "$IMAGE:$version-amd64" "$IMAGE:$version-arm64"
+      # a candidate is marked as one, so the list above leaves it out when its final version comes
+      - run: |
+          kind=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+              kind+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" "build/libs/cdb-${GITHUB_REF_NAME#v}.jar" build/libs/SHA256SUMS \
+              build/libs/cdb-{engine,parquet,server}-*.jar build/libs/SHA256SUMS.modules "${kind[@]}" \
+              --title "cdb ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/$GITHUB_REF_NAME.md"

@@ -28,3 +28,4 @@ record takes the next number.
 | [0019](0019-cdb-asof-join.md) | 2026-12-21 | cdb joins by time with ASOF JOIN: a merge of two ascending inputs, QuestDB's semantics, keys and TOLERANCE |
 | [0020](0020-cdb-timestamp-ns.md) | 2026-12-21 | cdb adds nanosecond timestamps as a second timestamp type |
 | [0021](0021-cdb-modules-and-package-order.md) | 2026-12-23 | cdb is three modules, two public packages and one checked order of packages |
+| [0022](0022-cdb-readiness-and-metrics.md) | 2026-12-24 | cdb answers probes on `/ready` and Prometheus on `/metrics`; degraded is not unready, and no table name is a label |

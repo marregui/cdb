@@ -37,6 +37,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.CdbHealth;
 import dev.marregui.cdb.CdbOptions;
 import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.CdbType;
@@ -215,6 +216,64 @@ class StorageBudgetTest {
             budget.usableBytes = () -> PLENTY;
             insert(store, "m", DAY1 + Retention.DAY_MICROS, 1_000);
             assertThat(count(store, "m")).isEqualTo(1_100);
+        }
+    }
+
+    /// The health a monitor reads: the queued commits and their age while the applier is paused; a disk below the
+    /// reserve takes no rows and counts each refusal; space back, the store is healthy and the count stays.
+    @Test
+    void healthTellsTheBacklogAndAFullDisk() {
+        try (Store store = Store.open(root)) {
+            seed(store, "m", 1, 10);
+            store.applierPaused = true;
+            insert(store, "m", DAY1 + Retention.DAY_MICROS, 100);
+            final CdbHealth behind = store.health();
+            assertThat(behind.tables()).isEqualTo(1);
+            assertThat(behind.pendingCommits()).isPositive();
+            assertThat(behind.pendingRows()).isGreaterThanOrEqualTo(100L);
+            assertThat(behind.pendingBytes()).isPositive();
+            assertThat(behind.degraded()).isFalse();
+            assertThat(behind.usedBytes()).isEqualTo(-1L);
+            store.applierPaused = false;
+            assertThat(count(store, "m")).isEqualTo(110);
+            assertThat(store.health().pendingRows()).isZero();
+
+            final StorageBudget budget = store.budget();
+            budget.reserveBytes = 1_024L;
+            budget.usableBytes = () -> 1_024L;
+            assertThatThrownBy(() -> insert(store, "m", DAY1 + 2 * Retention.DAY_MICROS, 1))
+                    .isInstanceOf(CdbException.class);
+            final CdbHealth full = store.health();
+            assertThat(full.freeBytes()).isEqualTo(1_024L);
+            assertThat(full.acceptsRows()).isFalse();
+            assertThat(full.degraded()).isTrue();
+            assertThat(full.diskRefusals()).isEqualTo(1L);
+            budget.usableBytes = () -> PLENTY;
+            assertThat(store.health().degraded()).isFalse();
+            assertThat(store.health().diskRefusals()).isEqualTo(1L);
+        }
+    }
+
+    /// With a storage limit the health carries the limit and what the root takes, and a store at its limit takes no
+    /// rows.
+    @Test
+    void healthTellsTheStorageLimit() {
+        final long used;
+        try (Store store = Store.open(root)) {
+            seed(store, "m", 1, 100);
+            store.checkpoint("m");
+            used = store.storageUsage().totalBytes();
+        }
+        try (Store store = Store.open(root, new CdbOptions(0L, PLENTY))) {
+            assertThat(store.health().storageLimitBytes()).isEqualTo(PLENTY);
+            assertThat(store.health().usedBytes()).isPositive();
+            assertThat(store.health().acceptsRows()).isTrue();
+        }
+        try (Store store = Store.open(root, new CdbOptions(0L, used / 2L))) {
+            assertThat(store.health().acceptsRows()).isFalse();
+            assertThatThrownBy(() -> insert(store, "m", DAY1 + Retention.DAY_MICROS, 1))
+                    .isInstanceOf(CdbException.class).hasMessageContaining(LIMIT);
+            assertThat(store.health().limitRefusals()).isEqualTo(1L);
         }
     }
 
@@ -585,6 +644,14 @@ class StorageBudgetTest {
                 }
                 assertThat(suspended(store, "m")).isTrue();
                 assertThat(store.queuedDiskBytes()).isZero();
+                final CdbHealth health = store.health();
+                assertThat(health.suspendedTables()).isEqualTo(1);
+                // the commits that wait for the reopen are the suspended table's, not the applier's backlog
+                assertThat(store.walStatus().getFirst().pendingTxns()).isPositive();
+                assertThat(health.pendingCommits()).isZero();
+                assertThat(health.lagMillis()).isZero();
+                assertThat(health.acceptsRows()).isTrue();
+                assertThat(health.degraded()).isTrue();
             } finally {
                 StoreFiles.recorder = null;
             }

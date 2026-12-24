@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
@@ -64,8 +65,11 @@ final class StorageBudget {
     // the bytes admitted to be written after their check, not yet queued or landed: a logged commit's apply, a direct
     // commit's or an ATTACH's files; no walk takes them off
     private final AtomicLong applyingBytes = new AtomicLong();
+    // commits refused for want of free space, and by the limit, since the store opened
+    private final LongAdder diskRefusals = new LongAdder();
     private final FileStore fileStore;
     private final long limitBytes;
+    private final LongAdder limitRefusals = new LongAdder();
     private final Path root;
     // the store's tables, a live view
     private final Iterable<TableState> states;
@@ -164,6 +168,7 @@ final class StorageBudget {
         final long pendingBytes = applying + queuedBytes.getAsLong();
         final long neededBytes = pendingBytes + bytes + applyBytes + reserveBytes;
         if (freeBytes < neededBytes) {
+            diskRefusals.increment();
             throw new CdbException("refuse write, the disk is nearly full [table=" + table + ", freeBytes=" + freeBytes
                     + ", neededBytes=" + neededBytes + ']', -1);
         }
@@ -176,6 +181,7 @@ final class StorageBudget {
         final long admitted = admittedBytes.get();
         final long measuredBytes = walkedBytes;
         if (measuredBytes == Long.MIN_VALUE) {
+            limitRefusals.increment();
             walkWanted = true;
             LockSupport.unpark(walker);
             throw new CdbException("refuse write, storage usage is unknown [table=" + table + ", limitBytes="
@@ -185,6 +191,7 @@ final class StorageBudget {
         if (usedBytes + growthBytes > limitBytes) {
             // the measure may be stale and high (a drop, a delete or a checkpoint freed space since): the walker
             // measures again at once, so a retry counts what was freed
+            limitRefusals.increment();
             walkWanted = true;
             LockSupport.unpark(walker);
             throw new CdbException("refuse write, the storage limit is reached [table=" + table + ", usedBytes="
@@ -193,6 +200,47 @@ final class StorageBudget {
         }
         admittedBytes.addAndGet(bytes);
         applyingBytes.addAndGet(applyBytes);
+    }
+
+    /**
+     * Whether {@link #admit} would pass a commit of one byte now, {@code queuedBytes} waiting for the applier: once
+     * false, every statement that adds rows is refused. It counts no refusal and asks for no measure.
+     */
+    boolean acceptsRows(final LongSupplier queuedBytes) {
+        // applying before queued, as admit reads them
+        final long applying = applyingBytes.get();
+        final long pendingBytes = applying + queuedBytes.getAsLong();
+        if (usableBytes.getAsLong() <= pendingBytes + reserveBytes) {
+            return false;
+        }
+        if (limitBytes <= 0L) {
+            return true;
+        }
+        final long usedBytes = usedBytes();
+        return usedBytes >= 0L && usedBytes + pendingBytes < limitBytes;
+    }
+
+    /** The file system's free space for this process. */
+    long freeBytes() {
+        return usableBytes.getAsLong();
+    }
+
+    /** What the root takes by the last measure and the admissions since; -1 without a limit or while unknown. */
+    long usedBytes() {
+        // admissions first, as admit reads them
+        final long admitted = admittedBytes.get();
+        final long measuredBytes = walkedBytes;
+        return limitBytes <= 0L || measuredBytes == Long.MIN_VALUE ? -1L : admitted + measuredBytes;
+    }
+
+    /** The commits refused since the store opened because the disk was nearly full. */
+    long diskRefusals() {
+        return diskRefusals.sum();
+    }
+
+    /** The commits refused since the store opened by the limit, or while usage under a limit was unknown. */
+    long limitRefusals() {
+        return limitRefusals.sum();
     }
 
     /** Stops counting {@code applyBytes} as applying: the commit is queued, where they count, landed, or failed. */

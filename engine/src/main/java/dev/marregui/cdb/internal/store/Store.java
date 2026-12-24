@@ -29,6 +29,7 @@ import org.jetbrains.annotations.TestOnly;
 import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.CdbHealth;
 import dev.marregui.cdb.CdbOptions;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.store.files.StoreDiagnostics;
@@ -752,6 +753,30 @@ public final class Store implements AutoCloseable {
     public StorageUsage storageUsage() {
         checkOpen();
         return budget.usage();
+    }
+
+    /** The tables' logs and the disk, summed for a monitor; walks no folder. */
+    public CdbHealth health() {
+        final List<WalStatus> logs = walStatus();
+        int suspended = 0;
+        long commits = 0L;
+        long rows = 0L;
+        long bytes = 0L;
+        long lagMillis = 0L;
+        for (final WalStatus log : logs) {
+            if (log.suspended()) {
+                // its commits wait for the reopen: their growing age would hide the lag of the tables still applied
+                suspended++;
+                continue;
+            }
+            commits += log.pendingTxns();
+            rows += log.pendingRows();
+            bytes += log.pendingBytes();
+            lagMillis = Math.max(lagMillis, log.lagMillis());
+        }
+        return new CdbHealth(logs.size(), suspended, commits, rows, bytes, lagMillis, budget.freeBytes(),
+                budget.usedBytes(), budget.limitBytes(), budget.acceptsRows(this::queuedDiskBytes),
+                budget.diskRefusals(), budget.limitRefusals());
     }
 
     /** The store's disk check. */
