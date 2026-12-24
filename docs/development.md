@@ -37,8 +37,9 @@ Every jar carries `Implementation-Version` in the manifest. `SELECT version()` r
 
 | Workflow | When | What |
 |---|---|---|
-| `.github/workflows/ci.yml` | a push to `main`, a pull request | `./gradlew build` on Ubuntu and macOS, Temurin 25; on Ubuntu, job `example` runs the [wind farm example](../examples/analytics/README.md) as written (`smoke.sh`, Docker Compose, Node 22, Grafana), whose first step builds the commit's image from the [Dockerfile](../Dockerfile) |
-| `.github/workflows/release.yml` | a tag `v<version>` | `./gradlew assemble -Pversion=<version>`, then a GitHub release with the runnable `cdb-<version>.jar`, its `SHA256SUMS`, the three modules' jars with theirs, `SHA256SUMS.modules`, and the text of `docs/releases/v<version>.md` |
+| `.github/workflows/ci.yml` | a push to `main`, a pull request | `./gradlew build` on Ubuntu and macOS, Temurin 25; on Ubuntu, job `example` runs the [wind farm example](../examples/analytics/README.md) as written (`smoke.sh`, Docker Compose, Node 22, Grafana), whose first step builds the commit's image from the [Dockerfile](../Dockerfile); job `rehearsal` runs `tools/release/rehearse.sh` on the commit's jar and image |
+| `.github/workflows/nightly.yml` | every night, or by hand | the full power-cut suite (`CDB_POWERCUT_FULL=true`) on a new seed; the run's summary records the seed and the command that replays it |
+| `.github/workflows/release.yml` | a tag `v<version>` | `./gradlew assemble -Pversion=<version>` and an image of the same commit, `tools/release/rehearse.sh` on both, then a GitHub release with the runnable `cdb-<version>.jar`, its `SHA256SUMS`, the three modules' jars with theirs, `SHA256SUMS.modules`, and the text of `docs/releases/v<version>.md` |
 
 After a failed build, CI prints the seed pairs recorded by `DestructiveHttpTest` and `DestructiveStressTest`.
 To replay a pair, set `CDB_DESTRUCTIVE_SEED0` and `CDB_DESTRUCTIVE_SEED1` to its values and run
@@ -57,7 +58,23 @@ file and run `gh release edit v<version> --notes-file docs/releases/v<version>.m
 After a release, add its data root to the compatibility fixtures: append the version to `RELEASES` in
 `tools/compat/make-fixtures.sh` and run `tools/compat/make-fixtures.sh <version>` (it needs `gh` signed in). It writes
 `engine/src/test/resources/compat/<version>/`, which `CompatTest` then opens on every run
-([cdb §5.5](cdb.md#55-data-roots-from-earlier-releases)).
+([cdb §5.5](cdb.md#55-data-roots-from-earlier-releases)). Set `previous_version` in `tools/release/rehearse.sh` to it
+too.
+
+[`tools/release/rehearse.sh`](../tools/release/rehearse.sh) puts the runnable jar, and an image when you name one,
+through what goes wrong in use. CI runs it on every change, and the release workflow runs it before it publishes, on
+the jar it is about to publish. Run it as `tools/release/rehearse.sh build/libs/cdb-<version>.jar cdb`:
+
+| Failure | What must hold |
+|---|---|
+| The server is killed while a client writes | after a restart every answered row is there |
+| The client leaves without reading the answer and sends the row again | a table with dedup keys holds it once |
+| The previous release is killed with commits in its log | the candidate opens them and keeps every row |
+| The data is lost and a backup is restored | exactly the backup's rows come back |
+| The disk fills up | the write is refused, reads go on, a killed server starts again, and writes resume when space is free |
+
+It needs Java 25, signed-in `gh`, `shasum`, `curl` and `jq`, and Docker for the image. It makes a small disk of its
+own, with `sudo` on Linux. It leaves each run under `build/release-rehearsal`.
 
 Run [`tools/backup/smoke.sh`](../tools/backup/smoke.sh) to check backup and restore with the published v1.10.2 jar.
 It verifies the jar's checksum, takes a backup, writes another row, and restores the backup into a fresh root.
@@ -73,7 +90,7 @@ backup taken before the upgrade. It needs the same tools.
 The [Dockerfile](../Dockerfile) builds an image from the checkout: `./gradlew shadowJar` in Temurin 25's JDK image, a
 Java runtime cut by `jlink` to the modules `jdeps` finds in the jar, and Google's distroless `base-debian12` as user
 `nonroot`, with no shell. Both base images are pinned by digest; to move one, replace its digest with the current one
-(`docker buildx imagetools inspect <image>:<tag>`). No workflow publishes the image.
+(`docker buildx imagetools inspect <image>:<tag>`). The release workflow tests the image and does not publish it.
 
 ## 4. The coding standard
 

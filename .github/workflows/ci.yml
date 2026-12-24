@@ -38,3 +38,19 @@ jobs:
         with:
           node-version: 22
       - run: examples/analytics/smoke.sh
+  # the commit's jar and image through a kill, a lost reply, an upgrade, a restore and a full disk
+  rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew shadowJar -Pversion=0.0.0-ci
+      - run: docker build --quiet --tag cdb:rehearsal .
+      - run: tools/release/rehearse.sh build/libs/cdb-0.0.0-ci.jar cdb:rehearsal
+        env:
+          GH_TOKEN: ${{ github.token }}

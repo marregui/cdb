@@ -1189,6 +1189,7 @@ See [write a document in SQL](json.md#11-sql) for scalar literals and examples.
 |---|---|---|
 | `abs(x)` | the distance from zero, in the type of `x` | `abs(-2.5)`: `2.5` |
 | `round(x)`, `round(x, n)` | a `DOUBLE` rounded to `n` decimals; negative `n` rounds tens | `round(3.14159, 2)`: `3.14`; `round(1234.5, -2)`: `1200.0` |
+| `floor(x)`, `ceil(x)` | the nearest whole number down, or up, as a `DOUBLE`; `ceiling` is `ceil` | `floor(-2.5)`: `-3.0`; `ceil(2.1)`: `3.0` |
 | `coalesce(a, b, …)` | the first argument that is not `NULL`; two arguments or more | `coalesce(NULL, NULL, 3)`: `3` |
 | `length(s)` | the number of characters; `-1` for `NULL` | `length('Madrid')`: `6` |
 | `upper(s)`, `lower(s)` | the text in capitals, or in small letters | `upper('Oslo')`: `OSLO` |

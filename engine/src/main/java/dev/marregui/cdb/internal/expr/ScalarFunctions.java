@@ -24,6 +24,8 @@ public final class ScalarFunctions {
 
     private static final Definition CONCAT = new Definition(1, Integer.MAX_VALUE, (_, _) -> VARCHAR,
             (call, now) -> TextFns.concat(call.args(), call.type(), now), true, true);
+    private static final Definition CEIL = new Definition(1, 1, ScalarFunctions::toDouble,
+            (call, now) -> Arithmetic.floorOrCeil(call.args().getFirst(), true, call.type(), now), true, true);
     private static final Argument ANY = _ -> true;
     private static final Argument DOCUMENT = type -> type == JSON;
     private static final Argument INTEGER = type -> type == LONG;
@@ -34,6 +36,11 @@ public final class ScalarFunctions {
                     (call, now) -> Arithmetic.abs(call.args().getFirst(), call.type(), now), true, true)),
             entry("round", new Definition(1, 2, ScalarFunctions::round,
                     (call, now) -> Arithmetic.round(call.args(), call.type(), now), true, true)),
+            entry("ceil", CEIL),
+            entry("ceiling", CEIL),
+            entry("floor", new Definition(1, 1, ScalarFunctions::toDouble,
+                    (call, now) -> Arithmetic.floorOrCeil(call.args().getFirst(), false, call.type(), now), true,
+                    true)),
             // SQL requires two arguments, but the vector factory also accepts a single pre-bound argument.
             entry("coalesce", new Definition(1, Integer.MAX_VALUE, ScalarFunctions::coalesce,
                     (call, now) -> Logic.coalesce(call.args(), call.type(), now), true, true)),
@@ -208,13 +215,11 @@ public final class ScalarFunctions {
         return SYMBOL;
     }
 
-    /** Returns DOUBLE even for a LONG input, as in QuestDB. */
     private static CdbType round(final String name, final List<CdbType> args) {
         if (args.size() == 2 && args.getLast() != LONG) {
             throw Signatures.mismatch(name, args);
         }
-        numeric(name, args.subList(0, 1));
-        return DOUBLE;
+        return toDouble(name, args);
     }
 
     private static CdbType timestampSequence(final String name, final List<CdbType> args) {
@@ -223,6 +228,12 @@ public final class ScalarFunctions {
             throw Signatures.mismatch(name, args);
         }
         return TIMESTAMP;
+    }
+
+    /** Checks the first argument; returns DOUBLE even for a LONG input, as in QuestDB. */
+    private static CdbType toDouble(final String name, final List<CdbType> args) {
+        numeric(name, args);
+        return DOUBLE;
     }
 
     /**

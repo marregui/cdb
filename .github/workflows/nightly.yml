@@ -1,0 +1,44 @@
+# The full power-cut suite, every night: more images of the simulated disk than ci.yml checks, on a new seed each time.
+# The seed is the run's id, written to the run's summary before the tests start. To replay one, start this workflow by
+# hand with it, or run the command the summary shows.
+name: nightly
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: The seed to replay; empty for a new one
+        required: false
+permissions:
+  contents: read
+jobs:
+  power-cut:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CDB_POWERCUT_FULL: 'true'
+      CDB_POWERCUT_SEED: ${{ inputs.seed || github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record the seed
+        run: |
+          [[ "$CDB_POWERCUT_SEED" =~ ^-?[0-9]+$ ]] || { echo "The seed must be a whole number."; exit 1; }
+          {
+            echo "Power-cut seed \`$CDB_POWERCUT_SEED\` on \`$GITHUB_SHA\`. To replay it:"
+            echo
+            echo '```sh'
+            echo "CDB_POWERCUT_FULL=true CDB_POWERCUT_SEED=$CDB_POWERCUT_SEED ./gradlew :engine:test --tests '*PowerCut*' --rerun"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew :engine:test --tests '*PowerCut*' --rerun
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: power-cut-results
+          path: engine/build/test-results/test

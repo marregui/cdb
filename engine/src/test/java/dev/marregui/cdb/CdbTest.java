@@ -30,6 +30,24 @@ class CdbTest {
         }
     }
 
+    /// `floor` cuts a column into bands that group, and `ceil` answers beside it; a NULL stays NULL.
+    @Test
+    void floorCutsAColumnIntoBands() {
+        try (Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE r (ts TIMESTAMP, wind DOUBLE) TIMESTAMP(ts) PARTITION BY DAY");
+            cdb.run("INSERT INTO r VALUES (1, 7.2), (2, 7.9), (3, 8.0), (4, NULL), (5, -0.4)");
+            final CdbResult bands = cdb.run("SELECT floor(wind) AS band, count() AS n, max(ceil(wind)) AS top FROM r"
+                    + " WHERE wind IS NOT NULL GROUP BY band ORDER BY band");
+            assertThat(bands.rowCount()).isEqualTo(3);
+            assertThat(new double[] {bands.getDouble(0, 0), bands.getDouble(1, 0), bands.getDouble(2, 0)})
+                    .containsExactly(-1.0, 7.0, 8.0);
+            assertThat(new long[] {bands.getLong(0, 1), bands.getLong(1, 1), bands.getLong(2, 1)})
+                    .containsExactly(1L, 2L, 1L);
+            assertThat(bands.getDouble(1, 2)).isEqualTo(8.0);
+            assertThat(cdb.run("SELECT floor(wind) FROM r WHERE wind IS NULL").isNull(0, 0)).isTrue();
+        }
+    }
+
     /// A query over a table whose expression fails to compile leaves no reader open: the table's writer can still
     /// rewrite it, and the old version folder goes.
     @Test

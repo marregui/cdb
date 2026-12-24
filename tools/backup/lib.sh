@@ -1,4 +1,4 @@
-# Sourced by the backup scripts: a run's work directory, release jars, and one cdb server at a time.
+# Sourced by the backup and release scripts: a run's work directory, release jars, and one cdb server at a time.
 # The caller sets -euo pipefail, and -m, which keeps the server in its own job so a stop signal is scoped to the run.
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -7,11 +7,12 @@ if [[ "$repo" == *:* ]]; then
     exit 2
 fi
 
-# Makes the run's folder and names it in work.
+# Makes the run's folder under build/$1 (backup-smoke) and names it in work.
 make_work() {
-    mkdir -p "$repo/build/backup-smoke"
-    work="$(mktemp -d "$repo/build/backup-smoke/run.XXXXXXXX")"
-    echo "Backup smoke work directory: $work"
+    local folder="$repo/build/${1:-backup-smoke}"
+    mkdir -p "$folder"
+    work="$(mktemp -d "$folder/run.XXXXXXXX")"
+    echo "Work directory: $work"
 }
 
 # Downloads the jar of release $1 into folder $2 and checks its checksum.
@@ -28,6 +29,8 @@ use_jar() {
 server_pid=
 server_root=
 port=
+# the owner's secret, for a server started with --auth-dir
+secret=
 
 stop_server() {
     local pid="$server_pid" status=0 attempt command
@@ -41,8 +44,8 @@ stop_server() {
         fi
         # This is the only background job. Job control also checks ownership when sending the signal.
         kill -TERM %+ 2>/dev/null || :
-        # Allow 12 seconds for cdb's 10-second shutdown hook.
-        for ((attempt=0; attempt<120; attempt++)); do
+        # Allow 70 seconds for cdb's 65-second shutdown hook.
+        for ((attempt=0; attempt<700; attempt++)); do
             kill -0 %+ 2>/dev/null || break
             sleep .1
         done
@@ -54,6 +57,14 @@ stop_server() {
     fi
     wait "$pid" || status=$?
     [[ "$status" == 0 || "$status" == 143 ]]
+}
+
+# Ends the server as a crash would: no shutdown hook runs.
+kill_server() {
+    local pid="$server_pid"
+    server_pid=
+    kill -KILL "$pid"
+    wait "$pid" 2>/dev/null || :
 }
 
 cleanup() {
@@ -68,10 +79,12 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# Starts a server on root $1, with the options that follow it.
 start_server() {
     local root="$1" log="$1.log" attempt
+    shift
     server_root="$root"
-    "${cdb[@]}" "$root" 0 --bind 127.0.0.1 --query-threads 0 >"$log" 2>&1 &
+    "${cdb[@]}" "$root" 0 --bind 127.0.0.1 --query-threads 0 "$@" >"$log" 2>&1 &
     server_pid=$!
     for ((attempt=0; attempt<200; attempt++)); do
         port="$(sed -n 's/^cdb serving .*address=127\.0\.0\.1, port=\([0-9][0-9]*\),.*/\1/p' "$log")"
@@ -85,7 +98,7 @@ start_server() {
 
 sql() {
     curl --silent --show-error --fail --noproxy '*' --max-time 10 \
-        --get --data-urlencode "query=$1" "http://127.0.0.1:$port/exec"
+        ${secret:+--header "Authorization: Bearer $secret"} --get --data-urlencode "query=$1" "http://127.0.0.1:$port/exec"
 }
 
 expect_json() {

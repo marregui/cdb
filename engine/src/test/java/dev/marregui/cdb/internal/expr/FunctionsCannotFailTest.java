@@ -25,6 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class FunctionsCannotFailTest {
 
     private static final Set<String> CANNOT_FAIL = Set.of("now", "neg", "+", "-", "*", "/", "%", "abs", "round",
+            "ceil", "ceiling", "floor",
             "and", "or", "not", "is_null", "is_not_null", "case", "coalesce", "cast", "timestamp", "||", "concat",
             "replace", "length", "upper", "lower", "hour", "json_type", "json_array_length");
     private static final Set<String> ON_CONSTANT = Set.of("like", "ilike", "dateadd");
