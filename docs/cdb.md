@@ -43,6 +43,21 @@ To build the jar yourself, run `./gradlew shadowJar` in the repository. It lands
 This guide describes the `main` branch. A release is cut from it now and then, so a feature described here can be
 missing from the latest release until the next one; build from `main` to have all of them.
 
+With [Homebrew](https://brew.sh), on macOS or Linux, the repository is a tap. The formula installs the latest
+release's jar, Java 25 and a command, `cdb-server`, which takes the arguments of
+[`CdbServe`](#22-a-server-of-your-own):
+
+```sh
+brew tap marregui/cdb https://github.com/marregui/cdb
+brew install marregui/cdb/cdb-server
+cdb-server ~/data/lab 9000 --pg-port 8812 --auth-dir ~/data/lab-secrets
+```
+
+Or let Homebrew keep it running, from login to logout, with `brew services start cdb-server`. The service listens
+on `127.0.0.1`, ports `9000` and `8812`. Its data is in `$(brew --prefix)/var/cdb/db`, its secrets in
+`$(brew --prefix)/var/cdb/auth` and its log in `$(brew --prefix)/var/log/cdb-server.log`. Java options go in the
+variable `JDK_JAVA_OPTIONS`, such as `JDK_JAVA_OPTIONS=-Xmx2g`. Homebrew's own formula `cdb` is another program.
+
 Each release is also a container image for Intel and ARM machines, `ghcr.io/marregui/cdb:<version>`; the tag `latest`
 is the newest release. The image runs `CdbServe` on `/data/db`, HTTP on port `9000` and the PostgreSQL wire on
 `8812`, bound to all addresses inside the container, with the secrets in `/data/auth`
