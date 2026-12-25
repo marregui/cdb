@@ -17,6 +17,7 @@ import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.QueryMemory;
+import dev.marregui.cdb.internal.vector.SymbolDictionary;
 import dev.marregui.cdb.internal.vector.Vector;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -29,6 +30,7 @@ class OperatorMemoryTest {
 
     private static final int ROWS = 200_000;
     private static final double LARGE_MEBIBYTES = 4_096.0;
+    private static final String LONG_TEXT = "x".repeat(1 << 19);
     private static final Bound.Agg COUNT = new Bound.Agg("count", List.of(), false, CdbType.LONG);
     private static final Bound TS = new Bound.Column(0, CdbType.TIMESTAMP);
     private static final Bound ID = new Bound.Column(1, CdbType.LONG);
@@ -123,6 +125,27 @@ class OperatorMemoryTest {
         answers(LARGE_MEBIBYTES, OperatorMemoryTest::joined);
     }
 
+    /// A row put in the place of a kept one counts the bytes its text adds.
+    @Test
+    void theTextOfAReplacedRowCounts() {
+        final Page kept = textPage(CdbType.VARCHAR);
+        kept.columns[0].setText(0, "");
+        final Page next = textPage(CdbType.VARCHAR);
+        next.columns[0].setText(0, LONG_TEXT);
+        assertThat(replacingAdds(CdbType.VARCHAR, kept, next)).isGreaterThanOrEqualTo(LONG_TEXT.length());
+    }
+
+    /// So does a SYMBOL of another dictionary: the page keeps the keys of one, and the text of any other's.
+    @Test
+    void theSymbolOfAnotherDictionaryCounts() {
+        final Page kept = textPage(CdbType.SYMBOL);
+        kept.columns[0].setSymbol(0, new OneValue("a"), 0);
+        final Page next = textPage(CdbType.SYMBOL);
+        next.columns[0].setSymbol(0, new OneValue(LONG_TEXT), 0);
+        assertThat(next.columns[0].textBytes()).isZero();
+        assertThat(replacingAdds(CdbType.SYMBOL, kept, next)).isGreaterThanOrEqualTo(LONG_TEXT.length());
+    }
+
     /// LATEST ON counts the order of its keys, and read oldest first the sort's scratch copy.
     @ParameterizedTest
     @CsvSource({"false, 16.15", "true, 8.4"})
@@ -167,6 +190,26 @@ class OperatorMemoryTest {
         final AggTable merged = table(List.of(ID), List.of());
         merged.merge(table(List.of(ID), List.of()), QueryContext.uncancellable());
         return merged.groups();
+    }
+
+    // a page of one row: a text to set, then a number
+    private static Page textPage(final CdbType type) {
+        final Page page = Page.allocate(List.of(new Field("s", type), new Field("id", CdbType.LONG)));
+        page.size = 1;
+        return page;
+    }
+
+    // the bytes counted more once the row of next has taken the place of the one of kept
+    private static long replacingAdds(final CdbType type, final Page kept, final Page next) {
+        return QueryMemory.scoped(new QueryMemory.Budget(bytes(LARGE_MEBIBYTES)), () -> {
+            final RowsBuffer rows = new RowsBuffer(List.of(new Field("s", type), new Field("id", CdbType.LONG)));
+            rows.add(kept, 0);
+            final long before = QueryMemory.current().heldBytes();
+            rows.set(0, next, 0);
+            final long added = QueryMemory.current().heldBytes() - before;
+            rows.release();
+            return added;
+        });
     }
 
     private static Cursor sampled(final List<String> fill) {
@@ -251,5 +294,24 @@ class OperatorMemoryTest {
 
     private static long bytes(final double mebibytes) {
         return (long) (mebibytes * (1L << 20));
+    }
+
+    /// A dictionary of one value.
+    private record OneValue(String value) implements SymbolDictionary {
+
+        @Override
+        public String valueOf(final int key) {
+            return value;
+        }
+
+        @Override
+        public int size() {
+            return 1;
+        }
+
+        @Override
+        public int keyOf(final String text) {
+            return value.equals(text) ? 0 : -1;
+        }
     }
 }
