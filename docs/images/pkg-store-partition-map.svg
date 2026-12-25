@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 1200 800" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>Queries read a partition through PartitionReader and Version; the writer makes a new one with Dedup and PartitionRewrite; Parquet has its own classes</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1200" height="800" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · STORE.PARTITION</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">One partition: read it, rewrite it, or keep it as Parquet</text>
+<text x="40" y="782" font-size="13" fill="#9AA0A6">cdb · docs/packages/store-partition.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">WHO CALLS</text>
+<text x="310" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">INTERNAL.STORE.PARTITION</text>
+<text x="980" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">BELOW</text>
+<rect x="40" y="134" width="210" height="116" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="160" font-size="14" fill="#6FAEE8">a query</text>
+<text x="56" y="184" font-size="13" fill="#E8E8E8">exec, planner, catalog</text>
+<text x="56" y="206" font-size="13" fill="#9AA0A6">read pages, pre-filter,</text>
+<text x="56" y="228" font-size="13" fill="#9AA0A6">seek a timestamp</text>
+<rect x="40" y="296" width="210" height="116" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="322" font-size="14" fill="#6FAEE8">a commit</text>
+<text x="56" y="346" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">DefaultWriter</text>
+<text x="56" y="368" font-size="13" fill="#9AA0A6">interns, orders, merges,</text>
+<text x="56" y="390" font-size="13" fill="#9AA0A6">drops what expired</text>
+<rect x="40" y="458" width="210" height="94" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="484" font-size="14" fill="#6FAEE8">the store's care</text>
+<text x="56" y="508" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">Store, TableState</text>
+<text x="56" y="530" font-size="13" fill="#9AA0A6">bounds, hold, release</text>
+<rect x="40" y="598" width="210" height="138" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="624" font-size="14" fill="#6FAEE8">Parquet</text>
+<text x="56" y="648" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">FileSources</text>
+<text x="56" y="670" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">FileCursor</text>
+<text x="56" y="692" font-size="13" fill="#9AA0A6">a file read, a detach,</text>
+<text x="56" y="714" font-size="13" fill="#9AA0A6">an attach</text>
+<rect x="310" y="134" width="180" height="116" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="326" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">PartitionReader</text>
+<text x="326" y="184" font-size="13" fill="#E8E8E8">the interface</text>
+<text x="326" y="206" font-size="13" fill="#E8E8E8">a query sees</text>
+<rect x="540" y="134" width="180" height="116" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="556" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Version</text>
+<text x="556" y="184" font-size="13" fill="#E8E8E8">one folder of</text>
+<text x="556" y="206" font-size="13" fill="#E8E8E8">column files,</text>
+<text x="556" y="228" font-size="13" fill="#E8E8E8">mapped on first read</text>
+<rect x="770" y="134" width="160" height="50" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="786" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">ZoneMap</text>
+<rect x="770" y="200" width="160" height="50" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="786" y="226" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">TextCache</text>
+<rect x="310" y="296" width="180" height="116" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="326" y="322" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Dedup</text>
+<text x="326" y="346" font-size="13" fill="#E8E8E8">order of new rows,</text>
+<text x="326" y="368" font-size="13" fill="#E8E8E8">last one of a key</text>
+<rect x="540" y="296" width="180" height="116" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="556" y="322" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">PartitionRewrite</text>
+<text x="556" y="346" font-size="13" fill="#E8E8E8">old rows and new</text>
+<text x="556" y="368" font-size="13" fill="#E8E8E8">into a new folder</text>
+<rect x="770" y="296" width="160" height="116" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="786" y="322" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">SymbolTable</text>
+<text x="786" y="346" font-size="13" fill="#E8E8E8">text to key,</text>
+<text x="786" y="368" font-size="13" fill="#E8E8E8">key to text</text>
+<rect x="310" y="458" width="180" height="94" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="326" y="484" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Retention</text>
+<text x="326" y="508" font-size="13" fill="#E8E8E8">when a partition</text>
+<text x="326" y="530" font-size="13" fill="#E8E8E8">expires</text>
+<rect x="540" y="458" width="390" height="94" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="556" y="484" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Mappings</text>
+<text x="556" y="508" font-size="13" fill="#E8E8E8">counts the mapped files of the whole store,</text>
+<text x="556" y="530" font-size="13" fill="#E8E8E8">releases unused versions at the limit</text>
+<rect x="310" y="598" width="620" height="138" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="326" y="624" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">ParquetFormats</text>
+<text x="490" y="624" font-size="13" fill="#E8E8E8">finds the Parquet module, which implements the next two</text>
+<text x="326" y="646" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">ParquetFormat</text>
+<text x="490" y="646" font-size="13" fill="#E8E8E8">a partition of cdb, both ways;</text>
+<text x="326" y="668" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">ExternalParquet</text>
+<text x="490" y="668" font-size="13" fill="#E8E8E8">a file any program wrote:</text>
+<text x="660" y="668" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">ExternalSchema, ExternalRows</text>
+<text x="326" y="690" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">ParquetInflate</text>
+<text x="490" y="690" font-size="13" fill="#E8E8E8">Parquet rows back into column files</text>
+<text x="326" y="712" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">ParquetPartition</text>
+<text x="490" y="712" font-size="13" fill="#E8E8E8">what a backup is told about a detached partition</text>
+<rect x="980" y="134" width="180" height="116" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="996" y="160" font-size="14" fill="#7FC28A" font-family="Menlo, Consolas, monospace">StoreFiles</text>
+<text x="996" y="184" font-size="13" fill="#E8E8E8">maps, writes, links</text>
+<text x="996" y="206" font-size="13" fill="#9AA0A6">store.files</text>
+<rect x="980" y="296" width="180" height="116" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="996" y="322" font-size="14" fill="#7FC28A" font-family="Menlo, Consolas, monospace">RowBlock</text>
+<text x="996" y="346" font-size="13" fill="#E8E8E8">the commit's rows</text>
+<text x="996" y="368" font-size="13" fill="#9AA0A6">store.wal</text>
+<rect x="980" y="458" width="180" height="94" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="996" y="484" font-size="14" fill="#7FC28A" font-family="Menlo, Consolas, monospace">TableFiles</text>
+<text x="996" y="508" font-size="13" fill="#E8E8E8">names, widths</text>
+<text x="996" y="530" font-size="13" fill="#9AA0A6">store.files</text>
+<rect x="980" y="598" width="180" height="138" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="996" y="624" font-size="14" fill="#7FC28A">cdb-parquet</text>
+<text x="996" y="648" font-size="13" fill="#E8E8E8">a module of its own;</text>
+<text x="996" y="670" font-size="13" fill="#E8E8E8">without it, Parquet</text>
+<text x="996" y="692" font-size="13" fill="#E8E8E8">is refused</text>
+<polyline points="250,192 306,192" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="490,192 536,192" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="720,160 766,160" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="720,224 766,224" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="250,354 306,354" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="490,354 536,354" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="720,354 766,354" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="630,296 630,254" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="642" y="279" font-size="13" fill="#9AA0A6">reads the old rows</text>
+<text x="498" y="344" font-size="13" fill="#9AA0A6">order</text>
+<polyline points="250,505 306,505" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="250,667 306,667" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="930,667 976,667" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+</svg>

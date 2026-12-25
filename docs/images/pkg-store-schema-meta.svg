@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="560" viewBox="0 0 1100 560" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>Each component of a TableDef has a line in the _meta file of the table&#x27;s folder</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="560" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · INTERNAL.STORE.SCHEMA</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">The record in memory, and the text it is on disk</text>
+<text x="40" y="542" font-size="13" fill="#9AA0A6">cdb · docs/packages/store-schema.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">TABLEDEF TRADES</text>
+<text x="620" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">TRADES/_META</text>
+<rect x="40" y="134" width="440" height="372" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<rect x="620" y="134" width="440" height="372" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="636" y="164" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">format=5</text>
+<text x="56" y="192" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">name</text>
+<text x="220" y="192" font-size="13" fill="#E8E8E8">trades</text>
+<polyline points="484,188 614,188" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)" marker-start="url(#a)"/>
+<text x="636" y="192" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">name=trades</text>
+<text x="56" y="220" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">partitionBy</text>
+<text x="220" y="220" font-size="13" fill="#E8E8E8">DAY</text>
+<text x="636" y="220" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">partitionBy=DAY</text>
+<text x="56" y="248" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">timestampIndex</text>
+<text x="220" y="248" font-size="13" fill="#E8E8E8">0</text>
+<text x="636" y="248" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">timestamp=0</text>
+<text x="56" y="276" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">ttlMicrosOrMonths</text>
+<text x="220" y="276" font-size="13" fill="#E7C55A">-3, three months</text>
+<polyline points="484,272 614,272" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)" marker-start="url(#a)"/>
+<text x="636" y="276" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">ttl=-3</text>
+<text x="56" y="304" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">dedupKeys</text>
+<text x="220" y="304" font-size="13" fill="#E8E8E8">none</text>
+<text x="636" y="304" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">dedup=</text>
+<text x="56" y="332" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">columns 0</text>
+<text x="220" y="332" font-size="13" fill="#E8E8E8">ts, TIMESTAMP</text>
+<polyline points="484,328 614,328" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)" marker-start="url(#a)"/>
+<text x="636" y="332" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">col=ts:TIMESTAMP</text>
+<text x="56" y="360" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">columns 1</text>
+<text x="220" y="360" font-size="13" fill="#E8E8E8">symbol, SYMBOL</text>
+<text x="636" y="360" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">col=symbol:SYMBOL:capacity=256</text>
+<text x="56" y="388" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">columns 2</text>
+<text x="220" y="388" font-size="13" fill="#E8E8E8">price, DOUBLE</text>
+<text x="636" y="388" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">col=price:DOUBLE</text>
+<text x="56" y="416" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">columns 3</text>
+<text x="220" y="416" font-size="13" fill="#E8E8E8">amount, LONG</text>
+<text x="636" y="416" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">col=amount:LONG</text>
+<text x="56" y="444" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">columns 4</text>
+<text x="220" y="444" font-size="13" fill="#E8E8E8">id, UUID</text>
+<text x="636" y="444" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">col=id:UUID</text>
+<text x="56" y="472" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">columns 5</text>
+<text x="220" y="472" font-size="13" fill="#E8E8E8">doc, JSON</text>
+<polyline points="484,468 614,468" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)" marker-start="url(#a)"/>
+<text x="636" y="472" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">col=doc:JSON</text>
+<text x="1044" y="164" font-size="13" fill="#9AA0A6" text-anchor="end">the lowest format that holds these columns</text>
+<text x="550" y="218" font-size="13" fill="#9AA0A6" text-anchor="middle" font-family="Menlo, Consolas, monospace">encodeMeta</text>
+<text x="550" y="246" font-size="13" fill="#9AA0A6" text-anchor="middle" font-family="Menlo, Consolas, monospace">decodeMeta</text>
+</svg>

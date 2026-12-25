@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="650" viewBox="0 0 1100 650" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>A partition&#x27;s rows become row groups of about 384 KiB of values, and the finished file is read back and compared with the source before write returns</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="650" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">MODULE · PARQUET · DETACHING A PARTITION</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">Written once, then read back and compared</text>
+<text x="40" y="632" font-size="13" fill="#9AA0A6">cdb · docs/packages/parquet.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">THE SOURCE, IN TIME ORDER</text>
+<text x="420" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">THE FILE</text>
+<rect x="40" y="134" width="270" height="200" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="160" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">PartitionReader</text>
+<text x="56" y="188" font-size="13" fill="#9AA0A6">one day of the table</text>
+<text x="56" y="216" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">ts</text>
+<text x="172" y="216" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">city</text>
+<text x="232" y="216" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">speed</text>
+<text x="56" y="240" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">00:00:00.12</text>
+<text x="172" y="240" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">oslo</text>
+<text x="232" y="240" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">7.25</text>
+<text x="56" y="264" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">00:00:00.31</text>
+<text x="172" y="264" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">NULL</text>
+<text x="232" y="264" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">3.5</text>
+<text x="56" y="288" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">…</text>
+<text x="172" y="288" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace"></text>
+<text x="232" y="288" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace"></text>
+<text x="56" y="312" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">23:59:59.90</text>
+<text x="172" y="312" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">bern</text>
+<text x="232" y="312" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">2.0</text>
+<polyline points="310,234 416,234" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="322" y="224" font-size="13" fill="#9AA0A6">SourceRows</text>
+<rect x="420" y="134" width="640" height="58" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="436" y="168" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">row group 0</text>
+<rect x="560" y="142" width="156" height="42" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="572" y="168" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">ts</text>
+<text x="706" y="168" font-size="13" fill="#9AA0A6" text-anchor="end">statistics</text>
+<rect x="724" y="142" width="156" height="42" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="736" y="168" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">city</text>
+<text x="870" y="168" font-size="13" fill="#9AA0A6" text-anchor="end">dictionary</text>
+<rect x="888" y="142" width="156" height="42" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="900" y="168" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">speed</text>
+<text x="1034" y="168" font-size="13" fill="#9AA0A6" text-anchor="end">statistics</text>
+<rect x="420" y="200" width="640" height="58" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="436" y="234" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">row group 1</text>
+<rect x="560" y="208" width="156" height="42" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="572" y="234" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">ts</text>
+<text x="706" y="234" font-size="13" fill="#9AA0A6" text-anchor="end">statistics</text>
+<rect x="724" y="208" width="156" height="42" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="736" y="234" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">city</text>
+<text x="870" y="234" font-size="13" fill="#9AA0A6" text-anchor="end">dictionary</text>
+<rect x="888" y="208" width="156" height="42" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="900" y="234" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">speed</text>
+<text x="1034" y="234" font-size="13" fill="#9AA0A6" text-anchor="end">statistics</text>
+<rect x="420" y="266" width="640" height="58" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="436" y="300" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">row group 2</text>
+<rect x="560" y="274" width="156" height="42" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="572" y="300" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">ts</text>
+<text x="706" y="300" font-size="13" fill="#9AA0A6" text-anchor="end">statistics</text>
+<rect x="724" y="274" width="156" height="42" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="736" y="300" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">city</text>
+<text x="870" y="300" font-size="13" fill="#9AA0A6" text-anchor="end">dictionary</text>
+<rect x="888" y="274" width="156" height="42" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="900" y="300" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">speed</text>
+<text x="1034" y="300" font-size="13" fill="#9AA0A6" text-anchor="end">statistics</text>
+<rect x="420" y="332" width="640" height="58" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="436" y="356" font-size="13" fill="#7FC28A" font-family="Menlo, Consolas, monospace">footer</text>
+<text x="560" y="356" font-size="13" fill="#9AA0A6">schema, row groups, format version, day, the timestamp's index,</text>
+<text x="560" y="376" font-size="13" fill="#9AA0A6">each column's cdb type</text>
+<text x="40" y="372" font-size="13" fill="#9AA0A6">A row group ends at 384 KiB of values</text>
+<text x="40" y="392" font-size="13" fill="#9AA0A6">or 65,536 rows; a page at 128 KiB or</text>
+<text x="40" y="412" font-size="13" fill="#9AA0A6">4,096 rows. Pages carry checksums.</text>
+<text x="40" y="456" font-size="13" fill="#9AA0A6" letter-spacing="2">THE CHECK, AND WHAT COMES AFTER</text>
+<rect x="40" y="472" width="320" height="104" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="498" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">write(file, def, source)</text>
+<text x="56" y="522" font-size="13" fill="#9AA0A6">opens the closed file again and</text>
+<text x="56" y="542" font-size="13" fill="#9AA0A6">compares every row and value with</text>
+<text x="56" y="562" font-size="13" fill="#9AA0A6">a second walk of the source</text>
+<rect x="390" y="472" width="320" height="104" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="406" y="498" font-size="14" fill="#E07A6E">one value differs</text>
+<text x="406" y="522" font-size="13" fill="#9AA0A6">IOException: the round trip changed</text>
+<text x="406" y="542" font-size="13" fill="#9AA0A6">a value; the partition stays in cdb's</text>
+<text x="406" y="562" font-size="13" fill="#9AA0A6">own files</text>
+<rect x="740" y="472" width="320" height="104" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="756" y="498" font-size="14" fill="#7FC28A">all are equal</text>
+<text x="756" y="522" font-size="13" fill="#9AA0A6">the store forces the file, gives it its</text>
+<text x="756" y="542" font-size="13" fill="#9AA0A6">name and puts it in the catalogue;</text>
+<text x="756" y="562" font-size="13" fill="#9AA0A6">this module does none of that</text>
+<polyline points="360,524 386,524" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="200,576 200,598 900,598 900,580" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+</svg>

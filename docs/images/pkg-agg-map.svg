@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="740" viewBox="0 0 1100 740" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>Aggregates picks one Accumulator per aggregate; the operator feeds it values and groups</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="740" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · AGG</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">One interface, seventeen accumulators, two helpers</text>
+<text x="40" y="722" font-size="13" fill="#9AA0A6">cdb · docs/packages/agg.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">WHO CALLS IT</text>
+<text x="370" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">THE DOOR AND THE SHAPE</text>
+<text x="700" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">THE ACCUMULATORS</text>
+<rect x="40" y="134" width="250" height="98" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="162" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">AggTable, EachRows</text>
+<text x="56" y="188" font-size="13" fill="#E8E8E8">GROUP BY, SAMPLE BY and</text>
+<text x="56" y="210" font-size="13" fill="#E8E8E8">aggregates of an each_query</text>
+<rect x="40" y="252" width="250" height="76" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="280" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">WindowCursor</text>
+<text x="56" y="306" font-size="13" fill="#E8E8E8">aggregates with OVER</text>
+<rect x="40" y="348" width="250" height="76" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="376" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">planner.Pushdown</text>
+<text x="56" y="402" font-size="13" fill="#E8E8E8">asks cannotFail before a move</text>
+<rect x="40" y="520" width="250" height="98" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="548" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">AggKeys, LatestOnCursor</text>
+<text x="56" y="574" font-size="13" fill="#E8E8E8">keep the key values of their</text>
+<text x="56" y="596" font-size="13" fill="#E8E8E8">groups, no aggregate</text>
+<rect x="370" y="134" width="250" height="98" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="386" y="162" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Aggregates</text>
+<text x="386" y="188" font-size="13" fill="#E8E8E8">create(agg): by function</text>
+<text x="386" y="210" font-size="13" fill="#E8E8E8">name and argument type</text>
+<rect x="370" y="300" width="250" height="142" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="386" y="328" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Accumulator</text>
+<text x="386" y="354" font-size="13" fill="#E8E8E8">ensure, heapBytes</text>
+<text x="386" y="376" font-size="13" fill="#E8E8E8">add, addAll, addRange</text>
+<text x="386" y="398" font-size="13" fill="#E8E8E8">merge</text>
+<text x="386" y="420" font-size="13" fill="#E8E8E8">write</text>
+<rect x="370" y="520" width="250" height="98" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="386" y="548" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Values</text>
+<text x="386" y="574" font-size="13" fill="#E8E8E8">a growing list of any type,</text>
+<text x="386" y="596" font-size="13" fill="#E8E8E8">with order, equality and hash</text>
+<rect x="700" y="134" width="360" height="84" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="716" y="158" font-size="13" fill="#9AA0A6">count, sum, avg, variance</text>
+<text x="716" y="180" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">Count  LongSum  DoubleSum</text>
+<text x="716" y="200" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">Avg  Variance</text>
+<rect x="700" y="232" width="360" height="84" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="716" y="256" font-size="13" fill="#9AA0A6">min, max, first, last</text>
+<text x="716" y="278" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">LongMinMax  DoubleMinMax  TextMinMax</text>
+<text x="716" y="298" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">UuidMinMax  FirstLast</text>
+<rect x="700" y="330" width="360" height="84" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="716" y="354" font-size="13" fill="#9AA0A6">distinct values</text>
+<text x="716" y="376" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">LongCountDistinct</text>
+<text x="716" y="396" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">TextCountDistinct</text>
+<rect x="700" y="428" width="360" height="84" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="716" y="452" font-size="13" fill="#9AA0A6">percentiles</text>
+<text x="716" y="474" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">LongPercentile  DoublePercentile</text>
+<text x="716" y="494" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">ContinuousPercentile</text>
+<rect x="700" y="526" width="360" height="64" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="716" y="550" font-size="13" fill="#9AA0A6">arrays and JSON</text>
+<text x="716" y="572" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">ArrayElement  Json</text>
+<text x="700" y="618" font-size="13" fill="#9AA0A6">Each implements Accumulator, and its name ends in it.</text>
+<rect x="700" y="640" width="360" height="64" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="716" y="666" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Select</text>
+<text x="716" y="688" font-size="13" fill="#E8E8E8">the k-th smallest of a list, no full sort</text>
+<polyline points="290,183 366,183" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="290,290 330,290 330,200 366,200" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="290,386 346,386 346,216 366,216" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="290,569 366,569" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="495,232 495,296" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="507" y="270" font-size="13" fill="#9AA0A6">makes an</text>
+<polyline points="700,176 656,176 656,330 624,330" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="1060,470 1080,470 1080,672 1064,672" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="700,290 680,290 680,556 624,556" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+</svg>

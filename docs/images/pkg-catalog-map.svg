@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="640" viewBox="0 0 1100 640" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>The executor opens a catalogue listing through Catalog and a file read through FileCursor</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="640" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · CATALOG</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">Two doors: Catalog for what cdb knows, FileCursor for files</text>
+<text x="40" y="622" font-size="13" fill="#9AA0A6">cdb · docs/packages/catalog.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">CALLERS</text>
+<text x="330" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">INTERNAL.CATALOG</text>
+<text x="830" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">SOURCES OF THE ROWS</text>
+<rect x="40" y="134" width="220" height="98" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="160" font-size="14" fill="#6FAEE8">planner</text>
+<text x="56" y="184" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">Planner, FileSources</text>
+<text x="56" y="208" font-size="13" fill="#9AA0A6">which columns are there?</text>
+<rect x="40" y="330" width="220" height="98" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="356" font-size="14" fill="#6FAEE8">exec</text>
+<text x="56" y="380" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">Executor.build</text>
+<text x="56" y="404" font-size="13" fill="#9AA0A6">give me the rows</text>
+<rect x="330" y="134" width="210" height="98" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="346" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Catalog</text>
+<text x="346" y="184" font-size="13" fill="#E8E8E8">finds a function</text>
+<text x="346" y="204" font-size="13" fill="#E8E8E8">by its name</text>
+<rect x="590" y="134" width="190" height="98" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="606" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Listings</text>
+<text x="606" y="184" font-size="13" fill="#E8E8E8">one method for</text>
+<text x="606" y="204" font-size="13" fill="#E8E8E8">each listing</text>
+<rect x="590" y="258" width="190" height="62" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="606" y="284" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">PageBuilder</text>
+<text x="606" y="308" font-size="13" fill="#E8E8E8">cells into pages</text>
+<rect x="590" y="346" width="190" height="62" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="606" y="372" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">PagesCursor</text>
+<text x="606" y="396" font-size="13" fill="#E8E8E8">pages, one by one</text>
+<rect x="330" y="258" width="210" height="62" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="346" y="284" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">SequenceCursor</text>
+<text x="346" y="308" font-size="13" fill="#E8E8E8">long_sequence(n)</text>
+<rect x="330" y="440" width="210" height="98" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="346" y="466" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">FileCursor</text>
+<text x="346" y="490" font-size="13" fill="#E8E8E8">read_csv, read_parquet:</text>
+<text x="346" y="510" font-size="13" fill="#E8E8E8">one file at a time</text>
+<rect x="590" y="434" width="190" height="62" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="606" y="460" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">CsvRows</text>
+<text x="606" y="484" font-size="13" fill="#E8E8E8">records into cells</text>
+<rect x="590" y="508" width="190" height="62" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="606" y="534" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">CsvRecords</text>
+<text x="606" y="558" font-size="13" fill="#E8E8E8">bytes into records</text>
+<rect x="330" y="552" width="210" height="62" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="346" y="578" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">FileTerms</text>
+<text x="346" y="602" font-size="13" fill="#E8E8E8">can a group match?</text>
+<rect x="830" y="134" width="230" height="98" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="846" y="160" font-size="14" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">store.Store</text>
+<text x="846" y="184" font-size="13" fill="#E8E8E8">tables, log status, storage</text>
+<text x="846" y="204" font-size="13" fill="#E8E8E8">use, partitions, columns</text>
+<rect x="830" y="434" width="230" height="62" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="846" y="460" font-size="14" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">store.files</text>
+<text x="846" y="484" font-size="13" fill="#E8E8E8">ExternalFile: opened, checked</text>
+<rect x="830" y="552" width="230" height="62" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="846" y="578" font-size="14" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">store.partition</text>
+<text x="846" y="602" font-size="13" fill="#E8E8E8">ExternalParquet</text>
+<polyline points="260,170 326,170" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="268" y="160" font-size="13" fill="#9AA0A6">fields</text>
+<polyline points="260,356 292,356 292,205 326,205" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="260,402 292,402 292,480 326,480" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="540,183 586,183" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="435,232 435,254" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="685,232 685,254" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="685,320 685,342" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="780,183 826,183" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="540,465 586,465" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="685,496 685,504" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="780,539 806,539 806,465 826,465" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="435,538 435,548" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="540,583 826,583" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+</svg>

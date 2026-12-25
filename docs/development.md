@@ -31,8 +31,9 @@ each holds is in [cdb internals §2](modules/cdb.md#2-what-it-offers), and its r
 | `./gradlew serve -Proot=<folder> -Pport=9100 [-PpgPort=8813] [-Pbind=<address>]` | runs `CdbServe` on a folder, without secrets ([cdb §2](cdb.md#2-run-it)) |
 | `./gradlew javadoc` | the API documentation |
 
-Every jar carries `Implementation-Version` in the manifest. `SELECT version()` over the PostgreSQL wire reads it. A local build uses
-`0.0.0-SNAPSHOT` unless you pass `-Pversion=<v>`. See the runnable jar in [cdb §2.1](cdb.md#21-get-cdb).
+Every jar carries `Implementation-Version` in the manifest. `SELECT version()` over the PostgreSQL wire reads it. A
+local build uses `0.0.0-SNAPSHOT` unless you pass `-Pversion=<v>`. See the runnable jar in [cdb
+§2.1](cdb.md#21-get-cdb).
 
 ## 3. CI and release
 
@@ -41,7 +42,7 @@ Every jar carries `Implementation-Version` in the manifest. `SELECT version()` o
 | `.github/workflows/ci.yml` | a push to `main`, a pull request | `./gradlew build` on Ubuntu and macOS, Temurin 25; on Ubuntu, job `example` runs the [wind farm example](../examples/analytics/README.md) as written (`smoke.sh`, Docker Compose, Node 22, Grafana), whose first step builds the commit's image from the [Dockerfile](../Dockerfile); job `python` runs the tests of the [Python client](python.md) on Python 3.13 against the commit's jar; job `rehearsal` runs `tools/release/rehearse.sh` on the commit's jar and image |
 | `.github/workflows/formula.yml` | a change to `Formula/` | on Ubuntu and macOS, installs the [Homebrew formula](../Formula/cdb-server.rb), starts its server, writes a row and reads it back |
 | `.github/workflows/nightly.yml` | every night, or by hand | the full power-cut suite (`CDB_POWERCUT_FULL=true`), and 300 seconds of [the soak](soak.md) on the commit's jar, each on a new seed; the run's summary records the seed and the command that replays it |
-| `.github/workflows/release.yml` | a tag `v<version>` | on an Intel and on an ARM machine, `./gradlew assemble -Pversion=<version>` and an image of the same commit, and `tools/release/rehearse.sh` on both; then the image `ghcr.io/marregui/cdb:<version>` for the two, also tagged `latest` when no release has a higher version, and a GitHub release with the runnable `cdb-<version>.jar`, its `SHA256SUMS`, the three modules' jars with theirs, `SHA256SUMS.modules`, and the text of `docs/releases/v<version>.md` |
+| `.github/workflows/release.yml` | a tag `v<version>` | on an Intel and on an ARM machine, `./gradlew assemble -Pversion=<version>` and an image of the same commit, and `tools/release/rehearse.sh` on both; then the image `ghcr.io/marregui/cdb:<version>` for the two, also tagged `latest` when no release has a higher version and its own holds no hyphen, and a GitHub release with the runnable `cdb-<version>.jar`, its `SHA256SUMS`, the three modules' jars with theirs, `SHA256SUMS.modules`, and the text of `docs/releases/v<version>.md` |
 
 The Python client's tests start the newest runnable jar in `build/libs`, or the one `CDB_JAR` names:
 
@@ -162,7 +163,7 @@ teaches the idea behind what it describes. [docs/README.md](README.md) is the en
 | One canonical place | Each concept is described on one page; [§5.2](#52-where-each-concept-lives) says which. The others link to it in at most a line. |
 | True to the code | The code is the source of truth. A claim about behaviour is checked against the code when it is written, and a change to the code changes the page in the same commit. What cannot be verified is left out. |
 | Links resolve | Every relative link, image and anchor in `README.md` and `docs/` lands on a file and a heading that exist. A link never points at `#` alone. |
-| Where files sit | Every page but the root `README.md` sits in `docs/`. The folders are `modules/` (the internals), `images/` and `adr/`. |
+| Where files sit | Every page but the root `README.md` sits in `docs/`. The folders are `modules/` (the internals as a whole), `packages/` (one page per package), `images/`, `adr/` and `releases/`. |
 | Decisions | One record per decision in `adr/`, dated, with who decided. [adr/README.md](adr/README.md) is the index. Records 0001 to 0014 were written while cdb lived in comando and keep that context. |
 
 ### 5.1 Pictures
@@ -194,6 +195,7 @@ every overlap and every clipped text.
 | `json-` | [JSON in cdb](json.md) |
 | `python-` | [cdb from Python](python.md) |
 | `mod-cdb-` | [cdb internals](modules/cdb.md) |
+| `pkg-<page>-` | [the package's page](packages) |
 | `soak-` | [the soak](soak.md) |
 | `dev-` | this page |
 
@@ -212,6 +214,8 @@ becomes a link.
 | the Python client: installing it, reading results, DataFrame tools, Arrow types, errors | [cdb from Python](python.md) |
 | the load one server is measured under, how to run it, its numbers, sizing a node | [the soak](soak.md) |
 | the engine's internals: packages, a query's path, a commit's path, threads, the server, dependencies, tests | [cdb internals](modules/cdb.md) |
+| how one package works: its classes, its rules, where to change it | the package's page in [packages/](packages) |
+| what a release brings and what changes on upgrade | its page in [releases/](releases) |
 | prerequisites, Gradle tasks, CI, release, the coding standard, these rules, the pictures | this page |
 | why a thing is the way it is | [Decisions](adr/README.md) |
 

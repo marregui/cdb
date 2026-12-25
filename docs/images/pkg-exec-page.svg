@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="560" viewBox="0 0 1100 560" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>next gives a page away and borrow lends one that the next call refills; a caller that keeps rows needs next or a copy</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="560" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · EXEC · A PAGE</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">next() gives a page away, borrow() lends it</text>
+<text x="40" y="542" font-size="13" fill="#9AA0A6">cdb · docs/packages/exec.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">next() · THE PAGE IS THE CALLER&#x27;S</text>
+<text x="580" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">borrow() · THE PAGE STAYS THE CURSOR&#x27;S</text>
+<rect x="40" y="134" width="180" height="76" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">ScanCursor</text>
+<text x="56" y="184" font-size="13" fill="#9AA0A6">fills a page</text>
+<rect x="580" y="134" width="180" height="76" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="596" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">ScanCursor</text>
+<text x="596" y="184" font-size="13" fill="#9AA0A6">fills a page</text>
+<rect x="300" y="134" width="90" height="46" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="345" y="162" font-size="13" fill="#7FC28A" text-anchor="middle">page 0</text>
+<rect x="300" y="196" width="90" height="46" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="345" y="224" font-size="13" fill="#7FC28A" text-anchor="middle">page 1</text>
+<rect x="300" y="258" width="90" height="46" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="345" y="286" font-size="13" fill="#7FC28A" text-anchor="middle">page 2</text>
+<polyline points="220,157 296,157" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="220,172 260,172 260,219 296,219" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="220,187 240,187 240,281 296,281" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="406" y="162" font-size="13" fill="#E8E8E8">a new page</text>
+<text x="406" y="182" font-size="13" fill="#9AA0A6">each call</text>
+<text x="406" y="224" font-size="13" fill="#E8E8E8">all three stay</text>
+<text x="406" y="244" font-size="13" fill="#9AA0A6">as they were</text>
+<rect x="840" y="134" width="90" height="46" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="885" y="162" font-size="13" fill="#E07A6E" text-anchor="middle">page</text>
+<polyline points="760,157 836,157" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="840,172 764,172" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="946" y="152" font-size="13" fill="#E8E8E8">one page,</text>
+<text x="946" y="172" font-size="13" fill="#9AA0A6">filled again</text>
+<text x="580" y="244" font-size="13" fill="#E8E8E8">The second call writes over what the first one lent.</text>
+<text x="580" y="266" font-size="13" fill="#9AA0A6">The caller must have used or copied the rows by then.</text>
+<text x="40" y="352" font-size="13" fill="#9AA0A6" letter-spacing="2">WHO ASKS WITH next()</text>
+<text x="580" y="352" font-size="13" fill="#9AA0A6" letter-spacing="2">WHO ASKS WITH borrow()</text>
+<rect x="40" y="368" width="500" height="146" rx="8" fill="#1E1E1E" stroke="#7FC28A" stroke-width="1.2"/>
+<rect x="580" y="368" width="480" height="146" rx="8" fill="#1E1E1E" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="56" y="396" font-size="13" fill="#7FC28A" font-family="Menlo, Consolas, monospace">ExchangeCursor</text>
+<text x="292" y="396" font-size="13" fill="#9AA0A6">its pages wait for the query's thread</text>
+<text x="56" y="426" font-size="13" fill="#7FC28A" font-family="Menlo, Consolas, monospace">JoinCursor · AsOfJoinCursor</text>
+<text x="292" y="426" font-size="13" fill="#9AA0A6">keep or read rows across pages</text>
+<text x="56" y="456" font-size="13" fill="#7FC28A" font-family="Menlo, Consolas, monospace">WindowCursor</text>
+<text x="292" y="456" font-size="13" fill="#9AA0A6">keeps every input page</text>
+<text x="56" y="486" font-size="13" fill="#7FC28A" font-family="Menlo, Consolas, monospace">LimitCursor · SetOpCursor</text>
+<text x="292" y="486" font-size="13" fill="#9AA0A6">hand pages on</text>
+<text x="596" y="396" font-size="13" fill="#E07A6E" font-family="Menlo, Consolas, monospace">GroupBy · SampleBy</text>
+<text x="836" y="396" font-size="13" fill="#9AA0A6">add up, then forget</text>
+<text x="596" y="426" font-size="13" fill="#E07A6E" font-family="Menlo, Consolas, monospace">Distinct · LatestOn · Sort</text>
+<text x="836" y="426" font-size="13" fill="#9AA0A6">copy the rows they keep</text>
+<text x="596" y="456" font-size="13" fill="#E07A6E" font-family="Menlo, Consolas, monospace">Filter · Project</text>
+<text x="836" y="456" font-size="13" fill="#9AA0A6">only when they lend as well</text>
+<text x="596" y="486" font-size="13" fill="#E07A6E" font-family="Menlo, Consolas, monospace">JsonEach · EachRows</text>
+<text x="836" y="486" font-size="13" fill="#9AA0A6">copy as they walk</text>
+</svg>

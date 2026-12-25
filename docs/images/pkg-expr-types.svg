@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="620" viewBox="0 0 1100 620" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>Two operands of different types meet in one: text gives way, DOUBLE or a time wins over LONG</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="620" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · EXPR · TYPES</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">Where two types meet, and what does not fit</text>
+<text x="40" y="602" font-size="13" fill="#9AA0A6">cdb · docs/packages/expr.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">COMMON(A, B): THE FIRST LINE THAT HOLDS</text>
+<rect x="40" y="134" width="380" height="32" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="155" font-size="13" fill="#E8E8E8">the same type twice</text>
+<text x="404" y="155" font-size="13" fill="#E7C55A" text-anchor="end">that type</text>
+<polyline points="420,150 466,150" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="470" y="134" width="380" height="32" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="486" y="155" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">LONG, LONG</text>
+<text x="834" y="155" font-size="13" fill="#E8E8E8" text-anchor="end" font-family="Menlo, Consolas, monospace">LONG</text>
+<rect x="40" y="174" width="380" height="32" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="195" font-size="13" fill="#E8E8E8">two texts</text>
+<text x="404" y="195" font-size="13" fill="#E7C55A" text-anchor="end">VARCHAR</text>
+<polyline points="420,190 466,190" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="470" y="174" width="380" height="32" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="486" y="195" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">SYMBOL, VARCHAR</text>
+<text x="834" y="195" font-size="13" fill="#E8E8E8" text-anchor="end" font-family="Menlo, Consolas, monospace">VARCHAR</text>
+<rect x="40" y="214" width="380" height="32" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="235" font-size="13" fill="#E8E8E8">a text and another type</text>
+<text x="404" y="235" font-size="13" fill="#E7C55A" text-anchor="end">the other type</text>
+<polyline points="420,230 466,230" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="470" y="214" width="380" height="32" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="486" y="235" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">VARCHAR, UUID</text>
+<text x="834" y="235" font-size="13" fill="#E8E8E8" text-anchor="end" font-family="Menlo, Consolas, monospace">UUID</text>
+<rect x="40" y="254" width="380" height="32" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="275" font-size="13" fill="#E8E8E8">two arrays</text>
+<text x="404" y="275" font-size="13" fill="#E7C55A" text-anchor="end">DOUBLE_ARRAY</text>
+<polyline points="420,270 466,270" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="470" y="254" width="380" height="32" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="486" y="275" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">LONG_ARRAY, DOUBLE_ARRAY</text>
+<text x="834" y="275" font-size="13" fill="#E8E8E8" text-anchor="end" font-family="Menlo, Consolas, monospace">DOUBLE_ARRAY</text>
+<rect x="40" y="294" width="380" height="32" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="315" font-size="13" fill="#E8E8E8">one is DOUBLE</text>
+<text x="404" y="315" font-size="13" fill="#E7C55A" text-anchor="end">DOUBLE</text>
+<polyline points="420,310 466,310" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="470" y="294" width="380" height="32" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="486" y="315" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">DOUBLE, LONG</text>
+<text x="834" y="315" font-size="13" fill="#E8E8E8" text-anchor="end" font-family="Menlo, Consolas, monospace">DOUBLE</text>
+<rect x="40" y="334" width="380" height="32" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="355" font-size="13" fill="#E8E8E8">one is TIMESTAMP_NS</text>
+<text x="404" y="355" font-size="13" fill="#E7C55A" text-anchor="end">TIMESTAMP_NS</text>
+<polyline points="420,350 466,350" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="470" y="334" width="380" height="32" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="486" y="355" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">TIMESTAMP_NS, TIMESTAMP</text>
+<text x="834" y="355" font-size="13" fill="#E8E8E8" text-anchor="end" font-family="Menlo, Consolas, monospace">TIMESTAMP_NS</text>
+<rect x="40" y="374" width="380" height="32" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="395" font-size="13" fill="#E8E8E8">one is TIMESTAMP</text>
+<text x="404" y="395" font-size="13" fill="#E7C55A" text-anchor="end">TIMESTAMP</text>
+<polyline points="420,390 466,390" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="470" y="374" width="380" height="32" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="486" y="395" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">TIMESTAMP, LONG</text>
+<text x="834" y="395" font-size="13" fill="#E8E8E8" text-anchor="end" font-family="Menlo, Consolas, monospace">TIMESTAMP</text>
+<text x="880" y="154" font-size="13" fill="#9AA0A6">examples</text>
+<text x="880" y="306" font-size="13" fill="#9AA0A6">A pair that has no</text>
+<text x="880" y="328" font-size="13" fill="#9AA0A6">meaning, LONG and UUID or</text>
+<text x="880" y="350" font-size="13" fill="#9AA0A6">DOUBLE and a time, is</text>
+<text x="880" y="372" font-size="13" fill="#9AA0A6">refused by Signatures.</text>
+<text x="40" y="488" font-size="13" fill="#9AA0A6" letter-spacing="2">TEXT THAT IS NO VALUE OF THE TYPE: NOTE HOLDS &#x27;ABC&#x27;</text>
+<rect x="40" y="504" width="500" height="52" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="56" y="535" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">CAST(note AS UUID)</text>
+<text x="524" y="535" font-size="13" fill="#E8E8E8" text-anchor="end">NULL: a cast asks, and may get nothing</text>
+<rect x="560" y="504" width="500" height="52" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="576" y="535" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">note = id</text>
+<text x="1044" y="535" font-size="13" fill="#E8E8E8" text-anchor="end">fails: cannot read text as UUID</text>
+</svg>

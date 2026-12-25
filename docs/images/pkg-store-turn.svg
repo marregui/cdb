@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="650" viewBox="0 0 1100 650" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>One turn of the applier at one table</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="650" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · INTERNAL.STORE · THE APPLIER&#x27;S TURN</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">At every table the applier works or names a time to come back; it never waits</text>
+<text x="40" y="632" font-size="13" fill="#9AA0A6">cdb · docs/packages/store.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">APPLIER.SERVE ASKS</text>
+<text x="520" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">OTHERWISE, THE NEXT TURN</text>
+<rect x="40" y="132" width="420" height="58" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="56" y="156" font-size="13" fill="#E8E8E8">Is the table still served?</text>
+<text x="56" y="177" font-size="13" fill="#9AA0A6">not suspended</text>
+<rect x="520" y="132" width="300" height="58" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="536" y="156" font-size="13" fill="#E8E8E8">never</text>
+<text x="536" y="177" font-size="13" fill="#9AA0A6">until the store is opened again</text>
+<polyline points="460,161 518,161" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="488" y="154" font-size="13" fill="#9AA0A6" text-anchor="middle">no</text>
+<polyline points="250,190 250,206" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="208" width="420" height="58" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="56" y="232" font-size="13" fill="#E8E8E8">Is it past a failed batch's pause?</text>
+<text x="56" y="253" font-size="13" fill="#9AA0A6">1 s after the first failure, 2 s after the second</text>
+<rect x="520" y="208" width="300" height="58" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="536" y="232" font-size="13" fill="#E8E8E8">when the pause ends</text>
+<text x="536" y="253" font-size="13" fill="#9AA0A6">even if a reader waits</text>
+<polyline points="460,237 518,237" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="488" y="230" font-size="13" fill="#9AA0A6" text-anchor="middle">no</text>
+<polyline points="250,266 250,282" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="284" width="420" height="58" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="56" y="308" font-size="13" fill="#E8E8E8">Is a queued commit due?</text>
+<text x="56" y="329" font-size="13" fill="#9AA0A6">a reader waits, the queue presses, or its age is reached</text>
+<rect x="520" y="284" width="300" height="58" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="536" y="308" font-size="13" fill="#E8E8E8">when the oldest is old enough</text>
+<text x="536" y="329" font-size="13" fill="#9AA0A6">by the interval on the right</text>
+<polyline points="460,313 518,313" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="488" y="306" font-size="13" fill="#9AA0A6" text-anchor="middle">no</text>
+<polyline points="250,342 250,358" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="360" width="420" height="58" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="56" y="384" font-size="13" fill="#E8E8E8">Is applyLock free?</text>
+<text x="56" y="405" font-size="13" fill="#9AA0A6">tryLock, no waiting</text>
+<rect x="520" y="360" width="300" height="58" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="536" y="384" font-size="13" fill="#E8E8E8">in 10 ms</text>
+<text x="536" y="405" font-size="13" fill="#9AA0A6">the other tables go first</text>
+<polyline points="460,389 518,389" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="488" y="382" font-size="13" fill="#9AA0A6" text-anchor="middle">no</text>
+<polyline points="250,418 250,434" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="436" width="420" height="58" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="56" y="460" font-size="13" fill="#E8E8E8">Is the table still there?</text>
+<text x="56" y="481" font-size="13" fill="#9AA0A6">looked at again under the lock</text>
+<rect x="520" y="436" width="300" height="58" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="536" y="460" font-size="13" fill="#E8E8E8">never</text>
+<text x="536" y="481" font-size="13" fill="#9AA0A6">the table was dropped</text>
+<polyline points="460,465 518,465" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="488" y="458" font-size="13" fill="#9AA0A6" text-anchor="middle">no</text>
+<polyline points="250,494 250,510" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="512" width="420" height="78" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="56" y="536" font-size="13" fill="#7FC28A" font-family="Menlo, Consolas, monospace">applyAllHeld, applyBatchHeld</text>
+<text x="56" y="557" font-size="13" fill="#E8E8E8">batches of up to 100,000 rows until the queue is empty</text>
+<text x="56" y="576" font-size="13" fill="#9AA0A6">each batch is one publish</text>
+<polyline points="460,551 518,551" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="520" y="512" width="300" height="78" rx="8" fill="#1A222B" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="536" y="536" font-size="13" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">Checkpointer.hand</text>
+<text x="536" y="557" font-size="13" fill="#E8E8E8">after 256 commits, 16 MiB of log</text>
+<text x="536" y="576" font-size="13" fill="#9AA0A6">or 30 s without a checkpoint</text>
+<text x="860" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">THE INTERVAL</text>
+<rect x="860" y="132" width="200" height="458" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="876" y="158" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">ApplySchedule</text>
+<text x="876" y="180" font-size="13" fill="#E8E8E8">the age at which the</text>
+<text x="876" y="198" font-size="13" fill="#E8E8E8">oldest commit is due</text>
+<line x1="892" y1="232" x2="892" y2="452" stroke="#9AA0A6" stroke-width="1.2"/>
+<circle cx="892" cy="232" r="5" fill="#E7C55A"/>
+<text x="908" y="237" font-size="13" fill="#E7C55A">5 s</text>
+<text x="962" y="237" font-size="13" fill="#9AA0A6">at most</text>
+<circle cx="892" cy="412" r="5" fill="#E7C55A"/>
+<text x="908" y="417" font-size="13" fill="#E7C55A">1 s</text>
+<text x="962" y="417" font-size="13" fill="#9AA0A6">at the start</text>
+<circle cx="892" cy="452" r="5" fill="#E7C55A"/>
+<text x="908" y="457" font-size="13" fill="#E7C55A">100 ms</text>
+<text x="962" y="457" font-size="13" fill="#9AA0A6">at least</text>
+<text x="876" y="490" font-size="13" fill="#E8E8E8">halved: a reader waited</text>
+<text x="876" y="512" font-size="13" fill="#E8E8E8">doubled: a slow batch</text>
+<text x="876" y="534" font-size="13" fill="#E8E8E8">or a failure</text>
+<text x="876" y="556" font-size="13" fill="#E8E8E8">else a quarter of the</text>
+<text x="876" y="574" font-size="13" fill="#E8E8E8">way back to 1 s</text>
+<rect x="420" y="620" width="14" height="14" rx="3" fill="#7FC28A"/>
+<text x="441" y="632" font-size="13" fill="#9AA0A6">work</text>
+<rect x="500" y="620" width="14" height="14" rx="3" fill="#6FAEE8"/>
+<text x="521" y="632" font-size="13" fill="#9AA0A6">handed to another thread</text>
+<rect x="710" y="620" width="14" height="14" rx="3" fill="#E07A6E"/>
+<text x="731" y="632" font-size="13" fill="#9AA0A6">the turn ends, nothing written</text>
+</svg>

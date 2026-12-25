@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="650" viewBox="0 0 1100 650" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>A request for memory: free below 1 MiB, then drawn from the budget, then waits or is refused</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="650" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · VECTOR · QUERY MEMORY</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">What happens when an operator asks for more bytes</text>
+<text x="40" y="632" font-size="13" fill="#9AA0A6">cdb · docs/packages/vector.md</text>
+<rect x="40" y="116" width="250" height="76" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="144" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">holding.add(bytes)</text>
+<text x="56" y="170" font-size="13" fill="#E8E8E8">a table grew, a page was kept</text>
+<rect x="40" y="226" width="360" height="68" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="254" font-size="14" fill="#E7C55A">Does the query hold at most 1 MiB?</text>
+<text x="56" y="278" font-size="13" fill="#9AA0A6">FREE_BYTES: nothing is drawn</text>
+<rect x="40" y="322" width="360" height="68" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="350" font-size="14" fill="#E7C55A">Is there room in the budget?</text>
+<text x="56" y="374" font-size="13" fill="#9AA0A6">the part past 1 MiB is drawn</text>
+<rect x="40" y="418" width="360" height="68" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="446" font-size="14" fill="#E7C55A">Would it fit if it were alone?</text>
+<text x="56" y="470" font-size="13" fill="#9AA0A6">past the whole limit it never can</text>
+<rect x="40" y="514" width="360" height="68" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="542" font-size="14" fill="#E7C55A">Is it the oldest running query?</text>
+<text x="56" y="566" font-size="13" fill="#9AA0A6">it looks again every 2 ms</text>
+<polyline points="165,192 165,222" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="165,294 165,318" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="165,390 165,414" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="165,486 165,510" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="177" y="311" font-size="13" fill="#9AA0A6">no</text>
+<text x="177" y="407" font-size="13" fill="#9AA0A6">no</text>
+<text x="177" y="503" font-size="13" fill="#9AA0A6">yes</text>
+<polyline points="400,260 466,260" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="414" y="250" font-size="13" fill="#9AA0A6">yes</text>
+<rect x="470" y="226" width="370" height="68" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="486" y="254" font-size="14" fill="#7FC28A">counted, the query goes on</text>
+<text x="486" y="278" font-size="13" fill="#E8E8E8">a small query runs however full the budget is</text>
+<polyline points="400,356 466,356" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="414" y="346" font-size="13" fill="#9AA0A6">yes</text>
+<rect x="470" y="322" width="370" height="68" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="486" y="350" font-size="14" fill="#7FC28A">counted, the query goes on</text>
+<text x="486" y="374" font-size="13" fill="#E8E8E8">one counter for all queries of the process</text>
+<polyline points="400,452 466,452" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="414" y="442" font-size="13" fill="#9AA0A6">no</text>
+<rect x="470" y="418" width="370" height="68" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="486" y="446" font-size="14" fill="#E07A6E">refused at once</text>
+<text x="486" y="470" font-size="13" fill="#E8E8E8">cannot hold the query's rows in memory [needed…</text>
+<polyline points="400,548 466,548" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="414" y="538" font-size="13" fill="#9AA0A6">no</text>
+<rect x="470" y="514" width="370" height="68" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="486" y="542" font-size="14" fill="#E07A6E">refused at once</text>
+<text x="486" y="566" font-size="13" fill="#E8E8E8">… while other queries use it [neededBytes=…</text>
+<rect x="880" y="418" width="180" height="164" rx="8" fill="#1E1E1E" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="896" y="446" font-size="14" fill="#7FC28A">yes: it waits</text>
+<text x="896" y="474" font-size="13" fill="#E8E8E8">up to 5 seconds,</text>
+<text x="896" y="496" font-size="13" fill="#E8E8E8">goes on when others</text>
+<text x="896" y="518" font-size="13" fill="#E8E8E8">gave enough back,</text>
+<text x="896" y="540" font-size="13" fill="#E8E8E8">is refused when</text>
+<text x="896" y="562" font-size="13" fill="#E8E8E8">time is up</text>
+<polyline points="220,582 220,602 970,602 970,586" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="232" y="596" font-size="13" fill="#9AA0A6">yes</text>
+<rect x="880" y="226" width="180" height="176" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="896" y="254" font-size="14" fill="#AEB6C1">the budget</text>
+<text x="896" y="282" font-size="13" fill="#E8E8E8">half the largest heap</text>
+<text x="896" y="304" font-size="13" fill="#E8E8E8">unless configured.</text>
+<text x="896" y="340" font-size="13" fill="#9AA0A6">Pages read ahead of</text>
+<text x="896" y="362" font-size="13" fill="#9AA0A6">a query: at most</text>
+<text x="896" y="384" font-size="13" fill="#9AA0A6">a quarter.</text>
+<polyline points="840,356 876,356" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)" marker-start="url(#a)"/>
+</svg>

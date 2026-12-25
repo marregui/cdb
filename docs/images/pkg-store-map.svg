@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="800" viewBox="0 0 1100 800" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>The classes of internal.store and who calls whom</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="800" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · INTERNAL.STORE · THE MAP</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">Callers meet the Store; every table&#x27;s state lives in one TableState</text>
+<text x="40" y="782" font-size="13" fill="#9AA0A6">cdb · docs/packages/store.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">THE CALLERS</text>
+<rect x="40" y="130" width="320" height="74" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="54" y="155" font-size="13" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">internal.exec, internal.planner</text>
+<text x="54" y="177" font-size="13" fill="#E8E8E8">plan, scan, INSERT, UPDATE, DELETE</text>
+<rect x="390" y="130" width="320" height="74" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="404" y="155" font-size="13" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">Cdb, internal.catalog</text>
+<text x="404" y="177" font-size="13" fill="#E8E8E8">open, close, health, the SHOW lists</text>
+<rect x="740" y="130" width="320" height="74" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="754" y="155" font-size="13" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">CommitQueue, CdbAppender</text>
+<text x="754" y="177" font-size="13" fill="#E8E8E8">rows of the line protocol and JSON</text>
+<polyline points="200,204 200,234" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="550,204 550,234" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="900,204 900,234" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="236" width="1020" height="74" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="54" y="261" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Store</text>
+<text x="54" y="283" font-size="13" fill="#E8E8E8">one open data root: hands out readers, writers and appenders; creates, drops, recovers and closes tables</text>
+<polyline points="200,310 200,340" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="550,310 550,340" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="900,310 900,340" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="342" width="320" height="93" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="54" y="367" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">DefaultReader</text>
+<text x="54" y="389" font-size="13" fill="#E8E8E8">one snapshot, held until close()</text>
+<text x="54" y="408" font-size="13" fill="#9AA0A6">is a TableReader</text>
+<rect x="390" y="342" width="320" height="93" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="404" y="367" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">DefaultWriter</text>
+<text x="404" y="389" font-size="13" fill="#E8E8E8">pending rows, then commit()</text>
+<text x="404" y="408" font-size="13" fill="#9AA0A6">is a TableWriter · uses GeneratedColumns</text>
+<rect x="740" y="342" width="320" height="93" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="754" y="367" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">IlpAppender</text>
+<text x="754" y="389" font-size="13" fill="#E8E8E8">one writer per table it touches</text>
+<text x="754" y="408" font-size="13" fill="#9AA0A6">kinds of row: IngestKind</text>
+<polyline points="740,388 712,388" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="200,435 200,465" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="550,435 550,465" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="467" width="1020" height="74" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="54" y="492" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">TableState</text>
+<text x="54" y="514" font-size="13" fill="#E8E8E8">one per table: the snapshots, the queue of logged commits, the writer's lease, applyLock and the state lock</text>
+<text x="40" y="574" font-size="13" fill="#9AA0A6" letter-spacing="2">ITS THREADS</text>
+<polyline points="200,586 200,543" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="415,586 415,543" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="675,586 675,543" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="588" width="235" height="93" rx="8" fill="#1A222B" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="54" y="613" font-size="13" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">Applier</text>
+<text x="54" y="635" font-size="13" fill="#E8E8E8">log to column files</text>
+<text x="54" y="654" font-size="13" fill="#9AA0A6">timing: ApplySchedule</text>
+<rect x="300" y="588" width="235" height="93" rx="8" fill="#1A222B" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="314" y="613" font-size="13" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">Checkpointer</text>
+<text x="314" y="635" font-size="13" fill="#E8E8E8">one table after another</text>
+<text x="314" y="654" font-size="13" fill="#9AA0A6">runs Checkpoint</text>
+<rect x="560" y="588" width="235" height="93" rx="8" fill="#1A222B" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="574" y="613" font-size="13" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">LogForcer</text>
+<text x="574" y="635" font-size="13" fill="#E8E8E8">the timed force of the logs</text>
+<text x="574" y="654" font-size="13" fill="#9AA0A6">answers through ForceTicket</text>
+<rect x="820" y="588" width="240" height="93" rx="8" fill="#1A222B" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="834" y="613" font-size="13" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">StorageBudget</text>
+<text x="834" y="635" font-size="13" fill="#E8E8E8">measures the data root</text>
+<text x="834" y="654" font-size="13" fill="#9AA0A6">Store asks it before a write</text>
+<polyline points="275,634 298,634" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="702" width="1020" height="42" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="56" y="728" font-size="13" fill="#9AA0A6">Below them:</text>
+<text x="142" y="728" font-size="13" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">store.wal   store.partition   store.schema   store.files</text>
+<text x="610" y="728" font-size="13" fill="#9AA0A6">the log, versions of a partition, definitions, file operations</text>
+<rect x="500" y="770" width="14" height="14" rx="3" fill="#E7C55A"/>
+<text x="521" y="782" font-size="13" fill="#9AA0A6">classes of this package</text>
+<rect x="690" y="770" width="14" height="14" rx="3" fill="#6FAEE8"/>
+<text x="711" y="782" font-size="13" fill="#9AA0A6">classes that own a thread</text>
+<rect x="900" y="770" width="14" height="14" rx="3" fill="#AEB6C1"/>
+<text x="921" y="782" font-size="13" fill="#9AA0A6">other packages</text>
+</svg>

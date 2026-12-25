@@ -118,10 +118,10 @@ subquery or a window function. Here it is one join, and cdb reads each table onc
 You need JDK 25. Download the [latest release](https://github.com/marregui/cdb/releases/latest), check it and start it:
 
 ```sh
-curl -fLO https://github.com/marregui/cdb/releases/download/v1.11.0/cdb-1.11.0.jar
-curl -fLO https://github.com/marregui/cdb/releases/download/v1.11.0/SHA256SUMS
+curl -fLO https://github.com/marregui/cdb/releases/download/v1.12.0/cdb-1.12.0.jar
+curl -fLO https://github.com/marregui/cdb/releases/download/v1.12.0/SHA256SUMS
 shasum -a 256 -c SHA256SUMS
-java --enable-native-access=ALL-UNNAMED -cp cdb-1.11.0.jar dev.marregui.cdb.CdbServe \
+java --enable-native-access=ALL-UNNAMED -cp cdb-1.12.0.jar dev.marregui.cdb.CdbServe \
   cdb-data/db 9100 --pg-port 8813 --auth-dir cdb-data/auth
 ```
 
@@ -167,7 +167,7 @@ The image runs on Intel and ARM machines. It holds a cut-down Java runtime and n
 ```sh
 mkdir -p cdb-data
 docker run -d --name cdb --stop-timeout 70 --user "$(id -u):$(id -g)" -p 127.0.0.1:9100:9000 \
-  -p 127.0.0.1:8813:8812 -v "$PWD/cdb-data:/data" ghcr.io/marregui/cdb:1.11.0
+  -p 127.0.0.1:8813:8812 -v "$PWD/cdb-data:/data" ghcr.io/marregui/cdb:1.12.0
 ```
 
 The commands above then work unchanged. A busy cdb can take up to 65 s to stop, and `--stop-timeout` allows for it.

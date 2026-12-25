@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="600" viewBox="0 0 1100 600" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>Replacing _txn in three steps: after a power cut at any of them, the next open reads the old file or the new one, whole</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="600" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · STORE.FILES · REPLACE</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">The old text or the new, never a mix</text>
+<text x="40" y="582" font-size="13" fill="#9AA0A6">cdb · docs/packages/store-files.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">THE STEPS OF replaceText</text>
+<rect x="40" y="134" width="320" height="98" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="160" font-size="14" fill="#E7C55A">1  write and force the copy</text>
+<text x="56" y="184" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">_txn.tmp</text>
+<text x="56" y="206" font-size="13" fill="#E8E8E8">a new file, forced before it is moved</text>
+<rect x="390" y="134" width="320" height="98" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="406" y="160" font-size="14" fill="#E7C55A">2  move it over the old name</text>
+<text x="406" y="184" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">_txn.tmp → _txn</text>
+<text x="406" y="206" font-size="13" fill="#E8E8E8">one atomic rename</text>
+<polyline points="360,183 386,183" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="740" y="134" width="320" height="98" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="756" y="160" font-size="14" fill="#E7C55A">3  force the folder</text>
+<text x="756" y="184" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">forceFolder(&lt;table&gt;)</text>
+<text x="756" y="206" font-size="13" fill="#E8E8E8">the new name is on the device</text>
+<polyline points="710,183 736,183" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="40" y="270" font-size="13" fill="#9AA0A6" letter-spacing="2">THE FOLDER WHILE THE STEP RUNS</text>
+<rect x="40" y="286" width="320" height="34" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="56" y="308" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">_txn          txn 41</text>
+<rect x="40" y="328" width="320" height="34" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="56" y="350" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">_txn.tmp      part of txn 42</text>
+<rect x="390" y="286" width="320" height="34" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="406" y="308" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">_txn          41 or 42, whole</text>
+<rect x="740" y="286" width="320" height="34" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="756" y="308" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">_txn          txn 42</text>
+<text x="40" y="402" font-size="13" fill="#9AA0A6" letter-spacing="2">A POWER CUT THERE: THE NEXT OPEN READS</text>
+<rect x="40" y="418" width="320" height="98" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="56" y="444" font-size="14" fill="#AEB6C1">txn 41</text>
+<text x="56" y="468" font-size="13" fill="#E8E8E8">the next replace finds _txn.tmp,</text>
+<text x="56" y="490" font-size="13" fill="#E8E8E8">deletes it and writes it again</text>
+<rect x="390" y="418" width="320" height="98" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="406" y="444" font-size="14" fill="#E7C55A">txn 41 or txn 42</text>
+<text x="406" y="468" font-size="13" fill="#E8E8E8">the rename may not have reached the</text>
+<text x="406" y="490" font-size="13" fill="#E8E8E8">device; both texts are whole</text>
+<rect x="740" y="418" width="320" height="98" rx="8" fill="#1E1E1E" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="756" y="444" font-size="14" fill="#7FC28A">txn 42, once the force returned</text>
+<text x="756" y="468" font-size="13" fill="#E8E8E8">a force that fails is returned, not thrown:</text>
+<text x="756" y="490" font-size="13" fill="#E8E8E8">the new text shows, a power cut may undo it</text>
+<rect x="40" y="542" width="14" height="14" rx="3" fill="#1E1E1E" stroke="#AEB6C1"/>
+<text x="60" y="554" font-size="13" fill="#9AA0A6">the old text</text>
+<rect x="166.0" y="542" width="14" height="14" rx="3" fill="#2A2618" stroke="#E7C55A"/>
+<text x="186.0" y="554" font-size="13" fill="#9AA0A6">either</text>
+<rect x="253.0" y="542" width="14" height="14" rx="3" fill="#1B261D" stroke="#7FC28A"/>
+<text x="273.0" y="554" font-size="13" fill="#9AA0A6">the new text</text>
+<rect x="379.0" y="542" width="14" height="14" rx="3" fill="#2B1C1A" stroke="#E07A6E"/>
+<text x="399.0" y="554" font-size="13" fill="#9AA0A6">not whole yet</text>
+</svg>

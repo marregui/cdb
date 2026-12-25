@@ -1,0 +1,289 @@
+# The package `internal.store`
+
+![The Store hands out readers, writers and appenders; four classes with a thread each work on the tables behind them](../images/pkg-store-map.svg)
+
+**In one paragraph.** This package turns rows into committed tables and committed tables into snapshots. It owns one
+data root: the folders of its tables, the lock on them, and the threads that move commits from the log into the column
+files. The operators of `internal.exec`, the planner, the catalog, the embedded API `Cdb` and the server's
+`CommitQueue` call it, nearly always through `Store`. It calls four packages below it: `store.wal` for the log,
+`store.partition` for the files of a partition, `store.schema` for definitions, and `store.files` for file operations.
+
+## 1. What it does
+
+| Its duty | What it leaves to others |
+|---|---|
+| opens a data root, recovers its tables, closes them | encoding `_meta` and `_txn`: `TableFiles` in `store.files` |
+| gives each table one writer at a time and any number of readers | the bytes of the log and their check: `Wal` in `store.wal` |
+| decides which way a commit goes: through the log or straight to the files | merging rows into a partition: `PartitionRewrite` and `Dedup` in `store.partition` |
+| applies logged commits, checkpoints, forces the log on a timer | the names and types of columns: `TableDef` in `store.schema` |
+| says when a mapped file and a folder may go | mapping and unmapping them: `Version` and `Mappings` in `store.partition` |
+| refuses growth the disk or the limit has no room for | turning SQL into calls: `internal.exec` and `internal.planner` |
+
+The path of a commit as a whole is drawn in [cdb internals, section 4](../modules/cdb.md#4-how-a-commit-runs), and the
+files of a table in [its section 1](../modules/cdb.md#1-the-idea-columns-time-files). This page tells which class and
+which lock does each step.
+
+> **Learn: a snapshot.** Take a photo of a busy market stall. People go on buying, but your photo still shows the stall
+> as it was. A snapshot does that for a table: it is a list of folders and row counts, and a reader keeps its list until
+> it is done. New commits make a new list and leave the old one alone. So a long query never sees half a commit, and
+> nobody has to stop writing while it runs.
+
+## 2. How it works
+
+### 2.1 The state of one table
+
+`TableState` holds what the threads share about a table. Three numbers tell where its commits are:
+
+| Number | Means | Moved by |
+|---|---|---|
+| `loggedTxn` | the last commit answered | `enqueue`, or `publish` for a direct commit |
+| `appliedTxn` | the last commit a new reader sees | `publish` |
+| `checkpointed().txn()` | the last commit `_txn` names on the disk | `recordCheckpoint` |
+
+A `Snapshot` is an immutable record: a transaction number, a definition, the attached partitions and the detached ones.
+Commits between `appliedTxn` and `loggedTxn` wait in the queue as `Queued` records, their rows in a `RowBlock` outside
+the Java heap.
+
+A table can stop taking commits in two ways, and both last until the store is opened again:
+
+- **Poisoned**: a force or a checkpoint failed, or an error left the files in an unknown state. The first known cause is
+  kept, and every refusal names it.
+- **Suspended**: the applier could not write the table's logged commits. They stay in the log, and the next open replays
+  them. A read that needs them is refused.
+
+### 2.2 A logged commit
+
+![Commit 43 goes from the writer to the applier and the checkpointer while the forcer and a reader do their part](../images/pkg-store-threads.svg)
+
+A caller gets a `TableWriter` from `Store.writer`. That takes the table's *lease*, so there is one writer. Waiting
+writers queue. A newcomer that is ready to wait goes behind them; one with a wait of zero takes a free lease at once.
+Rows collect in the writer's `RowBlock` and nobody else sees them.
+
+`DefaultWriter.commit` sends a commit through the log when it only adds rows, fewer than 100,000 of them, and its
+record is estimated under 16 MiB. The steps, all on the caller's thread:
+
+1. `admit` asks `StorageBudget` for room.
+2. `checkApplicable` refuses what the applier could not write later, such as more text than one file can index. An
+   answered commit must not fail on another thread, where nobody hears of it.
+3. The rows are copied for the queue. Memory that runs out here leaves nothing in the log.
+4. `Wal.append` writes and forces the record. Under a timed force it is `Wal.write`, unforced, and `LogForcer.dirty`
+   sets the log's deadline.
+5. `TableState.enqueue` puts the commit in the queue and moves `loggedTxn`.
+6. `Applier.committed` tells the applier. Then `commit` returns.
+
+If `enqueue` refuses, because the store closed or the table was poisoned meanwhile, `retract` cuts the record out of
+the log again. Otherwise a commit the caller was told had failed would come back at the next open.
+
+`ticket()` returns a `ForceTicket`. Without a timed force it is `DONE`. With one, `await` brings the log's force forward
+to now and returns once it covers the record. It throws `CommitInDoubtException` when the force failed.
+
+**Back-pressure.** `Applier.committed` holds a fast writer back, after its commit is logged and for at most 10 s in all:
+
+- when the queued rows of the whole store pass 64 MiB, until they are down to half of that;
+- while the table waits for the checkpointer and its log is past 64 MiB.
+
+A writer that gives up waiting has lost nothing: its commit stands.
+
+### 2.3 A direct commit
+
+Everything else goes direct: a big batch, any change of the definition, a truncate, dropped partitions, and the columns
+that an `UPDATE` replaces. The writer takes `applyLock` and works on its own thread:
+
+1. It applies the queued commits, so the order of transactions holds.
+2. `write` builds the next list of partitions and writes the files that changed.
+3. `Checkpoint.run` makes them durable, and `_txn` names them.
+4. `publish` shows them to readers.
+
+There is no log record. So when a write or a force of step 3 fails before `_txn` is replaced, the new folders are
+deleted, the commit is refused and the table is poisoned. When only the force after the replacement fails, readers see
+the commit, but it may not survive a power cut. The table is poisoned, and the ticket throws `CommitInDoubtException`.
+
+A column drop, a rename or a schema change first forces `_meta.prev`, a copy of the old definition. A failure restores
+it, and an open after a crash uses it when `_txn` is still older than the change.
+
+`write` serves the applier as well. For each partition that gets rows it takes one of two ways:
+
+| `appendable` says | What happens |
+|---|---|
+| yes: no new row belongs before a committed one, every column has its files, and no failed commit left bytes there | they are written past the committed end of the same files; the new `Version` has a higher row count |
+| no | `PartitionRewrite` writes a new folder, named after the partition and the transaction |
+
+A reader is safe both ways: no byte below the row count of its version changes.
+
+### 2.4 The applier's turn
+
+![Five questions the applier asks at a table, and when it comes back if the answer is no](../images/pkg-store-turn.svg)
+
+`Applier` has one thread for all tables of the store. A commit puts its table in a queue once, however many commits
+follow. The thread serves the tables in that queue, then those whose deadline has come, and parks until the next
+deadline, for 1 s at most. `wake` makes it look at every table: a reader waits, or the queued rows are over half their
+budget.
+
+In a turn it applies the queue in batches. A batch is a `DefaultWriter` in replay mode: it takes the rows of several
+commits, writes them as one and publishes the last one's number. `publish` takes the commits off the queue in the same
+hold of the state lock that shows the new snapshot. A reader therefore never misses a commit and never sees one twice.
+
+`ApplySchedule` decides how long a commit may wait when nobody asks for it. Large batches cost less per row, and short
+waits give fresher answers, so the interval moves between 100 ms and 5 s.
+
+A failed batch is tried again after 1 s, then after 2 s. The third failure suspends the table. An `Error`, such as
+memory running out, suspends it at once, as its files may be half written. The thread itself goes on with the other
+tables.
+
+### 2.5 A checkpoint
+
+![The eight steps of a checkpoint, and what an open finds after a power cut before, during and after the replacement of _txn](../images/pkg-store-checkpoint.svg)
+
+`Checkpoint.run` moves the point from which a restart begins. It forces every file and folder the snapshot needs, and
+only then replaces `_txn`. It runs under `applyLock`, so nobody writes column files meanwhile. New commits still go into
+the log.
+
+The applier does not do this work, because a force can take seconds and every table would wait. It *hands* the table to
+`Checkpointer`, whose own thread takes one table after another. Each table is handed over once until its checkpoint
+ends. When the lock stays busy for 100 ms, the table goes to the end of the line. Direct commits and the close call
+`Checkpoint` on their own threads.
+
+The log is cut only when it holds no record newer than the checkpoint. On a busy table that moment may not come, and the
+log grows. Past 64 MiB the checkpointer therefore holds the log's monitor while it applies the queue and checkpoints:
+appends wait, and the cut succeeds.
+
+### 2.6 When a folder may go
+
+![A folder outlives its last reader until a checkpoint stops naming it](../images/pkg-store-folder.svg)
+
+Two groups need an old folder: readers with an older snapshot, and the next open, which reads the last `_txn`.
+`TableState` counts holds per version and per folder.
+
+- `letGo` unmaps a version when its last snapshot goes.
+- The folder is deleted when none of its versions is held and no `_txn` that a power cut could bring back names it.
+  After a failed folder force that can be the old file or the new one, so the folders of both stay.
+
+`publish`, `release` and `recordCheckpoint` collect what may go under the state lock and free it after they let go of
+the lock. Unmapping always comes before deleting.
+
+Reading keeps files mapped, and that costs too. Every 10 s the applier calls `Store.sweepIdle`, which unmaps the files
+of versions no read used for 60 s. The next read maps them again.
+
+### 2.7 A read
+
+`Store.reader` returns the published snapshot at once when nothing is queued, or when the queued commits are younger
+than the lag the reader allows. The dials are in [cdb, section 6.1](../cdb.md#61-two-dials-how-safe-how-fresh).
+Otherwise it calls `demand`, wakes the applier and waits until the last commit answered before the read is applied. It
+looks at its cancel every 50 ms and gives up after 10 s with "its logged commits are not applied yet".
+
+Two readers differ. `freshReader` applies the queue on the calling thread, for a statement that already holds the
+writer. `backupReader` does the same and also lists the detached partitions.
+
+A statement is planned before it reads. When a column was dropped or renamed in between, `Store.reader` throws
+`DefinitionChanged` rather than read the wrong column.
+
+### 2.8 Open, drop, close
+
+**Open.** `Store.open` takes an exclusive lock on the file `_lock`, so two processes cannot write one root. It reads the
+checkpoint of every table before it changes any file. Then, for each table, it deletes folders no checkpoint names, cuts
+files back to their committed ends, and replays the log in batches of up to 100,000 rows, followed by one checkpoint.
+The applier starts after that. A table that cannot be recovered is *degraded*: it is listed, its use is refused, and the
+other tables open. The whole open fails when a `_meta` cannot be read either, as nobody can tell the table's name, when
+two folders hold the same table name, and when the folder of a dropped table cannot be deleted.
+
+**Drop.** `Store.dropTable` takes the lease, then `applyLock`, waiting at most 10 s for it. It writes a forced marker
+file and takes the table out of the catalog. From there a crash cannot bring the table back. Readers go on with their
+snapshots, and the last one to close deletes the folder.
+
+**Close.** `Store.close` stops the three threads and the storage walker, then takes each table's lease, applies its
+queue, checkpoints and closes it. The tables share a limit of 10 s. If a table is still busy, or a force still runs,
+`close` throws and keeps the lock on the root, so no other process opens files still being written. A second `close`
+finishes the work.
+
+### 2.9 Room on the disk
+
+`StorageBudget.admit` answers before a commit writes anything. Free space must hold what is being applied, what is
+queued, this commit with the partitions it rewrites, and a reserve of 64 MiB. With a storage limit, the size of the root
+counts too. A thread measures it every 10 s and after a refusal by that limit. Between two measurements the budget adds
+the bytes it has admitted. The applier is never refused. Neither is a commit that only drops, nor the rewrite of a
+`DELETE`, as both free space. For the user's side see [cdb, section 7.6](../cdb.md#76-disk-space).
+
+### 2.10 Threads and locks
+
+A thread that needs several locks takes them in this order. It never waits for one further up while it holds one further
+down.
+
+| Order | Lock | Guards |
+|---|---|---|
+| 1 | the lease, `TableState.lease` | the right to change the table; held from `Store.writer` to `TableWriter.close` |
+| 2 | `TableState.applyLock` | column files, dictionaries, the sets `torn`, `written` and `created`, and every checkpoint |
+| 3 | the monitor of `Wal` | the end of the log |
+| 4 | the force monitor in `Wal` | one `Wal.force` at a time, and none beside a cut of the last record |
+| 5 | the state lock, `TableState.lock` | both snapshots, the holds, the queue, the lease's own flag; never held while files are unmapped or deleted |
+
+`Store.dropTable` takes `createLock`, which guards the catalog of tables, after the first two. The small monitor of each
+log in `LogForcer` is taken last, and no force runs under it.
+
+| Thread | Exists | Ends |
+|---|---|---|
+| `cdb-applier-<root>` | always | at close, before the tables |
+| `cdb-checkpointer-<root>` | always | with the applier; what is still in its line is left to the close |
+| `cdb-log-force-<root>` | with a timed force | at close, after one last round over the logs |
+| `cdb-storage-<root>` | with a storage limit | at close |
+
+> **Learn: a lock order.** Two people want to cook, and there is one pan and one spoon. If one grabs the pan and the
+> other the spoon, each waits for the other for ever. The rule "pan first, then spoon" ends that: whoever has the pan
+> will also get the spoon. Programs have the same trouble with locks, and the same cure. All code takes them in one
+> fixed order.
+
+### 2.11 What must stay true
+
+- `_txn` names only what is already forced. That is why the forces in `Checkpoint` come in that order.
+- No committed byte is changed. Appends go past the end, and all else goes to a new folder.
+- A commit is in the queue before it is answered. So a read that starts after the answer finds it.
+- Showing a snapshot and taking its commits off the queue is one step under the state lock.
+- After a failed force the table takes no more commits. The operating system may have dropped the bytes, so a second
+  force that succeeds proves nothing.
+- The applier never waits for a table's `applyLock`. One slow table must not stop the others.
+- `Applier.wake` comes after `demand`. The other way round, the applier could look before the reader is counted.
+
+## 3. The classes
+
+| Class | Role |
+|---|---|
+| `Store` | One open data root and the door to it: `reader`, `writer`, `appender`, `create`, `dropTable`, the listings, recovery at open, the order of the close. Knows all tables; the state of each is in `TableState`. |
+| `TableState` | What is shared about one table: the snapshots, the holds, the queue, the lease, the two locks, poison and suspension. Its nested `Snapshot` is what readers hold and `Queued` is one logged commit that waits. |
+| `TableReader` | The interface operators read through: a definition and the versions of the partitions. Several threads may share one. |
+| `DefaultReader` | The only `TableReader`: holds a `Snapshot` and lets go of it once, on `close`. |
+| `TableWriter` | The interface for changes: rows, columns, partitions, then `commit`. For one thread. |
+| `DefaultWriter` | The only `TableWriter`. Chooses logged or direct, writes partitions, and in replay mode does the applier's and the recovery's writing. |
+| `GeneratedColumns` | Fills the generated columns of one row from its JSON source, for `DefaultWriter`. |
+| `IlpAppender` | Takes rows for many tables, creates tables and columns it lacks, keeps one `TableWriter` per table. `flush` commits them one after another, not as one. |
+| `IngestKind` | Says where an appender's row comes from: `ILP`, `ILP_NANOS` or `JSON`. |
+| `Applier` | The thread that moves logged commits into the column files. Also counts the queued bytes and slows writers. |
+| `ApplySchedule` | The interval of one table's applies, 100 ms to 5 s. Arithmetic only, no thread and no clock. |
+| `Checkpointer` | The thread and the line of tables that wait for a checkpoint. `Applier` decides when one is due, `Checkpoint` how. |
+| `Checkpoint` | The steps of one checkpoint, on whichever thread calls it. Decides how, not when. |
+| `LogForcer` | The thread of the timed force: one deadline per log. A durable waiter moves the deadline of its log to now. |
+| `ForceTicket` | What a commit leaves behind: `await` returns when the commit is durable. |
+| `StorageBudget` | Admits or refuses a write by free space and by the storage limit, and measures the root. |
+| `StorageUsage` | The answer to `SHOW STORAGE`: bytes in total and per table. |
+| `PartitionInfo` | One line of the partition listing, its format `NATIVE` or `PARQUET`. |
+
+## 4. Where to change what
+
+| To do this | Start here | The tests that hold it |
+|---|---|---|
+| change what goes through the log | `DefaultWriter.commit`, `DefaultWriter.logged` | `StoreWalTest`, `StoreApplyTest`, `StorePowerCutTest` |
+| change when a table is applied | `Applier.serve`, `ApplySchedule` | `ApplierQueueTest`, `ApplyScheduleTest`, `StoreApplyTest` |
+| change when a checkpoint runs or who runs it | `Applier.dueForCheckpoint`, `Checkpointer` | `CheckpointerTest` |
+| add a file a checkpoint must make durable | `Checkpoint.run`, then `Store.load` for the open | `StorePowerCutTest`, `StoreCrashTest`, `StoreTxnFolderForceTest` |
+| change how rows reach a partition | `DefaultWriter.writePartitions`, `appendable` | `StoreAppendTest`, `StoreApplyEquivalenceTest`, `BoundedRewriteTest` |
+| change a snapshot's life | `TableState.publish`, `letGo`, `recordCheckpoint` | `StoreConcurrencyTest`, `StoreLincheckTest`, `StoreDropPowerCutTest` |
+| change the timed force | `LogForcer`, the nested `Ticket` of `DefaultWriter` | `StoreTimedForceTest`, `TimedWriterTest`, `StoreTimedPowerCutTest` |
+| change a column operation | `DefaultWriter.writeColumnChange`, `relink` | `StoreColumnChangeTest`, `ColumnShareTest`, `ColumnChangePowerCutTest` |
+| change drop or close | `Store.dropTable`, `Store.close` | `StoreDropTest`, `StoreCloseTest`, `StoreCloseBoundTest` |
+| change what is refused for lack of room | `DefaultWriter.admit`, `StorageBudget.admit` | `StorageBudgetTest` |
+| accept another kind of field from an appender | `IlpAppender.writeRow` | `IlpAppenderTest`, `IlpAppenderBoundsTest` |
+
+## Where next
+
+- [cdb internals](../modules/cdb.md): the path of a commit and of a query through the whole engine.
+- [How a write becomes durable](../cdb.md#6-how-a-write-becomes-durable): what a user is promised.
+- [ADR 0003](../adr/0003-cdb-applies-commits-from-its-log.md): why commits are applied after the answer.
+- [ADR 0030](../adr/0030-cdb-checkpointer.md): why checkpoints have a thread of their own.

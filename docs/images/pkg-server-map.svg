@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="690" viewBox="0 0 1100 690" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>Clients reach CdbServer over HTTP and PgServer over the PostgreSQL protocol; both use the wire classes and call the database, and writes go through the commit queue</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="690" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · CDB.SERVER</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">Two front ends, one database</text>
+<text x="40" y="672" font-size="13" fill="#9AA0A6">cdb · docs/packages/server.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">CLIENTS</text>
+<text x="270" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">DEV.MARREGUI.CDB.SERVER</text>
+<text x="800" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">WHAT THEY CALL</text>
+<rect x="40" y="134" width="160" height="108" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="56" y="160" font-size="14" fill="#AEB6C1">HTTP</text>
+<text x="56" y="184" font-size="13" fill="#9AA0A6">a browser, curl,</text>
+<text x="56" y="204" font-size="13" fill="#9AA0A6">the Python client,</text>
+<text x="56" y="224" font-size="13" fill="#9AA0A6">line protocol agents</text>
+<rect x="40" y="300" width="160" height="108" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="56" y="326" font-size="14" fill="#AEB6C1">PostgreSQL</text>
+<text x="56" y="350" font-size="13" fill="#9AA0A6">psql, a driver,</text>
+<text x="56" y="370" font-size="13" fill="#9AA0A6">a BI tool</text>
+<rect x="270" y="134" width="440" height="130" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="286" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">CdbServer</text>
+<text x="286" y="184" font-size="13" fill="#9AA0A6">the JDK's HTTP server, one virtual thread a request</text>
+<text x="286" y="204" font-size="13" fill="#9AA0A6">/exec  /query  /arrow   queries</text>
+<text x="286" y="224" font-size="13" fill="#9AA0A6">/write  /ingest/&lt;table&gt;   rows</text>
+<text x="286" y="244" font-size="13" fill="#9AA0A6">/ready  /metrics   state</text>
+<rect x="270" y="300" width="210" height="130" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="286" y="326" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">PgServer</text>
+<text x="286" y="350" font-size="13" fill="#9AA0A6">accepts connections,</text>
+<text x="286" y="370" font-size="13" fill="#9AA0A6">one thread each,</text>
+<text x="286" y="390" font-size="13" fill="#9AA0A6">at most 64</text>
+<text x="286" y="410" font-size="13" fill="#9AA0A6">holds the cancel keys</text>
+<rect x="540" y="300" width="170" height="130" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="556" y="326" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">PgSession</text>
+<text x="556" y="350" font-size="13" fill="#9AA0A6">one connection:</text>
+<text x="556" y="370" font-size="13" fill="#9AA0A6">its start-up, its</text>
+<text x="556" y="390" font-size="13" fill="#9AA0A6">statements, their</text>
+<text x="556" y="410" font-size="13" fill="#9AA0A6">answers</text>
+<rect x="270" y="466" width="210" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="286" y="492" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Tls</text>
+<text x="286" y="516" font-size="13" fill="#9AA0A6">the certificate from</text>
+<text x="286" y="536" font-size="13" fill="#9AA0A6">the TLS folder</text>
+<rect x="540" y="466" width="170" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="556" y="492" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Secrets</text>
+<text x="556" y="516" font-size="13" fill="#9AA0A6">the two secrets, and</text>
+<text x="556" y="536" font-size="13" fill="#9AA0A6">which role one gives</text>
+<rect x="800" y="134" width="260" height="90" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="816" y="160" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">server.ingest</text>
+<text x="816" y="184" font-size="13" fill="#9AA0A6">reads line protocol and JSON;</text>
+<text x="816" y="204" font-size="13" fill="#9AA0A6">commits many bodies as one</text>
+<rect x="800" y="262" width="260" height="90" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="816" y="288" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">Cdb, CdbAppender</text>
+<text x="816" y="312" font-size="13" fill="#9AA0A6">the database: run, stream,</text>
+<text x="816" y="332" font-size="13" fill="#9AA0A6">appender, health</text>
+<rect x="800" y="390" width="260" height="110" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="816" y="416" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">server.wire</text>
+<text x="816" y="440" font-size="13" fill="#9AA0A6">limits, roles, value encodings,</text>
+<text x="816" y="460" font-size="13" fill="#9AA0A6">answer writers, counters</text>
+<text x="816" y="480" font-size="13" fill="#9AA0A6">used by both front ends</text>
+<rect x="800" y="538" width="260" height="72" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="816" y="564" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">internal.vector</text>
+<text x="816" y="588" font-size="13" fill="#9AA0A6">QueryMemory: memory per query</text>
+<polyline points="200,180 266,180" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="200,350 266,350" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="480,350 536,350" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="486" y="340" font-size="13" fill="#9AA0A6">starts</text>
+<polyline points="710,160 796,160" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="730" y="150" font-size="13" fill="#9AA0A6">rows</text>
+<polyline points="710,220 755,220 755,290 796,290" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="720" y="210" font-size="13" fill="#9AA0A6">queries</text>
+<polyline points="930,224 930,258" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="918" y="247" font-size="13" fill="#9AA0A6" text-anchor="end">one appender a group</text>
+<polyline points="710,330 796,330" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="718" y="322" font-size="13" fill="#9AA0A6">queries</text>
+<polyline points="710,422 735,422 735,574 796,574" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="742" y="564" font-size="13" fill="#9AA0A6">memory</text>
+<polyline points="710,400 796,400" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="718" y="390" font-size="13" fill="#9AA0A6">values</text>
+<polyline points="375,430 375,462" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="387" y="452" font-size="13" fill="#9AA0A6">wraps a socket in</text>
+<polyline points="625,430 625,462" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="637" y="452" font-size="13" fill="#9AA0A6">roleOf</text>
+<text x="40" y="634" font-size="13" fill="#9AA0A6">CdbServer takes the same Secrets and Tls; one Secrets object may serve both.</text>
+<text x="40" y="612" font-size="13" fill="#9AA0A6">PgServer counts its statements in the CdbServer's Metrics, so /metrics shows both.</text>
+</svg>

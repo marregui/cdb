@@ -247,8 +247,8 @@ ts                    city    temp
 | `LIMIT -3` | the last 3 rows |
 | `LIMIT 2, 4` | rows 3 and 4: skip 2, stop after the 4th |
 
-A `NULL` in a `DOUBLE` column sorts last ascending and first descending. So `ORDER BY temp DESC LIMIT 1` answers the Oslo fault,
-not the hottest reading. Add `WHERE temp IS NOT NULL` when you rank.
+A `NULL` in a `DOUBLE` column sorts last ascending and first descending. So `ORDER BY temp DESC LIMIT 1` answers the
+Oslo fault, not the hottest reading. Add `WHERE temp IS NOT NULL` when you rank.
 
 `ORDER BY ts DESC LIMIT 10` is the fast way to the newest rows: cdb reads the table newest first and sorts nothing.
 
@@ -593,8 +593,8 @@ distinct aggregate call to fill each differently, in the order the calls first a
 
 For an aggregate that answers a timestamp, such as `max(ts)`, a constant counts the aggregate's unit since 1970:
 microseconds, or nanoseconds for `TIMESTAMP_NS`. A fraction is truncated toward zero, so `FILL(1.5)` gives 1, as it
-does for `TIMESTAMP`. A value outside the type is clamped to its nearest valid instant, never to `NULL`. For a `LONG` aggregate a
-constant outside the type is refused.
+does for `TIMESTAMP`. A value outside the type is clamped to its nearest valid instant, never to `NULL`. For a `LONG`
+aggregate a constant outside the type is refused.
 
 Without `SAMPLE BY`, a function does the same job: `GROUP BY timestamp_floor('d', ts)`.
 
@@ -942,9 +942,9 @@ Each applies its whole list in one transaction. A name that is not a partition n
 A valid name is skipped and not counted when no partition of that name is in the state the statement needs: attached
 for `DETACH`, attached or detached in column files for `DETACH … TO PARQUET`, detached in either format for `ATTACH`
 and `DROP DETACHED`. A partition that does not exist is skipped the same way, and the statement does not fail.
-`TO PARQUET` follows `DETACH` only. What a detached partition means for writes, backups, open queries, TTL, row changes and
-column changes is in [cdb §7.2](cdb.md#72-remove-data-yourself).
-To query an archived file without attaching it, use [`read_parquet`](#134-read-files-read_parquet-and-read_csv).
+`TO PARQUET` follows `DETACH` only. What a detached partition means for writes, backups, open queries, TTL, row changes
+and column changes is in [cdb §7.2](cdb.md#72-remove-data-yourself). To query an archived file without attaching it, use
+[`read_parquet`](#134-read-files-read_parquet-and-read_csv).
 
 cdb has no `CREATE TABLE … AS SELECT`. Create the table, then fill it with `INSERT INTO … SELECT`.
 
@@ -1034,7 +1034,7 @@ cdb refuses the statement, and nothing changes, in these cases:
 | Refused | The message begins |
 |---|---|
 | a new row outside the range | `cannot replace rows by a row outside the range` |
-| a new row whose timestamp is `NULL` | `cannot replace rows by a row with a NULL timestamp` |
+| a new row whose timestamp is `NULL` | from a query `cannot replace rows by a row with a NULL timestamp`, in `VALUES` `cannot insert NULL designated timestamp` |
 | any other condition, such as one on another column | `cannot replace rows by this condition` |
 | a table without a designated timestamp | `cannot replace rows of a table without designated timestamp` |
 | a range that touches a detached partition | `refuse change of rows in detached partition` |
@@ -1074,7 +1074,8 @@ documents to a proven second run. Why it has this shape: [ADR 0029](adr/0029-cdb
 The same facts come as table functions, which you can filter, join and sort like any table:
 
 ```sql
-SELECT table_name, designatedTimestamp, partitionBy FROM tables();
+SELECT table_name, designatedTimestamp, partitionBy FROM tables()
+WHERE table_name IN ('cities', 'weather') ORDER BY table_name;
 ```
 
 ```text
@@ -1229,8 +1230,8 @@ no file is refused. As in a shell, `*` skips names that start with a dot. No oth
 | `LIST` of signed 64-bit whole numbers | `LONG[]` |
 
 A time without a zone is read as UTC. An absent value is `NULL`. cdb cannot read any other column: a nested one, a
-`LIST` of another type, a `MAP` or an `INT96`, for example. A query that does not name such a column runs; one that names it, or says
-`SELECT *`, is refused with the column's name. A file that cdb archived keeps cdb's own column types.
+`LIST` of another type, a `MAP` or an `INT96`, for example. A query that does not name such a column runs; one that
+names it, or says `SELECT *`, is refused with the column's name. A file that cdb archived keeps cdb's own column types.
 
 **A CSV file** follows RFC 4180. A comma ends a field and a line break ends a record. A field in double quotes can hold
 both, and a doubled quote for one quote. The text is UTF-8; a byte order mark at the start is skipped. An empty field
@@ -1251,7 +1252,8 @@ name that holds a space or a comma goes in double quotes.
 
 **Time.** The rows of a Parquet file that cdb archived keep their designated timestamp, so `SAMPLE BY` and `ASOF JOIN`
 work on them directly. So do the rows of a pattern when each file starts where the one before it ended. For any other
-file, sort in a subquery first: `ASOF JOIN (SELECT * FROM read_csv('cal.csv', 'ts TIMESTAMP, bias DOUBLE') ORDER BY ts) c`.
+file, sort in a subquery first:
+`ASOF JOIN (SELECT * FROM read_csv('cal.csv', 'ts TIMESTAMP, bias DOUBLE') ORDER BY ts) c`.
 
 **What it costs.** cdb reads only the columns the query uses, a part at a time, so a file can be larger than the
 memory. A Parquet file also stores the smallest and largest value of each part, called a row group, and cdb skips the
@@ -1268,7 +1270,8 @@ replaced or removed while a statement reads it ends the statement with an error 
 
 **Compared with QuestDB.** `read_parquet` has QuestDB's name and also reads from one folder that the server's
 configuration names. `read_csv` is cdb's own: QuestDB imports a CSV file with `COPY`, which cdb does not have. To
-import one here, write `INSERT INTO cities SELECT city, country, population FROM read_csv('cities.csv', 'population LONG')`.
+import one here, write
+`INSERT INTO cities SELECT city, country, population FROM read_csv('cities.csv', 'population LONG')`.
 
 Why files are read this way: [ADR 0024](adr/0024-cdb-external-files.md).
 
@@ -1303,8 +1306,9 @@ Describe succeeded. See [the PostgreSQL wire guide](cdb.md#33-the-postgresql-wir
 Each request takes one statement. The PostgreSQL wire splits a simple query on `;` first. The PostgreSQL wire also
 answers a few statements itself, before cdb's SQL sees them, so they work only there: `SELECT version()` answers
 `PostgreSQL 12.3, compiled by cdb <version>, 64-bit`, `SELECT current_schema()` answers `public`, and `SET`,
-`RESET`, `SHOW <setting>`, `BEGIN`, `COMMIT` and `ROLLBACK` are accepted for drivers. A refusal reads `cannot <do something> [name=value, …]`, and a parse error gives the
-position: `unexpected token [expected=end of statement, found=OFFSET, position=…]`.
+`RESET`, `SHOW <setting>`, `BEGIN`, `COMMIT` and `ROLLBACK` are accepted for drivers. A refusal reads
+`cannot <do something> [name=value, …]`, and a parse error gives the position:
+`unexpected token [expected=end of statement, found=OFFSET, position=…]`.
 
 ### 14.2 Grammar
 
@@ -1421,7 +1425,8 @@ Only one `DESIGNATED` or `TIMESTAMP(…)` clause and one `PARTITION BY` clause m
 In a lambda test, a word named before a `=>` around it is that element and any other name is a column of the row.
 Ordering takes no boolean or `NULL` literal. Write `not x.rpm >= 1700` or `!(x.rpm >= 1700)` to negate an ordering
 test. In PostgreSQL extended query mode, a comparison literal can
-be a bound parameter. `(NULL)` represents SQL NULL, which makes the comparison unknown. Bare `NULL` represents JSON null.
+be a bound parameter. `(NULL)` represents SQL NULL, which makes the comparison unknown. Bare `NULL` represents JSON
+null.
 
 A statement that parses can still be refused later: for an unknown table, column or function, or for a form in
 [section 14.7](#147-what-cdb-does-not-run).
@@ -1581,8 +1586,10 @@ An aggregate also answers for the JSON array of a single row, in a subquery over
 `count`, `min`, `max`, `first`, `last` with `OVER` ([section 9](#9-window-functions-compute-without-folding)).
 
 **Table functions**: `tables`, `show_tables`, `table_columns`, `show_columns`, `show_create_table`,
-`table_partitions`, `wal_tables`, `show_wal`, `wal_apply_stats`, `storage`, `long_sequence`, `json_each` ([section 13.1](#131-show-and-the-catalogue-functions)), `read_parquet`,
-`read_csv` ([section 13.4](#134-read-files-read_parquet-and-read_csv)). Their arguments are constants, but `json_each`'s.
+`table_partitions`, `wal_tables`, `show_wal`, `wal_apply_stats`, `storage`, `long_sequence`
+([section 13.1](#131-show-and-the-catalogue-functions)), `read_parquet`, `read_csv`
+([section 13.4](#134-read-files-read_parquet-and-read_csv)), `json_each`
+([JSON §2.3](json.md#23-turn-arrays-into-rows-and-rows-into-arrays)). Their arguments are constants, but `json_each`'s.
 PostgreSQL's `information_schema.columns` is read as a table (same section).
 
 ### 14.7 What cdb does not run
@@ -1592,7 +1599,7 @@ cdb refuses these with a clear error. Each has a way round.
 | Not in cdb | Write instead |
 |---|---|
 | `RIGHT JOIN`, `FULL JOIN`, `FROM a, b` | swap the tables and use `LEFT JOIN`; `CROSS JOIN` |
-| `LIMIT n OFFSET m` | `LIMIT m, m + n` |
+| `LIMIT n OFFSET m` | `LIMIT m, m + n`, with the sum worked out: `LIMIT 3 OFFSET 2` is `LIMIT 2, 5` |
 | a subquery over a table that answers one value, as in `WHERE temp > (SELECT avg(temp) …)` | join with the one-row subquery: `CROSS JOIN (SELECT avg(temp) AS a FROM weather)` |
 | a subquery over a table that names a column of the outer query | a join; over the row's own JSON, [`(SELECT … FROM json_each(doc))`](json.md#24-compute-over-the-array-of-each-row) |
 | `IN (SELECT …)` outside `WHERE`, or with several columns | a join |

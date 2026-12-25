@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="886" viewBox="0 0 1100 886" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>One logged commit passes between five threads</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="886" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · INTERNAL.STORE · THE HAND-OVERS</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">Commit 43, logged under a timed force, and a read that wants it</text>
+<text x="40" y="868" font-size="13" fill="#9AA0A6">cdb · docs/packages/store.md</text>
+<text x="40" y="116" font-size="13" fill="#9AA0A6" letter-spacing="2">THE WRITER</text>
+<text x="40" y="136" font-size="13" fill="#AEB6C1">the caller's thread</text>
+<line x1="134" y1="146" x2="134" y2="794" stroke="#3A3A3A" stroke-width="1"/>
+<text x="248" y="116" font-size="13" fill="#9AA0A6" letter-spacing="2">THE FORCER</text>
+<text x="248" y="136" font-size="13" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">cdb-log-force-&lt;root&gt;</text>
+<line x1="342" y1="146" x2="342" y2="794" stroke="#3A3A3A" stroke-width="1"/>
+<text x="456" y="116" font-size="13" fill="#9AA0A6" letter-spacing="2">THE APPLIER</text>
+<text x="456" y="136" font-size="13" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">cdb-applier-&lt;root&gt;</text>
+<line x1="550" y1="146" x2="550" y2="794" stroke="#3A3A3A" stroke-width="1"/>
+<text x="664" y="116" font-size="13" fill="#9AA0A6" letter-spacing="2">A READER</text>
+<text x="664" y="136" font-size="13" fill="#AEB6C1">the caller's thread</text>
+<line x1="758" y1="146" x2="758" y2="794" stroke="#3A3A3A" stroke-width="1"/>
+<text x="872" y="116" font-size="13" fill="#9AA0A6" letter-spacing="2">THE CHECKPOINTER</text>
+<text x="872" y="136" font-size="13" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">cdb-checkpointer-&lt;root&gt;</text>
+<line x1="966" y1="146" x2="966" y2="794" stroke="#3A3A3A" stroke-width="1"/>
+<rect x="40" y="156" width="188" height="58" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="52" y="179" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">Wal.write</text>
+<text x="52" y="200" font-size="13" fill="#9AA0A6">record 43, not forced</text>
+<rect x="40" y="164" width="5" height="18" rx="2" fill="#E7C55A"/>
+<rect x="40" y="230" width="188" height="58" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="52" y="253" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">LogForcer.dirty</text>
+<text x="52" y="274" font-size="13" fill="#9AA0A6">this log needs a force</text>
+<rect x="40" y="238" width="5" height="18" rx="2" fill="#E7C55A"/>
+<rect x="40" y="304" width="188" height="58" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="52" y="327" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">TableState.enqueue</text>
+<text x="52" y="348" font-size="13" fill="#9AA0A6">loggedTxn = 43</text>
+<rect x="40" y="312" width="5" height="18" rx="2" fill="#E7C55A"/>
+<rect x="40" y="334" width="5" height="18" rx="2" fill="#7FC28A"/>
+<rect x="40" y="378" width="188" height="58" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="52" y="401" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">Applier.committed</text>
+<text x="52" y="422" font-size="13" fill="#9AA0A6">table queued, thread woken</text>
+<rect x="40" y="386" width="5" height="18" rx="2" fill="#E7C55A"/>
+<rect x="40" y="452" width="188" height="36" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="52" y="475" font-size="13" fill="#E7C55A">commit() returns</text>
+<rect x="248" y="230" width="188" height="58" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="260" y="253" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">parks</text>
+<text x="260" y="274" font-size="13" fill="#9AA0A6">until the interval is over</text>
+<rect x="248" y="530" width="188" height="58" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="260" y="553" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">Wal.force</text>
+<text x="260" y="574" font-size="13" fill="#9AA0A6">covers record 43</text>
+<rect x="248" y="604" width="188" height="36" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="260" y="627" font-size="13" fill="#E7C55A">tickets up to 43 settled</text>
+<rect x="664" y="378" width="188" height="58" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="676" y="401" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">Store.reader</text>
+<text x="676" y="422" font-size="13" fill="#9AA0A6">applied 42, logged 43</text>
+<rect x="664" y="452" width="188" height="58" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="676" y="475" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">demand, wake</text>
+<text x="676" y="496" font-size="13" fill="#9AA0A6">then awaitApplied</text>
+<rect x="664" y="460" width="5" height="18" rx="2" fill="#7FC28A"/>
+<rect x="456" y="478" width="188" height="58" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="468" y="501" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">applyLock.tryLock</text>
+<text x="468" y="522" font-size="13" fill="#9AA0A6">busy: again in 10 ms</text>
+<rect x="456" y="486" width="5" height="18" rx="2" fill="#6FAEE8"/>
+<rect x="456" y="552" width="188" height="58" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="468" y="575" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">DefaultWriter</text>
+<text x="468" y="596" font-size="13" fill="#9AA0A6">writes the column files</text>
+<rect x="456" y="560" width="5" height="18" rx="2" fill="#6FAEE8"/>
+<rect x="456" y="626" width="188" height="58" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="468" y="649" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">TableState.publish</text>
+<text x="468" y="670" font-size="13" fill="#9AA0A6">appliedTxn = 43</text>
+<rect x="456" y="634" width="5" height="18" rx="2" fill="#6FAEE8"/>
+<rect x="456" y="656" width="5" height="18" rx="2" fill="#7FC28A"/>
+<rect x="456" y="700" width="188" height="58" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="468" y="723" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">Checkpointer.hand</text>
+<text x="468" y="744" font-size="13" fill="#9AA0A6">when one is due</text>
+<rect x="456" y="708" width="5" height="18" rx="2" fill="#6FAEE8"/>
+<rect x="664" y="626" width="188" height="58" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="676" y="649" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">TableState.acquire</text>
+<text x="676" y="670" font-size="13" fill="#9AA0A6">the snapshot of 43</text>
+<rect x="664" y="634" width="5" height="18" rx="2" fill="#7FC28A"/>
+<rect x="872" y="660" width="188" height="58" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="884" y="683" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">tryApplyLock</text>
+<text x="884" y="704" font-size="13" fill="#9AA0A6">waits up to 100 ms</text>
+<rect x="872" y="668" width="5" height="18" rx="2" fill="#6FAEE8"/>
+<rect x="872" y="734" width="188" height="58" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="884" y="757" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">Checkpoint.run</text>
+<text x="884" y="778" font-size="13" fill="#9AA0A6">_txn names 43, log cut</text>
+<rect x="872" y="742" width="5" height="18" rx="2" fill="#6FAEE8"/>
+<polyline points="228,259 246,259" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="228,407 445,407 445,500 454,500" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="342,288 342,528" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)" stroke-dasharray="5 4"/>
+<polyline points="664,481 654,481 654,507 646,507" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="644,655 662,655" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="644,729 860,729 860,689 870,689" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="40" y="828" font-size="13" fill="#9AA0A6" letter-spacing="2">HELD DURING THE STEP</text>
+<rect x="250" y="816" width="14" height="14" rx="3" fill="#E7C55A"/>
+<text x="271" y="828" font-size="13" fill="#9AA0A6">the writer's lease</text>
+<rect x="420" y="816" width="14" height="14" rx="3" fill="#6FAEE8"/>
+<text x="441" y="828" font-size="13" fill="#9AA0A6">applyLock</text>
+<rect x="540" y="816" width="14" height="14" rx="3" fill="#7FC28A"/>
+<text x="561" y="828" font-size="13" fill="#9AA0A6">the state lock, for the moment of the change</text>
+</svg>

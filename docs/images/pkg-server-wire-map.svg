@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="680" viewBox="0 0 1100 680" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>The fourteen classes in three groups: what reads a request, what writes an answer, and what bounds and counts them</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="680" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · SERVER.WIRE</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">What comes in, what goes out, and what bounds and counts both</text>
+<text x="40" y="662" font-size="13" fill="#9AA0A6">cdb · docs/packages/server-wire.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">A STATEMENT COMES IN</text>
+<text x="410" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">AN ANSWER GOES OUT</text>
+<text x="800" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">BOUNDS AND COUNTS</text>
+<rect x="40" y="134" width="280" height="72" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">QueryBody</text>
+<text x="56" y="184" font-size="13" fill="#9AA0A6">the body of /query and /arrow</text>
+<rect x="40" y="246" width="280" height="92" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="272" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">PgSql</text>
+<text x="56" y="296" font-size="13" fill="#9AA0A6">splits statements, puts values in for $n,</text>
+<text x="56" y="316" font-size="13" fill="#9AA0A6">finds a position back</text>
+<rect x="40" y="378" width="280" height="72" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="404" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Access</text>
+<text x="56" y="428" font-size="13" fill="#9AA0A6">may a read-only client run it?</text>
+<rect x="40" y="490" width="135" height="72" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="516" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Role</text>
+<text x="56" y="540" font-size="13" fill="#9AA0A6">none, read, all</text>
+<rect x="185" y="490" width="135" height="72" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="201" y="516" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">ReadLag</text>
+<text x="201" y="540" font-size="13" fill="#9AA0A6">max_lag_ms</text>
+<polyline points="180,206 180,242" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="192" y="230" font-size="13" fill="#9AA0A6">{"sql", "params"}</text>
+<rect x="410" y="134" width="300" height="72" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="426" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Rows</text>
+<text x="426" y="184" font-size="13" fill="#9AA0A6">one page of an answer, as writers see it</text>
+<rect x="410" y="246" width="140" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="426" y="272" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">JsonWriter</text>
+<text x="426" y="296" font-size="13" fill="#9AA0A6">/exec, /query:</text>
+<text x="426" y="316" font-size="13" fill="#9AA0A6">text, 8 Ki chars</text>
+<rect x="570" y="246" width="140" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="586" y="272" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">ArrowWriter</text>
+<text x="586" y="296" font-size="13" fill="#9AA0A6">/arrow: bytes,</text>
+<text x="586" y="316" font-size="13" fill="#9AA0A6">column by column</text>
+<polyline points="480,246 480,210" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="640,246 640,210" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="520" y="232" font-size="13" fill="#9AA0A6">read</text>
+<rect x="570" y="378" width="140" height="72" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="586" y="404" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">FlatBuffer</text>
+<text x="586" y="428" font-size="13" fill="#9AA0A6">its metadata</text>
+<polyline points="640,338 640,374" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="410" y="490" width="140" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="426" y="516" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">PgOutput</text>
+<text x="426" y="540" font-size="13" fill="#9AA0A6">messages, sent</text>
+<text x="426" y="560" font-size="13" fill="#9AA0A6">at 64 KiB</text>
+<rect x="570" y="490" width="140" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="586" y="516" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">PgTypes</text>
+<text x="586" y="540" font-size="13" fill="#9AA0A6">a value's bytes,</text>
+<text x="586" y="560" font-size="13" fill="#9AA0A6">a parameter's text</text>
+<polyline points="570,536 554,536" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="410" y="604" font-size="13" fill="#9AA0A6">PgSession writes its rows through these two</text>
+<rect x="800" y="134" width="260" height="92" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="816" y="160" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">Limits</text>
+<text x="816" y="184" font-size="13" fill="#9AA0A6">every bound of the two servers,</text>
+<text x="816" y="204" font-size="13" fill="#9AA0A6">and a statement's deadline</text>
+<rect x="800" y="256" width="260" height="92" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="816" y="282" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">Metrics</text>
+<text x="816" y="306" font-size="13" fill="#9AA0A6">counts requests and statements,</text>
+<text x="816" y="326" font-size="13" fill="#9AA0A6">writes the text of /metrics</text>
+<rect x="800" y="378" width="260" height="92" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="816" y="404" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">ResponseBound</text>
+<text x="816" y="428" font-size="13" fill="#9AA0A6">how long a client may keep a thread</text>
+<text x="816" y="448" font-size="13" fill="#9AA0A6">that writes to it (HTTP only)</text>
+<text x="800" y="516" font-size="13" fill="#9AA0A6">Outside this package, only CdbServer</text>
+<text x="800" y="536" font-size="13" fill="#9AA0A6">calls QueryBody, Rows, the two writers</text>
+<text x="800" y="556" font-size="13" fill="#9AA0A6">and ResponseBound, and only PgServer</text>
+<text x="800" y="576" font-size="13" fill="#9AA0A6">and PgSession call PgOutput. Inside it,</text>
+<text x="800" y="596" font-size="13" fill="#9AA0A6">PgTypes uses JsonWriter and PgOutput. It</text>
+<text x="800" y="616" font-size="13" fill="#9AA0A6">reads timestamps for server.ingest as well.</text>
+</svg>

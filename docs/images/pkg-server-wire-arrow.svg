@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="730" viewBox="0 0 1100 730" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>An Arrow stream is a schema message, record batches and an end mark; a batch&#x27;s body holds each column&#x27;s validity, offsets and values, padded to eight bytes</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="730" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · SERVER.WIRE · THE ARROW STREAM</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">Messages of metadata and body, and a mark at the end</text>
+<text x="40" y="712" font-size="13" fill="#9AA0A6">cdb · docs/packages/server-wire.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">THE STREAM</text>
+<rect x="40" y="134" width="180" height="44" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="130.0" y="161" font-size="14" fill="#E7C55A" text-anchor="middle">schema</text>
+<rect x="230" y="134" width="240" height="44" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="350.0" y="161" font-size="14" fill="#E7C55A" text-anchor="middle">record batch</text>
+<rect x="480" y="134" width="240" height="44" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="600.0" y="161" font-size="14" fill="#E7C55A" text-anchor="middle">record batch</text>
+<rect x="730" y="134" width="90" height="44" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="775.0" y="161" font-size="14" fill="#9AA0A6" text-anchor="middle">…</text>
+<rect x="830" y="134" width="230" height="44" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="945" y="161" font-size="13" fill="#7FC28A" text-anchor="middle" font-family="Menlo, Consolas, monospace">FFFFFFFF 00000000</text>
+<text x="830" y="200" font-size="13" fill="#9AA0A6">the end mark: without it, a cut</text>
+<text x="40" y="240" font-size="13" fill="#9AA0A6" letter-spacing="2">ONE RECORD BATCH</text>
+<polyline points="350,178 350,252" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="256" width="150" height="58" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="115.0" y="280" font-size="13" fill="#AEB6C1" text-anchor="middle" font-family="Menlo, Consolas, monospace">FFFFFFFF</text>
+<text x="115.0" y="302" font-size="13" fill="#9AA0A6" text-anchor="middle">4 bytes</text>
+<rect x="196" y="256" width="150" height="58" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="271.0" y="280" font-size="13" fill="#AEB6C1" text-anchor="middle" font-family="Menlo, Consolas, monospace">metadata length</text>
+<text x="271.0" y="302" font-size="13" fill="#9AA0A6" text-anchor="middle">4 bytes</text>
+<rect x="352" y="256" width="330" height="58" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="517.0" y="280" font-size="13" fill="#6FAEE8" text-anchor="middle" font-family="Menlo, Consolas, monospace">metadata</text>
+<text x="517.0" y="302" font-size="13" fill="#9AA0A6" text-anchor="middle">FlatBuffer, a multiple of 8</text>
+<rect x="688" y="256" width="372" height="58" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="874.0" y="280" font-size="13" fill="#E7C55A" text-anchor="middle" font-family="Menlo, Consolas, monospace">body</text>
+<text x="874.0" y="302" font-size="13" fill="#9AA0A6" text-anchor="middle">64 bytes here</text>
+<polyline points="874,314 874,350" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="352" y="336" font-size="13" fill="#9AA0A6">how many rows and NULLs, and where each buffer</text>
+<text x="352" y="356" font-size="13" fill="#9AA0A6">begins in the body and how long it is</text>
+<text x="40" y="386" font-size="13" fill="#9AA0A6" letter-spacing="2">THE BODY OF THREE ROWS: city TEXT = oslo, NULL, berlin; speed DOUBLE = 7.25, 3.5, 2.0</text>
+<rect x="40" y="402" width="122" height="60" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="101.0" y="427" font-size="13" fill="#6FAEE8" text-anchor="middle">city validity</text>
+<text x="101.0" y="449" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">05</text>
+<text x="101.0" y="482" font-size="13" fill="#9AA0A6" text-anchor="middle">8 bytes</text>
+<rect x="169" y="402" width="246" height="60" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="292.0" y="427" font-size="13" fill="#6FAEE8" text-anchor="middle">city offsets</text>
+<text x="292.0" y="449" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">0  4  4  10</text>
+<text x="292.0" y="482" font-size="13" fill="#9AA0A6" text-anchor="middle">16 bytes</text>
+<rect x="422" y="402" width="246" height="60" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="545.0" y="427" font-size="13" fill="#6FAEE8" text-anchor="middle">city data</text>
+<text x="545.0" y="449" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">osloberlin</text>
+<text x="545.0" y="482" font-size="13" fill="#9AA0A6" text-anchor="middle">16 bytes</text>
+<rect x="675" y="402" width="370" height="60" rx="8" fill="#1E1E1E" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="860.0" y="427" font-size="13" fill="#7FC28A" text-anchor="middle">speed data</text>
+<text x="860.0" y="449" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">7.25  3.5  2.0</text>
+<text x="860.0" y="482" font-size="13" fill="#9AA0A6" text-anchor="middle">24 bytes</text>
+<text x="40" y="516" font-size="13" fill="#9AA0A6">05 is the bits 101: rows 0 and 2 have a value.</text>
+<text x="40" y="536" font-size="13" fill="#9AA0A6">oslo is bytes 0 to 4, the NULL is 4 to 4, berlin is 4 to 10. Its 10 bytes are padded to 16.</text>
+<text x="40" y="556" font-size="13" fill="#9AA0A6">speed has no NULL in this batch, so its validity takes no byte at all.</text>
+<rect x="40" y="584" width="500" height="92" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="610" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">batch(rows, from)</text>
+<text x="56" y="634" font-size="13" fill="#9AA0A6">writes rows until the buffers hold 1 MiB, answers the next row;</text>
+<text x="56" y="654" font-size="13" fill="#9AA0A6">the caller goes on from there, so a page may be many batches</text>
+<rect x="560" y="584" width="500" height="92" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="576" y="610" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">FlatBuffer</text>
+<text x="576" y="634" font-size="13" fill="#9AA0A6">built from its last byte to its first, as a table points</text>
+<text x="576" y="654" font-size="13" fill="#9AA0A6">forward to parts that must be written before it</text>
+</svg>

@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="640" viewBox="0 0 1100 640" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>Three requests write the same table: the first commits its own body, the second commits its own and the third&#x27;s together, and the third only waits</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="640" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · SERVER.INGEST · GROUP COMMIT</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">While one commit runs, the next group forms</text>
+<text x="40" y="622" font-size="13" fill="#9AA0A6">cdb · docs/packages/server-ingest.md</text>
+<text x="40" y="112" font-size="13" fill="#9AA0A6">Three requests write to the table wind. No thread is kept for commits: a request that waits does them.</text>
+<text x="40" y="182" font-size="14" fill="#E8E8E8">request A</text>
+<text x="40" y="202" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">cdb-http-41</text>
+<text x="40" y="286" font-size="14" fill="#E8E8E8">request B</text>
+<text x="40" y="306" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">cdb-http-42</text>
+<text x="40" y="390" font-size="14" fill="#E8E8E8">request C</text>
+<text x="40" y="410" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">cdb-http-43</text>
+<rect x="150" y="154" width="80" height="60" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="190" y="189" font-size="13" fill="#9AA0A6" text-anchor="middle">parse</text>
+<rect x="236" y="154" width="264" height="60" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="252" y="180" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">commitGroup: A alone</text>
+<text x="252" y="202" font-size="13" fill="#9AA0A6">replay, flush</text>
+<rect x="506" y="154" width="90" height="60" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="551" y="189" font-size="13" fill="#7FC28A" text-anchor="middle" font-family="Menlo, Consolas, monospace">204</text>
+<rect x="240" y="258" width="80" height="60" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="280" y="293" font-size="13" fill="#9AA0A6" text-anchor="middle">parse</text>
+<rect x="326" y="258" width="174" height="60" rx="8" fill="#161616" stroke="#3A3A3A" stroke-width="1.2" stroke-dasharray="5 4"/>
+<text x="342" y="293" font-size="13" fill="#9AA0A6">waits: committing</text>
+<rect x="506" y="258" width="294" height="60" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="522" y="284" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">commitGroup: B and C</text>
+<text x="522" y="306" font-size="13" fill="#9AA0A6">one appender, one flush for both</text>
+<rect x="806" y="258" width="90" height="60" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="851" y="293" font-size="13" fill="#7FC28A" text-anchor="middle" font-family="Menlo, Consolas, monospace">204</text>
+<rect x="330" y="362" width="80" height="60" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="370" y="397" font-size="13" fill="#9AA0A6" text-anchor="middle">parse</text>
+<rect x="416" y="362" width="384" height="60" rx="8" fill="#161616" stroke="#3A3A3A" stroke-width="1.2" stroke-dasharray="5 4"/>
+<text x="432" y="388" font-size="13" fill="#9AA0A6">waits; B took its batch,</text>
+<text x="432" y="408" font-size="13" fill="#9AA0A6">so C may no longer give up</text>
+<rect x="806" y="362" width="90" height="60" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="851" y="397" font-size="13" fill="#7FC28A" text-anchor="middle" font-family="Menlo, Consolas, monospace">204</text>
+<polyline points="503,214 503,254" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="516" y="240" font-size="13" fill="#9AA0A6">signalAll: B finds no committer</text>
+<polyline points="803,318 803,358" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="816" y="345" font-size="13" fill="#9AA0A6">signalAll: C is done</text>
+<polyline points="150,446 1060,446" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="1060" y="466" font-size="13" fill="#9AA0A6" text-anchor="end">time</text>
+<rect x="40" y="484" width="330" height="104" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="510" font-size="14" fill="#E7C55A">a group</text>
+<text x="56" y="534" font-size="13" fill="#9AA0A6">what is queued, in the order it came,</text>
+<text x="56" y="554" font-size="13" fill="#9AA0A6">up to 100,000 rows; a larger body</text>
+<text x="56" y="574" font-size="13" fill="#9AA0A6">commits alone</text>
+<rect x="385" y="484" width="330" height="104" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="401" y="510" font-size="14" fill="#E8E8E8">a wait</text>
+<text x="401" y="534" font-size="13" fill="#9AA0A6">a batch no committer took is refused</text>
+<text x="401" y="554" font-size="13" fill="#9AA0A6">after 30 seconds; a taken batch is</text>
+<text x="401" y="574" font-size="13" fill="#9AA0A6">waited for to its end</text>
+<rect x="730" y="484" width="330" height="104" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="746" y="510" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">durable=true</text>
+<text x="746" y="534" font-size="13" fill="#9AA0A6">after the commit, off the queue: each</text>
+<text x="746" y="554" font-size="13" fill="#9AA0A6">such request waits for the log's</text>
+<text x="746" y="574" font-size="13" fill="#9AA0A6">force, 10 seconds at most</text>
+</svg>

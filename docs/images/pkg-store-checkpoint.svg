@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="640" viewBox="0 0 1100 640" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>The order of a checkpoint&#x27;s forces and what a power cut leaves</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="640" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · INTERNAL.STORE · A CHECKPOINT</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">Everything _txn will name is on disk before _txn names it</text>
+<text x="40" y="622" font-size="13" fill="#9AA0A6">cdb · docs/packages/store.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">CHECKPOINT.RUN, UNDER APPLYLOCK</text>
+<rect x="40" y="132" width="117" height="104" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="50" y="155" font-size="13" fill="#E7C55A">1</text>
+<text x="50" y="178" font-size="13" fill="#E8E8E8">column files</text>
+<text x="50" y="200" font-size="13" fill="#9AA0A6">folders written</text>
+<text x="50" y="219" font-size="13" fill="#9AA0A6">since the last</text>
+<polyline points="157,184 168,184" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="169" y="132" width="117" height="104" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="179" y="155" font-size="13" fill="#E7C55A">2</text>
+<text x="179" y="178" font-size="13" fill="#E8E8E8">folder entries</text>
+<text x="179" y="200" font-size="13" fill="#9AA0A6">folders created</text>
+<text x="179" y="219" font-size="13" fill="#9AA0A6">since the last</text>
+<polyline points="286,184 297,184" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="298" y="132" width="117" height="104" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="308" y="155" font-size="13" fill="#E7C55A">3</text>
+<text x="308" y="178" font-size="13" fill="#E8E8E8">dictionaries</text>
+<text x="308" y="200" font-size="13" fill="#9AA0A6">the .sym files</text>
+<text x="308" y="219" font-size="13" fill="#9AA0A6">of SYMBOLs</text>
+<polyline points="415,184 426,184" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="427" y="132" width="117" height="104" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="437" y="155" font-size="13" fill="#E7C55A">4</text>
+<text x="437" y="178" font-size="13" fill="#E8E8E8">_meta</text>
+<text x="437" y="200" font-size="13" fill="#9AA0A6">if the definition</text>
+<text x="437" y="219" font-size="13" fill="#9AA0A6">changed</text>
+<polyline points="544,184 555,184" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="556" y="132" width="117" height="104" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="566" y="155" font-size="13" fill="#E7C55A">5</text>
+<text x="566" y="178" font-size="13" fill="#E8E8E8">table folder</text>
+<text x="566" y="200" font-size="13" fill="#9AA0A6">if it has new</text>
+<text x="566" y="219" font-size="13" fill="#9AA0A6">entries</text>
+<polyline points="673,184 684,184" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="685" y="132" width="117" height="104" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="695" y="155" font-size="13" fill="#E7C55A">6</text>
+<text x="695" y="178" font-size="13" fill="#E8E8E8">_txn moved</text>
+<text x="695" y="200" font-size="13" fill="#9AA0A6">a rename: the</text>
+<text x="695" y="219" font-size="13" fill="#9AA0A6">snapshot's list</text>
+<polyline points="802,184 813,184" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="814" y="132" width="117" height="104" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="824" y="155" font-size="13" fill="#E7C55A">7</text>
+<text x="824" y="178" font-size="13" fill="#E8E8E8">folder forced</text>
+<text x="824" y="200" font-size="13" fill="#9AA0A6">the rename</text>
+<text x="824" y="219" font-size="13" fill="#9AA0A6">survives a cut</text>
+<polyline points="931,184 942,184" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="943" y="132" width="117" height="104" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="953" y="155" font-size="13" fill="#E7C55A">8</text>
+<text x="953" y="178" font-size="13" fill="#E8E8E8">log cut</text>
+<text x="953" y="200" font-size="13" fill="#9AA0A6">to its header, if</text>
+<text x="953" y="219" font-size="13" fill="#9AA0A6">no newer record</text>
+<rect x="40" y="292" width="633" height="176" rx="8" fill="#1A222B" stroke="#6FAEE8" stroke-width="1.2"/>
+<rect x="685" y="292" width="117" height="176" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<rect x="814" y="292" width="246" height="176" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<polyline points="614,290 614,240" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="743,290 743,240" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="937,290 937,240" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="40" y="274" font-size="13" fill="#9AA0A6" letter-spacing="2">IF THE POWER GOES HERE, THE NEXT OPEN FINDS</text>
+<text x="56" y="320" font-size="15" fill="#6FAEE8">The old _txn</text>
+<text x="56" y="346" font-size="13" fill="#E8E8E8">It names the old folders, and they are still there: none goes until step 7 has held.</text>
+<text x="56" y="370" font-size="13" fill="#E8E8E8">Folders it does not name are deleted. Bytes past its row counts are cut.</text>
+<text x="56" y="394" font-size="13" fill="#E8E8E8">The log is whole, so its records are replayed.</text>
+<text x="56" y="424" font-size="13" fill="#9AA0A6">A direct commit has no record. It was not answered, and it leaves no trace.</text>
+<text x="697" y="320" font-size="15" fill="#E7C55A">Either _txn</text>
+<text x="697" y="346" font-size="13" fill="#E8E8E8">The rename is</text>
+<text x="697" y="366" font-size="13" fill="#E8E8E8">there, or lost.</text>
+<text x="697" y="390" font-size="13" fill="#E8E8E8">The folders of</text>
+<text x="697" y="410" font-size="13" fill="#E8E8E8">both are kept.</text>
+<text x="830" y="320" font-size="15" fill="#7FC28A">The new _txn</text>
+<text x="830" y="346" font-size="13" fill="#E8E8E8">Records up to its number are</text>
+<text x="830" y="366" font-size="13" fill="#E8E8E8">skipped in the replay, so a log</text>
+<text x="830" y="386" font-size="13" fill="#E8E8E8">not yet cut does no harm.</text>
+<text x="830" y="416" font-size="13" fill="#9AA0A6">Folders only the old one</text>
+<text x="830" y="436" font-size="13" fill="#9AA0A6">named may go now.</text>
+<text x="40" y="506" font-size="13" fill="#9AA0A6" letter-spacing="2">IF A STEP FAILS WITH NO POWER CUT</text>
+<rect x="40" y="520" width="1020" height="62" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="56" y="545" font-size="13" fill="#E8E8E8">A failed disk operation in steps 1 to 7 poisons the table: it refuses more commits until the store is opened again.</text>
+<text x="56" y="567" font-size="13" fill="#9AA0A6">A failure in step 8 is only logged. The next checkpoint cuts the log.</text>
+</svg>

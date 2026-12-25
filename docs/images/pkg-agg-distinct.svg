@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="560" viewBox="0 0 1100 560" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>count_distinct keeps one table of (group, value) pairs; a merge follows one chain</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="560" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · AGG · DISTINCT VALUES</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">One table for every group&#x27;s distinct values</text>
+<text x="40" y="542" font-size="13" fill="#9AA0A6">cdb · docs/packages/agg.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">ROWS</text>
+<text x="330" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">64 SLOTS, FOUR TAKEN</text>
+<text x="790" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">COUNTS[]</text>
+<text x="56" y="146" font-size="13" fill="#9AA0A6">group</text>
+<text x="126" y="146" font-size="13" fill="#9AA0A6">size</text>
+<rect x="40" y="156" width="210" height="34" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="72" y="178" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">0</text>
+<text x="126" y="178" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">500</text>
+<text x="180" y="178" font-size="13" fill="#7FC28A">new</text>
+<rect x="40" y="198" width="210" height="34" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="72" y="220" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">1</text>
+<text x="126" y="220" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">500</text>
+<text x="180" y="220" font-size="13" fill="#7FC28A">new</text>
+<rect x="40" y="240" width="210" height="34" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="72" y="262" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">0</text>
+<text x="126" y="262" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">700</text>
+<text x="180" y="262" font-size="13" fill="#7FC28A">new</text>
+<rect x="40" y="282" width="210" height="34" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="72" y="304" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">0</text>
+<text x="126" y="304" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">500</text>
+<text x="180" y="304" font-size="13" fill="#9AA0A6">seen</text>
+<rect x="40" y="324" width="210" height="34" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="72" y="346" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">1</text>
+<text x="126" y="346" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">900</text>
+<text x="180" y="346" font-size="13" fill="#7FC28A">new</text>
+<polyline points="250,235 326,235" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="262" y="225" font-size="13" fill="#9AA0A6">hash</text>
+<text x="346" y="146" font-size="13" fill="#9AA0A6">slot</text>
+<text x="426" y="146" font-size="13" fill="#9AA0A6">groups[]</text>
+<text x="526" y="146" font-size="13" fill="#9AA0A6">keys[]</text>
+<rect x="330" y="156" width="330" height="38" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="346" y="180" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">8</text>
+<text x="446" y="180" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">0</text>
+<text x="526" y="180" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">500</text>
+<rect x="330" y="208" width="330" height="38" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="346" y="232" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">15</text>
+<text x="446" y="232" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">1</text>
+<text x="526" y="232" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">500</text>
+<rect x="330" y="260" width="330" height="38" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="346" y="284" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">22</text>
+<text x="446" y="284" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">1</text>
+<text x="526" y="284" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">900</text>
+<rect x="330" y="312" width="330" height="38" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="346" y="336" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">43</text>
+<text x="446" y="336" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">0</text>
+<text x="526" y="336" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">700</text>
+<text x="330" y="380" font-size="13" fill="#9AA0A6">Every other slot has group -1: empty.</text>
+<rect x="790" y="156" width="270" height="34" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="806" y="178" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">group 0: 2</text>
+<rect x="790" y="198" width="270" height="34" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="806" y="220" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">group 1: 2</text>
+<text x="790" y="262" font-size="13" fill="#E8E8E8">A new pair adds one here,</text>
+<text x="790" y="284" font-size="13" fill="#E8E8E8">so write only reads a number.</text>
+<polyline points="660,331 700,331 700,175 664,175" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)" stroke-dasharray="5 4"/>
+<text x="710" y="258" font-size="13" fill="#9AA0A6">chain</text>
+<text x="790" y="324" font-size="13" fill="#9AA0A6">Merging group 0 follows its chain,</text>
+<text x="790" y="346" font-size="13" fill="#9AA0A6">slot 43 then slot 8 (dashed), and</text>
+<text x="790" y="368" font-size="13" fill="#9AA0A6">inserts each value there.</text>
+<rect x="40" y="420" width="1020" height="72" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="56" y="448" font-size="13" fill="#E8E8E8">The table grows past half full: the 33rd pair in 64 slots makes it 128.</text>
+<text x="56" y="474" font-size="13" fill="#9AA0A6">The chains are built when a merge first reads the table and dropped when it gains a pair. NULLs are never inserted.</text>
+</svg>

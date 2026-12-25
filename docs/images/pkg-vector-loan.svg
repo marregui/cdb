@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="560" viewBox="0 0 1100 560" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>A lent page is refilled in place; under assertions it is poisoned and a new one is lent</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="560" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · VECTOR · A LOAN</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">next() gives a page away, borrow() lends one</text>
+<text x="40" y="542" font-size="13" fill="#9AA0A6">cdb · docs/packages/vector.md</text>
+<text x="40" y="122" font-size="13" fill="#9AA0A6" letter-spacing="2">NEXT(): THE CALLER OWNS IT</text>
+<text x="40" y="252" font-size="13" fill="#9AA0A6" letter-spacing="2">BORROW(): THE CURSOR KEEPS IT</text>
+<text x="40" y="382" font-size="13" fill="#9AA0A6" letter-spacing="2">BORROW() UNDER -EA: A TEST SEES A PAGE KEPT TOO LONG</text>
+<rect x="40" y="138" width="300" height="76" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="56" y="166" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">page A, rows 0 to 1,023</text>
+<text x="56" y="192" font-size="13" fill="#E8E8E8">stays valid</text>
+<polyline points="340,176 396,176" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="400" y="138" width="300" height="76" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="416" y="166" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">page B, rows 1,024 to 2,047</text>
+<text x="416" y="192" font-size="13" fill="#E8E8E8">stays valid</text>
+<polyline points="700,176 756,176" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="760" y="138" width="300" height="76" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="776" y="166" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">page C, rows 2,048 to 3,071</text>
+<text x="776" y="192" font-size="13" fill="#E8E8E8">stays valid</text>
+<rect x="40" y="268" width="300" height="76" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="56" y="296" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">page A, rows 0 to 1,023</text>
+<text x="56" y="322" font-size="13" fill="#E8E8E8">overwritten by the next call</text>
+<polyline points="340,306 396,306" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="400" y="268" width="300" height="76" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="416" y="296" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">page A, rows 1,024 to 2,047</text>
+<text x="416" y="322" font-size="13" fill="#E8E8E8">overwritten by the next call</text>
+<polyline points="700,306 756,306" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="760" y="268" width="300" height="76" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="776" y="296" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">page A, rows 2,048 to 3,071</text>
+<text x="776" y="322" font-size="13" fill="#E8E8E8">valid until the next call</text>
+<rect x="40" y="398" width="300" height="76" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="56" y="426" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">page A, rows 0 to 1,023</text>
+<text x="56" y="452" font-size="13" fill="#E8E8E8">poisoned by the next call</text>
+<polyline points="340,436 396,436" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="400" y="398" width="300" height="76" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="416" y="426" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">page B, rows 1,024 to 2,047</text>
+<text x="416" y="452" font-size="13" fill="#E8E8E8">poisoned by the next call</text>
+<polyline points="700,436 756,436" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="760" y="398" width="300" height="76" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="776" y="426" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">page C, rows 2,048 to 3,071</text>
+<text x="776" y="452" font-size="13" fill="#E8E8E8">valid until the next call</text>
+<text x="40" y="498" font-size="13" fill="#9AA0A6">Poison: a LONG near its minimum, an odd NaN, a SYMBOL key past any dictionary, a BOOLEAN true, an empty text or array. A page kept too long reads wrong at once.</text>
+<rect x="700" y="528" width="14" height="14" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="722" y="540" font-size="13" fill="#9AA0A6">still readable</text>
+<rect x="850" y="528" width="14" height="14" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="872" y="540" font-size="13" fill="#9AA0A6">gone at the next call</text>
+</svg>

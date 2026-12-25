@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="720" viewBox="0 0 1100 720" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>A PostgreSQL connection starts with length-only packets, may switch to TLS, gives its secret, and then alternates between ready and skipping</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="720" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · CDB.SERVER · ONE POSTGRESQL SESSION</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">Start-up once, then a loop that an error sends to Sync</text>
+<text x="40" y="702" font-size="13" fill="#9AA0A6">cdb · docs/packages/server.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">START-UP: PgSession.startup, AT MOST 10 SECONDS IN ALL</text>
+<rect x="40" y="134" width="230" height="92" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="56" y="160" font-size="14" fill="#AEB6C1">first packet</text>
+<text x="56" y="184" font-size="13" fill="#9AA0A6">a length and a code,</text>
+<text x="56" y="204" font-size="13" fill="#9AA0A6">no type byte</text>
+<rect x="330" y="134" width="230" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="346" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">SSLRequest</text>
+<text x="346" y="184" font-size="13" fill="#9AA0A6">answer S, then TLS;</text>
+<text x="346" y="204" font-size="13" fill="#9AA0A6">answer N when no TLS</text>
+<rect x="620" y="134" width="200" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="636" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">StartupMessage</text>
+<text x="636" y="184" font-size="13" fill="#9AA0A6">protocol 3.0</text>
+<rect x="870" y="134" width="190" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="886" y="160" font-size="14" fill="#E7C55A">password</text>
+<text x="886" y="184" font-size="13" fill="#9AA0A6">asked in clear text</text>
+<text x="886" y="204" font-size="13" fill="#9AA0A6">when secrets exist</text>
+<polyline points="270,180 326,180" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="560,180 616,180" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="820,180 866,180" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="445,226 445,246 155,246 155,230" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="170" y="266" font-size="13" fill="#9AA0A6">after either answer the client sends its next first packet</text>
+<rect x="620" y="256" width="200" height="72" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="636" y="282" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">CancelRequest</text>
+<text x="636" y="306" font-size="13" fill="#9AA0A6">cancels, then ends</text>
+<text x="40" y="306" font-size="13" fill="#9AA0A6">Any of the three requests may be the first packet, so a client</text>
+<text x="40" y="326" font-size="13" fill="#9AA0A6">without TLS starts at StartupMessage.</text>
+<polyline points="560,210 590,210 590,292 616,292" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="870" y="256" width="190" height="72" rx="8" fill="#1E1E1E" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="886" y="282" font-size="14" fill="#7FC28A" font-family="Menlo, Consolas, monospace">greet()</text>
+<text x="886" y="306" font-size="13" fill="#9AA0A6">parameters, cancel key</text>
+<polyline points="965,226 965,252" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="40" y="370" font-size="13" fill="#9AA0A6" letter-spacing="2">MESSAGES: PgSession.run</text>
+<rect x="420" y="390" width="260" height="116" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="436" y="416" font-size="14" fill="#7FC28A">ready</text>
+<text x="436" y="440" font-size="13" fill="#9AA0A6">reads one message, does it,</text>
+<text x="436" y="460" font-size="13" fill="#9AA0A6">answers it; sends Z after a</text>
+<text x="436" y="480" font-size="13" fill="#9AA0A6">Query or a Sync</text>
+<polyline points="965,328 965,448 684,448" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="760" y="438" font-size="13" fill="#9AA0A6">ReadyForQuery, status I</text>
+<rect x="40" y="390" width="260" height="116" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="416" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">Query (Q)</text>
+<text x="56" y="440" font-size="13" fill="#9AA0A6">statements one after another;</text>
+<text x="56" y="460" font-size="13" fill="#9AA0A6">the first error stops the rest,</text>
+<text x="56" y="480" font-size="13" fill="#9AA0A6">then ready again</text>
+<polyline points="420,448 304,448" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)" marker-start="url(#a)"/>
+<rect x="420" y="560" width="260" height="92" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="436" y="586" font-size="14" fill="#E07A6E">skipping</text>
+<text x="436" y="610" font-size="13" fill="#9AA0A6">reads and drops every message</text>
+<text x="436" y="630" font-size="13" fill="#9AA0A6">until a Sync</text>
+<polyline points="480,506 480,556" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="272" y="536" font-size="13" fill="#E07A6E">an error in P, B, D, E, C, H</text>
+<polyline points="620,556 620,510" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="632" y="536" font-size="13" fill="#7FC28A">Sync (S)</text>
+<rect x="760" y="500" width="300" height="152" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="776" y="526" font-size="14" fill="#6FAEE8">the extended protocol</text>
+<text x="776" y="550" font-size="13" fill="#9AA0A6">P  Parse: keep a statement</text>
+<text x="776" y="571" font-size="13" fill="#9AA0A6">B  Bind: put values in place of $n</text>
+<text x="776" y="592" font-size="13" fill="#9AA0A6">D  Describe: name the columns</text>
+<text x="776" y="613" font-size="13" fill="#9AA0A6">E  Execute: send rows</text>
+<text x="776" y="634" font-size="13" fill="#9AA0A6">S  Sync: ReadyForQuery</text>
+<text x="40" y="590" font-size="13" fill="#9AA0A6">A length no message can have, or bytes</text>
+<text x="40" y="610" font-size="13" fill="#9AA0A6">that end too early, close the connection</text>
+<text x="40" y="630" font-size="13" fill="#9AA0A6">or fail with SQLSTATE 08P01.</text>
+</svg>

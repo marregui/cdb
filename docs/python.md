@@ -91,13 +91,13 @@ print(rows, total)
 
 A batch holds up to 1,024 rows. A result without rows still has its schema.
 
-The query runs while you read. When you are slow, the server waits for you. It keeps the rows it is
-sending, up to 1,024 of them, a batch of about 1 MiB made from them, and at most 2 MiB of rows after them: some 3 MiB,
-or more when a single text or array is longer than 1 MiB. It does not keep the rest of the answer. That is why no limit
-holds on the number of rows or on the whole time. Two bounds remain: the server gives a query up when 60 s pass without a new batch, and when a
+The query runs while you read. When you are slow, the server waits for you. It keeps the rows it is sending, up to 1,024
+of them, a batch of about 1 MiB made from them, and at most 2 MiB of rows after them: some 3 MiB, or more when a single
+text or array is longer than 1 MiB. It does not keep the rest of the answer. That is why no limit holds on the number of
+rows or on the whole time. Two bounds remain: the server gives a query up when 60 s pass without a new batch, and when a
 batch waits 120 s for you to take it. So do long work after the loop, or write the batches to a file first. A query that
-sorts, groups or joins still builds its result in the server's memory, within the
-[query memory](cdb.md#91-query-memory); [cdb §3.6](cdb.md#36-arrow-rows-as-an-arrow-stream) lists what keeps more.
+sorts, groups or joins still builds its result in the server's memory, within the [query
+memory](cdb.md#91-query-memory); [cdb §3.6](cdb.md#36-arrow-rows-as-an-arrow-stream) lists what keeps more.
 
 The server sends 16 results at once. While all 16 are being read, the next query waits a quarter of a second for a
 place, then raises `CdbError` with status 503. So close a reader you no longer need. A `with` block does it, whether its
@@ -237,9 +237,8 @@ DuckDB prints times in your computer's time zone; the instants are the same.
 | `DOUBLE[]`, `LONG[]` | `list<double>`, `list<int64>` | a `list` of `float` or of `int` |
 
 A SQL `NULL` is an Arrow null, and `None` in Python, for every type and for an array's elements. cdb has no NaN: a
-calculation without a result is NULL. An infinite `DOUBLE` arrives as `inf`, where `/exec` gives `null`, as JSON
-has no infinity. cdb's `BOOLEAN` has no NULL either, so one
-reads back as `false`.
+calculation without a result is NULL. An infinite `DOUBLE` arrives as `inf`, where `/exec` gives `null`, as JSON has no
+infinity. cdb's `BOOLEAN` has no NULL either, so one reads back as `false`.
 
 ```python
 one = client.table("""SELECT cast('{"rpm": 1800}' AS JSON) AS state,

@@ -18,6 +18,7 @@ lives on one page; the others link to it. Start with the path that matches what 
 | [cdb from Python](python.md) | Query results in a notebook or a script: installing the client, reading batch by batch, pandas, Polars and DuckDB, types and errors |
 | [The soak](soak.md) | What one server holds and how fast it answers under events, readings, reports, a backup and a crash at once; how to size a node, and how to run the test on yours |
 | [cdb internals](modules/cdb.md) | How the engine works inside: its packages, a query's path, a commit's path, readers, writers and threads, the server, the dependencies allowed, the tests |
+| [The packages](packages) | How each package of the code works, one page per package: what it does, its classes, its rules and where to change it; [the store](packages/store.md) is one to start with |
 | [Developing cdb](development.md) | The prerequisites, the Gradle tasks, CI, releases, the coding standard, the rules these pages follow and how their pictures are drawn |
 | [Decision records](adr/README.md) | Why cdb is the way it is: one record per decision |
 | [Release notes](releases) | What each release brings, with examples run on its jar and what changes on upgrade: one page per release |
@@ -49,8 +50,9 @@ You have a cdb running and want to ask it questions.
 You want to change cdb itself.
 
 1. [cdb internals](modules/cdb.md): the packages and how a query and a commit run.
-2. [Developing cdb](development.md): build, test, the coding standard and the doc rules.
-3. [Decision records](adr/README.md) for why the engine is built as it is.
+2. The [package page](packages) of the code you want to change.
+3. [Developing cdb](development.md): build, test, the coding standard and the doc rules.
+4. [Decision records](adr/README.md) for why the engine is built as it is.
 
 ## Where next
 
