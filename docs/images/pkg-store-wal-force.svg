@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="640" viewBox="0 0 1100 640" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>Commits 14 to 16 are inside a running force while 17 and 18 are written behind it; what each waiter is told when the force holds or fails</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="640" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · STORE.WAL · THE FORCE</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">One force answers for every record written before it began</text>
+<text x="40" y="622" font-size="13" fill="#9AA0A6">cdb · docs/packages/store-wal.md</text>
+<text x="40" y="134" font-size="13" fill="#9AA0A6" letter-spacing="2">THE LOG, BY SEQUENCE NUMBER</text>
+<rect x="40" y="196" width="118" height="60" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="99" y="222" font-size="16" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">11</text>
+<text x="99" y="244" font-size="13" fill="#9AA0A6" text-anchor="middle">on the device</text>
+<rect x="168" y="196" width="118" height="60" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="227" y="222" font-size="16" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">12</text>
+<text x="227" y="244" font-size="13" fill="#9AA0A6" text-anchor="middle">on the device</text>
+<rect x="296" y="196" width="118" height="60" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="355" y="222" font-size="16" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">13</text>
+<text x="355" y="244" font-size="13" fill="#9AA0A6" text-anchor="middle">on the device</text>
+<rect x="424" y="196" width="118" height="60" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="483" y="222" font-size="16" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">14</text>
+<text x="483" y="244" font-size="13" fill="#9AA0A6" text-anchor="middle">in this force</text>
+<rect x="552" y="196" width="118" height="60" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="611" y="222" font-size="16" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">15</text>
+<text x="611" y="244" font-size="13" fill="#9AA0A6" text-anchor="middle">in this force</text>
+<rect x="680" y="196" width="118" height="60" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="739" y="222" font-size="16" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">16</text>
+<text x="739" y="244" font-size="13" fill="#9AA0A6" text-anchor="middle">in this force</text>
+<rect x="808" y="196" width="118" height="60" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="867" y="222" font-size="16" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">17</text>
+<text x="867" y="244" font-size="13" fill="#9AA0A6" text-anchor="middle">written</text>
+<rect x="936" y="196" width="118" height="60" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="995" y="222" font-size="16" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">18</text>
+<text x="995" y="244" font-size="13" fill="#9AA0A6" text-anchor="middle">written</text>
+<polyline points="355,160 355,192" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="367" y="172" font-size="13" fill="#E8E8E8">forcedSeq = 13</text>
+<polyline points="739,160 739,192" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="751" y="172" font-size="13" fill="#E8E8E8">target = 16: writtenSeq when force() began</text>
+<polyline points="995,290 995,260" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="983" y="306" font-size="13" fill="#E8E8E8" text-anchor="end">writtenSeq = 18</text>
+<text x="40" y="306" font-size="13" fill="#9AA0A6">Writes 17 and 18 do not wait: the force runs outside the log's monitor.</text>
+<text x="40" y="352" font-size="13" fill="#9AA0A6" letter-spacing="2">awaitForced(15, …) MEANWHILE</text>
+<rect x="40" y="368" width="320" height="142" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="56" y="394" font-size="14" fill="#7FC28A">the force holds</text>
+<text x="56" y="418" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">forcedSeq = 16</text>
+<text x="56" y="440" font-size="13" fill="#E8E8E8">14, 15 and 16 are answered: durable</text>
+<text x="56" y="462" font-size="13" fill="#E8E8E8">17 and 18 wait for the next force</text>
+<rect x="390" y="368" width="320" height="142" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="406" y="394" font-size="14" fill="#E07A6E">the force fails</text>
+<text x="406" y="418" font-size="13" fill="#E8E8E8">commits 14 to 16 are in doubt</text>
+<text x="406" y="440" font-size="13" fill="#E8E8E8">each waiter past 13 gets</text>
+<text x="406" y="462" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">CommitInDoubtException</text>
+<text x="406" y="484" font-size="13" fill="#9AA0A6">no later force settles a ticket</text>
+<rect x="740" y="368" width="320" height="142" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="756" y="394" font-size="14" fill="#E7C55A">a checkpoint cuts the log</text>
+<text x="756" y="418" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">forcedSeq = 18</text>
+<text x="756" y="440" font-size="13" fill="#E8E8E8">every record left is in the column files,</text>
+<text x="756" y="462" font-size="13" fill="#E8E8E8">forced there: all are durable</text>
+<text x="40" y="550" font-size="13" fill="#9AA0A6">After a failed force the system may drop the pages it could not write, and the next force can succeed without them.</text>
+<text x="40" y="572" font-size="13" fill="#9AA0A6">So a later success proves nothing, and the log refuses to try.</text>
+</svg>

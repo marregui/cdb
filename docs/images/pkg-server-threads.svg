@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="640" viewBox="0 0 1100 640" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>Each kind of thread the two servers start, how many there are, and what ends the work it does</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="640" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · CDB.SERVER · THREADS</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">Who runs what, and who stops it</text>
+<text x="40" y="622" font-size="13" fill="#9AA0A6">cdb · docs/packages/server.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">CdbServer</text>
+<text x="570" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">PgServer</text>
+<rect x="40" y="134" width="490" height="72" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="56" y="160" font-size="14" fill="#AEB6C1">the JDK's dispatcher</text>
+<text x="56" y="184" font-size="13" fill="#9AA0A6">accepts connections, hands each request to Admission</text>
+<rect x="40" y="236" width="490" height="112" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="262" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">cdb-http-&lt;n&gt;</text>
+<text x="56" y="286" font-size="13" fill="#9AA0A6">virtual, one a request, at most 64 and 16 Arrow streams</text>
+<text x="56" y="306" font-size="13" fill="#9AA0A6">reads the body, runs the query, writes the answer</text>
+<text x="56" y="326" font-size="13" fill="#9AA0A6">for a write it may commit for others: CommitQueue</text>
+<rect x="40" y="398" width="490" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="424" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">cdb-http-deadline-&lt;port&gt;</text>
+<text x="56" y="448" font-size="13" fill="#9AA0A6">one, runs no query and writes nothing</text>
+<text x="56" y="468" font-size="13" fill="#9AA0A6">cancels a late query, interrupts a writer stuck on a client</text>
+<rect x="570" y="134" width="490" height="72" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="586" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">cdb-pg-accept-&lt;port&gt;</text>
+<text x="586" y="184" font-size="13" fill="#9AA0A6">accepts connections, counts them, starts their threads</text>
+<rect x="570" y="236" width="490" height="112" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="586" y="262" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">cdb-pg-session-&lt;port&gt;-&lt;n&gt;</text>
+<text x="586" y="286" font-size="13" fill="#9AA0A6">a platform thread, one a connection, at most 64</text>
+<text x="586" y="306" font-size="13" fill="#9AA0A6">and 4 more that may only send a cancel</text>
+<text x="586" y="326" font-size="13" fill="#9AA0A6">reads messages, runs statements, writes answers</text>
+<rect x="570" y="398" width="490" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="586" y="424" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">cdb-pg-deadline-&lt;port&gt;</text>
+<text x="586" y="448" font-size="13" fill="#9AA0A6">one, runs no query and writes nothing</text>
+<text x="586" y="468" font-size="13" fill="#9AA0A6">cancels a late query, closes a slow start-up</text>
+<polyline points="285,206 285,232" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="815,206 815,232" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="285,398 285,352" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="297" y="380" font-size="13" fill="#9AA0A6">CdbCancel.cancel(), or interrupt() as it writes</text>
+<polyline points="815,398 815,352" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="827" y="380" font-size="13" fill="#9AA0A6">CdbCancel.cancel(), or socket.close()</text>
+<rect x="40" y="520" width="1020" height="72" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="56" y="546" font-size="14" fill="#E07A6E">Neither close() interrupts a thread that may be in the store.</text>
+<text x="56" y="572" font-size="13" fill="#9AA0A6">An interrupt during a read or a log force would close the file's channel for every other user of it. Close cancels the queries and waits up to 5 seconds.</text>
+</svg>

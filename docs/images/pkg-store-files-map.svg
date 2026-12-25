@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="660" viewBox="0 0 1100 660" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>The store, its log and its partitions reach the data root through StoreFiles and TableFiles; file reads go through ExternalFiles</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="660" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · STORE.FILES</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">One class changes the files, one knows their text, two guard the way to other files</text>
+<text x="40" y="642" font-size="13" fill="#9AA0A6">cdb · docs/packages/store-files.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">WHO CALLS</text>
+<text x="400" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">INTERNAL.STORE.FILES</text>
+<text x="840" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">THE DISK</text>
+<rect x="40" y="134" width="250" height="138" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="160" font-size="14" fill="#6FAEE8">internal.store</text>
+<text x="56" y="184" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">Store</text>
+<text x="56" y="206" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">DefaultWriter</text>
+<text x="56" y="228" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">Checkpoint</text>
+<text x="56" y="250" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">IlpAppender</text>
+<rect x="40" y="288" width="250" height="72" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="314" font-size="14" fill="#6FAEE8">internal.store.wal</text>
+<text x="56" y="338" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">Wal</text>
+<rect x="40" y="376" width="250" height="116" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="402" font-size="14" fill="#6FAEE8">internal.store.partition</text>
+<text x="56" y="426" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">Version, SymbolTable</text>
+<text x="56" y="448" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">PartitionRewrite</text>
+<text x="56" y="470" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">ParquetInflate</text>
+<rect x="40" y="508" width="250" height="94" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="534" font-size="14" fill="#6FAEE8">planner, plan and catalog</text>
+<text x="56" y="558" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">FileSources, FileCursor</text>
+<text x="56" y="580" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">CsvRows, CsvRecords</text>
+<rect x="400" y="134" width="310" height="138" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="416" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">StoreFiles</text>
+<text x="416" y="184" font-size="13" fill="#E8E8E8">create, write, link, move, force, cut,</text>
+<text x="416" y="206" font-size="13" fill="#E8E8E8">map, lock and delete files</text>
+<text x="416" y="228" font-size="13" fill="#9AA0A6">tells a power-cut test's recorder of</text>
+<text x="416" y="250" font-size="13" fill="#9AA0A6">every change</text>
+<rect x="400" y="288" width="310" height="94" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="416" y="314" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">TableFiles</text>
+<text x="416" y="338" font-size="13" fill="#E8E8E8">the text of _meta, _txn and _meta.prev</text>
+<text x="416" y="360" font-size="13" fill="#9AA0A6">turns records into text and back, no I/O</text>
+<rect x="400" y="398" width="126" height="94" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="416" y="424" font-size="14" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">Growth</text>
+<text x="416" y="448" font-size="13" fill="#E8E8E8">the next length</text>
+<text x="416" y="470" font-size="13" fill="#E8E8E8">of an array</text>
+<rect x="542" y="398" width="168" height="94" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="558" y="424" font-size="14" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">StoreDiagnostics</text>
+<text x="558" y="448" font-size="13" fill="#E8E8E8">log lines that</text>
+<text x="558" y="470" font-size="13" fill="#E8E8E8">never throw</text>
+<rect x="400" y="508" width="146" height="94" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="416" y="534" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">ExternalFiles</text>
+<text x="416" y="558" font-size="13" fill="#E8E8E8">finds files under</text>
+<text x="416" y="580" font-size="13" fill="#E8E8E8">one folder</text>
+<rect x="562" y="508" width="148" height="94" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="578" y="534" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">ExternalFile</text>
+<text x="578" y="558" font-size="13" fill="#E8E8E8">one found file,</text>
+<text x="578" y="580" font-size="13" fill="#E8E8E8">checked at open</text>
+<rect x="840" y="134" width="220" height="204" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="856" y="160" font-size="14" fill="#7FC28A">the data root</text>
+<text x="856" y="184" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">_lock</text>
+<text x="856" y="206" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">&lt;table&gt;/_meta</text>
+<text x="856" y="228" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">&lt;table&gt;/_txn</text>
+<text x="856" y="250" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">&lt;table&gt;/_wal</text>
+<text x="856" y="272" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">&lt;table&gt;/&lt;col&gt;.sym</text>
+<text x="856" y="294" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">&lt;table&gt;/&lt;day&gt;.&lt;n&gt;/</text>
+<text x="856" y="316" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">  &lt;col&gt;.d  &lt;col&gt;.i</text>
+<rect x="840" y="508" width="220" height="94" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="856" y="534" font-size="14" fill="#7FC28A">the files folder</text>
+<text x="856" y="558" font-size="13" fill="#E8E8E8">Parquet and CSV files,</text>
+<text x="856" y="580" font-size="13" fill="#9AA0A6">only read</text>
+<polyline points="290,200 396,200" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="302" y="190" font-size="13" fill="#E8E8E8">every write</text>
+<polyline points="290,324 340,324 340,230 396,230" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="290,434 364,434 364,252 396,252" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="290,555 396,555" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="302" y="545" font-size="13" fill="#E8E8E8">read_csv</text>
+<polyline points="710,200 836,200" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="722" y="190" font-size="13" fill="#E8E8E8">FileChannel</text>
+<polyline points="546,555 558,555" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="710,555 836,555" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="722" y="545" font-size="13" fill="#E8E8E8">opens, reads</text>
+<text x="728" y="368" font-size="13" fill="#9AA0A6">its text goes</text>
+<text x="728" y="388" font-size="13" fill="#9AA0A6">to disk through</text>
+<text x="728" y="408" font-size="13" fill="#9AA0A6">StoreFiles</text>
+</svg>

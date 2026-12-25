@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="600" viewBox="0 0 1100 600" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>The 23 bytes of a PostgreSQL DataRow for the values 42, NULL and ab, and the length that PgOutput fills in when the message ends</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="600" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · SERVER.WIRE · A MESSAGE</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">A row in 23 bytes, its length written last</text>
+<text x="40" y="582" font-size="13" fill="#9AA0A6">cdb · docs/packages/server-wire.md</text>
+<text x="40" y="112" font-size="13" fill="#9AA0A6">The row (42, NULL, 'ab') as text, format 0. Every number is big-endian.</text>
+<rect x="40" y="170" width="36" height="40" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="58" y="195" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">44</text>
+<text x="58.0" y="156" font-size="13" fill="#9AA0A6" text-anchor="middle">type</text>
+<text x="58.0" y="234" font-size="13" fill="#E7C55A" text-anchor="middle" font-family="Menlo, Consolas, monospace">D</text>
+<rect x="92" y="170" width="36" height="40" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="110" y="195" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">00</text>
+<rect x="130" y="170" width="36" height="40" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="148" y="195" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">00</text>
+<rect x="168" y="170" width="36" height="40" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="186" y="195" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">00</text>
+<rect x="206" y="170" width="36" height="40" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="224" y="195" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">16</text>
+<text x="167.0" y="156" font-size="13" fill="#9AA0A6" text-anchor="middle">length</text>
+<text x="167.0" y="234" font-size="13" fill="#E7C55A" text-anchor="middle" font-family="Menlo, Consolas, monospace">22</text>
+<rect x="258" y="170" width="36" height="40" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="276" y="195" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">00</text>
+<rect x="296" y="170" width="36" height="40" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="314" y="195" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">03</text>
+<text x="295.0" y="156" font-size="13" fill="#9AA0A6" text-anchor="middle">columns</text>
+<text x="295.0" y="234" font-size="13" fill="#AEB6C1" text-anchor="middle" font-family="Menlo, Consolas, monospace">3</text>
+<rect x="348" y="170" width="36" height="40" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="366" y="195" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">00</text>
+<rect x="386" y="170" width="36" height="40" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="404" y="195" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">00</text>
+<rect x="424" y="170" width="36" height="40" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="442" y="195" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">00</text>
+<rect x="462" y="170" width="36" height="40" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="480" y="195" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">02</text>
+<text x="423.0" y="156" font-size="13" fill="#9AA0A6" text-anchor="middle">size</text>
+<text x="423.0" y="234" font-size="13" fill="#6FAEE8" text-anchor="middle" font-family="Menlo, Consolas, monospace">2</text>
+<rect x="514" y="170" width="36" height="40" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="532" y="195" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">34</text>
+<rect x="552" y="170" width="36" height="40" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="570" y="195" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">32</text>
+<text x="551.0" y="156" font-size="13" fill="#9AA0A6" text-anchor="middle">value</text>
+<text x="551.0" y="234" font-size="13" fill="#6FAEE8" text-anchor="middle" font-family="Menlo, Consolas, monospace">42</text>
+<rect x="604" y="170" width="36" height="40" rx="8" fill="#1E1E1E" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="622" y="195" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">FF</text>
+<rect x="642" y="170" width="36" height="40" rx="8" fill="#1E1E1E" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="660" y="195" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">FF</text>
+<rect x="680" y="170" width="36" height="40" rx="8" fill="#1E1E1E" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="698" y="195" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">FF</text>
+<rect x="718" y="170" width="36" height="40" rx="8" fill="#1E1E1E" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="736" y="195" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">FF</text>
+<text x="679.0" y="156" font-size="13" fill="#9AA0A6" text-anchor="middle">size</text>
+<text x="679.0" y="234" font-size="13" fill="#E07A6E" text-anchor="middle" font-family="Menlo, Consolas, monospace">−1: NULL</text>
+<rect x="770" y="170" width="36" height="40" rx="8" fill="#1E1E1E" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="788" y="195" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">00</text>
+<rect x="808" y="170" width="36" height="40" rx="8" fill="#1E1E1E" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="826" y="195" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">00</text>
+<rect x="846" y="170" width="36" height="40" rx="8" fill="#1E1E1E" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="864" y="195" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">00</text>
+<rect x="884" y="170" width="36" height="40" rx="8" fill="#1E1E1E" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="902" y="195" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">02</text>
+<text x="845.0" y="156" font-size="13" fill="#9AA0A6" text-anchor="middle">size</text>
+<text x="845.0" y="234" font-size="13" fill="#7FC28A" text-anchor="middle" font-family="Menlo, Consolas, monospace">2</text>
+<rect x="936" y="170" width="36" height="40" rx="8" fill="#1E1E1E" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="954" y="195" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">61</text>
+<rect x="974" y="170" width="36" height="40" rx="8" fill="#1E1E1E" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="992" y="195" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">62</text>
+<text x="973.0" y="156" font-size="13" fill="#9AA0A6" text-anchor="middle">value</text>
+<text x="973.0" y="234" font-size="13" fill="#7FC28A" text-anchor="middle" font-family="Menlo, Consolas, monospace">ab</text>
+<text x="40" y="290" font-size="13" fill="#9AA0A6" letter-spacing="2">HOW PgOutput WRITES IT</text>
+<rect x="40" y="306" width="240" height="116" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="332" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">begin('D')</text>
+<text x="56" y="356" font-size="13" fill="#9AA0A6">writes the type and four zero</text>
+<text x="56" y="376" font-size="13" fill="#9AA0A6">bytes, and keeps the place</text>
+<text x="56" y="396" font-size="13" fill="#9AA0A6">where the message began</text>
+<rect x="300" y="306" width="240" height="116" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="316" y="332" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">PgTypes.value(…)</text>
+<text x="316" y="356" font-size="13" fill="#9AA0A6">each value: its size, then its</text>
+<text x="316" y="376" font-size="13" fill="#9AA0A6">bytes, text or binary as</text>
+<text x="316" y="396" font-size="13" fill="#9AA0A6">the client asked</text>
+<rect x="560" y="306" width="240" height="116" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="576" y="332" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">end()</text>
+<text x="576" y="356" font-size="13" fill="#9AA0A6">writes the length into the</text>
+<text x="576" y="376" font-size="13" fill="#9AA0A6">zeros: it counts itself, but</text>
+<text x="576" y="396" font-size="13" fill="#9AA0A6">not the type byte</text>
+<rect x="820" y="306" width="240" height="116" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="836" y="332" font-size="14" fill="#6FAEE8">64 KiB full</text>
+<text x="836" y="356" font-size="13" fill="#9AA0A6">end() hands the buffer to the</text>
+<text x="836" y="376" font-size="13" fill="#9AA0A6">socket; else it waits for the</text>
+<text x="836" y="396" font-size="13" fill="#9AA0A6">session's flush</text>
+<polyline points="280,364 296,364" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="540,364 556,364" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="800,364 816,364" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="450" width="1020" height="96" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="56" y="476" font-size="14" fill="#E07A6E">A row that fails halfway never reaches the client.</text>
+<text x="56" y="502" font-size="13" fill="#9AA0A6">The next begin() starts at the end of the last whole message, so the half row is written over by an ErrorResponse.</text>
+<text x="56" y="524" font-size="13" fill="#9AA0A6">The buffer starts at 8 KiB and grows with a long row; past 1 MiB it is given back once it is sent.</text>
+</svg>

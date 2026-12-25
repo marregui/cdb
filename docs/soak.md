@@ -47,7 +47,7 @@ minutes of the clock, so the rows sent around the kill are still there to be che
 ## 2. Run it
 
 ```sh
-tools/soak/soak.sh cdb-1.11.0.jar 1800 7
+tools/soak/soak.sh cdb-1.12.0.jar 1800 7
 ```
 
 The arguments are a runnable jar, the seconds to run (40 to 28,800, which is 8 hours) and a seed. The same seed and
@@ -90,8 +90,8 @@ logs.
 | reads refused | more than 10 reports, and more than 2% of them, fail with `cannot read table, its logged commits are not applied`; or no report was asked. Not proven when the backup ran into the last quarter: the disk was then too slow for both |
 | errors | any request fails that the run did not provoke, a report answers no rows, a table is suspended, or a log, of any of the servers or of the restore, holds a severe error or a thread that ended by an exception |
 
-A read refused because writes are not applied yet is a known defect of cdb. Until it is fixed, the soak counts these
-reads apart from the other errors: the result gives their number, and the times of the reports leave them out.
+A disk that cannot keep up makes cdb refuse reads until the writes answered before them are applied. The soak counts
+these reads apart from the other errors: the result gives their number, and the times of the reports leave them out.
 
 Drift compares medians, because one stall of a shared disk decides a p99 and leaves the median where it was. The
 p50 and p99 of both quarters are in `result.json` for each kind. A kind is compared only when both quarters hold at
@@ -104,52 +104,51 @@ One run of 30 minutes, seed 20261224, every check passed:
 
 | | |
 |---|---|
-| cdb | 1.11.0, the runnable jar, Temurin 25.0.5.1 |
+| cdb | 1.12.0, the runnable jar, Temurin 25.0.5.1 |
 | machine | a laptop: Apple M2 Max, 12 cores, 32 GB of memory, its own SSD, macOS |
 | budgets | heap 1 GiB, storage limit 512 MiB, three query threads |
 | load | 563 rows a second in 30 requests a second, all of them reached, and 4 reports a second |
 | table size | 1.66 million rows, held steady by the TTL |
-| other work on the machine | the client itself, and other programs: a load average of 4 to 8 |
+| other work on the machine | the client itself, and other programs: a load average of 2 to 5 |
 
 Milliseconds from the moment a request was due to its whole answer:
 
 | Request | Count | p50 | p99 | Maximum |
 |---|---|---|---|---|
-| write to `tool_calls` | 28,800 | 10 | 20 | 724 |
-| write to `turns` | 14,400 | 13 | 19 | 1,264 |
-| write to `agent_runs` | 2,880 | 10 | 18 | 1,181 |
-| write to `readings` | 7,020 | 13 | 24 | 1,239 |
-| late readings, 1,000 rows a request | 24 | 14 | 50 | 50 |
-| report: the last hour of calls | 900 | 21 | 38 | 621 |
-| report: tokens per day | 900 | 24 | 46 | 585 |
-| report: the newest call of each host | 900 | 21 | 39 | 173 |
-| report: percentiles by tool, 6 hours | 900 | 22 | 44 | 116 |
-| report: failures by exit code, from the `JSON`, 24 hours | 900 | 12 | 31 | 73 |
-| report: failed calls with the machine's load, `ASOF JOIN`, 6 hours | 900 | 97 | 120 | 155 |
-| report over the wire: load by gateway, the last hour | 900 | 4 | 11 | 239 |
-| report over the wire: the newest reading of each machine | 900 | 25 | 39 | 70 |
-| the heavy report: percentiles of every reading by machine | 60 | 34 | 75 | 75 |
+| write to `tool_calls` | 28,800 | 8 | 15 | 1,130 |
+| write to `turns` | 14,400 | 10 | 14 | 1,144 |
+| write to `agent_runs` | 2,880 | 8 | 13 | 1,181 |
+| write to `readings` | 7,020 | 10 | 17 | 406 |
+| late readings, 1,000 rows a request | 24 | 11 | 20 | 20 |
+| report: the last hour of calls | 900 | 15 | 29 | 1,299 |
+| report: tokens per day | 900 | 19 | 37 | 695 |
+| report: the newest call of each host | 900 | 16 | 28 | 561 |
+| report: percentiles by tool, 6 hours | 900 | 18 | 35 | 123 |
+| report: failures by exit code, from the `JSON`, 24 hours | 900 | 9 | 21 | 375 |
+| report: failed calls with the machine's load, `ASOF JOIN`, 6 hours | 900 | 83 | 120 | 244 |
+| report over the wire: load by gateway, the last hour | 900 | 4 | 8 | 396 |
+| report over the wire: the newest reading of each machine | 900 | 21 | 36 | 70 |
+| the heavy report: percentiles of every reading by machine | 60 | 25 | 77 | 77 |
 
 A write is answered when its rows are forced to the disk, so its time depends on the disk more than on the rows. A
-request that comes due while the server is down is sent again until it is back, so the restart shows in the maxima. In
-this run the gateway that came back sent its late rows before its new ones, which waited up to 0.8 s for them; it now
-sends both side by side.
+request that comes due while the server is down is sent again until it is back, so the restart shows in the maxima.
 
 | What | Peak or time |
 |---|---|
-| resident memory of the server | 1,186 MiB |
-| heap still in use after a collection | 300 MiB |
-| data folder | 124 MiB, of which up to 25 MiB temporary: the log not yet applied, and old partition versions |
+| resident memory of the server | 1,147 MiB |
+| heap still in use after a collection | 306 MiB |
+| data folder | 131 MiB, of which up to 31 MiB temporary: the log not yet applied, and old partition versions |
 | writes waiting to be applied | 1.0 s |
-| `BACKUP TO`, under load | 2.8 s for 100 MiB |
-| from starting the killed server to `/ready` | 0.6 s |
-| attempts that failed because of the kill, a request sent again counted each time | 94 |
+| `BACKUP TO`, under load | 2.6 s for 100 MiB |
+| from starting the killed server to `/ready` | 0.7 s |
+| attempts that failed because of the kill, a request sent again counted each time | 105 |
 | late rows, and rows sent twice and kept once | 18,000 and 6,000 |
 | documents refused by their schema, each on purpose | 180 |
-| p99 of all writes together, second quarter and last quarter of the run | 20.9 ms and 20.6 ms |
-| p99 of all eight reports and the heavy one together, second quarter and last quarter | 113 ms and 111 ms |
+| median of a kind of write, last quarter of the run against the second | 1.05 to 1.15 times |
+| median of a kind of report, last quarter against the second | 1.25 to 1.48 times; the heavy one 22 ms and 42 ms |
 
 Memory, the data folder and the waiting writes are sampled, every second or every five, so a shorter peak can be missed.
+The second quarter and the last are measured on two processes, as the server was killed and started again between them.
 
 ## 5. Size a node
 
@@ -159,12 +158,12 @@ Start from your own rates and scale one figure at a time.
   with a JSON document. At the rate above, 30 days are 1.46 billion rows, or 93 GB. Add the largest partition you
   rewrite, for late rows, and the room for a backup if it goes to the same disk. Set `--storage-limit` below the disk's
   size ([cdb §7.6](cdb.md#76-disk-space)).
-- **Memory.** This load keeps 300 MiB of its 1 GiB heap in use. Resident memory was 1.2 GiB here, and up to 1.5 GiB in
+- **Memory.** This load keeps 306 MiB of its 1 GiB heap in use. Resident memory was 1.1 GiB here, and up to 1.5 GiB in
   runs of two minutes: the heap, and beside it the column files the queries map. Give a container twice the heap.
   Reports that group by many distinct values hold their groups in the heap, and need more of it.
-- **Writes.** The cost is per commit more than per row. A gateway that sends 100 rows in one request waited 13 ms, a
+- **Writes.** The cost is per commit more than per row. A gateway that sends 100 rows in one request waited 10 ms, a
   host that sends 4 rows waited the same. When writes are slow, send larger batches before you buy a larger machine.
-- **Reports.** A report costs what it reads. The heavy report reads two days, 1.2 million rows, in 34 ms on three
+- **Reports.** A report costs what it reads. The heavy report reads two days, 1.2 million rows, in 25 ms on three
   threads and the caller's. A `WHERE` on the time column keeps a dashboard's reports to the partitions they need
   ([cdb §5.4](cdb.md#54-what-a-query-touches)).
 - **A disk that cannot keep up.** A read waits up to 10 s for the writes answered before it to be applied, then fails

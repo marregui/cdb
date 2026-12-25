@@ -1,0 +1,365 @@
+# The package `internal.exec`
+
+![Executor turns a plan into a tree of cursors or hands a change to its runner; both use shared helpers and the packages below](../images/pkg-exec-map.svg)
+
+**In one paragraph.** This package runs statements. It gets a finished plan and does what the plan says. A query
+becomes a tree of *cursors*, objects that each do one step and hand rows on a page at a time. A statement that changes
+data goes to a *runner*, which does the change in one transaction. `Cdb` calls it for every statement. The server
+touches two runners directly: `PgSession` and `CommitQueue` use `InsertRunner`'s settings for how long an insert waits
+for the disk, and `CdbServe` calls `BackupRunner` for a restore. It reads and writes tables through
+`internal.store`, computes expressions with `internal.expr` and aggregates with `internal.agg`, and spreads work over
+cores with `internal.exec.pool`.
+
+## 1. What it does
+
+| Its duty | What it leaves to others |
+|---|---|
+| builds the cursors for a plan and chooses which of them run in parallel | parsing SQL and choosing the plan: `internal.planner`, which hands over an `internal.plan` tree |
+| filters, joins, groups, sorts and numbers rows, a page at a time | the value of one expression over a page: `Functions` in `internal.expr` |
+| finds the group of each row and merges the groups of parallel frames | the running total of one aggregate: `Accumulator` in `internal.agg` |
+| cuts a scan into frames | running the frames on threads: [`internal.exec.pool`](exec-pool.md) |
+| decides which partitions a change rewrites, and appends the rows | files, versions, the log and the one writer per table: `internal.store` |
+| states how many bytes it keeps | the budget they count against: `QueryMemory` in `internal.vector` |
+
+> **Learn: pulling rows.** Think of a kitchen with a cook, a washer and a shelf of vegetables. The cook asks the washer
+> for a tray. The washer takes a tray from the shelf, washes it, throws out what is bad, and hands it over. Nobody
+> washes the whole shelf first, and if the cook has enough after two trays, the rest stays on the shelf. A tree of
+> cursors works the same way: the top asks, each cursor asks the one below, and a page of rows comes up.
+
+## 2. How it works
+
+### 2.1 From a plan to a tree
+
+`Executor.open` starts a query in three steps.
+
+1. **Subqueries of `IN` first.** `runSubqueries` runs each one once and replaces it by the set of its values. A set
+   takes at most 1,000,000 rows (`IN_SUBQUERY_MAX_ROWS`).
+2. **Which columns are needed.** `ColumnUse.analyse` walks the plan. A scan then reads only the columns marked there.
+3. **One cursor per plan node.** `build` is one `switch` over the node types. It builds the children, then the node.
+
+A subquery that depends on the outer row, such as one that adds up the elements of a row's JSON array, is no set. It
+runs as `EachRows`, which takes a page of outer rows at once, walks all their elements in one pass, and adds each
+value to the total of its own row.
+
+When building a node fails, `over` and `parallel` close the children that were already open. Nothing stays mapped.
+
+`execute` is the same door for changes: a `switch` that hands each kind of statement to its runner, and a
+`CREATE TABLE` straight to the store. `explain` writes the plan with notes on how it would run, such as
+`parallel over frames` or `serial`. It opens no table. The notes come from `noteQuery`, a second `switch` beside
+`build`, so a new choice in `build` needs its note there.
+
+### 2.2 The part that runs per frame
+
+![A grouped query over 180,000 rows: four frames are scanned, filtered and grouped on the pool, then merged and sorted by the query's thread](../images/pkg-exec-segment.svg)
+
+A *segment* is a scan with any filters and projections on top that look at one row at a time. `FrameSource.isSegment`
+decides. A function whose value depends on the order of the calls, such as `rnd_double()`, is not row-local, and what
+holds it runs serially.
+
+`Frames.of` cuts the scan. A frame has at most 65,536 rows, 64 pages, and never crosses a partition. The cuts depend on
+the snapshot and the scan, never on the number of threads. So the answer does not depend on
+that number either.
+
+`FrameSource` holds one snapshot for all frames. For each frame, `open(f)` builds a small tree of its own: a
+`ScanCursor`, then a `FilterCursor` or `ProjectCursor` per step. Each tree compiles its own expressions, because a
+compiled expression reuses its memory and two threads must not share it.
+
+What sits on top of a segment decides what a frame gives back:
+
+| Above the segment | A frame gives back | The query's thread then |
+|---|---|---|
+| nothing more, or `LIMIT`, `UNION ALL`, or an operator that is serial | its pages | hands them out in frame order (`ExchangeCursor`) |
+| `GROUP BY`, `SAMPLE BY` | an `AggTable` | merges the tables in frame order |
+| `DISTINCT`, `UNION`, `EXCEPT`, `INTERSECT` | its distinct rows | removes duplicates again, in frame order |
+| `LATEST ON` | the newest row of each key | picks the newest of those |
+| `ORDER BY` | its rows, sorted | merges the sorted lists with a heap |
+| a join | its joined pages | hands them out in frame order |
+
+`ExchangeCursor` starts its job at the first `next`, not when it is built. Pages that wait for their turn count against
+the query's memory (`AheadPages`). When there is no room for more, the frame gives up its pages, and the query's thread
+reads that frame itself when its turn comes. A query short of memory gets slower, not refused, for this part.
+
+### 2.3 Whose page is it
+
+![next gives a page away and borrow lends one that the next call refills; a caller that keeps rows needs next or a copy](../images/pkg-exec-page.svg)
+
+A page holds at most 1,024 rows, and takes no further row once it holds 960 KiB of text and arrays. A long document
+that `json_each` repeats does not count to that. A cursor gives a page out in one of two ways.
+
+- `next()`: the page is the caller's. The cursor never writes to it again.
+- `borrow()`: the page is lent until the next call. A scan of millions of rows can then fill the same page over and
+  over instead of making a new one each time.
+
+A caller of `borrow()` that keeps a reference reads wrong rows later, with no error. So only nine classes may call it,
+and `CdbArchitectureTest` holds the list. The reasons are in [ADR 0009](../adr/0009-cdb-page-borrow.md).
+
+`FilterCursor` packs the rows it keeps into full pages, so a filter that keeps 1 row in 100 does not hand on a hundred
+almost empty pages. When all rows of a full page pass, it hands on the page itself, uncopied. `ProjectCursor` hands on
+the vectors of plain columns and makes new ones only for computed values.
+
+### 2.4 Reading a table
+
+![A chunk of 1,024 rows is tested term by term, each term reads fewer rows, and the other columns are copied for the rows left](../images/pkg-exec-scan.svg)
+
+The planner moves simple conditions, such as `temp > 20`, into the scan as *terms*. `ScanCursor` takes a chunk of up to
+1,024 rows and lets `select` test it term by term. Each term looks only at the rows the one before it left. Then
+`gather` copies the other columns for the rows still standing.
+
+Equalities go first at the start. Every 8 chunks, `reorder` sorts the terms by the share of rows each one kept, and
+halves the old counts so newer data weighs more. Three rules make this safe:
+
+- The order changes the cost, never the rows.
+- A term on numbers may keep a row whose value is NULL. The filter above the scan decides about it. A term on text is
+  exact.
+- When no row is left, the text and JSON terms still check their stored offsets, so a damaged file is found in any
+  order.
+
+Before `gather` copies text, it adds up the lengths. The row that fills the page is still taken; the rows after it stay
+for the next call.
+
+### 2.5 Grouping
+
+![AggTable finds runs of equal keys, looks a hashed key up once per run, and adds rows to one accumulator per aggregate; partial tables merge in frame order](../images/pkg-exec-group.svg)
+
+`AggTable` is the table behind `GROUP BY` and `SAMPLE BY`. It has two halves: `AggKeys` turns a key into a group number,
+and one `Accumulator` per aggregate keeps a total per number.
+
+`add` walks a page for *runs*, rows in a row with the same key. A key that must be hashed is looked up once per run; a
+`SYMBOL` key is read from an array for each row. When runs are long, at least 4 rows on average, each run goes to the
+accumulators as a range. Otherwise the page goes in whole, with a group number per row. Both ways feed each group its
+rows in input order.
+
+`AggKeys` has three ways to find a number:
+
+- one `SYMBOL` key: an array indexed by the symbol's dictionary number. Only a key's first row is hashed, and keys too
+  high for an array of a sensible size;
+- a time or `LONG` key, then a `SYMBOL`: such an array for the current first key, emptied when that key changes. This
+  is the shape of a `SAMPLE BY` over sorted data;
+- anything else: a hash table, at most half full.
+
+NULL is a key like any other. The 1,000,001st group is refused with `cannot hold more groups in memory`.
+
+`merge` adds another frame's table. Groups new to it go to the end, in the order that frame saw them. `mergeFrames`
+waits for the frames in order, so the order of groups and the rounding of sums do not depend on which thread was
+fastest.
+
+`GroupByCursor` without keys gives one row, also for an empty input. `SampleByCursor` puts a time bucket in front of the
+keys, drops rows whose time is NULL, and sorts the groups by bucket. With `FILL` it lays out a grid of every bucket and
+every key and fills the holes, up to 10,000,000 cells. The arrays that order the groups, the grid and its table of keys
+all count in the query's memory.
+
+### 2.6 Rows kept in memory
+
+Four small classes hold rows for the operators that need more than a page.
+
+| Class | What it keeps |
+|---|---|
+| `RowsPacker` | one page, being filled |
+| `RowsBuffer` | all rows, in pages of 1,024: row `i` is in page `i >>> 10`, at `i & 1023` |
+| `RowsSet` | each distinct row once: a `RowsBuffer` and a hash index over it |
+| `AggKeys` | each distinct key once, numbered |
+
+`Rows` compares rows, and there are three meanings of *equal* that must not be mixed up:
+
+| Used for | -0.0 and 0.0 | NULL |
+|---|---|---|
+| sets: `DISTINCT`, `UNION` and the like | different | equal to NULL |
+| the `=` of a join | equal | equal to NULL |
+| `ORDER BY`, ascending; `DESC` turns it round | equal | before every value, but a `DOUBLE` NULL after every number |
+
+### 2.7 Sorting, and reading late
+
+![ORDER BY with a small limit reads only the sort key and each row's position, then fetches the other columns for the rows it kept](../images/pkg-exec-late.svg)
+
+`SortCursor` keeps rows in a `RowsBuffer` and sorts their numbers, not the rows. The sort is stable: equal rows keep
+their input order. With a limit of `k` it keeps `k` rows in a heap. A later row takes the place of the worst kept row
+only if it sorts strictly before it.
+
+In parallel, each frame sorts its own rows. The query's thread waits for all of them and merges the lists. Of two equal
+rows, the one from the lower frame goes first, which is the serial order. The snapshot is given back before the first
+row goes out.
+
+`LateReadCursor` takes over when the limit is at most 10,000, the input is a scan or a filtered scan, and there is a
+column the sort does not need. It scans only the columns of the keys and the filter, plus each row's position:
+`partition << 40 | row`. After the sort it fetches the rest for the rows that won.
+
+### 2.8 Joins
+
+![A hash join builds one table from the right input, then the frames of the left input probe it side by side and their pages leave in frame order](../images/pkg-exec-join.svg)
+
+`JoinCursor` reads its right input whole at the first `next`. Then it streams the left one. Rows come out in the order
+of the left input, and for one left row in the order of the right.
+
+- **By hash**, when the condition is one `=` between a column of each side that are stored alike. Equal keys hang
+  together in a chain. `build` fills the chains from the last row back, so a chain reads in input order.
+- **By loop** otherwise. The condition is evaluated for each left row over each page of the right side.
+
+A left join fills the right columns with NULL where no row matches. An inner or cross join with an empty right side ends
+at once and reads no left row.
+
+In parallel (`FrameJoin`) the frames share the finished table and only read it. A join can make far more rows than it
+reads, so a worker keeps at most 65,536 result rows per frame. Past that, or without memory to read ahead, the frame is
+joined again by the query's thread, page by page.
+
+`AsOfJoinCursor` walks both inputs together in time order, always on one thread. For each key it remembers the last
+right row not after the left row's time. Every left row gives exactly one row. Up to 1,000,000 keys are remembered, and
+their table counts in the query's memory, as the rows it points at do. See [ADR 0019](../adr/0019-cdb-asof-join.md).
+
+### 2.9 LATEST ON, windows, sets and JSON
+
+**`LatestOnCursor`** keeps the newest row per key; of two rows with the same time, the later one. When the input is a
+scan and the time is the designated timestamp, it reads from the newest frame backwards, and the first row seen of a
+key is the answer. With one `SYMBOL` key the read also stops once every symbol of the dictionary was seen, and NULL
+where the column may hold one. Its first 4 frames run on the query's thread, enough to find every key of a table with
+few keys. Only then does the pool get the rest.
+
+**`WindowCursor`** reads its input whole. A call with `PARTITION BY` runs one task per partition on the pool. Each task
+sorts its own rows and writes only their results. Results that are text or arrays are written by the query's thread
+alone, because they share one buffer. The query's memory counts the rows, the table that tells the partitions apart,
+and what the aggregates of the partitions hold.
+
+**`SetOpCursor`** streams `UNION` and `UNION ALL`. For `EXCEPT` and `INTERSECT` it first reads the right side into a
+set.
+
+**`JsonEachCursor`** gives one row per element of an array or member of an object, in document order. Its other columns
+repeat the input row; long texts are shared, not copied, per element.
+
+### 2.10 Changing rows
+
+![UPDATE replaces column files, DELETE and REPLACE WHERE drop a partition and append the kept rows; untouched partitions keep their files](../images/pkg-exec-rewrite.svg)
+
+`InsertRunner` takes the table's writer, opens each source query, and appends its pages. It checks for a cancel at each
+page and once more just before the commit. The source reads the table as it was before the insert, so
+`INSERT INTO t SELECT … FROM t` ends.
+
+`UpdateRunner` and `DeleteRunner` take the writer first, for which they wait up to 30 s, and only then open a reader.
+No other commit can fall between those two. The `IN` subqueries of the statement have run before that, on snapshots
+taken earlier. `rewritePartitions` then goes partition by partition:
+
+1. `matches` reads only the condition's columns. No match: the partition keeps its files.
+2. `UPDATE` writes the assigned columns, and the generated columns that read one of them, for the whole partition.
+   The other columns keep their files. New values are computed only for the rows that match.
+3. `DELETE` drops the partition and appends the rows that stay.
+4. One commit publishes everything. Without a single match it rolls back.
+
+A table without partitions has nothing to drop, so it is emptied and written again. `DELETE` without `WHERE` is a
+truncate.
+
+`ReplaceRunner.remove` does the same for the range of `REPLACE WHERE`, but finds the rows by a search on the sorted time
+column. It refuses a detached partition in the range, and `check` refuses a new row whose time is NULL or outside the
+range, which would be there twice after a second run ([ADR 0029](../adr/0029-cdb-replace-where.md)).
+
+`ColumnRunner` drops or renames a column without writing a row: each partition gets a new version that shares the
+files. `AlterRunner` adds columns, changes a TTL or a JSON schema. `DropRunner` empties or drops a table
+or its partitions.
+
+**How long an answer waits for the disk.** With the scoped value `InsertRunner.DURABLE` bound, an insert waits up to
+10 s until the disk has its rows. It gives the writer back before it waits, so the next insert is not held up. When
+a rewrite cannot learn whether its commit is safe, it throws `CommitInDoubtException` and does not guess.
+
+### 2.11 A backup
+
+`BackupRunner` writes a new data folder. It takes the name first by creating the empty folder, then builds a sibling
+named `<folder>.tmp-<random>`. Each table is copied from one snapshot, in commits of 262,144 rows. A detached
+Parquet file goes over whole, through the store's `importDetachedParquet`. The last step renames the sibling over the
+empty folder. So the folder is empty or complete, never half. A failure or a cancel removes both.
+
+It refuses a relative path, a path inside the data root and a folder that exists. A restore is the same code, called by
+`CdbServe` with the backup as its source.
+
+### 2.12 Threads and locks
+
+The package creates no thread and takes no lock of its own. A cursor belongs to one thread.
+
+| Shared between threads | Why that is safe |
+|---|---|
+| the snapshot of a `FrameSource` | nobody writes to it; it closes after the job and every frame's cursor |
+| a join's right table | finished before the job starts, then only read |
+| a window's input pages and the arrays of results | the input is only read; each task writes the rows of its own partition |
+| the bytes read ahead (`AheadPages`) | one atomic counter |
+| a table being changed | the store's lease: one writer at a time |
+
+A query, an `INSERT` and a backup ask for a cancel at every page or frame, through `QueryContext.check()`. An `UPDATE`
+or a `DELETE` asks before its rewrite starts and while its subqueries run. The rewrite itself does not ask: once begun,
+it runs to its commit.
+
+### 2.13 What must stay true
+
+- The answer is the same on any number of threads: same rows, same order, same bits. Merge in frame order, always.
+- A page from `next()` is never written again. A page from `borrow()` is used or copied before the next call.
+- `close()` closes the job, then the pages read ahead, then the snapshot.
+- An operator that keeps rows, or a table of keys, holds a `QueryMemory` account and states its bytes as it grows
+  ([ADR 0023](../adr/0023-cdb-query-memory.md)). The rows an `UPDATE` or a `DELETE` rewrites are not counted.
+- A change takes the writer before the snapshot it rewrites, and publishes with one commit.
+- `explain` says what `build` does.
+
+## 3. The classes
+
+| Class | Role |
+|---|---|
+| `Executor` | the entry: a plan to a tree of cursors, to a runner, or to the text of `EXPLAIN` |
+| `Frames` | cuts a scan into frames of at most 65,536 rows inside one partition |
+| `FrameSource` | one snapshot and its frames; opens a frame's scan, filters and projections |
+| `ScanCursor` | reads a table: selects by terms, then copies the columns needed |
+| `ExchangeCursor` | hands out the pages of parallel frames in frame order |
+| `AheadPages` | counts the bytes of pages read before their turn |
+| `FilterCursor` | keeps the rows whose condition is true, packed into full pages |
+| `ProjectCursor` | computes the output columns, passing plain ones on |
+| `LimitCursor` | cuts the rows by position, from the start or from the end, and closes its input early |
+| `JsonEachCursor` | one row per element of a JSON value |
+| `EachRows` | a subquery over each outer row's JSON elements, a page of outer rows at once |
+| `GroupByCursor` | `GROUP BY` and aggregates without keys, in order of first appearance |
+| `SampleByCursor` | aggregates per time bucket and key, with `FILL` |
+| `DistinctCursor` | each row once, streamed; its nested `FramePartials` also serves set operations and `LATEST ON` |
+| `SetOpCursor` | `UNION`, `UNION ALL`, `EXCEPT`, `INTERSECT` |
+| `LatestOnCursor` | the newest row per key, read backwards where that ends sooner |
+| `SortCursor` | `ORDER BY`, whole or the first `k` rows |
+| `LateReadCursor` | `ORDER BY` with a small limit: reads the wide columns for the winners only |
+| `WindowCursor` | window functions over the whole input |
+| `JoinCursor` | inner, left and cross joins, by hash or by loop |
+| `AsOfJoinCursor` | the last right row at each left row's time |
+| `Rows` | compares, hashes and copies single rows; the three meanings of equal |
+| `RowsPacker` | copies rows into a page until it is full |
+| `RowsBuffer` | many rows by number, their bytes counted |
+| `RowsSet` | distinct whole rows |
+| `AggTable` | groups and their totals; merges the tables of frames |
+| `AggKeys` | a key to its group number |
+| `AggBuckets` | the start of the time bucket a row falls in, from nanoseconds to years |
+| `AggSort` | a stable sort of row numbers by any comparison |
+| `InsertRunner` | `INSERT`, with the wait for the disk |
+| `UpdateRunner` | `UPDATE`, and the rewrite and row copying the other runners share |
+| `DeleteRunner` | `DELETE` |
+| `ReplaceRunner` | takes out the rows of a `REPLACE WHERE` range |
+| `AlterRunner` | adds columns, sets a TTL or a JSON schema |
+| `ColumnRunner` | drops or renames a column by sharing files |
+| `DropRunner` | `TRUNCATE`, `DROP TABLE`, `DROP PARTITION`, and detaching and attaching partitions |
+| `BackupRunner` | copies a data root to a new folder, for a backup and for a restore |
+
+## 4. Where to change what
+
+Most tests are in the same package; `CdbArchitectureTest` and `QueryMemoryLimitTest` are in `dev.marregui.cdb`. Two are
+worth a run after any change here: `ParallelEquivalenceTest` compares the parallel with the serial answer, and
+`SqlDifferentialTest` compares random queries with the answers of DuckDB.
+
+| To do this | Start here | The tests that hold it |
+|---|---|---|
+| add a plan node | `Executor.build`, `noteQuery` | `ExecutorExplainTest`, `SqlDifferentialTest` |
+| make an operator parallel | `Executor.parallel`, `FrameSource.submit` | `ParallelEquivalenceTest`, `ParallelLifecycleTest` |
+| let a cursor borrow | its call of `child.borrow()`, the list in `CdbArchitectureTest` | `PageBorrowTest`, `CdbArchitectureTest` |
+| speed up a scan's terms | `ScanCursor.select`, `reorder` | `ScanCursorTest`, `ShiftingSelectivityTest`, `ScanTermsCorruptTextTest` |
+| change how groups are found | `AggKeys`, `AggTable.add` | `AggSymbolKeyTest`, `AggTableMergeTest`, `GroupLimitTest` |
+| add a bucket unit or a fill | `AggBuckets`, `SampleByCursor.layOutFill` | `AggBucketsTest`, `SampleByCursorTest`, `SampleByRunsTest` |
+| change an order or a limit | `SortCursor`, `LateReadCursor.applies` | `SortCursorTest`, `SortCursorTopKTest`, `LateReadSortTest`, `ParallelSortTest` |
+| change a join | `JoinCursor`, `AsOfJoinCursor` | `JoinCursorTest`, `ParallelJoinWindowTest`, `AsOfJoinTest` |
+| change `LATEST ON` | `LatestOnCursor.newestFirst` | `LatestOnCursorDifferentialTest`, `LatestOnEarlyStopTest` |
+| add a window function | `WindowCursor` | `WindowCursorTest`, `WindowValueFunctionsTest`, `WindowNullOrderTest` |
+| change what a rewrite touches | `UpdateRunner.rewritePartitions`, `ReplaceRunner.keep` | `RowsUpdateTest`, `DeleteRunnerTest`, `ReplaceWhereTest` |
+| change a backup | `BackupRunner.run` | `BackupRunnerTest`, `BackupRestoreTest` |
+| keep more rows in an operator | `RowsBuffer`, or a `QueryMemory.hold()` of its own | `QueryMemoryLimitTest` |
+
+## Where next
+
+- [The package `internal.exec.pool`](exec-pool.md): how the frames get their threads.
+- [cdb internals](../modules/cdb.md): the path of a whole query and of a commit.
+- [cdb SQL](../cdb-sql.md): what each statement means to its user.
+- [ADR 0005](../adr/0005-cdb-parallel-queries.md): why queries are cut into frames and merged in order.

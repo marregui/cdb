@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="700" viewBox="0 0 1100 700" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>A request passes six stages, each of which may refuse it with its own status; a failure after the status went out cuts the connection</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="700" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · CDB.SERVER · ONE HTTP REQUEST</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">Six stages, and what each one may answer</text>
+<text x="40" y="682" font-size="13" fill="#9AA0A6">cdb · docs/packages/server.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">STAGE</text>
+<text x="420" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">WHAT IT DOES</text>
+<text x="760" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">WHAT IT MAY REFUSE</text>
+<rect x="40" y="134" width="320" height="58" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="168" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">1  Admission.execute</text>
+<text x="420" y="158" font-size="13" fill="#E8E8E8">takes one of 64 request permits,</text>
+<text x="420" y="180" font-size="13" fill="#E8E8E8">starts a virtual thread cdb-http-&lt;n&gt;</text>
+<rect x="760" y="134" width="300" height="58" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="776" y="158" font-size="13" fill="#E07A6E">closed without an answer</text>
+<text x="776" y="180" font-size="13" fill="#9AA0A6">no permit left</text>
+<polyline points="200,192 200,207" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="210" width="320" height="58" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="244" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">2  guarded, counted</text>
+<text x="420" y="234" font-size="13" fill="#E8E8E8">keeps an Error away from the JDK's server;</text>
+<text x="420" y="256" font-size="13" fill="#E8E8E8">times the request for /metrics</text>
+<polyline points="200,268 200,283" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="286" width="320" height="58" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="320" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">3  CdbServer.admit</text>
+<text x="420" y="310" font-size="13" fill="#E8E8E8">checks Origin and Host,</text>
+<text x="420" y="332" font-size="13" fill="#E8E8E8">turns the Bearer secret into a Role</text>
+<rect x="760" y="286" width="300" height="58" rx="8" fill="#1E1E1E" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="776" y="310" font-size="13" fill="#E07A6E" font-family="Menlo, Consolas, monospace">403, 401</text>
+<text x="776" y="332" font-size="13" fill="#9AA0A6">foreign origin or host; no valid secret</text>
+<polyline points="200,344 200,359" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="362" width="320" height="58" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="396" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">4  answerParameter, answerBody</text>
+<text x="420" y="386" font-size="13" fill="#E8E8E8">reads sql, limit and max_lag_ms from the</text>
+<text x="420" y="408" font-size="13" fill="#E8E8E8">address, or the body from a shared budget</text>
+<rect x="760" y="362" width="300" height="58" rx="8" fill="#1E1E1E" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="776" y="386" font-size="13" fill="#E07A6E" font-family="Menlo, Consolas, monospace">400, 413, 503</text>
+<text x="776" y="408" font-size="13" fill="#9AA0A6">malformed; over 1 MiB; no room for it</text>
+<polyline points="200,420 200,435" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="438" width="320" height="58" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="472" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">5  answer, answerCounted</text>
+<text x="420" y="462" font-size="13" fill="#E8E8E8">opens the query's memory account,</text>
+<text x="420" y="484" font-size="13" fill="#E8E8E8">checks the role and the row limit</text>
+<rect x="760" y="438" width="300" height="58" rx="8" fill="#1E1E1E" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="776" y="462" font-size="13" fill="#E07A6E" font-family="Menlo, Consolas, monospace">403, 400, 503</text>
+<text x="776" y="484" font-size="13" fill="#9AA0A6">read-only role; bad limit; no free stream</text>
+<polyline points="200,496 200,511" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="514" width="320" height="58" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="548" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">6  answerRun</text>
+<text x="420" y="538" font-size="13" fill="#E8E8E8">runs the statement under a deadline</text>
+<text x="420" y="560" font-size="13" fill="#E8E8E8">and writes the answer in chunks</text>
+<rect x="760" y="514" width="300" height="58" rx="8" fill="#1E1E1E" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="776" y="538" font-size="13" fill="#E07A6E" font-family="Menlo, Consolas, monospace">400, 408, 503</text>
+<text x="776" y="560" font-size="13" fill="#9AA0A6">bad SQL; deadline; busy or stopping</text>
+<rect x="40" y="600" width="490" height="56" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="56" y="624" font-size="13" fill="#7FC28A">before the first byte: a failure is a status and a message</text>
+<text x="56" y="644" font-size="13" fill="#9AA0A6">the client reads {"error": …} with 4xx or 5xx</text>
+<rect x="570" y="600" width="490" height="56" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="586" y="624" font-size="13" fill="#E07A6E">after the first byte: the connection closes early</text>
+<text x="586" y="644" font-size="13" fill="#9AA0A6">the last chunk never comes, so a cut never looks like an end</text>
+</svg>

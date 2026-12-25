@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="640" viewBox="0 0 1100 640" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>Cutting a column file&#x27;s leftover tail at open: an empty marker file says that the cut may not have reached the device</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="640" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · STORE.FILES · TRIM</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">A cut that a second power cut cannot half undo</text>
+<text x="40" y="622" font-size="13" fill="#9AA0A6">cdb · docs/packages/store-files.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">temp.d AFTER A POWER CUT: _txn COUNTS 1,000 ROWS, THE FILE HOLDS 1,250</text>
+<rect x="40" y="134" width="720" height="48" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="56" y="163" font-size="13" fill="#E8E8E8">8,000 bytes: 1,000 committed values of 8 bytes</text>
+<rect x="760" y="134" width="300" height="48" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="776" y="163" font-size="13" fill="#E8E8E8">2,000 bytes no checkpoint counts</text>
+<text x="40" y="222" font-size="13" fill="#9AA0A6" letter-spacing="2">trimTail(temp.d, 10,000, 8,000)</text>
+<rect x="40" y="238" width="234" height="98" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="264" font-size="14" fill="#E7C55A">1  create</text>
+<text x="56" y="288" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">.trim-&lt;hash&gt;</text>
+<text x="56" y="310" font-size="13" fill="#E8E8E8">an empty file</text>
+<rect x="302" y="238" width="234" height="98" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="318" y="264" font-size="14" fill="#E7C55A">2  force</text>
+<text x="318" y="288" font-size="13" fill="#E8E8E8">the folder</text>
+<text x="318" y="310" font-size="13" fill="#9AA0A6">marker is durable</text>
+<polyline points="274,287 298,287" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="564" y="238" width="234" height="98" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="580" y="264" font-size="14" fill="#E7C55A">3  cut</text>
+<text x="580" y="288" font-size="13" fill="#E8E8E8">temp.d to 8,000</text>
+<text x="580" y="310" font-size="13" fill="#E8E8E8">bytes, then force</text>
+<polyline points="536,287 560,287" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="826" y="238" width="234" height="98" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="842" y="264" font-size="14" fill="#E7C55A">4  delete</text>
+<text x="842" y="288" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">.trim-&lt;hash&gt;</text>
+<text x="842" y="310" font-size="13" fill="#9AA0A6">the cut held</text>
+<polyline points="798,287 822,287" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="40" y="376" font-size="13" fill="#9AA0A6" letter-spacing="2">WHAT THE NEXT OPEN SEES, AND WHAT IT DOES</text>
+<rect x="40" y="392" width="320" height="120" rx="8" fill="#1E1E1E" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="56" y="418" font-size="14" fill="#E07A6E">longer than committed</text>
+<text x="56" y="442" font-size="13" fill="#E8E8E8">marker or not: cut again, from step 1</text>
+<text x="56" y="464" font-size="13" fill="#9AA0A6">the marker is kept if it is there</text>
+<rect x="390" y="392" width="320" height="120" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="406" y="418" font-size="14" fill="#E7C55A">right length, with a marker</text>
+<text x="406" y="442" font-size="13" fill="#E8E8E8">force the file, delete the marker</text>
+<text x="406" y="464" font-size="13" fill="#9AA0A6">the length read may be only in</text>
+<text x="406" y="486" font-size="13" fill="#9AA0A6">the system's cache</text>
+<rect x="740" y="392" width="320" height="120" rx="8" fill="#1E1E1E" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="756" y="418" font-size="14" fill="#7FC28A">right length, no marker</text>
+<text x="756" y="442" font-size="13" fill="#E8E8E8">nothing to do</text>
+<text x="756" y="464" font-size="13" fill="#9AA0A6">the usual case: no extra force</text>
+<text x="40" y="546" font-size="13" fill="#9AA0A6">The marker's name is a SHA-256 of the file's name, since a column's name may already fill the longest name a file system takes.</text>
+<rect x="40" y="566" width="14" height="14" rx="3" fill="#1B261D" stroke="#7FC28A"/>
+<text x="60" y="578" font-size="13" fill="#9AA0A6">committed</text>
+<rect x="146.5" y="566" width="14" height="14" rx="3" fill="#2B1C1A" stroke="#E07A6E"/>
+<text x="166.5" y="578" font-size="13" fill="#9AA0A6">to be cut</text>
+</svg>

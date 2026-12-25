@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="660" viewBox="0 0 1100 660" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>For each row group the reader looks at statistics, codecs and sizes before it reads a byte of values, then unpacks page by page into cdb&#x27;s pages</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="660" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">MODULE · PARQUET · A FILE FROM ELSEWHERE</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">Four questions before a row group is read</text>
+<text x="40" y="642" font-size="13" fill="#9AA0A6">cdb · docs/packages/parquet.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">load(group)</text>
+<rect x="40" y="134" width="240" height="114" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">excluded</text>
+<text x="56" y="186" font-size="13" fill="#E8E8E8">can the filter match here?</text>
+<text x="56" y="210" font-size="13" fill="#9AA0A6">the columns' min, max and NULL</text>
+<text x="56" y="228" font-size="13" fill="#9AA0A6">count</text>
+<polyline points="160,248 160,270" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="274" width="240" height="38" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="56" y="298" font-size="13" fill="#7FC28A">no: skipped, unread</text>
+<polyline points="280,180 296,180" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="300" y="134" width="240" height="114" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="316" y="160" font-size="14" fill="#E7C55A">the codec</text>
+<text x="316" y="186" font-size="13" fill="#E8E8E8">can cdb unpack it?</text>
+<text x="316" y="210" font-size="13" fill="#9AA0A6">none, GZIP, SNAPPY, ZSTD</text>
+<polyline points="420,248 420,270" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="300" y="274" width="240" height="38" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="316" y="298" font-size="13" fill="#E07A6E">no: CdbException</text>
+<polyline points="540,180 556,180" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="560" y="134" width="240" height="114" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="576" y="160" font-size="14" fill="#E7C55A">the sizes</text>
+<text x="576" y="186" font-size="13" fill="#E8E8E8">does it fit?</text>
+<text x="576" y="210" font-size="13" fill="#9AA0A6">the chosen columns' bytes, half</text>
+<text x="576" y="228" font-size="13" fill="#9AA0A6">the heap</text>
+<polyline points="680,248 680,270" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="560" y="274" width="240" height="38" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="576" y="298" font-size="13" fill="#E07A6E">no: CdbException</text>
+<polyline points="800,180 816,180" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="820" y="134" width="240" height="114" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="836" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">startGroup</text>
+<text x="836" y="186" font-size="13" fill="#E8E8E8">may this query have it?</text>
+<text x="836" y="210" font-size="13" fill="#9AA0A6">counted in its QueryMemory</text>
+<polyline points="940,248 940,270" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="820" y="274" width="240" height="38" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="836" y="298" font-size="13" fill="#E07A6E">no: over its memory, refused</text>
+<text x="40" y="350" font-size="13" fill="#9AA0A6" letter-spacing="2">read(page)</text>
+<rect x="40" y="366" width="300" height="124" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="392" font-size="14" fill="#6FAEE8">the row group, packed</text>
+<text x="56" y="416" font-size="13" fill="#9AA0A6">the chosen columns' chunks only,</text>
+<text x="56" y="436" font-size="13" fill="#9AA0A6">with a 128 KiB read buffer;</text>
+<text x="56" y="456" font-size="13" fill="#9AA0A6">page checksums are verified</text>
+<rect x="400" y="366" width="300" height="124" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="416" y="392" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">PageCodecs</text>
+<text x="416" y="416" font-size="13" fill="#9AA0A6">one page of a column at a time;</text>
+<text x="416" y="436" font-size="13" fill="#9AA0A6">bytes held: the dictionary page and</text>
+<text x="416" y="456" font-size="13" fill="#9AA0A6">the largest page of the group</text>
+<rect x="760" y="366" width="300" height="124" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="776" y="392" font-size="14" fill="#7FC28A" font-family="Menlo, Consolas, monospace">Page</text>
+<text x="776" y="416" font-size="13" fill="#9AA0A6">cdb's columns of values, filled by</text>
+<text x="776" y="436" font-size="13" fill="#9AA0A6">FileColumn and ListValues; texts and</text>
+<text x="776" y="456" font-size="13" fill="#9AA0A6">lists are sized before they are read</text>
+<polyline points="340,428 396,428" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="700,428 756,428" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="520" width="1020" height="84" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="56" y="546" font-size="14" fill="#E07A6E">Damage is an answer, not a crash.</text>
+<text x="56" y="570" font-size="13" fill="#9AA0A6">Whatever Parquet throws on a damaged file, an OutOfMemoryError included, becomes a CdbException that names the file.</text>
+<text x="56" y="590" font-size="13" fill="#9AA0A6">Sizes in a file are claims: each is checked before an array of that size is made.</text>
+</svg>

@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="560" viewBox="0 0 1100 560" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>A subquery over json_each becomes a call whose rows start with the captured values</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="560" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · PLANNER · A SUBQUERY PER ROW</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">The subquery becomes one call with its own small plan</text>
+<text x="40" y="542" font-size="13" fill="#9AA0A6">cdb · docs/packages/planner.md</text>
+<rect x="40" y="100" width="1020" height="58" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="56" y="123" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">SELECT id, (SELECT count(*) FROM json_each(doc-&gt;'items') AS i</text>
+<text x="56" y="144" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">            WHERE i.pos &gt;= skip) AS n FROM orders</text>
+<text x="40" y="194" font-size="13" fill="#9AA0A6" letter-spacing="2">THE CALL</text>
+<text x="480" y="194" font-size="13" fill="#9AA0A6" letter-spacing="2">THE PLAN INSIDE IT, RUN ONCE PER PAGE OF ROWS</text>
+<rect x="40" y="210" width="380" height="118" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="236" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">each_query</text>
+<text x="56" y="262" font-size="13" fill="#E8E8E8">1st argument: the plan and the aggregates</text>
+<text x="56" y="284" font-size="13" fill="#E8E8E8">2nd: doc</text>
+<text x="56" y="306" font-size="13" fill="#E8E8E8">3rd: skip</text>
+<text x="130" y="284" font-size="13" fill="#9AA0A6">captured from the row of orders</text>
+<text x="130" y="306" font-size="13" fill="#9AA0A6">captured as well</text>
+<rect x="480" y="210" width="580" height="42" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="496" y="236" font-size="13" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">Filter</text>
+<text x="660" y="236" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">$3 &gt;= $2</text>
+<rect x="480" y="272" width="580" height="42" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="496" y="298" font-size="13" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">JsonEach</text>
+<text x="660" y="298" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">$1-&gt;'items'</text>
+<polyline points="770,272 770,256" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="480" y="334" width="580" height="42" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="496" y="360" font-size="13" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">Source each_rows</text>
+<text x="660" y="360" font-size="13" fill="#E8E8E8">one row per row of orders</text>
+<polyline points="770,334 770,318" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="420,259 476,259" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="40" y="402" font-size="13" fill="#9AA0A6" letter-spacing="2">ONE ROW INSIDE THE SUBQUERY</text>
+<rect x="40" y="418" width="160" height="58" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="56" y="442" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">$0</text>
+<text x="56" y="463" font-size="13" fill="#E8E8E8">row number</text>
+<rect x="212" y="418" width="160" height="58" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="228" y="442" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">$1</text>
+<text x="228" y="463" font-size="13" fill="#E7C55A">doc</text>
+<rect x="384" y="418" width="160" height="58" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="400" y="442" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">$2</text>
+<text x="400" y="463" font-size="13" fill="#E7C55A">skip</text>
+<rect x="556" y="418" width="160" height="58" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="572" y="442" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">$3</text>
+<text x="572" y="463" font-size="13" fill="#6FAEE8">pos</text>
+<rect x="728" y="418" width="160" height="58" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="744" y="442" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">$4</text>
+<text x="744" y="463" font-size="13" fill="#6FAEE8">key</text>
+<rect x="900" y="418" width="160" height="58" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="916" y="442" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">$5</text>
+<text x="916" y="463" font-size="13" fill="#6FAEE8">value</text>
+<text x="40" y="502" font-size="13" fill="#9AA0A6">set by the call</text>
+<text x="212" y="502" font-size="13" fill="#9AA0A6">captures: as many as the subquery names</text>
+<text x="556" y="502" font-size="13" fill="#9AA0A6">three columns for each json_each in the FROM</text>
+</svg>

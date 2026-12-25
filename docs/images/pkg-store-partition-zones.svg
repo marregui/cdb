@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="610" viewBox="0 0 1200 610" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>Four blocks of the column temp under the condition temp &gt; 30: one is skipped, one is kept unread, two are read row by row; after an append three blocks keep their bounds</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1200" height="610" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · STORE.PARTITION · ZONE MAPS</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">temp &gt; 30: two of four blocks are read</text>
+<text x="40" y="592" font-size="13" fill="#9AA0A6">cdb · docs/packages/store-partition.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">temp.d, 16,000 ROWS IN BLOCKS OF 4,096</text>
+<rect x="40" y="134" width="265" height="160" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="56" y="160" font-size="13" fill="#9AA0A6">rows 0 to 4,095</text>
+<text x="56" y="186" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">min 12, max 24</text>
+<text x="56" y="222" font-size="16" fill="#E07A6E" font-family="Menlo, Consolas, monospace">NONE</text>
+<text x="56" y="250" font-size="13" fill="#E8E8E8">no row can pass:</text>
+<text x="56" y="272" font-size="13" fill="#E8E8E8">skipped</text>
+<rect x="325" y="134" width="265" height="160" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="341" y="160" font-size="13" fill="#9AA0A6">rows 4,096 to 8,191</text>
+<text x="341" y="186" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">min 18, max 36</text>
+<text x="341" y="222" font-size="16" fill="#E7C55A" font-family="Menlo, Consolas, monospace">SOME</text>
+<text x="341" y="250" font-size="13" fill="#E8E8E8">some may pass:</text>
+<text x="341" y="272" font-size="13" fill="#E8E8E8">each row is compared</text>
+<rect x="610" y="134" width="265" height="160" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="626" y="160" font-size="13" fill="#9AA0A6">rows 8,192 to 12,287</text>
+<text x="626" y="186" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">min 31, max 38</text>
+<text x="626" y="222" font-size="16" fill="#7FC28A" font-family="Menlo, Consolas, monospace">ALL</text>
+<text x="626" y="250" font-size="13" fill="#E8E8E8">every row passes:</text>
+<text x="626" y="272" font-size="13" fill="#E8E8E8">kept, not read</text>
+<rect x="895" y="134" width="265" height="160" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="911" y="160" font-size="13" fill="#9AA0A6">rows 12,288 to 15,999</text>
+<text x="911" y="186" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">min 10, max 22, a NULL</text>
+<text x="911" y="222" font-size="16" fill="#E7C55A" font-family="Menlo, Consolas, monospace">SOME</text>
+<text x="911" y="250" font-size="13" fill="#E8E8E8">none passes, but a NULL</text>
+<text x="911" y="272" font-size="13" fill="#E8E8E8">must be kept: compared</text>
+<text x="40" y="326" font-size="13" fill="#9AA0A6">The bounds are read from the block the first time a scan meets it, and kept on the heap as long as the version lives.</text>
+<text x="40" y="376" font-size="13" fill="#9AA0A6" letter-spacing="2">AFTER AN APPEND IN PLACE OF 500 ROWS: 16,500 ROWS</text>
+<rect x="40" y="392" width="224" height="66" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="56" y="418" font-size="13" fill="#E8E8E8">block 0</text>
+<text x="56" y="440" font-size="13" fill="#9AA0A6">bounds carried</text>
+<rect x="274" y="392" width="224" height="66" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="290" y="418" font-size="13" fill="#E8E8E8">block 1</text>
+<text x="290" y="440" font-size="13" fill="#9AA0A6">bounds carried</text>
+<rect x="508" y="392" width="224" height="66" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="524" y="418" font-size="13" fill="#E8E8E8">block 2</text>
+<text x="524" y="440" font-size="13" fill="#9AA0A6">bounds carried</text>
+<rect x="742" y="392" width="224" height="66" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="758" y="418" font-size="13" fill="#E8E8E8">block 3</text>
+<text x="758" y="440" font-size="13" fill="#9AA0A6">read again</text>
+<rect x="976" y="392" width="108" height="66" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="992" y="418" font-size="13" fill="#E8E8E8">block 4</text>
+<text x="992" y="440" font-size="13" fill="#9AA0A6">new</text>
+<text x="40" y="492" font-size="13" fill="#E8E8E8">Blocks 0 to 2 were whole in the old version and hold the same rows. Block 3 grew, so its old bounds may be wrong.</text>
+<text x="40" y="526" font-size="13" fill="#9AA0A6">A pre-filter may keep a row that fails, never drop one that passes, and keeps every NULL number or time:</text>
+<text x="40" y="548" font-size="13" fill="#9AA0A6">the query's own filter runs after it.</text>
+</svg>

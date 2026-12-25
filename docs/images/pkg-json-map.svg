@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="640" viewBox="0 0 1100 640" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>Four groups of classes share one byte scanner</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="640" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · JSON</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">Four jobs on one scanner of bytes</text>
+<text x="40" y="622" font-size="13" fill="#9AA0A6">cdb · docs/packages/json.md</text>
+<rect x="40" y="104" width="1020" height="84" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="130" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Json</text>
+<text x="56" y="153" font-size="13" fill="#E8E8E8">one forward pass over UTF-8 bytes: is it valid, where does a value end, where is a path's value, what does a string say</text>
+<text x="56" y="173" font-size="13" fill="#9AA0A6">one per thread or cursor; JsonChildren walks the members or elements of one container</text>
+<polyline points="161,234 161,192" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="40" y="252" font-size="13" fill="#9AA0A6" letter-spacing="2">CHECK A SCHEMA</text>
+<rect x="40" y="266" width="243" height="292" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="292" font-size="13" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">JsonSchema</text>
+<text x="56" y="311" font-size="13" fill="#E8E8E8">a schema, compiled</text>
+<text x="56" y="338" font-size="13" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">JsonNameScope</text>
+<text x="56" y="357" font-size="13" fill="#E8E8E8">repeated names</text>
+<text x="56" y="384" font-size="13" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">JsonSchemaErrors</text>
+<text x="56" y="403" font-size="13" fill="#E8E8E8">every broken rule</text>
+<text x="56" y="430" font-size="13" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">JsonInput</text>
+<text x="56" y="449" font-size="13" fill="#E8E8E8">one value, for the rules</text>
+<text x="56" y="476" font-size="13" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">JsonLiteral</text>
+<text x="56" y="495" font-size="13" fill="#E8E8E8">const and enum values</text>
+<text x="56" y="522" font-size="13" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">JsonNumber</text>
+<text x="56" y="541" font-size="13" fill="#E8E8E8">exact decimals</text>
+<text x="40" y="580" font-size="13" fill="#9AA0A6">called by store, planner, plan, expr</text>
+<text x="40" y="598" font-size="13" fill="#9AA0A6">and the parquet module</text>
+<polyline points="420,234 420,192" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="299" y="252" font-size="13" fill="#9AA0A6" letter-spacing="2">FIND AND CHANGE</text>
+<rect x="299" y="266" width="243" height="292" rx="8" fill="#1E1E1E" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="315" y="292" font-size="13" fill="#7FC28A" font-family="Menlo, Consolas, monospace">JsonPath</text>
+<text x="315" y="311" font-size="13" fill="#E8E8E8">a path, compiled</text>
+<text x="315" y="338" font-size="13" fill="#7FC28A" font-family="Menlo, Consolas, monospace">JsonLookup</text>
+<text x="315" y="357" font-size="13" fill="#E8E8E8">the value at a path</text>
+<text x="315" y="384" font-size="13" fill="#7FC28A" font-family="Menlo, Consolas, monospace">JsonEdit</text>
+<text x="315" y="403" font-size="13" fill="#E8E8E8">set or remove one value</text>
+<text x="315" y="430" font-size="13" fill="#7FC28A" font-family="Menlo, Consolas, monospace">JsonProjection</text>
+<text x="315" y="449" font-size="13" fill="#E8E8E8">a new object from paths</text>
+<text x="315" y="476" font-size="13" fill="#7FC28A" font-family="Menlo, Consolas, monospace">JsonChildren</text>
+<text x="315" y="495" font-size="13" fill="#E8E8E8">a container's children</text>
+<text x="299" y="580" font-size="13" fill="#9AA0A6">called by expr, store, sql, planner, exec</text>
+<text x="299" y="598" font-size="13" fill="#9AA0A6">and the server module</text>
+<polyline points="679,234 679,192" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="558" y="252" font-size="13" fill="#9AA0A6" letter-spacing="2">COMPARE</text>
+<rect x="558" y="266" width="243" height="292" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="574" y="292" font-size="13" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">JsonValue</text>
+<text x="574" y="311" font-size="13" fill="#E8E8E8">one value to compare</text>
+<text x="574" y="338" font-size="13" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">JsonEquality</text>
+<text x="574" y="357" font-size="13" fill="#E8E8E8">one text per value</text>
+<text x="574" y="384" font-size="13" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">JsonContainment</text>
+<text x="574" y="403" font-size="13" fill="#E8E8E8">one inside another</text>
+<text x="558" y="580" font-size="13" fill="#9AA0A6">called by expr</text>
+<text x="558" y="598" font-size="13" fill="#9AA0A6"></text>
+<polyline points="938,234 938,192" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="817" y="252" font-size="13" fill="#9AA0A6" letter-spacing="2">TEST ELEMENTS</text>
+<rect x="817" y="266" width="243" height="292" rx="8" fill="#1E1E1E" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="833" y="292" font-size="13" fill="#E07A6E" font-family="Menlo, Consolas, monospace">JsonPredicate</text>
+<text x="833" y="311" font-size="13" fill="#E8E8E8">a lambda's body</text>
+<text x="833" y="338" font-size="13" fill="#E07A6E" font-family="Menlo, Consolas, monospace">JsonOperand</text>
+<text x="833" y="357" font-size="13" fill="#E8E8E8">its values</text>
+<text x="833" y="384" font-size="13" fill="#E07A6E" font-family="Menlo, Consolas, monospace">JsonEvaluator</text>
+<text x="833" y="403" font-size="13" fill="#E8E8E8">one run over an array</text>
+<text x="833" y="430" font-size="13" fill="#E07A6E" font-family="Menlo, Consolas, monospace">TextPattern</text>
+<text x="833" y="449" font-size="13" fill="#E8E8E8">LIKE and ILIKE</text>
+<text x="817" y="580" font-size="13" fill="#9AA0A6">called by sql, planner, expr</text>
+<text x="817" y="598" font-size="13" fill="#9AA0A6"></text>
+</svg>

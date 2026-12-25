@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="640" viewBox="0 0 1100 640" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>A body kept in chunks of 256 KiB: the line that a chunk&#x27;s end cuts is copied whole, parsed from the copy, and parsing goes on in the next chunk after it</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="640" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · SERVER.INGEST · CHUNKS</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">Only the cut line is copied</text>
+<text x="40" y="622" font-size="13" fill="#9AA0A6">cdb · docs/packages/server-ingest.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">THE BODY: TWO POOLED CHUNKS OF 262,144 BYTES</text>
+<rect x="40" y="134" width="500" height="60" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<rect x="560" y="134" width="500" height="60" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="56" y="170" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">wind,city=bern speed=3.5↵</text>
+<text x="300" y="170" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">wind,city=oslo speed=7.</text>
+<text x="576" y="170" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">25 1700000000000↵</text>
+<text x="730" y="170" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">wind,city=rome speed=2.0↵</text>
+<text x="40" y="216" font-size="13" fill="#9AA0A6">chunk 0</text>
+<text x="560" y="216" font-size="13" fill="#9AA0A6">chunk 1</text>
+<text x="485" y="216" font-size="13" fill="#9AA0A6">its end</text>
+<text x="40" y="262" font-size="13" fill="#9AA0A6" letter-spacing="2">1  THE CHUNK, WITH A ROW BUFFER</text>
+<rect x="40" y="278" width="320" height="132" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="304" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">sink = RowBuffer</text>
+<text x="56" y="330" font-size="13" fill="#9AA0A6">bern: whole, so its row is handed on</text>
+<text x="56" y="352" font-size="13" fill="#9AA0A6">oslo: a look past the end throws</text>
+<text x="56" y="374" font-size="13" fill="#9AA0A6">Incomplete, and the buffer drops</text>
+<text x="56" y="396" font-size="13" fill="#9AA0A6">the half row</text>
+<text x="410" y="262" font-size="13" fill="#9AA0A6" letter-spacing="2">2  THE CUT LINE, COPIED</text>
+<rect x="410" y="278" width="320" height="132" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="426" y="304" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">cutLine(…)</text>
+<text x="426" y="330" font-size="13" fill="#9AA0A6">from the line's start: at least 4,096</text>
+<text x="426" y="352" font-size="13" fill="#9AA0A6">bytes, twice the piece if that is more,</text>
+<text x="426" y="374" font-size="13" fill="#9AA0A6">doubled until the line ends in it</text>
+<text x="426" y="396" font-size="13" fill="#9AA0A6">oslo is parsed here, once</text>
+<text x="780" y="262" font-size="13" fill="#9AA0A6" letter-spacing="2">3  THE NEXT CHUNK</text>
+<rect x="780" y="278" width="280" height="132" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="796" y="304" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">position = after oslo</text>
+<text x="796" y="330" font-size="13" fill="#9AA0A6">the last chunk writes to the</text>
+<text x="796" y="352" font-size="13" fill="#9AA0A6">target itself: its end is the</text>
+<text x="796" y="374" font-size="13" fill="#9AA0A6">body's end, so nothing can</text>
+<text x="796" y="396" font-size="13" fill="#9AA0A6">be cut there</text>
+<polyline points="360,344 406,344" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="730,344 776,344" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="40" y="456" font-size="13" fill="#9AA0A6" letter-spacing="2">WHAT THE BODY SEES</text>
+<rect x="40" y="472" width="230" height="56" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="56" y="496" font-size="13" fill="#7FC28A" font-family="Menlo, Consolas, monospace">bern, 3.5</text>
+<text x="56" y="516" font-size="13" fill="#9AA0A6">from chunk 0</text>
+<rect x="290" y="472" width="230" height="56" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="306" y="496" font-size="13" fill="#7FC28A" font-family="Menlo, Consolas, monospace">oslo, 7.25</text>
+<text x="306" y="516" font-size="13" fill="#9AA0A6">from the copy</text>
+<rect x="540" y="472" width="230" height="56" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="556" y="496" font-size="13" fill="#7FC28A" font-family="Menlo, Consolas, monospace">rome, 2.0</text>
+<text x="556" y="516" font-size="13" fill="#9AA0A6">from chunk 1</text>
+<text x="40" y="562" font-size="13" fill="#E8E8E8">The rows, their values, and the line and offset of the first malformed line are those of the body in one array.</text>
+<text x="40" y="584" font-size="13" fill="#9AA0A6">Bodies of up to 1 MiB arrive in pooled chunks; a longer body is one array of its own.</text>
+</svg>

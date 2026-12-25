@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="660" viewBox="0 0 1100 660" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
-<title>The paths of a cdb commit: a logged commit is logged, answered, applied later and checkpointed; a direct commit is written and checkpointed before its answer</title>
+<title>The paths of a cdb commit: a logged commit is logged, queued, answered, applied later and checkpointed; a direct commit is written and checkpointed before its answer</title>
 <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
 <rect width="1100" height="660" fill="#161616"/>
 <text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">MODULE · CDB · A COMMIT</text>
-<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">Logged: log, answer, write the column files later. Direct: write, then answer</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">Logged: log, queue, answer, write the column files later. Direct: write, then answer</text>
 
 <text x="40" y="116" font-size="13" fill="#9AA0A6" letter-spacing="2">A LOGGED COMMIT · THE WRITER'S THREAD</text>
 <rect x="40" y="128" width="230" height="92" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
@@ -20,17 +20,17 @@
 <line x1="550" y1="174" x2="576" y2="174" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
 
 <rect x="580" y="128" width="220" height="92" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
-<text x="596" y="154" font-size="13" fill="#9AA0A6" letter-spacing="2">3 · ANSWER</text>
-<text x="596" y="178" font-size="14" fill="#E8E8E8">the caller hears "done"</text>
-<text x="596" y="202" font-size="13" fill="#9AA0A6">no column file touched yet</text>
+<text x="596" y="154" font-size="13" fill="#9AA0A6" letter-spacing="2">3 · QUEUE</text>
+<text x="596" y="178" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">RowBlock</text>
+<text x="596" y="202" font-size="13" fill="#E8E8E8">the rows wait off the heap</text>
 <line x1="800" y1="174" x2="826" y2="174" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
 
 <rect x="830" y="128" width="230" height="92" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
-<text x="846" y="154" font-size="13" fill="#9AA0A6" letter-spacing="2">4 · QUEUE</text>
-<text x="846" y="178" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">RowBlock</text>
-<text x="846" y="202" font-size="13" fill="#E8E8E8">the rows wait off the heap</text>
+<text x="846" y="154" font-size="13" fill="#9AA0A6" letter-spacing="2">4 · ANSWER</text>
+<text x="846" y="178" font-size="14" fill="#E8E8E8">the caller hears "done"</text>
+<text x="846" y="202" font-size="13" fill="#9AA0A6">no column file touched yet</text>
 
-<path d="M945,220 L945,262 L255,262 L255,300" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<path d="M690,220 L690,262 L255,262 L255,300" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
 
 <text x="40" y="292" font-size="13" fill="#9AA0A6" letter-spacing="2">THE APPLIER'S THREAD</text>
 <text x="830" y="292" font-size="13" fill="#9AA0A6" letter-spacing="2">CHECKPOINTER'S THREAD</text>

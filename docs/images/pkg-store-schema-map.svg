@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="600" viewBox="0 0 1100 600" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>A TableDef holds ColumnDefs, a PartitionBy and dedup keys; the planner, the store and the listings read it</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="600" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · INTERNAL.STORE.SCHEMA</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">What a table is, in six small types</text>
+<text x="40" y="582" font-size="13" fill="#9AA0A6">cdb · docs/packages/store-schema.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">MAKE A NEW ONE</text>
+<text x="360" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">INTERNAL.STORE.SCHEMA</text>
+<text x="800" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">READ IT</text>
+<rect x="40" y="134" width="250" height="66" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="161" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">planner.Ddl</text>
+<text x="56" y="184" font-size="13" fill="#E8E8E8">CREATE TABLE</text>
+<polyline points="290,167 320,167 320,225 356,225" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="220" width="250" height="66" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="247" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">store.IlpAppender</text>
+<text x="56" y="270" font-size="13" fill="#E8E8E8">a table seen for the first time</text>
+<polyline points="290,253 320,253 320,225 356,225" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="306" width="250" height="66" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="333" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">store.DefaultWriter</text>
+<text x="56" y="356" font-size="13" fill="#E8E8E8">ALTER TABLE</text>
+<polyline points="290,339 320,339 320,225 356,225" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="392" width="250" height="66" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="419" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">store.files.TableFiles</text>
+<text x="56" y="442" font-size="13" fill="#E8E8E8">the _meta file, read back</text>
+<polyline points="290,425 320,425 320,225 356,225" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="360" y="134" width="380" height="182" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="376" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">TableDef</text>
+<text x="456" y="160" font-size="13" fill="#9AA0A6">a whole table</text>
+<text x="376" y="188" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">name, columns</text>
+<text x="540" y="188" font-size="13" fill="#9AA0A6">in order</text>
+<text x="376" y="212" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">timestampIndex</text>
+<text x="540" y="212" font-size="13" fill="#9AA0A6">-1 for none</text>
+<text x="376" y="236" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">partitionBy</text>
+<text x="540" y="236" font-size="13" fill="#9AA0A6">how its rows are cut</text>
+<text x="376" y="260" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">dedupKeys</text>
+<text x="540" y="260" font-size="13" fill="#9AA0A6">names of columns</text>
+<text x="376" y="284" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">ttlMicrosOrMonths</text>
+<text x="540" y="284" font-size="13" fill="#9AA0A6">0 for none</text>
+<rect x="360" y="356" width="180" height="98" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="376" y="382" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">ColumnDef</text>
+<text x="376" y="406" font-size="13" fill="#E8E8E8">one column: name,</text>
+<text x="376" y="426" font-size="13" fill="#E8E8E8">type, options</text>
+<rect x="560" y="356" width="180" height="98" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="576" y="382" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">PartitionBy</text>
+<text x="576" y="406" font-size="13" fill="#E8E8E8">NONE, HOUR, DAY,</text>
+<text x="576" y="426" font-size="13" fill="#E8E8E8">WEEK, MONTH, YEAR</text>
+<rect x="360" y="494" width="180" height="72" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="376" y="520" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Generated</text>
+<text x="376" y="544" font-size="13" fill="#E8E8E8">json_extract, stored</text>
+<polyline points="450,316 450,352" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="460" y="340" font-size="13" fill="#9AA0A6">1 to 1,024</text>
+<polyline points="650,316 650,352" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="450,454 450,490" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="460" y="478" font-size="13" fill="#9AA0A6">or none</text>
+<rect x="800" y="134" width="260" height="66" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="816" y="161" font-size="14" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">planner.Planner</text>
+<text x="816" y="184" font-size="13" fill="#E8E8E8">names and types of columns</text>
+<polyline points="740,225 770,225 770,167 796,167" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="800" y="220" width="260" height="66" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="816" y="247" font-size="14" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">store.partition</text>
+<text x="816" y="270" font-size="13" fill="#E8E8E8">Version, Retention</text>
+<polyline points="740,225 770,225 770,253 796,253" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="800" y="306" width="260" height="66" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="816" y="333" font-size="14" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">catalog.Listings</text>
+<text x="816" y="356" font-size="13" fill="#E8E8E8">SHOW and the listings</text>
+<polyline points="740,225 770,225 770,339 796,339" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="800" y="420" font-size="13" fill="#9AA0A6" letter-spacing="2">BESIDE THE TABLE</text>
+<rect x="800" y="434" width="260" height="62" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="816" y="458" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">PartitionAction</text>
+<text x="816" y="480" font-size="13" fill="#E8E8E8">DROP, DETACH, ATTACH, …</text>
+<rect x="800" y="504" width="260" height="62" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="816" y="528" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Compare</text>
+<text x="816" y="550" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">=  !=  &lt;  &lt;=  &gt;  &gt;=</text>
+</svg>

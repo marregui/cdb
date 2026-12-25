@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="820" viewBox="0 0 1100 820" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>Executor turns a plan into a tree of cursors or hands a change to its runner; both use shared helpers and the packages below</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="820" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · EXEC</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">One class reads the plan; the others are its tools</text>
+<text x="40" y="802" font-size="13" fill="#9AA0A6">cdb · docs/packages/exec.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">WHO CALLS</text>
+<rect x="40" y="134" width="320" height="76" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="160" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">Cdb</text>
+<text x="56" y="184" font-size="13" fill="#9AA0A6">open, explain, execute</text>
+<rect x="400" y="134" width="320" height="76" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="416" y="160" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">PgSession · CommitQueue</text>
+<text x="416" y="184" font-size="13" fill="#9AA0A6">say how an INSERT waits for the disk</text>
+<rect x="760" y="134" width="300" height="76" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="776" y="160" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">CdbServe</text>
+<text x="776" y="184" font-size="13" fill="#9AA0A6">restores a backup</text>
+<rect x="40" y="256" width="500" height="76" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="282" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Executor</text>
+<text x="56" y="306" font-size="13" fill="#9AA0A6">open: a tree of cursors · execute: a runner · explain: text</text>
+<polyline points="200,210 200,252" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="40" y="372" font-size="13" fill="#9AA0A6" letter-spacing="2">CURSORS · THEY READ</text>
+<rect x="40" y="388" width="340" height="108" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="412" font-size="14" fill="#E7C55A">read a table</text>
+<text x="56" y="436" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">Frames · FrameSource</text>
+<text x="56" y="458" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">ScanCursor</text>
+<text x="56" y="480" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">ExchangeCursor · AheadPages</text>
+<rect x="400" y="388" width="320" height="108" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="416" y="412" font-size="14" fill="#E7C55A">row by row</text>
+<text x="416" y="436" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">FilterCursor</text>
+<text x="416" y="458" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">ProjectCursor · LimitCursor</text>
+<text x="416" y="480" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">JsonEachCursor · EachRows</text>
+<rect x="40" y="512" width="340" height="108" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="536" font-size="14" fill="#E7C55A">one row per group</text>
+<text x="56" y="560" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">GroupByCursor · DistinctCursor</text>
+<text x="56" y="582" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">SampleByCursor</text>
+<text x="56" y="604" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">LatestOnCursor</text>
+<rect x="400" y="512" width="320" height="108" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="416" y="536" font-size="14" fill="#E7C55A">need all rows first</text>
+<text x="416" y="560" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">SortCursor</text>
+<text x="416" y="582" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">LateReadCursor</text>
+<text x="416" y="604" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">WindowCursor</text>
+<rect x="40" y="636" width="340" height="130" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="660" font-size="14" fill="#E7C55A">two inputs</text>
+<text x="56" y="684" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">JoinCursor</text>
+<text x="56" y="706" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">AsOfJoinCursor</text>
+<text x="56" y="728" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">SetOpCursor</text>
+<rect x="400" y="636" width="320" height="130" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="416" y="660" font-size="14" fill="#AEB6C1">helpers they share</text>
+<text x="416" y="684" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">Rows · RowsPacker</text>
+<text x="416" y="706" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">RowsBuffer · RowsSet</text>
+<text x="416" y="728" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">AggTable · AggKeys</text>
+<text x="416" y="750" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">AggBuckets · AggSort</text>
+<rect x="760" y="388" width="300" height="232" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="776" y="412" font-size="14" fill="#E7C55A">runners: they write</text>
+<text x="776" y="440" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">InsertRunner</text>
+<text x="776" y="456" font-size="12" fill="#9AA0A6">new rows</text>
+<text x="776" y="477" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">UpdateRunner</text>
+<text x="776" y="493" font-size="12" fill="#9AA0A6">values, and the shared rewrite</text>
+<text x="776" y="514" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">DeleteRunner · ReplaceRunner</text>
+<text x="776" y="530" font-size="12" fill="#9AA0A6">rows taken out</text>
+<text x="776" y="551" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">AlterRunner · ColumnRunner</text>
+<text x="776" y="567" font-size="12" fill="#9AA0A6">the table's shape</text>
+<text x="776" y="588" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">DropRunner · BackupRunner</text>
+<text x="776" y="604" font-size="12" fill="#9AA0A6">whole tables</text>
+<rect x="760" y="636" width="300" height="130" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="776" y="660" font-size="14" fill="#AEB6C1">packages below</text>
+<text x="776" y="684" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">exec.pool · store</text>
+<text x="776" y="706" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">vector · expr · agg</text>
+<text x="776" y="728" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">plan · catalog · json</text>
+<polyline points="290,332 290,384" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="302" y="352" font-size="13" fill="#E8E8E8">open</text>
+<polyline points="540,294 900,294 900,384" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="560" y="284" font-size="13" fill="#E8E8E8">execute</text>
+<polyline points="650,210 650,244 830,244 830,384" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="662" y="234" font-size="13" fill="#E8E8E8">DURABLE</text>
+<polyline points="980,210 980,384" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="972" y="236" font-size="13" fill="#E8E8E8" text-anchor="end">run</text>
+</svg>

@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="640" viewBox="0 0 1100 640" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>The engine finds ParquetPartitionCodec as a service; it writes and opens cdb&#x27;s own partitions, and hands out the reader for files that others wrote</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="640" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">MODULE · PARQUET</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">Two jobs behind one service</text>
+<text x="40" y="622" font-size="13" fill="#9AA0A6">cdb · docs/packages/parquet.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">THE ENGINE</text>
+<text x="330" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">INTERNAL.PARQUET</text>
+<text x="860" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">LIBRARIES</text>
+<rect x="40" y="134" width="220" height="92" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="160" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">ParquetFormats</text>
+<text x="56" y="184" font-size="13" fill="#9AA0A6">finds the codec with</text>
+<text x="56" y="204" font-size="13" fill="#9AA0A6">ServiceLoader, or none</text>
+<rect x="40" y="270" width="220" height="92" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="296" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">internal.store</text>
+<text x="56" y="320" font-size="13" fill="#9AA0A6">detaches a partition,</text>
+<text x="56" y="340" font-size="13" fill="#9AA0A6">reads it, attaches it</text>
+<rect x="40" y="420" width="220" height="112" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="446" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">internal.catalog</text>
+<text x="56" y="470" font-size="13" fill="#9AA0A6">FileCursor: a query on</text>
+<text x="56" y="490" font-size="13" fill="#9AA0A6">files; FileTerms says which</text>
+<text x="56" y="510" font-size="13" fill="#9AA0A6">row groups may match</text>
+<rect x="330" y="134" width="460" height="122" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="346" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">ParquetPartitionCodec</text>
+<text x="346" y="184" font-size="13" fill="#9AA0A6">the service: write, open, decodedBytes, external</text>
+<text x="346" y="204" font-size="13" fill="#9AA0A6">FileRows reads a partition row by row, and checks it</text>
+<text x="346" y="224" font-size="13" fill="#9AA0A6">SourceRows walks what is to be written</text>
+<rect x="330" y="330" width="460" height="92" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="346" y="356" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">ExternalParquetReader</text>
+<text x="346" y="380" font-size="13" fill="#9AA0A6">schema(file) names the columns; open(…) gives Rows,</text>
+<text x="346" y="400" font-size="13" fill="#9AA0A6">which fills one Page at a time, a row group in memory</text>
+<rect x="330" y="482" width="140" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="346" y="508" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">FileColumn</text>
+<text x="346" y="532" font-size="13" fill="#9AA0A6">a Parquet type</text>
+<text x="346" y="552" font-size="13" fill="#9AA0A6">to a cdb type</text>
+<rect x="490" y="482" width="140" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="506" y="508" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">ListValues</text>
+<text x="506" y="532" font-size="13" fill="#9AA0A6">a list's levels</text>
+<text x="506" y="552" font-size="13" fill="#9AA0A6">to an array</text>
+<rect x="650" y="482" width="140" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="666" y="508" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">PageCodecs</text>
+<text x="666" y="532" font-size="13" fill="#9AA0A6">unpacks pages,</text>
+<text x="666" y="552" font-size="13" fill="#9AA0A6">counts bytes</text>
+<polyline points="260,180 326,180" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="268" y="170" font-size="13" fill="#9AA0A6">loads</text>
+<polyline points="260,300 295,300 295,226 326,226" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="260,470 295,470 295,376 326,376" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="560,256 560,326" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="572" y="296" font-size="13" fill="#9AA0A6">external()</text>
+<polyline points="400,422 400,478" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="560,422 560,478" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="720,422 720,478" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="860" y="134" width="200" height="122" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="876" y="160" font-size="14" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">parquet-java</text>
+<text x="876" y="184" font-size="13" fill="#9AA0A6">footers, row groups,</text>
+<text x="876" y="204" font-size="13" fill="#9AA0A6">column readers and</text>
+<text x="876" y="224" font-size="13" fill="#9AA0A6">writers, GZIP</text>
+<rect x="860" y="482" width="200" height="92" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="876" y="508" font-size="14" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">aircompressor</text>
+<text x="876" y="532" font-size="13" fill="#9AA0A6">SNAPPY and ZSTD</text>
+<text x="876" y="552" font-size="13" fill="#9AA0A6">in plain Java</text>
+<polyline points="790,190 856,190" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="790,376 825,376 825,226 856,226" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="790,528 856,528" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+</svg>

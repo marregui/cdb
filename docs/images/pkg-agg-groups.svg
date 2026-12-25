@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="640" viewBox="0 0 1100 640" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>Two frames each average three rows by group; the merge adds sums and counts, not averages</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="640" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · AGG · GROUPS AND MERGE</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">avg(price) by sym over two frames</text>
+<text x="40" y="622" font-size="13" fill="#9AA0A6">cdb · docs/packages/agg.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">FRAME 0: ROWS</text>
+<text x="280" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">ITS STATE</text>
+<text x="40" y="146" font-size="13" fill="#9AA0A6">sym</text>
+<text x="100" y="146" font-size="13" fill="#9AA0A6">price</text>
+<text x="172" y="146" font-size="13" fill="#9AA0A6">group</text>
+<rect x="40" y="156" width="190" height="34" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="56" y="178" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">BTC</text>
+<text x="102" y="178" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">100.0</text>
+<text x="190" y="178" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">0</text>
+<rect x="40" y="198" width="190" height="34" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="56" y="220" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">ETH</text>
+<text x="102" y="220" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">10.0</text>
+<text x="190" y="220" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">1</text>
+<rect x="40" y="240" width="190" height="34" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="56" y="262" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">BTC</text>
+<text x="102" y="262" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">102.0</text>
+<text x="190" y="262" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">0</text>
+<polyline points="230,215 276,215" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="296" y="146" font-size="13" fill="#9AA0A6">group</text>
+<text x="386" y="146" font-size="13" fill="#9AA0A6">sums[]</text>
+<text x="454" y="146" font-size="13" fill="#9AA0A6">counts[]</text>
+<rect x="280" y="156" width="230" height="34" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="296" y="178" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">0 = BTC</text>
+<text x="386" y="178" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">202.0</text>
+<text x="470" y="178" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">2</text>
+<rect x="280" y="198" width="230" height="34" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="296" y="220" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">1 = ETH</text>
+<text x="386" y="220" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">10.0</text>
+<text x="470" y="220" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">1</text>
+<text x="590" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">FRAME 1: ROWS</text>
+<text x="830" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">ITS STATE</text>
+<text x="590" y="146" font-size="13" fill="#9AA0A6">sym</text>
+<text x="650" y="146" font-size="13" fill="#9AA0A6">price</text>
+<text x="722" y="146" font-size="13" fill="#9AA0A6">group</text>
+<rect x="590" y="156" width="190" height="34" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="606" y="178" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">ETH</text>
+<text x="652" y="178" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">12.0</text>
+<text x="740" y="178" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">0</text>
+<rect x="590" y="198" width="190" height="34" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="606" y="220" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">SOL</text>
+<text x="652" y="220" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">5.0</text>
+<text x="740" y="220" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">1</text>
+<rect x="590" y="240" width="190" height="34" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="606" y="262" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">BTC</text>
+<text x="652" y="262" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">104.0</text>
+<text x="740" y="262" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">2</text>
+<polyline points="780,215 826,215" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="846" y="146" font-size="13" fill="#9AA0A6">group</text>
+<text x="936" y="146" font-size="13" fill="#9AA0A6">sums[]</text>
+<text x="1004" y="146" font-size="13" fill="#9AA0A6">counts[]</text>
+<rect x="830" y="156" width="230" height="34" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="846" y="178" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">0 = ETH</text>
+<text x="936" y="178" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">12.0</text>
+<text x="1020" y="178" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">1</text>
+<rect x="830" y="198" width="230" height="34" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="846" y="220" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">1 = SOL</text>
+<text x="936" y="220" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">5.0</text>
+<text x="1020" y="220" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">1</text>
+<rect x="830" y="240" width="230" height="34" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="846" y="262" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">2 = BTC</text>
+<text x="936" y="262" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">104.0</text>
+<text x="1020" y="262" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">1</text>
+<text x="40" y="336" font-size="13" fill="#9AA0A6" letter-spacing="2">MERGED IN FRAME ORDER</text>
+<text x="40" y="362" font-size="13" fill="#9AA0A6">The keys decide the group: frame 1's group 0 is ETH, which is group 1 here.</text>
+<text x="56" y="394" font-size="13" fill="#9AA0A6">group</text>
+<text x="176" y="394" font-size="13" fill="#9AA0A6">sums[]</text>
+<text x="356" y="394" font-size="13" fill="#9AA0A6">counts[]</text>
+<text x="536" y="394" font-size="13" fill="#9AA0A6">write divides</text>
+<text x="796" y="394" font-size="13" fill="#9AA0A6">result</text>
+<rect x="40" y="404" width="440" height="34" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="426" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">0 = BTC</text>
+<text x="176" y="426" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">202.0 + 104.0</text>
+<text x="356" y="426" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">2 + 1</text>
+<polyline points="480,421 516,421" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="520" y="404" width="200" height="34" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="536" y="426" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">306.0 / 3</text>
+<polyline points="720,421 776,421" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="780" y="404" width="280" height="34" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="796" y="426" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">102.0</text>
+<rect x="40" y="446" width="440" height="34" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="468" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">1 = ETH</text>
+<text x="176" y="468" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">10.0 + 12.0</text>
+<text x="356" y="468" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">1 + 1</text>
+<polyline points="480,463 516,463" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="520" y="446" width="200" height="34" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="536" y="468" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">22.0 / 2</text>
+<polyline points="720,463 776,463" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="780" y="446" width="280" height="34" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="796" y="468" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">11.0</text>
+<rect x="40" y="488" width="440" height="34" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="510" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">2 = SOL</text>
+<text x="176" y="510" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">5.0</text>
+<text x="356" y="510" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">1</text>
+<polyline points="480,505 516,505" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="520" y="488" width="200" height="34" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="536" y="510" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">5.0 / 1</text>
+<polyline points="720,505 776,505" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="780" y="488" width="280" height="34" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="796" y="510" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">5.0</text>
+<rect x="40" y="546" width="1020" height="44" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="56" y="573" font-size="13" fill="#E8E8E8">The average of the averages would be wrong: (101.0 + 104.0) / 2 is 102.5, not 102.0. So a state keeps the sum and the count.</text>
+</svg>

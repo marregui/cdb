@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="610" viewBox="0 0 1100 610" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>FileCursor reads one file at a time, and looks after every read whether the file changed</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="610" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · CATALOG</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">Every page of a file passes the same gate before it goes on</text>
+<text x="40" y="592" font-size="13" fill="#9AA0A6">cdb · docs/packages/catalog.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">FILECURSOR.NEXT</text>
+<rect x="40" y="134" width="188" height="98" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="54" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">ctx.check()</text>
+<text x="54" y="184" font-size="13" fill="#E8E8E8">the statement was</text>
+<text x="54" y="204" font-size="13" fill="#E8E8E8">cancelled? stop</text>
+<rect x="248" y="134" width="188" height="98" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="262" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">a new Page</text>
+<text x="262" y="184" font-size="13" fill="#E8E8E8">real columns only where</text>
+<text x="262" y="204" font-size="13" fill="#E8E8E8">the query reads them</text>
+<polyline points="228,183 245,183" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="456" y="134" width="188" height="98" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="470" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">rows.read(page)</text>
+<text x="470" y="184" font-size="13" fill="#E8E8E8">CSV or Parquet, up to</text>
+<text x="470" y="204" font-size="13" fill="#E8E8E8">1,024 rows</text>
+<polyline points="436,183 453,183" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="664" y="134" width="188" height="98" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="678" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">file.check()</text>
+<text x="678" y="184" font-size="13" fill="#E8E8E8">same size and time as</text>
+<text x="678" y="204" font-size="13" fill="#E8E8E8">when it was planned?</text>
+<polyline points="644,183 661,183" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="872" y="134" width="188" height="98" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="886" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">checkOrder</text>
+<text x="886" y="184" font-size="13" fill="#E8E8E8">rows still in the order</text>
+<text x="886" y="204" font-size="13" fill="#E8E8E8">the file claims?</text>
+<polyline points="852,183 869,183" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="966,232 966,266" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="978" y="254" font-size="13" fill="#7FC28A">a page</text>
+<rect x="872" y="270" width="188" height="44" rx="8" fill="#1E1E1E" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="886" y="297" font-size="13" fill="#7FC28A">to the operator above</text>
+<polyline points="758,232 758,292 134,292 134,236" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="200" y="282" font-size="13" fill="#9AA0A6">no rows and no more: the next file</text>
+<text x="40" y="362" font-size="13" fill="#9AA0A6" letter-spacing="2">WHAT A FAILURE DOES</text>
+<text x="570" y="362" font-size="13" fill="#9AA0A6" letter-spacing="2">COLUMNS NOBODY READS</text>
+<rect x="40" y="378" width="490" height="142" rx="8" fill="#1E1E1E" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="56" y="404" font-size="14" fill="#E07A6E">the file was replaced while it was read</text>
+<text x="56" y="430" font-size="13" fill="#E8E8E8">A read that fails asks file.check() too, before its own error is</text>
+<text x="56" y="450" font-size="13" fill="#E8E8E8">told, so the reason you see is the change and not a strange</text>
+<text x="56" y="470" font-size="13" fill="#E8E8E8">value. Then the cursor closes itself: the open file is let go,</text>
+<text x="56" y="490" font-size="13" fill="#E8E8E8">and it answers no more rows.</text>
+<rect x="570" y="378" width="490" height="142" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="586" y="404" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">SELECT price FROM read_csv('p.csv')</text>
+<rect x="586" y="420" width="136" height="40" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="598" y="445" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">ts</text>
+<text x="710" y="445" font-size="13" fill="#9AA0A6" text-anchor="end">shared</text>
+<rect x="736" y="420" width="136" height="40" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="748" y="445" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">name</text>
+<text x="860" y="445" font-size="13" fill="#9AA0A6" text-anchor="end">shared</text>
+<rect x="886" y="420" width="136" height="40" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="898" y="445" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">price</text>
+<text x="1010" y="445" font-size="13" fill="#9AA0A6" text-anchor="end">read</text>
+<text x="586" y="484" font-size="13" fill="#E8E8E8">One vector per unread column serves every page;</text>
+<text x="586" y="504" font-size="13" fill="#9AA0A6">its values are never written and never asked for.</text>
+</svg>

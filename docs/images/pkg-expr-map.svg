@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="690" viewBox="0 0 1100 690" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>The planner asks Signatures for types; operators ask Functions to compile; families evaluate</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="690" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · EXPR</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">One registry of functions, read by the planner and by the operators</text>
+<text x="40" y="672" font-size="13" fill="#9AA0A6">cdb · docs/packages/expr.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">WHO CALLS IT</text>
+<text x="370" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">THE TWO DOORS</text>
+<text x="740" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">WHAT EVALUATES</text>
+<rect x="40" y="134" width="230" height="98" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="162" font-size="14" fill="#6FAEE8">internal.planner</text>
+<text x="56" y="188" font-size="13" fill="#E8E8E8">which type has this call?</text>
+<text x="56" y="210" font-size="13" fill="#E8E8E8">may it move or split?</text>
+<rect x="40" y="300" width="230" height="98" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="328" font-size="14" fill="#6FAEE8">operators of internal.exec</text>
+<text x="56" y="354" font-size="13" fill="#E8E8E8">compile it, then run it</text>
+<text x="56" y="376" font-size="13" fill="#E8E8E8">on every page</text>
+<rect x="370" y="134" width="270" height="98" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="386" y="162" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Signatures</text>
+<text x="386" y="188" font-size="13" fill="#E8E8E8">the type a call returns, or a</text>
+<text x="386" y="210" font-size="13" fill="#E8E8E8">refusal while planning</text>
+<rect x="370" y="262" width="270" height="98" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="386" y="290" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">ScalarFunctions</text>
+<text x="386" y="316" font-size="13" fill="#E8E8E8">name to arity, type, compiler,</text>
+<text x="386" y="338" font-size="13" fill="#E8E8E8">row-local?, cannot fail?</text>
+<rect x="370" y="390" width="270" height="98" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="386" y="418" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Functions</text>
+<text x="386" y="444" font-size="13" fill="#E8E8E8">a bound expression to a</text>
+<text x="386" y="466" font-size="13" fill="#E8E8E8">tree of VectorFn</text>
+<rect x="370" y="518" width="270" height="98" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="386" y="546" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">VectorFn</text>
+<text x="386" y="572" font-size="13" fill="#E8E8E8">eval(page): one Vector,</text>
+<text x="386" y="594" font-size="13" fill="#E8E8E8">a value per row of the page</text>
+<polyline points="270,183 366,183" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="505,232 505,258" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="505,390 505,364" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="270,349 320,349 320,439 366,439" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="505,488 505,514" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="270,210 340,210 340,412 366,412" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="740" y="134" width="320" height="51" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="756" y="155" font-size="13" fill="#9AA0A6">operators</text>
+<text x="756" y="174" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">Arithmetic  Comparison  Logic  Like</text>
+<rect x="740" y="195" width="320" height="51" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="756" y="216" font-size="13" fill="#9AA0A6">types</text>
+<text x="756" y="235" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">Cast</text>
+<rect x="740" y="256" width="320" height="51" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="756" y="277" font-size="13" fill="#9AA0A6">text</text>
+<text x="756" y="296" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">TextFns  DateFormat</text>
+<rect x="740" y="317" width="320" height="51" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="756" y="338" font-size="13" fill="#9AA0A6">time</text>
+<text x="756" y="357" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">TimeFns</text>
+<rect x="740" y="378" width="320" height="51" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="756" y="399" font-size="13" fill="#9AA0A6">arrays</text>
+<text x="756" y="418" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">ArrayFns  Folds</text>
+<rect x="740" y="439" width="320" height="51" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="756" y="460" font-size="13" fill="#9AA0A6">JSON</text>
+<text x="756" y="479" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">JsonFns  JsonKeys  Utf8Span</text>
+<rect x="740" y="500" width="320" height="51" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="756" y="521" font-size="13" fill="#9AA0A6">generators</text>
+<text x="756" y="540" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">GeneratorFns</text>
+<rect x="740" y="561" width="320" height="51" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="756" y="582" font-size="13" fill="#9AA0A6">subqueries</text>
+<text x="756" y="601" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">InSet  UuidSet  RowQuery</text>
+<polyline points="640,439 736,439" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="652" y="429" font-size="13" fill="#9AA0A6">calls</text>
+<polyline points="640,311 736,311" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="652" y="301" font-size="13" fill="#9AA0A6">names</text>
+<polyline points="736,567 644,567" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="656" y="557" font-size="13" fill="#9AA0A6">return a</text>
+<rect x="40" y="518" width="230" height="98" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="56" y="546" font-size="14" fill="#AEB6C1">Page and Vector</text>
+<text x="56" y="572" font-size="13" fill="#E8E8E8">of internal.vector: what a</text>
+<text x="56" y="594" font-size="13" fill="#E8E8E8">function reads and fills</text>
+<polyline points="366,567 274,567" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+</svg>

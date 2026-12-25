@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="640" viewBox="0 0 1100 640" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>How read_csv(&#x27;raw/2026/*.csv&#x27;) becomes open files: each step of the path is followed on disk, each file is checked before and after it is opened</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="640" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · STORE.FILES · FILES FROM OUTSIDE</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">A path can name only what lies in the files folder</text>
+<text x="40" y="622" font-size="13" fill="#9AA0A6">cdb · docs/packages/store-files.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">ExternalFiles.find: raw/2026/*.csv</text>
+<rect x="40" y="134" width="234" height="98" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="160" font-size="14" fill="#6FAEE8">the path</text>
+<text x="56" y="184" font-size="13" fill="#E8E8E8">not empty, not absolute,</text>
+<text x="56" y="206" font-size="13" fill="#E8E8E8">no part is ..</text>
+<rect x="302" y="134" width="234" height="98" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="318" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">raw</text>
+<text x="318" y="184" font-size="13" fill="#E8E8E8">a folder: go on</text>
+<text x="318" y="206" font-size="13" fill="#9AA0A6">read without following links</text>
+<polyline points="274,183 298,183" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="564" y="134" width="234" height="98" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="580" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">2026</text>
+<text x="580" y="184" font-size="13" fill="#E8E8E8">a link: its real target</text>
+<text x="580" y="206" font-size="13" fill="#9AA0A6">must lie in the files folder</text>
+<polyline points="536,183 560,183" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="826" y="134" width="234" height="98" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="842" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">*.csv</text>
+<text x="842" y="184" font-size="13" fill="#E8E8E8">list the folder, match names</text>
+<text x="842" y="206" font-size="13" fill="#9AA0A6">at most 10,000, in name order</text>
+<polyline points="798,183 822,183" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="943,232 943,268" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="640" y="272" width="420" height="98" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="656" y="298" font-size="14" fill="#7FC28A" font-family="Menlo, Consolas, monospace">List&lt;ExternalFile&gt;</text>
+<text x="656" y="322" font-size="13" fill="#E8E8E8">each with its size, last change and file key</text>
+<text x="656" y="344" font-size="13" fill="#9AA0A6">folders and devices the pattern meets are left out</text>
+<rect x="40" y="272" width="560" height="98" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="56" y="298" font-size="14" fill="#E07A6E">refused</text>
+<text x="56" y="322" font-size="13" fill="#E8E8E8">a link that leaves the folder and a link to nothing: the same words</text>
+<text x="56" y="344" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">refuse path outside the files folder</text>
+<text x="40" y="412" font-size="13" fill="#9AA0A6" letter-spacing="2">ExternalFile.open</text>
+<rect x="40" y="428" width="234" height="120" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="454" font-size="14" fill="#E7C55A">1  check()</text>
+<text x="56" y="478" font-size="13" fill="#E8E8E8">still a regular file, same</text>
+<text x="56" y="500" font-size="13" fill="#E8E8E8">size, time and key?</text>
+<text x="56" y="522" font-size="13" fill="#9AA0A6">a pipe would hold step 2</text>
+<rect x="302" y="428" width="234" height="120" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="318" y="454" font-size="14" fill="#E7C55A">2  open</text>
+<text x="318" y="478" font-size="13" fill="#E8E8E8">for reading, following</text>
+<text x="318" y="500" font-size="13" fill="#E8E8E8">no link at the last part</text>
+<polyline points="274,488 298,488" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="564" y="428" width="234" height="120" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="580" y="454" font-size="14" fill="#E7C55A">3  checkPath()</text>
+<text x="580" y="478" font-size="13" fill="#E8E8E8">no link has replaced a</text>
+<text x="580" y="500" font-size="13" fill="#E8E8E8">folder on the way</text>
+<polyline points="536,488 560,488" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="826" y="428" width="234" height="120" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="842" y="454" font-size="14" fill="#E7C55A">4  check() again</text>
+<text x="842" y="478" font-size="13" fill="#E8E8E8">a file swapped between</text>
+<text x="842" y="500" font-size="13" fill="#E8E8E8">1 and 2 is refused</text>
+<polyline points="798,488 822,488" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="40" y="584" font-size="13" fill="#9AA0A6">A client that guesses paths learns nothing of the rest of the disk, and a file swapped before it is opened is refused.</text>
+</svg>

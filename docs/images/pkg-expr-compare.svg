@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="610" viewBox="0 0 1100 610" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>Two NULLs are equal, one NULL is only different; a SYMBOL meets a constant by its key</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="610" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · EXPR · COMPARING</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">What a comparison answers, and how it avoids reading text</text>
+<text x="40" y="592" font-size="13" fill="#9AA0A6">cdb · docs/packages/expr.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">NULL IN A COMPARISON</text>
+<text x="218" y="150" font-size="14" fill="#6FAEE8" text-anchor="middle" font-family="Menlo, Consolas, monospace">=</text>
+<text x="274" y="150" font-size="14" fill="#6FAEE8" text-anchor="middle" font-family="Menlo, Consolas, monospace">!=</text>
+<text x="330" y="150" font-size="14" fill="#6FAEE8" text-anchor="middle" font-family="Menlo, Consolas, monospace">&lt;</text>
+<text x="386" y="150" font-size="14" fill="#6FAEE8" text-anchor="middle" font-family="Menlo, Consolas, monospace">&lt;=</text>
+<text x="442" y="150" font-size="14" fill="#6FAEE8" text-anchor="middle" font-family="Menlo, Consolas, monospace">&gt;</text>
+<text x="498" y="150" font-size="14" fill="#6FAEE8" text-anchor="middle" font-family="Menlo, Consolas, monospace">&gt;=</text>
+<text x="40" y="187" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">5 and 5</text>
+<rect x="193" y="164" width="50" height="36" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="218" y="187" font-size="13" fill="#E8E8E8" text-anchor="middle">yes</text>
+<rect x="249" y="164" width="50" height="36" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="274" y="187" font-size="13" fill="#9AA0A6" text-anchor="middle">no</text>
+<rect x="305" y="164" width="50" height="36" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="330" y="187" font-size="13" fill="#9AA0A6" text-anchor="middle">no</text>
+<rect x="361" y="164" width="50" height="36" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="386" y="187" font-size="13" fill="#E8E8E8" text-anchor="middle">yes</text>
+<rect x="417" y="164" width="50" height="36" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="442" y="187" font-size="13" fill="#9AA0A6" text-anchor="middle">no</text>
+<rect x="473" y="164" width="50" height="36" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="498" y="187" font-size="13" fill="#E8E8E8" text-anchor="middle">yes</text>
+<text x="40" y="233" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">5 and 7</text>
+<rect x="193" y="210" width="50" height="36" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="218" y="233" font-size="13" fill="#9AA0A6" text-anchor="middle">no</text>
+<rect x="249" y="210" width="50" height="36" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="274" y="233" font-size="13" fill="#E8E8E8" text-anchor="middle">yes</text>
+<rect x="305" y="210" width="50" height="36" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="330" y="233" font-size="13" fill="#E8E8E8" text-anchor="middle">yes</text>
+<rect x="361" y="210" width="50" height="36" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="386" y="233" font-size="13" fill="#E8E8E8" text-anchor="middle">yes</text>
+<rect x="417" y="210" width="50" height="36" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="442" y="233" font-size="13" fill="#9AA0A6" text-anchor="middle">no</text>
+<rect x="473" y="210" width="50" height="36" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="498" y="233" font-size="13" fill="#9AA0A6" text-anchor="middle">no</text>
+<text x="40" y="279" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">NULL and NULL</text>
+<rect x="193" y="256" width="50" height="36" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="218" y="279" font-size="13" fill="#E8E8E8" text-anchor="middle">yes</text>
+<rect x="249" y="256" width="50" height="36" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="274" y="279" font-size="13" fill="#9AA0A6" text-anchor="middle">no</text>
+<rect x="305" y="256" width="50" height="36" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="330" y="279" font-size="13" fill="#9AA0A6" text-anchor="middle">no</text>
+<rect x="361" y="256" width="50" height="36" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="386" y="279" font-size="13" fill="#E8E8E8" text-anchor="middle">yes</text>
+<rect x="417" y="256" width="50" height="36" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="442" y="279" font-size="13" fill="#9AA0A6" text-anchor="middle">no</text>
+<rect x="473" y="256" width="50" height="36" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="498" y="279" font-size="13" fill="#E8E8E8" text-anchor="middle">yes</text>
+<text x="40" y="325" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">5 and NULL</text>
+<rect x="193" y="302" width="50" height="36" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="218" y="325" font-size="13" fill="#9AA0A6" text-anchor="middle">no</text>
+<rect x="249" y="302" width="50" height="36" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="274" y="325" font-size="13" fill="#E8E8E8" text-anchor="middle">yes</text>
+<rect x="305" y="302" width="50" height="36" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="330" y="325" font-size="13" fill="#9AA0A6" text-anchor="middle">no</text>
+<rect x="361" y="302" width="50" height="36" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="386" y="325" font-size="13" fill="#9AA0A6" text-anchor="middle">no</text>
+<rect x="417" y="302" width="50" height="36" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="442" y="325" font-size="13" fill="#9AA0A6" text-anchor="middle">no</text>
+<rect x="473" y="302" width="50" height="36" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="498" y="325" font-size="13" fill="#9AA0A6" text-anchor="middle">no</text>
+<text x="40" y="376" font-size="13" fill="#9AA0A6">SQL's third answer, "unknown", does not exist here:</text>
+<text x="40" y="398" font-size="13" fill="#9AA0A6">a BOOLEAN is true or false.</text>
+<text x="580" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">SYM = &#x27;ETH&#x27; ON A SYMBOL COLUMN</text>
+<rect x="580" y="134" width="210" height="92" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="596" y="162" font-size="14" fill="#E7C55A">the constant 'ETH'</text>
+<text x="596" y="188" font-size="13" fill="#E8E8E8">looked up once in</text>
+<text x="596" y="210" font-size="13" fill="#E8E8E8">the dictionary: key 1</text>
+<rect x="850" y="134" width="210" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="866" y="162" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">SymbolDictionary</text>
+<text x="866" y="188" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">0 = "BTC"</text>
+<text x="866" y="210" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">1 = "ETH"</text>
+<polyline points="790,180 846,180" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="580" y="256" width="210" height="34" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="596" y="278" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">row 0: key 0</text>
+<polyline points="790,273 846,273" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="800" y="267" font-size="12" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">= 1?</text>
+<rect x="850" y="256" width="210" height="34" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="866" y="278" font-size="13" fill="#9AA0A6">no</text>
+<rect x="580" y="298" width="210" height="34" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="596" y="320" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">row 1: key 1</text>
+<polyline points="790,315 846,315" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="800" y="309" font-size="12" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">= 1?</text>
+<rect x="850" y="298" width="210" height="34" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="866" y="320" font-size="13" fill="#E8E8E8">yes</text>
+<rect x="580" y="340" width="210" height="34" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="596" y="362" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">row 2: key 1</text>
+<polyline points="790,357 846,357" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="800" y="351" font-size="12" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">= 1?</text>
+<rect x="850" y="340" width="210" height="34" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="866" y="362" font-size="13" fill="#E8E8E8">yes</text>
+<rect x="580" y="382" width="210" height="34" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="596" y="404" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">row 3: key 0</text>
+<polyline points="790,399 846,399" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="800" y="393" font-size="12" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">= 1?</text>
+<rect x="850" y="382" width="210" height="34" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="866" y="404" font-size="13" fill="#9AA0A6">no</text>
+<rect x="40" y="450" width="1020" height="106" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="56" y="478" font-size="14" fill="#E7C55A">When the key is looked up again</text>
+<text x="56" y="504" font-size="13" fill="#E8E8E8">A vector arrives with another dictionary, or the constant was missing and the dictionary has grown since.</text>
+<text x="56" y="530" font-size="13" fill="#9AA0A6">A row held as text instead of a key is compared by its bytes. This serves =, != and IN; &lt; and &gt; read the texts.</text>
+</svg>

@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="640" viewBox="0 0 1100 640" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>Cdb calls Planner; Planner hands SELECT, table changes and files to its helpers</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="640" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · PLANNER</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">From a syntax tree to a plan, by thirteen classes</text>
+<text x="40" y="622" font-size="13" fill="#9AA0A6">cdb · docs/packages/planner.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">THE CALLER</text>
+<text x="400" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">INTERNAL.PLANNER · BY STATEMENT</text>
+<rect x="40" y="134" width="250" height="214" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="56" y="160" font-size="14" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">Cdb</text>
+<text x="56" y="190" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">planned</text>
+<text x="56" y="209" font-size="13" fill="#9AA0A6">to run a statement</text>
+<text x="56" y="236" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">describe</text>
+<text x="56" y="255" font-size="13" fill="#9AA0A6">to name its columns</text>
+<text x="56" y="282" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">plan</text>
+<text x="56" y="301" font-size="13" fill="#9AA0A6">to answer EXPLAIN</text>
+<text x="56" y="330" font-size="13" fill="#9AA0A6">gives the tables and one now()</text>
+<rect x="400" y="134" width="660" height="90" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="416" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Planner</text>
+<text x="416" y="184" font-size="13" fill="#E8E8E8">queries, joins, UNION, WITH, INSERT, UPDATE, DELETE, SHOW, EXPLAIN</text>
+<text x="416" y="204" font-size="13" fill="#9AA0A6">hands each other statement or part of one to a class below</text>
+<polyline points="290,164 396,164" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="318" y="154" font-size="13" fill="#E8E8E8">Ast</text>
+<polyline points="400,200 294,200" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="318" y="218" font-size="13" fill="#E8E8E8">Plan</text>
+<rect x="400" y="258" width="210" height="90" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="416" y="284" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">SelectPlanner</text>
+<text x="416" y="308" font-size="13" fill="#E8E8E8">one SELECT, clause</text>
+<text x="416" y="328" font-size="13" fill="#E8E8E8">by clause</text>
+<rect x="625" y="258" width="210" height="90" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="641" y="284" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Ddl</text>
+<text x="641" y="308" font-size="13" fill="#E8E8E8">CREATE, ALTER, DROP,</text>
+<text x="641" y="328" font-size="13" fill="#E8E8E8">TRUNCATE, BACKUP</text>
+<rect x="850" y="258" width="210" height="90" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="866" y="284" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">FileSources</text>
+<text x="866" y="308" font-size="13" fill="#E8E8E8">read_parquet, read_csv:</text>
+<text x="866" y="328" font-size="13" fill="#E8E8E8">opens files for their types</text>
+<polyline points="505,224 505,254" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="730,224 730,254" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="955,224 955,254" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="40" y="394" font-size="13" fill="#9AA0A6" letter-spacing="2">HELPERS OF THE FOUR ABOVE</text>
+<rect x="40" y="410" width="243" height="178" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="436" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">Binder</text>
+<text x="56" y="457" font-size="13" fill="#E8E8E8">an expression to a Bound</text>
+<text x="56" y="490" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">EachQueryBinder</text>
+<text x="56" y="511" font-size="13" fill="#E8E8E8">a subquery over json_each,</text>
+<text x="56" y="530" font-size="13" fill="#E8E8E8">called by Binder</text>
+<text x="56" y="570" font-size="13" fill="#9AA0A6">by Planner, SelectPlanner, Ddl</text>
+<rect x="299" y="410" width="243" height="178" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="315" y="436" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">Rel</text>
+<text x="315" y="457" font-size="13" fill="#E8E8E8">a plan and the names it shows</text>
+<text x="315" y="490" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">Names</text>
+<text x="315" y="511" font-size="13" fill="#E8E8E8">output names, and the text</text>
+<text x="315" y="530" font-size="13" fill="#E8E8E8">that says two are the same</text>
+<text x="315" y="570" font-size="13" fill="#9AA0A6">Rel: by every class above</text>
+<rect x="558" y="410" width="243" height="178" rx="8" fill="#1E1E1E" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="574" y="436" font-size="14" fill="#7FC28A" font-family="Menlo, Consolas, monospace">Pushdown</text>
+<text x="574" y="457" font-size="13" fill="#E8E8E8">moves WHERE terms down</text>
+<text x="574" y="490" font-size="14" fill="#7FC28A" font-family="Menlo, Consolas, monospace">Pruning</text>
+<text x="652" y="490" font-size="13" fill="#E8E8E8">the time range</text>
+<text x="574" y="517" font-size="14" fill="#7FC28A" font-family="Menlo, Consolas, monospace">ScanTerms</text>
+<text x="666" y="517" font-size="13" fill="#E8E8E8">tests in the scan</text>
+<text x="574" y="570" font-size="13" fill="#9AA0A6">Pruning also by Planner and Ddl</text>
+<rect x="817" y="410" width="243" height="178" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="833" y="436" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">GeneratedColumn</text>
+<text x="833" y="457" font-size="13" fill="#E8E8E8">a column kept from JSON,</text>
+<text x="833" y="476" font-size="13" fill="#E8E8E8">called by Ddl</text>
+<text x="833" y="509" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">Times</text>
+<text x="833" y="530" font-size="13" fill="#E8E8E8">timestamp texts, TTLs, dateadd</text>
+<text x="833" y="570" font-size="13" fill="#9AA0A6">Times: by Binder, Ddl, Pruning</text>
+</svg>

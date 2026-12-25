@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="600" viewBox="0 0 1100 600" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>A statement is parsed once and planned again when a table&#x27;s columns changed between its plan and its run</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="600" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · CDB</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">Parse once, plan again if a column changed meanwhile</text>
+<text x="40" y="582" font-size="13" fill="#9AA0A6">cdb · docs/packages/cdb.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">THE CALLER&#x27;S THREAD, IN CDB.PLANNED</text>
+<text x="790" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">ANOTHER THREAD</text>
+<rect x="40" y="134" width="290" height="98" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Parser.parse(sql)</text>
+<text x="56" y="184" font-size="13" fill="#E8E8E8">once; now() is read once too,</text>
+<text x="56" y="204" font-size="13" fill="#E8E8E8">so every attempt has the same clock</text>
+<rect x="40" y="272" width="290" height="98" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="298" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Planner.planned</text>
+<text x="56" y="322" font-size="13" fill="#E8E8E8">asks PlannedDefs for each table;</text>
+<text x="56" y="342" font-size="13" fill="#E8E8E8">it remembers what it answered</text>
+<rect x="440" y="272" width="270" height="98" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="456" y="298" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">the run</text>
+<text x="456" y="322" font-size="13" fill="#E8E8E8">PLANNED_UNDER is bound to the</text>
+<text x="456" y="342" font-size="13" fill="#E8E8E8">remembered definitions</text>
+<rect x="440" y="424" width="270" height="98" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="456" y="450" font-size="14" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">store.reader, writer</text>
+<text x="456" y="474" font-size="13" fill="#E8E8E8">compare the remembered columns</text>
+<text x="456" y="494" font-size="13" fill="#E8E8E8">with the table's of now</text>
+<rect x="790" y="134" width="270" height="98" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="806" y="160" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">ALTER TABLE t</text>
+<text x="806" y="184" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">DROP COLUMN note</text>
+<text x="806" y="208" font-size="13" fill="#E8E8E8">commits between plan and run</text>
+<polyline points="185,232 185,268" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="330,321 436,321" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="346" y="311" font-size="13" fill="#9AA0A6">the plan</text>
+<polyline points="575,370 575,420" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="587" y="400" font-size="13" fill="#9AA0A6">opens t</text>
+<polyline points="925,232 925,500 714,500" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="937" y="380" font-size="13" fill="#9AA0A6">new definition</text>
+<polyline points="710,448 786,448" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="790" y="400" width="118" height="72" rx="8" fill="#1E1E1E" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="806" y="428" font-size="13" fill="#7FC28A">same start:</text>
+<text x="806" y="450" font-size="13" fill="#E8E8E8">rows</text>
+<polyline points="440,473 185,473 185,374" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="200" y="463" font-size="13" fill="#E07A6E">DefinitionChanged: plan again</text>
+<text x="200" y="497" font-size="13" fill="#9AA0A6">8 attempts at most, then refused</text>
+<text x="40" y="548" font-size="13" fill="#9AA0A6">A column added at the end is no reason to plan again: the plan's own columns are still where it expects them.</text>
+</svg>

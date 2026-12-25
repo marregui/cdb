@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="620" viewBox="0 0 1200 620" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>Five rows hold 4-byte keys; the dictionary file lists hall, attic and cellar in the order first seen; the writer finds a key by hash, a reader by position</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1200" height="620" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · STORE.PARTITION · SYMBOLS</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">Each distinct text once, a 4-byte key in every row</text>
+<text x="40" y="602" font-size="13" fill="#9AA0A6">cdb · docs/packages/store-partition.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">THE ROWS SAY</text>
+<text x="300" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">room.d, 20 BYTES</text>
+<rect x="40" y="134" width="150" height="30" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="115.0" y="154.0" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">hall</text>
+<rect x="300" y="134" width="80" height="30" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="340.0" y="154.0" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">0</text>
+<polyline points="194,149 296,149" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="172" width="150" height="30" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="115.0" y="192.0" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">attic</text>
+<rect x="300" y="172" width="80" height="30" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="340.0" y="192.0" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">1</text>
+<polyline points="194,187 296,187" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="210" width="150" height="30" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="115.0" y="230.0" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">hall</text>
+<rect x="300" y="210" width="80" height="30" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="340.0" y="230.0" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">0</text>
+<polyline points="194,225 296,225" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="248" width="150" height="30" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="115.0" y="268.0" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">NULL</text>
+<rect x="300" y="248" width="80" height="30" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="340.0" y="268.0" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">−1</text>
+<polyline points="194,263 296,263" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="286" width="150" height="30" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="115.0" y="306.0" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">cellar</text>
+<rect x="300" y="286" width="80" height="30" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="340.0" y="306.0" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">2</text>
+<polyline points="194,301 296,301" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="480" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">room.sym, 27 BYTES: ONE ENTRY A KEY</text>
+<rect x="480.0" y="134" width="40" height="44" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="500.0" y="161.0" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">4</text>
+<rect x="520.0" y="134" width="88" height="44" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="564.0" y="161.0" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">hall</text>
+<text x="544.0" y="198" font-size="13" fill="#9AA0A6" text-anchor="middle">key 0</text>
+<rect x="618.0" y="134" width="40" height="44" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="638.0" y="161.0" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">5</text>
+<rect x="658.0" y="134" width="110" height="44" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="713.0" y="161.0" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">attic</text>
+<text x="693.0" y="198" font-size="13" fill="#9AA0A6" text-anchor="middle">key 1</text>
+<rect x="778.0" y="134" width="40" height="44" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="798.0" y="161.0" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">6</text>
+<rect x="818.0" y="134" width="132" height="44" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="884.0" y="161.0" font-size="13" fill="#E8E8E8" text-anchor="middle" font-family="Menlo, Consolas, monospace">cellar</text>
+<text x="864.0" y="198" font-size="13" fill="#9AA0A6" text-anchor="middle">key 2</text>
+<text x="480" y="236" font-size="13" fill="#E8E8E8">Each entry is a 4-byte length and the text in UTF-8. The key is not written:</text>
+<text x="480" y="258" font-size="13" fill="#E8E8E8">it is the entry's place. The file only grows, so a key never changes its text.</text>
+<text x="480" y="292" font-size="13" fill="#9AA0A6">_txn holds the file's length at the last checkpoint. On open, bytes past it are cut;</text>
+<text x="480" y="314" font-size="13" fill="#9AA0A6">a file shorter than it has lost keys and is refused.</text>
+<text x="40" y="372" font-size="13" fill="#9AA0A6" letter-spacing="2">THE WRITER: text → key, BY HASH</text>
+<rect x="40" y="388" width="540" height="166" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="414" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">intern("attic")</text>
+<text x="56" y="438" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">slots: 64 ints at first, key + 1 in each, 0 is empty</text>
+<text x="56" y="460" font-size="13" fill="#E8E8E8">the hash of attic, mixed, ends in the 6 bits of slot 60: look there</text>
+<text x="56" y="482" font-size="13" fill="#E8E8E8">taken by another text: the next slot</text>
+<text x="56" y="504" font-size="13" fill="#E8E8E8">empty: a new text, its key is size</text>
+<text x="56" y="526" font-size="13" fill="#9AA0A6">doubled once more than half is full, so a search stays short</text>
+<text x="620" y="372" font-size="13" fill="#9AA0A6" letter-spacing="2">A READER: key → text, BY POSITION</text>
+<rect x="620" y="388" width="540" height="166" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="636" y="414" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">values[1]</text>
+<text x="636" y="438" font-size="13" fill="#E8E8E8">an array read, from any thread, no lock</text>
+<text x="636" y="460" font-size="13" fill="#E8E8E8">the writer stores the text, then publishes the array, then size</text>
+<text x="636" y="482" font-size="13" fill="#E8E8E8">a snapshot's rows hold only keys below the size it can see</text>
+<text x="636" y="504" font-size="13" fill="#9AA0A6">a constant's key is found once per column: keyOf walks the values,</text>
+<text x="636" y="526" font-size="13" fill="#9AA0A6">and Version keeps the last answer</text>
+</svg>

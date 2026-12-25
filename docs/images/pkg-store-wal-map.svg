@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="640" viewBox="0 0 1100 640" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>A commit&#x27;s rows wait in a RowBlock while Wal writes their record to the log; the applier empties the block, the checkpoint cuts the log</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="640" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · STORE.WAL</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">A commit lives twice until it is applied: in memory and in the log</text>
+<text x="40" y="622" font-size="13" fill="#9AA0A6">cdb · docs/packages/store-wal.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">INTERNAL.STORE CALLS</text>
+<text x="420" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">INTERNAL.STORE.WAL</text>
+<text x="860" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">WHERE IT LIES</text>
+<rect x="40" y="134" width="260" height="94" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="160" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">DefaultWriter</text>
+<text x="56" y="184" font-size="13" fill="#E8E8E8">fills a block, logs the commit</text>
+<text x="56" y="206" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">append, write, retract</text>
+<rect x="40" y="244" width="260" height="72" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="270" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">LogForcer</text>
+<text x="56" y="294" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">force</text>
+<rect x="40" y="332" width="260" height="94" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="358" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">Applier, Checkpoint</text>
+<text x="56" y="382" font-size="13" fill="#E8E8E8">empty and cut the log</text>
+<text x="56" y="404" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">holdingAppends, resetThrough</text>
+<rect x="40" y="442" width="260" height="94" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="468" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">Store</text>
+<text x="56" y="492" font-size="13" fill="#E8E8E8">opens the log and replays it</text>
+<text x="56" y="514" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">open, scan</text>
+<rect x="420" y="134" width="300" height="182" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="436" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Wal</text>
+<text x="436" y="184" font-size="13" fill="#E8E8E8">one table's log: writes, forces, cuts</text>
+<text x="436" y="206" font-size="13" fill="#E8E8E8">and reads back one record per commit</text>
+<text x="436" y="228" font-size="13" fill="#E8E8E8"></text>
+<text x="436" y="250" font-size="13" fill="#9AA0A6">a scan gives one Wal.Entry a record;</text>
+<text x="436" y="272" font-size="13" fill="#9AA0A6">Wal.Undone says a write left no trace</text>
+<rect x="420" y="352" width="300" height="94" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="436" y="378" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">RowBlock</text>
+<text x="436" y="402" font-size="13" fill="#E8E8E8">the rows of a commit,</text>
+<text x="436" y="424" font-size="13" fill="#E8E8E8">column by column</text>
+<rect x="420" y="482" width="300" height="72" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="436" y="508" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">BlockArenas</text>
+<text x="436" y="532" font-size="13" fill="#E8E8E8">shares native memory between blocks</text>
+<rect x="860" y="134" width="200" height="94" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="876" y="160" font-size="14" fill="#7FC28A">the file _wal</text>
+<text x="876" y="184" font-size="13" fill="#E8E8E8">a header, then one</text>
+<text x="876" y="206" font-size="13" fill="#E8E8E8">frame per commit</text>
+<rect x="860" y="442" width="200" height="112" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="876" y="468" font-size="14" fill="#7FC28A">native memory</text>
+<text x="876" y="492" font-size="13" fill="#E8E8E8">chunks of 1 MiB,</text>
+<text x="876" y="514" font-size="13" fill="#E8E8E8">outside the Java heap</text>
+<rect x="860" y="262" width="200" height="132" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="876" y="288" font-size="14" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">WalStatus</text>
+<text x="876" y="312" font-size="13" fill="#E8E8E8">one row of wal_tables()</text>
+<text x="876" y="334" font-size="13" fill="#9AA0A6">built by TableState from</text>
+<text x="876" y="356" font-size="13" fill="#9AA0A6">the log and the applier</text>
+<polyline points="300,170 416,170" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="300,262 416,262" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="300,379 360,379 360,282 416,282" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="300,489 384,489 384,302 416,302" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="312" y="160" font-size="13" fill="#E8E8E8">the commit</text>
+<text x="312" y="252" font-size="13" fill="#E8E8E8">a timer</text>
+<polyline points="720,180 856,180" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="732" y="170" font-size="13" fill="#E8E8E8">StoreFiles</text>
+<polyline points="570,316 570,348" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="582" y="337" font-size="13" fill="#9AA0A6">reads its rows, or fills one from a record</text>
+<polyline points="570,446 570,478" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="582" y="467" font-size="13" fill="#9AA0A6">joins an epoch, takes segments</text>
+<polyline points="720,518 856,518" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="732" y="508" font-size="13" fill="#E8E8E8">Arena</text>
+<text x="40" y="586" font-size="13" fill="#9AA0A6">The partition package reads RowBlock too: Dedup orders its rows, PartitionRewrite merges them into files.</text>
+</svg>

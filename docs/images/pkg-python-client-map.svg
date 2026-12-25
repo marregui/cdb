@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="560" viewBox="0 0 1100 560" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>A Client opens one connection for each query; the reader it returns is a pyarrow reader over the body of the answer</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="560" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PYTHON · CDB_CLIENT</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">One connection a query, one pyarrow reader an answer</text>
+<text x="40" y="542" font-size="13" fill="#9AA0A6">cdb · docs/packages/python-client.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">YOUR PROGRAM</text>
+<text x="330" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">CDB_CLIENT.CLIENT</text>
+<text x="840" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">CDB</text>
+<rect x="40" y="134" width="220" height="92" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="56" y="160" font-size="14" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">connect(url, secret)</text>
+<text x="56" y="184" font-size="13" fill="#9AA0A6">checks both,</text>
+<text x="56" y="204" font-size="13" fill="#9AA0A6">sends nothing</text>
+<rect x="40" y="270" width="220" height="92" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="56" y="296" font-size="14" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">client.table(sql)</text>
+<text x="56" y="320" font-size="13" fill="#9AA0A6">the whole answer,</text>
+<text x="56" y="340" font-size="13" fill="#9AA0A6">a pyarrow.Table</text>
+<rect x="40" y="400" width="220" height="92" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="56" y="426" font-size="14" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">client.reader(sql)</text>
+<text x="56" y="450" font-size="13" fill="#9AA0A6">batch by batch,</text>
+<text x="56" y="470" font-size="13" fill="#9AA0A6">in a with block</text>
+<rect x="330" y="134" width="220" height="92" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="346" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Client</text>
+<text x="346" y="184" font-size="13" fill="#9AA0A6">address, secret, timeout,</text>
+<text x="346" y="204" font-size="13" fill="#9AA0A6">TLS; frozen, no state</text>
+<rect x="330" y="270" width="220" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="346" y="296" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">_ask, _refusal</text>
+<text x="346" y="320" font-size="13" fill="#9AA0A6">POST /arrow; a status that</text>
+<text x="346" y="340" font-size="13" fill="#9AA0A6">is not 200 is a CdbError</text>
+<rect x="330" y="400" width="220" height="92" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="346" y="426" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">_Reader</text>
+<text x="346" y="450" font-size="13" fill="#9AA0A6">a RecordBatchStreamReader</text>
+<text x="346" y="470" font-size="13" fill="#9AA0A6">that raises CdbError</text>
+<rect x="600" y="400" width="180" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="616" y="426" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">_Source</text>
+<text x="616" y="450" font-size="13" fill="#9AA0A6">the body as a file:</text>
+<text x="616" y="470" font-size="13" fill="#9AA0A6">read, close</text>
+<rect x="600" y="270" width="180" height="92" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="616" y="296" font-size="14" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">HTTP(S)Connection</text>
+<text x="616" y="320" font-size="13" fill="#9AA0A6">the standard library's,</text>
+<text x="616" y="340" font-size="13" fill="#9AA0A6">new for each query</text>
+<rect x="840" y="134" width="220" height="358" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="856" y="160" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">CdbServer</text>
+<text x="856" y="184" font-size="13" fill="#9AA0A6">one request and one answer</text>
+<text x="856" y="204" font-size="13" fill="#9AA0A6">on each connection</text>
+<text x="856" y="224" font-size="13" fill="#9AA0A6"></text>
+<text x="856" y="244" font-size="13" fill="#9AA0A6">200: an Arrow stream in</text>
+<text x="856" y="264" font-size="13" fill="#9AA0A6">chunks</text>
+<text x="856" y="284" font-size="13" fill="#9AA0A6"></text>
+<text x="856" y="304" font-size="13" fill="#9AA0A6">4xx, 5xx: a JSON object with</text>
+<text x="856" y="324" font-size="13" fill="#9AA0A6">error and position</text>
+<polyline points="260,180 326,180" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="260,316 290,316 290,206 326,206" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="260,446 290,446 290,316" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="440,226 440,266" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="440,362 440,396" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="452" y="384" font-size="13" fill="#7FC28A">200</text>
+<polyline points="550,316 596,316" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="550,446 596,446" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="690,400 690,366" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="780,316 836,316" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)" marker-start="url(#a)"/>
+</svg>

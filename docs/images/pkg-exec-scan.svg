@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="620" viewBox="0 0 1100 620" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>A chunk of 1,024 rows is tested term by term, each term reads fewer rows, and the other columns are copied for the rows left</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="620" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · EXEC · A SCAN</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">Each term reads only the rows the last one left</text>
+<text x="40" y="602" font-size="13" fill="#9AA0A6">cdb · docs/packages/exec.md</text>
+<text x="40" y="112" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">SELECT ts, note FROM telemetry WHERE temp &gt; 20 AND device = 'd7'</text>
+<text x="40" y="150" font-size="13" fill="#9AA0A6" letter-spacing="2">ONE CHUNK · select()</text>
+<rect x="40" y="166" width="300" height="124" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="56" y="192" font-size="14" fill="#E8E8E8">all rows</text>
+<text x="56" y="226" font-size="18" fill="#E8E8E8">1,024 rows</text>
+<text x="56" y="274" font-size="13" fill="#9AA0A6">sel is not used yet</text>
+<rect x="56" y="240" width="268" height="10" rx="3" fill="#161616" stroke="#3A3A3A"/>
+<rect x="56" y="240" width="268" height="10" rx="3" fill="#E7C55A"/>
+<rect x="400" y="166" width="300" height="124" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="416" y="192" font-size="14" fill="#E7C55A">after device = 'd7'</text>
+<text x="416" y="226" font-size="18" fill="#E8E8E8">64 rows</text>
+<text x="416" y="274" font-size="13" fill="#9AA0A6">equality is tried first</text>
+<rect x="416" y="240" width="268" height="10" rx="3" fill="#161616" stroke="#3A3A3A"/>
+<rect x="416" y="240" width="17" height="10" rx="3" fill="#E7C55A"/>
+<rect x="760" y="166" width="300" height="124" rx="8" fill="#1E1E1E" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="776" y="192" font-size="14" fill="#7FC28A">after temp &gt; 20</text>
+<text x="776" y="226" font-size="18" fill="#E8E8E8">20 rows</text>
+<text x="776" y="274" font-size="13" fill="#9AA0A6">only 64 temps were read</text>
+<rect x="776" y="240" width="268" height="10" rx="3" fill="#161616" stroke="#3A3A3A"/>
+<rect x="776" y="240" width="6" height="10" rx="3" fill="#E7C55A"/>
+<polyline points="340,228 396,228" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="700,228 756,228" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="40" y="334" font-size="13" fill="#9AA0A6" letter-spacing="2">THEN gather() · COPY THE COLUMNS THE QUERY READS</text>
+<rect x="40" y="350" width="660" height="92" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="56" y="378" font-size="14" fill="#E8E8E8">ts and note are copied for the 20 rows left.</text>
+<text x="56" y="402" font-size="13" fill="#9AA0A6">Text lengths are added up first. The row that fills the page's 960 KiB is taken;</text>
+<text x="56" y="422" font-size="13" fill="#9AA0A6">the rows after it wait in sel for the next call.</text>
+<rect x="760" y="350" width="300" height="92" rx="8" fill="#1E1E1E" stroke="#3A3A3A" stroke-width="1.2"/>
+<text x="776" y="378" font-size="14" fill="#E8E8E8">a page of the caller</text>
+<text x="776" y="402" font-size="13" fill="#9AA0A6">chunks follow until it is full,</text>
+<text x="776" y="422" font-size="13" fill="#9AA0A6">across partition ends too</text>
+<polyline points="700,396 756,396" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="910,290 910,316 720,316 720,372 704,372" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="40" y="484" font-size="13" fill="#9AA0A6" letter-spacing="2">EVERY 8 CHUNKS · reorder()</text>
+<rect x="40" y="500" width="660" height="76" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="528" font-size="14" fill="#E8E8E8">The term that keeps the smallest share of its rows moves to the front.</text>
+<text x="56" y="554" font-size="13" fill="#9AA0A6">The old counts are halved, so the order follows data that changes along the table.</text>
+<text x="740" y="528" font-size="13" fill="#E8E8E8">The order changes the cost.</text>
+<text x="740" y="554" font-size="13" fill="#9AA0A6">It never changes the rows.</text>
+</svg>

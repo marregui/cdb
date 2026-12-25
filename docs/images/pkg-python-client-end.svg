@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="600" viewBox="0 0 1100 600" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>Where an answer may stop, what the client has at that point, and why each stop but the last raises CdbError</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="600" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PYTHON · CDB_CLIENT · THE END OF AN ANSWER</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">A cut never looks like an end</text>
+<text x="40" y="582" font-size="13" fill="#9AA0A6">cdb · docs/packages/python-client.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">THE BODY OF A 200, IN HTTP CHUNKS</text>
+<rect x="40" y="134" width="150" height="50" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="115.0" y="164" font-size="13" fill="#E7C55A" text-anchor="middle">schema</text>
+<rect x="196" y="134" width="230" height="50" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="311.0" y="164" font-size="13" fill="#E7C55A" text-anchor="middle">batch</text>
+<rect x="432" y="134" width="230" height="50" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="547.0" y="164" font-size="13" fill="#E7C55A" text-anchor="middle">batch</text>
+<rect x="668" y="134" width="190" height="50" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="763.0" y="164" font-size="13" fill="#7FC28A" text-anchor="middle">FFFFFFFF 00000000</text>
+<rect x="864" y="134" width="196" height="50" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="962.0" y="164" font-size="13" fill="#6FAEE8" text-anchor="middle">last chunk, size 0</text>
+<text x="763" y="204" font-size="13" fill="#9AA0A6" text-anchor="middle">Arrow's end mark</text>
+<text x="962" y="204" font-size="13" fill="#9AA0A6" text-anchor="middle">HTTP's end</text>
+<polyline points="310,250 310,188" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="310" y="268" font-size="13" fill="#E07A6E" text-anchor="middle">cut in a batch</text>
+<polyline points="547,250 547,188" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="547" y="268" font-size="13" fill="#E07A6E" text-anchor="middle">cut between batches</text>
+<polyline points="861,250 861,188" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="861" y="268" font-size="13" fill="#E07A6E" text-anchor="middle">cut after the mark</text>
+<rect x="40" y="300" width="330" height="104" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="56" y="326" font-size="14" fill="#E07A6E">read(size) gets fewer bytes</text>
+<text x="56" y="350" font-size="13" fill="#9AA0A6">_Source.read → _cut(): the length was</text>
+<text x="56" y="370" font-size="13" fill="#9AA0A6">promised by the message, so a short</text>
+<text x="56" y="390" font-size="13" fill="#9AA0A6">read is a cut</text>
+<rect x="385" y="300" width="330" height="104" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="401" y="326" font-size="14" fill="#E07A6E">no mark where one must be</text>
+<text x="401" y="350" font-size="13" fill="#9AA0A6">pyarrow asks for the next message; the</text>
+<text x="401" y="370" font-size="13" fill="#9AA0A6">read comes back empty, and _cut() is</text>
+<text x="401" y="390" font-size="13" fill="#9AA0A6">raised for it too</text>
+<rect x="730" y="300" width="330" height="104" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="746" y="326" font-size="14" fill="#7FC28A" font-family="Menlo, Consolas, monospace">require_end()</text>
+<text x="746" y="350" font-size="13" fill="#9AA0A6">after the mark one more read must find</text>
+<text x="746" y="370" font-size="13" fill="#9AA0A6">the last chunk; else the answer is not</text>
+<text x="746" y="390" font-size="13" fill="#9AA0A6">known to be whole</text>
+<text x="40" y="450" font-size="13" fill="#9AA0A6" letter-spacing="2">CLOSING FROM ANOTHER THREAD</text>
+<rect x="40" y="466" width="490" height="84" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="492" font-size="14" fill="#E7C55A">thread 1: in _Source.read</text>
+<text x="56" y="516" font-size="13" fill="#9AA0A6">waits in recv for the next batch, holding _reading</text>
+<rect x="560" y="466" width="500" height="84" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="576" y="492" font-size="14" fill="#E7C55A">thread 2: reader.close()</text>
+<text x="576" y="516" font-size="13" fill="#9AA0A6">shuts the socket down first, which wakes thread 1, then takes</text>
+<text x="576" y="536" font-size="13" fill="#9AA0A6">_reading and closes; thread 1 raises CdbError</text>
+<polyline points="560,508 534,508" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+</svg>

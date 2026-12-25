@@ -11,8 +11,9 @@ on the column, build documents from SQL values, extract fields and filter rows b
 ## 1. Create a column and write a document
 
 A JSON value can be an object, array, string, number, boolean or JSON `null`. SQL `NULL` means the column holds no
-document. JSON `null` is a document, so it must pass the schema if the column has one. Equality, ordering and
-grouping of whole documents use their stored text. Cast to `VARCHAR` to read that text.
+document. JSON `null` is a document, so it must pass the schema if the column has one. `=` compares two documents
+by value ([section 2.6](#26-compare-documents)); ordering and grouping use their stored text. Cast to `VARCHAR` to read
+that text.
 
 > **Learn: a schema.** A schema sets rules for the documents you accept. One rule can require a device name.
 > Another can set a lower bound for a reading. In cdb these rules belong to a column and are checked when you
@@ -214,11 +215,11 @@ FROM long_sequence(2);
 ```
 
 A field that an element lacks, a SQL `NULL` column and an order between two values of different kinds make a test
-unknown. Only true matches, and `not` and `!` keep unknown, so neither `x.rpm > 5` nor `not x.rpm > 5` matches an element
-without `rpm`. An inner `json_any` or `json_all` over a missing array is `false`, as over `NULL` outside a lambda,
-so `not json_any(x.tags, …)` matches an element without `tags`. `and` is false if either side is false, and `or` is true if either side is true. A misspelt field name
-therefore matches nothing. A path that goes on past a missing step fails: `x.engine.rpm` fails on an element without
-`engine`. Write `x?.engine.rpm` where the step can be absent.
+unknown. Only true matches, and `not` and `!` keep unknown, so neither `x.rpm > 5` nor `not x.rpm > 5` matches an
+element without `rpm`. An inner `json_any` or `json_all` over a missing array is `false`, as over `NULL` outside a
+lambda, so `not json_any(x.tags, …)` matches an element without `tags`. `and` is false if either side is false, and `or`
+is true if either side is true. A misspelt field name therefore matches nothing. A path that goes on past a missing step
+fails: `x.engine.rpm` fails on an element without `engine`. Write `x?.engine.rpm` where the step can be absent.
 
 ```sql
 SELECT json_any('[{}]', x => x.rpm >= 1700) AS missing_field,
@@ -301,8 +302,8 @@ ORDER BY e.ts, s.pos;
 ```
 
 `CROSS JOIN` and `JOIN … ON condition` drop a row whose document has no children: an empty array, a scalar, `NULL` or
-malformed text. `LEFT JOIN json_each(…) ON true` keeps it, with `NULL` in the three columns. A second `json_each` can read
-the `value` of the first.
+malformed text. `LEFT JOIN json_each(…) ON true` keeps it, with `NULL` in the three columns. A second `json_each` can
+read the `value` of the first.
 
 `COLUMNS(name TYPE, …)` after the document names the members to read and their types, once, instead of an expression
 over `value` at every use:
@@ -387,8 +388,10 @@ A subquery can hold another one, over an array inside its element. The elements 
 `path` is a constant, as in `json_extract`. A SQL value becomes JSON as in `json_array`, so text becomes a JSON string
 and `JSON: [1,2]` goes in as an array. `json_set` fails where the path meets a value of another kind, JSON `null`
 included, where an array on the path is missing, and on an array position past the end. A misspelt member name therefore
-makes a new object. `WHERE json_type(doc -> 'pay') = 'object'` changes only the documents that have the object. The rest of the document keeps its spelling. If an object repeats the name the path ends in, one
-member is left after a set and none after a removal; a name repeated on the way is followed to its first member. A SQL `NULL` document stays `NULL`, and malformed text fails.
+makes a new object. `WHERE json_type(doc -> 'pay') = 'object'` changes only the documents that have the object. The rest
+of the document keeps its spelling. If an object repeats the name the path ends in, one member is left after a set and
+none after a removal; a name repeated on the way is followed to its first member. A SQL `NULL` document stays `NULL`,
+and malformed text fails.
 
 ```sql
 SELECT json_set('{"a":1}', '$.gift', true) AS added,
@@ -397,8 +400,9 @@ SELECT json_set('{"a":1}', '$.gift', true) AS added,
        json_remove('{"a":1,"b":2}', '$.b') AS removed;
 ```
 
-The result is `{"a":1,"gift":true}`, `{"a":[1,2,3]}`, `{"a":1,"pay":{"method":"card"}}` and `{"a":1}`. Use them in an `UPDATE`. Its `SET` is computed only for
-the rows its `WHERE` keeps, so a condition can exclude the documents an edit would fail on:
+The result is `{"a":1,"gift":true}`, `{"a":[1,2,3]}`, `{"a":1,"pay":{"method":"card"}}` and `{"a":1}`. Use them in an
+`UPDATE`. Its `SET` is computed only for the rows its `WHERE` keeps, so a condition can exclude the documents an edit
+would fail on:
 
 ```sql
 UPDATE motor_events SET payload = json_set(payload, '$.checked', true) WHERE payload ->> 'device' = 'motor-7';
@@ -478,7 +482,8 @@ as written with `payload::VARCHAR = '{"a":1}'`.
 
 `json_contains(doc, part)` is true when `doc` has everything in `part`, as PostgreSQL's `@>`: every member of an object,
 at any depth `part` names, and every element of an array, in any order. An array also contains a scalar that is one of
-its elements. Of a repeated member name the last counts, as in `=`. `NULL` and a malformed document give `false`. `part` may nest 256 levels.
+its elements. Of a repeated member name the last counts, as in `=`. `NULL` and a malformed document give `false`. `part`
+may nest 256 levels.
 
 ```sql
 SELECT json_contains({"pay":{"method":"card","fee":1},"gift":true}, {"pay":{"method":"card"}}) AS card,
@@ -533,7 +538,7 @@ member you read now and then: the column takes disk space and time on each write
 | What may stand in the parentheses | one lookup in a JSON column of the same table: `->`, `->>`, `json_extract` or `json_extract_json`, with constant names, indexes and path. A chain such as `doc -> 'samples' -> 0 ->> 'rpm'` is one lookup. It may stand in a `CAST` to the column's own type |
 | Which value the column gets | what `CAST(lookup AS type)` gives in a query on the same document |
 | When the value is `NULL` | a missing path, JSON `null`, a document that is `NULL`, and a value that is no value of the column's type, such as `"fast"` for a `DOUBLE`. The row is stored. A `BOOLEAN` has no `NULL` and reads `false` |
-| Which types | every column type. The designated timestamp cannot be generated; a `DEDUP` key can |
+| Which types | every column type except the arrays, `DOUBLE[]` and `LONG[]`. The designated timestamp cannot be generated; a `DEDUP` key can |
 | Can you write one | no: `INSERT` with its name in the column list, `UPDATE … SET`, HTTP, line protocol and the embedded appender refuse it by name. An `INSERT` without a column list takes the other columns |
 | What an `UPDATE` of the document does | computes the columns again. A document that a `DEDUP` key is generated from cannot be updated |
 | What a lookup in a query does | reads the document. Name the column to use it |
@@ -781,8 +786,8 @@ changes, or late documents arrive, run it again over the days it concerns.
 ### 6.1 Keep each document with its version
 
 The `doc` column has no schema, so it takes every JSON document. The version is a member of the document, and a
-[generated column](#3-keep-a-value-of-a-document-in-its-own-column) keeps it beside the document. In version 2 the member
-`rpm` is called `speed`, and the temperature is in Celsius instead of Fahrenheit.
+[generated column](#3-keep-a-value-of-a-document-in-its-own-column) keeps it beside the document. In version 2 the
+member `rpm` is called `speed`, and the temperature is in Celsius instead of Fahrenheit.
 
 ```sql
 CREATE TABLE motor_raw (
@@ -961,7 +966,8 @@ partition to be attached. Reattach or drop detached partitions before using `SET
 `FOR NEW WRITES`, `VALIDATE SCHEMA` or `DROP SCHEMA`. The next checked `SET SCHEMA` or `VALIDATE SCHEMA`
 checks reattached rows along with the rest of the table. You can add a new JSON column with a schema while a
 partition is detached. Its old rows read SQL `NULL` for that column after attach. A
-[generated column](#3-keep-a-value-of-a-document-in-its-own-column) cannot be added then, since its old rows need a value.
+[generated column](#3-keep-a-value-of-a-document-in-its-own-column) cannot be added then, since its old rows need a
+value.
 
 Detaching to Parquet preserves the original JSON text. A Parquet file imported from outside the table, as a
 backup restore does, is checked for JSON syntax and against schemas whose existing rows have been validated. A

@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="620" viewBox="0 0 1100 620" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>CdbServer gives a body&#x27;s bytes to a parser, the parser writes rows into a Body, and the commit queue replays the bodies of many requests into one appender</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="620" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · SERVER.INGEST</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">Bytes in, rows recorded, many bodies committed as one</text>
+<text x="40" y="602" font-size="13" fill="#9AA0A6">cdb · docs/packages/server-ingest.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">INTERNAL.SERVER.INGEST: READ</text>
+<text x="420" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">RECORD</text>
+<text x="740" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">COMMIT</text>
+<rect x="40" y="134" width="280" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">IlpParser</text>
+<text x="56" y="184" font-size="13" fill="#9AA0A6">line protocol, from the body's bytes</text>
+<text x="56" y="204" font-size="13" fill="#9AA0A6">/write</text>
+<rect x="40" y="256" width="280" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="282" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">JsonLines</text>
+<text x="56" y="306" font-size="13" fill="#9AA0A6">one JSON object a line</text>
+<text x="56" y="326" font-size="13" fill="#9AA0A6">/ingest/&lt;table&gt;</text>
+<rect x="40" y="378" width="116" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="56" y="404" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Precision</text>
+<text x="56" y="428" font-size="13" fill="#9AA0A6">n, u, ms or s</text>
+<text x="56" y="448" font-size="13" fill="#9AA0A6">to micros</text>
+<rect x="176" y="378" width="144" height="92" rx="8" fill="#1E1E1E" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="192" y="404" font-size="14" fill="#E07A6E" font-family="Menlo, Consolas, monospace">IlpException</text>
+<text x="192" y="428" font-size="13" fill="#9AA0A6">line, offset,</text>
+<text x="192" y="448" font-size="13" fill="#9AA0A6">what is wrong</text>
+<polyline points="98,348 98,374" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="248,348 248,374" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="40" y="494" font-size="13" fill="#9AA0A6">both readers use both classes</text>
+<rect x="420" y="134" width="240" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="436" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">IngestTimestampSink</text>
+<text x="436" y="184" font-size="13" fill="#9AA0A6">CdbAppender, plus the raw</text>
+<text x="436" y="204" font-size="13" fill="#9AA0A6">nanoseconds of a timestamp</text>
+<rect x="420" y="256" width="240" height="92" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="436" y="282" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">CommitQueue.Body</text>
+<text x="436" y="306" font-size="13" fill="#9AA0A6">only records: one Batch</text>
+<text x="436" y="326" font-size="13" fill="#9AA0A6">of rows for each table</text>
+<polyline points="540,256 540,230" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="552" y="246" font-size="13" fill="#9AA0A6">implements</text>
+<polyline points="320,180 416,180" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="334" y="170" font-size="13" fill="#9AA0A6">one call a</text>
+<text x="334" y="200" font-size="13" fill="#9AA0A6">field, row</text>
+<polyline points="320,302 370,302 370,210 416,210" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="740" y="134" width="320" height="214" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="756" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">CommitQueue</text>
+<text x="756" y="184" font-size="13" fill="#9AA0A6">one queue for each table being written</text>
+<text x="756" y="204" font-size="13" fill="#9AA0A6">the first request to find no committer</text>
+<text x="756" y="224" font-size="13" fill="#9AA0A6">commits for all that wait</text>
+<text x="756" y="244" font-size="13" fill="#9AA0A6"></text>
+<text x="756" y="264" font-size="13" fill="#9AA0A6">write(body, durable) returns null, a</text>
+<text x="756" y="284" font-size="13" fill="#9AA0A6">Refusal, or throws the failure</text>
+<polyline points="660,302 736,302" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="674" y="292" font-size="13" fill="#9AA0A6">write</text>
+<rect x="740" y="398" width="320" height="92" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="756" y="424" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">Cdb.appender()</text>
+<text x="756" y="448" font-size="13" fill="#9AA0A6">one appender and one flush a group:</text>
+<text x="756" y="468" font-size="13" fill="#9AA0A6">the store checks and keeps the rows</text>
+<polyline points="900,348 900,394" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="912" y="376" font-size="13" fill="#9AA0A6">replay, flush</text>
+<rect x="420" y="398" width="240" height="92" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="436" y="424" font-size="14" fill="#6FAEE8" font-family="Menlo, Consolas, monospace">Store</text>
+<text x="436" y="448" font-size="13" fill="#9AA0A6">appendIngestRow: micros or</text>
+<text x="436" y="468" font-size="13" fill="#9AA0A6">nanos, as the table's column is</text>
+<polyline points="740,444 664,444" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="672" y="434" font-size="13" fill="#9AA0A6">each row</text>
+<text x="420" y="530" font-size="13" fill="#9AA0A6">A parser never touches the store. A body that is malformed in its last line has written nothing.</text>
+</svg>

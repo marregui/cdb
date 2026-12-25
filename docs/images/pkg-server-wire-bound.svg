@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="560" viewBox="0 0 1100 560" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>The bound runs while the thread writes to its client and is off while it reads the store; a timer that fires for a turn that has ended does nothing</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="560" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · SERVER.WIRE · A SLOW CLIENT</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">An interrupt may hit a write, never a read of the store</text>
+<text x="40" y="542" font-size="13" fill="#9AA0A6">cdb · docs/packages/server-wire.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">THE REQUEST&#x27;S THREAD</text>
+<rect x="40" y="134" width="200" height="60" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="56" y="159" font-size="13" fill="#7FC28A">read a page</text>
+<text x="56" y="181" font-size="13" fill="#9AA0A6">the store</text>
+<rect x="246" y="134" width="200" height="60" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="262" y="159" font-size="13" fill="#E7C55A">write a batch</text>
+<text x="262" y="181" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">start() … end()</text>
+<rect x="452" y="134" width="200" height="60" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="468" y="159" font-size="13" fill="#7FC28A">read a page</text>
+<text x="468" y="181" font-size="13" fill="#9AA0A6">the store</text>
+<rect x="658" y="134" width="402" height="60" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="674" y="159" font-size="13" fill="#E7C55A">write a batch: the client reads nothing</text>
+<text x="674" y="181" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">start() …</text>
+<text x="56" y="216" font-size="13" fill="#9AA0A6">no turn runs</text>
+<text x="262" y="216" font-size="13" fill="#9AA0A6">turn n</text>
+<text x="468" y="216" font-size="13" fill="#9AA0A6">no turn runs</text>
+<text x="674" y="216" font-size="13" fill="#9AA0A6">turn m, a later one</text>
+<text x="40" y="262" font-size="13" fill="#9AA0A6" letter-spacing="2">THE DEADLINE THREAD</text>
+<rect x="246" y="278" width="406" height="60" rx="8" fill="#161616" stroke="#3A3A3A" stroke-width="1.2" stroke-dasharray="5 4"/>
+<text x="262" y="303" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">expire(n), late</text>
+<text x="262" y="325" font-size="13" fill="#9AA0A6">its turn is over: startedTurn ≠ turn, nothing happens</text>
+<rect x="690" y="278" width="370" height="60" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="706" y="303" font-size="13" fill="#E07A6E" font-family="Menlo, Consolas, monospace">expire(m), after 120 seconds</text>
+<text x="706" y="325" font-size="13" fill="#9AA0A6">interrupts the writer, whose socket closes</text>
+<polyline points="875,278 875,198" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="40" y="376" width="500" height="136" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
+<text x="56" y="402" font-size="14" fill="#7FC28A">why the store is safe</text>
+<text x="56" y="428" font-size="13" fill="#9AA0A6">An interrupt closes the file channel a thread is reading,</text>
+<text x="56" y="448" font-size="13" fill="#9AA0A6">for every other reader of the file too.</text>
+<text x="56" y="474" font-size="13" fill="#9AA0A6">end() and expire() are synchronized: after end() returns, no</text>
+<text x="56" y="494" font-size="13" fill="#9AA0A6">interrupt of the bound is pending or can still come.</text>
+<rect x="560" y="376" width="500" height="136" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
+<text x="576" y="402" font-size="14" fill="#E07A6E">what the client sees</text>
+<text x="576" y="428" font-size="13" fill="#9AA0A6">Its connection closes before the last chunk, so it knows</text>
+<text x="576" y="448" font-size="13" fill="#9AA0A6">that the answer is cut.</text>
+<text x="576" y="474" font-size="13" fill="#9AA0A6">The query's snapshot, its memory and its permit are free again.</text>
+</svg>

@@ -122,8 +122,6 @@ A negative `--log-force-ms`, `--read-max-lag-ms` or `--query-threads` is refused
 `CdbServe` refuses to listen beyond your own machine without secrets. `--bind 0.0.0.0` with no `--auth-dir` prints
 `refuse to bind a non-loopback address without --auth-dir [bind=0.0.0.0]` and exits with status 2.
 
-A stop signal, such as Ctrl-C, closes the server and the data root; cdb checkpoints every table on the way out.
-
 From a clone of the repository, `./gradlew serve` starts the same server from the sources:
 
 ```sh
@@ -365,13 +363,15 @@ A new field in an accepted row adds a column. A refused row leaves the schema of
 A line with a field or tag named after a [generated column](json.md#3-keep-a-value-of-a-document-in-its-own-column) is
 refused.
 
-For JSON column declarations and writes through either HTTP endpoint, see [JSON in cdb](json.md#1-create-a-column-and-write-a-document).
+For JSON column declarations and writes through either HTTP endpoint, see
+[JSON in cdb](json.md#1-create-a-column-and-write-a-document).
 
 cdb reads the whole body before it writes anything. One malformed line refuses the body with status `400`, and
-nothing is written. Malformed UTF-8 is a line error too:
+nothing is written. Malformed UTF-8 is a line error too. A body whose only line is
+`rooms,room=a temperature=warm` gets:
 
 ```json
-{"code":"invalid","message":"could not parse field value [line=1, offset=13]","line":1}
+{"code":"invalid","message":"could not parse field value [line=1, offset=25]","line":1}
 ```
 
 Bodies that arrive together for one table share one commit, so many small writers cost one trip to the disk. A body
@@ -538,8 +538,10 @@ number of nanoseconds since 1970. This includes the designated column, for which
 column type. SQL parameters cast to `TIMESTAMP_NS` accept the same forms. HTTP query results name the column type
 as `TIMESTAMP_NS` and return ISO text with nine fractional digits. They answer a `UUID` as its lower-case text.
 
+A body whose second line starts with `{"ts": "yesterday"` gets:
+
 ```json
-{"code":"invalid","message":"invalid timestamp [member=ts] [line=2, offset=7]","line":2}
+{"code":"invalid","message":"invalid timestamp [member=ts, value=\"yesterday\"] [line=2, offset=7]","line":2}
 ```
 
 ### 3.6 `/arrow`: rows as an Arrow stream
@@ -557,9 +559,9 @@ curl -G http://127.0.0.1:9000/arrow -H "Authorization: Bearer $SECRET" \
 [`/query`](#34-post-query-sql-in-the-body) and its parameters `limit` and `max_lag_ms`. It runs reads only: a statement
 that changes the store is refused with `400`, for the owner too.
 
-The answer's type is `application/vnd.apache.arrow.stream`: one schema, then a record batch for each page of up to
-1,024 rows, then the end marker. A page that takes more than 1 MiB goes as several batches. cdb sends each batch as the
-query finds it and does not keep the answer, so its limits differ from the other doors':
+The answer's type is `application/vnd.apache.arrow.stream`: one schema, then a record batch for each page of up to 1,024
+rows, then the end marker. A page that takes more than 1 MiB goes as several batches. cdb sends each batch as the query
+finds it and does not keep the answer, so its limits differ from the other doors':
 
 | What | On `/arrow` |
 |---|---|
@@ -761,9 +763,10 @@ must:
 | `INSERT … REPLACE WHERE` | the partitions the new rows go to, and those the range cuts, whole; a partition wholly in the range is dropped, one outside it keeps its folder |
 | `DROP COLUMN`, `RENAME COLUMN` | no rows: each partition gets a new folder of links to the files it keeps |
 
-A table without partitions (`PARTITION BY NONE`, or no designated timestamp) is one folder, so `UPDATE` and
-`DELETE` write it whole. A `WHERE` that calls a generator (`rnd_double`, `rnd_symbol`, `timestamp_sequence`) must
-see every row once, in table order, so it writes every partition. A file system without hard links gets copies instead of links, with the same result.
+A table without partitions (`PARTITION BY NONE`, or no designated timestamp) is one folder, so `UPDATE` and `DELETE`
+write it whole. A `WHERE` that calls a generator (`rnd_double`, `rnd_symbol`, `timestamp_sequence`) must see every row
+once, in table order, so it writes every partition. A file system without hard links gets copies instead of links, with
+the same result.
 
 A partition detached `TO PARQUET` holds one file, `data.parquet`, inside the data root. cdb needs that file to
 open the data root. To keep a copy elsewhere, take a backup ([§7.4](#74-backup)). To query a copy, put it in the
@@ -813,11 +816,11 @@ with a Parquet partition needs cdb 1.3.0 or later. To open it with an older rele
 partition, found with `SELECT name FROM table_partitions('rooms') WHERE format = 'parquet'`, keeping the disk space
 described in [§7.2](#72-remove-data-yourself) free, and take a fresh backup if the backup must open there too.
 
-Tables with a `TIMESTAMP_NS` column use definition format 4, tables with a `UUID` column format 5, and tables with a
-`DOUBLE[]` or `LONG[]` column format 6, and tables with a
-[generated column](json.md#3-keep-a-value-of-a-document-in-its-own-column) format 7, with array columns too. Each
-requires a release that understands it. Adding such a column also upgrades the table's definition. Tables without one
-retain their existing storage format.
+Tables with a `TIMESTAMP_NS` column use definition format 4, tables with a `UUID` column format 5, tables with a
+`DOUBLE[]` or `LONG[]` column format 6, and tables with a [generated
+column](json.md#3-keep-a-value-of-a-document-in-its-own-column) format 7, with array columns too. Each requires a
+release that understands it. Adding such a column also upgrades the table's definition. Tables without one retain their
+existing storage format.
 
 ## 6. How a write becomes durable
 
@@ -844,18 +847,18 @@ If cdb replaces `_txn` but cannot force the directory entry, a direct SQL rewrit
 `commit in doubt` with the cause. The new snapshot is visible immediately. After a power loss, either checkpoint
 may survive. The table refuses further commits until cdb reopens the store.
 
-After a crash, cdb opens each table at its last checkpoint, replays the records still in the log, and checkpoints.
-If the crash cut the last record in half, cdb discards that half. Such a record belongs to a commit that never got
-its answer.
+After a crash, cdb opens each table at its last checkpoint, replays the records still in the log, and checkpoints. If
+the crash cut the last record in half, cdb discards that half and logs the warning
+`cut log after its last whole record`. Such a record belongs to a commit that never got its answer, unless you let
+answers go out before the disk has the record ([§6.1](#61-two-dials-how-safe-how-fresh)). A record damaged on the disk
+ends the log in the same way: cdb keeps the records before it and discards it and all that follow.
 
-If cdb identifies a table but cannot read or force its checkpoint, trim its uncommitted rows or recover its
-write-ahead log at startup, cdb opens the other tables and logs the failed table and cause. The failed table is
-degraded until the next open. Reads and writes report its name and the recovery error. The name stays reserved, and a whole-store
-backup reports the same failure.
-Inspect the cause in `SHOW STORAGE`. Once the fault is cleared, reopen the store to recover its acknowledged
-writes from the checkpoint and log.
-If cdb cannot establish the catalog because a directory is inaccessible, it refuses to open the store before
-recovering any tables.
+If cdb identifies a table but cannot read or force its checkpoint, trim its uncommitted rows or recover its write-ahead
+log at startup, cdb opens the other tables and logs the failed table and cause. The failed table is degraded until the
+next open. Reads and writes report its name and the recovery error. The name stays reserved, and a whole-store backup
+reports the same failure. Inspect the cause in `SHOW STORAGE`. Once the fault is cleared, reopen the store to recover
+its acknowledged writes from the checkpoint and log. If cdb cannot establish the catalog because a directory is
+inaccessible, it refuses to open the store before recovering any tables.
 
 > **Learn: the write-ahead log.** Writing a row into sorted column files touches several files, and a crash halfway
 > leaves a mess. So a database first writes down what it is about to do, in a file it only ever appends to. An
@@ -1075,13 +1078,13 @@ The reasons: [column changes, backup and IN subqueries](adr/0013-cdb-column-chan
 Two checks keep a full disk from stopping a table. Both run before a statement writes anything. A refused statement
 changes nothing, and reads go on.
 
-- **Free space**, always on. A commit that adds rows needs free space for what it writes: its rows twice when they
-  go through the log (once in the log, once in the table when the log is applied), once when the commit is large
-  enough to be written directly. It also needs space for the commits still waiting in the log and a reserve of 64 MiB. Some
-  rows make cdb write their partition anew, whole: a row older than the partition's last row, a row at its last
-  timestamp on a table with dedup keys, and any row into a partition written before an `ADD COLUMN`. A commit with
-  such rows also needs space for those partitions. A restore that copies a Parquet partition from a backup needs space
-  for the file, or the restore fails. Without the space a commit needs, the commit is refused:
+- **Free space**, always on. A commit that adds rows needs free space for what it writes: its rows twice when they go
+  through the log (once in the log, once in the table when the log is applied), once when the commit is large enough to
+  be written directly. It also needs space for the commits still waiting in the log and a reserve of 64 MiB. Some rows
+  make cdb write their partition anew, whole: a row older than the partition's last row, a row at its last timestamp on
+  a table with dedup keys, and any row into a partition written before an `ADD COLUMN`. A commit with such rows also
+  needs space for those partitions. A restore that copies a Parquet partition from a backup needs space for the file, or
+  the restore fails. Without the space a commit needs, the commit is refused:
   `refuse write, the disk is nearly full [table=rooms, freeBytes=74162176, neededBytes=76708864]`.
 - **A storage limit**, when you set one: `--storage-limit 50G`, or `new CdbOptions(0, limitBytes)` in a program.
   An `INSERT`, a line-protocol or JSON write, an `UPDATE`, an `ADD COLUMN` of a
@@ -1127,20 +1130,20 @@ How the limit counts:
 - Space freed by a `DROP` counts after the next measure. A refused statement can be retried: the refusal starts that
   measure. `SHOW STORAGE` measures at once.
 - Files cdb may not read, such as a mount point's `lost+found`, are not counted.
-- A statement's size is the size of the values it writes, as they take the disk: 8 bytes a number, 16 a `UUID`,
-  1 a boolean, a text's UTF-8 bytes plus 8, a symbol's too (counted as if new to the table), 8 an array's element plus
-  8 the array. Rows that go through the
-  log count twice: once when logged, once more, with any partition their apply writes anew, until the applier writes
-  them.
-- An `UPDATE` is checked once, at its commit, by the new column files of every partition it rewrites together,
-  columns added since a partition was written included (they are written NULL). On a
-  table without partitions it writes the whole table anew, and is checked by the size of the table's new values. A
-  `DELETE` writes fewer rows than it frees, and is not checked. A program that truncates a table or drops partitions
-  through the embedded writer, and appends rows in the same commit, is checked by the rows it appends.
-- An `ATTACH` of a Parquet partition is checked by the uncompressed size the Parquet file's footer records, plus 8
-  bytes per value, or 16 for a `UUID`. An array counts 8 bytes for each of its elements. A compressed file can be much smaller than the columns it becomes, and a `NULL`
-  takes room in a column alone. A text column that another program wrote with a dictionary or with delta strings is
-  read first and counted by its values, as its footer then records only the encoded form.
+- A statement's size is the size of the values it writes, as they take the disk: 8 bytes a number, 16 a `UUID`, 1 a
+  boolean, a text's UTF-8 bytes plus 8, a symbol's too (counted as if new to the table), 8 an array's element plus 8 the
+  array. Rows that go through the log count twice: once when logged, once more, with any partition their apply writes
+  anew, until the applier writes them.
+- An `UPDATE` is checked once, at its commit, by the new column files of every partition it rewrites together, columns
+  added since a partition was written included (they are written NULL). On a table without partitions it writes the
+  whole table anew, and is checked by the size of the table's new values. A `DELETE` writes fewer rows than it frees,
+  and is not checked. A program that truncates a table or drops partitions through the embedded writer, and appends rows
+  in the same commit, is checked by the rows it appends.
+- An `ATTACH` of a Parquet partition is checked by the uncompressed size the Parquet file's footer records, plus 8 bytes
+  per value, or 16 for a `UUID`. An array counts 8 bytes for each of its elements. A compressed file can be much smaller
+  than the columns it becomes, and a `NULL` takes room in a column alone. A text column that another program wrote with
+  a dictionary or with delta strings is read first and counted by its values, as its footer then records only the
+  encoded form.
 - Statements checked at the same moment are each checked against the same measure, so together they can pass the
   limit by their own sizes. The limit bounds the data root to within the statements running at once.
 - A commit already answered is always applied, whatever the limit and the free space.
@@ -1177,8 +1180,12 @@ error such as running out of memory, which may leave its files half-written. It 
 keeps the logged ones. `last_error` in `wal_apply_stats()` says what went wrong. To bring the table back, restart
 cdb: it reopens the table and replays the log.
 
-The server's own log is its standard output and standard error: send them to a file if you want to keep them. It
-names request paths and never the text of a query.
+The server's own log is its standard output and standard error: send them to a file if you want to keep them. It names
+request paths and never the text of a query.
+
+Watch that log for the warning `cut log after its last whole record`, which cdb writes when it opens a table. After a
+kill or a power cut it is expected: the crash interrupted a write. After a clean stop the log holds no records, so the
+warning means that something damaged the file: check the disk ([§6](#6-how-a-write-becomes-durable)).
 
 ### 8.1 A probe: `GET /ready`
 
@@ -1285,8 +1292,8 @@ silence.
 | Rows in one result, on a network door other than `/arrow` | 1,000,000 | HTTP `400`; PostgreSQL wire SQLSTATE `54000` |
 | Memory all running queries hold together | half the Java heap, or `--query-memory` | HTTP `400` or `503`; PostgreSQL wire SQLSTATE `54000` or `53200` ([§9.1](#91-query-memory)) |
 | Partition files mapped into memory | 65,530, or on Linux half of `vm.max_map_count` | cdb releases the files no read is using ([§9.2](#92-mapped-files)) |
-| Groups in memory (`GROUP BY`, `SAMPLE BY`, `LATEST ON`) | 1,000,000 | `cannot hold more groups in memory [limit=1000000]` |
-| Distinct rows in memory (`DISTINCT`) | 1,000,000 | `cannot hold more distinct rows in memory [limit=1000000]` |
+| Groups in memory (`GROUP BY`, `SAMPLE BY`, `LATEST ON`, `DISTINCT`) | 1,000,000 | `cannot hold more groups in memory [limit=1000000]` |
+| Distinct rows in memory (`UNION`, `EXCEPT`, `INTERSECT`) | 1,000,000 | `cannot hold more distinct rows in memory [limit=1000000]` |
 | Rows an `IN` subquery returns | 1,000,000 | `cannot run an IN subquery past its rows [limit=1000000]` |
 | Distinct right-side keys retained by a keyed `ASOF JOIN` | 1,000,000 | `ASOF join key limit reached [limit=1000000]` |
 | Body of one `/write` or `/ingest` | 16 MiB | the request is refused |
@@ -1318,7 +1325,8 @@ commit starts, it runs to its normal outcome.
 
 ### 9.1 Query memory
 
-A query that sorts, groups, joins or removes duplicates keeps rows in memory, and so does its answer until it is sent.
+A query that sorts, groups, joins, removes duplicates or runs a window function keeps rows in memory, and so does its
+answer until it is sent.
 On [`/arrow`](#36-arrow-rows-as-an-arrow-stream) the answer is not kept; a page of it, the batch made from it and the
 pages read ahead count.
 cdb estimates what each query keeps and holds all of them to one budget, so that a heavy report is refused before it
@@ -1360,8 +1368,9 @@ Why it works this way: [one memory budget for all queries](adr/0023-cdb-query-me
 
 ### 9.2 Mapped files
 
-cdb reads a partition by mapping its files into memory: one file for each column a query reads, two for a `VARCHAR` or
-`JSON` column. It releases them 60 s after their last read. The operating system limits how many files can be mapped.
+cdb reads a partition by mapping its files into memory: one file for each column a query reads, two for a `VARCHAR`,
+`JSON` or array column. It releases them 60 s after their last read. The operating system limits how many files can be
+mapped.
 On Linux the limit is for each process, `vm.max_map_count`. On macOS mapped files count among the open files of the
 whole machine, so a program that maps too many leaves none for the others.
 
@@ -1416,7 +1425,8 @@ ORDER BY agent_type;
 ### 10.2 Keep the events of a coding harness
 
 A harness that runs coding agents, such as comando, produces three kinds of event worth keeping. Each kind gets a table
-of its own, with a row per event. The names and rows here are invented; every statement and answer was run on cdb 1.11.0.
+of its own, with a row per event. The names and rows here are invented; every statement and answer was run on cdb
+1.12.0.
 
 | Table | A row is written when | It answers |
 |---|---|---|
@@ -1539,4 +1549,5 @@ What such a load asks of one server, with the numbers of a half-hour run: [the s
 - [cdb SQL](cdb-sql.md): the language, statement by statement.
 - [The cdb module](modules/cdb.md): the engine inside, its packages, threads and measurements.
 - [Design records](adr/README.md): why cdb is the way it is.
-- [comando's tutorial](https://github.com/marregui/comando/blob/main/docs/tutorial.md): a first session with the machine's cdb, SQL panels and plots.
+- [comando's tutorial](https://github.com/marregui/comando/blob/main/docs/tutorial.md):
+  a first session with the machine's cdb, SQL panels and plots.

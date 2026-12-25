@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="700" viewBox="0 0 1100 700" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>Cursors pass pages; a page is vectors; text and arrays keep their bytes in a variable column</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
+<rect width="1100" height="700" fill="#161616"/>
+<text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · VECTOR</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">One shape for rows on the move: a page of columns</text>
+<text x="40" y="682" font-size="13" fill="#9AA0A6">cdb · docs/packages/vector.md</text>
+<text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">WHO USES IT</text>
+<text x="400" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">INTERNAL.VECTOR</text>
+<text x="810" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">BESIDE THE PAGES</text>
+<rect x="40" y="134" width="260" height="98" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="162" font-size="14" fill="#6FAEE8">operators of internal.exec</text>
+<text x="56" y="188" font-size="13" fill="#E8E8E8">implement Cursor, fill pages,</text>
+<text x="56" y="210" font-size="13" fill="#E8E8E8">keep rows, report their bytes</text>
+<rect x="40" y="252" width="260" height="98" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="280" font-size="14" fill="#6FAEE8">internal.expr</text>
+<text x="56" y="306" font-size="13" fill="#E8E8E8">reads a page's columns,</text>
+<text x="56" y="328" font-size="13" fill="#E8E8E8">gives a Vector per page</text>
+<rect x="40" y="370" width="260" height="98" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="398" font-size="14" fill="#6FAEE8">internal.agg</text>
+<text x="56" y="424" font-size="13" fill="#E8E8E8">adds the values of a Vector</text>
+<text x="56" y="446" font-size="13" fill="#E8E8E8">to the state of a group</text>
+<rect x="40" y="488" width="260" height="98" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="56" y="516" font-size="14" fill="#6FAEE8">internal.store.partition</text>
+<text x="56" y="542" font-size="13" fill="#E8E8E8">bulk reads a column file into</text>
+<text x="56" y="564" font-size="13" fill="#E8E8E8">a Vector; owns the dictionary</text>
+<rect x="400" y="134" width="320" height="76" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="416" y="162" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Cursor</text>
+<text x="416" y="188" font-size="13" fill="#E8E8E8">next() gives a page, borrow() lends one</text>
+<rect x="400" y="246" width="320" height="76" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="416" y="274" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Page</text>
+<text x="416" y="300" font-size="13" fill="#E8E8E8">at most 1,024 rows, a Vector per Field</text>
+<rect x="400" y="358" width="320" height="76" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="416" y="386" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Vector</text>
+<text x="416" y="412" font-size="13" fill="#E8E8E8">one typed array: long[], double[], …</text>
+<rect x="400" y="470" width="152" height="76" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="416" y="498" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">ArrayColumn</text>
+<text x="416" y="524" font-size="13" fill="#E8E8E8">8 bytes each</text>
+<rect x="568" y="470" width="152" height="76" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="584" y="498" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">TextColumn</text>
+<text x="584" y="524" font-size="13" fill="#E8E8E8">UTF-8, keys</text>
+<rect x="400" y="582" width="320" height="76" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="416" y="610" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">VariableColumn</text>
+<text x="416" y="636" font-size="13" fill="#E8E8E8">the bytes: one array, start and length</text>
+<polyline points="560,210 560,242" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="560,322 560,354" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="476,434 476,466" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="644,434 644,466" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="476,546 476,578" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="644,546 644,578" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="810" y="134" width="250" height="98" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="826" y="162" font-size="14" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">QueryMemory</text>
+<text x="826" y="188" font-size="13" fill="#E8E8E8">what one query holds, against</text>
+<text x="826" y="210" font-size="13" fill="#E8E8E8">one budget for the process</text>
+<rect x="810" y="252" width="250" height="98" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="826" y="280" font-size="14" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">TextValues</text>
+<text x="826" y="306" font-size="13" fill="#E8E8E8">text read as a BOOLEAN,</text>
+<text x="826" y="328" font-size="13" fill="#E8E8E8">a DOUBLE, a LONG or a time</text>
+<rect x="810" y="370" width="250" height="76" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="826" y="398" font-size="14" fill="#AEB6C1" font-family="Menlo, Consolas, monospace">Civil</text>
+<text x="826" y="424" font-size="13" fill="#E8E8E8">dates and times from a count</text>
+<rect x="810" y="470" width="250" height="76" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="826" y="498" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">SymbolDictionary</text>
+<text x="826" y="524" font-size="13" fill="#E8E8E8">a SYMBOL column's distinct texts</text>
+<polyline points="300,172 396,172" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="300,290 396,290" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="300,396 396,396" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="300,520 350,520 350,418 396,418" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<polyline points="720,484 806,484" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)" stroke-dasharray="5 4"/>
+<text x="735" y="474" font-size="13" fill="#9AA0A6">keys of</text>
+<polyline points="720,620 1080,620 1080,183 1064,183" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
+<text x="826" y="612" font-size="13" fill="#9AA0A6">asks before a large array</text>
+</svg>
