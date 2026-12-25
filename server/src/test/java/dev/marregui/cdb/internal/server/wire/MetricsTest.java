@@ -19,7 +19,7 @@ class MetricsTest {
 
     private static final QueryMemory.Budget MEMORY = new QueryMemory.Budget(1L << 20);
     private static final CdbHealth NO_LIMIT = new CdbHealth(3, 1, 4L, 500L, 6_000L, 1_500L, 1L << 40, -1L, 0L, true,
-            7L, 0L);
+            7L, 0L, 12L, 100L);
     private static final Pattern SAMPLE = Pattern.compile(
             "([a-z_]+)(\\{[a-z]+=\"[^\"]*\"(,[a-z]+=\"[^\"]*\")*})? -?[0-9.]+(E-?[0-9]+)?");
 
@@ -32,6 +32,7 @@ class MetricsTest {
                 "cdb_wal_pending_rows 500", "cdb_wal_pending_bytes 6000", "cdb_wal_lag_seconds 1.5",
                 "cdb_storage_free_bytes " + (1L << 40), "cdb_storage_accepts_rows 1",
                 "cdb_storage_refusals_total{reason=\"disk\"} 7", "cdb_storage_refusals_total{reason=\"limit\"} 0",
+                "cdb_mapped_files 12", "cdb_mapped_files_limit 100",
                 "cdb_query_memory_limit_bytes 1048576", "cdb_query_memory_used_bytes 0",
                 "cdb_query_memory_refusals_total 0", "cdb_http_overload_total 0");
         assertThat(lines).noneMatch(line -> line.contains("cdb_storage_limit_bytes")
@@ -41,8 +42,8 @@ class MetricsTest {
     /// With a limit, the limit and the usage show; the usage does not while it is unknown.
     @Test
     void aStorageLimitShowsItsUsage() {
-        final CdbHealth known = new CdbHealth(1, 0, 0L, 0L, 0L, 0L, 10L, 900L, 1_000L, false, 0L, 2L);
-        final CdbHealth unknown = new CdbHealth(1, 0, 0L, 0L, 0L, 0L, 10L, -1L, 1_000L, false, 0L, 2L);
+        final CdbHealth known = new CdbHealth(1, 0, 0L, 0L, 0L, 0L, 10L, 900L, 1_000L, false, 0L, 2L, 0L, 100L);
+        final CdbHealth unknown = new CdbHealth(1, 0, 0L, 0L, 0L, 0L, 10L, -1L, 1_000L, false, 0L, 2L, 0L, 100L);
 
         assertThat(new Metrics().text(known, MEMORY).lines()).contains("cdb_storage_limit_bytes 1000",
                 "cdb_storage_used_bytes 900", "cdb_storage_accepts_rows 0",
