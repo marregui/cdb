@@ -9,6 +9,7 @@ import java.util.function.Function;
 
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.json.JsonSchema;
+import dev.marregui.cdb.internal.store.files.ExternalFile;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionAction;
 import dev.marregui.cdb.internal.store.schema.TableDef;
@@ -26,6 +27,8 @@ public final class PlanText {
 
     private static final long MICROS_PER_SECOND = 1_000_000L;
     private static final long NANOS_PER_SECOND = 1_000_000_000L;
+    // the files of a scan written out, so the line stays readable; not measured
+    private static final int MAX_FILES = 8;
     private static final DateTimeFormatter NANO_INSTANT = new DateTimeFormatterBuilder().appendInstant(9).toFormatter();
 
     private PlanText() {
@@ -100,6 +103,16 @@ public final class PlanText {
             }
             case Plan.Source(final String function, final List<String> args, final List<Field> _) -> {
                 sink.append("Source ").append(function).append(args);
+                end(sink, plan, notes);
+            }
+            case Plan.FileScan(final String function, final List<ExternalFile> files, final int _,
+                               final List<Plan.ScanTerm> terms, final List<Field> _) -> {
+                final int shown = Math.min(files.size(), MAX_FILES);
+                sink.append("FileScan ").append(function).append(files.subList(0, shown));
+                if (shown < files.size()) {
+                    sink.append(" and ").append(files.size() - shown).append(" more");
+                }
+                terms(sink, terms);
                 end(sink, plan, notes);
             }
             case Plan.Filter(final Plan child, final Bound predicate) -> {

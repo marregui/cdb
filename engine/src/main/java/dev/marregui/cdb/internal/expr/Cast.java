@@ -334,6 +334,47 @@ public final class Cast {
         return (long) value;
     }
 
+    /**
+     * Writes {@code text} to value {@code i} of {@code out} as {@code CAST} converts it to that vector's type; false,
+     * with nothing written, where {@code CAST} gives NULL for a text that is none, and for a BOOLEAN other than
+     * {@code true} and {@code false}, which {@code CAST} reads as false. JSON text is not checked.
+     */
+    public static boolean read(final String text, final Vector out, final int i) {
+        switch (out.type) {
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> {
+                final long value = out.type == CdbType.LONG ? parseLong(text)
+                        : out.type == CdbType.TIMESTAMP ? Civil.parse(text) : Civil.parseNanos(text);
+                if (value == Vector.NULL_LONG) {
+                    return false;
+                }
+                out.setLong(i, value);
+            }
+            case DOUBLE -> {
+                final double value = parseDouble(text);
+                if (Double.isNaN(value) && !"NaN".equals(text.strip())) {
+                    return false;
+                }
+                out.setDouble(i, value);
+            }
+            case BOOLEAN -> {
+                final boolean value = "true".equalsIgnoreCase(text);
+                if (!value && !"false".equalsIgnoreCase(text)) {
+                    return false;
+                }
+                out.setBoolean(i, value);
+            }
+            case UUID -> {
+                final UUID value = Uuids.parseOrNull(text);
+                if (value == null) {
+                    return false;
+                }
+                out.setUuid(i, value.getMostSignificantBits(), value.getLeastSignificantBits());
+            }
+            case SYMBOL, VARCHAR, JSON -> out.setText(i, text);
+        }
+        return true;
+    }
+
     private static long parseLong(final String text) {
         final int n = text.length();
         final boolean negative = n > 0 && text.charAt(0) == '-';

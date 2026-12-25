@@ -40,6 +40,7 @@ class ExecStreamTest {
 
     private CdbServer server;
     private volatile Rows answer;
+    private volatile Error failure;
 
     /// One client and one 200,000-row result of a 40-odd character text column, some of it escaped or non-ASCII, and
     /// a long column, for the class.
@@ -136,6 +137,18 @@ class ExecStreamTest {
     @Test
     void anErrorMidStreamDropsTheConnection() throws IOException, InterruptedException {
         assertDropped(new Failing(rows, ROWS / 2, true));
+    }
+
+    /// An `Error` before the answer starts is answered 500, as an exception is, and the next request is answered.
+    @Test
+    void anErrorBeforeTheAnswerIsAnswered() throws IOException, InterruptedException {
+        failure = new OutOfMemoryError("injected");
+        final HttpResponse<String> failed = http.exec(server.port(), "select x", "");
+        assertThat(failed.statusCode()).isEqualTo(500);
+        assertThat(failed.body()).contains("OutOfMemoryError");
+        failure = null;
+        answer = FakeRows.query(-1, List.of("x", CdbType.LONG), List.of(List.of(1L)));
+        assertThat(http.exec(server.port(), "select x", "").statusCode()).isEqualTo(200);
     }
 
     private void assertDropped(final Rows failing) throws IOException, InterruptedException {
@@ -278,6 +291,9 @@ class ExecStreamTest {
 
         @Override
         public Rows run(final String sql, final int maxRows, final Long maxLagMillis) {
+            if (failure != null) {
+                throw failure;
+            }
             return answer;
         }
 

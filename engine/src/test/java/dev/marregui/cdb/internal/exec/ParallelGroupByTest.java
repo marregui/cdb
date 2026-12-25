@@ -330,7 +330,8 @@ class ParallelGroupByTest {
                  Plan.AddColumns _,
                  Plan.SetTtl _, Plan.SetJsonSchema _,
                  Plan.DropTable _, Plan.Truncate _, Plan.DropPartitions _, Plan.Delete _,
-                 Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _, Plan.Explain _ ->
+                 Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _, Plan.Explain _,
+                 Plan.FileScan _ ->
                     throw new IllegalStateException("no aggregate in the plan [plan=" + plan + ']');
         };
     }

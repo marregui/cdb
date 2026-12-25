@@ -819,6 +819,7 @@ for `DETACH`, attached or detached in column files for `DETACH … TO PARQUET`, 
 and `DROP DETACHED`. A partition that does not exist is skipped the same way, and the statement does not fail.
 `TO PARQUET` follows `DETACH` only. What a detached partition means for writes, backups, open queries, TTL, row changes and
 column changes is in [cdb §7.2](cdb.md#72-remove-data-yourself).
+To query an archived file without attaching it, use [`read_parquet`](#134-read-files-read_parquet-and-read_csv).
 
 cdb has no `CREATE TABLE … AS SELECT`. Create the table, then fill it with `INSERT INTO … SELECT`.
 
@@ -927,6 +928,7 @@ weather     ts                   DAY
 | `storage()` | the rows of `SHOW STORAGE` |
 | `long_sequence(n)` | the numbers 1 to `n` in a column `x` |
 | `json_each(doc)`, `json_each(doc COLUMNS(name TYPE, …))` | one row per element or member of a JSON value, its members as typed columns with `COLUMNS`, its argument a column of a table to the left, or of the row around a [subquery over one row's array](json.md#24-compute-over-the-array-of-each-row) ([JSON guide](json.md#23-turn-arrays-into-rows-and-rows-into-arrays)) |
+| `read_parquet('path')`, `read_csv('path')`, `read_csv('path', 'name TYPE, …')` | the rows of files in the server's files folder ([section 13.4](#134-read-files-read_parquet-and-read_csv)) |
 
 The WAL listings include tables whose recovery failed at startup. These rows have `suspended` set and report the
 cause in `errorMessage` or `last_error`, with NULL for unavailable runtime statistics.
@@ -998,6 +1000,110 @@ proof that the time filter skips the other partitions. A change explains itself 
 folder must not exist yet. Restoring is a server task, in [cdb](cdb.md). What a backup keeps of detached partitions
 is in [cdb §7.4](cdb.md#74-backup).
 
+### 13.4 Read files: read_parquet and read_csv
+
+Two table functions read files instead of tables. A query can use them wherever a table can stand: in `FROM`, in any
+join, in a subquery, in `WITH`, and as the source of `INSERT INTO … SELECT`. They only read.
+
+| Call | Reads |
+|---|---|
+| `read_parquet('path')` | Parquet files, uncompressed or compressed with GZIP, Snappy or Zstandard |
+| `read_csv('path')` | CSV files with a header line; every column is `VARCHAR` |
+| `read_csv('path', 'name TYPE, …')` | the same, with a type for each column listed; the others stay `VARCHAR` |
+
+Every argument is a text constant. The path is relative to the server's files folder, which the server's owner names
+with `--files-dir`. Without that option both functions are refused. A path that leaves the folder is refused too:
+[cdb §4.2](cdb.md#42-the-files-folder) has the rules.
+
+**Join an archived day to live rows.** Archive June 1 from `weather` as Parquet. Its file is
+`weather/2026-06-01.<number>/data.parquet` in the data root. Copy it into the files folder as
+`weather/2026-06-01.parquet`.
+
+```sql
+ALTER TABLE weather DETACH PARTITION LIST '2026-06-01' TO PARQUET;
+```
+
+`weather` now answers June 2 only. This query compares each of its readings with the one a day earlier, from the file:
+
+```sql
+SELECT w.city, w.ts, w.temp, d.temp AS day_before, w.temp - d.temp AS change
+FROM weather w JOIN read_parquet('weather/2026-06-01.parquet') d
+    ON w.city = d.city AND w.ts = dateadd('d', 1, d.ts)
+ORDER BY w.ts, w.city;
+```
+
+```text
+city    ts                    temp  day_before  change
+Madrid  2026-06-02T06:00:00Z  19.5  18.0        1.5
+Oslo    2026-06-02T06:00:00Z  8.0   9.5         -1.5
+Madrid  2026-06-02T12:00:00Z  31.0  29.5        1.5
+Oslo    2026-06-02T12:00:00Z  NULL  14.0        NULL
+```
+
+To follow the rest of this page, bring the day back with
+`ALTER TABLE weather ATTACH PARTITION LIST '2026-06-01'`.
+
+**Several files.** A `*` in the last part of the path stands for any characters, so
+`read_parquet('weather/*.parquet')` reads every day in that folder as one table, in the order of the names. All files
+must have the same column names and types; otherwise the error names the file and the column. A pattern that matches
+no file is refused. As in a shell, `*` skips names that start with a dot. No other pattern character exists.
+
+**A Parquet column** gets the type that holds its values:
+
+| In the file | In cdb |
+|---|---|
+| `BOOLEAN` | `BOOLEAN`; an absent value is `false`, as cdb's `BOOLEAN` has no `NULL` |
+| `INT32`, `INT64` and the integer types on them, except unsigned 64-bit | `LONG` |
+| `FLOAT`, `DOUBLE`, `DECIMAL` | `DOUBLE` |
+| `STRING`, `BINARY` without a type | `VARCHAR`, which must be UTF-8 |
+| `JSON` | `JSON` |
+| `TIMESTAMP` in milliseconds or microseconds, `DATE` | `TIMESTAMP`; a date is its midnight |
+| `TIMESTAMP` in nanoseconds | `TIMESTAMP_NS` |
+| `UUID` | `UUID` |
+
+A time without a zone is read as UTC. An absent value is `NULL`. cdb cannot read any other column: a nested one, a
+`LIST`, a `MAP` or an `INT96`, for example. A query that does not name such a column runs; one that names it, or says
+`SELECT *`, is refused with the column's name. A file that cdb archived keeps cdb's own column types.
+
+**A CSV file** follows RFC 4180. A comma ends a field and a line break ends a record. A field in double quotes can hold
+both, and a doubled quote for one quote. The text is UTF-8; a byte order mark at the start is skipped. An empty field
+is `NULL`, and `""` is an empty text. A listed type converts its field as `CAST` does, except that text that does not
+convert ends the statement. The error gives the file, the line and the column:
+
+```sql
+SELECT city, population FROM read_csv('cities.csv', 'population LONG');
+```
+
+```text
+cannot convert CSV value [file=cities.csv, line=2, column=population, type=LONG, value=many]
+```
+
+The same holds for a quote in the wrong place and for a record with too few or too many fields. In the list of types, a
+name that holds a space or a comma goes in double quotes.
+
+**Time.** The rows of a Parquet file that cdb archived keep their designated timestamp, so `SAMPLE BY` and `ASOF JOIN`
+work on them directly. So do the rows of a pattern when each file starts where the one before it ended. For any other
+file, sort in a subquery first: `ASOF JOIN (SELECT * FROM read_csv('cal.csv', 'ts TIMESTAMP, bias DOUBLE') ORDER BY ts) c`.
+
+**What it costs.** cdb reads only the columns the query uses, a part at a time, so a file can be larger than the
+memory. A Parquet file also stores the smallest and largest value of each part, called a row group, and cdb skips the
+groups that a `WHERE` on a column and a constant rules out (on a `UUID` column, only with `=`). A CSV file is always
+read whole, on one thread.
+[`EXPLAIN`](#132-explain-see-the-plan) shows the files, the test and the columns:
+
+```text
+FileScan read_parquet[weather/2026-06-01.parquet] terms [$0 >= 1780315200000000] -- reads [ts, city, temp], serial
+```
+
+A row that the `WHERE` skips is not always converted, so an error in it can go unreported. A file that is changed,
+replaced or removed while a statement reads it ends the statement with an error that names the file.
+
+**Compared with QuestDB.** `read_parquet` has QuestDB's name and also reads from one folder that the server's
+configuration names. `read_csv` is cdb's own: QuestDB imports a CSV file with `COPY`, which cdb does not have. To
+import one here, write `INSERT INTO cities SELECT city, country, population FROM read_csv('cities.csv', 'population LONG')`.
+
+Why files are read this way: [ADR 0024](adr/0024-cdb-external-files.md).
+
 ## 14. Reference
 
 ### 14.1 Statements
@@ -1064,6 +1170,8 @@ asof_keys      ::= name | "(" name { "," name } ")" | expr      -- expr: "=" bet
 tolerance      ::= "TOLERANCE" integer ( "n" | "U" | "T" | "s" | "m" | "h" | "d" | "w" )
 from_item      ::= ( "(" query ")" | string | name "(" [ expr { "," expr } ] ")" | name "." name | name ) from_suffix
                    -- name "." name: only information_schema.columns
+                   -- name "(" … ")": a table function; read_parquet "(" string ")"
+                   -- and read_csv "(" string [ "," string ] ")" read files
 from_suffix    ::= [ "TIMESTAMP" "(" name ")" ] [ alias ] [ "TIMESTAMP" "(" name ")" ]
                    -- names an ASOF input's timestamp; read and ignored elsewhere
 alias          ::= "AS" any_name | name
@@ -1296,7 +1404,8 @@ An aggregate also answers for the JSON array of a single row, in a subquery over
 `count`, `min`, `max`, `first`, `last` with `OVER` ([section 9](#9-window-functions-compute-without-folding)).
 
 **Table functions**: `tables`, `show_tables`, `table_columns`, `show_columns`, `show_create_table`,
-`table_partitions`, `wal_tables`, `show_wal`, `wal_apply_stats`, `storage`, `long_sequence`, `json_each` ([section 13.1](#131-show-and-the-catalogue-functions)). Their arguments are constants, but `json_each`'s.
+`table_partitions`, `wal_tables`, `show_wal`, `wal_apply_stats`, `storage`, `long_sequence`, `json_each` ([section 13.1](#131-show-and-the-catalogue-functions)), `read_parquet`,
+`read_csv` ([section 13.4](#134-read-files-read_parquet-and-read_csv)). Their arguments are constants, but `json_each`'s.
 PostgreSQL's `information_schema.columns` is read as a table (same section).
 
 ### 14.7 What cdb does not run
@@ -1315,6 +1424,7 @@ cdb refuses these with a clear error. Each has a way round.
 | `sum(DISTINCT x)` and other `DISTINCT` aggregates | `count(DISTINCT x)`, or `SELECT DISTINCT` in a subquery |
 | `SAMPLE BY 1w`, `ALIGN TO FIRST OBSERVATION` | `GROUP BY timestamp_floor('w', ts)`; buckets align to the calendar |
 | `CREATE TABLE … AS SELECT` | `CREATE TABLE`, then `INSERT INTO … SELECT` |
+| `COPY` | `INSERT INTO … SELECT … FROM read_csv(…)` ([section 13.4](#134-read-files-read_parquet-and-read_csv)) |
 | several statements in one `/exec` request | one request each, or the PostgreSQL wire |
 | types beyond the nine and their aliases | the nearest supported type |
 | nanosecond timestamp sequences, nanosecond precision in `ASOF JOIN TOLERANCE`, or changing a column's timestamp type | `TIMESTAMP_NS` columns, whole-microsecond tolerances and explicit casts when writing to a new column |

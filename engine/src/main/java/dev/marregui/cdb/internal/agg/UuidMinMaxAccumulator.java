@@ -8,10 +8,10 @@ import dev.marregui.cdb.internal.vector.Vector;
 /** {@code min} or {@code max} of UUID, in the order of its text; NULLs skipped. */
 final class UuidMinMaxAccumulator implements Accumulator {
 
+    private final boolean max;
     // both halves NULL's until a group's first value: no value equals it
     private long[] highs = filled(16);
     private long[] lows = filled(16);
-    private final boolean max;
 
     UuidMinMaxAccumulator(final boolean max) {
         this.max = max;

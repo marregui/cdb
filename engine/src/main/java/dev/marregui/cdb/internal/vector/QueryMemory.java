@@ -92,7 +92,8 @@ public final class QueryMemory {
     /**
      * Runs {@code op} with an account of its own on the process's budget, given back whole when it ends. Inside an
      * account already bound it uses that one, so a caller that keeps a result while it sends it holds the result's
-     * bytes until it is done.
+     * bytes until it is done; an {@code op} that fails leaves none, so the caller holds nothing while it sends the
+     * error.
      */
     public static <R, X extends Throwable> R scoped(final ScopedValue.CallableOp<R, X> op) throws X {
         return scoped(shared, op);
@@ -103,7 +104,18 @@ public final class QueryMemory {
     public static <R, X extends Throwable> R scoped(final Budget budget, final ScopedValue.CallableOp<R, X> op)
             throws X {
         if (CURRENT.isBound()) {
-            return current().within(op, true);
+            final QueryMemory outer = current();
+            final long before = outer.held;
+            boolean ended = false;
+            try {
+                final R result = outer.within(op, true);
+                ended = true;
+                return result;
+            } finally {
+                if (!ended) {
+                    outer.settle(before);
+                }
+            }
         }
         final QueryMemory memory = new QueryMemory(budget);
         try {

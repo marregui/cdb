@@ -1,0 +1,150 @@
+package dev.marregui.cdb.internal.catalog;
+
+import java.io.IOException;
+import java.util.List;
+
+import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.internal.exec.pool.QueryContext;
+import dev.marregui.cdb.internal.plan.Plan;
+import dev.marregui.cdb.internal.store.files.ExternalFile;
+import dev.marregui.cdb.internal.store.partition.ExternalRows;
+import dev.marregui.cdb.internal.store.partition.ParquetFormats;
+import dev.marregui.cdb.internal.vector.Cursor;
+import dev.marregui.cdb.internal.vector.Field;
+import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.Vector;
+
+/**
+ * The rows of a {@link Plan.FileScan}, one file open at a time. The file is checked after every read and before its
+ * rows are handed out, so a page never holds a mix of two versions the file system can tell apart.
+ */
+public final class FileCursor implements Cursor {
+
+    /** The function that reads CSV files. */
+    public static final String READ_CSV = "read_csv";
+    /** The function that reads Parquet files. */
+    public static final String READ_PARQUET = "read_parquet";
+
+    private final QueryContext ctx;
+    private final boolean[] needed;
+    private final Plan.FileScan scan;
+    // the columns no operator reads, one vector each for every page
+    private final Vector[] unread;
+    private int index;
+    private long lastKey = Long.MIN_VALUE;
+    private String openName;
+    private ExternalRows rows;
+
+    /** The rows of {@code scan}, decoding the columns {@code needed} marks. */
+    public FileCursor(final Plan.FileScan scan, final boolean[] needed, final QueryContext ctx) {
+        this.scan = scan;
+        this.needed = needed;
+        this.ctx = ctx;
+        unread = new Vector[needed.length];
+        for (int i = 0; i < unread.length; i++) {
+            unread[i] = needed[i] ? null : Vector.of(scan.fields().get(i).type(), Page.CAPACITY);
+        }
+    }
+
+    @Override
+    public void close() {
+        index = scan.files().size();
+        release();
+    }
+
+    @Override
+    public List<Field> fields() {
+        return scan.fields();
+    }
+
+    @Override
+    public Page next() {
+        try {
+            while (index < scan.files().size()) {
+                ctx.check();
+                final ExternalFile file = scan.files().get(index);
+                final Page page = page();
+                page.size = read(file, page);
+                if (page.size > 0) {
+                    checkOrder(file, page);
+                    return page;
+                }
+                if (page.size < 0) {
+                    index++;
+                    release();
+                }
+            }
+            return null;
+        } catch (final RuntimeException | Error failure) {
+            try {
+                close();
+            } catch (final CdbException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+            throw failure;
+        }
+    }
+
+    // the plan above relies on this order where it is known; the file only claims it
+    private void checkOrder(final ExternalFile file, final Page page) {
+        if (scan.timestamp() < 0 || !needed[scan.timestamp()]) {
+            return;
+        }
+        final Vector keys = page.columns[scan.timestamp()];
+        for (int i = 0; i < page.size; i++) {
+            final long key = keys.getLong(i);
+            if (key < lastKey || key == Vector.NULL_LONG) {
+                throw new CdbException("cannot read file with rows out of timestamp order [file=" + file.name() + ']',
+                        -1);
+            }
+            lastKey = key;
+        }
+    }
+
+    private ExternalRows open(final ExternalFile file) throws IOException {
+        return READ_CSV.equals(scan.function()) ? CsvRows.open(file, scan.fields(), needed)
+                : ParquetFormats.external().open(file, scan.fields(), needed, new FileTerms(scan.terms()));
+    }
+
+    private Page page() {
+        final Vector[] columns = unread.clone();
+        for (int i = 0; i < columns.length; i++) {
+            if (needed[i]) {
+                columns[i] = Vector.of(scan.fields().get(i).type(), Page.CAPACITY);
+            }
+        }
+        return new Page(columns, 0);
+    }
+
+    private int read(final ExternalFile file, final Page page) {
+        final int n;
+        try {
+            if (rows == null) {
+                rows = open(file);
+                openName = file.name();
+            }
+            n = rows.read(page.columns, Page.CAPACITY);
+        } catch (final IOException failure) {
+            // a file changed under the reader fails in any way: the change is the reason to give
+            file.check();
+            throw new CdbException("cannot read file [file=" + file.name() + ']', failure);
+        } catch (final CdbException failure) {
+            file.check();
+            throw failure;
+        }
+        file.check();
+        return n;
+    }
+
+    private void release() {
+        final ExternalRows open = rows;
+        rows = null;
+        if (open != null) {
+            try {
+                open.close();
+            } catch (final IOException failure) {
+                throw new CdbException("cannot close file [file=" + openName + ']', failure);
+            }
+        }
+    }
+}

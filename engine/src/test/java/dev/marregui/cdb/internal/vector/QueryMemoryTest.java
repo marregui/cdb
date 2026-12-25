@@ -65,6 +65,29 @@ class QueryMemoryTest {
         assertThat(budget.refused()).isEqualTo(1L);
     }
 
+    /// A statement that fails inside its caller's account leaves what the caller held before it, so the budget is free
+    /// while the error is sent; one that ends well leaves its result counted.
+    @Test
+    void aFailedStatementLeavesNothingToItsCaller() {
+        final QueryMemory.Budget budget = new QueryMemory.Budget(1_000L);
+        QueryMemory.scoped(budget, () -> {
+            final QueryMemory memory = QueryMemory.current();
+            memory.add(FREE + 100L);
+            assertThatThrownBy(() -> QueryMemory.scoped(() -> {
+                memory.add(500L);
+                throw new CdbException("refused", -1);
+            })).isInstanceOf(CdbException.class);
+            assertThat(budget.usedBytes()).isEqualTo(100L);
+            QueryMemory.scoped(() -> {
+                memory.add(500L);
+                return null;
+            });
+            assertThat(budget.usedBytes()).isEqualTo(600L);
+            return null;
+        });
+        assertThat(budget.usedBytes()).isZero();
+    }
+
     /// While one query holds the budget another is refused as busy past its free bytes, and runs within them.
     @Test
     void aSmallQueryRunsWhileAnotherHoldsTheBudget() throws InterruptedException {

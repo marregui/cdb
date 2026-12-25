@@ -9,6 +9,7 @@ import java.net.Socket;
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,11 +24,13 @@ import dev.marregui.cdb.CommitInDoubtException;
 import dev.marregui.cdb.internal.exec.InsertRunner;
 import dev.marregui.cdb.internal.server.wire.Access;
 import dev.marregui.cdb.internal.server.wire.Limits;
+import dev.marregui.cdb.internal.server.wire.Metrics;
 import dev.marregui.cdb.internal.server.wire.PgOutput;
 import dev.marregui.cdb.internal.server.wire.PgSql;
 import dev.marregui.cdb.internal.server.wire.PgTypes;
 import dev.marregui.cdb.internal.server.wire.Role;
 import dev.marregui.cdb.internal.sql.Parser;
+import dev.marregui.cdb.internal.store.Store;
 import dev.marregui.cdb.internal.vector.QueryMemory;
 
 /**
@@ -37,15 +40,20 @@ import dev.marregui.cdb.internal.vector.QueryMemory;
  * them the password is asked in clear text and must be one of them: a wrong one is refused with {@code 28P01} and
  * the connection closed, and a session opened with the read-only secret refuses every
  * statement but a query, SHOW or EXPLAIN with {@code 42501}. A query past the {@link Policy}'s deadline is
- * cancelled ({@code 57014}; a change takes no cancel and runs to its end) and a result past its rows refused
- * ({@code 54000}); statement text never reaches the log. Simple queries run each {@code
+ * cancelled ({@code 57014}; a change takes no cancel and runs to its end), and a result past its rows or a query too
+ * large for the memory all queries share is refused ({@code 54000}), or one that finds that memory in use
+ * ({@code 53200}); statement text never reaches the log. Simple queries run each {@code
  * ;}-separated statement; the extended protocol keeps named and unnamed statements and portals, binds {@code $n}
  * parameters as SQL literals ({@link PgTypes#literal}), and after an error skips to the next Sync; any other message
  * that fails, an unknown one included, is answered with an error and ReadyForQuery. Every count and length read from
  * the wire is checked against what the message holds before anything is sized by it. Session statements are answered
  * here ({@link PgSql#local}); everything else is cdb's SQL. Transactions are the driver's view only: cdb applies each
  * statement when it runs, and the ReadyForQuery status ({@code I}, {@code T}, {@code E}) follows BEGIN, COMMIT,
- * ROLLBACK and errors so a driver with autocommit off works. Runs on its connection's thread, which it owns alone.
+ * ROLLBACK and errors so a driver with autocommit off works. An empty statement is answered with EmptyQueryResponse.
+ * Each statement run, of a simple query or by the Execute that starts a portal, is counted once in the
+ * {@link Policy}'s {@link Metrics} when that answer is sent, and so is each error that answers a simple query, a
+ * Parse, a Bind, a Describe or an Execute that could not run one; an empty statement is not counted. Runs on its
+ * connection's thread, which it owns alone.
  */
 final class PgSession {
 
@@ -56,7 +64,14 @@ final class PgSession {
      * four times that bounds a connection's statements and, separately, its portals.
      */
     static final int MAX_PREPARED = 1024;
+    /**
+     * The most statements whose answers wait to be sent before they are sent unasked, so that the list of those not
+     * yet counted stays small however many a client sends before a Sync. A sizing choice, not measured.
+     */
+    static final int MAX_UNSENT = 1024;
     private static final System.Logger LOG = System.getLogger(PgSession.class.getName());
+    /** The status of a statement answered without an error, where the others have a SQLSTATE. */
+    private static final String OK = "ok";
     private static final int PROTOCOL_3 = 196_608;
     private static final int SSL_REQUEST = 80_877_103;
     private static final int GSSENC_REQUEST = 80_877_104;
@@ -80,7 +95,7 @@ final class PgSession {
     private static final String INVALID_AUTHORIZATION = "28000";
     /** PostgreSQL's {@code insufficient_privilege}: a change asked with the read-only secret. */
     private static final String INSUFFICIENT_PRIVILEGE = "42501";
-    /** PostgreSQL's {@code program_limit_exceeded}: a result over the row limit. */
+    /** PostgreSQL's {@code program_limit_exceeded}: over the row limit, or more memory than queries may hold. */
     private static final String PROGRAM_LIMIT_EXCEEDED = "54000";
     /** PostgreSQL's {@code out_of_memory}: other queries hold the memory the statement needs, so a retry may work. */
     private static final String OUT_OF_MEMORY = "53200";
@@ -103,6 +118,8 @@ final class PgSession {
     private final int processId;
     private final int secretKey;
     private final Map<String, Prepared> statements = new HashMap<>();
+    // the statements run whose answers may still be in the buffer, counted once it is sent
+    private final List<Ran> unsent = new ArrayList<>();
     // what the client's password lets it do, set by the startup and read by every statement, on the session's thread
     private Role role = Role.NONE;
     // the session's read lag, set and read on the session's thread; null runs queries with the store's default
@@ -112,6 +129,9 @@ final class PgSession {
     // the cancel of the statement this session runs or ran last: written by the session's thread before each run,
     // read by a cancel request's thread; a cancel that arrives after its statement ended reaches a spent cancel
     private volatile CdbCancel running;
+    // whether a statement to count is running, and since when: its own start, or that of the message being answered
+    private boolean counting;
+    private long countingSinceNanos;
     private boolean skipping;
     private char transaction = 'I';
 
@@ -146,6 +166,18 @@ final class PgSession {
 
     /** Serves the started connection until the client terminates it or it closes; returns then. */
     void run() throws IOException {
+        try {
+            messages();
+        } finally {
+            // the connection ends here, by its client, a failed write or an Error: what is not sent never will be
+            if (counting) {
+                unsent.add(new Ran(INTERNAL_ERROR, System.nanoTime() - countingSinceNanos, Long.MAX_VALUE));
+            }
+            count(0L);
+        }
+    }
+
+    private void messages() throws IOException {
         while (true) {
             final int type = in.read();
             if (type < 0) {
@@ -164,6 +196,7 @@ final class PgSession {
             if (skipping && type != 'S') {
                 continue;
             }
+            countingSinceNanos = System.nanoTime();
             try {
                 message((char) type, body);
             } catch (final Refused e) {
@@ -192,6 +225,7 @@ final class PgSession {
         while (true) {
             final int length = in.readInt();
             if (cancelOnly && length != STARTUP_HEADER_BYTES && length != CANCEL_REQUEST_BYTES) {
+                policy.metrics().countPgRefused();
                 return false;
             }
             if (length < STARTUP_HEADER_BYTES || length > MAX_STARTUP_BYTES) {
@@ -207,6 +241,7 @@ final class PgSession {
                     default -> false;
                 };
                 if (!allowed) {
+                    policy.metrics().countPgRefused();
                     return false;
                 }
             }
@@ -312,17 +347,20 @@ final class PgSession {
 
     private void message(final char type, final ByteBuffer body) throws IOException {
         switch (type) {
-            case 'Q' -> query(cstring(body));
+            case 'Q' -> query(body);
             case 'P' -> parse(body);
             case 'B' -> bind(body);
             case 'D' -> describe(body);
-            case 'E' -> execute(body);
+            case 'E' -> {
+                execute(body);
+                ended(OK);
+            }
             case 'C' -> close(body);
             case 'S' -> {
                 skipping = false;
                 ready();
             }
-            case 'H' -> out.flush();
+            case 'H' -> flush();
             case 'p' -> {
                 // a password after the startup asked for none, or a second one: the role stays the startup's
             }
@@ -330,18 +368,23 @@ final class PgSession {
         }
     }
 
-    private void query(final String sql) throws IOException {
-        final List<PgSql.Located> parts = PgSql.statements(sql);
+    private void query(final ByteBuffer body) throws IOException {
+        // a text that cannot be decoded, or split into its statements, is one statement that failed
+        begun();
+        final List<PgSql.Located> parts = PgSql.statements(cstring(body));
+        counting = false;
         if (parts.isEmpty()) {
             out.begin('I').end();
         }
         for (final PgSql.Located part : parts) {
+            begun();
             try {
                 // the statement's memory is held until its rows are sent
                 QueryMemory.<Void, IOException>scoped(() -> {
                     simple(part.sql());
                     return null;
                 });
+                ended(OK);
             } catch (final Refused e) {
                 error(e.code, e.getMessage(), -1);
                 break;
@@ -407,17 +450,7 @@ final class PgSession {
         } catch (final CommitInDoubtException e) {
             throw new Refused(STATEMENT_COMPLETION_UNKNOWN, e.getMessage(), e);
         } catch (final CdbException e) {
-            if (e.isCancellation()) {
-                final long ranMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
-                throw ranMillis >= deadlineMillis
-                        ? new Refused(QUERY_CANCELED, "cancel statement past its deadline [deadlineMillis="
-                                + deadlineMillis + ", ranMillis=" + ranMillis + ']', e)
-                        : new Refused(QUERY_CANCELED, e.getMessage(), e);
-            }
-            if (e.isMemoryBusy() || e.isOverMemory()) {
-                throw new Refused(e.isMemoryBusy() ? OUT_OF_MEMORY : PROGRAM_LIMIT_EXCEEDED, e.getMessage(), e);
-            }
-            throw e;
+            throw refusal(e, startNanos, deadlineMillis);
         } finally {
             ended.run();
         }
@@ -438,7 +471,7 @@ final class PgSession {
             oids[i] = body.getInt();
         }
         admit(statements, name, "statement");
-        statements.put(name, new Prepared(sql, oids, PgSql.local(sql)));
+        statements.put(name, new Prepared(sql, oids, PgSql.local(sql), PgSql.statements(sql).isEmpty()));
         out.begin('1').end();
     }
 
@@ -487,7 +520,9 @@ final class PgSession {
                 out.int32(oid);
             }
             out.end();
-            if (statement.local() != null) {
+            if (statement.empty()) {
+                out.begin('n').end();
+            } else if (statement.local() != null) {
                 localDescription(statement.local(), TEXT);
             } else {
                 description(describe(statement), TEXT);
@@ -498,7 +533,9 @@ final class PgSession {
         if (portal == null) {
             throw new CdbException("unknown portal [name=" + name + ']', -1);
         }
-        if (portal.statement.local() != null) {
+        if (portal.statement.empty()) {
+            out.begin('n').end();
+        } else if (portal.statement.local() != null) {
             localDescription(portal.statement.local(), portal.formats);
         } else {
             description(portal.result != null ? portal.result : describe(portal.sql, portal.statement.oids()),
@@ -509,13 +546,50 @@ final class PgSession {
     private CdbResult describe(final PgSql.Located sql, final int[] oids) {
         try {
             if (oids.length == 0) {
-                return cdb.describe(sql.sql());
+                return planned(sql.sql());
             }
             return ScopedValue.where(Parser.PARAMETER_NULL_TYPES,
                     pos -> parameterNullType(sql, oids, pos, true))
-                    .where(Parser.DESCRIBE_PARAMETER_END, sql::parameterEnd).call(() -> cdb.describe(sql.sql()));
+                    .where(Parser.DESCRIBE_PARAMETER_END, sql::parameterEnd).call(() -> planned(sql.sql()));
         } catch (final CdbException e) {
             throw located(e, sql);
+        }
+    }
+
+    // what a statement that failed with `failure` answers: a cancel says whether the deadline was its cause, a refusal
+    // for memory whether sending the statement again can help
+    private static RuntimeException refusal(
+            final CdbException failure,
+            final long startNanos,
+            final long deadlineMillis
+    ) {
+        if (failure.isMemoryBusy() || failure.isOverMemory()) {
+            return new Refused(failure.isMemoryBusy() ? OUT_OF_MEMORY : PROGRAM_LIMIT_EXCEEDED, failure.getMessage(),
+                    failure);
+        }
+        if (!failure.isCancellation()) {
+            return failure;
+        }
+        final long ranMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+        return new Refused(QUERY_CANCELED, ranMillis >= deadlineMillis
+                ? "cancel statement past its deadline [deadlineMillis=" + deadlineMillis + ", ranMillis=" + ranMillis
+                        + ']'
+                : failure.getMessage(), failure);
+    }
+
+    // describing plans the statement, which may open thousands of files: it ends as the statement itself would
+    private CdbResult planned(final String sql) {
+        final CdbCancel cancel = new CdbCancel();
+        running = cancel;
+        final long startNanos = System.nanoTime();
+        final long deadlineMillis = Limits.deadlineMillis(sql, policy.deadlineMillis());
+        final Runnable ended = deadlines.start(cancel, deadlineMillis);
+        try {
+            return ScopedValue.where(Store.READ_CANCEL, cancel).call(() -> cdb.describe(sql));
+        } catch (final CdbException e) {
+            throw refusal(e, startNanos, deadlineMillis);
+        } finally {
+            ended.run();
         }
     }
 
@@ -569,17 +643,29 @@ final class PgSession {
     }
 
     private void executeCounted(final ByteBuffer body) throws IOException {
+        // one that is malformed, or names no portal, is a statement that failed
+        begun();
         final String name = cstring(body);
         final int maxRows = body.getInt();
         final Portal portal = portals.get(name);
         if (portal == null) {
             throw new CdbException("unknown portal [name=" + name + ']', -1);
         }
+        if (portal.statement.empty()) {
+            // not counted, as an empty simple query is not
+            counting = false;
+            out.begin('I').end();
+            return;
+        }
         if (portal.statement.local() != null) {
             answer(portal.statement.local());
             return;
         }
-        if (portal.result == null) {
+        if (portal.result != null) {
+            // the statement counted when its first Execute was answered: neither its later rows nor an error or a
+            // lost connection among them counts again, and their time is in no statement's
+            counting = false;
+        } else {
             allow(portal.sql.sql());
             try {
                 final int[] oids = portal.statement.oids();
@@ -684,7 +770,46 @@ final class PgSession {
 
     private void ready() throws IOException {
         out.begin('Z').int8(transaction).end();
-        out.flush();
+        flush();
+    }
+
+    private void begun() {
+        counting = true;
+        countingSinceNanos = System.nanoTime();
+    }
+
+    // the statement begun last is answered, in the buffer at least; nothing to do when none is running, as after a
+    // portal's later rows or an error in a Close
+    private void ended(final String status) throws IOException {
+        if (counting) {
+            counting = false;
+            unsent.add(new Ran(status, System.nanoTime() - countingSinceNanos, out.written()));
+            if (unsent.size() >= MAX_UNSENT) {
+                flush();
+            }
+        }
+    }
+
+    private void flush() throws IOException {
+        final long startNanos = System.nanoTime();
+        try {
+            out.flush();
+        } finally {
+            count(System.nanoTime() - startNanos);
+        }
+    }
+
+    // A statement whose answer was sent whole keeps its status, even when a later send failed; any other was cut. Its
+    // time ends when its answer is written to the output, what that sends on the way included. The send after it is
+    // added only when no other statement waits for it: one slow send must not make a whole batch look slow.
+    private void count(final long sendNanos) {
+        final long sent = out.sent();
+        final long aloneNanos = unsent.size() == 1 ? sendNanos : 0L;
+        for (final Ran statement : unsent) {
+            policy.metrics().countPgStatement(statement.status(), statement.end() <= sent,
+                    statement.nanos() + aloneNanos);
+        }
+        unsent.clear();
     }
 
     private void status(final String name, final String value) throws IOException {
@@ -695,6 +820,10 @@ final class PgSession {
     // message, an unknown one included, has no Sync to come, so it is answered and the session made ready again
     private void failed(final char type, final String code, final String message, final int position)
             throws IOException {
+        if (type == 'P' || type == 'B' || type == 'D') {
+            // the statement ends here: its Execute, if sent, is passed over
+            counting = true;
+        }
         error(code, message, position);
         switch (type) {
             case 'P', 'B', 'D', 'E', 'C', 'H' -> skipping = true;
@@ -714,12 +843,13 @@ final class PgSession {
             out.int8('P').cstring(Integer.toString(position + 1));
         }
         out.int8(0).end();
+        ended(code);
     }
 
     private void fatal(final String code, final String message) throws IOException {
         out.begin('E').int8('S').cstring("FATAL").int8('V').cstring("FATAL").int8('C').cstring(code)
                 .int8('M').cstring(message).int8(0).end();
-        out.flush();
+        flush();
         LOG.log(Level.DEBUG, () -> "closed pg session [process=" + processId + ", reason=" + message + ']');
     }
 
@@ -837,19 +967,29 @@ final class PgSession {
 
     /**
      * What the server sets for each of its sessions: the secrets a password must match ({@code null}: no password
-     * asked, every client the owner), how long a statement other than a {@code BACKUP} may run, and how many rows a
-     * result may hold.
+     * asked, every client the owner), how long a statement other than a {@code BACKUP} may run, how many rows a result
+     * may hold, and where its statements are counted.
      */
-    record Policy(Secrets secrets, long deadlineMillis, int maxRows) {
+    record Policy(Secrets secrets, long deadlineMillis, int maxRows, Metrics metrics) {
     }
 
-    /** A parsed statement: its SQL with {@code $n} placeholders, a type per parameter (0 unspecified). */
-    private record Prepared(String sql, int[] oids, PgSql.Local local) {
+    /**
+     * A parsed statement: its SQL with {@code $n} placeholders, a type per parameter (0 unspecified), the answer of one
+     * answered here, and whether it is empty: spaces, comments and {@code ;} alone.
+     */
+    private record Prepared(String sql, int[] oids, PgSql.Local local, boolean empty) {
+    }
+
+    /**
+     * A statement run: {@code ok} or the SQLSTATE of its error, how long it took up to its last message, and where that
+     * message ends in the bytes {@link PgOutput#written}; {@link Long#MAX_VALUE} for one that never got there.
+     */
+    private record Ran(String status, long nanos, long end) {
     }
 
     /**
      * A statement refused or stopped with a SQLSTATE of its own: a cancel request or the deadline, the read-only
-     * secret, the row limit.
+     * secret, the row limit, the memory of queries, a change whose durability is unknown.
      */
     private static final class Refused extends RuntimeException {
 

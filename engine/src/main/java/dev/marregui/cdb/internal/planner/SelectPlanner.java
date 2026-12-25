@@ -146,8 +146,9 @@ final class SelectPlanner {
                 final Plan scan = child instanceof Plan.Scan ? newestFirst(child) : null;
                 yield scan == null ? null : new Plan.Filter(scan, predicate);
             }
-            case Plan.Source _, Plan.Project _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _, Plan.Distinct _,
-                 Plan.Sort _, Plan.Limit _, Plan.SetOp _, Plan.Join _, Plan.AsOfJoin _, Plan.JsonEach _, Plan.Window _,
+            case Plan.Source _, Plan.FileScan _, Plan.Project _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _,
+                 Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _, Plan.Join _, Plan.AsOfJoin _,
+                 Plan.JsonEach _, Plan.Window _,
                  Plan.CreateTable _, Plan.Update _,
                  Plan.Insert _, Plan.AddColumns _, Plan.SetTtl _, Plan.SetJsonSchema _,
                  Plan.DropTable _, Plan.Truncate _, Plan.DropPartitions _, Plan.Delete _,
@@ -168,6 +169,7 @@ final class SelectPlanner {
                         items.add(new Item(new Ast.Ident(parts, pos), c.name(), false));
                     }
                 }
+                in.checkStar(qualifier, pos);
                 if (items.size() == before) {
                     throw new CdbException("cannot expand * of unknown table [table=" + qualifier + ']', pos);
                 }
@@ -411,7 +413,7 @@ final class SelectPlanner {
             cols.add(new Rel.Col(null, Names.text(c, false), type));
         }
         final Rel out = new Rel(new Plan.Window(in.plan(), List.copyOf(bound), List.copyOf(fields)), cols,
-                in.timestamp(), in.typed());
+                in.timestamp(), in.typed(), in.unreadable());
         final int width = in.width();
         final Function<Ast.Expr, Bound> hook = expr -> {
             if (expr instanceof Ast.Call c && WINDOW.test(c)) {
@@ -533,7 +535,8 @@ final class SelectPlanner {
                 final Plan reversed = backward(child);
                 yield reversed == null ? null : new Plan.Project(reversed, exprs, fields);
             }
-            case Plan.Source _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _, Plan.Distinct _, Plan.Sort _,
+            case Plan.Source _, Plan.FileScan _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _,
+                 Plan.Distinct _, Plan.Sort _,
                  Plan.Limit _, Plan.SetOp _, Plan.Join _, Plan.AsOfJoin _, Plan.JsonEach _, Plan.Window _,
                  Plan.CreateTable _,
                  Plan.Update _, Plan.Insert _, Plan.AddColumns _, Plan.SetTtl _, Plan.SetJsonSchema _,

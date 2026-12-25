@@ -43,6 +43,21 @@ To build the jar yourself, run `./gradlew shadowJar` in the repository. It lands
 This guide describes the `main` branch. A release is cut from it now and then, so a feature described here can be
 missing from the latest release until the next one; build from `main` to have all of them.
 
+With [Homebrew](https://brew.sh), on macOS or Linux, the repository is a tap. The formula installs the latest
+release's jar, Java 25 and a command, `cdb-server`, which takes the arguments of
+[`CdbServe`](#22-a-server-of-your-own):
+
+```sh
+brew tap marregui/cdb https://github.com/marregui/cdb
+brew install marregui/cdb/cdb-server
+cdb-server ~/data/lab 9000 --pg-port 8812 --auth-dir ~/data/lab-secrets
+```
+
+Or let Homebrew keep it running, from login to logout, with `brew services start cdb-server`. The service listens
+on `127.0.0.1`, ports `9000` and `8812`. Its data is in `$(brew --prefix)/var/cdb/db`, its secrets in
+`$(brew --prefix)/var/cdb/auth` and its log in `$(brew --prefix)/var/log/cdb-server.log`. Java options go in the
+variable `JDK_JAVA_OPTIONS`, such as `JDK_JAVA_OPTIONS=-Xmx2g`. Homebrew's own formula `cdb` is another program.
+
 Each release is also a container image for Intel and ARM machines, `ghcr.io/marregui/cdb:<version>`; the tag `latest`
 is the newest release. The image runs `CdbServe` on `/data/db`, HTTP on port `9000` and the PostgreSQL wire on
 `8812`, bound to all addresses inside the container, with the secrets in `/data/auth`
@@ -95,6 +110,7 @@ comando's machine cdb ([§10](#10-cdb-inside-comando)), choose free ports and us
 | `--auth-dir DIR` | the folder that holds the two secrets ([§4](#4-access-two-secrets)) | none: every client is the owner |
 | `--tls-dir DIR` | the folder of the TLS identity; with a keystore in it, both doors require TLS ([§4.1](#41-tls)) | none: plain |
 | `--storage-limit SIZE` | the most disk the data root may take, in bytes or with `K`, `M`, `G` or `T` (powers of 1024) ([§7.6](#76-disk-space)) | none |
+| `--files-dir DIR` | the folder `read_parquet` and `read_csv` read files from ([§4.2](#42-the-files-folder)) | none: both are refused |
 | `--log-force-ms N` | how long an answered write may wait for the disk ([§6](#6-how-a-write-becomes-durable)) | `0`: never |
 | `--read-max-lag-ms N` | how stale a read may be ([§6](#6-how-a-write-becomes-durable)) | `0`: never |
 | `--query-threads N` | workers that run parts of a query in parallel; `0` runs each query on its caller's thread | cores − 1 |
@@ -134,12 +150,13 @@ no server and no port: your code calls the engine directly. A program may use th
 `dev.marregui.cdb.server`; `dev.marregui.cdb.internal` can change in any release.
 
 A program that keeps no Parquet partition can take `cdb-engine-<version>.jar` instead, about 1 MB with no library to
-bring: `DETACH PARTITION … TO PARQUET` is then refused, and so are attaching a Parquet partition and backing up a
-store that holds one. The runnable jar carries the libraries cdb reads and writes
+bring: `DETACH PARTITION … TO PARQUET` is then refused, and so are `read_parquet`, attaching a Parquet partition and
+backing up a store that holds one. The runnable jar carries the libraries cdb reads and writes
 Parquet with; which of them keep their own package names is in
 [cdb internals §7](modules/cdb.md#7-dependencies-allowed). Start the JVM with `--enable-native-access=ALL-UNNAMED`:
 without it, JDK 25 prints a warning the first time a statement reads or writes Parquet, because the bundled Hadoop
-code tries to load its native library.
+code tries to load its native library. JDK 25 also warns about `sun.misc.Unsafe` the first time `read_parquet` reads a
+Snappy or Zstandard file; `--sun-misc-unsafe-memory-access=allow` silences it.
 
 ```java
 try (Cdb cdb = Cdb.open(Path.of("/Users/you/data/lab"))) {
@@ -155,6 +172,7 @@ try (Cdb cdb = Cdb.open(Path.of("/Users/you/data/lab"))) {
 | `Cdb` method | Does |
 |---|---|
 | `open(root)`, `open(root, new CdbOptions(logForceMillis))` | opens the data root, creating the folder when it is missing; the second form is `--log-force-ms` |
+| `open(root, new CdbOptions(logForceMillis, storageLimitBytes, filesDir))` | the same with a storage limit (`0` for none) and the files folder (`null` for none), as `--storage-limit` and `--files-dir` |
 | `run(sql)`, `run(sql, maxRows)` | runs one statement; a query keeps at most `maxRows` rows when it is positive |
 | `run(sql, offset, maxRows, cancel)` | skips the first `offset` query rows and checks `CdbCancel` during query execution, including a change's source queries |
 | `run(sql, maxRows, maxLagMillis)` | lets this query's reads lag by up to `maxLagMillis` ms |
@@ -524,6 +542,25 @@ Give the clients `cdb.pem` to trust: `curl --cacert cdb.pem https://…`, and pg
 `?sslmode=verify-full&sslrootcert=cdb.pem`. The Docker image reads its identity from `/data/tls`
 ([§2.1](#21-get-cdb)): put the two files there and restart the container.
 
+### 4.2 The files folder
+
+`read_parquet` and `read_csv` ([cdb SQL §13.4](cdb-sql.md#134-read-files-read_parquet-and-read_csv)) read files from
+one folder, and only when you name it: `--files-dir DIR`, or `CdbOptions.filesDir` in a program. **Every client may
+read every file in that folder**, the reader's secret included, so put nothing in it that a reader must not see.
+
+- A path is relative to the folder. An absolute path, a `..` and a symbolic link that leads out of the folder are
+  refused with `refuse path outside the files folder [path=…]`. The answer is the same whether or not the file outside
+  exists.
+- A link to a file inside the folder works. If a pattern matches one link that leads out, the whole statement is
+  refused.
+- The folder must exist when cdb starts. It may not be, hold or sit in the data root, the `--auth-dir` folder or the
+  `--tls-dir` folder: cdb then refuses to start.
+- cdb only reads the folder. Another program may add files at any time. To replace a file, write the new one under
+  another name and rename it.
+
+cdb checks each path before it opens the file, once it is open, and after every read. A program that can write to the
+folder is trusted: a hard link in it reaches the file it names.
+
 ## 5. How data is stored
 
 A database in cdb is a folder, the data root. Each table is a folder inside it. Each partition has its own folder
@@ -594,7 +631,8 @@ A table without partitions (`PARTITION BY NONE`, or no designated timestamp) is 
 see every row once, in table order, so it writes every partition. A file system without hard links gets copies instead of links, with the same result.
 
 A partition detached `TO PARQUET` holds one file, `data.parquet`, inside the data root. cdb needs that file to
-open the data root. To keep a copy elsewhere, take a backup ([§7.4](#74-backup)).
+open the data root. To keep a copy elsewhere, take a backup ([§7.4](#74-backup)). To query a copy, put it in the
+files folder and read it with `read_parquet` ([§4.2](#42-the-files-folder)).
 
 Days are UTC days.
 
@@ -1046,8 +1084,24 @@ scrape_configs:
 | `cdb_http_requests_total{path,status}` | HTTP requests; status `cut` is a connection dropped before its answer was whole |
 | `cdb_http_request_duration_seconds{path}` | a histogram of how long they took |
 | `cdb_http_overload_total` | connections closed because 64 requests were in flight |
+| `cdb_pg_connections` | open PostgreSQL wire connections, those sending a cancel request included |
+| `cdb_pg_connections_refused_total` | PostgreSQL wire connections refused because 64 were open, those closed then for a slow startup included |
+| `cdb_pg_statements_total{status}` | PostgreSQL wire statements; status is `ok`, the SQLSTATE of the error answered, or `cut` for a connection dropped before its answer was whole |
+| `cdb_pg_statement_duration_seconds` | a histogram of how long they took |
 
-The counters start at zero with the process. Statements over the PostgreSQL wire are not in the `cdb_http_` metrics.
+The counters start at zero with the process. Statements over the PostgreSQL wire are in the `cdb_pg_` metrics, not in
+the `cdb_http_` ones. The `cdb_pg_` metrics show only when that wire is served: with `--pg-port`, or, embedded, when
+`PgServer.start` is given the `CdbServer` that shows them.
+
+Each statement of a simple query counts. A prepared statement counts when its first `Execute` is answered: fetching its
+later rows does not count again, nor does an error or a lost connection during those fetches. `SET`, `SHOW`, `BEGIN`
+and the like count each time they are executed. A prepared statement refused before it is executed, as one with a
+syntax error usually is, counts once with its SQLSTATE, and so does a query text or an `Execute` that cannot be read.
+One prepared and never executed does not count, nor does an empty statement.
+
+When a connection drops, a statement whose answer was already sent whole keeps its own status; only the others are
+`cut`. A statement's time ends when its answer is written to the output. The send that follows is added when it carries
+that answer alone; when it carries the answers of several statements, it is in none of their times.
 
 These alerts cover what an operator must act on:
 
@@ -1062,6 +1116,7 @@ These alerts cover what an operator must act on:
 | `increase(cdb_http_requests_total{status="503"}[5m]) > 0` | large bodies waited more than 5 s for memory, or a query found it in use | send smaller bodies, or fewer at once; for `/exec` and `/query`, see the alert above |
 | `increase(cdb_http_requests_total{status="408"}[5m]) > 0` | queries ran past 60 s | narrow their time range |
 | `increase(cdb_http_overload_total[5m]) > 0` | too many requests at once | fewer clients, or reuse connections |
+| `increase(cdb_pg_statements_total{status=~"57014\|54000\|53200"}[5m]) > 0` | PostgreSQL wire statements were cancelled or ran past 60 s (`57014`), had too many rows or needed too much memory (`54000`), or found the memory in use (`53200`) | narrow their time range, or aggregate; for `53200`, stagger the heavy ones |
 
 The 99th percentile of write latency is
 `histogram_quantile(0.99, rate(cdb_http_request_duration_seconds_bucket{path="/write"}[5m]))`.
@@ -1096,6 +1151,9 @@ Every limit refuses loudly. cdb never cuts a result short in silence.
 | Tables in one data root | 1,000 | `CREATE TABLE` is refused |
 | Columns in one table | 1,024 | the statement is refused |
 | Columns in one statement: those of every `SELECT` in it, with their group keys, sort expressions, aggregates and window functions, and those each join adds | 16,384 | the statement is refused |
+| Files one `read_parquet` or `read_csv` pattern matches | 10,000 | the statement is refused |
+| One CSV record, its quoted line breaks included | 1 MiB | the statement ends, naming the file and line |
+| Memory one Parquet row group needs: the pages of the columns the query reads | half the heap, and what is left of the query memory ([§9.1](#91-query-memory)) | the statement ends, naming the file; when the query memory is short, it is refused as any query is |
 | A table or column name | 127 characters | the statement is refused |
 | `TIMESTAMP_NS` instant (UTC) | `1677-09-21T00:12:43.145224193Z` through `2262-04-11T23:47:16.854775807Z` | timestamp literals and exact conversions from `TIMESTAMP` refuse values outside the range |
 | Processes on one data root | 1 | `refuse to open store another store holds [root=…]` |
@@ -1126,9 +1184,9 @@ of megabytes for a moment: give Java a larger heap, or lower `--query-threads`. 
 shorter time range, select fewer columns, or add a `LIMIT` to an `ORDER BY`: cdb then keeps only the rows it will
 answer.
 
-The budget covers the rows an `INSERT` keeps until its commit. It does not cover the rows an `UPDATE` or a
-`DELETE` rewrites, or an answer a PostgreSQL client fetches in parts, once the first part is sent. An embedded program
-gets the default budget, shared by every data root it opens.
+The budget covers the rows an `INSERT` keeps until its commit, and the row group a `read_parquet` is reading. It does
+not cover the rows an `UPDATE` or a `DELETE` rewrites, or an answer a PostgreSQL client fetches in parts, once the first
+part is sent. An embedded program gets the default budget, shared by every data root it opens.
 
 Why it works this way: [one memory budget for all queries](adr/0023-cdb-query-memory.md).
 

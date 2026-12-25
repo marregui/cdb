@@ -32,6 +32,7 @@ import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbHealth;
 import dev.marregui.cdb.CdbOptions;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.store.files.ExternalFiles;
 import dev.marregui.cdb.internal.store.files.StoreDiagnostics;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.files.TableFiles;
@@ -176,7 +177,10 @@ public final class Store implements AutoCloseable {
      */
     public static final ScopedValue<Long> READ_MAX_LAG_MILLIS = ScopedValue.newInstance();
 
-    /** The statement's cancellation token, checked during snapshot and writer acquisition. */
+    /**
+     * The statement's cancellation token, checked while the files it reads are found and during snapshot and writer
+     * acquisition.
+     */
     public static final ScopedValue<CdbCancel> READ_CANCEL = ScopedValue.newInstance();
 
     /**
@@ -230,6 +234,8 @@ public final class Store implements AutoCloseable {
     private LogForcer forcer;
     // the disk the root takes and the check of statements that grow it; set by open before any table loads
     private StorageBudget budget;
+    // the folder SQL reads files from; set by open before the store is published, null when it has none
+    private ExternalFiles externalFiles;
 
     private Store(final Path root, final CdbOptions options) {
         this.root = root;
@@ -253,6 +259,9 @@ public final class Store implements AutoCloseable {
             store.lock = StoreFiles.lockExclusively(root.resolve(LOCK));
             if (store.lock == null) {
                 throw new CdbException("refuse to open store another store holds [root=" + root + ']', -1);
+            }
+            if (options.filesDir() != null) {
+                store.externalFiles = ExternalFiles.of(options.filesDir(), root);
             }
             store.budget = new StorageBudget(root, options.storageLimitBytes(), store.tables.values(),
                     store.degraded.values(),
@@ -288,6 +297,11 @@ public final class Store implements AutoCloseable {
             }
             throw new CdbException("cannot open store [root=" + root + ']', e);
         }
+    }
+
+    /** The folder SQL reads files from; null when the store was opened without one. */
+    public ExternalFiles externalFiles() {
+        return externalFiles;
     }
 
     /** The folder this store keeps its tables in, as {@link #open(Path)} was given it. */
@@ -795,7 +809,8 @@ public final class Store implements AutoCloseable {
         return READ_MAX_LAG_MILLIS.isBound() ? READ_MAX_LAG_MILLIS.get() : readMaxLagMillis;
     }
 
-    private static CdbCancel statementCancel() {
+    /** What {@link #READ_CANCEL} is bound to, null when it is not. */
+    public static CdbCancel statementCancel() {
         return READ_CANCEL.isBound() ? READ_CANCEL.get() : null;
     }
 

@@ -118,6 +118,16 @@ class SignaturesTest {
         assertThatThrownBy(() -> Signatures.returnType("=", List.of(VARCHAR, DOUBLE))).isInstanceOf(CdbException.class);
     }
 
+    /// With `OVER`, `count` takes at most one argument and `row_number` none.
+    @Test
+    void windowCountsTakeNoFurtherArguments() {
+        assertThat(Signatures.windowType("count", List.of())).isEqualTo(LONG);
+        assertThat(Signatures.windowType("count", List.of(VARCHAR))).isEqualTo(LONG);
+        assertThat(Signatures.windowType("row_number", List.of())).isEqualTo(LONG);
+        assertThatThrownBy(() -> Signatures.windowType("count", List.of(LONG, LONG))).isInstanceOf(CdbException.class);
+        assertThatThrownBy(() -> Signatures.windowType("row_number", List.of(LONG))).isInstanceOf(CdbException.class);
+    }
+
     /// The tutorial's generators: `rnd_symbol` of texts is a SYMBOL, `rnd_double()` a DOUBLE, `timestamp_sequence`
     /// of a TIMESTAMP, LONG or text start and a LONG step a TIMESTAMP; other argument types are refused.
     @Test
