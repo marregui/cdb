@@ -58,6 +58,7 @@ public final class TableFiles {
     private static final int JSON_SCHEMA_FORMAT = 3;
     private static final int TIMESTAMP_NS_FORMAT = 4;
     private static final int UUID_FORMAT = 5;
+    private static final int ARRAY_FORMAT = 6;
 
     /** The format before {@link #FORMAT}, still read: its columns carry no options. */
     static final int PREVIOUS_FORMAT = 1;
@@ -169,9 +170,9 @@ public final class TableFiles {
                 switch (key) {
                     case "format" -> {
                         format = Integer.parseInt(value);
-                        if (format < PREVIOUS_FORMAT || format > UUID_FORMAT) {
+                        if (format < PREVIOUS_FORMAT || format > ARRAY_FORMAT) {
                             throw new CdbException("refuse table of unknown format [file=" + source + ", format="
-                                    + value + ", supported=" + PREVIOUS_FORMAT + ".." + UUID_FORMAT + ']', -1);
+                                    + value + ", supported=" + PREVIOUS_FORMAT + ".." + ARRAY_FORMAT + ']', -1);
                         }
                     }
                     case "name" -> name = value;
@@ -355,24 +356,35 @@ public final class TableFiles {
         return switch (type) {
             case TIMESTAMP_NS -> TIMESTAMP_NS_FORMAT;
             case UUID -> UUID_FORMAT;
+            case DOUBLE_ARRAY, LONG_ARRAY -> ARRAY_FORMAT;
             case BOOLEAN, DOUBLE, JSON, LONG, SYMBOL, TIMESTAMP, VARCHAR -> PREVIOUS_FORMAT;
         };
     }
 
-    /** The bytes a row takes in a column's {@code .d} file of {@code type}; -1 for VARCHAR, whose rows vary. */
+    /** The bytes a row takes in a column's {@code .d} file of {@code type}; -1 for a type whose values vary. */
     public static int width(final CdbType type) {
         return switch (type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE -> Long.BYTES;
             case UUID -> Uuids.BYTES;
             case BOOLEAN -> 1;
             case SYMBOL -> Integer.BYTES;
-            case VARCHAR, JSON -> -1;
+            case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> -1;
         };
+    }
+
+    /** The bytes the length of each value of a variable-length {@code type} is a multiple of. */
+    public static int unit(final CdbType type) {
+        return type.isArray() ? Long.BYTES : 1;
+    }
+
+    /** What a message calls the values of a variable-length {@code type}. */
+    public static String valueName(final CdbType type) {
+        return type.isArray() ? "array" : "text";
     }
 
     /** The fixed byte count in a native column's data file or, for variable-width data, its index file. */
     public static long fixedBytes(final CdbType type, final long rows) {
-        return Math.multiplyExact(rows, type.isVarchar() ? Long.BYTES : width(type));
+        return Math.multiplyExact(rows, type.isVariable() ? Long.BYTES : width(type));
     }
 
     /** The folder of the partition starting at {@code lowerBound}, version {@code txn}, named as QuestDB names it. */

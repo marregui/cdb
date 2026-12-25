@@ -22,6 +22,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.UuidSamples;
@@ -62,7 +63,8 @@ class ColumnChangePowerCutTest {
             new ColumnDef("v", CdbType.VARCHAR),
             new ColumnDef("d", CdbType.DOUBLE),
             new ColumnDef("ts", CdbType.TIMESTAMP),
-            new ColumnDef("u", CdbType.UUID)), 4, PartitionBy.DAY, List.of(), 0L);
+            new ColumnDef("u", CdbType.UUID),
+            new ColumnDef("a", CdbType.DOUBLE_ARRAY)), 4, PartitionBy.DAY, List.of(), 0L);
     // a table whose upsert keys include a column the workload renames
     private static final TableDef G = new TableDef("g", List.of(
             new ColumnDef("k", CdbType.SYMBOL),
@@ -127,12 +129,13 @@ class ColumnChangePowerCutTest {
     @Test
     void theWorkloadDropsAndRenamesColumns() {
         assertThat(ANSWERED).anySatisfy(state -> assertThat(header(state, "m"))
-                .startsWith("k:SYMBOL n:LONG v:VARCHAR d:DOUBLE ts:TIMESTAMP u:UUID "));
+                .startsWith("k:SYMBOL n:LONG v:VARCHAR d:DOUBLE ts:TIMESTAMP u:UUID a:DOUBLE[] "));
         assertThat(ANSWERED).anySatisfy(state -> assertThat(header(state, "m"))
-                .startsWith("n:LONG v:VARCHAR d:DOUBLE ts:TIMESTAMP u:UUID "));
+                .startsWith("n:LONG v:VARCHAR d:DOUBLE ts:TIMESTAMP u:UUID a:DOUBLE[] "));
         assertThat(ANSWERED).anySatisfy(state -> assertThat(header(state, "m"))
-                .startsWith("n:LONG v:VARCHAR d:DOUBLE ts:TIMESTAMP u:UUID k:SYMBOL "));
-        assertThat(header(ANSWERED.getLast(), "m")).startsWith("n:LONG d:DOUBLE ts:TIMESTAMP u:UUID k:SYMBOL ");
+                .startsWith("n:LONG v:VARCHAR d:DOUBLE ts:TIMESTAMP u:UUID a:DOUBLE[] k:SYMBOL "));
+        assertThat(header(ANSWERED.getLast(), "m"))
+                .startsWith("n:LONG d:DOUBLE ts:TIMESTAMP u:UUID a:DOUBLE[] k:SYMBOL ");
         assertThat(ANSWERED).anySatisfy(state -> assertThat(header(state, "g")).contains("keys=[ts, key]"));
     }
 
@@ -375,6 +378,7 @@ class ColumnChangePowerCutTest {
             m.putDouble(d, random.nextInt(1_000) / 4.0);
         }
         UuidSamples.put(m, m.def().columnIndex("u"), UuidSamples.next(random));
+        ArraySamples.put(m, m.def().columnIndex("a"), ArraySamples.next(random, CdbType.DOUBLE_ARRAY));
         m.endRow();
     }
 

@@ -17,6 +17,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
@@ -387,6 +388,7 @@ class ParallelGroupByTest {
                             case BOOLEAN -> v.getBoolean(r);
                             case SYMBOL, VARCHAR, JSON -> v.textAt(r) == null ? null : v.textAt(r).toString();
                             case UUID -> UuidSamples.at(v, r);
+                            case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.at(v, r);
                         });
                     }
                     out.add(row);

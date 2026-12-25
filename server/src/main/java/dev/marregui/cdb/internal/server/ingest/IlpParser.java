@@ -20,8 +20,10 @@ import dev.marregui.cdb.Timestamps;
  * backslash takes the next character as it is ({@code \ }, {@code \,}, {@code \=} in names and tags, {@code \"} and
  * {@code \\} in a quoted string, where a line break may also stand). Field values: {@code 1i} LONG, a number DOUBLE,
  * {@code t}, {@code T}, {@code true}, {@code True}, {@code TRUE} (and {@code f} alike) BOOLEAN, a quoted string
- * VARCHAR, {@code 1t} TIMESTAMP in microseconds. The row's timestamp is in the request's {@link Precision}; a line
- * without one takes the time the request arrived. Blank lines are skipped. One parser per body; not thread-safe.
+ * VARCHAR, {@code 1t} TIMESTAMP in microseconds, {@code [1.5,null]} DOUBLE[] and {@code [1i,null]} LONG[], without
+ * spaces; an array with no number in it is a DOUBLE[]. QuestDB's binary values, whose first byte is a second
+ * {@code =}, are refused. The row's timestamp is in the request's {@link Precision}; a line without one takes the
+ * time the request arrived. Blank lines are skipped. One parser per body; not thread-safe.
  *
  * <p>The body is UTF-8 bytes, read in place: every byte the grammar looks at is ASCII, which UTF-8 never uses inside
  * a longer sequence. Names and strings are decoded between those bytes and malformed sequences are refused.
@@ -30,6 +32,7 @@ import dev.marregui.cdb.Timestamps;
 public final class IlpParser {
 
     private static final byte[][] FALSE_WORDS = ascii("f", "F", "false", "False", "FALSE");
+    private static final byte[] NULL_WORD = {'n', 'u', 'l', 'l'};
     private static final byte[][] TRUE_WORDS = ascii("t", "T", "true", "True", "TRUE");
     /** A long of this many digits cannot overflow, so it is read by hand; a longer one goes to the JDK. */
     private static final int MAX_LONG_DIGITS = 18;
@@ -340,6 +343,13 @@ public final class IlpParser {
             sink.stringColumn(name, quoted());
             return;
         }
+        if (peek() == '[') {
+            array(name);
+            return;
+        }
+        if (peek() == '=') {
+            throw error("refuse binary field value, write its text such as 1.5 or [1.5,2.5]");
+        }
         final int start = position;
         while (!atLineEnd() && peek() != ',' && peek() != ' ') {
             position++;
@@ -363,6 +373,92 @@ public final class IlpParser {
         } else {
             sink.doubleColumn(name, number(start, end));
         }
+    }
+
+    private void array(final String name) {
+        final int start = position;
+        int count = 1;
+        position++;
+        while (!atLineEnd() && peek() != ']') {
+            if (peek() == ' ') {
+                throw error("refuse space in array");
+            }
+            if (peek() == ',') {
+                count++;
+            }
+            position++;
+        }
+        if (atLineEnd()) {
+            position = start;
+            throw error("unclosed array");
+        }
+        final int close = position;
+        if (close == start + 1) {
+            count = 0;
+        }
+        // the first number says which of the two the array is, the NULL elements before it filled in then
+        double[] doubles = null;
+        long[] longs = null;
+        int from = start + 1;
+        for (int i = 0; i < count; i++) {
+            int to = from;
+            while (to < close && body[to] != ',') {
+                to++;
+            }
+            position = from;
+            if (from == to) {
+                throw error("missing array element");
+            }
+            if (body[from] == '[') {
+                throw error("refuse array of more than one dimension");
+            }
+            if (isNull(from, to)) {
+                if (doubles != null) {
+                    doubles[i] = Double.NaN;
+                } else if (longs != null) {
+                    longs[i] = Long.MIN_VALUE;
+                }
+            } else if (body[to - 1] == 'i') {
+                final long value = integer(from, to - 1, "could not parse integer array element");
+                if (doubles != null) {
+                    throw mixedArray();
+                }
+                if (longs == null) {
+                    longs = new long[count];
+                    Arrays.fill(longs, 0, i, Long.MIN_VALUE);
+                }
+                longs[i] = value;
+            } else {
+                final double value = number(from, to);
+                if (longs != null) {
+                    throw mixedArray();
+                }
+                if (doubles == null) {
+                    doubles = new double[count];
+                    Arrays.fill(doubles, 0, i, Double.NaN);
+                }
+                doubles[i] = value;
+            }
+            from = to + 1;
+        }
+        position = close + 1;
+        if (longs != null) {
+            sink.longArrayColumn(name, longs);
+            return;
+        }
+        if (doubles == null) {
+            doubles = new double[count];
+            Arrays.fill(doubles, Double.NaN);
+        }
+        sink.doubleArrayColumn(name, doubles);
+    }
+
+    private IlpException mixedArray() {
+        return error("refuse array of both integer and float elements");
+    }
+
+    private boolean isNull(final int start, final int end) {
+        return end - start == NULL_WORD.length && Arrays.equals(body, start, end, NULL_WORD, 0, NULL_WORD.length);
     }
 
     private void timestamp() {
@@ -678,6 +774,8 @@ public final class IlpParser {
         private long[] longs = new long[INITIAL_FIELDS];
         private double[] doubles = new double[INITIAL_FIELDS];
         private String[] texts = new String[INITIAL_FIELDS];
+        // a double[] or a long[] where the field is an array; null until the first one
+        private Object[] arrays;
 
         RowBuffer(final CdbAppender target) {
             this.target = target;
@@ -733,6 +831,23 @@ public final class IlpParser {
         }
 
         @Override
+        public CdbAppender doubleArrayColumn(final String column, final double[] value) {
+            array(add(column, CdbType.DOUBLE_ARRAY), value);
+            return this;
+        }
+
+        @Override
+        public CdbAppender longArrayColumn(final String column, final long[] value) {
+            array(add(column, CdbType.LONG_ARRAY), value);
+            return this;
+        }
+
+        @Override
+        public void jsonArrayColumn(final String column, final String text) {
+            throw new UnsupportedOperationException("the line protocol has no JSON field");
+        }
+
+        @Override
         public void at(final long micros) {
             endRow(micros, Timestamps.nanosOrNull(micros, 0), true);
         }
@@ -749,6 +864,10 @@ public final class IlpParser {
                     case BOOLEAN -> target.booleanColumn(names[f], longs[f] != 0L);
                     case TIMESTAMP -> target.timestampColumn(names[f], longs[f]);
                     case TIMESTAMP_NS -> target.timestampNanosColumn(names[f], longs[f]);
+                    case DOUBLE_ARRAY -> target.doubleArrayColumn(names[f], (double[]) arrays[f]);
+                    case LONG_ARRAY -> target.longArrayColumn(names[f], (long[]) arrays[f]);
+                    case JSON, UUID -> throw new IllegalStateException("the line protocol has no field of this type"
+                            + " [type=" + types[f] + ']');
                 }
             }
             fields = 0;
@@ -785,10 +904,20 @@ public final class IlpParser {
                 longs = Arrays.copyOf(longs, grown);
                 doubles = Arrays.copyOf(doubles, grown);
                 texts = Arrays.copyOf(texts, grown);
+                if (arrays != null) {
+                    arrays = Arrays.copyOf(arrays, grown);
+                }
             }
             types[fields] = type;
             names[fields] = column;
             return fields++;
+        }
+
+        private void array(final int field, final Object value) {
+            if (arrays == null) {
+                arrays = new Object[types.length];
+            }
+            arrays[field] = value;
         }
     }
 }

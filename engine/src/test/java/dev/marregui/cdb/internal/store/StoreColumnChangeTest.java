@@ -13,6 +13,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.UuidSamples;
@@ -473,6 +474,7 @@ class StoreColumnChangeTest {
                 case BOOLEAN -> w.putBoolean(c, (Boolean) values[c]);
                 case SYMBOL, VARCHAR, JSON -> w.putText(c, (String) values[c]);
                 case UUID -> UuidSamples.put(w, c, (UUID) values[c]);
+                case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.put(w, c, values[c]);
             }
         }
         w.endRow();

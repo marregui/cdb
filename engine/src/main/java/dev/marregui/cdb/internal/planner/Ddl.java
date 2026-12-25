@@ -67,6 +67,8 @@ final class Ddl {
             case "VARCHAR", "STRING", "CHAR" -> CdbType.VARCHAR;
             case "JSON" -> CdbType.JSON;
             case "UUID" -> CdbType.UUID;
+            case "DOUBLE[]", "FLOAT8[]" -> CdbType.DOUBLE_ARRAY;
+            case "LONG[]", "INT8[]" -> CdbType.LONG_ARRAY;
             case "NUMERIC", "DECIMAL" -> throw unsupportedType(name, "DOUBLE or LONG", pos);
             case "TIME", "TIMETZ", "INTERVAL" -> throw unsupportedType(name, "VARCHAR", pos);
             default -> throw unsupportedType(name, null, pos);
@@ -100,8 +102,8 @@ final class Ddl {
         if (create.timestamp() != null) {
             timestamp = draft.columnIndex(create.timestamp());
             if (timestamp < 0 || !columns.get(timestamp).type().isTimestamp()) {
-                throw new CdbException("cannot designate non-timestamp column [column=" + create.timestamp() + ']',
-                        pos);
+                throw new CdbException("cannot designate non-timestamp column [column=" + create.timestamp()
+                        + (timestamp < 0 ? "" : ", type=" + columns.get(timestamp).type().sqlName()) + ']', pos);
             }
         }
         final PartitionBy partitionBy = partitionBy(create.partitionBy(), pos);
@@ -114,6 +116,10 @@ final class Ddl {
             final int i = draft.columnIndex(k);
             if (i < 0) {
                 throw new CdbException("cannot find dedup key [column=" + k + ']', pos);
+            }
+            if (columns.get(i).type().isArray()) {
+                throw new CdbException("cannot dedup by array column [column=" + k + ", type="
+                        + columns.get(i).type().sqlName() + ']', pos);
             }
             if (keys.contains(columns.get(i).name())) {
                 throw new CdbException("cannot repeat dedup key [column=" + k + ']', pos);

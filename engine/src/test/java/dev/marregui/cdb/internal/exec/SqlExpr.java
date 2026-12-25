@@ -18,13 +18,14 @@ record SqlExpr(CdbType type, String cdb, String ref, double bound, int bits, Str
         return new SqlExpr(CdbType.DOUBLE, cdb, ref, 0, ANY_BITS, tolerance);
     }
 
-    /// An exact number up to `bound` in magnitude, its DOUBLE fraction at most `bits` binary digits long.
+    /// An exact number up to `bound` in magnitude, its DOUBLE fraction at most `bits` binary digits long; or an array
+    /// of such numbers.
     static SqlExpr number(final CdbType type, final String cdb, final String ref, final double bound, final int bits) {
         final boolean lossy = bits == ANY_BITS || bound * Math.scalb(1.0, bits) >= EXACT_LIMIT;
         return new SqlExpr(type, cdb, ref, bound, lossy ? ANY_BITS : bits, null);
     }
 
-    /// An exact expression that is no number.
+    /// An exact expression that is no number and no array.
     static SqlExpr of(final CdbType type, final String cdb, final String ref) {
         return new SqlExpr(type, cdb, ref, 0, 0, null);
     }
@@ -41,14 +42,20 @@ record SqlExpr(CdbType type, String cdb, String ref, double bound, int bits, Str
         return type == CdbType.SYMBOL || type == CdbType.VARCHAR;
     }
 
-    /// Whether the value can order rows the same way on both engines: exact, and no document.
-    boolean ordersRows() {
-        return exact() && type != CdbType.JSON;
+    /// Whether the value may group, join and tell rows apart: no document and no array.
+    boolean isKey() {
+        return type != CdbType.JSON && !type.isArray();
     }
 
-    /// Whether `other` compares with this one as a join key: two numbers, two texts or one type.
+    /// Whether the value can order rows the same way on both engines: exact, and a key.
+    boolean ordersRows() {
+        return exact() && isKey();
+    }
+
+    /// Whether `other` compares with this one: two numbers, two texts, two arrays or one type.
     boolean pairsWith(final SqlExpr other) {
-        return type == other.type || isNumber() && other.isNumber() || isText() && other.isText();
+        return type == other.type || isNumber() && other.isNumber() || isText() && other.isText()
+                || type.isArray() && other.type.isArray();
     }
 
     /// Whether a sum over `rows` rows answers the same bits in any order.

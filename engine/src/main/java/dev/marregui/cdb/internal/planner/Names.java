@@ -104,6 +104,24 @@ final class Names {
             }
             case Ast.Binary(final String op, final Ast.Expr left, final Ast.Expr right, final int _) ->
                     binary(sink, op, left, right, canonical);
+            case Ast.Call(final String name, final List<Ast.Expr> args, final boolean _, final boolean _,
+                          final Ast.Over _, final int _) when Parser.ARRAY_LITERAL.equals(name) -> {
+                sink.append("ARRAY[");
+                list(sink, args, canonical);
+                sink.append(']');
+            }
+            case Ast.Call(final String name, final List<Ast.Expr> args, final boolean _, final boolean _,
+                          final Ast.Over _, final int _)
+                    when Parser.ARRAY_ELEMENT.equals(name) || Parser.ARRAY_SLICE.equals(name) -> {
+                operand(sink, args.getFirst(), Integer.MAX_VALUE, canonical);
+                sink.append('[');
+                put(sink, args.get(1), canonical);
+                sink.append(Parser.ARRAY_SLICE.equals(name) ? ":" : "");
+                if (args.size() > 2) {
+                    put(sink, args.get(2), canonical);
+                }
+                sink.append(']');
+            }
             case Ast.Call(final String name, final List<Ast.Expr> args, final boolean distinct,
                           final boolean star, final Ast.Over over, final int _) -> {
                 final boolean counted = distinct && "count".equals(name);

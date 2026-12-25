@@ -237,7 +237,7 @@ final class Pushdown {
     }
 
     /** The top-level AND terms of {@code b}, in the order it names them. */
-    private static void conjuncts(final Bound b, final List<Bound> out) {
+    static void conjuncts(final Bound b, final List<Bound> out) {
         if (b instanceof Bound.Call(final String function, final List<Bound> args, final CdbType _)
                 && "and".equals(function)) {
             for (final Bound a : args) {
@@ -312,7 +312,7 @@ final class Pushdown {
     }
 
     /** The smallest and the largest column index {@code b} reads, into {@code span}; unchanged when it reads none. */
-    private static void columns(final Bound b, final int[] span) {
+    static void columns(final Bound b, final int[] span) {
         switch (b) {
             case Bound.Column(final int index, final CdbType _) -> {
                 span[0] = Math.min(span[0], index);

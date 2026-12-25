@@ -63,6 +63,9 @@ import static org.assertj.core.api.Assertions.fail;
 /// JVM, and the test resets it.
 class StoreApplyTest {
 
+    private static final TableDef LISTS = new TableDef("lists", List.of(
+            new ColumnDef("d", CdbType.DOUBLE_ARRAY),
+            new ColumnDef("ts", CdbType.TIMESTAMP)), 1, PartitionBy.DAY, List.of(), 0L);
     private static final TableDef M = new TableDef("m", List.of(
             new ColumnDef("value", CdbType.DOUBLE),
             new ColumnDef("ts", CdbType.TIMESTAMP)), 1, PartitionBy.DAY, List.of(), 0L);
@@ -362,6 +365,42 @@ class StoreApplyTest {
             assertThat(after.loggedTxn()).isEqualTo(1L);
             assertThat(after.logBytes()).isEqualTo(logBytes);
             assertThat(after.suspended()).isFalse();
+        }
+    }
+
+    /// The same for arrays, 8 bytes an element: a commit that would take a partition's array column past its limit is
+    /// refused before it is logged.
+    @Test
+    void aCommitOfArraysOverThePartitionIsRefusedBeforeItsAnswer(@TempDir final Path root) {
+        try (final Store store = Store.open(root)) {
+            store.create(LISTS, false);
+            store.textLimitBytes = 64L;
+            list(store, 2, TS);
+            try (final TableReader reader = store.reader(LISTS.name())) {
+                assertThat(rows(reader)).hasSize(1);
+            }
+            final long logBytes = status(store).logBytes();
+            assertThatThrownBy(() -> list(store, 8, TS + 1L)).isInstanceOf(CdbException.class)
+                    .hasMessageContaining("refuse commit over a partition's array capacity");
+            final WalStatus after = status(store);
+            assertThat(after.loggedTxn()).isEqualTo(1L);
+            assertThat(after.logBytes()).isEqualTo(logBytes);
+            assertThat(after.suspended()).isFalse();
+        }
+    }
+
+    /// A queued commit counts the elements of its arrays as pending bytes, 8 each, so many long arrays slow their
+    /// writers as as many texts would.
+    @Test
+    void queuedArraysCountTheirElements(@TempDir final Path root) {
+        try (final Store store = Store.open(root)) {
+            store.applierPaused = true;
+            store.create(LISTS, false);
+            list(store, 10, TS);
+            final long first = status(store).pendingBytes();
+            list(store, 1_010, TS + 1L);
+            assertThat(status(store).pendingBytes() - 2L * first).isEqualTo(1_000L * Double.BYTES);
+            store.applierPaused = false;
         }
     }
 
@@ -763,6 +802,16 @@ class StoreApplyTest {
         try (final TableWriter writer = store.writer(def.name(), WAIT_MILLIS)) {
             writer.newRow(ts);
             writer.putText(0, text);
+            writer.endRow();
+            writer.commit();
+        }
+    }
+
+    // one row whose array holds that many elements
+    private static void list(final Store store, final int elements, final long ts) {
+        try (final TableWriter writer = store.writer(LISTS.name(), WAIT_MILLIS)) {
+            writer.newRow(ts);
+            writer.putDoubleArray(0, new double[elements]);
             writer.endRow();
             writer.commit();
         }

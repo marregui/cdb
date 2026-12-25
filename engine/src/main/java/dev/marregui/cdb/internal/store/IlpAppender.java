@@ -1,5 +1,6 @@
 package dev.marregui.cdb.internal.store;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -17,6 +18,7 @@ import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Timestamps;
+import dev.marregui.cdb.internal.json.JsonChildren;
 import dev.marregui.cdb.internal.store.files.Growth;
 import dev.marregui.cdb.internal.store.files.TableFiles;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
@@ -66,6 +68,10 @@ final class IlpAppender implements CdbAppender {
     private long[] lows = new long[INITIAL_FIELDS];
     private double[] doubles = new double[INITIAL_FIELDS];
     private String[] texts = new String[INITIAL_FIELDS];
+    // the elements of an array field, a copy: a double[] or a long[], as its type says
+    private Object[] arrays = new Object[INITIAL_FIELDS];
+    // a VARCHAR field whose text is a JSON array: an array column reads its elements, any other takes the text
+    private boolean[] jsonArrays = new boolean[INITIAL_FIELDS];
     private boolean closed;
 
     IlpAppender(final Store store) {
@@ -152,6 +158,27 @@ final class IlpAppender implements CdbAppender {
     }
 
     @Override
+    public CdbAppender doubleArrayColumn(final String column, final double[] value) {
+        add(column, CdbType.DOUBLE_ARRAY);
+        arrays[fields - 1] = value == null ? null : value.clone();
+        return this;
+    }
+
+    @Override
+    public CdbAppender longArrayColumn(final String column, final long[] value) {
+        add(column, CdbType.LONG_ARRAY);
+        arrays[fields - 1] = value == null ? null : value.clone();
+        return this;
+    }
+
+    /** A field of the JSON array {@code text}, valid JSON: its elements in an array column, its text in any other. */
+    void jsonArrayColumn(final String column, final String text) {
+        add(column, CdbType.VARCHAR);
+        texts[fields - 1] = text;
+        jsonArrays[fields - 1] = true;
+    }
+
+    @Override
     public void at(final long micros) {
         appendRow(micros, Timestamps.nanosOrNull(micros, 0), true, IngestKind.ILP, null);
     }
@@ -222,6 +249,12 @@ final class IlpAppender implements CdbAppender {
                 longs[f] = timestampText.applyAsLong(texts[f]);
             } else if (type == CdbType.TIMESTAMP && types[f] == CdbType.TIMESTAMP_NS) {
                 longs[f] = Timestamps.microsFloor(longs[f]);
+            } else if (type.isArray() && jsonArrays[f]) {
+                arrays[f] = jsonArray(writer.def().name(), f, type);
+            } else if (type == CdbType.DOUBLE_ARRAY && types[f] == CdbType.LONG_ARRAY) {
+                arrays[f] = doubles((long[]) arrays[f]);
+            } else if (type == CdbType.LONG_ARRAY && types[f] == CdbType.DOUBLE_ARRAY) {
+                arrays[f] = nulls((double[]) arrays[f]);
             }
         }
         writer.newRow(timestamp);
@@ -242,11 +275,75 @@ final class IlpAppender implements CdbAppender {
                 case DOUBLE -> writer.putDouble(c, types[f] == CdbType.DOUBLE ? doubles[f] : (double) longs[f]);
                 case BOOLEAN -> writer.putBoolean(c, longs[f] != 0L);
                 case SYMBOL, VARCHAR, JSON -> writer.putText(c, texts[f]);
+                case DOUBLE_ARRAY -> writer.putDoubleArray(c, (double[]) arrays[f]);
+                case LONG_ARRAY -> writer.putLongArray(c, (long[]) arrays[f]);
             }
         }
         writer.endRow();
     }
 
+    private static double[] doubles(final long[] values) {
+        if (values == null) {
+            return null;
+        }
+        final double[] doubles = new double[values.length];
+        for (int i = 0; i < values.length; i++) {
+            doubles[i] = values[i] == Long.MIN_VALUE ? Double.NaN : values[i];
+        }
+        return doubles;
+    }
+
+    // values has NULL elements only, as column() checked
+    private static long[] nulls(final double[] values) {
+        if (values == null) {
+            return null;
+        }
+        final long[] nulls = new long[values.length];
+        Arrays.fill(nulls, Long.MIN_VALUE);
+        return nulls;
+    }
+
+    // the elements of a JSON array field, each a null or a number a scalar field of the element's type would take
+    private Object jsonArray(final String tableName, final int f, final CdbType type) {
+        final byte[] text = texts[f].getBytes(StandardCharsets.UTF_8);
+        final JsonChildren elements = new JsonChildren();
+        int count = 0;
+        elements.open(text, 0, text.length);
+        while (elements.next()) {
+            count++;
+        }
+        final double[] doubleValues = type == CdbType.DOUBLE_ARRAY ? new double[count] : null;
+        final long[] longValues = type == CdbType.LONG_ARRAY ? new long[count] : null;
+        elements.open(text, 0, text.length);
+        for (int i = 0; elements.next(); i++) {
+            final byte first = text[elements.start()];
+            final boolean isNull = first == 'n';
+            final String element = isNull ? "null" : new String(text, elements.start(),
+                    elements.end() - elements.start(), StandardCharsets.UTF_8);
+            final boolean number = first == '-' || first >= '0' && first <= '9';
+            final boolean whole = element.indexOf('.') < 0 && element.indexOf('e') < 0 && element.indexOf('E') < 0;
+            if (!isNull && (!number || !whole && longValues != null)) {
+                throw new CdbException("refuse array element of another type than its column's [table=" + tableName
+                        + ", column=" + names[f] + ", columnType=" + type + ", index=" + i + ", element=" + element
+                        + ']', -1);
+            }
+            try {
+                final long longValue = isNull ? Long.MIN_VALUE : whole ? Long.parseLong(element) : 0L;
+                if (longValues != null) {
+                    longValues[i] = longValue;
+                } else {
+                    doubleValues[i] = isNull ? Double.NaN : whole ? longValue : Double.parseDouble(element);
+                    if (Double.isInfinite(doubleValues[i])) {
+                        throw new NumberFormatException("infinite");
+                    }
+                }
+            } catch (final NumberFormatException e) {
+                throw new CdbException("array element out of range [table=" + tableName + ", column=" + names[f]
+                        + ", columnType=" + type + ", index=" + i + ", element=" + element + ']', e);
+            }
+        }
+        return longValues != null ? longValues : doubleValues;
+    }
 
     @Override
     public void flush() {
@@ -380,9 +477,12 @@ final class IlpAppender implements CdbAppender {
             lows = Arrays.copyOf(lows, grown);
             doubles = Arrays.copyOf(doubles, grown);
             texts = Arrays.copyOf(texts, grown);
+            arrays = Arrays.copyOf(arrays, grown);
+            jsonArrays = Arrays.copyOf(jsonArrays, grown);
         }
         names[fields] = column;
         types[fields] = type;
+        jsonArrays[fields] = false;
         fields++;
     }
 
@@ -516,12 +616,27 @@ final class IlpAppender implements CdbAppender {
                 || column == CdbType.VARCHAR && field == CdbType.SYMBOL
                 || column == CdbType.SYMBOL && field == CdbType.VARCHAR
                 || (column == CdbType.JSON || column == CdbType.UUID)
-                        && (field == CdbType.VARCHAR || field == CdbType.SYMBOL);
+                        && (field == CdbType.VARCHAR || field == CdbType.SYMBOL)
+                || column.isArray() && jsonArrays[f]
+                || column == CdbType.DOUBLE_ARRAY && field == CdbType.LONG_ARRAY
+                || column == CdbType.LONG_ARRAY && field == CdbType.DOUBLE_ARRAY && isAllNull((double[]) arrays[f]);
         if (!fits) {
             throw new CdbException("refuse field of another type than its column [table=" + writer.def().name()
                     + ", column=" + names[f] + ", columnType=" + column + ", fieldType=" + field + ']', -1);
         }
         return c;
+    }
+
+    // true for an empty array and for no array too: nothing in it says which type it is
+    private static boolean isAllNull(final double[] values) {
+        if (values != null) {
+            for (final double value : values) {
+                if (!Double.isNaN(value)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private static int indexOf(final List<ColumnDef> columns, final String name) {

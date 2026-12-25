@@ -6,14 +6,17 @@ import java.util.Set;
 
 import org.jetbrains.annotations.TestOnly;
 
+import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.sql.Parser;
 
 import static dev.marregui.cdb.CdbType.BOOLEAN;
 import static dev.marregui.cdb.CdbType.DOUBLE;
+import static dev.marregui.cdb.CdbType.DOUBLE_ARRAY;
 import static dev.marregui.cdb.CdbType.JSON;
 import static dev.marregui.cdb.CdbType.LONG;
+import static dev.marregui.cdb.CdbType.LONG_ARRAY;
 import static dev.marregui.cdb.CdbType.SYMBOL;
 import static dev.marregui.cdb.CdbType.TIMESTAMP;
 import static dev.marregui.cdb.CdbType.UUID;
@@ -28,8 +31,10 @@ public final class ScalarFunctions {
     private static final Definition CEIL = new Definition(1, 1, ScalarFunctions::toDouble,
             (call, now) -> Arithmetic.floorOrCeil(call.args().getFirst(), true, call.type(), now), true, true);
     private static final Argument ANY = _ -> true;
+    private static final Argument ARRAY = CdbType::isArray;
     private static final Argument DOCUMENT = type -> type == JSON;
     private static final Argument INTEGER = type -> type == LONG;
+    private static final Argument NUMBER = Signatures::isNumeric;
     private static final Argument TEXT = CdbType::isText;
     private static final Argument TIME = CdbType::isTimestamp;
     private static final Map<String, Definition> DEFINITIONS = Map.ofEntries(
@@ -109,7 +114,33 @@ public final class ScalarFunctions {
             entry("rnd_uuid4", new Definition(0, 0, (_, _) -> UUID,
                     (call, _) -> GeneratorFns.rndUuid4(call.type()), false, false)),
             entry("timestamp_sequence", new Definition(2, 2, ScalarFunctions::timestampSequence,
-                    (call, now) -> GeneratorFns.timestampSequence(call.args(), call.type(), now), false, false))
+                    (call, now) -> GeneratorFns.timestampSequence(call.args(), call.type(), now), false, false)),
+            entry(Parser.ARRAY_LITERAL, new Definition(0, Integer.MAX_VALUE, ScalarFunctions::arrayLiteral,
+                    (call, now) -> ArrayFns.literal(call.args(), call.type(), now), true, true)),
+            entry(Parser.ARRAY_ELEMENT, ofElement(
+                    (call, now) -> ArrayFns.element(call.args(), call.type(), now), ARRAY, INTEGER)),
+            entry(Parser.ARRAY_SLICE, new Definition(2, 3, ScalarFunctions::arraySlice,
+                    (call, now) -> ArrayFns.slice(call.args(), call.type(), now), true, true)),
+            entry("array_avg", fixedRowLocal(DOUBLE,
+                    (call, now) -> ArrayFns.average(call.args().getFirst(), now), true, ARRAY)),
+            entry("array_count", fixedRowLocal(LONG,
+                    (call, now) -> ArrayFns.count(call.args().getFirst(), now), true, ARRAY)),
+            entry("array_cum_sum", fixedRowLocal(null,
+                    (call, now) -> ArrayFns.cumulativeSum(call.args().getFirst(), now), true, ARRAY)),
+            entry("array_max", ofElement(
+                    (call, now) -> ArrayFns.minMax(call.args().getFirst(), true, call.type(), now), ARRAY)),
+            entry("array_min", ofElement(
+                    (call, now) -> ArrayFns.minMax(call.args().getFirst(), false, call.type(), now), ARRAY)),
+            entry("array_position", fixedRowLocal(LONG,
+                    (call, now) -> ArrayFns.position(call.args(), now), true, ARRAY, NUMBER)),
+            entry("array_sum", ofElement(
+                    (call, now) -> ArrayFns.sum(call.args().getFirst(), call.type(), now), ARRAY)),
+            // fails for a dimension other than 1
+            entry("dim_length", fixedRowLocal(LONG,
+                    (call, now) -> ArrayFns.dimensionLength(call.args(), now), false, ARRAY, INTEGER)),
+            // fails for arrays of different lengths
+            entry("dot_product", new Definition(2, 2, ScalarFunctions::dotProduct,
+                    (call, now) -> ArrayFns.dotProduct(call.args(), call.type(), now), true, false))
     );
 
     private ScalarFunctions() {
@@ -151,6 +182,43 @@ public final class ScalarFunctions {
             }
             return result == null ? args.getLast() : result;
         }, compiler, true, cannotFail);
+    }
+
+    private static CdbType arrayLiteral(final String name, final List<CdbType> args) {
+        if (args.isEmpty()) {
+            throw new CdbException("cannot type an empty array; write ARRAY[]::DOUBLE[] or ARRAY[]::LONG[]", -1);
+        }
+        boolean doubles = false;
+        for (final CdbType type : args) {
+            if (!Signatures.isNumeric(type)) {
+                throw Signatures.mismatch(name, args);
+            }
+            doubles |= type == DOUBLE;
+        }
+        return doubles ? DOUBLE_ARRAY : LONG_ARRAY;
+    }
+
+    private static CdbType arraySlice(final String name, final List<CdbType> args) {
+        if (!args.getFirst().isArray() || args.get(1) != LONG || args.getLast() != LONG) {
+            throw Signatures.mismatch(name, args);
+        }
+        return args.getFirst();
+    }
+
+    private static CdbType dotProduct(final String name, final List<CdbType> args) {
+        if (!args.getFirst().isArray() || !args.getLast().isArray()) {
+            throw Signatures.mismatch(name, args);
+        }
+        return args.contains(DOUBLE_ARRAY) ? DOUBLE : LONG;
+    }
+
+    /** A function of an array, its first argument, whose value is one of its elements or of their type. */
+    private static Definition ofElement(final Compiler compiler, final Argument... parameters) {
+        final Definition fixed = fixedRowLocal(null, compiler, true, parameters);
+        return new Definition(fixed.min(), fixed.max(), (name, args) -> {
+            fixed.type().resolve(name, args);
+            return Signatures.elementOf(args.getFirst());
+        }, compiler, true, true);
     }
 
     /**

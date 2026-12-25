@@ -34,6 +34,57 @@ final class SqlExpressions {
         baseMicros = micros;
     }
 
+    /// A value read out of the array `x`: an element, a length, a fold or the text; or an array made of its elements.
+    SqlExpr array(final SqlExpr x, final List<SqlExpr> scope) {
+        if (random.nextBoolean()) {
+            return arrayRead(x, scope);
+        }
+        final int roll = random.nextInt(6);
+        if (roll < 2) {
+            final int low = random.between(1, 4);
+            return SqlDialects.slice(x, low, roll == 0 ? -1 : low + random.nextInt(4));
+        }
+        if (roll == 2) {
+            return x.bits() == SqlExpr.ANY_BITS ? x : SqlDialects.runningSum(x);
+        }
+        if (roll == 3) {
+            return SqlDialects.arrayCast(x);
+        }
+        final char operator = "+-*/".charAt(random.nextInt(4));
+        // a plain column: the reference fails with an internal error on a lambda that reads an aggregate of the query
+        final SqlExpr number = random.nextBoolean()
+                ? column(scope, s -> s.isNumber() && s.ref().indexOf('(') < 0)
+                : null;
+        final SqlExpr scalar = number == null ? SqlDialects.number((long) random.between(-3, 4)) : number;
+        final SqlExpr result = roll == 4 ? SqlDialects.arrayArithmetic(operator, x, scalar, random.nextBoolean())
+                : SqlDialects.arrayArithmetic(operator, x);
+        // a divisor with any fraction can be near zero
+        final boolean unbounded = operator == '/'
+                && (scalar.bits() == SqlExpr.ANY_BITS || x.bits() == SqlExpr.ANY_BITS);
+        return result.bound() > WHOLE_LIMIT || unbounded ? x : result;
+    }
+
+    /// A scalar read out of the array `x`, at an index `scope` may give.
+    SqlExpr arrayRead(final SqlExpr x, final List<SqlExpr> scope) {
+        final boolean folds = x.bits() != SqlExpr.ANY_BITS;
+        return switch (random.nextInt(10)) {
+            case 0, 1 -> SqlDialects.element(x, SqlDialects.number((long) random.between(-1, SqlTables.ELEMENTS + 1)));
+            case 2 -> {
+                final SqlExpr index = column(scope, i -> i.type() == CdbType.LONG);
+                yield SqlDialects.element(x, index == null ? SqlDialects.number(1L) : index);
+            }
+            case 3 -> SqlDialects.arrayLength(x, random.nextBoolean());
+            case 4 -> SqlDialects.arrayBest(x, random.nextBoolean());
+            case 5 -> SqlDialects.position(x, SqlDialects.number((long) random.between(-1, 3)));
+            case 6 -> folds ? SqlDialects.arraySum(x) : SqlDialects.arrayLength(x, true);
+            case 7 -> folds ? SqlDialects.arrayAverage(x) : SqlDialects.arrayLength(x, false);
+            case 8 -> folds ? SqlDialects.dotProduct(x) : SqlDialects.arrayBest(x, true);
+            // beyond these the engines write a number in different forms
+            default -> folds && x.bits() <= SqlTables.DOUBLE_BITS && x.bound() < SqlTables.LONG_BOUND
+                    ? SqlDialects.arrayText(x) : SqlDialects.arrayBest(x, false);
+        };
+    }
+
     /// A column of `scope` that passes `test`, or null when none does.
     SqlExpr column(final List<SqlExpr> scope, final Predicate<SqlExpr> test) {
         final List<SqlExpr> matching = scope.stream().filter(test).toList();
@@ -52,6 +103,7 @@ final class SqlExpressions {
                 yield SqlDialects.time(SqlTables.instant(micros) + "::TIMESTAMP", micros + "::BIGINT");
             }
             case UUID -> SqlDialects.uuid(SqlTables.uuid(random), true);
+            case DOUBLE_ARRAY, LONG_ARRAY -> SqlDialects.array(x.type(), SqlTables.array(random, x.type()));
             default -> {
                 final String quoted = SqlTables.quoted(TEXTS.get(random.nextInt(TEXTS.size())));
                 yield SqlDialects.text(quoted, quoted);
@@ -95,7 +147,7 @@ final class SqlExpressions {
             return read == null ? SqlDialects.compare("=", SqlDialects.number(1L), SqlDialects.number(1L))
                     : testOf(read, scope);
         }
-        return testOf(x, scope);
+        return testOf(x.type().isArray() && random.nextBoolean() ? arrayRead(x, scope) : x, scope);
     }
 
     /// A test of `x` against constants, or against another value of `scope`.
@@ -114,6 +166,10 @@ final class SqlExpressions {
                         negated ? "false" : "true"));
                 default -> x;
             };
+        }
+        if (x.type().isArray()) {
+            final SqlExpr other = random.nextBoolean() ? column(scope, x::pairsWith) : null;
+            return SqlDialects.compare(negated ? "<>" : "=", x, other == null ? constant(x) : other);
         }
         final int roll = random.nextInt(100);
         if (roll < 15) {
@@ -159,6 +215,7 @@ final class SqlExpressions {
             case SYMBOL, VARCHAR -> text(x, scope);
             case TIMESTAMP -> time(x, scope);
             case UUID -> SqlDialects.toText(x);
+            case DOUBLE_ARRAY, LONG_ARRAY -> array(x, scope);
             default -> test(scope, 0);
         };
     }

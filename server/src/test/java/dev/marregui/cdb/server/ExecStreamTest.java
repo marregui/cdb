@@ -250,6 +250,16 @@ class ExecStreamTest {
         }
 
         @Override
+        public double[] getDoubleArray(final int row, final int column) {
+            return rows.getDoubleArray(row, column);
+        }
+
+        @Override
+        public long[] getLongArray(final int row, final int column) {
+            return rows.getLongArray(row, column);
+        }
+
+        @Override
         public String getText(final int row, final int column) {
             if (row == failAt && error) {
                 throw new AssertionError("fail row [row=" + row + ']');

@@ -3,12 +3,14 @@ package dev.marregui.cdb.internal.store.wal;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.jetbrains.annotations.TestOnly;
 
+import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.json.Json;
@@ -21,15 +23,16 @@ import dev.marregui.cdb.internal.store.schema.ColumnDef;
  * thread, written by the applier), tagged with its table and counted in bytes, and is given back by {@link #close},
  * which first points every column at a one-byte segment of a closed arena, so a read or write after the close throws
  * ({@link IllegalStateException}, or {@link IndexOutOfBoundsException} for an offset past that byte) rather than reach
- * bytes given back, which the epoch hands to its next block. Fixed-width columns are one segment each; a text column
- * (SYMBOL, VARCHAR, JSON) holds the UTF-8 bytes of its values in one segment that grows by doubling, the outgrown one
- * given back, and per row their start, their byte length ({@code -1} for NULL) and their UTF-16 length. Not safe for
- * concurrent use: one thread uses a block at a time, and none while another closes it.
+ * bytes given back, which the epoch hands to its next block. Fixed-width columns are one segment each; a column whose
+ * values vary in length (SYMBOL, VARCHAR, JSON and the array types) holds their bytes, UTF-8 or little-endian elements,
+ * in one segment that grows by doubling, the outgrown one given back, and per row their start and byte length
+ * ({@code -1} for NULL), and for text their UTF-16 length. Not safe for concurrent use: one thread uses a block at a
+ * time, and none while another closes it.
  * <p>
- * A segment the epoch reuses is not zeroed: a row not yet set reads NULL in a text column, and in a fixed-width column
- * whatever bytes the segment's last block left, so its writer sets every column of each row before a read of it. The
- * readers read rows below {@link #size}, all set; a resize copies the row at the size too, the one being written, and
- * a text row's start, UTF-16 length and bytes are read only once its length is set.
+ * A segment the epoch reuses is not zeroed: a row not yet set reads NULL in a variable-length column, and in a
+ * fixed-width column whatever bytes the segment's last block left, so its writer sets every column of each row before
+ * a read of it. The readers read rows below {@link #size}, all set; a resize copies the row at the size too, the one
+ * being written, and a variable-length row's start, UTF-16 length and bytes are read only once its length is set.
  */
 public final class RowBlock implements AutoCloseable {
 
@@ -38,8 +41,14 @@ public final class RowBlock implements AutoCloseable {
     // a segment whose arena is closed: every access throws IllegalStateException, as the block's own arena's did
     private static final MemorySegment CLOSED = closedSegment();
     private static final int NULL_LENGTH = -1;
-    // the first text segment of a column, per row of capacity; grown by doubling from there
-    private static final long TEXT_BYTES_PER_ROW = 8L;
+    // the first segment of a variable-length column, per row of capacity; grown by doubling from there
+    private static final long VALUE_BYTES_PER_ROW = 8L;
+    // the most elements whose bytes fit the byte array of a vector: every JVM allocates Integer.MAX_VALUE - 8 bytes
+    private static final int MAX_ELEMENTS = (Integer.MAX_VALUE - 8) / Long.BYTES;
+    private static final ValueLayout.OfDouble DOUBLE_LE =
+            ValueLayout.JAVA_DOUBLE_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
+    private static final ValueLayout.OfLong LONG_LE =
+            ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
 
     public final CdbType[] types;
     /**
@@ -48,13 +57,13 @@ public final class RowBlock implements AutoCloseable {
     public int size;
     private final String tag;
     private final BlockArenas.Epoch epoch;
-    // per column: the values of a fixed-width column, the UTF-8 bytes of a text column
+    // per column: the values of a fixed-width column, the bytes of the values of a variable-length one
     private final MemorySegment[] values;
-    // per text column, per row: start in values (long), UTF-8 length (int), UTF-16 length (int)
+    // per variable-length column, per row: start in values (long), byte length (int); of text, UTF-16 length (int)
     private final MemorySegment[] starts;
     private final MemorySegment[] lengths;
     private final MemorySegment[] chars;
-    // per text column: the bytes of values used
+    // per variable-length column: the bytes of values used
     private final long[] used;
     // the writer's scanner for setJson, made at its first JSON value
     private Json json;
@@ -89,13 +98,10 @@ public final class RowBlock implements AutoCloseable {
                     case UUID -> values[c] = allocate((long) capacity * Uuids.BYTES, Long.BYTES);
                     case BOOLEAN -> values[c] = allocate(capacity, 1L);
                     case SYMBOL, VARCHAR, JSON -> {
-                        values[c] = allocate(capacity * TEXT_BYTES_PER_ROW, 1L);
-                        starts[c] = allocate((long) capacity * Long.BYTES, Long.BYTES);
-                        lengths[c] = allocate((long) capacity * Integer.BYTES, Integer.BYTES);
+                        allocateVariable(c, capacity);
                         chars[c] = allocate((long) capacity * Integer.BYTES, Integer.BYTES);
-                        // every row NULL until set, as a fresh String[] was: a length of -1 is all one bits
-                        lengths[c].fill((byte) -1);
                     }
+                    case DOUBLE_ARRAY, LONG_ARRAY -> allocateVariable(c, capacity);
                 }
             }
         } catch (final RuntimeException | Error e) {
@@ -169,9 +175,22 @@ public final class RowBlock implements AutoCloseable {
         return new String(utf8, StandardCharsets.UTF_8);
     }
 
-    /** The UTF-8 byte length of text value {@code row} of {@code column}, {@code -1} when NULL. */
-    public int textLength(final int column, final int row) {
+    /** True for a column whose values vary in length: text, SYMBOL included, or arrays. */
+    public boolean isVariable(final int column) {
+        return lengths[column] != null;
+    }
+
+    /** The byte length of value {@code row} of the variable-length {@code column}, {@code -1} when NULL. */
+    public int valueLength(final int column, final int row) {
         return lengths[column].getAtIndex(ValueLayout.JAVA_INT, row);
+    }
+
+    /**
+     * The most bytes value {@code row} of the variable-length {@code column} takes in a file, 0 for NULL: an array's
+     * own; for text 3 per UTF-16 char, the most one encodes to.
+     */
+    public long valueBytesAtMost(final int column, final int row) {
+        return chars[column] == null ? Math.max(0, valueLength(column, row)) : 3L * textChars(column, row);
     }
 
     /** The UTF-16 length of text value {@code row} of {@code column}, as {@link String#length()}; 0 when set NULL. */
@@ -179,18 +198,19 @@ public final class RowBlock implements AutoCloseable {
         return chars[column].getAtIndex(ValueLayout.JAVA_INT, row);
     }
 
-    /** Copies the UTF-8 bytes of text value {@code row} of {@code column}, not NULL, to {@code dst} at {@code at}. */
-    public void copyText(final int column, final int row, final byte[] dst, final int at) {
+    /** Copies the bytes of value {@code row} of the variable-length {@code column}, not NULL, to {@code dst}. */
+    public void copyValue(final int column, final int row, final byte[] dst, final int at) {
         final int length = lengths[column].getAtIndex(ValueLayout.JAVA_INT, row);
         final long start = starts[column].getAtIndex(ValueLayout.JAVA_LONG, row);
         MemorySegment.copy(values[column], ValueLayout.JAVA_BYTE, start, dst, at, length);
     }
 
     /**
-     * Copies the UTF-8 bytes {@code [from, from + n)} of text value {@code row} of {@code column}, not NULL, to
-     * {@code dst} at {@code at}.
+     * Copies the bytes {@code [from, from + n)} of value {@code row} of the variable-length {@code column}, not NULL,
+     * to {@code dst} at {@code at}.
      */
-    public void copyText(final int column, final int row, final int from, final byte[] dst, final int at, final int n) {
+    public void copyValue(final int column, final int row, final int from, final byte[] dst, final int at,
+            final int n) {
         final long start = starts[column].getAtIndex(ValueLayout.JAVA_LONG, row);
         MemorySegment.copy(values[column], ValueLayout.JAVA_BYTE, start + from, dst, at, n);
     }
@@ -274,11 +294,76 @@ public final class RowBlock implements AutoCloseable {
     }
 
     private void setUtf8(final int column, final int row, final byte[] utf8, final int chars) {
-        final long start = reserveText(column, utf8.length);
-        MemorySegment.copy(utf8, 0, values[column], ValueLayout.JAVA_BYTE, start, utf8.length);
-        starts[column].setAtIndex(ValueLayout.JAVA_LONG, row, start);
-        lengths[column].setAtIndex(ValueLayout.JAVA_INT, row, utf8.length);
+        setBytes(column, row, utf8);
         this.chars[column].setAtIndex(ValueLayout.JAVA_INT, row, chars);
+    }
+
+    // value row of the variable-length column, not NULL, from its bytes
+    private void setBytes(final int column, final int row, final byte[] value) {
+        final long start = reserve(column, row, value.length);
+        MemorySegment.copy(value, 0, values[column], ValueLayout.JAVA_BYTE, start, value.length);
+    }
+
+    /** Sets an array from its elements as 8 little-endian bytes each; null for NULL. */
+    public void setArray(final int column, final int row, final byte[] elements) {
+        if (elements == null) {
+            lengths[column].setAtIndex(ValueLayout.JAVA_INT, row, NULL_LENGTH);
+        } else {
+            setBytes(column, row, elements);
+        }
+    }
+
+    /** Sets a DOUBLE_ARRAY column's value to a copy of {@code value}, null for NULL. */
+    public void setDoubleArray(final int column, final int row, final double[] value) {
+        if (value == null) {
+            setArray(column, row, null);
+            return;
+        }
+        final long start = reserve(column, row, arrayBytes(value.length));
+        MemorySegment.copy(value, 0, values[column], DOUBLE_LE, start, value.length);
+    }
+
+    /** Sets a LONG_ARRAY column's value to a copy of {@code value}, null for NULL. */
+    public void setLongArray(final int column, final int row, final long[] value) {
+        if (value == null) {
+            setArray(column, row, null);
+            return;
+        }
+        final long start = reserve(column, row, arrayBytes(value.length));
+        MemorySegment.copy(value, 0, values[column], LONG_LE, start, value.length);
+    }
+
+    /** The elements of array {@code row} of a DOUBLE_ARRAY column, null when NULL. */
+    public double[] doubleArrayAt(final int column, final int row) {
+        final int length = valueLength(column, row);
+        if (length == NULL_LENGTH) {
+            return null;
+        }
+        final double[] value = new double[length / Double.BYTES];
+        MemorySegment.copy(values[column], DOUBLE_LE, starts[column].getAtIndex(ValueLayout.JAVA_LONG, row), value, 0,
+                value.length);
+        return value;
+    }
+
+    /** The elements of array {@code row} of a LONG_ARRAY column, null when NULL. */
+    public long[] longArrayAt(final int column, final int row) {
+        final int length = valueLength(column, row);
+        if (length == NULL_LENGTH) {
+            return null;
+        }
+        final long[] value = new long[length / Long.BYTES];
+        MemorySegment.copy(values[column], LONG_LE, starts[column].getAtIndex(ValueLayout.JAVA_LONG, row), value, 0,
+                value.length);
+        return value;
+    }
+
+    /** The bytes {@code elements} elements take; refused past the most one value holds. */
+    static int arrayBytes(final int elements) {
+        if (elements > MAX_ELEMENTS) {
+            throw new CdbException("refuse array over 2 GB [elements=" + elements + ", limit=" + MAX_ELEMENTS + ']',
+                    -1);
+        }
+        return elements * Long.BYTES;
     }
 
     /** Copies row {@code from} of {@code source}, of the same columns, to row {@code to} of this block. */
@@ -304,9 +389,9 @@ public final class RowBlock implements AutoCloseable {
                 case UUID -> MemorySegment.copy(source.values[c], (long) from * Uuids.BYTES,
                         values[c], (long) to * Uuids.BYTES, (long) n * Uuids.BYTES);
                 case BOOLEAN -> MemorySegment.copy(source.values[c], from, values[c], to, n);
-                case SYMBOL, VARCHAR, JSON -> {
+                case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> {
                     for (int i = 0; i < n; i++) {
-                        copyTextRow(source, c, from + i, to + i);
+                        copyValueRow(source, c, from + i, to + i);
                     }
                 }
             }
@@ -332,23 +417,35 @@ public final class RowBlock implements AutoCloseable {
         LIVE_BYTES.addAndGet(-freed);
     }
 
-    private void copyTextRow(final RowBlock source, final int c, final int from, final int to) {
-        final int length = source.lengths[c].getAtIndex(ValueLayout.JAVA_INT, from);
-        if (length == NULL_LENGTH) {
-            lengths[c].setAtIndex(ValueLayout.JAVA_INT, to, NULL_LENGTH);
-            chars[c].setAtIndex(ValueLayout.JAVA_INT, to, 0);
-            return;
-        }
-        final long start = reserveText(c, length);
-        MemorySegment.copy(source.values[c], source.starts[c].getAtIndex(ValueLayout.JAVA_LONG, from), values[c],
-                start, length);
-        starts[c].setAtIndex(ValueLayout.JAVA_LONG, to, start);
-        lengths[c].setAtIndex(ValueLayout.JAVA_INT, to, length);
-        chars[c].setAtIndex(ValueLayout.JAVA_INT, to, source.chars[c].getAtIndex(ValueLayout.JAVA_INT, from));
+    // the segments of variable-length column c, every row NULL until set: a length of -1 is all one bits
+    private void allocateVariable(final int c, final int capacity) {
+        values[c] = allocate(capacity * VALUE_BYTES_PER_ROW, 1L);
+        starts[c] = allocate((long) capacity * Long.BYTES, Long.BYTES);
+        lengths[c] = allocate((long) capacity * Integer.BYTES, Integer.BYTES);
+        lengths[c].fill((byte) -1);
     }
 
-    // the start of length free bytes in text column c's segment, grown by doubling when they do not fit
-    private long reserveText(final int c, final int length) {
+    private void copyValueRow(final RowBlock source, final int c, final int from, final int to) {
+        final int length = source.lengths[c].getAtIndex(ValueLayout.JAVA_INT, from);
+        final boolean isText = chars[c] != null;
+        if (length == NULL_LENGTH) {
+            lengths[c].setAtIndex(ValueLayout.JAVA_INT, to, NULL_LENGTH);
+            if (isText) {
+                chars[c].setAtIndex(ValueLayout.JAVA_INT, to, 0);
+            }
+            return;
+        }
+        final long start = reserve(c, to, length);
+        MemorySegment.copy(source.values[c], source.starts[c].getAtIndex(ValueLayout.JAVA_LONG, from), values[c],
+                start, length);
+        if (isText) {
+            chars[c].setAtIndex(ValueLayout.JAVA_INT, to, source.chars[c].getAtIndex(ValueLayout.JAVA_INT, from));
+        }
+    }
+
+    // makes value row of variable-length column c one of length bytes, free ones in its segment, which grows by
+    // doubling when they do not fit; returns their start, for the caller to write
+    private long reserve(final int c, final int row, final int length) {
         if (closed) {
             // the columns are detached, but a grow would take memory from an epoch the block left
             throw new IllegalStateException("refuse a write to a closed row block [tag=" + tag + ']');
@@ -367,6 +464,8 @@ public final class RowBlock implements AutoCloseable {
             LIVE_BYTES.addAndGet(-old.byteSize());
         }
         used[c] = need;
+        starts[c].setAtIndex(ValueLayout.JAVA_LONG, row, start);
+        lengths[c].setAtIndex(ValueLayout.JAVA_INT, row, length);
         return start;
     }
 

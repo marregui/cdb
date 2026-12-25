@@ -90,6 +90,7 @@ public interface PartitionReader {
                     dst.setText(at + i, values[i]);
                 }
             }
+            case DOUBLE_ARRAY, LONG_ARRAY -> throw new UnsupportedOperationException("array columns are unsupported");
         }
     }
 

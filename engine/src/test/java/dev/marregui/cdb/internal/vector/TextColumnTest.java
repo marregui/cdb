@@ -197,7 +197,7 @@ class TextColumnTest {
     void bytesAreCopiedOnSet() {
         final byte[] source = "héllo".getBytes(StandardCharsets.UTF_8);
         final TextColumn column = new TextColumn(1, false);
-        column.setText(0, MemorySegment.ofArray(source), 0, source.length);
+        column.setBytes(0, MemorySegment.ofArray(source), 0, source.length);
         source[0] = 'j';
 
         assertThat(column.textAt(0)).isEqualTo("héllo");
@@ -404,7 +404,7 @@ class TextColumnTest {
                     final int pad = random.nextInt(4);
                     final byte[] padded = new byte[pad + utf8.length + pad];
                     System.arraycopy(utf8, 0, padded, pad, utf8.length);
-                    column.setText(slot, MemorySegment.ofArray(padded), pad, utf8.length);
+                    column.setBytes(slot, MemorySegment.ofArray(padded), pad, utf8.length);
                 }
             }
             case 2 -> column.setSymbol(slot, first, first.key(value));

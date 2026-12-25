@@ -6,6 +6,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 
+import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 
@@ -29,6 +30,15 @@ class RowBlockTest {
     private static final int B = 3;
     private static final int S = 4;
     private static final int V = 5;
+
+    /// The longest array takes 2 GiB less 8 bytes, the most whole elements a Java byte array holds; an array of one
+    /// element more is refused with its length and the limit. The sizes are computed, no such array is made.
+    @Test
+    void anArrayPastTheLongestIsRefused() {
+        assertThat(RowBlock.arrayBytes(268_435_454)).isEqualTo(268_435_454 * 8);
+        assertThatThrownBy(() -> RowBlock.arrayBytes(268_435_455)).isInstanceOf(CdbException.class)
+                .hasMessageContaining("elements=268435455, limit=268435454");
+    }
 
     /// Every type reads back the value set, NULL sentinels and NaN bits included; a text row never set reads NULL.
     @Test
@@ -55,9 +65,9 @@ class RowBlockTest {
             assertThat(block.getBoolean(B, 1)).isFalse();
             assertThat(block.textAt(S, 0)).isEqualTo("sensor-1");
             assertThat(block.textAt(S, 1)).isNull();
-            assertThat(block.textLength(S, 1)).isEqualTo(-1);
+            assertThat(block.valueLength(S, 1)).isEqualTo(-1);
             assertThat(block.textAt(V, 0)).isEmpty();
-            assertThat(block.textLength(V, 0)).isZero();
+            assertThat(block.valueLength(V, 0)).isZero();
             assertThat(block.textAt(V, 1)).isEqualTo("plain");
             assertThat(block.textAt(V, 3)).isNull();
         }
@@ -77,7 +87,7 @@ class RowBlockTest {
             for (int r = 0; r < values.length; r++) {
                 assertThat(block.textAt(V, r)).isEqualTo(values[r]);
                 assertThat(block.textChars(V, r)).isEqualTo(values[r].length());
-                assertThat(block.textLength(V, r)).isEqualTo(values[r].getBytes(StandardCharsets.UTF_8).length);
+                assertThat(block.valueLength(V, r)).isEqualTo(values[r].getBytes(StandardCharsets.UTF_8).length);
             }
             assertThat(block.textEquals(V, 1, values.length)).isTrue();
             assertThat(block.textHash(V, 1)).isEqualTo(block.textHash(V, values.length));

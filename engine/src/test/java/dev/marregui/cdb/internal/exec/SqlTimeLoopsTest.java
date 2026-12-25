@@ -98,8 +98,9 @@ class SqlTimeLoopsTest {
                 winners.addAll(latest.values());
                 final List<List<Object>> expected = kept.stream().filter(winners::contains)
                         .sorted(Comparator.comparingLong(row -> (Long) row.getFirst())).toList();
-                check(tables, "SELECT ts, s, v, l, d, b, j, u FROM " + table.name() + " WHERE ts IS NOT NULL"
-                        + (above == null ? "" : " AND l > " + above) + " LATEST ON ts PARTITION BY " + names(keys),
+                check(tables, "SELECT ts, s, v, l, d, b, j, u, da::VARCHAR, la::VARCHAR FROM " + table.name()
+                        + " WHERE ts IS NOT NULL" + (above == null ? "" : " AND l > " + above)
+                        + " LATEST ON ts PARTITION BY " + names(keys),
                         expected);
             }
         }

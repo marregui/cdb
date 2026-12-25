@@ -322,6 +322,93 @@ class ReadParquetTest {
         assertThat(cdb.run(lookup).getLong(0, 0)).isEqualTo(rows - 1L);
     }
 
+    /// The shapes other programs write a list of numbers in, its element in a group of its own or repeated itself,
+    /// come back as arrays: an absent list NULL, an empty one empty, an absent element NULL, over several row groups.
+    @ParameterizedTest
+    @ValueSource(strings = {"PARQUET_1_0", "PARQUET_2_0"})
+    void listsOfAnotherProgramAreRead(final WriterVersion version) throws IOException {
+        final int rows = 20_000;
+        FileFixture.parquet(files.resolve("lists.parquet"), """
+                message t {
+                  required int64 n;
+                  optional group d (LIST) { repeated group list { optional double element; } }
+                  required group l (LIST) { repeated group array { required int64 item; } }
+                  optional group r (LIST) { repeated int64 element; }
+                }
+                """, CompressionCodecName.SNAPPY, version, 16L << 10, rows, (group, i) -> {
+                    group.append("n", (long) i);
+                    if (i % 5 != 0) {
+                        final Group list = group.addGroup("d");
+                        for (int k = 0; k < i % 4; k++) {
+                            final Group entry = list.addGroup("list");
+                            if (k != 1) {
+                                entry.append("element", i + k / 2.0);
+                            }
+                        }
+                    }
+                    final Group longs = group.addGroup("l");
+                    for (int k = 0; k < i % 3; k++) {
+                        longs.addGroup("array").append("item", (long) i * k);
+                    }
+                    if (i % 7 != 0) {
+                        group.addGroup("r").append("element", (long) i);
+                    }
+                });
+        final CdbResult read = cdb.run("SELECT d, l, r FROM read_parquet('lists.parquet')");
+        assertThat(read.rowCount()).isEqualTo(rows);
+        assertThat(List.of(read.type(0), read.type(1), read.type(2)))
+                .containsExactly(CdbType.DOUBLE_ARRAY, CdbType.LONG_ARRAY, CdbType.LONG_ARRAY);
+        for (int i = 0; i < rows; i++) {
+            final double[] d = new double[i % 4];
+            for (int k = 0; k < d.length; k++) {
+                d[k] = k == 1 ? Double.NaN : i + k / 2.0;
+            }
+            final long[] l = new long[i % 3];
+            for (int k = 0; k < l.length; k++) {
+                l[k] = (long) i * k;
+            }
+            assertThat(read.getDoubleArray(i, 0)).as("row %d", i).isEqualTo(i % 5 == 0 ? null : d);
+            assertThat(read.getLongArray(i, 1)).as("row %d", i).isEqualTo(l);
+            assertThat(read.getLongArray(i, 2)).as("row %d", i).isEqualTo(i % 7 == 0 ? null : new long[]{i});
+        }
+        // the lists of rows a filter passes over are passed whole
+        final CdbResult one = cdb.run("SELECT d FROM read_parquet('lists.parquet') WHERE n = 19999");
+        assertThat(one.rowCount()).isEqualTo(1);
+        assertThat(one.getDoubleArray(0, 0)).containsExactly(19_999.0, Double.NaN, 20_000.0);
+    }
+
+    /// An entry count that a list column's footer states wrong is refused: too few for the rows of its row group, or
+    /// fewer than its pages hold.
+    @ParameterizedTest
+    @ValueSource(longs = {2L, 5L})
+    void aFalseCountOfListEntriesIsRefused(final long claimed) throws IOException {
+        final Path file = files.resolve("short.parquet");
+        FileFixture.parquet(file, "message t { required group l (LIST) { repeated int64 element; } }", 3,
+                (group, i) -> group.addGroup("l").append("element", (long) i).append("element", (long) i));
+        assertThat(cdb.run("SELECT l FROM read_parquet('short.parquet')").rowCount()).isEqualTo(3);
+        changeFooter(file, footer -> footer.getRow_groups().getFirst().getColumns().getFirst().getMeta_data()
+                .setNum_values(claimed));
+        assertThatThrownBy(() -> cdb.run("SELECT l FROM read_parquet('short.parquet')"))
+                .isInstanceOf(CdbException.class).hasMessageContaining("file=short.parquet");
+    }
+
+    /// A list whose elements outgrow what a page may hold is refused as a text is, before the heap is.
+    @Test
+    void aListOverTheLimitIsRefused() throws IOException {
+        final int elements = Math.toIntExact(Runtime.getRuntime().maxMemory() / 64 + 1);
+        FileFixture.parquet(files.resolve("long.parquet"), "message t { required group l (LIST) {"
+                + " repeated int64 element; } }", CompressionCodecName.SNAPPY, WriterVersion.PARQUET_2_0, 1L << 20, 1,
+                (group, _) -> {
+                    final Group list = group.addGroup("l");
+                    for (int k = 0; k < elements; k++) {
+                        list.append("element", 1L);
+                    }
+                });
+        assertThatThrownBy(() -> cdb.run("SELECT l FROM read_parquet('long.parquet')"))
+                .isInstanceOf(CdbException.class).hasMessageContaining("over the limit")
+                .hasMessageContaining("file=long.parquet");
+    }
+
     /// A bound a file stores cut short is no UUID: its row group is read, not refused or left out.
     @Test
     void aUuidBoundCutShortKeepsItsRowGroup() throws IOException {

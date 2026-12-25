@@ -502,6 +502,7 @@ final class Listings {
             case SYMBOL, VARCHAR -> "character varying";
             case JSON -> "json";
             case UUID -> "uuid";
+            case DOUBLE_ARRAY, LONG_ARRAY -> "ARRAY";
         };
     }
 

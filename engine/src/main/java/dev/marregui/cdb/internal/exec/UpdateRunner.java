@@ -431,6 +431,8 @@ final class UpdateRunner {
             case DOUBLE -> writer.putDouble(column, v.type == CdbType.DOUBLE ? v.getDouble(row)
                     : (double) v.getLong(row));
             case BOOLEAN -> writer.putBoolean(column, v.getBoolean(row));
+            case DOUBLE_ARRAY -> writer.putDoubleArray(column, v.doubleArrayAt(row));
+            case LONG_ARRAY -> writer.putLongArray(column, v.longArrayAt(row));
             case SYMBOL, VARCHAR, JSON -> writer.putText(column, v.textAt(row));
             case UUID -> {
                 if (v.type == CdbType.UUID) {

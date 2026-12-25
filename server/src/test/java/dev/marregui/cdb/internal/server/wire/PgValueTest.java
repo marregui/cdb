@@ -9,6 +9,8 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Arrays;
+import java.util.Random;
 import java.util.SplittableRandom;
 
 import org.junit.jupiter.api.AfterEach;
@@ -16,11 +18,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbAppender;
+import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbResult;
+import dev.marregui.cdb.CdbType;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /// A DataRow's values written in place into the output buffer are the bytes `PgTypes.text` and `PgTypes.binary`
 /// make, for every cdb type in both formats, NULLs and the extremes included; the numbers and timestamps among them
@@ -33,6 +39,8 @@ class PgValueTest {
     private static final long T0 = Instant.parse("2026-11-14T10:00:00Z").toEpochMilli() * 1_000L;
     /// Enough random rows to meet each branch of each encoding many times; a second or two of appends.
     private static final int RANDOM_ROWS = 5_000;
+    private static final int RANDOM_ARRAYS = 40;
+    private static final int FLOAT8_ARRAY_OID = 1022;
     /// Enough random timestamps to cross every month, leap day and era boundary of the hand-written calendar.
     private static final int TIMESTAMPS = 200_000;
     private static final long MICROS_YEAR_0 = Instant.parse("0000-01-01T00:00:00Z").getEpochSecond() * 1_000_000L;
@@ -94,6 +102,69 @@ class PgValueTest {
                         .isEqualTo(expected(result, row, format));
             }
         }
+    }
+
+    /// Arrays of both types, NULL, empty, with NULL elements, the infinities and the edges of each type, then random
+    /// ones up to a thousand elements: in place, the bytes a second encoding makes.
+    @Test
+    void writesArraysAsTheArrayEncodingWrites() throws IOException {
+        final long seed = Long.getLong("cdb.pg.seed", System.nanoTime());
+        System.out.println("PgValueTest.writesArraysAsTheArrayEncodingWrites seed=" + seed);
+        final Random random = new Random(seed);
+        cdb.run("CREATE TABLE arrays (ts TIMESTAMP, d DOUBLE[], l LONG[]) TIMESTAMP(ts) PARTITION BY DAY");
+        try (CdbAppender appender = cdb.appender()) {
+            appender.table("arrays").doubleArrayColumn("d", new double[0]).at(T0);
+            appender.table("arrays").longArrayColumn("l", new long[0]).at(T0 + 1);
+            appender.table("arrays").doubleArrayColumn("d", new double[] {Double.NaN, Double.POSITIVE_INFINITY,
+                    Double.NEGATIVE_INFINITY, -0.0, Double.MIN_VALUE, Double.MAX_VALUE})
+                    .longArrayColumn("l", new long[] {Long.MIN_VALUE, Long.MIN_VALUE + 1, Long.MAX_VALUE, 0L})
+                    .at(T0 + 2);
+            for (int i = 0; i < RANDOM_ARRAYS; i++) {
+                appender.table("arrays")
+                        .doubleArrayColumn("d", (double[]) ArraySamples.of(random, CdbType.DOUBLE_ARRAY,
+                                random.nextInt(1_000)))
+                        .longArrayColumn("l", (long[]) ArraySamples.of(random, CdbType.LONG_ARRAY,
+                                random.nextInt(1_000)))
+                        .at(T0 + 3 + i);
+            }
+        }
+        final CdbResult result = cdb.run("SELECT d, l FROM arrays");
+        assertThat(result.rowCount()).isEqualTo(3 + RANDOM_ARRAYS);
+        for (int format = 0; format <= 1; format++) {
+            for (int row = 0; row < result.rowCount(); row++) {
+                assertThat(written(result, row, format)).as("seed=%d, row %d, format %d", seed, row, format)
+                        .isEqualTo(expected(result, row, format));
+            }
+        }
+        assertThat(new String(PgTypes.text(result, 2, 0), StandardCharsets.UTF_8))
+                .isEqualTo("{NULL,Infinity,-Infinity,-0.0,4.9E-324,1.7976931348623157E308}");
+    }
+
+    /// A binary array parameter is the text its cast reads; one of more dimensions, of another lower bound, of other
+    /// elements than its type's, and one cut at any byte is refused by name.
+    @Test
+    void readsBinaryArrayParameters() {
+        final byte[] array = binaryArray(1, PgTypes.FLOAT8, 1);
+        assertThat(PgTypes.literal(FLOAT8_ARRAY_OID, 1, array)).isEqualTo("('[1.5,null]'::DOUBLE[])");
+        assertThatThrownBy(() -> PgTypes.literal(FLOAT8_ARRAY_OID, 1, binaryArray(2, PgTypes.FLOAT8, 1)))
+                .isInstanceOf(CdbException.class)
+                .hasMessage("refuse array of more than one dimension [type=DOUBLE[]]");
+        assertThatThrownBy(() -> PgTypes.literal(FLOAT8_ARRAY_OID, 1, binaryArray(1, PgTypes.FLOAT8, 0)))
+                .isInstanceOf(CdbException.class)
+                .hasMessage("refuse array whose lower bound is not 1 [type=DOUBLE[], lowerBound=0]");
+        assertThatThrownBy(() -> PgTypes.literal(FLOAT8_ARRAY_OID, 1, binaryArray(1, PgTypes.FLOAT8, 2)))
+                .isInstanceOf(CdbException.class)
+                .hasMessage("refuse array whose lower bound is not 1 [type=DOUBLE[], lowerBound=2]");
+        assertThatThrownBy(() -> PgTypes.literal(FLOAT8_ARRAY_OID, 1, binaryArray(1, PgTypes.INT8, 1)))
+                .isInstanceOf(CdbException.class).hasMessage("refuse array of other elements than its type's "
+                        + "[type=DOUBLE[], elementOid=20, expected=701]");
+        for (int length = 0; length < array.length; length++) {
+            final byte[] cut = Arrays.copyOf(array, length);
+            assertThatThrownBy(() -> PgTypes.literal(FLOAT8_ARRAY_OID, 1, cut)).as("cut at %d", length)
+                    .isInstanceOf(CdbException.class).hasMessageStartingWith("invalid array parameter [type=DOUBLE[]");
+        }
+        assertThatThrownBy(() -> PgTypes.literal(FLOAT8_ARRAY_OID, 1, Arrays.copyOf(array, array.length + 1)))
+                .isInstanceOf(CdbException.class).hasMessageStartingWith("invalid array parameter [type=DOUBLE[]");
     }
 
     /// The text has nine fractional digits and the binary representation floors a negative value.
@@ -160,6 +231,12 @@ class PgValueTest {
     ) {
         appender.table("probe").symbol("host", host).longColumn("n", n).doubleColumn("x", x).booleanColumn("ok", ok)
                 .stringColumn("note", note).timestampColumn("at", at).at(T0 + i * 1_000_000L);
+    }
+
+    // two elements, 1.5 and NULL, behind a header that says what it is told to
+    private static byte[] binaryArray(final int dimensions, final int elementOid, final int lowerBound) {
+        return ByteBuffer.allocate(7 * Integer.BYTES + Double.BYTES).putInt(dimensions).putInt(1).putInt(elementOid)
+                .putInt(2).putInt(lowerBound).putInt(Long.BYTES).putDouble(1.5).putInt(-1).array();
     }
 
     private static void encode(final PgOutput out, final CdbResult result) throws IOException {

@@ -895,6 +895,18 @@ public final class Store implements AutoCloseable {
         }
     }
 
+    /**
+     * Adds a field of the JSON array {@code text}, valid JSON, to {@code appender}'s row: an array column takes its
+     * elements, any other column its text. An appender other than the store's gets the text.
+     */
+    public static void ingestJsonArray(final CdbAppender appender, final String column, final String text) {
+        if (appender instanceof final IlpAppender ilp) {
+            ilp.jsonArrayColumn(column, text);
+        } else {
+            appender.stringColumn(column, text);
+        }
+    }
+
     /** A line-protocol appender over this store (tables and columns created on first write). */
     public CdbAppender appender() {
         checkOpen();
@@ -1636,7 +1648,7 @@ public final class Store implements AutoCloseable {
                 }
                 for (final ColumnDef column : def.columns()) {
                     checkNativeColumnFile(path.resolve(column.name() + ".d"));
-                    if (column.type().isVarchar()) {
+                    if (column.type().isVariable()) {
                         checkNativeColumnFile(path.resolve(column.name() + ".i"));
                     }
                     try {
@@ -1917,6 +1929,8 @@ public final class Store implements AutoCloseable {
                     case BOOLEAN -> writer.putBoolean(c, rows.getBoolean(c, r));
                     case SYMBOL, VARCHAR, JSON -> writer.putText(c, rows.textAt(c, r));
                     case UUID -> writer.putUuid(c, rows.uuidHigh(c, r), rows.uuidLow(c, r));
+                    case DOUBLE_ARRAY -> writer.putDoubleArray(c, rows.doubleArrayAt(c, r));
+                    case LONG_ARRAY -> writer.putLongArray(c, rows.longArrayAt(c, r));
                 }
             }
             writer.endRow();
@@ -1925,9 +1939,9 @@ public final class Store implements AutoCloseable {
 
     /**
      * Cuts each column file of the partition folder {@code partition} to what its {@code rows} committed rows take
-     * (VARCHAR {@code .d}: to the end offset of the last committed row): a commit that failed or crashed before
-     * {@code _txn} left its rows past there. Runs before anything maps the files; a file shorter than its rows need
-     * is left for the mapping to refuse.
+     * (a variable-length {@code .d}: to the end offset of the last committed row): a commit that failed or crashed
+     * before {@code _txn} left its rows past there. Runs before anything maps the files; a file shorter than its rows
+     * need is left for the mapping to refuse.
      */
     private static void cutToCommitted(final Path partition, final TableDef def, final long rows) throws IOException {
         for (final ColumnDef column : def.columns()) {
@@ -1936,7 +1950,7 @@ public final class Store implements AutoCloseable {
             if (dataBytes < 0L) {
                 continue;
             }
-            if (column.type().isVarchar()) {
+            if (column.type().isVariable()) {
                 final Path index = partition.resolve(column.name() + ".i");
                 final long indexBytes = StoreFiles.sizeIfPresent(index);
                 final long committedBytes = TableFiles.fixedBytes(column.type(), rows);

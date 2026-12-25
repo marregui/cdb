@@ -78,7 +78,13 @@ final class JsonFns {
             int from = a == null ? 0 : in.utf8Start(i);
             int to = a == null ? 0 : from + in.utf8Length(i);
             if (a == null) {
-                a = Cast.asText(in, i, sink).getBytes(StandardCharsets.UTF_8);
+                if (in.type.isArray()) {
+                    sink.setLength(0);
+                    ArrayFns.append(sink, in, i, true);
+                    a = sink.toString().getBytes(StandardCharsets.UTF_8);
+                } else {
+                    a = Cast.asText(in, i, sink).getBytes(StandardCharsets.UTF_8);
+                }
                 to = a.length;
                 from = 0;
             }
@@ -283,6 +289,12 @@ final class JsonFns {
                 final byte[] utf8 = Uuids.text(in.uuidHigh(i), in.uuidLow(i)).getBytes(StandardCharsets.UTF_8);
                 value.setText(utf8, 0, utf8.length);
             }
+            case DOUBLE_ARRAY, LONG_ARRAY -> {
+                final StringBuilder document = new StringBuilder();
+                ArrayFns.append(document, in, i, true);
+                final byte[] utf8 = document.toString().getBytes(StandardCharsets.UTF_8);
+                value.read(json, utf8, 0, utf8.length);
+            }
             case TIMESTAMP, TIMESTAMP_NS -> throw new CdbException(
                     "cannot compare a timestamp with JSON [type=" + in.type + ']', -1);
         }
@@ -422,6 +434,7 @@ final class JsonFns {
                 document.append('"');
             }
             case JSON, LONG, DOUBLE, BOOLEAN -> Cast.appendText(document, input, row);
+            case DOUBLE_ARRAY, LONG_ARRAY -> ArrayFns.append(document, input, row, true);
         }
     }
 

@@ -701,23 +701,14 @@ public final class Wal {
         }
         final int n = rows.size;
         final byte[] meta = def == null ? null : TableFiles.encodeMeta(def).getBytes(StandardCharsets.UTF_8);
-        final byte[][][] texts = new byte[columns][][];
         long length = MIN_BODY + (meta == null ? 0L : Integer.BYTES + (long) meta.length);
         for (int c = 0; c < columns; c++) {
-            final CdbType type = rows.types[c];
-            if (type.isText()) {
-                final byte[][] utf8 = new byte[n][];
+            if (rows.isVariable(c)) {
                 for (int r = 0; r < n; r++) {
-                    final String value = rows.textAt(c, r);
-                    if (value != null) {
-                        utf8[r] = value.getBytes(StandardCharsets.UTF_8);
-                        length += utf8[r].length;
-                    }
+                    length += Integer.BYTES + Math.max(0, rows.valueLength(c, r));
                 }
-                texts[c] = utf8;
-                length += (long) Integer.BYTES * n;
             } else {
-                length += (long) TableFiles.width(type) * n;
+                length += (long) TableFiles.width(rows.types[c]) * n;
             }
         }
         if (length > Integer.MAX_VALUE - FRAME) {
@@ -754,12 +745,13 @@ public final class Wal {
                         frame.put((byte) (rows.getBoolean(c, r) ? 1 : 0));
                     }
                 }
-                case SYMBOL, VARCHAR, JSON -> {
-                    for (final byte[] utf8 : texts[c]) {
-                        if (utf8 == null) {
-                            frame.putInt(-1);
-                        } else {
-                            frame.putInt(utf8.length).put(utf8);
+                case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> {
+                    for (int r = 0; r < n; r++) {
+                        final int bytes = rows.valueLength(c, r);
+                        frame.putInt(bytes);
+                        if (bytes > 0) {
+                            rows.copyValue(c, r, frame.array(), frame.position());
+                            frame.position(frame.position() + bytes);
                         }
                     }
                 }
@@ -777,7 +769,7 @@ public final class Wal {
         }
         TableDef logged = null;
         if ((flags & DEF) != 0) {
-            final int length = textLength(body, offset, txn);
+            final int length = valueLength(body, "text", offset, txn);
             if (length < 0) {
                 throw undecodable("definition of negative length", offset, txn, length);
             }
@@ -803,7 +795,7 @@ public final class Wal {
         long least = 0L;
         for (final ColumnDef column : inForce.columns()) {
             final CdbType type = column.type();
-            least += (type.isText() ? Integer.BYTES : TableFiles.width(type)) * n;
+            least += (type.isText() || type.isArray() ? Integer.BYTES : TableFiles.width(type)) * n;
         }
         if (n > Integer.MAX_VALUE || least > body.remaining()) {
             throw undecodable("rows past the record", offset, txn, n);
@@ -853,15 +845,19 @@ public final class Wal {
                 }
                 case SYMBOL, VARCHAR, JSON -> {
                     for (int r = 0; r < size; r++) {
-                        final int length = textLength(body, offset, txn);
-                        if (length < -1) {
-                            throw undecodable("text of negative length", offset, txn, length);
-                        }
-                        if (length >= 0) {
-                            final byte[] utf8 = new byte[length];
-                            body.get(utf8);
+                        final byte[] utf8 = value(body, "text", offset, txn);
+                        if (utf8 != null) {
                             rows.setText(c, r, new String(utf8, StandardCharsets.UTF_8));
                         }
+                    }
+                }
+                case DOUBLE_ARRAY, LONG_ARRAY -> {
+                    for (int r = 0; r < size; r++) {
+                        final byte[] elements = value(body, "array", offset, txn);
+                        if (elements != null && elements.length % Long.BYTES != 0) {
+                            throw undecodable("array of a broken element", offset, txn, elements.length);
+                        }
+                        rows.setArray(c, r, elements);
                     }
                 }
             }
@@ -871,14 +867,28 @@ public final class Wal {
         }
     }
 
-    /** A text's i32 length, checked against the bytes left in {@code body}; -1 for NULL. */
-    private int textLength(final ByteBuffer body, final long offset, final long txn) {
+    /** The bytes of a value, a {@code kind} in messages, its length before them; null for NULL. */
+    private byte[] value(final ByteBuffer body, final String kind, final long offset, final long txn) {
+        final int length = valueLength(body, kind, offset, txn);
+        if (length < -1) {
+            throw undecodable(kind + " of negative length", offset, txn, length);
+        }
+        if (length < 0) {
+            return null;
+        }
+        final byte[] bytes = new byte[length];
+        body.get(bytes);
+        return bytes;
+    }
+
+    /** A value's i32 length, checked against the bytes left in {@code body}; -1 for NULL. */
+    private int valueLength(final ByteBuffer body, final String kind, final long offset, final long txn) {
         if (body.remaining() < Integer.BYTES) {
-            throw undecodable("text length past the record", offset, txn, body.remaining());
+            throw undecodable(kind + " length past the record", offset, txn, body.remaining());
         }
         final int length = body.getInt();
         if (length > body.remaining()) {
-            throw undecodable("text past the record", offset, txn, length);
+            throw undecodable(kind + " past the record", offset, txn, length);
         }
         return length;
     }

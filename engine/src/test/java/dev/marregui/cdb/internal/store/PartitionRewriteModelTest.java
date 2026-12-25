@@ -14,6 +14,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.internal.store.partition.Retention;
@@ -55,7 +56,8 @@ class PartitionRewriteModelTest {
             new ColumnDef("flag", CdbType.BOOLEAN),
             new ColumnDef("j", CdbType.JSON),
             new ColumnDef("note", CdbType.VARCHAR),
-            new ColumnDef("u", CdbType.UUID));
+            new ColumnDef("u", CdbType.UUID),
+            new ColumnDef("a", CdbType.DOUBLE_ARRAY));
     private static final List<ColumnDef> LATE = List.of(
             new ColumnDef("lateL", CdbType.LONG),
             new ColumnDef("lateV", CdbType.VARCHAR),
@@ -63,7 +65,8 @@ class PartitionRewriteModelTest {
             new ColumnDef("lateB", CdbType.BOOLEAN),
             new ColumnDef("lateD", CdbType.DOUBLE),
             new ColumnDef("lateJ", CdbType.JSON),
-            new ColumnDef("lateU", CdbType.UUID));
+            new ColumnDef("lateU", CdbType.UUID),
+            new ColumnDef("lateA", CdbType.LONG_ARRAY));
     private static final String[] TEXTS = {"a", "b", "é", "", null, "ünï-€"};
     private static final String[] SYMBOLS = {"s0", "s1", "s2", null};
     private static final Double[] DOUBLES = {0.5, -1.0, 2.25, null};
@@ -123,6 +126,7 @@ class PartitionRewriteModelTest {
                     row[7] = (commit == GROUP_AT ? "first-" : "replaced-") + i;
                     // neither half alone tells the group's rows apart
                     row[8] = new UUID(i / 40, i % 40);
+                    row[9] = new double[] {i, commit};
                     late(random, row);
                     rows.add(row);
                 }
@@ -141,6 +145,7 @@ class PartitionRewriteModelTest {
             row[6] = JSONS[random.nextInt(JSONS.length)];
             row[7] = commit == HUGE_AT && i == 0 ? "N".repeat(HUGE_CHARS) + 'é' : note(random);
             row[8] = uuid(random);
+            row[9] = ArraySamples.next(random, CdbType.DOUBLE_ARRAY);
             late(random, row);
             rows.add(row);
         }
@@ -160,6 +165,7 @@ class PartitionRewriteModelTest {
         row[c + 4] = DOUBLES[random.nextInt(DOUBLES.length)];
         row[c + 5] = JSONS[random.nextInt(JSONS.length)];
         row[c + 6] = uuid(random);
+        row[c + 7] = ArraySamples.next(random, CdbType.LONG_ARRAY);
     }
 
     private static String note(final Random random) {
@@ -194,6 +200,7 @@ class PartitionRewriteModelTest {
                 case BOOLEAN -> w.putBoolean(c, (Boolean) row[c]);
                 case SYMBOL, VARCHAR, JSON -> w.putText(c, (String) row[c]);
                 case UUID -> UuidSamples.put(w, c, (UUID) row[c]);
+                case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.put(w, c, row[c]);
             }
         }
         w.endRow();
@@ -305,6 +312,8 @@ class PartitionRewriteModelTest {
                         line.append("null");
                     } else if (value instanceof final String text) {
                         line.append('"').append(text).append('"');
+                    } else if (types.get(c).isArray()) {
+                        line.append(ArraySamples.text(value));
                     } else {
                         line.append(value);
                     }

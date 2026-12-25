@@ -2,6 +2,7 @@ package dev.marregui.cdb.internal.agg;
 
 import java.util.Arrays;
 
+import dev.marregui.cdb.internal.expr.Folds;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /** {@code min} or {@code max} of LONG or TIMESTAMP; NULLs skipped. */
@@ -31,10 +32,7 @@ final class LongMinMaxAccumulator implements Accumulator {
     public void addRange(final int group, final Vector value, final int from, final int to) {
         long current = best[group];
         for (int i = from; i < to; i++) {
-            final long v = value.getLong(i);
-            if (v != Vector.NULL_LONG && (current == Vector.NULL_LONG || (max ? v > current : v < current))) {
-                current = v;
-            }
+            current = Folds.best(current, value.getLong(i), max);
         }
         best[group] = current;
     }
@@ -70,11 +68,6 @@ final class LongMinMaxAccumulator implements Accumulator {
     }
 
     private void accept(final int group, final long v) {
-        if (v != Vector.NULL_LONG) {
-            final long current = best[group];
-            if (current == Vector.NULL_LONG || (max ? v > current : v < current)) {
-                best[group] = v;
-            }
-        }
+        best[group] = Folds.best(best[group], v, max);
     }
 }

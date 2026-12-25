@@ -1,6 +1,7 @@
 package dev.marregui.cdb.server;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -91,6 +92,18 @@ public final class RecordingAppender implements CdbAppender {
     @Override
     public CdbAppender timestampNanosColumn(final String column, final long nanos) {
         pending.add("timestampNanos(" + column + '=' + nanos + ')');
+        return this;
+    }
+
+    @Override
+    public CdbAppender doubleArrayColumn(final String column, final double[] value) {
+        pending.add("doubleArray(" + column + '=' + Arrays.toString(value) + ')');
+        return this;
+    }
+
+    @Override
+    public CdbAppender longArrayColumn(final String column, final long[] value) {
+        pending.add("longArray(" + column + '=' + Arrays.toString(value) + ')');
         return this;
     }
 

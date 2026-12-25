@@ -448,8 +448,9 @@ final class PgSession {
         final Runnable ended = deadlines.start(cancel, deadlineMillis);
         final CdbResult result;
         try {
-            result = maxLagMillis == null ? cdb.run(sql, 0L, policy.maxRows(), cancel)
-                    : cdb.run(sql, policy.maxRows(), maxLagMillis, cancel);
+            result = ScopedValue.where(Parser.ARRAY_TEXT, PgTypes::arrayText)
+                    .call(() -> maxLagMillis == null ? cdb.run(sql, 0L, policy.maxRows(), cancel)
+                            : cdb.run(sql, policy.maxRows(), maxLagMillis, cancel));
         } catch (final CommitInDoubtException e) {
             throw new Refused(STATEMENT_COMPLETION_UNKNOWN, e.getMessage(), e);
         } catch (final CdbException e) {
@@ -591,7 +592,8 @@ final class PgSession {
         final long deadlineMillis = Limits.deadlineMillis(sql, policy.deadlineMillis());
         final Runnable ended = deadlines.start(cancel, deadlineMillis);
         try {
-            return ScopedValue.where(Store.READ_CANCEL, cancel).call(() -> cdb.describe(sql));
+            return ScopedValue.where(Store.READ_CANCEL, cancel).where(Parser.ARRAY_TEXT, PgTypes::arrayText)
+                    .call(() -> cdb.describe(sql));
         } catch (final CdbException e) {
             throw refusal(e, startNanos, deadlineMillis);
         } finally {

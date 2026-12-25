@@ -190,6 +190,18 @@ public final class CdbResult {
         return pages.get(p).columns[column].uuidLow(row - starts[p]);
     }
 
+    /** DOUBLE[]: a copy of the elements, NaN for a NULL one; null for a NULL array. */
+    public double[] getDoubleArray(final int row, final int column) {
+        final int p = pageOf(row);
+        return pages.get(p).columns[column].doubleArrayAt(row - starts[p]);
+    }
+
+    /** LONG[]: a copy of the elements, {@link Long#MIN_VALUE} for a NULL one; null for a NULL array. */
+    public long[] getLongArray(final int row, final int column) {
+        final int p = pageOf(row);
+        return pages.get(p).columns[column].longArrayAt(row - starts[p]);
+    }
+
     /** SYMBOL, VARCHAR and JSON; null for NULL. */
     public String getText(final int row, final int column) {
         final int p = pageOf(row);

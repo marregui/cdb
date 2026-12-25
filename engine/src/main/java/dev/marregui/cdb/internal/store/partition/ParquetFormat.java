@@ -39,6 +39,9 @@ public interface ParquetFormat {
     /** Sequential access in original row order. Consume through EOF before committing a reconstruction. */
     interface Rows extends AutoCloseable {
 
+        /** An array's elements, 8 little-endian bytes each; null for NULL. */
+        byte[] arrayValue(int column);
+
         boolean booleanValue(int column);
 
         @Override

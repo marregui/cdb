@@ -2,6 +2,7 @@ package dev.marregui.cdb.internal.parquet;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
@@ -21,10 +22,12 @@ import org.apache.parquet.format.PageHeader;
 import org.apache.parquet.format.Util;
 import org.apache.parquet.hadoop.ParquetFileReader;
 import org.apache.parquet.hadoop.metadata.BlockMetaData;
+import org.apache.parquet.hadoop.metadata.ColumnChunkMetaData;
 import org.apache.parquet.io.LocalInputFile;
 import org.apache.parquet.io.LocalOutputFile;
 import org.apache.parquet.io.OutputFile;
 import org.apache.parquet.io.PositionOutputStream;
+import org.apache.parquet.schema.GroupType;
 import org.apache.parquet.schema.LogicalTypeAnnotation;
 import org.apache.parquet.schema.MessageType;
 import org.apache.parquet.schema.PrimitiveType;
@@ -46,6 +49,7 @@ import dev.marregui.cdb.internal.store.partition.PartitionReader;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
+import dev.marregui.cdb.internal.vector.Vector;
 
 import static dev.marregui.cdb.internal.store.StoreRows.micros;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -166,6 +170,62 @@ class ParquetPartitionCodecTest {
             assertThat(new UUID(rows.uuidHigh(1), rows.uuidLow(1))).isEqualTo(value);
             assertThat(rows.next()).isTrue();
             assertThat(new UUID(rows.uuidHigh(1), rows.uuidLow(1))).isEqualTo(UuidSamples.NULL);
+            assertThat(rows.next()).isFalse();
+        }
+    }
+
+    /// An array is a LIST of optional numbers in the three levels the format asks for, the element NULL where cdb's is,
+    /// so NULL, an empty array and an array of one NULL stay apart.
+    @Test
+    void writesArraysAsLists(@TempDir final Path root) throws IOException {
+        final TableDef def = new TableDef("lists", List.of(new ColumnDef("ts", CdbType.TIMESTAMP),
+                new ColumnDef("d", CdbType.DOUBLE_ARRAY), new ColumnDef("l", CdbType.LONG_ARRAY)), 0, PartitionBy.DAY,
+                List.of(), 0L);
+        final Path file = root.resolve("data.parquet");
+        final double[][] doubles = {null, {}, {Double.NaN}, {1.5, Double.NaN, -0.0}};
+        final long[][] longs = {{}, {Long.MIN_VALUE, 7L}, null, {Long.MAX_VALUE}};
+        try (final Store store = Store.open(root.resolve("store"))) {
+            store.create(def, false);
+            // The timeout bounds fixture failures. Only this test owns the writer.
+            try (final TableWriter writer = store.writer(def.name(), 5_000L)) {
+                for (int i = 0; i < doubles.length; i++) {
+                    writer.newRow(DAY_MICROS + i);
+                    writer.putDoubleArray(1, doubles[i]);
+                    writer.putLongArray(2, longs[i]);
+                    writer.endRow();
+                }
+                writer.commit();
+            }
+            try (final TableReader reader = store.backupReader(def.name())) {
+                CODEC.write(file, def, reader.partitions().getFirst());
+            }
+        }
+        try (final ParquetFileReader reader = ParquetFileReader.open(new LocalInputFile(file),
+                ParquetReadOptions.builder().build())) {
+            final MessageType schema = reader.getFileMetaData().getSchema();
+            for (final String column : List.of("d", "l")) {
+                final GroupType list = schema.getType(column).asGroupType();
+                assertThat(list.getLogicalTypeAnnotation()).isEqualTo(LogicalTypeAnnotation.listType());
+                final PrimitiveType element = schema.getType(column, "list", "element").asPrimitiveType();
+                assertThat(element.getPrimitiveTypeName())
+                        .isEqualTo(column.equals("d") ? PrimitiveTypeName.DOUBLE : PrimitiveTypeName.INT64);
+            }
+            // a NULL array, an empty one and a NULL element are no element: 2 doubles are, in 6 entries, 2 longs in 5
+            final List<ColumnChunkMetaData> chunks = reader.getFooter().getBlocks().getFirst().getColumns();
+            assertThat(chunks.get(1).getStatistics().getNumNulls()).isEqualTo(4L);
+            assertThat(chunks.get(2).getStatistics().getNumNulls()).isEqualTo(3L);
+        }
+        final Vector values = Vector.of(CdbType.DOUBLE_ARRAY, 1);
+        final Vector numbers = Vector.of(CdbType.LONG_ARRAY, 1);
+        try (final ParquetFormat.Rows rows = CODEC.open(file, def, DAY_MICROS, doubles.length, DAY_MICROS,
+                DAY_MICROS + doubles.length - 1, ParquetPartition.Origin.IMPORTED)) {
+            for (int i = 0; i < doubles.length; i++) {
+                assertThat(rows.next()).isTrue();
+                store(values, rows.arrayValue(1));
+                store(numbers, rows.arrayValue(2));
+                assertThat(values.doubleArrayAt(0)).as("row %d", i).isEqualTo(doubles[i]);
+                assertThat(numbers.longArrayAt(0)).as("row %d", i).isEqualTo(longs[i]);
+            }
             assertThat(rows.next()).isFalse();
         }
     }
@@ -438,6 +498,15 @@ class ParquetPartitionCodecTest {
     private static String nextText(final Random random, final byte[] payload) {
         random.nextBytes(payload);
         return Base64.getEncoder().encodeToString(payload);
+    }
+
+    // the array column files keep as bytes, as value 0 of vector
+    private static void store(final Vector vector, final byte[] elements) {
+        if (elements == null) {
+            vector.setNull(0);
+        } else {
+            vector.setBytes(0, MemorySegment.ofArray(elements), 0L, elements.length);
+        }
     }
 
     private static void write(final Path file, final Path root, final int count) throws IOException {

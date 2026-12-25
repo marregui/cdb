@@ -6,8 +6,8 @@ import java.util.UUID;
  * Writes a row as a table name, its symbols and fields by name, and a timestamp.
  * A missing table or column is created (a new table has a designated timestamp
  * {@code timestamp}, partitioned by DAY; a symbol column SYMBOL, a string field VARCHAR, an integer LONG, a float
- * DOUBLE, a boolean BOOLEAN, a UUID UUID). A string field of a UUID column is read as a UUID, and the row refused when
- * it is none. The embedded writer creates a TIMESTAMP_NS designated column for
+ * DOUBLE, a boolean BOOLEAN, a UUID UUID, an array DOUBLE[] or LONG[]). A string field of a UUID column is read as a
+ * UUID, and the row refused when it is none. The embedded writer creates a TIMESTAMP_NS designated column for
  * {@link #atNanos(long)}. Rows are visible to readers after {@link #flush()}, which commits every table touched.
  * One appender per thread; not thread-safe.
  */
@@ -54,6 +54,22 @@ public interface CdbAppender extends AutoCloseable {
      */
     default CdbAppender uuidColumn(final String column, final long high, final long low) {
         return Uuids.isNull(high, low) ? this : stringColumn(column, Uuids.text(high, low));
+    }
+
+    /**
+     * Sets a DOUBLE[] column of the current row to a copy of {@code value}: null for a NULL array, which an empty one
+     * is not, and NaN for a NULL element. An appender without the type refuses it.
+     */
+    default CdbAppender doubleArrayColumn(final String column, final double[] value) {
+        throw new CdbException("refuse DOUBLE[] column, unsupported by this appender [column=" + column + ']', -1);
+    }
+
+    /**
+     * Sets a LONG[] column of the current row to a copy of {@code value}: null for a NULL array, which an empty one is
+     * not, and {@link Long#MIN_VALUE} for a NULL element. An appender without the type refuses it.
+     */
+    default CdbAppender longArrayColumn(final String column, final long[] value) {
+        throw new CdbException("refuse LONG[] column, unsupported by this appender [column=" + column + ']', -1);
     }
 
     /** Ends the current row at {@code micros}, its designated timestamp. */

@@ -168,6 +168,46 @@ class IlpParserTest {
         assertThat(e.offset()).isEqualTo(4);
     }
 
+    /// An array of numbers is a `DOUBLE[]`, of numbers with an `i` a `LONG[]`; one with no number in it is its text,
+    /// which a column of either type takes.
+    @Test
+    void parsesArrays() {
+        final RecordingAppender sink = new RecordingAppender();
+
+        IlpParser.parse("m d=[1.5,null,-2e3,1e999],l=[1i,null,-9223372036854775807i],b=t 1", sink, Precision.MICROS,
+                NOW_MICROS);
+
+        assertThat(sink.pending).containsExactly("table(m)", "doubleArray(d=[1.5, NaN, -2000.0, Infinity])",
+                "longArray(l=[1, " + Long.MIN_VALUE + ", -9223372036854775807])", "boolean(b=true)", "at(1)");
+    }
+
+    /// The NULLs before an array's first number are NULLs of the type that number gives it.
+    @Test
+    void parsesNullsBeforeTheFirstNumberOfAnArray() {
+        final RecordingAppender sink = new RecordingAppender();
+
+        IlpParser.parse("m d=[null,null,1.5],l=[null,null,1i] 1", sink, Precision.MICROS, NOW_MICROS);
+
+        assertThat(sink.pending).containsExactly("table(m)", "doubleArray(d=[NaN, NaN, 1.5])",
+                "longArray(l=[" + Long.MIN_VALUE + ", " + Long.MIN_VALUE + ", 1])", "at(1)");
+    }
+
+    /// Each malformed array, by its message and at the element that breaks it, or at its bracket when it never closes.
+    @Test
+    void refusesEachMalformedArrayAtItsOffset() {
+        assertRefusal("t f=[1.5,2i]", "refuse array of both integer and float elements", 9);
+        assertRefusal("t f=[2i,null,1.5]", "refuse array of both integer and float elements", 13);
+        assertRefusal("t f=[1.5, 2]", "refuse space in array", 9);
+        assertRefusal("t f=[1.5,x]", "could not parse field value", 9);
+        assertRefusal("t f=[1.5,1xi]", "could not parse integer array element", 9);
+        assertRefusal("t f=[1.5,]", "missing array element", 9);
+        assertRefusal("t f=[,1]", "missing array element", 5);
+        assertRefusal("t f=[[1]]", "refuse array of more than one dimension", 5);
+        assertRefusal("t f=[1.5", "unclosed array", 4);
+        assertRefusal("t f==\u0010", "refuse binary field value, write its text such as 1.5 or [1.5,2.5]", 4);
+        assertThat(offsetOf("t f=[1]x 1")).as("after array").isEqualTo(7);
+    }
+
     /// Every other malformed shape, each at the character that breaks it.
     @Test
     void refusesEachMalformedShapeAtItsOffset() {
@@ -222,6 +262,11 @@ class IlpParserTest {
     private static IlpException refusal(final String body) {
         return catchThrowableOfType(IlpException.class,
                 () -> IlpParser.parse(body, new RecordingAppender(), Precision.MICROS, NOW_MICROS));
+    }
+
+    private static void assertRefusal(final String line, final String message, final int offset) {
+        assertThat(offsetOf(line)).as(line).isEqualTo(offset);
+        assertThat(refusal(line)).hasMessageStartingWith(message);
     }
 
     private static int offsetOf(final String line) {

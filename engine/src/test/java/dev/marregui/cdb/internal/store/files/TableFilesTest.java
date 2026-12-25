@@ -74,12 +74,25 @@ class TableFilesTest {
         assertThat(TableFiles.encodeMeta(TableFiles.decodeMeta(formatFive, "_meta"))).isEqualTo(formatFive);
     }
 
+    /// An array column needs its own format number, and leaves the lines of the other columns as they were.
+    @Test
+    void arrayFormatKeepsTheOtherLines() {
+        final String formatFive = "format=5\nname=t\npartitionBy=DAY\ntimestamp=0\nttl=0\ndedup=\n"
+                + "col=ts:TIMESTAMP\ncol=id:UUID\n";
+        final String doubles = "col=da:DOUBLE_ARRAY";
+        final String longs = "col=la:LONG_ARRAY";
+        assertCorrupt(formatFive + doubles + '\n', doubles);
+        assertCorrupt(formatFive + longs + '\n', longs);
+        final String formatSix = formatFive.replace("format=5", "format=6") + doubles + '\n' + longs + '\n';
+        assertThat(TableFiles.encodeMeta(TableFiles.decodeMeta(formatSix, "_meta"))).isEqualTo(formatSix);
+    }
+
     /// A format newer than this build is refused, naming the formats it reads.
     @Test
     void unknownFormatIsRefused() {
-        assertThatThrownBy(() -> TableFiles.decodeMeta(FORMAT_ONE.replace("format=1", "format=6"), "_meta"))
+        assertThatThrownBy(() -> TableFiles.decodeMeta(FORMAT_ONE.replace("format=1", "format=7"), "_meta"))
                 .isInstanceOf(CdbException.class)
-                .hasMessage("refuse table of unknown format [file=_meta, format=6, supported=1..5]");
+                .hasMessage("refuse table of unknown format [file=_meta, format=7, supported=1..6]");
     }
 
     /// Damaged schema encoding and an invalid stored schema name the affected table and column.

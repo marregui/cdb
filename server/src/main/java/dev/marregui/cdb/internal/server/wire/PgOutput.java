@@ -20,16 +20,18 @@ public final class PgOutput {
     private static final int INITIAL_BYTES = 8 << 10;
     /**
      * A sizing choice, not measured: a buffer grown past this by one large message goes back to {@link #INITIAL_BYTES}
-     * once sent, so an idle connection does not keep its largest row's memory.
+     * once sent, so an idle connection does not keep its largest row's memory; so does the builder of its values.
      */
     private static final int SHRINK_BYTES = 1 << 20;
+    // the longest number or timestamp fits
+    private static final int SCRATCH_CHARS = 32;
     // the largest array every JVM allocates
     private static final int MAX_BYTES = Integer.MAX_VALUE - 8;
 
     private final OutputStream out;
-    // formats one number or timestamp at a time: append(long) and append(double) write into it without a String
-    private final StringBuilder scratch = new StringBuilder(32);
     private byte[] buffer = new byte[INITIAL_BYTES];
+    // formats one number, timestamp or array at a time: append(long) and append(double) write into it without a String
+    private StringBuilder scratch = new StringBuilder(SCRATCH_CHARS);
     // the bytes the socket took, in all
     private long sent;
     private int size;
@@ -162,6 +164,9 @@ public final class PgOutput {
         size = 0;
         if (buffer.length > SHRINK_BYTES) {
             buffer = new byte[INITIAL_BYTES];
+        }
+        if (scratch.capacity() > SHRINK_BYTES) {
+            scratch = new StringBuilder(SCRATCH_CHARS);
         }
     }
 

@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.io.TempDir;
 
+import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.Uuids;
@@ -29,7 +30,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /// [Version#read] and [Version#fetch] into a [Vector] give what the array reads (`longs`, `doubles`, `booleans`,
 /// `texts`) give over the same version: every type, NULLs, NaN, multi-byte VARCHAR, a column with no file and one
-/// past the definition. Seed in the output; replay with `-Dcdb.store.seed=<seed>`.
+/// past the definition. An array has no array read: the vector holds what one-row reads give. Seed in the output;
+/// replay with `-Dcdb.store.seed=<seed>`.
 class VersionReadTest {
 
     static final int TS = 0;
@@ -39,12 +41,13 @@ class VersionReadTest {
     static final int S = 4;
     static final int V = 5;
     static final int U = 6;
+    static final int A = 7;
     /// A LONG column with no file in the version, added after it was written.
-    static final int LATE = 7;
+    static final int LATE = 8;
     /// A column past the version's definition.
-    static final int BEYOND = 8;
+    static final int BEYOND = 9;
     static final CdbType[] TYPES = {CdbType.TIMESTAMP, CdbType.LONG, CdbType.DOUBLE, CdbType.BOOLEAN, CdbType.SYMBOL,
-            CdbType.VARCHAR, CdbType.UUID, CdbType.LONG};
+            CdbType.VARCHAR, CdbType.UUID, CdbType.DOUBLE_ARRAY, CdbType.LONG};
     static final TableDef DEF = new TableDef("t", List.of(
             new ColumnDef("ts", CdbType.TIMESTAMP),
             new ColumnDef("l", CdbType.LONG),
@@ -53,6 +56,7 @@ class VersionReadTest {
             new ColumnDef("s", CdbType.SYMBOL),
             new ColumnDef("v", CdbType.VARCHAR),
             new ColumnDef("u", CdbType.UUID),
+            new ColumnDef("a", CdbType.DOUBLE_ARRAY),
             new ColumnDef("late", CdbType.LONG)), TS, PartitionBy.DAY, List.of(), 0L);
     private static final String[] WORDS = {"ok", "warning", "", "ñandú", "日本語", "😀 emoji", "€", "a longer value"};
     private static final int ROWS = 5_000;
@@ -183,6 +187,12 @@ class VersionReadTest {
                     assertThat(dst.uuidHigh(at + k)).as("column %d row %d", c, row).isEqualTo(one[0]);
                     assertThat(dst.uuidLow(at + k)).as("column %d row %d", c, row).isEqualTo(one[1]);
                 }
+                case DOUBLE_ARRAY, LONG_ARRAY -> {
+                    final Vector one = Vector.of(type, 1);
+                    version.read(c, row, 1, one, 0);
+                    assertThat(ArraySamples.at(dst, at + k)).as("column %d row %d", c, row)
+                            .isEqualTo(ArraySamples.at(one, 0));
+                }
                 case SYMBOL, VARCHAR, JSON -> {
                     final String[] one = new String[1];
                     version.texts(c, row, 1, one);
@@ -209,6 +219,8 @@ class VersionReadTest {
         final ByteBuffer vi = le(rows * Long.BYTES);
         final ByteArrayOutputStream vd = new ByteArrayOutputStream();
         final ByteBuffer u = le(rows * Uuids.BYTES);
+        final ByteBuffer ai = le(rows * Long.BYTES);
+        final ByteArrayOutputStream ad = new ByteArrayOutputStream();
         for (int r = 0; r < rows; r++) {
             ts.putLong(1_000_000L * r);
             l.putLong(random.nextInt(10) == 0 ? Long.MIN_VALUE : random.nextLong());
@@ -223,6 +235,15 @@ class VersionReadTest {
                 vd.writeBytes(WORDS[random.nextInt(WORDS.length)].getBytes(StandardCharsets.UTF_8));
                 vi.putLong(vd.size());
             }
+            final double[] array = (double[]) ArraySamples.next(random, CdbType.DOUBLE_ARRAY);
+            if (array == null) {
+                ai.putLong(~(long) ad.size());
+            } else {
+                final ByteBuffer elements = le(array.length * Double.BYTES);
+                elements.asDoubleBuffer().put(array);
+                ad.writeBytes(elements.array());
+                ai.putLong(ad.size());
+            }
         }
         Files.write(folder.resolve("ts.d"), ts.array());
         Files.write(folder.resolve("l.d"), l.array());
@@ -232,6 +253,8 @@ class VersionReadTest {
         Files.write(folder.resolve("v.i"), vi.array());
         Files.write(folder.resolve("v.d"), vd.toByteArray());
         Files.write(folder.resolve("u.d"), u.array());
+        Files.write(folder.resolve("a.i"), ai.array());
+        Files.write(folder.resolve("a.d"), ad.toByteArray());
     }
 
     private static ByteBuffer le(final int bytes) {

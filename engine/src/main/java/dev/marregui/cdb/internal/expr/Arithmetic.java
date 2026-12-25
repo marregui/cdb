@@ -49,6 +49,9 @@ final class Arithmetic {
     }
 
     static VectorFn binary(final int op, final List<Bound> args, final CdbType type, final long nowMicros) {
+        if (type.isArray()) {
+            return ArrayFns.binary(op, args, type, nowMicros);
+        }
         final Bound left = args.get(0);
         final Bound right = args.get(1);
         if (type == CdbType.DOUBLE || left.type() == CdbType.DOUBLE || right.type() == CdbType.DOUBLE) {

@@ -286,6 +286,7 @@ class AnswerDigestTest {
             }
             case DOUBLE -> line.append(Long.toHexString(Double.doubleToLongBits(result.getDouble(r, c))));
             case UUID -> line.append(result.getUuid(r, c));
+            case DOUBLE_ARRAY, LONG_ARRAY -> line.append(ArraySamples.at(result, r, c));
             case SYMBOL, VARCHAR, JSON -> {
                 final String text = result.getText(r, c);
                 if (text == null) {

@@ -10,10 +10,14 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.Arrays;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.function.IntPredicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import org.jetbrains.annotations.TestOnly;
 
@@ -26,11 +30,14 @@ import dev.marregui.cdb.Uuids;
 /**
  * cdb's types on the PostgreSQL wire: each {@link CdbType}'s OID and its text and binary value encodings, as QuestDB's
  * port 8812 describes them (TIMESTAMP as {@code timestamp}, OID 1114, so a JDBC client reads a {@code LocalDateTime}
- * in UTC), and a bound parameter of a client's type turned into the SQL literal cdb parses in its place.
+ * in UTC), and a bound parameter of a client's type turned into the SQL literal cdb parses in its place. An array has
+ * one dimension and the lower bound 1 both ways; another shape is refused. Its elements are written as the scalars are.
  */
 public final class PgTypes {
 
     public static final String NULL_LITERAL = "(null)";
+    // three integers: the number of dimensions, whether an element is NULL, the elements' OID
+    private static final int ARRAY_HEADER_BYTES = 3 * Integer.BYTES;
     public static final int BOOL = 16;
     static final int NAME = 19;
     public static final int INT8 = 20;
@@ -48,11 +55,15 @@ public final class PgTypes {
     public static final int TIMESTAMP = 1114;
     static final int TIMESTAMPTZ = 1184;
     static final int NUMERIC = 1700;
+    static final int INT8_ARRAY = 1016;
+    static final int FLOAT8_ARRAY = 1022;
     static final int UUID_OID = 2950;
     /** Microseconds from the Unix epoch to PostgreSQL's, 2000-01-01T00:00Z: binary timestamps count from there. */
     static final long PG_EPOCH_MICROS = 946_684_800_000_000L;
     private static final long MICROS_PER_SECOND = 1_000_000L;
     private static final long PG_EPOCH_DAYS = 10_957L;
+    // the bounds PostgreSQL writes before an array's elements where the lower one is not 1, [0:2]=, a pair a dimension
+    private static final Pattern ARRAY_BOUNDS = Pattern.compile("\\[([+-]?\\d{1,10}):([+-]?\\d{1,10})](\\[.*?)?=");
     private static final DateTimeFormatter ISO_MICROS = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSSSS'Z'");
     private static final DateTimeFormatter TEXT_MICROS = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss.SSSSSS");
     // PostgreSQL's timestamp text as clients send it: a date, an optional time with up to nine fraction digits, an
@@ -74,6 +85,8 @@ public final class PgTypes {
             case SYMBOL, VARCHAR -> VARCHAR;
             case JSON -> JSON;
             case UUID -> UUID_OID;
+            case DOUBLE_ARRAY -> FLOAT8_ARRAY;
+            case LONG_ARRAY -> INT8_ARRAY;
         };
     }
 
@@ -83,7 +96,7 @@ public final class PgTypes {
             case BOOLEAN -> 1;
             case LONG, DOUBLE, TIMESTAMP, TIMESTAMP_NS -> 8;
             case UUID -> Uuids.BYTES;
-            case SYMBOL, VARCHAR, JSON -> -1;
+            case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> -1;
         };
     }
 
@@ -113,6 +126,8 @@ public final class PgTypes {
                 case SYMBOL, VARCHAR, JSON -> out.text(result.getText(row, column));
                 case UUID -> out.text(Uuids.append(out.scratch(), result.getUuidHigh(row, column),
                         result.getUuidLow(row, column)));
+                case DOUBLE_ARRAY -> out.text(arrayText(out.scratch(), result.getDoubleArray(row, column)));
+                case LONG_ARRAY -> out.text(arrayText(out.scratch(), result.getLongArray(row, column)));
             };
         }
         return switch (result.type(column)) {
@@ -125,7 +140,83 @@ public final class PgTypes {
             case SYMBOL, VARCHAR, JSON -> out.text(result.getText(row, column));
             case UUID -> out.int32(Uuids.BYTES).int64(result.getUuidHigh(row, column))
                     .int64(result.getUuidLow(row, column));
+            case DOUBLE_ARRAY -> arrayBinary(out, result.getDoubleArray(row, column));
+            case LONG_ARRAY -> arrayBinary(out, result.getLongArray(row, column));
         };
+    }
+
+    private static StringBuilder arrayText(final StringBuilder sink, final double[] values) {
+        sink.append('{');
+        for (int i = 0; i < values.length; i++) {
+            if (i > 0) {
+                sink.append(',');
+            }
+            if (Double.isNaN(values[i])) {
+                sink.append("NULL");
+            } else {
+                sink.append(values[i]);
+            }
+        }
+        return sink.append('}');
+    }
+
+    private static StringBuilder arrayText(final StringBuilder sink, final long[] values) {
+        sink.append('{');
+        for (int i = 0; i < values.length; i++) {
+            if (i > 0) {
+                sink.append(',');
+            }
+            if (values[i] == Long.MIN_VALUE) {
+                sink.append("NULL");
+            } else {
+                sink.append(values[i]);
+            }
+        }
+        return sink.append('}');
+    }
+
+    private static PgOutput arrayBinary(final PgOutput out, final double[] values) {
+        int nulls = 0;
+        for (final double value : values) {
+            nulls += Double.isNaN(value) ? 1 : 0;
+        }
+        arrayHeader(out, FLOAT8, values.length, nulls);
+        for (final double value : values) {
+            if (Double.isNaN(value)) {
+                out.int32(-1);
+            } else {
+                out.int32(Double.BYTES).float8(value);
+            }
+        }
+        return out;
+    }
+
+    private static PgOutput arrayBinary(final PgOutput out, final long[] values) {
+        int nulls = 0;
+        for (final long value : values) {
+            nulls += value == Long.MIN_VALUE ? 1 : 0;
+        }
+        arrayHeader(out, INT8, values.length, nulls);
+        for (final long value : values) {
+            if (value == Long.MIN_VALUE) {
+                out.int32(-1);
+            } else {
+                out.int32(Long.BYTES).int64(value);
+            }
+        }
+        return out;
+    }
+
+    // the byte length of the value, then its dimensions (none for an empty array), whether an element is NULL, the
+    // elements' OID, and the one dimension's length and lower bound; each element after it is a length and eight bytes
+    private static void arrayHeader(final PgOutput out, final int elementOid, final int length, final int nulls) {
+        if (length == 0) {
+            out.int32(ARRAY_HEADER_BYTES).int32(0).int32(0).int32(elementOid);
+            return;
+        }
+        final long bytes = ARRAY_HEADER_BYTES + 2L * Integer.BYTES + (long) length * Integer.BYTES
+                + (long) (length - nulls) * Long.BYTES;
+        out.int32(Math.toIntExact(bytes)).int32(1).int32(nulls == 0 ? 0 : 1).int32(elementOid).int32(length).int32(1);
     }
 
     /** The value at {@code row, column} in PostgreSQL's text form, UTF-8; null for NULL. */
@@ -144,6 +235,12 @@ public final class PgTypes {
                     .toString();
             case SYMBOL, VARCHAR, JSON -> result.getText(row, column);
             case UUID -> Uuids.text(result.getUuidHigh(row, column), result.getUuidLow(row, column));
+            case DOUBLE_ARRAY -> Arrays.stream(result.getDoubleArray(row, column))
+                    .mapToObj(value -> Double.isNaN(value) ? "NULL" : Double.toString(value))
+                    .collect(Collectors.joining(",", "{", "}"));
+            case LONG_ARRAY -> Arrays.stream(result.getLongArray(row, column))
+                    .mapToObj(value -> value == Long.MIN_VALUE ? "NULL" : Long.toString(value))
+                    .collect(Collectors.joining(",", "{", "}"));
         };
         return text.getBytes(StandardCharsets.UTF_8);
     }
@@ -166,7 +263,34 @@ public final class PgTypes {
             case SYMBOL, VARCHAR, JSON -> result.getText(row, column).getBytes(StandardCharsets.UTF_8);
             case UUID -> ByteBuffer.allocate(Uuids.BYTES).putLong(result.getUuidHigh(row, column))
                     .putLong(result.getUuidLow(row, column)).array();
+            case DOUBLE_ARRAY -> {
+                final double[] values = result.getDoubleArray(row, column);
+                yield binaryArray(FLOAT8, Arrays.stream(values).mapToLong(Double::doubleToRawLongBits).toArray(),
+                        i -> Double.isNaN(values[i]));
+            }
+            case LONG_ARRAY -> {
+                final long[] values = result.getLongArray(row, column);
+                yield binaryArray(INT8, values, i -> values[i] == Long.MIN_VALUE);
+            }
         };
+    }
+
+    @TestOnly
+    private static byte[] binaryArray(final int elementOid, final long[] bits, final IntPredicate isNull) {
+        final ByteBuffer bytes = ByteBuffer.allocate(5 * Integer.BYTES + bits.length * (Integer.BYTES + Long.BYTES));
+        bytes.putInt(bits.length == 0 ? 0 : 1)
+                .putInt(IntStream.range(0, bits.length).anyMatch(isNull) ? 1 : 0).putInt(elementOid);
+        if (bits.length > 0) {
+            bytes.putInt(bits.length).putInt(1);
+        }
+        for (int i = 0; i < bits.length; i++) {
+            if (isNull.test(i)) {
+                bytes.putInt(-1);
+            } else {
+                bytes.putInt(Long.BYTES).putLong(bits[i]);
+            }
+        }
+        return Arrays.copyOf(bytes.array(), bytes.position());
     }
 
     /** {@code micros} since the epoch as PostgreSQL writes a timestamp: {@code yyyy-MM-dd HH:mm:ss.ffffff}. */
@@ -194,7 +318,8 @@ public final class PgTypes {
      * (0 text, 1 binary). SQL NULL and floating-point NaN become {@code (null)}, the spelling the arrow grammar
      * distinguishes from JSON {@code null}. Typed timestamps keep their type and microsecond value. Negative numbers
      * are grouped so a preceding minus cannot start a comment. Text is quoted and embedded quotes are doubled.
-     * An unspecified text parameter that matches the timestamp pattern is read as a timestamp, to the nanosecond.
+     * An unspecified text parameter that matches the timestamp pattern is read as a timestamp, to the nanosecond. An
+     * array becomes a text cast to its type, which holds the infinities a number literal cannot.
      */
     public static String literal(final int oid, final int format, final byte[] value) {
         if (value == null) {
@@ -210,6 +335,14 @@ public final class PgTypes {
                 case FLOAT4, FLOAT8, NUMERIC -> decimal(text.strip());
                 case BOOL -> bool(text.strip());
                 case TIMESTAMP, TIMESTAMPTZ, DATE -> typedTimestamp(parseTimestamp(text));
+                case FLOAT8_ARRAY, INT8_ARRAY -> {
+                    final CdbType type = boundNullType(oid);
+                    final String array = arrayText(text, type);
+                    if (array == null) {
+                        throw invalidArray(type, 0);
+                    }
+                    yield typedArray(array, type);
+                }
                 case UNSPECIFIED -> untypedTimestamp(text);
                 default -> quoted(text);
             };
@@ -224,8 +357,64 @@ public final class PgTypes {
             case INT2, INT4, INT8, OID -> CdbType.LONG;
             case FLOAT4, FLOAT8, NUMERIC -> CdbType.DOUBLE;
             case TIMESTAMP, TIMESTAMPTZ, DATE -> CdbType.TIMESTAMP;
+            case FLOAT8_ARRAY -> CdbType.DOUBLE_ARRAY;
+            case INT8_ARRAY -> CdbType.LONG_ARRAY;
             default -> null;
         };
+    }
+
+    /**
+     * PostgreSQL's array text, {@code {1.5,NULL}}, as the text a cast to {@code type} reads, {@code [1.5,null]}; null
+     * where {@code text} starts as no array does. An element may stand in double quotes. An array of more than one
+     * dimension, one whose lower bound is not 1 and one with an element {@code type} cannot hold are refused.
+     */
+    public static String arrayText(final String text, final CdbType type) {
+        final Matcher bounds = ARRAY_BOUNDS.matcher(text);
+        int i = spaces(text, 0);
+        long declared = -1L;
+        if (bounds.region(i, text.length()).lookingAt()) {
+            if (bounds.group(3) != null) {
+                throw dimensions(type);
+            }
+            lowerBound(type, Long.parseLong(bounds.group(1)));
+            declared = Long.parseLong(bounds.group(2));
+            i = bounds.end();
+        }
+        if (i == text.length() || text.charAt(i) != '{') {
+            return null;
+        }
+        final StringBuilder out = new StringBuilder(text.length()).append('[');
+        i = spaces(text, i + 1);
+        final boolean empty = i < text.length() && text.charAt(i) == '}';
+        int index = 0;
+        for (; !empty; index++) {
+            i = spaces(text, i);
+            if (i < text.length() && text.charAt(i) == '{') {
+                throw dimensions(type);
+            }
+            final boolean quoted = i < text.length() && text.charAt(i) == '"';
+            final int start = quoted ? i + 1 : i;
+            i = start;
+            while (i < text.length() && (quoted ? text.charAt(i) != '"' : ",}".indexOf(text.charAt(i)) < 0)) {
+                i++;
+            }
+            final String element = text.substring(start, i).strip();
+            i = quoted ? spaces(text, i + 1) : i;
+            if (i >= text.length() || ",}".indexOf(text.charAt(i)) < 0) {
+                throw invalidArray(type, Math.min(i, text.length()));
+            }
+            element(out, !quoted && element.equalsIgnoreCase("null") ? null : element, type, index);
+            if (text.charAt(i) == '}') {
+                index++;
+                break;
+            }
+            out.append(',');
+            i++;
+        }
+        if (spaces(text, i + 1) < text.length() || declared >= 0L && declared != index) {
+            throw invalidArray(type, i + 1);
+        }
+        return out.append(']').toString();
     }
 
     /**
@@ -239,6 +428,7 @@ public final class PgTypes {
             case BOOL -> "false";
             case TIMESTAMP, TIMESTAMPTZ, DATE -> typedTimestamp(0);
             case TEXT, VARCHAR, BPCHAR, NAME, UUID_OID, JSON -> "''";
+            case FLOAT8_ARRAY, INT8_ARRAY -> typedArray("[]", boundNullType(oid));
             default -> "null";
         };
     }
@@ -314,6 +504,128 @@ public final class PgTypes {
     public record TimestampValue(long micros, long nanos) {
     }
 
+    private static int spaces(final String text, final int from) {
+        int i = from;
+        while (i < text.length() && Character.isWhitespace(text.charAt(i))) {
+            i++;
+        }
+        return i;
+    }
+
+    // one element's text, null for a NULL one, checked here: a cast to an array makes the whole array NULL for one
+    // element it cannot read
+    private static void element(final StringBuilder out, final String text, final CdbType type, final int index) {
+        if (text == null) {
+            out.append("null");
+            return;
+        }
+        try {
+            if (type == CdbType.LONG_ARRAY) {
+                element(out, Long.parseLong(text));
+                return;
+            }
+            final double value = switch (text.toLowerCase(Locale.ROOT)) {
+                case "nan" -> Double.NaN;
+                case "infinity" -> Double.POSITIVE_INFINITY;
+                case "-infinity" -> Double.NEGATIVE_INFINITY;
+                default -> {
+                    final double parsed = new BigDecimal(text).doubleValue();
+                    if (Double.isInfinite(parsed)) {
+                        throw new NumberFormatException("number out of range");
+                    }
+                    // a BigDecimal has no negative zero
+                    yield parsed == 0.0 && text.startsWith("-") ? -0.0 : parsed;
+                }
+            };
+            element(out, value);
+        } catch (final NumberFormatException _) {
+            throw new CdbException("invalid array element [type=" + type.sqlName() + ", index=" + index + ", value="
+                    + text + ']', -1);
+        }
+    }
+
+    private static void element(final StringBuilder out, final double value) {
+        if (Double.isNaN(value)) {
+            out.append("null");
+        } else {
+            out.append(value);
+        }
+    }
+
+    private static void element(final StringBuilder out, final long value) {
+        if (value == Long.MIN_VALUE) {
+            out.append("null");
+        } else {
+            out.append(value);
+        }
+    }
+
+    private static String typedArray(final String text, final CdbType type) {
+        return "('" + text + "'::" + type.sqlName() + ')';
+    }
+
+    private static void lowerBound(final CdbType type, final long bound) {
+        if (bound != 1) {
+            throw new CdbException("refuse array whose lower bound is not 1 [type=" + type.sqlName() + ", lowerBound="
+                    + bound + ']', -1);
+        }
+    }
+
+    private static CdbException dimensions(final CdbType type) {
+        return new CdbException("refuse array of more than one dimension [type=" + type.sqlName() + ']', -1);
+    }
+
+    private static CdbException invalidArray(final CdbType type, final int offset) {
+        return new CdbException("invalid array parameter [type=" + type.sqlName() + ", offset=" + offset + ']', -1);
+    }
+
+    // the form arrayBinary writes; a length that does not match the elements is malformed
+    private static String binaryArray(final int oid, final ByteBuffer value) {
+        final CdbType type = boundNullType(oid);
+        final int elementOid = oid == FLOAT8_ARRAY ? FLOAT8 : INT8;
+        if (value.remaining() < ARRAY_HEADER_BYTES) {
+            throw invalidArray(type, value.limit());
+        }
+        final int dimensions = value.getInt();
+        // whether an element is NULL, which each element's own length says too
+        value.getInt();
+        final int sentOid = value.getInt();
+        if (sentOid != elementOid) {
+            throw new CdbException("refuse array of other elements than its type's [type=" + type.sqlName()
+                    + ", elementOid=" + sentOid + ", expected=" + elementOid + ']', -1);
+        }
+        if (dimensions > 1) {
+            throw dimensions(type);
+        }
+        if (dimensions < 0 || dimensions == 1 && value.remaining() < 2 * Integer.BYTES) {
+            throw invalidArray(type, value.position());
+        }
+        final int length = dimensions == 0 ? 0 : value.getInt();
+        if (dimensions == 1) {
+            lowerBound(type, value.getInt());
+        }
+        final StringBuilder out = new StringBuilder().append('[');
+        for (int i = 0; i < length; i++) {
+            if (i > 0) {
+                out.append(',');
+            }
+            final int bytes = value.remaining() < Integer.BYTES ? 0 : value.getInt();
+            if (bytes == -1) {
+                out.append("null");
+            } else if (bytes != Long.BYTES || value.remaining() < Long.BYTES) {
+                throw invalidArray(type, value.position());
+            } else if (type == CdbType.DOUBLE_ARRAY) {
+                element(out, value.getDouble());
+            } else {
+                element(out, value.getLong());
+            }
+        }
+        if (length < 0 || value.hasRemaining()) {
+            throw invalidArray(type, value.position());
+        }
+        return typedArray(out.append(']').toString(), type);
+    }
+
     private static String binaryLiteral(final int oid, final byte[] value) {
         final ByteBuffer buffer = ByteBuffer.wrap(value);
         return switch (oid) {
@@ -330,6 +642,7 @@ public final class PgTypes {
                 final ByteBuffer uuid = fixed(buffer, 2 * Long.BYTES, oid);
                 yield quoted(new UUID(uuid.getLong(), uuid.getLong()).toString());
             }
+            case FLOAT8_ARRAY, INT8_ARRAY -> binaryArray(oid, buffer);
             case TEXT, VARCHAR, BPCHAR, NAME, UNSPECIFIED, JSON -> quoted(decodeText(value, 0, value.length));
             default -> throw new CdbException("unsupported binary parameter [oid=" + oid + ']', -1);
         };

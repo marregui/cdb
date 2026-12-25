@@ -15,8 +15,8 @@ import dev.marregui.cdb.internal.json.Json;
  * QuestDB's HTTP JSON, written by hand into a buffer: no value becomes a {@code String} of its own, and a result goes
  * to its {@link Writer} a chunk at a time, so no answer is held whole. Doubles print as
  * {@link Double#toString(double)} prints them, which QuestDB's answers match, and a non-finite one as {@code null};
- * timestamps as {@code yyyy-MM-ddTHH:mm:ss.ffffffZ}, always six fraction digits; text as JSON strings, non-ASCII kept
- * as it is.
+ * an array as a JSON array of its elements, each printed as a scalar is, a NULL one as {@code null}; timestamps as
+ * {@code yyyy-MM-ddTHH:mm:ss.ffffffZ}, always six fraction digits; text as JSON strings, non-ASCII kept as it is.
  */
 public final class JsonWriter {
 
@@ -182,6 +182,44 @@ public final class JsonWriter {
         return json.append("],\"timestamp\":").append(rows.timestampIndex());
     }
 
+    private static void number(final StringBuilder json, final double value) {
+        if (Double.isFinite(value)) {
+            json.append(value);
+        } else {
+            json.append("null");
+        }
+    }
+
+    private static void number(final StringBuilder json, final long value) {
+        if (value == Long.MIN_VALUE) {
+            json.append("null");
+        } else {
+            json.append(value);
+        }
+    }
+
+    private static void numbers(final StringBuilder json, final double[] values) {
+        json.append('[');
+        for (int i = 0; i < values.length; i++) {
+            if (i > 0) {
+                json.append(',');
+            }
+            number(json, values[i]);
+        }
+        json.append(']');
+    }
+
+    private static void numbers(final StringBuilder json, final long[] values) {
+        json.append('[');
+        for (int i = 0; i < values.length; i++) {
+            if (i > 0) {
+                json.append(',');
+            }
+            number(json, values[i]);
+        }
+        json.append(']');
+    }
+
     private static StringBuilder row(final StringBuilder json, final Rows rows, final int row, final boolean raw) {
         json.append('[');
         final int columns = rows.columnCount();
@@ -213,21 +251,16 @@ public final class JsonWriter {
             return;
         }
         switch (rows.type(column)) {
-            case LONG -> json.append(rows.getLong(row, column));
-            case DOUBLE -> {
-                final double value = rows.getDouble(row, column);
-                if (Double.isFinite(value)) {
-                    json.append(value);
-                } else {
-                    json.append("null");
-                }
-            }
+            case LONG -> number(json, rows.getLong(row, column));
+            case DOUBLE -> number(json, rows.getDouble(row, column));
             case TIMESTAMP -> dateTime(json.append('"'), rows.getLong(row, column), 'T').append("Z\"");
             case TIMESTAMP_NS -> dateTimeNanos(json.append('"'), rows.getLong(row, column), 'T').append("Z\"");
             case BOOLEAN -> json.append(rows.getBoolean(row, column));
             case SYMBOL, VARCHAR -> Json.appendQuoted(json, rows.getText(row, column));
             case UUID -> Uuids.append(json.append('"'), rows.getUuidHigh(row, column), rows.getUuidLow(row, column))
                     .append('"');
+            case DOUBLE_ARRAY -> numbers(json, rows.getDoubleArray(row, column));
+            case LONG_ARRAY -> numbers(json, rows.getLongArray(row, column));
             // a JSON column holds valid JSON, checked when written; a line break in it is whitespace, which a space
             // replaces so that a JSON line holds one row
             case JSON -> {

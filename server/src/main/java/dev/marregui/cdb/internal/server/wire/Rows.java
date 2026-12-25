@@ -36,6 +36,12 @@ public interface Rows {
 
     String getText(int row, int column);
 
+    /** The elements of a {@code DOUBLE[]}, a NULL one as NaN; null for a NULL array. */
+    double[] getDoubleArray(int row, int column);
+
+    /** The elements of a {@code LONG[]}, a NULL one as {@link Long#MIN_VALUE}; null for a NULL array. */
+    long[] getLongArray(int row, int column);
+
     long getUuidHigh(int row, int column);
 
     long getUuidLow(int row, int column);

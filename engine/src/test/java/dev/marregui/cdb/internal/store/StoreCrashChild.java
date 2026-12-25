@@ -2,10 +2,12 @@ package dev.marregui.cdb.internal.store;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.UuidSamples;
@@ -20,6 +22,9 @@ final class StoreCrashChild {
 
     /// The line the child prints once it stands at its kill point.
     static final String READY = "ready-to-be-killed";
+    /// The array of each row; the first is NULL, the second empty.
+    static final List<Optional<double[]>> ARRAYS = List.of(Optional.empty(), Optional.of(new double[0]),
+            Optional.of(new double[] {Double.NaN, -0.0}), Optional.of(new double[] {1.5, 2.5, 3.5}));
     static final long DAY1 = 1_793_520_000_000_000L;
     static final long DAY2 = DAY1 + Retention.DAY_MICROS;
     /// The UUID of each row; the first is the one that reads NULL.
@@ -50,7 +55,8 @@ final class StoreCrashChild {
                 new ColumnDef("n", CdbType.LONG),
                 new ColumnDef("s", CdbType.SYMBOL),
                 new ColumnDef("ts", type),
-                new ColumnDef("u", CdbType.UUID)), 2, PartitionBy.DAY, List.of(), 0L), false);
+                new ColumnDef("u", CdbType.UUID),
+                new ColumnDef("a", CdbType.DOUBLE_ARRAY)), 2, PartitionBy.DAY, List.of(), 0L), false);
         try (final TableWriter w = store.writer("m", 1_000L)) {
             row(w, firstTs, 1L, "one");
             row(w, firstTs + 1L, 2L, "two");
@@ -80,6 +86,7 @@ final class StoreCrashChild {
         w.putLong(0, n);
         w.putText(1, s);
         UuidSamples.put(w, 3, UUIDS.get((int) n - 1));
+        ArraySamples.put(w, 4, ARRAYS.get((int) n - 1).orElse(null));
         w.endRow();
     }
 

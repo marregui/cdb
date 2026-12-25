@@ -92,9 +92,10 @@ final class ExternalParquetReader implements ExternalParquet {
         }
     }
 
+    // a column cdb reads has one chunk, a list's under the path of its element
     private static ColumnChunkMetaData chunk(final BlockMetaData block, final String column) {
         for (final ColumnChunkMetaData chunk : block.getColumns()) {
-            if (chunk.getPath().size() == 1 && chunk.getPath().toArray()[0].equals(column)) {
+            if (chunk.getPath().toArray()[0].equals(column)) {
                 return chunk;
             }
         }
@@ -292,6 +293,8 @@ final class ExternalParquetReader implements ExternalParquet {
         private final ExternalFile file;
         private final GroupFilter filter;
         private final Json json = new Json();
+        // per field its lists in the row group, null for one that is no list
+        private final ListValues[] lists;
         private final ParquetFileReader reader;
         private final ColumnReader[] readers;
         private final MessageType schema;
@@ -314,6 +317,7 @@ final class ExternalParquetReader implements ExternalParquet {
             this.filter = filter;
             blocks = reader.getFooter().getBlocks();
             columns = new FileColumn[fields.size()];
+            lists = new ListValues[columns.length];
             readers = new ColumnReader[columns.length];
             final MessageType stored = reader.getFileMetaData().getSchema();
             final List<Type> read = new ArrayList<>();
@@ -361,9 +365,9 @@ final class ExternalParquetReader implements ExternalParquet {
                         return 0;
                     }
                 }
-                final int rows = texts(out, Math.toIntExact(Math.min(remaining, max)));
+                final int rows = sized(out, Math.toIntExact(Math.min(remaining, max)));
                 for (int i = 0; i < columns.length; i++) {
-                    if (columns[i] != null && !columns[i].type().isText()) {
+                    if (columns[i] != null && !isSized(columns[i])) {
                         for (int row = 0; row < rows; row++) {
                             decode(i, out[i], row);
                         }
@@ -380,6 +384,11 @@ final class ExternalParquetReader implements ExternalParquet {
 
         private static boolean isNull(final ColumnReader values) {
             return values.getCurrentDefinitionLevel() < values.getDescriptor().getMaxDefinitionLevel();
+        }
+
+        // true for a column whose values take what they hold, not a fixed size
+        private static boolean isSized(final FileColumn column) {
+            return column.type().isText() || column.type().isArray();
         }
 
         private void decode(final int field, final Vector out, final int row) {
@@ -400,7 +409,8 @@ final class ExternalParquetReader implements ExternalParquet {
         // true when the statistics of the group leave no row the filter keeps
         private boolean excluded(final BlockMetaData group) {
             for (int i = 0; i < columns.length; i++) {
-                if (columns[i] == null || !filter.bounds(i)) {
+                // the statistics of a list are its elements'
+                if (columns[i] == null || columns[i].type().isArray() || !filter.bounds(i)) {
                     continue;
                 }
                 final Statistics<?> statistics = chunk(group, columns[i].name()).getStatistics();
@@ -459,24 +469,34 @@ final class ExternalParquetReader implements ExternalParquet {
             codecs.startGroup(bytes);
             pages = reader.readRowGroup(index);
             final ColumnReadStoreImpl store = new ColumnReadStoreImpl(new CountedPages(pages, codecs),
-                    ParquetPartitionCodec.FLAT, schema, reader.getFileMetaData().getCreatedBy());
-            for (int i = 0; i < columns.length; i++) {
-                if (columns[i] != null) {
-                    final ColumnDescriptor stored = schema.getColumnDescription(new String[] {columns[i].name()});
-                    final long values = pages.getPageReader(stored).getTotalValueCount();
-                    if (values != group.getRowCount()) {
-                        throw new IOException("row group has columns of different lengths [column=" + columns[i].name()
-                                + ", values=" + values + ", rows=" + group.getRowCount() + ']');
-                    }
-                    readers[i] = store.getColumnReader(stored);
+                    ParquetPartitionCodec.NO_RECORDS, schema, reader.getFileMetaData().getCreatedBy());
+            for (final ColumnDescriptor stored : schema.getColumns()) {
+                final int i = field(stored.getPath()[0]);
+                final boolean list = columns[i].type().isArray();
+                final long values = pages.getPageReader(stored).getTotalValueCount();
+                if (!list && values != group.getRowCount()) {
+                    throw new IOException("row group has columns of different lengths [column=" + columns[i].name()
+                            + ", values=" + values + ", rows=" + group.getRowCount() + ']');
                 }
+                readers[i] = store.getColumnReader(stored);
+                lists[i] = list ? new ListValues(schema, readers[i], values, group.getRowCount()) : null;
             }
             remaining = group.getRowCount();
+        }
+
+        // the field read from the file's column of that name
+        private int field(final String column) {
+            int i = 0;
+            while (columns[i] == null || !columns[i].name().equals(column)) {
+                i++;
+            }
+            return i;
         }
 
         private void releasePages() {
             final PageReadStore open = pages;
             pages = null;
+            Arrays.fill(lists, null);
             Arrays.fill(readers, null);
             if (open != null) {
                 open.close();
@@ -495,23 +515,36 @@ final class ExternalParquetReader implements ExternalParquet {
             return bytes;
         }
 
-        // the text columns row by row, as only their values say how many rows a read may take; returns that number
-        private int texts(final Vector[] out, final int max) {
-            int textColumns = 0;
+        // the texts and lists row by row, as only their values say how many rows a read may take; returns that number
+        private int sized(final Vector[] out, final int max) {
+            int sizedColumns = 0;
             for (final FileColumn column : columns) {
-                textColumns += column != null && column.type().isText() ? 1 : 0;
+                sizedColumns += column != null && isSized(column) ? 1 : 0;
             }
-            if (textColumns == 0) {
+            if (sizedColumns == 0) {
                 return max;
             }
             final long limit = Runtime.getRuntime().maxMemory() / ROW_SHARE;
             long read = 0L;
             int row = 0;
             while (row < max && read < READ_BYTES) {
-                final long bytes = rowBytes();
+                final long texts = rowBytes();
+                // only its elements say how long a list is, so it is read up to what the texts leave
+                long bytes = texts;
+                for (int i = 0; i < columns.length && bytes <= limit; i++) {
+                    if (lists[i] != null) {
+                        bytes += lists[i].read(out[i], row, limit - bytes);
+                    }
+                }
                 if (bytes > limit) {
-                    throw new CdbException("cannot read row with texts over the limit; give cdb more heap [file="
-                            + file.name() + ", bytes=" + bytes + ", limitBytes=" + limit + ']', -1);
+                    throw new CdbException("cannot read row with " + (texts > limit ? "texts" : "texts and arrays")
+                            + " over the limit; give cdb more heap [file=" + file.name() + ", bytes=" + bytes
+                            + ", limitBytes=" + limit + ']', -1);
+                }
+                for (final ListValues list : lists) {
+                    if (list != null && row < remaining - 1L) {
+                        list.next();
+                    }
                 }
                 read += bytes;
                 for (int i = 0; i < columns.length; i++) {

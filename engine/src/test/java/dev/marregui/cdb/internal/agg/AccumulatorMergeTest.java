@@ -9,10 +9,14 @@ import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
+import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.Uuids;
+import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.Vector;
 
@@ -125,6 +129,41 @@ class AccumulatorMergeTest {
         }
     }
 
+    /// The heap an accumulator reports, which its query is charged, grows by the elements of the array it keeps, and
+    /// `last` gives them back when a NULL array takes its place.
+    @ParameterizedTest
+    @EnumSource(value = CdbType.class, names = {"DOUBLE_ARRAY", "LONG_ARRAY"})
+    void keptElementsCountInTheHeap(final CdbType type) {
+        final int length = 10_000;
+        final long elementBytes = (long) Long.BYTES * length;
+        final Vector values = Vector.of(type, 2);
+        values.startArray(0);
+        for (int k = 0; k < length; k++) {
+            if (type == CdbType.DOUBLE_ARRAY) {
+                values.appendDouble(0, k);
+            } else {
+                values.appendLong(0, k);
+            }
+        }
+        values.setNull(1);
+        for (final String name : new String[] {"first", "last", "array_elem_sum", "array_elem_avg", "array_elem_min",
+                "array_elem_max"}) {
+            final Accumulator accumulator = byElement(name, type);
+            accumulator.ensure(1);
+            final long empty = accumulator.heapBytes();
+            accumulator.add(0, values, 0);
+            assertThat(accumulator.heapBytes() - empty).as(name).isGreaterThanOrEqualTo(elementBytes);
+            accumulator.add(0, values, 1);
+            if (name.equals("last")) {
+                assertThat(accumulator.heapBytes()).isEqualTo(empty);
+            }
+        }
+    }
+
+    private static Accumulator byElement(final String function, final CdbType type) {
+        return Aggregates.create(new Bound.Agg(function, List.of(new Bound.Column(0, type)), false, type));
+    }
+
     // every accumulator of Aggregates, over every value type it takes
     private List<Case> cases() {
         final List<Case> cases = new ArrayList<>();
@@ -134,6 +173,14 @@ class AccumulatorMergeTest {
             for (final boolean last : new boolean[] {false, true}) {
                 cases.add(new Case(last ? "last" : "first", () -> new FirstLastAccumulator(type, last), type, type,
                         Kind.EXACT));
+            }
+        }
+        // the sums of DOUBLE elements depend on the order the frames merge in, those of LONG ones do not
+        cases.add(new Case("array_elem_sum", () -> byElement("array_elem_sum", CdbType.LONG_ARRAY),
+                CdbType.LONG_ARRAY, CdbType.LONG_ARRAY, Kind.EXACT));
+        for (final CdbType type : new CdbType[] {CdbType.LONG_ARRAY, CdbType.DOUBLE_ARRAY}) {
+            for (final String name : new String[] {"array_elem_min", "array_elem_max"}) {
+                cases.add(new Case(name, () -> byElement(name, type), type, type, Kind.EXACT));
             }
         }
         for (final CdbType type : new CdbType[] {CdbType.LONG, CdbType.TIMESTAMP}) {
@@ -320,6 +367,7 @@ class AccumulatorMergeTest {
             case BOOLEAN -> v.getBoolean(row);
             case SYMBOL, VARCHAR, JSON -> String.valueOf(v.textAt(row));
             case UUID -> Uuids.text(v.uuidHigh(row), v.uuidLow(row));
+            case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.at(v, row);
         };
     }
 
@@ -381,6 +429,7 @@ class AccumulatorMergeTest {
             case BOOLEAN -> v.setBoolean(i, random.nextBoolean());
             case SYMBOL, VARCHAR, JSON -> v.setText(i, pick < 10 ? null : "s" + random.nextInt(12));
             case UUID -> UuidSamples.set(v, i, UuidSamples.next(random));
+            case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.set(v, i, ArraySamples.next(random, v.type));
         }
     }
 

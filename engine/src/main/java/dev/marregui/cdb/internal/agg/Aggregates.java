@@ -11,7 +11,7 @@ import dev.marregui.cdb.internal.vector.Vector;
  * The aggregate functions of the corpus ({@code count}, {@code sum}, {@code avg}, {@code min}, {@code max},
  * {@code first}, {@code last}, {@code count_distinct}, {@code approx_percentile}, {@code percentile_disc},
  * {@code percentile_cont}, {@code approx_median}, {@code variance}, {@code stddev},
- * {@code json_array_agg}, {@code json_object_agg}, …) as
+ * {@code json_array_agg}, {@code json_object_agg}, {@code array_elem_sum}, …) as
  * accumulators the grouping operators use. Each produces the type chosen by
  * {@link dev.marregui.cdb.internal.expr.Signatures}.
  */
@@ -62,6 +62,7 @@ public final class Aggregates {
             };
             case "min", "max" -> minMax(function, in);
             case "first", "last" -> new FirstLastAccumulator(in, "last".equals(function));
+            case "array_elem_sum", "array_elem_avg", "array_elem_min", "array_elem_max" -> byElement(function, in);
             case "json_array_agg" -> new JsonAccumulator(false);
             case "json_object_agg" -> new JsonAccumulator(true);
             case "approx_percentile" -> percentile(function, in, fraction(function, args, 1),
@@ -81,9 +82,9 @@ public final class Aggregates {
      * True when {@code agg} is created, adds any row and writes its value without failing, its argument aside. That
      * holds for these, none DISTINCT and with one argument at most: a {@code count} typed as a number or a TIMESTAMP;
      * a {@code sum} or {@code avg} of a number or a TIMESTAMP, typed as one ({@link #writeLong} and
-     * {@link #writeDouble} refuse any other type); a {@code min} or {@code max} of anything but a BOOLEAN, and a
-     * {@code first} or {@code last}, typed as its argument, or as text of a text argument, as {@code Signatures} types
-     * them. Every other aggregate may fail: on its constants, its distinct values or its type.
+     * {@link #writeDouble} refuse any other type); a {@code min} or {@code max} of anything but a BOOLEAN or an
+     * array, and a {@code first} or {@code last}, typed as its argument, or as text of a text argument, as
+     * {@code Signatures} types them. Every other aggregate may fail: on its constants, its distinct values or its type.
      */
     public static boolean cannotFail(final Bound.Agg agg) {
         final List<Bound> args = agg.args();
@@ -93,12 +94,12 @@ public final class Aggregates {
         final CdbType in = args.isEmpty() ? null : args.getFirst().type();
         final boolean numberOut = switch (agg.type()) {
             case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE -> true;
-            case BOOLEAN, SYMBOL, VARCHAR, JSON, UUID -> false;
+            case BOOLEAN, SYMBOL, VARCHAR, JSON, UUID, DOUBLE_ARRAY, LONG_ARRAY -> false;
         };
         return switch (agg.function()) {
             case "count" -> numberOut;
             case "sum", "avg" -> numberOut && (in == CdbType.LONG || in == CdbType.TIMESTAMP || in == CdbType.DOUBLE);
-            case "min", "max" -> in != null && in != CdbType.BOOLEAN && keeps(in, agg.type());
+            case "min", "max" -> in != null && in != CdbType.BOOLEAN && !in.isArray() && keeps(in, agg.type());
             case "first", "last" -> in != null && keeps(in, agg.type());
             default -> false;
         };
@@ -125,10 +126,28 @@ public final class Aggregates {
 
     // a min, max, first or last of an in value writes it to a vector of out without a conversion that can fail
     private static boolean keeps(final CdbType in, final CdbType out) {
-        return in == out || (in.isText() && out.isText());
+        return in == out || in.isText() && out.isText();
+    }
+
+    private static Accumulator byElement(final String function, final CdbType in) {
+        if (!in.isArray()) {
+            throw unsupported(function, in);
+        }
+        final boolean doubles = in == CdbType.DOUBLE_ARRAY;
+        return new ArrayElementAccumulator(in, switch (function) {
+            case "array_elem_sum" -> doubles ? DoubleSumAccumulator::new : LongSumAccumulator::new;
+            case "array_elem_avg" -> AvgAccumulator::new;
+            default -> {
+                final boolean max = "array_elem_max".equals(function);
+                yield doubles ? () -> new DoubleMinMaxAccumulator(max) : () -> new LongMinMaxAccumulator(max);
+            }
+        });
     }
 
     private static Accumulator countDistinct(final CdbType in) {
+        if (in.isArray()) {
+            throw unsupported("count_distinct", in);
+        }
         return in.isText() ? new TextCountDistinctAccumulator() : new LongCountDistinctAccumulator(in == CdbType.UUID);
     }
 
@@ -158,7 +177,7 @@ public final class Aggregates {
             case DOUBLE -> new DoubleMinMaxAccumulator(max);
             case SYMBOL, VARCHAR, JSON -> new TextMinMaxAccumulator(max);
             case UUID -> new UuidMinMaxAccumulator(max);
-            case BOOLEAN -> throw unsupported(function, in);
+            case BOOLEAN, DOUBLE_ARRAY, LONG_ARRAY -> throw unsupported(function, in);
         };
     }
 

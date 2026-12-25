@@ -6,6 +6,7 @@ import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 
+import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.plan.Bound;
@@ -82,6 +83,7 @@ final class Exprs {
             case BOOLEAN -> Boolean.toString(v.getBoolean(i));
             case SYMBOL, VARCHAR, JSON -> v.textAt(i);
             case UUID -> Uuids.text(v.uuidHigh(i), v.uuidLow(i));
+            case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.at(v, i);
         };
     }
 }
