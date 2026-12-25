@@ -15,6 +15,7 @@ import dev.marregui.cdb.internal.json.Json;
 import dev.marregui.cdb.internal.store.files.ExternalFile;
 import dev.marregui.cdb.internal.store.partition.ExternalRows;
 import dev.marregui.cdb.internal.vector.Field;
+import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
@@ -23,8 +24,8 @@ import dev.marregui.cdb.internal.vector.Vector;
  */
 public final class CsvRows implements ExternalRows {
 
-    // the text one read takes before it hands its rows out: it bounds a page of long records and the time between two
-    // checks of the statement's cancel; four of the longest records
+    // the part of the file one read passes before it hands its rows out, whatever columns they need: it bounds the time
+    // between two checks of the statement's cancel; four of the longest records
     private static final long READ_BYTES = 4L * CsvRecords.MAX_RECORD_BYTES;
     // the characters of a refused value a message repeats, enough to recognise it
     private static final int SHOWN_CHARS = 64;
@@ -66,12 +67,11 @@ public final class CsvRows implements ExternalRows {
     }
 
     @Override
-    public int read(final Vector[] columns, final int max) throws IOException {
+    public boolean read(final Page page) throws IOException {
         final long stop = records.totalBytes() + READ_BYTES;
-        int n = 0;
-        while (n < max && records.totalBytes() < stop) {
+        while (!page.isFull() && records.totalBytes() < stop) {
             if (!records.next()) {
-                return n == 0 ? -1 : n;
+                return page.size > 0;
             }
             if (records.fields() != width) {
                 throw new CdbException("cannot read CSV record with another number of fields than the header [file="
@@ -80,12 +80,12 @@ public final class CsvRows implements ExternalRows {
             }
             for (int i = 0; i < places.length; i++) {
                 if (places[i] >= 0) {
-                    value(columns[i], n, i, places[i]);
+                    value(page.columns[i], page.size, i, places[i]);
                 }
             }
-            n++;
+            page.size++;
         }
-        return n;
+        return true;
     }
 
     /** The rows of {@code file}: the {@code needed} ones of {@code fields}, found in the header by name. */

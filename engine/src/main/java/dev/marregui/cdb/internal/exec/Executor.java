@@ -26,7 +26,6 @@ import dev.marregui.cdb.internal.store.partition.ParquetPartition;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
-import dev.marregui.cdb.internal.vector.Vector;
 
 /** Builds the cursor tree of a query plan, and runs the plans that change the store. */
 public final class Executor {
@@ -629,7 +628,7 @@ public final class Executor {
         return out;
     }
 
-    /** One VARCHAR row per line, in pages of at most {@link Page#CAPACITY} rows: the rows of an {@code EXPLAIN}. */
+    /** One VARCHAR row per line: the rows of an {@code EXPLAIN}. */
     private static final class LinesCursor implements Cursor {
 
         private final List<Field> fields;
@@ -651,13 +650,11 @@ public final class Executor {
             if (next >= lines.length) {
                 return null;
             }
-            final int size = Math.min(Page.CAPACITY, lines.length - next);
-            final Vector column = Vector.of(CdbType.VARCHAR, size);
-            for (int i = 0; i < size; i++) {
-                column.setText(i, lines[next + i]);
+            final Page out = Page.allocate(fields);
+            while (next < lines.length && !out.isFull()) {
+                out.columns[0].setText(out.size++, lines[next++]);
             }
-            next += size;
-            return new Page(new Vector[] {column}, size);
+            return out;
         }
 
         @Override

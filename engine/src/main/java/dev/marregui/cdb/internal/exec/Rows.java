@@ -1,8 +1,12 @@
 package dev.marregui.cdb.internal.exec;
 
+import java.util.Arrays;
+import java.util.List;
+
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.vector.Cursor;
+import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.SymbolDictionary;
 import dev.marregui.cdb.internal.vector.Vector;
@@ -20,6 +24,23 @@ final class Rows {
     static final int ROW_MASK = Page.CAPACITY - 1;
 
     private Rows() {
+    }
+
+    /** The indexes of the {@code fields} whose type is a text one, or of the others, ascending. */
+    static int[] columns(final List<Field> fields, final boolean text) {
+        final int[] found = new int[fields.size()];
+        int count = 0;
+        for (int c = 0; c < found.length; c++) {
+            if (fields.get(c).type().isText() == text) {
+                found[count++] = c;
+            }
+        }
+        return Arrays.copyOf(found, count);
+    }
+
+    /** True when a scan reads the type as text bytes; a SYMBOL is read as its key. */
+    static boolean isLongText(final CdbType type) {
+        return type == CdbType.VARCHAR || type == CdbType.JSON;
     }
 
     /** Copies {@code n} values of {@code src} from {@code from} to {@code dst} at {@code to}; same storage. */

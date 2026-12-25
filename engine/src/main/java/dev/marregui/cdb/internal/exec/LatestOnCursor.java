@@ -152,15 +152,13 @@ final class LatestOnCursor implements Cursor {
             return null;
         }
         final Page out = Page.allocate(fields);
-        int row = 0;
-        while (row < Page.CAPACITY && emitted < order.length) {
+        while (emitted < order.length && !out.isFull()) {
             final int group = order[emitted++];
             for (int c = 0; c < rows.length; c++) {
-                rows[c].write(group, out.columns[c], row);
+                rows[c].write(group, out.columns[c], out.size);
             }
-            row++;
+            out.size++;
         }
-        out.size = row;
         return out;
     }
 
