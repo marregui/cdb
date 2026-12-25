@@ -94,14 +94,14 @@ the jar it is about to publish. Run it as `tools/release/rehearse.sh build/libs/
 It needs Java 25, signed-in `gh`, `shasum`, `curl` and `jq`, and Docker for the image. It makes a small disk of its
 own, with `sudo` on Linux. It leaves each run under `build/release-rehearsal`.
 
-Run [`tools/backup/smoke.sh`](../tools/backup/smoke.sh) to check backup and restore with the published v1.12.0 jar.
+Run [`tools/backup/smoke.sh`](../tools/backup/smoke.sh) to check backup and restore with the published v1.13.0 jar.
 It verifies the jar's checksum, takes a backup, writes another row, and restores the backup into a fresh root.
 The restored table must contain exactly the three rows from the backup, with their microsecond timestamps.
 The script needs Java 25, signed-in `gh`, `shasum`, `curl` and `jq`. It leaves each run under `build/backup-smoke`.
 To check a local runnable jar, pass `--nanoseconds <jar>`. This run keeps all nine timestamp digits, including
 two rows within the same microsecond. It uses the supplied jar directly and needs only Java 25, `curl` and `jq`.
 
-Run [`tools/backup/rollback.sh`](../tools/backup/rollback.sh) to rehearse a rollback from v1.12.0 to v1.9.0, or give it
+Run [`tools/backup/rollback.sh`](../tools/backup/rollback.sh) to rehearse a rollback from v1.13.0 to v1.9.0, or give it
 a candidate jar. It upgrades a root of two related tables, checks that the old release refuses it, and restores the
 backup taken before the upgrade. It needs the same tools.
 

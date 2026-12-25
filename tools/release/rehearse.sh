@@ -13,7 +13,7 @@ set -euo pipefail
 set -m
 
 # the latest release: what a user upgrades from
-previous_version=1.12.0
+previous_version=1.13.0
 if [[ "$#" -lt 1 || "$#" -gt 2 || ! -r "$1" ]]; then
     echo "Usage: $0 <readable candidate jar> [<candidate image>]" >&2
     exit 2
