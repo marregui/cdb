@@ -18,6 +18,7 @@ import org.jetbrains.annotations.TestOnly;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.CommitInDoubtException;
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.json.Json;
 import dev.marregui.cdb.internal.json.JsonSchema;
 import dev.marregui.cdb.internal.store.files.Growth;
@@ -305,6 +306,23 @@ final class DefaultWriter implements TableWriter {
         pending.setLong(column, pending.size, value);
     }
 
+    @Override
+    public void putUuid(final int column, final long high, final long low) {
+        check(column, CdbType.UUID, CdbType.UUID);
+        pending.setUuid(column, pending.size, high, low);
+    }
+
+    // a refused text drops the row whole, as a refused JSON does
+    private void putUuidText(final int column, final String text) {
+        final boolean isNull = text == null;
+        if (!isNull && !Uuids.isText(text)) {
+            inRow = false;
+            throw new CdbException("refuse malformed UUID [table=" + def.name() + ", column="
+                    + def.columns().get(column).name() + ", value=" + text + ']', -1);
+        }
+        putUuid(column, isNull ? Uuids.NULL_HALF : Uuids.high(text), isNull ? Uuids.NULL_HALF : Uuids.low(text));
+    }
+
     private void checkTimestamp(final long columnUnitTimestamp) {
         if (columnUnitTimestamp == Long.MIN_VALUE) {
             throw new CdbException("refuse row without designated timestamp [table=" + def.name() + ']', -1);
@@ -343,6 +361,10 @@ final class DefaultWriter implements TableWriter {
     }
 
     private void putText(final int column, final String value, final boolean copy) {
+        if (column >= 0 && column < pending.types.length && pending.types[column] == CdbType.UUID) {
+            putUuidText(column, value);
+            return;
+        }
         check(column, CdbType.SYMBOL, CdbType.VARCHAR);
         final byte[] utf8 = value == null ? null : value.getBytes(StandardCharsets.UTF_8);
         final int chars = value == null ? 0 : value.length();
@@ -1675,7 +1697,7 @@ final class DefaultWriter implements TableWriter {
                     bytes += Integer.BYTES + 3L * pending.textChars(c, r);
                 }
             } else {
-                bytes += (long) n * (type == CdbType.BOOLEAN ? 1 : Long.BYTES);
+                bytes += (long) n * TableFiles.width(type);
             }
             if (bytes >= limit) {
                 return true;
@@ -1838,7 +1860,7 @@ final class DefaultWriter implements TableWriter {
         return writes;
     }
 
-    /** The heap the pending rows take, estimated: 8 bytes a fixed value, 1 a boolean, 48 plus 2 a char a text. */
+    /** The heap the pending rows take, estimated: a fixed value's width in a file, 48 plus 2 a char a text. */
     private long heapBytes() {
         final int n = pending.size;
         long bytes = 0L;
@@ -1849,7 +1871,7 @@ final class DefaultWriter implements TableWriter {
                     bytes += Integer.BYTES + (pending.textLength(c, r) < 0 ? 0L : 48L + 2L * pending.textChars(c, r));
                 }
             } else {
-                bytes += (long) n * (type == CdbType.BOOLEAN ? 1 : Long.BYTES);
+                bytes += (long) n * TableFiles.width(type);
             }
         }
         return bytes;
@@ -2098,6 +2120,11 @@ final class DefaultWriter implements TableWriter {
                     buffer.putLong(block.getLong(c, r));
                 }
             }
+            case UUID -> {
+                for (final int r : order) {
+                    buffer.putLong(block.uuidHigh(c, r)).putLong(block.uuidLow(c, r));
+                }
+            }
             case DOUBLE -> {
                 for (final int r : order) {
                     buffer.putDouble(block.getDouble(c, r));
@@ -2256,6 +2283,7 @@ final class DefaultWriter implements TableWriter {
         for (int r = from; r < to; r++) {
             switch (block.types[c]) {
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> block.setLong(c, r, Long.MIN_VALUE);
+                case UUID -> block.setUuid(c, r, Uuids.NULL_HALF, Uuids.NULL_HALF);
                 case DOUBLE -> block.setDouble(c, r, Double.NaN);
                 case BOOLEAN -> block.setBoolean(c, r, false);
                 case SYMBOL, VARCHAR, JSON -> block.setText(c, r, null);

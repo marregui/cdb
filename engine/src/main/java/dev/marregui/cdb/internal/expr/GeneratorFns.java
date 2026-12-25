@@ -12,9 +12,9 @@ import dev.marregui.cdb.internal.vector.Vector;
 
 /**
  * QuestDB's generator functions, whose value at a row is not the row's own, so {@link Functions#rowLocal} is false for
- * them: {@code rnd_symbol} and {@code rnd_double}, each compiled function drawing from a generator of its own, and
- * {@code timestamp_sequence}, whose compiled function counts the rows it has produced, so the k-th row it evaluates
- * (from 0) is {@code start + k * step} microseconds.
+ * them: {@code rnd_symbol}, {@code rnd_double} and {@code rnd_uuid4}, each compiled function drawing from a generator
+ * of its own, and {@code timestamp_sequence}, whose compiled function counts the rows it has produced, so the k-th row
+ * it evaluates (from 0) is {@code start + k * step} microseconds.
  */
 final class GeneratorFns {
 
@@ -48,6 +48,19 @@ final class GeneratorFns {
             }
             return out;
         }, CdbType.DOUBLE, type);
+    }
+
+    /** {@code rnd_uuid4()}: per row a random UUID of version 4; not fit for a secret, as the generator is not. */
+    static VectorFn rndUuid4(final CdbType type) {
+        final RandomGenerator random = new SplittableRandom();
+        final Vector out = Vector.of(CdbType.UUID, Page.CAPACITY);
+        return Cast.exact(page -> {
+            for (int i = 0, n = page.size; i < n; i++) {
+                // RFC 9562: the version in bits 12 to 15 of the high half, the variant 0b10 at the top of the low one
+                out.setUuid(i, random.nextLong() & ~0xF000L | 0x4000L, random.nextLong() >>> 2 | Long.MIN_VALUE);
+            }
+            return out;
+        }, CdbType.UUID, type);
     }
 
     /**

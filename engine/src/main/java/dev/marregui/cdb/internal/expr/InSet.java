@@ -33,6 +33,8 @@ public final class InSet {
     // the rows read, NULLs and repeats included
     private final long size;
     private final Set<String> texts;
+    // UUID values
+    private final UuidSet uuids;
 
     private InSet(
             final CdbType domain,
@@ -40,7 +42,8 @@ public final class InSet {
             final long[] longs,
             final boolean nullListed,
             final long size,
-            final Set<String> texts
+            final Set<String> texts,
+            final UuidSet uuids
     ) {
         this.domain = domain;
         this.doubles = doubles;
@@ -48,6 +51,7 @@ public final class InSet {
         this.nullListed = nullListed;
         this.size = size;
         this.texts = texts;
+        this.uuids = uuids;
     }
 
     /**
@@ -71,7 +75,9 @@ public final class InSet {
         final boolean text = domain.isText();
         final Set<String> texts = new HashSet<>();
         final JsonKeys keys = domain == CdbType.JSON ? new JsonKeys() : null;
-        long[] longs = new long[text || domain == CdbType.DOUBLE ? 0 : Page.CAPACITY];
+        final UuidSet uuids = new UuidSet();
+        final boolean asLongs = !text && domain != CdbType.DOUBLE && domain != CdbType.UUID;
+        long[] longs = new long[asLongs ? Page.CAPACITY : 0];
         double[] doubles = new double[domain == CdbType.DOUBLE ? Page.CAPACITY : 0];
         boolean nullListed = false;
         int count = 0;
@@ -96,6 +102,8 @@ public final class InSet {
                         doubles = Arrays.copyOf(doubles, 2 * count);
                     }
                     doubles[count++] = byValue(v.getDouble(i));
+                } else if (domain == CdbType.UUID) {
+                    uuids.add(v.uuidHigh(i), v.uuidLow(i));
                 } else {
                     if (count == longs.length) {
                         longs = Arrays.copyOf(longs, 2 * count);
@@ -103,13 +111,13 @@ public final class InSet {
                     longs[count++] = asLong(v, i);
                 }
             }
-            holding.set(textBytes + (long) Long.BYTES * (longs.length + doubles.length));
+            holding.set(textBytes + uuids.heapBytes() + (long) Long.BYTES * (longs.length + doubles.length));
         }
-        final long[] keptLongs = Arrays.copyOf(longs, domain == CdbType.DOUBLE || text ? 0 : count);
+        final long[] keptLongs = Arrays.copyOf(longs, asLongs ? count : 0);
         final double[] keptDoubles = Arrays.copyOf(doubles, domain == CdbType.DOUBLE ? count : 0);
         Arrays.sort(keptLongs);
         Arrays.sort(keptDoubles);
-        return new InSet(domain, keptDoubles, keptLongs, nullListed, size, texts);
+        return new InSet(domain, keptDoubles, keptLongs, nullListed, size, texts, uuids);
     }
 
     /**
@@ -158,6 +166,9 @@ public final class InSet {
         }
         if (domain == CdbType.DOUBLE) {
             return Arrays.binarySearch(doubles, byValue(v.getDouble(i))) >= 0;
+        }
+        if (domain == CdbType.UUID) {
+            return uuids.contains(v.uuidHigh(i), v.uuidLow(i));
         }
         return Arrays.binarySearch(longs, asLong(v, i)) >= 0;
     }

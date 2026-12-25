@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Objects;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.planner.Planner;
 import dev.marregui.cdb.internal.sql.Parser;
@@ -43,7 +44,7 @@ final class ParallelRows {
             final long[][] bits = new long[fields.size()][];
             final String[][] texts = new String[fields.size()][];
             for (int c = 0; c < fields.size(); c++) {
-                if (fields.get(c).type().isText()) {
+                if (holdsText(fields.get(c).type())) {
                     texts[c] = new String[rows];
                 } else {
                     bits[c] = new long[rows];
@@ -59,6 +60,7 @@ final class ParallelRows {
                             case DOUBLE -> bits[c][at + i] = Double.doubleToRawLongBits(v.getDouble(i));
                             case BOOLEAN -> bits[c][at + i] = v.getBoolean(i) ? 1L : 0L;
                             case SYMBOL, VARCHAR, JSON -> texts[c][at + i] = v.textAt(i);
+                            case UUID -> texts[c][at + i] = Uuids.text(v.uuidHigh(i), v.uuidLow(i));
                         }
                     }
                 }
@@ -68,7 +70,12 @@ final class ParallelRows {
         }
     }
 
-    /// A query's rows by column: `bits[c]` for a number, a boolean (1 or 0) or a timestamp, `texts[c]` for text.
+    private static boolean holdsText(final CdbType type) {
+        return type.isText() || type == CdbType.UUID;
+    }
+
+    /// A query's rows by column: `bits[c]` for a number, a boolean (1 or 0) or a timestamp, `texts[c]` for text and
+    /// for the text of a UUID.
     record Answer(List<Field> fields, int rows, long[][] bits, String[][] texts) {
 
         /// The first difference from `expected`, null when none. A DOUBLE column whose name starts with `sum_` or
@@ -85,7 +92,7 @@ final class ParallelRows {
                 final boolean sum = tolerant && field.type() == CdbType.DOUBLE
                         && (field.name().startsWith("sum_") || field.name().startsWith("avg_"));
                 for (int r = 0; r < rows; r++) {
-                    final boolean same = field.type().isText()
+                    final boolean same = holdsText(field.type())
                             ? Objects.equals(texts[c][r], expected.texts[c][r])
                             : bits[c][r] == expected.bits[c][r] || sum && close(bits[c][r], expected.bits[c][r]);
                     if (!same) {
@@ -110,7 +117,7 @@ final class ParallelRows {
             return switch (answer.fields.get(c).type()) {
                 case DOUBLE -> Double.longBitsToDouble(answer.bits[c][r]) + " (bits "
                         + Long.toHexString(answer.bits[c][r]) + ')';
-                case SYMBOL, VARCHAR, JSON -> String.valueOf(answer.texts[c][r]);
+                case SYMBOL, VARCHAR, JSON, UUID -> String.valueOf(answer.texts[c][r]);
                 case LONG, TIMESTAMP, TIMESTAMP_NS, BOOLEAN -> String.valueOf(answer.bits[c][r]);
             };
         }

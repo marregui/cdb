@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.files.TableFiles;
 import dev.marregui.cdb.internal.store.partition.Retention;
@@ -470,6 +472,7 @@ class StoreColumnChangeTest {
                 case DOUBLE -> w.putDouble(c, (Double) values[c]);
                 case BOOLEAN -> w.putBoolean(c, (Boolean) values[c]);
                 case SYMBOL, VARCHAR, JSON -> w.putText(c, (String) values[c]);
+                case UUID -> UuidSamples.put(w, c, (UUID) values[c]);
             }
         }
         w.endRow();

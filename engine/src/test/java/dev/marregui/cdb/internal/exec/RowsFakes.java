@@ -3,9 +3,11 @@ package dev.marregui.cdb.internal.exec;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.UUID;
 import java.util.function.IntFunction;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.internal.store.TableReader;
 import dev.marregui.cdb.internal.store.TableWriter;
 import dev.marregui.cdb.internal.store.partition.ParquetPartition;
@@ -83,6 +85,7 @@ final class RowsFakes {
             case DOUBLE -> v.setDouble(i, (Double) value);
             case BOOLEAN -> v.setBoolean(i, (Boolean) value);
             case SYMBOL, VARCHAR, JSON -> v.setText(i, (String) value);
+            case UUID -> UuidSamples.set(v, i, (UUID) value);
         }
     }
 
@@ -95,6 +98,7 @@ final class RowsFakes {
             case DOUBLE -> v.getDouble(i);
             case BOOLEAN -> v.getBoolean(i);
             case SYMBOL, VARCHAR, JSON -> v.textAt(i);
+            case UUID -> UuidSamples.at(v, i);
         };
     }
 
@@ -496,6 +500,11 @@ final class RowsFakes {
         @Override
         public void putText(final int column, final String value) {
             row[column] = value;
+        }
+
+        @Override
+        public void putUuid(final int column, final long high, final long low) {
+            row[column] = new UUID(high, low);
         }
 
         @Override

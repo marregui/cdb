@@ -8,12 +8,14 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
+import java.util.UUID;
 
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.internal.store.partition.Retention;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
@@ -52,14 +54,16 @@ class PartitionRewriteModelTest {
             new ColumnDef("x", CdbType.DOUBLE),
             new ColumnDef("flag", CdbType.BOOLEAN),
             new ColumnDef("j", CdbType.JSON),
-            new ColumnDef("note", CdbType.VARCHAR));
+            new ColumnDef("note", CdbType.VARCHAR),
+            new ColumnDef("u", CdbType.UUID));
     private static final List<ColumnDef> LATE = List.of(
             new ColumnDef("lateL", CdbType.LONG),
             new ColumnDef("lateV", CdbType.VARCHAR),
             new ColumnDef("lateS", CdbType.SYMBOL),
             new ColumnDef("lateB", CdbType.BOOLEAN),
             new ColumnDef("lateD", CdbType.DOUBLE),
-            new ColumnDef("lateJ", CdbType.JSON));
+            new ColumnDef("lateJ", CdbType.JSON),
+            new ColumnDef("lateU", CdbType.UUID));
     private static final String[] TEXTS = {"a", "b", "é", "", null, "ünï-€"};
     private static final String[] SYMBOLS = {"s0", "s1", "s2", null};
     private static final Double[] DOUBLES = {0.5, -1.0, 2.25, null};
@@ -117,6 +121,8 @@ class PartitionRewriteModelTest {
                     row[4] = (double) i;
                     row[5] = i % 2 == 0;
                     row[7] = (commit == GROUP_AT ? "first-" : "replaced-") + i;
+                    // neither half alone tells the group's rows apart
+                    row[8] = new UUID(i / 40, i % 40);
                     late(random, row);
                     rows.add(row);
                 }
@@ -134,6 +140,7 @@ class PartitionRewriteModelTest {
             row[5] = random.nextBoolean();
             row[6] = JSONS[random.nextInt(JSONS.length)];
             row[7] = commit == HUGE_AT && i == 0 ? "N".repeat(HUGE_CHARS) + 'é' : note(random);
+            row[8] = uuid(random);
             late(random, row);
             rows.add(row);
         }
@@ -152,6 +159,7 @@ class PartitionRewriteModelTest {
         row[c + 3] = random.nextBoolean();
         row[c + 4] = DOUBLES[random.nextInt(DOUBLES.length)];
         row[c + 5] = JSONS[random.nextInt(JSONS.length)];
+        row[c + 6] = uuid(random);
     }
 
     private static String note(final Random random) {
@@ -167,6 +175,12 @@ class PartitionRewriteModelTest {
         return note.toString();
     }
 
+    // one of a few, so that keys repeat
+    private static UUID uuid(final Random random) {
+        final int i = random.nextInt(UuidSamples.SORTED.size() + 1);
+        return i == UuidSamples.SORTED.size() ? null : UuidSamples.SORTED.get(i);
+    }
+
     // a null value is left unset: NULL, as the model reads it
     private static void write(final TableWriter w, final List<CdbType> types, final Object[] row) {
         w.newRow((Long) row[0]);
@@ -179,6 +193,7 @@ class PartitionRewriteModelTest {
                 case DOUBLE -> w.putDouble(c, (Double) row[c]);
                 case BOOLEAN -> w.putBoolean(c, (Boolean) row[c]);
                 case SYMBOL, VARCHAR, JSON -> w.putText(c, (String) row[c]);
+                case UUID -> UuidSamples.put(w, c, (UUID) row[c]);
             }
         }
         w.endRow();
@@ -190,13 +205,14 @@ class PartitionRewriteModelTest {
         }
     }
 
-    /// The dedup keys of the table: none, a LONG and a VARCHAR, or a SYMBOL, a DOUBLE and a BOOLEAN, each with the
-    /// timestamp.
+    /// The dedup keys of the table: none, a LONG and a VARCHAR, a SYMBOL, a DOUBLE and a BOOLEAN, or a UUID, each with
+    /// the timestamp.
     enum Keys {
 
         NONE(List.of()),
         LONG_AND_TEXT(List.of("ts", "k", "t")),
-        SYMBOL_DOUBLE_AND_BOOLEAN(List.of("ts", "sym", "x", "flag"));
+        SYMBOL_DOUBLE_AND_BOOLEAN(List.of("ts", "sym", "x", "flag")),
+        UUID(List.of("ts", "u"));
 
         final List<String> columns;
 

@@ -7,6 +7,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.Vector;
@@ -80,6 +81,7 @@ final class Exprs {
             case DOUBLE -> Double.toString(v.getDouble(i));
             case BOOLEAN -> Boolean.toString(v.getBoolean(i));
             case SYMBOL, VARCHAR, JSON -> v.textAt(i);
+            case UUID -> Uuids.text(v.uuidHigh(i), v.uuidLow(i));
         };
     }
 }

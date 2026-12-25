@@ -1,6 +1,7 @@
 package dev.marregui.cdb.internal.exec;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.SymbolDictionary;
@@ -52,6 +53,7 @@ final class Rows {
             }
             case BOOLEAN -> v.getBoolean(i) ? 1231 : 1237;
             case SYMBOL, VARCHAR, JSON -> v.isNull(i) ? 0 : v.textHash(i);
+            case UUID -> Uuids.hash(v.uuidHigh(i), v.uuidLow(i));
         };
     }
 
@@ -85,12 +87,13 @@ final class Rows {
             }
             case BOOLEAN -> a.getBoolean(ia) == b.getBoolean(ib);
             case SYMBOL, VARCHAR, JSON -> sameText(a, ia, b, ib);
+            case UUID -> a.uuidHigh(ia) == b.uuidHigh(ib) && a.uuidLow(ia) == b.uuidLow(ib);
         };
     }
 
     /**
      * The ascending order of value {@code ia} of {@code a} and value {@code ib} of {@code b}: NULL before every value,
-     * text by {@link String#compareTo}, false before true.
+     * text by {@link String#compareTo}, false before true, a UUID by {@link Uuids#compare}, its text's order.
      */
     static int compare(final Vector a, final int ia, final Vector b, final int ib) {
         return switch (a.type) {
@@ -112,6 +115,13 @@ final class Rows {
                     yield b.isNull(ib) ? 0 : -1;
                 }
                 yield b.isNull(ib) ? 1 : a.textCompare(ia, b, ib);
+            }
+            case UUID -> {
+                if (a.isNull(ia)) {
+                    yield b.isNull(ib) ? 0 : -1;
+                }
+                yield b.isNull(ib) ? 1
+                        : Uuids.compare(a.uuidHigh(ia), a.uuidLow(ia), b.uuidHigh(ib), b.uuidLow(ib));
             }
         };
     }
@@ -184,6 +194,7 @@ final class Rows {
             case DOUBLE -> 1;
             case BOOLEAN -> 2;
             case SYMBOL, VARCHAR, JSON -> 3;
+            case UUID -> 4;
         };
     }
 }

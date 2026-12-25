@@ -454,6 +454,20 @@ class PgServerTest {
         }
     }
 
+    /// A UUID bound in simple query mode arrives as a cast in the SQL text and comes back as a UUID.
+    @Test
+    void simpleQueryBindsUuids() throws SQLException {
+        try (final Connection connection = DriverManager.getConnection(url("?preferQueryMode=simple"), credentials());
+             final PreparedStatement query = connection.prepareStatement("select ?")) {
+            final UUID value = new UUID(-2L, 1L);
+            query.setObject(1, value);
+            try (final ResultSet row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                assertThat(row.getObject(1)).isEqualTo(value);
+            }
+        }
+    }
+
     /// Unsupported simple-query input types name their supported SQL alternatives.
     @Test
     void simpleQueryExplainsUnsupportedCasts() throws SQLException {
@@ -464,9 +478,6 @@ class PgServerTest {
             query.setBigDecimal(1, new BigDecimal("1.5"));
             assertThatThrownBy(query::executeQuery).isInstanceOf(SQLException.class)
                     .hasMessageContaining("cannot map unsupported type [type=NUMERIC, use=DOUBLE or LONG]");
-            query.setObject(1, new UUID(0L, 1L));
-            assertThatThrownBy(query::executeQuery).isInstanceOf(SQLException.class)
-                    .hasMessageContaining("cannot map unsupported type [type=UUID, use=VARCHAR]");
             query.setObject(1, LocalTime.parse("10:00:00"));
             assertThatThrownBy(query::executeQuery).isInstanceOf(SQLException.class)
                     .hasMessageContaining("cannot map unsupported type [type=TIME, use=VARCHAR]");
@@ -485,9 +496,9 @@ class PgServerTest {
     void createTableExplainsUnsupportedColumnType() throws SQLException {
         try (final Connection connection = DriverManager.getConnection(url("?preferQueryMode=simple"), credentials());
              final Statement statement = connection.createStatement()) {
-            assertThatThrownBy(() -> statement.execute("create table u (id uuid)"))
+            assertThatThrownBy(() -> statement.execute("create table u (id interval)"))
                     .isInstanceOf(SQLException.class)
-                    .hasMessageContaining("cannot map unsupported type [type=UUID, use=VARCHAR]");
+                    .hasMessageContaining("cannot map unsupported type [type=INTERVAL, use=VARCHAR]");
         }
     }
 

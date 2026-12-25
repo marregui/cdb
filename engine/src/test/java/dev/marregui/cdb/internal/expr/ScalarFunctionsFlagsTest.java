@@ -16,7 +16,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// `cannotFail` flags were swapped fails it here or in [FunctionsCannotFailTest].
 class ScalarFunctionsFlagsTest {
 
-    private static final Set<String> NOT_ROW_LOCAL = Set.of("rnd_symbol", "rnd_double", "timestamp_sequence");
+    private static final Set<String> NOT_ROW_LOCAL = Set.of("rnd_symbol", "rnd_double", "rnd_uuid4",
+            "timestamp_sequence");
     private static final Set<String> ROW_LOCAL = Set.of("abs", "round", "ceil", "ceiling", "floor", "coalesce",
             "concat", "||", "substring",
             "replace", "length", "upper", "lower", "to_str", "json_extract", "json_extract_json", "json_type",

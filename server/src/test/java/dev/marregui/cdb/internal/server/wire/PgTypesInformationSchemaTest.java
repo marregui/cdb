@@ -26,7 +26,8 @@ class PgTypesInformationSchemaTest {
             PgTypes.TIMESTAMP, "timestamp without time zone",
             PgTypes.VARCHAR, "character varying",
             PgTypes.TEXT, "text",
-            PgTypes.JSON, "json");
+            PgTypes.JSON, "json",
+            PgTypes.UUID_OID, "uuid");
 
     @TempDir
     private Path root;

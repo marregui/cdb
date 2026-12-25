@@ -17,6 +17,7 @@ import org.apache.parquet.schema.PrimitiveType;
 import org.apache.parquet.schema.Type;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.json.Json;
 import dev.marregui.cdb.internal.vector.Vector;
 
@@ -61,7 +62,9 @@ record FileColumn(String name, CdbType type, Form form, int scale) {
             case INT32 -> ofInt(name, logical);
             case INT64 -> ofLong(name, logical);
             case BINARY -> ofBinary(name, logical);
-            case FIXED_LEN_BYTE_ARRAY, INT96 -> null;
+            case FIXED_LEN_BYTE_ARRAY -> logical instanceof LogicalTypeAnnotation.UUIDLogicalTypeAnnotation
+                    ? new FileColumn(name, CdbType.UUID, Form.UUID, 0) : null;
+            case INT96 -> null;
         };
     }
 
@@ -90,6 +93,7 @@ record FileColumn(String name, CdbType type, Form form, int scale) {
             case DECIMAL_LONG -> out.setDouble(i, BigDecimal.valueOf(reader.getLong(), scale).doubleValue());
             case DECIMAL_BYTES -> out.setDouble(i,
                     new BigDecimal(new BigInteger(reader.getBinary().getBytesUnsafe()), scale).doubleValue());
+            case UUID -> uuid(reader.getBinary(), out, i);
             case TEXT, JSON -> {
                 final byte[] utf8 = reader.getBinary().getBytesUnsafe();
                 if (!isUtf8(utf8)) {
@@ -172,6 +176,12 @@ record FileColumn(String name, CdbType type, Form form, int scale) {
         return true;
     }
 
+    // the 16 bytes are in the order of the text, the high half first
+    private static void uuid(final Binary value, final Vector out, final int i) {
+        final ByteBuffer bytes = value.toByteBuffer();
+        out.setUuid(i, bytes.getLong(bytes.position()), bytes.getLong(bytes.position() + Long.BYTES));
+    }
+
     private boolean bound(final Object value, final Vector out, final int i) {
         switch (form) {
             case INT -> out.setLong(i, (Integer) value);
@@ -192,6 +202,13 @@ record FileColumn(String name, CdbType type, Form form, int scale) {
                 }
                 out.setText(i, utf8, 0, utf8.length);
             }
+            case UUID -> {
+                // a file may store a bound cut short
+                if (((Binary) value).length() != Uuids.BYTES) {
+                    return false;
+                }
+                uuid((Binary) value, out, i);
+            }
             // their files order values in ways cdb's do not, or are not worth a filter
             case BOOLEAN, UNSIGNED_INT, DECIMAL_INT, DECIMAL_LONG, DECIMAL_BYTES -> {
                 return false;
@@ -203,6 +220,6 @@ record FileColumn(String name, CdbType type, Form form, int scale) {
     /** How a stored value is read. */
     enum Form {
         BOOLEAN, INT, UNSIGNED_INT, DATE, LONG, MILLIS, FLOAT, DOUBLE, DECIMAL_INT, DECIMAL_LONG, DECIMAL_BYTES, TEXT,
-        JSON
+        JSON, UUID
     }
 }

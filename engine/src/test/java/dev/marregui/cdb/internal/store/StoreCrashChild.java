@@ -2,11 +2,13 @@ package dev.marregui.cdb.internal.store;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Timestamps;
+import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.internal.store.partition.Retention;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
@@ -20,6 +22,9 @@ final class StoreCrashChild {
     static final String READY = "ready-to-be-killed";
     static final long DAY1 = 1_793_520_000_000_000L;
     static final long DAY2 = DAY1 + Retention.DAY_MICROS;
+    /// The UUID of each row; the first is the one that reads NULL.
+    static final List<UUID> UUIDS = List.of(UuidSamples.NULL, UuidSamples.MAX, new UUID(0L, Long.MIN_VALUE),
+            UUID.fromString("4f5a0b1c-2d3e-4f60-9a7b-8c9d0e1f2a3b"));
     // the parent kills the child within seconds of READY; the wait only bounds an orphaned child
     private static final long ORPHAN_WAIT_SECONDS = 120L;
 
@@ -44,7 +49,8 @@ final class StoreCrashChild {
         store.create(new TableDef("m", List.of(
                 new ColumnDef("n", CdbType.LONG),
                 new ColumnDef("s", CdbType.SYMBOL),
-                new ColumnDef("ts", type)), 2, PartitionBy.DAY, List.of(), 0L), false);
+                new ColumnDef("ts", type),
+                new ColumnDef("u", CdbType.UUID)), 2, PartitionBy.DAY, List.of(), 0L), false);
         try (final TableWriter w = store.writer("m", 1_000L)) {
             row(w, firstTs, 1L, "one");
             row(w, firstTs + 1L, 2L, "two");
@@ -73,6 +79,7 @@ final class StoreCrashChild {
         w.newRow(ts);
         w.putLong(0, n);
         w.putText(1, s);
+        UuidSamples.put(w, 3, UUIDS.get((int) n - 1));
         w.endRow();
     }
 

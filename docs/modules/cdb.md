@@ -25,14 +25,15 @@ sub-folder. Rows sit in timestamp order, so "the last hour" is a short walk, not
 | `_txn` | The last checkpoint: each partition's folder, row count and membership. Replaced by a rename, never edited. |
 | `_wal` | The write-ahead log: every commit since that checkpoint. |
 | `<column>.sym` | The dictionary of a `SYMBOL` column: each distinct text once. |
-| `<partition>.<txn>/<column>.d` | The values: 8 bytes for `LONG`, `TIMESTAMP`, `TIMESTAMP_NS`, `DOUBLE`; 1 for `BOOLEAN`; a 4-byte key for `SYMBOL`. |
+| `<partition>.<txn>/<column>.d` | The values: 8 bytes for `LONG`, `TIMESTAMP`, `TIMESTAMP_NS`, `DOUBLE`; 16 for `UUID`, the high half first; 1 for `BOOLEAN`; a 4-byte key for `SYMBOL`. |
 | `<partition>.<txn>/<column>.i` | For `VARCHAR` and `JSON`: 8-byte end offsets into the `.d` file, which holds the UTF-8 text. |
 | `<partition>.<txn>/data.parquet` | A detached partition kept as Parquet: the folder's only file, GZIP pages with checksums, cdb's column types in the file's key-value metadata. |
 
 A detached partition keeps its version folder, and `_txn` names it in an `@detached=` entry. A detached partition
 kept as Parquet is named in an `@parquet=` entry instead, with its row count, its column count and its smallest and
 largest timestamps in the designated column's unit. A Parquet `TIMESTAMP_NS` column is `INT64` with logical type
-`TIMESTAMP(NANOS)`. Partition boundaries and folder names use microseconds. Cdb reads the earlier partition
+`TIMESTAMP(NANOS)`, and a `UUID` column is `FIXED_LEN_BYTE_ARRAY(16)` with logical type `UUID`, its bytes in the order
+of the text. Partition boundaries and folder names use microseconds. Cdb reads the earlier partition
 records. A cdb release from before Parquet partitions refuses an `@parquet=` entry before
 cleaning up that table's files. For opening a store on an older release, see [cdb §5.5](../cdb.md#55-data-roots-from-earlier-releases).
 
@@ -54,7 +55,7 @@ holds at most 1,000 tables, a table at most 1,024 columns, a name at most 127 ch
 
 `Cdb` is the entry point of a program that runs cdb in its own process. The root package `dev.marregui.cdb` holds
 its other public types: `CdbOptions`, `CdbResult`, `CdbAppender`, `CdbType`, `CdbCancel`, `CdbException`,
-`CommitInDoubtException` and `Timestamps`.
+`CommitInDoubtException`, `Timestamps` and `Uuids`.
 
 | Call | Does |
 |---|---|
@@ -109,13 +110,20 @@ table, and `CdbLayersTest` checks it.
 | `dev.marregui.cdb.server` | Public. The listeners (module `server`) | `CdbServer`, `PgServer`, `Secrets`, `Tls` |
 | `dev.marregui.cdb` | The server's `main` (module `server`); its name is the one every start command uses | `CdbServe` |
 
-`CdbType` has eight types: `BOOLEAN`, `LONG`, `DOUBLE`, `TIMESTAMP`, `SYMBOL`, `VARCHAR`, `JSON` and
-`TIMESTAMP_NS`. Each type has a reserved NULL value. Both timestamp types reserve the smallest signed long.
+`CdbType` has nine types: `BOOLEAN`, `LONG`, `DOUBLE`, `TIMESTAMP`, `SYMBOL`, `VARCHAR`, `JSON`,
+`TIMESTAMP_NS` and `UUID`. Each type but `BOOLEAN` has a reserved NULL value. Both timestamp types reserve the
+smallest signed long.
 A table with a `TIMESTAMP_NS` column uses `_meta` format 4. The column layout and WAL still hold one long for a
 timestamp, in the unit declared by its type.
 
+A `UUID` is two longs, the high half first, in column files, the log, row blocks and vectors. NULL is the smallest
+signed long in both halves, so one half alone never decides it. `Uuids` holds the type's text form, its order (both
+halves unsigned, which is the order of the text), its hash and its NULL test, and every layer calls it. A table with
+a `UUID` column uses `_meta` format 5. `ZoneMap` keeps the high halves of a `UUID` column and serves `=` alone: a block
+whose range excludes the constant's high half is skipped. The other comparisons read every block.
+
 `JSON` is stored, read and compared as `VARCHAR` (`CdbType.isVarchar()`). The schema lives once per column in
-`_meta` formats 3 and 4, with a marker for pending history validation. cdb still reads definitions in formats 1
+`_meta` formats 3 to 5, with a marker for pending history validation. cdb still reads definitions in formats 1
 and 2. Schema rules compile when a definition is created or
 loaded. The row writer checks JSON grammar and, for new values, the compiled rules before copying the bytes into
 the pending row block. WAL replay restores values admitted under the definition in force at the time.
@@ -214,10 +222,10 @@ the columns it writes in all its partitions (by its new values when the table ha
 truncates or drops partitions and appends rows passes it by those rows, unless it is a `DELETE`
 (`TableWriter.markDelete`); an `ATTACH` of a Parquet partition passes it once, in the writer, by its values decoded
 (`ParquetPartitionCodec.decodedBytes`: the footer's uncompressed sizes for plain pages, the values read for a text
-column of dictionary or delta pages); an import of a Parquet partition (`importDetachedParquet`, a restore) passes it
-by the file's size. What a direct commit, an `ATTACH` or an import writes counts as applying until it is
-written, then as admitted (`StorageBudget.landed`), so a measure under way when it lands does not take it off.
-A refusal writes nothing. The `Applier` is never checked, so commits answered from the log are always applied. With a
+column of dictionary or delta pages) plus the slot of each value, at least 8 bytes; an import of a Parquet partition
+(`importDetachedParquet`, a restore) passes it by the file's size. What a direct commit, an `ATTACH` or an import writes
+counts as applying until it is written, then as admitted (`StorageBudget.landed`), so a measure under way when it lands
+does not take it off. A refusal writes nothing. The `Applier` is never checked, so commits answered from the log are always applied. With a
 limit, a `cdb-storage-<root>` thread measures the root every 10 s and after each refusal
 ([ADR 0018](../adr/0018-cdb-storage-budget.md)).
 

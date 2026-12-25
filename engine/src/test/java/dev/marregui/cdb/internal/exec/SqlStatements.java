@@ -21,7 +21,7 @@ final class SqlStatements {
     private static final List<String> SET_OPERATORS = List.of("UNION", "UNION ALL", "EXCEPT", "INTERSECT");
     private static final List<CdbType> SET_TYPES = List.of(
             CdbType.LONG, CdbType.LONG, CdbType.DOUBLE, CdbType.VARCHAR, CdbType.VARCHAR, CdbType.TIMESTAMP,
-            CdbType.BOOLEAN);
+            CdbType.BOOLEAN, CdbType.UUID);
     // joined on no equal column, each pair of rows is an answer: the largest table stays out
     private static final List<String> SMALL_TABLES = List.of("q", "n", "n", "e");
     private static final List<String> TABLES = List.of("r", "r", "r", "r", "q", "q", "q", "n", "n", "e");

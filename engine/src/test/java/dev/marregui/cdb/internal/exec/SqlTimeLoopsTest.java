@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.UuidSamples;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -42,6 +43,7 @@ class SqlTimeLoopsTest {
     private static final int L = 3;
     private static final int D = 4;
     private static final int B = 5;
+    private static final int U = 7;
     // loading a set takes a fifth of a second, a statement a millisecond
     private static final int TABLE_SETS = 12;
     private static final int STATEMENTS_PER_TABLES = 80;
@@ -81,11 +83,13 @@ class SqlTimeLoopsTest {
             for (int i = 0; i < STATEMENTS_PER_TABLES; i++) {
                 final SqlTables.Table table = tables.table(List.of("r", "r", "q", "n", "e").get(random.nextInt(5)));
                 final int[] keys = List.of(
-                        new int[] {S}, new int[] {V}, new int[] {L}, new int[] {S, B}).get(random.nextInt(4));
+                        new int[] {S}, new int[] {V}, new int[] {L}, new int[] {U}, new int[] {S, B})
+                        .get(random.nextInt(5));
                 final Integer above = random.nextBoolean() ? random.between(-3, 6) : null;
                 final Map<List<Object>, List<Object>> latest = new HashMap<>();
                 final List<List<Object>> kept = table.stored().stream()
-                        .filter(row -> row.getFirst() != null && passes(row, above)).toList();
+                        .filter(row -> row.getFirst() != null && passes(row, above)).map(SqlTimeLoopsTest::read)
+                        .toList();
                 for (final List<Object> row : kept) {
                     latest.merge(key(row, keys), row, (old, now) -> (Long) now.getFirst() >= (Long) old.getFirst()
                             ? now : old);
@@ -93,9 +97,8 @@ class SqlTimeLoopsTest {
                 final Set<List<Object>> winners = Collections.newSetFromMap(new IdentityHashMap<>());
                 winners.addAll(latest.values());
                 final List<List<Object>> expected = kept.stream().filter(winners::contains)
-                        .sorted(Comparator.comparingLong(row -> (Long) row.getFirst()))
-                        .map(SqlTimeLoopsTest::read).toList();
-                check(tables, "SELECT ts, s, v, l, d, b, j FROM " + table.name() + " WHERE ts IS NOT NULL"
+                        .sorted(Comparator.comparingLong(row -> (Long) row.getFirst())).toList();
+                check(tables, "SELECT ts, s, v, l, d, b, j, u FROM " + table.name() + " WHERE ts IS NOT NULL"
                         + (above == null ? "" : " AND l > " + above) + " LATEST ON ts PARTITION BY " + names(keys),
                         expected);
             }
@@ -279,10 +282,11 @@ class SqlTimeLoopsTest {
         return TwoSeedRandom.of("cdb.sql", "SqlTimeLoopsTest." + test);
     }
 
-    // "a missing BOOLEAN reads false"
+    // "a missing BOOLEAN reads false", and the UUID of NULL's pattern reads NULL
     private static List<Object> read(final List<Object> row) {
         final List<Object> read = new ArrayList<>(row);
         read.set(B, row.get(B) == Boolean.TRUE);
+        read.set(U, UuidSamples.NULL.toString().equals(row.get(U)) ? null : row.get(U));
         return read;
     }
 

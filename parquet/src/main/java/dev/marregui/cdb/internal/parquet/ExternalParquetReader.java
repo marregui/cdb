@@ -43,8 +43,9 @@ final class ExternalParquetReader implements ExternalParquet {
 
     // the most one read buffer takes; below the 512 KiB from which G1 allocates outside the young generation
     private static final int BUFFER_BYTES = 128 * 1024;
-    // the heap a dictionary takes for each text beside its bytes: an object of 32 bytes, padded, and its reference
-    private static final long TEXT_ENTRY_BYTES = 40L;
+    // the heap a dictionary takes for each text, UUID or decimal beside its bytes: an object of 32 bytes, padded, and
+    // its reference
+    private static final long OBJECT_ENTRY_BYTES = 40L;
     // the text one read takes before it hands its rows out, as a CSV read does: a dictionary repeats a long text in
     // every row at no cost to the file
     private static final long READ_BYTES = 4L << 20;
@@ -246,7 +247,8 @@ final class ExternalParquetReader implements ExternalParquet {
         @Override
         public PageReader getPageReader(final ColumnDescriptor column) {
             final PageReader stored = pages.getPageReader(column);
-            final boolean text = column.getPrimitiveType().getPrimitiveTypeName() == PrimitiveTypeName.BINARY;
+            final PrimitiveTypeName type = column.getPrimitiveType().getPrimitiveTypeName();
+            final boolean objects = type == PrimitiveTypeName.BINARY || type == PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY;
             return new PageReader() {
 
                 @Override
@@ -263,7 +265,7 @@ final class ExternalParquetReader implements ExternalParquet {
                             throw new IllegalStateException("dictionary has a negative size [values=" + values
                                     + ']');
                         }
-                        codecs.hold(values * (text ? TEXT_ENTRY_BYTES : Long.BYTES));
+                        codecs.hold(values * (objects ? OBJECT_ENTRY_BYTES : Long.BYTES));
                     }
                     return page;
                 }

@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.Vector;
@@ -53,6 +54,7 @@ final class Rows {
             case DOUBLE -> column.getDouble(row);
             case BOOLEAN -> column.getBoolean(row);
             case SYMBOL, VARCHAR, JSON -> column.textAt(row);
+            case UUID -> UuidSamples.at(column, row);
         };
     }
 

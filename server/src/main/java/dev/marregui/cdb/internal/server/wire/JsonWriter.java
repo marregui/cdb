@@ -8,6 +8,7 @@ import java.io.Writer;
 import org.jetbrains.annotations.TestOnly;
 
 import dev.marregui.cdb.Timestamps;
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.json.Json;
 
 /**
@@ -225,6 +226,8 @@ public final class JsonWriter {
             case TIMESTAMP_NS -> dateTimeNanos(json.append('"'), rows.getLong(row, column), 'T').append("Z\"");
             case BOOLEAN -> json.append(rows.getBoolean(row, column));
             case SYMBOL, VARCHAR -> Json.appendQuoted(json, rows.getText(row, column));
+            case UUID -> Uuids.append(json.append('"'), rows.getUuidHigh(row, column), rows.getUuidLow(row, column))
+                    .append('"');
             // a JSON column holds valid JSON, checked when written; a line break in it is whitespace, which a space
             // replaces so that a JSON line holds one row
             case JSON -> {

@@ -24,6 +24,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.internal.exec.Executor;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.planner.Planner;
@@ -60,7 +61,8 @@ class ColumnChangePowerCutTest {
             new ColumnDef("l", CdbType.LONG),
             new ColumnDef("v", CdbType.VARCHAR),
             new ColumnDef("d", CdbType.DOUBLE),
-            new ColumnDef("ts", CdbType.TIMESTAMP)), 4, PartitionBy.DAY, List.of(), 0L);
+            new ColumnDef("ts", CdbType.TIMESTAMP),
+            new ColumnDef("u", CdbType.UUID)), 4, PartitionBy.DAY, List.of(), 0L);
     // a table whose upsert keys include a column the workload renames
     private static final TableDef G = new TableDef("g", List.of(
             new ColumnDef("k", CdbType.SYMBOL),
@@ -125,12 +127,12 @@ class ColumnChangePowerCutTest {
     @Test
     void theWorkloadDropsAndRenamesColumns() {
         assertThat(ANSWERED).anySatisfy(state -> assertThat(header(state, "m"))
-                .startsWith("k:SYMBOL n:LONG v:VARCHAR d:DOUBLE ts:TIMESTAMP "));
+                .startsWith("k:SYMBOL n:LONG v:VARCHAR d:DOUBLE ts:TIMESTAMP u:UUID "));
         assertThat(ANSWERED).anySatisfy(state -> assertThat(header(state, "m"))
-                .startsWith("n:LONG v:VARCHAR d:DOUBLE ts:TIMESTAMP "));
+                .startsWith("n:LONG v:VARCHAR d:DOUBLE ts:TIMESTAMP u:UUID "));
         assertThat(ANSWERED).anySatisfy(state -> assertThat(header(state, "m"))
-                .startsWith("n:LONG v:VARCHAR d:DOUBLE ts:TIMESTAMP k:SYMBOL "));
-        assertThat(header(ANSWERED.getLast(), "m")).startsWith("n:LONG d:DOUBLE ts:TIMESTAMP k:SYMBOL ");
+                .startsWith("n:LONG v:VARCHAR d:DOUBLE ts:TIMESTAMP u:UUID k:SYMBOL "));
+        assertThat(header(ANSWERED.getLast(), "m")).startsWith("n:LONG d:DOUBLE ts:TIMESTAMP u:UUID k:SYMBOL ");
         assertThat(ANSWERED).anySatisfy(state -> assertThat(header(state, "g")).contains("keys=[ts, key]"));
     }
 
@@ -372,6 +374,7 @@ class ColumnChangePowerCutTest {
         if (d >= 0) {
             m.putDouble(d, random.nextInt(1_000) / 4.0);
         }
+        UuidSamples.put(m, m.def().columnIndex("u"), UuidSamples.next(random));
         m.endRow();
     }
 

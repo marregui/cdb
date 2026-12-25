@@ -98,6 +98,19 @@ public final class Signatures {
         return t == CdbType.LONG || t == CdbType.DOUBLE;
     }
 
+    /**
+     * Whether a cast written in a statement may turn {@code from} into {@code to}: a UUID and the texts convert into
+     * each other, a UUID and any other type do not.
+     */
+    public static boolean castable(final CdbType from, final CdbType to) {
+        return from == to || from != CdbType.UUID && to != CdbType.UUID || isSqlText(from) || isSqlText(to);
+    }
+
+    /** True for a text that is not JSON. */
+    public static boolean isSqlText(final CdbType type) {
+        return type == CdbType.SYMBOL || type == CdbType.VARCHAR;
+    }
+
     public static CdbException mismatch(final String function, final List<CdbType> args) {
         return new CdbException("cannot apply function to argument types [function=" + function + ", args=" + args
                 + ']', -1);
@@ -121,7 +134,16 @@ public final class Signatures {
     public static CdbType windowType(final String function, final List<CdbType> args) {
         return switch (function) {
             case "sum", "avg" -> numericTo(function, args, CdbType.DOUBLE);
-            case "count", "row_number" -> CdbType.LONG;
+            case "count" -> {
+                if (args.size() > 1) {
+                    throw mismatch(function, args);
+                }
+                yield CdbType.LONG;
+            }
+            case "row_number" -> {
+                expect(function, args, 0);
+                yield CdbType.LONG;
+            }
             case "min", "max", "first", "last" -> unary(function, args, null);
             case "lag", "lead" -> windowValue(function, args);
             case "first_value", "last_value" -> unary(function, args, null);
@@ -199,8 +221,10 @@ public final class Signatures {
     private static CdbType compareArguments(final String function, final List<CdbType> args) {
         final CdbType first = args.getFirst();
         final boolean timestamp = args.stream().anyMatch(CdbType::isTimestamp);
+        final boolean uuid = !timestamp && args.contains(CdbType.UUID);
         for (final CdbType other : args) {
-            if (timestamp ? !timestampOperand(other) : !comparable(first, other)) {
+            if (timestamp ? !timestampOperand(other)
+                    : uuid ? other != CdbType.UUID && !isSqlText(other) : !comparable(first, other)) {
                 throw mismatch(function, args);
             }
         }
@@ -297,7 +321,8 @@ public final class Signatures {
         final CdbType value = args.getFirst();
         if (args.size() == 3) {
             final CdbType fallback = args.getLast();
-            if (value.isTimestamp() && fallback == CdbType.JSON || fallback.isTimestamp() && value == CdbType.JSON) {
+            if (value.isTimestamp() && fallback == CdbType.JSON || fallback.isTimestamp() && value == CdbType.JSON
+                    || value != fallback && (value == CdbType.UUID || fallback == CdbType.UUID)) {
                 throw mismatch(function, args);
             }
         }
@@ -323,7 +348,7 @@ public final class Signatures {
     }
 
     private static boolean timestampOperand(final CdbType type) {
-        return type.isTimestamp() || type == CdbType.LONG || type == CdbType.SYMBOL || type == CdbType.VARCHAR;
+        return type.isTimestamp() || type == CdbType.LONG || isSqlText(type);
     }
 
     private static void expect(final String function, final List<CdbType> args, final int arity) {

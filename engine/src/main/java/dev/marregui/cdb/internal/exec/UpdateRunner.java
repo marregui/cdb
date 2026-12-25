@@ -385,7 +385,8 @@ final class UpdateRunner {
                         + field.name() + "]", -1);
             }
             final CdbType type = values.get(i).type();
-            if (!Rows.sameStorage(type, field.type()) && !(numeric(type) && numeric(field.type()))) {
+            if (!Rows.sameStorage(type, field.type()) && !(numeric(type) && numeric(field.type()))
+                    && !(type.isText() && field.type() == CdbType.UUID)) {
                 throw new CdbException("cannot UPDATE a column with a value of another type [table=" + update.table()
                         + ", column=" + field.name() + ", type=" + field.type() + ", value=" + type + "]", -1);
             }
@@ -409,7 +410,10 @@ final class UpdateRunner {
         }
     }
 
-    /** Writes value {@code row} of {@code v} to {@code column}; NULL is left unset, which reads as NULL. */
+    /**
+     * Writes value {@code row} of {@code v} to {@code column}; NULL is left unset, which reads as NULL. A text for a
+     * UUID column is read by the writer, which names the column when it refuses it.
+     */
     static void put(
             final TableWriter writer,
             final int column,
@@ -428,6 +432,13 @@ final class UpdateRunner {
                     : (double) v.getLong(row));
             case BOOLEAN -> writer.putBoolean(column, v.getBoolean(row));
             case SYMBOL, VARCHAR, JSON -> writer.putText(column, v.textAt(row));
+            case UUID -> {
+                if (v.type == CdbType.UUID) {
+                    writer.putUuid(column, v.uuidHigh(row), v.uuidLow(row));
+                } else {
+                    writer.putText(column, v.textAt(row));
+                }
+            }
         }
     }
 

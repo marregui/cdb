@@ -4,6 +4,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.store.partition.ExternalParquet;
 import dev.marregui.cdb.internal.store.schema.Compare;
@@ -42,6 +43,7 @@ record FileTerms(List<Plan.ScanTerm> terms) implements ExternalParquet.GroupFilt
             // SQL finds -0.0 and 0.0 equal, Double.compare does not: adding 0.0 leaves one zero
             case DOUBLE -> Double.compare(range.getDouble(i) + 0.0, term.doubleValue() + 0.0);
             case BOOLEAN -> 0;
+            case UUID -> Uuids.compare(range.uuidHigh(i), range.uuidLow(i), term.longValue(), term.lowValue());
             case SYMBOL, VARCHAR, JSON -> Arrays.compareUnsigned(
                     range.textAt(i).getBytes(StandardCharsets.UTF_8),
                     term.textValue().getBytes(StandardCharsets.UTF_8));
