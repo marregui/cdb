@@ -1389,9 +1389,17 @@ public final class Version implements PartitionReader {
         if (column >= types.length || dataFiles[column] == null) {
             return null;
         }
+        final Mapped m = columns.get(column);
+        if (m != null) {
+            return m;
+        }
+        // room is made without the pin: a reader that waits for others keeps nothing they may need
+        release();
+        final int needed = types[column].isVarchar() ? 2 : 1;
+        mappings.reserve(needed);
+        pin();
         try {
-            final Mapped m = columns.get(column);
-            return m != null ? m : map(column);
+            return map(column, needed);
         } catch (final RuntimeException | Error e) {
             release();
             throw e;
@@ -1420,40 +1428,56 @@ public final class Version implements PartitionReader {
         pins.decrementAndGet();
     }
 
-    /** Maps {@code column}'s files into the arena, under the lock; a column another reader mapped first is returned. */
-    private Mapped map(final int column) {
-        synchronized (lock) {
-            final Mapped mapped = columns.get(column);
-            if (mapped != null) {
-                return mapped;
+    /**
+     * Maps {@code column}'s files into the arena, giving back what it does not use of the {@code reserved} mappings; a
+     * column another reader mapped first is returned.
+     */
+    private Mapped map(final int column, final int reserved) {
+        int made = 0;
+        try {
+            synchronized (lock) {
+                final int before = mappedSegments;
+                try {
+                    return mapLocked(column);
+                } finally {
+                    made = mappedSegments - before;
+                }
             }
-            if (dropped) {
-                throw new IllegalStateException("refuse read of an unmapped version [dir=" + dir + ']');
-            }
-            if (arena == null) {
-                arena = Arena.ofShared();
-            }
-            try {
-                final MemorySegment index = types[column].isVarchar()
-                        ? committed(indexFiles[column], mapFile(indexFiles[column]), rowCount * Long.BYTES)
-                        : null;
-                final MemorySegment data = committed(dataFiles[column], mapFile(dataFiles[column]),
-                        dataLength[column]);
-                final Mapped fresh = new Mapped(data, index);
-                columns.set(column, fresh);
-                return fresh;
-            } catch (final IOException e) {
-                throw new CdbException("cannot map partition [dir=" + dir + ", column=" + column + ']', e);
-            }
+        } finally {
+            mappings.unmapped(reserved - made);
         }
     }
 
-    /** Maps {@code file} into the arena, counting the mapping; an empty file maps nothing. Under the lock. */
+    private Mapped mapLocked(final int column) {
+        final Mapped mapped = columns.get(column);
+        if (mapped != null) {
+            return mapped;
+        }
+        if (dropped) {
+            throw new IllegalStateException("refuse read of an unmapped version [dir=" + dir + ']');
+        }
+        if (arena == null) {
+            arena = Arena.ofShared();
+            mappings.opened(this);
+        }
+        try {
+            final MemorySegment index = types[column].isVarchar()
+                    ? committed(indexFiles[column], mapFile(indexFiles[column]), rowCount * Long.BYTES)
+                    : null;
+            final MemorySegment data = committed(dataFiles[column], mapFile(dataFiles[column]), dataLength[column]);
+            final Mapped fresh = new Mapped(data, index);
+            columns.set(column, fresh);
+            return fresh;
+        } catch (final IOException e) {
+            throw new CdbException("cannot map partition [dir=" + dir + ", column=" + column + ']', e);
+        }
+    }
+
+    /** Maps {@code file}, reserved by the caller, into the arena; an empty file maps nothing. Under the lock. */
     private MemorySegment mapFile(final Path file) throws IOException {
         final MemorySegment segment = StoreFiles.map(file, arena);
         if (segment.byteSize() > 0L) {
             mappedSegments++;
-            mappings.mapped(1);
         }
         return segment;
     }
@@ -1468,6 +1492,7 @@ public final class Version implements PartitionReader {
             columns.set(c, null);
         }
         arena = null;
+        mappings.closed(this);
         final int released = mappedSegments;
         mappedSegments = 0;
         try {

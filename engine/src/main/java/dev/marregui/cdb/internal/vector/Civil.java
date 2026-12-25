@@ -1,7 +1,6 @@
-package dev.marregui.cdb.internal.expr;
+package dev.marregui.cdb.internal.vector;
 
 import dev.marregui.cdb.Timestamps;
-import dev.marregui.cdb.internal.vector.Vector;
 
 /**
  * Calendar arithmetic over TIMESTAMP microseconds, UTC, proleptic Gregorian. A civil date is packed into one long as
@@ -9,14 +8,14 @@ import dev.marregui.cdb.internal.vector.Vector;
  * floors align to the epoch, as QuestDB's {@code timestamp_floor} does: {@code 3d} counts three-day buckets from
  * 1970-01-01, weeks start on Monday, months and years count from 1970-01.
  */
-final class Civil {
+public final class Civil {
 
-    static final long MILLI_MICROS = 1_000L;
-    static final long SECOND_MICROS = 1_000_000L;
-    static final long MINUTE_MICROS = 60 * SECOND_MICROS;
-    static final long HOUR_MICROS = 60 * MINUTE_MICROS;
-    static final long DAY_MICROS = 24 * HOUR_MICROS;
-    static final long WEEK_MICROS = 7 * DAY_MICROS;
+    public static final long MILLI_MICROS = 1_000L;
+    public static final long SECOND_MICROS = 1_000_000L;
+    public static final long MINUTE_MICROS = 60 * SECOND_MICROS;
+    public static final long HOUR_MICROS = 60 * MINUTE_MICROS;
+    public static final long DAY_MICROS = 24 * HOUR_MICROS;
+    public static final long WEEK_MICROS = 7 * DAY_MICROS;
 
     private static final int EPOCH_YEAR = 1970;
     // the lengths of a zone suffix: ±HH, ±HHmm, ±HH:mm
@@ -29,7 +28,7 @@ final class Civil {
     }
 
     /** Days since 1970-01-01 of the civil date, after H. Hinnant's {@code days_from_civil}. */
-    static long days(final long year, final int month, final int day) {
+    public static long days(final long year, final int month, final int day) {
         final long y = month <= 2 ? year - 1 : year;
         final long era = Math.floorDiv(y, 400);
         final long yearOfEra = y - era * 400;
@@ -39,7 +38,7 @@ final class Civil {
     }
 
     /** The packed civil date of {@code days} since 1970-01-01, after H. Hinnant's {@code civil_from_days}. */
-    static long date(final long days) {
+    public static long date(final long days) {
         final long z = days + 719_468;
         final long era = Math.floorDiv(z, 146_097);
         final long dayOfEra = z - era * 146_097;
@@ -52,33 +51,33 @@ final class Civil {
         return year * 10_000 + month * 100 + day;
     }
 
-    static long year(final long packed) {
+    public static long year(final long packed) {
         return Math.floorDiv(packed, 10_000);
     }
 
-    static int month(final long packed) {
+    public static int month(final long packed) {
         return Math.floorMod(packed, 10_000) / 100;
     }
 
-    static int day(final long packed) {
+    public static int day(final long packed) {
         return Math.floorMod(packed, 100);
     }
 
-    static boolean isLeap(final long year) {
+    public static boolean isLeap(final long year) {
         return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
     }
 
-    static int daysInMonth(final long year, final int month) {
+    public static int daysInMonth(final long year, final int month) {
         return month == 2 && isLeap(year) ? 29 : MONTH_DAYS[month - 1];
     }
 
     /** ISO day of week of {@code micros}: 1 is Monday, 7 is Sunday. */
-    static int dayOfWeek(final long micros) {
+    public static int dayOfWeek(final long micros) {
         return Math.floorMod(Math.floorDiv(micros, DAY_MICROS) + 3, 7) + 1;
     }
 
     /** {@code micros} moved by {@code months}; the day is clamped to the last day of the month it lands in. */
-    static long addMonths(final long micros, final long months) {
+    public static long addMonths(final long micros, final long months) {
         final long days = Math.floorDiv(micros, DAY_MICROS);
         final long packed = date(days);
         final long total = year(packed) * 12 + month(packed) - 1 + months;
@@ -92,7 +91,7 @@ final class Civil {
      * Whole months between {@code a} and {@code b}, in either order: the difference of their months, less one when the
      * earlier instant lies further into its month than the later one does, as QuestDB's {@code datediff('M')} counts.
      */
-    static long monthsBetween(final long a, final long b) {
+    public static long monthsBetween(final long a, final long b) {
         final long lo = Math.min(a, b);
         final long hi = Math.max(a, b);
         final long loDate = date(Math.floorDiv(lo, DAY_MICROS));
@@ -101,18 +100,18 @@ final class Civil {
         return lo - monthStart(loDate) > hi - monthStart(hiDate) ? months - 1 : months;
     }
 
-    static long floorFixed(final long micros, final long unitMicros) {
+    public static long floorFixed(final long micros, final long unitMicros) {
         return Math.subtractExact(micros, Math.floorMod(micros, unitMicros));
     }
 
     /** The Monday that starts the {@code stride}-week bucket of {@code micros}, buckets counted from 1970-01-05. */
-    static long floorWeeks(final long micros, final long strideMicros) {
+    public static long floorWeeks(final long micros, final long strideMicros) {
         // Start weeks on Monday without adding the shift to an instant near Long.MAX_VALUE.
         final long shifted = Math.floorMod(micros, strideMicros) - (strideMicros - 3 * DAY_MICROS);
         return Math.subtractExact(micros, Math.floorMod(shifted, strideMicros));
     }
 
-    static long floorMonths(final long micros, final long stride) {
+    public static long floorMonths(final long micros, final long stride) {
         final long packed = date(Math.floorDiv(micros, DAY_MICROS));
         final long total = (year(packed) - EPOCH_YEAR) * 12 + month(packed) - 1;
         final long floored = total - Math.floorMod(total, stride);
@@ -120,17 +119,17 @@ final class Civil {
                 days(EPOCH_YEAR + Math.floorDiv(floored, 12), Math.floorMod(floored, 12) + 1, 1), DAY_MICROS);
     }
 
-    static long floorYears(final long micros, final long stride) {
+    public static long floorYears(final long micros, final long stride) {
         final long year = year(date(Math.floorDiv(micros, DAY_MICROS)));
         return Math.multiplyExact(days(year - Math.floorMod(year - EPOCH_YEAR, stride), 1, 1), DAY_MICROS);
     }
 
     /** Appends {@code micros} as {@code yyyy-MM-ddTHH:mm:ss.ffffffZ}. */
-    static void appendIso(final StringBuilder sink, final long micros) {
+    public static void appendIso(final StringBuilder sink, final long micros) {
         appendIso(sink, micros, -1);
     }
 
-    static void appendIsoNanos(final StringBuilder sink, final long nanos) {
+    public static void appendIsoNanos(final StringBuilder sink, final long nanos) {
         appendIso(sink, Timestamps.microsFloor(nanos), Math.floorMod(nanos, Timestamps.NANOS_PER_MICRO));
     }
 
@@ -157,7 +156,7 @@ final class Civil {
     }
 
     /** Appends {@code value} with leading zeros up to {@code width} digits; a negative value keeps its sign. */
-    static void pad(final StringBuilder sink, final long value, final int width) {
+    public static void pad(final StringBuilder sink, final long value, final int width) {
         if (value < 0) {
             sink.append('-');
             pad(sink, -value, width);
@@ -179,7 +178,7 @@ final class Civil {
      * {@code Z}, {@code ±HH:mm}, {@code ±HHmm}, {@code ±HH} or nothing (UTC). Fraction digits past the sixth are
      * dropped. NULL when the text does not match.
      */
-    static long parse(final CharSequence text) {
+    public static long parse(final CharSequence text) {
         return parse(text, false);
     }
 
@@ -187,7 +186,7 @@ final class Civil {
      * As {@link #parse(CharSequence)}, to nanoseconds; NULL for more than nine fraction digits or an instant outside
      * the nanosecond range.
      */
-    static long parseNanos(final CharSequence text) {
+    public static long parseNanos(final CharSequence text) {
         return parse(text, true);
     }
 

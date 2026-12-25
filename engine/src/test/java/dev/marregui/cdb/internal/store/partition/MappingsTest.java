@@ -2,109 +2,230 @@ package dev.marregui.cdb.internal.store.partition;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 import java.util.ResourceBundle;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.io.TempDir;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.internal.vector.Vector;
 
-/// A store's mapping count against the process's limit and its warning.
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/// The bound on a store's mappings.
 ///
-/// - no readable limit (the file absent, as on macOS, or not a number): no limit, no warning at any count
-/// - a limit of 100: one warning at 82, none more until the count fell under 76, then one again past 81
-/// - threads crossing the threshold together log one warning
+/// - half the system's limit; a fixed one when the system's cannot be read
+/// - at the limit, versions no read is using are released and every value read stays the same
+/// - a pass frees a quarter of the limit and no more
+/// - a reader making room can release the version it is reading
+/// - with nothing to release a read passes the limit by its own files, and nothing stays counted
+/// - racing readers pass the limit by no more than the versions they are reading
 class MappingsTest {
 
     private static final String STORE = "/data/cdb";
+    private static final int ROWS = 40;
+    // the mappings of one version with every column read
+    private static final int WHOLE = 8;
 
-    /// Without the limit file the limit reads 0 and no count warns.
-    @Test
-    void anAbsentLimitFileWatchesNoLimit(@TempDir final Path dir) {
-        final Captured log = new Captured();
-        final Mappings mappings = new Mappings(dir.resolve("max_map_count"), STORE, log);
-        mappings.mapped(1_000_000);
-        assertThat(mappings.limit()).isZero();
-        assertThat(mappings.count()).isEqualTo(1_000_000L);
-        assertThat(log.warnings).isEmpty();
+    @TempDir
+    Path dir;
+
+    private final Captured log = new Captured();
+    private Random random;
+
+    /// The seed is printed and read back from `cdb.store.seed`.
+    @BeforeEach
+    void seed(final TestInfo test) {
+        final long seed = Long.getLong("cdb.store.seed", System.nanoTime());
+        System.out.println(test.getDisplayName() + " seed=" + seed);
+        random = new Random(seed);
     }
 
-    /// A limit file that does not hold a number is no limit either.
+    /// An absent file, one that holds no number and one that holds 0 give the fixed limit; a number gives its half.
     @Test
-    void anUnreadableLimitIsNoLimit(@TempDir final Path dir) throws Exception {
-        final Path file = Files.writeString(dir.resolve("max_map_count"), "unlimited\n");
-        final Captured log = new Captured();
-        final Mappings mappings = new Mappings(file, STORE, log);
-        mappings.mapped(1_000);
-        assertThat(mappings.limit()).isZero();
-        assertThat(log.warnings).isEmpty();
-    }
-
-    /// With a limit of 100: 81 mappings do not warn, the 82nd does, once; falling to 76 does not re-arm, so 82 again
-    /// is silent; falling to 75 re-arms, and passing 81 again warns a second time.
-    @Test
-    void theWarningFiresOncePerCrossingWithHysteresis(@TempDir final Path dir) throws Exception {
-        final Path file = Files.writeString(dir.resolve("max_map_count"), "100\n");
-        final Captured log = new Captured();
-        final Mappings mappings = new Mappings(file, STORE, log);
-        assertThat(mappings.limit()).isEqualTo(100L);
-
-        mappings.mapped(81);
-        assertThat(log.warnings).isEmpty();
-        mappings.mapped(1);
-        assertThat(log.warnings).containsExactly(warning(82L));
-        mappings.mapped(10);
-        assertThat(log.warnings).hasSize(1);
-
-        mappings.unmapped(16);
-        assertThat(mappings.count()).isEqualTo(76L);
-        mappings.mapped(6);
-        assertThat(log.warnings).hasSize(1);
-
-        mappings.unmapped(7);
-        assertThat(mappings.count()).isEqualTo(75L);
-        mappings.mapped(6);
-        assertThat(log.warnings).hasSize(1);
-        mappings.mapped(1);
-        assertThat(log.warnings).containsExactly(warning(82L), warning(82L));
-    }
-
-    /// Eight threads, started together by a barrier, map one at a time from 0 to 800 against a limit of 100: the count
-    /// passes 81 once and stays above it, so exactly one warning is logged, by whichever map crossed.
-    @Test
-    void threadsCrossingTogetherWarnOnce(@TempDir final Path dir) throws Exception {
-        final Path file = Files.writeString(dir.resolve("max_map_count"), "100");
-        final Captured log = new Captured();
-        final Mappings mappings = new Mappings(file, STORE, log);
-        final int threads = 8;
-        final CyclicBarrier start = new CyclicBarrier(threads);
-        final CountDownLatch done = new CountDownLatch(threads);
-        for (int t = 0; t < threads; t++) {
-            Thread.ofPlatform().name("mappings-test-" + t).start(() -> {
-                try {
-                    start.await(10L, TimeUnit.SECONDS);
-                    for (int i = 0; i < 100; i++) {
-                        mappings.mapped(1);
-                    }
-                } catch (final Exception _) {
-                    // a broken barrier leaves the count short, which the assertion below reports
-                } finally {
-                    done.countDown();
-                }
-            });
+    void theLimitIsHalfTheSystemsOrAFixedOne() throws Exception {
+        final Path file = dir.resolve("max_map_count");
+        assertThat(new Mappings(file, STORE).limit()).isEqualTo(Mappings.LIMIT_UNREAD);
+        for (final String unread : List.of("unlimited\n", "0\n", "")) {
+            Files.writeString(file, unread);
+            assertThat(new Mappings(file, STORE).limit()).as(unread).isEqualTo(Mappings.LIMIT_UNREAD);
         }
-        assertThat(done.await(10L, TimeUnit.SECONDS)).isTrue();
-        assertThat(mappings.count()).isEqualTo(800L);
-        assertThat(log.warnings).hasSize(1);
+        Files.writeString(file, "65530\n");
+        assertThat(new Mappings(file, STORE).limit()).isEqualTo(32_765L);
     }
 
-    private static String warning(final long count) {
-        return "mappings near the process limit [mappings=" + count + ", limit=100, store=" + STORE + ']';
+    /// Six versions of seven mappings or more under a limit of ten, read whole twice: the count never passes ten, each
+    /// version reads the same both times, and the many releases log one warning.
+    @Test
+    void readsPastTheLimitReleaseUnusedVersions() throws Exception {
+        final Mappings mappings = new Mappings(10L, STORE, log);
+        final List<Version> versions = open(6, mappings);
+        try {
+            final List<List<Vector>> first = new ArrayList<>();
+            for (final Version version : versions) {
+                first.add(VersionLazyMapTest.readAll(version, ROWS));
+                assertThat(mappings.count()).isBetween(1L, 10L);
+            }
+            for (int v = 0; v < versions.size(); v++) {
+                final List<Vector> again = VersionLazyMapTest.readAll(versions.get(v), ROWS);
+                assertThat(mappings.count()).isBetween(1L, 10L);
+                assertSame(first.get(v), again);
+            }
+        } finally {
+            versions.forEach(Version::unmap);
+        }
+        assertThat(mappings.count()).isZero();
+        assertThat(log.warnings).hasSize(1);
+        assertThat(log.warnings.getFirst()).contains("limit=10", "store=" + STORE);
+    }
+
+    /// As many versions as fit are read whole under a limit of 100. The next version's read passes it: the pass
+    /// brings the count to 75 or a little less, and leaves the other versions mapped.
+    @Test
+    void aPassFreesAQuarterOfTheLimit() throws Exception {
+        final Mappings mappings = new Mappings(100L, STORE, log);
+        final int fitting = 100 / WHOLE;
+        final List<Version> versions = open(fitting + 1, mappings);
+        try {
+            for (int v = 0; v < fitting; v++) {
+                VersionLazyMapTest.readAll(versions.get(v), ROWS);
+            }
+            assertThat(mappings.count()).isEqualTo((long) fitting * WHOLE);
+            assertThat(log.warnings).isEmpty();
+            VersionLazyMapTest.readAll(versions.get(fitting), ROWS);
+            assertThat(mappings.count()).isBetween(75L - WHOLE, 75L + WHOLE);
+            assertThat(log.warnings).hasSize(1);
+        } finally {
+            versions.forEach(Version::unmap);
+        }
+        assertThat(mappings.count()).isZero();
+    }
+
+    /// One version with more files than the limit is read whole: it is released between its columns, so the count
+    /// stays within the limit.
+    @Test
+    void aReaderReleasesItsOwnVersion() throws Exception {
+        final Mappings mappings = new Mappings(4L, STORE, log);
+        final Version version = open(1, mappings).getFirst();
+        try {
+            final List<Vector> first = VersionLazyMapTest.readAll(version, ROWS);
+            assertThat(mappings.count()).isBetween(1L, 4L);
+            assertSame(first, VersionLazyMapTest.readAll(version, ROWS));
+            assertThat(mappings.count()).isBetween(1L, 4L);
+        } finally {
+            version.unmap();
+        }
+        assertThat(mappings.count()).isZero();
+    }
+
+    /// Every mapping is in use by others: a read still answers, past the limit by its own files, and gives them back.
+    @Test
+    void aReadWithNothingToReleasePassesTheLimit() throws Exception {
+        final Mappings mappings = new Mappings(10L, STORE, log);
+        final Version version = open(1, mappings).getFirst();
+        try {
+            mappings.reserve(10);
+            VersionLazyMapTest.readAll(version, ROWS);
+            assertThat(mappings.count()).isBetween(11L, 10L + WHOLE);
+            mappings.unmapped(10);
+        } finally {
+            version.unmap();
+        }
+        assertThat(mappings.count()).isZero();
+    }
+
+    /// A file missing at its first read fails that read and gives its reservation back.
+    @Test
+    void aFailedMapGivesItsReservationBack() throws Exception {
+        final Mappings mappings = new Mappings(10L, STORE, log);
+        final Version version = open(1, mappings).getFirst();
+        try (final Stream<Path> files = Files.list(version.dir)) {
+            for (final Path file : files.toList()) {
+                Files.delete(file);
+            }
+        }
+        try {
+            assertThatThrownBy(() -> VersionLazyMapTest.readAll(version, ROWS)).isInstanceOf(CdbException.class);
+            assertThat(mappings.count()).isZero();
+        } finally {
+            version.unmap();
+        }
+    }
+
+    /// Eight readers read forty versions in random order under a limit of sixteen, less than they use together: no read
+    /// fails, no value differs, and the count passes the limit by at most the versions being read.
+    @Test
+    void racingReadersStayWithinTheLimit() throws Exception {
+        final int readers = 8;
+        final Mappings mappings = new Mappings(16L, STORE, log);
+        final List<Version> versions = open(40, mappings);
+        final CyclicBarrier start = new CyclicBarrier(readers);
+        final CountDownLatch done = new CountDownLatch(readers);
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
+        final AtomicLong most = new AtomicLong();
+        try {
+            final List<List<Vector>> expected = new ArrayList<>();
+            for (final Version version : versions) {
+                expected.add(VersionLazyMapTest.readAll(version, ROWS));
+            }
+            for (int t = 0; t < readers; t++) {
+                final Random local = new Random(random.nextLong());
+                Thread.ofPlatform().name("mappings-test-" + t).start(() -> {
+                    try {
+                        start.await(10L, TimeUnit.SECONDS);
+                        for (int i = 0; i < 2_000; i++) {
+                            final int v = local.nextInt(versions.size());
+                            assertSame(expected.get(v), VersionLazyMapTest.readAll(versions.get(v), ROWS));
+                            most.accumulateAndGet(mappings.count(), Math::max);
+                        }
+                    } catch (final Throwable e) {
+                        failure.compareAndSet(null, e);
+                    } finally {
+                        done.countDown();
+                    }
+                });
+            }
+            assertThat(done.await(60L, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            versions.forEach(Version::unmap);
+        }
+        assertThat(failure.get()).isNull();
+        assertThat(most.get()).isBetween(1L, 16L + (long) readers * WHOLE);
+        assertThat(mappings.count()).isZero();
+    }
+
+    private List<Version> open(final int count, final Mappings mappings) throws Exception {
+        final List<Version> versions = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            final List<SymbolTable> symbols = new ArrayList<>();
+            final Path at = dir.resolve("p" + i);
+            VersionReadTest.writeVersion(at, ROWS, random, symbols);
+            versions.add(Version.open(at, VersionReadTest.DEF, ROWS, symbols, mappings));
+        }
+        return versions;
+    }
+
+    private static void assertSame(final List<Vector> expected, final List<Vector> actual) {
+        for (int c = 0; c < expected.size(); c++) {
+            for (int i = 0; i < ROWS; i++) {
+                if (!VersionLazyMapTest.equal(expected.get(c), actual.get(c), i)) {
+                    throw new AssertionError("a value differs [column=" + c + ", row=" + i + ']');
+                }
+            }
+        }
     }
 
     /// A logger keeping the messages logged at WARNING, so the test reads them without a `LoggerFinder`.

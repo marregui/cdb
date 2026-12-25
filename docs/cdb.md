@@ -330,6 +330,8 @@ On `TIMESTAMP_NS` columns, a trailing time in nanoseconds or a field with suffix
 Microsecond field values with suffix `t` scale exactly to nanoseconds when the field's column is `TIMESTAMP_NS`.
 Into a `TIMESTAMP` column, an `n` field, or the nanoseconds given to `atNanos`, floors to whole microseconds.
 A new field in an accepted row adds a column. A refused row leaves the schema of an existing table as it was.
+A line with a field or tag named after a [generated column](json.md#3-keep-a-value-of-a-document-in-its-own-column) is
+refused.
 
 For JSON column declarations and writes through either HTTP endpoint, see [JSON in cdb](json.md#1-create-a-column-and-write-a-document).
 
@@ -452,6 +454,7 @@ curl -X POST http://127.0.0.1:9000/ingest/rooms -H "Authorization: Bearer $SECRE
 | `true`, `false` | `BOOLEAN` |
 | an object or an array | its text; into a `JSON` column, checked as `/write` checks it |
 | `null` | the column left unset |
+| a value for a [generated column](json.md#3-keep-a-value-of-a-document-in-its-own-column) | refused; `null` is taken as no value |
 | `ts` | the row's time: text such as `2026-11-18T21:06:40Z`, or a whole number in `precision`; left out, the arrival time |
 
 | Parameter | Meaning |
@@ -622,8 +625,10 @@ must:
 
 | Statement | Writes |
 |---|---|
-| `UPDATE` | the assigned columns of each partition that holds a matching row; other partitions keep their folders |
+| `UPDATE` | the assigned columns, and the generated columns that read one of them, of each partition that holds a matching row; other partitions keep their folders |
+| `ADD COLUMN` of a generated column | that column, in every partition |
 | `DELETE` | each partition that holds a matching row, whole; other partitions keep their folders |
+| `INSERT … REPLACE WHERE` | the partitions the new rows go to, and those the range cuts, whole; a partition wholly in the range is dropped, one outside it keeps its folder |
 | `DROP COLUMN`, `RENAME COLUMN` | no rows: each partition gets a new folder of links to the files it keeps |
 
 A table without partitions (`PARTITION BY NONE`, or no designated timestamp) is one folder, so `UPDATE` and
@@ -678,9 +683,10 @@ with a Parquet partition needs cdb 1.3.0 or later. To open it with an older rele
 partition, found with `SELECT name FROM table_partitions('rooms') WHERE format = 'parquet'`, keeping the disk space
 described in [§7.2](#72-remove-data-yourself) free, and take a fresh backup if the backup must open there too.
 
-Tables with a `TIMESTAMP_NS` column use definition format 4, and tables with a `UUID` column format 5. Each requires
-a release that understands it. Adding a column of either type also upgrades the table's definition. Tables without
-these types retain their existing storage format.
+Tables with a `TIMESTAMP_NS` column use definition format 4, tables with a `UUID` column format 5, and tables with a
+[generated column](json.md#3-keep-a-value-of-a-document-in-its-own-column) format 7. Each requires a release that
+understands it. Adding such a column also upgrades the table's definition. Tables without one retain their existing
+storage format.
 
 ## 6. How a write becomes durable
 
@@ -697,8 +703,8 @@ does the heavy work later.
 6. A checkpoint forces the column files, replaces `_txn`, and cuts the log short.
 
 Changes that skip the log include commits of 100,000 rows or more, commits whose estimated log record reaches
-16 MiB, definition changes, `TRUNCATE`, `DELETE`, `UPDATE` and `DROP PARTITION`. Each first applies the commits
-still in the log, then writes the table's files and checkpoints.
+16 MiB, definition changes, `TRUNCATE`, `DELETE`, `UPDATE`, `DROP PARTITION` and an `INSERT … REPLACE WHERE` that
+removes rows. Each first applies the commits still in the log, then writes the table's files and checkpoints.
 `DETACH PARTITION`, `ATTACH PARTITION` and `DROP DETACHED PARTITION` skip the log too: each applies the commits
 still in the log, then checkpoints the table's new lists of attached and detached partitions. See
 [§7.2](#72-remove-data-yourself) for the work each statement does.
@@ -827,7 +833,7 @@ Parquet and half a second per million rows back, so on a table that is being wri
 statement. Writes to other tables go on.
 
 Checked JSON schema changes also hold the table's writer and pause its WAL apply for the scan. See
-[Change a JSON schema](json.md#4-change-a-schema-on-an-existing-column) for the wait limit and measured scan cost.
+[Change a JSON schema](json.md#5-change-a-schema-on-an-existing-column) for the wait limit and measured scan cost.
 
 Detached partitions survive restarts, backups and restores. New queries hide them, and cdb rejects writes into
 their time ranges until they are attached or dropped. TTL, `UPDATE`, `DELETE`, `TRUNCATE` and `DROP PARTITION`
@@ -838,11 +844,10 @@ commit can drop it. To keep an old archived day, back it up or raise or clear th
 you attach it.
 
 `ADD COLUMN` works while partitions are detached; after an attach, their older rows read the new column's missing
-value (`false` for `BOOLEAN`). `DROP COLUMN`, `RENAME COLUMN` and JSON schema DDL (`SET SCHEMA`, including
-`FOR NEW WRITES`, `VALIDATE SCHEMA` and `DROP SCHEMA`) require all partitions to be attached. `SHOW PARTITIONS`
-lists attached and detached partitions with their state and format
-([§8](#8-watch-it)). The statements, their answers and the names they skip:
-[cdb SQL](cdb-sql.md#113-alter-truncate-drop).
+value (`false` for `BOOLEAN`). `ADD COLUMN` of a generated column, `DROP COLUMN`, `RENAME COLUMN` and JSON schema DDL
+(`SET SCHEMA`, including `FOR NEW WRITES`, `VALIDATE SCHEMA` and `DROP SCHEMA`) require all partitions to be attached.
+`SHOW PARTITIONS` lists attached and detached partitions with their state and format ([§8](#8-watch-it)). The
+statements, their answers and the names they skip: [cdb SQL](cdb-sql.md#113-alter-truncate-drop).
 
 Why Parquet: [a detached partition as one Parquet file](adr/0015-cdb-detached-parquet.md).
 
@@ -851,6 +856,9 @@ Why Parquet: [a detached partition as one Parquet file](adr/0015-cdb-detached-pa
 `DEDUP UPSERT KEYS(ts, room)` makes a pair of time and room unique. A second row with the same pair replaces the
 first one, whole. The keys must include the designated timestamp. A client can then send a batch twice without
 creating duplicates.
+
+To replace every row of a time range in one step, whatever its keys, use
+[`INSERT … REPLACE WHERE`](cdb-sql.md#121-replace-the-rows-of-a-time-range).
 
 ### 7.4 Backup
 
@@ -945,13 +953,14 @@ changes nothing, and reads go on.
   for the file, or the restore fails. Without the space a commit needs, the commit is refused:
   `refuse write, the disk is nearly full [table=rooms, freeBytes=74162176, neededBytes=76708864]`.
 - **A storage limit**, when you set one: `--storage-limit 50G`, or `new CdbOptions(0, limitBytes)` in a program.
-  An `INSERT`, a line-protocol or JSON write, an `UPDATE` and an `ATTACH PARTITION` of a Parquet partition are
-  refused when the data root, the commits waiting in the log and what the statement writes would pass it:
+  An `INSERT`, a line-protocol or JSON write, an `UPDATE`, an `ADD COLUMN` of a
+  [generated column](json.md#3-keep-a-value-of-a-document-in-its-own-column) and an `ATTACH PARTITION` of a Parquet
+  partition are refused when the data root, the commits waiting in the log and what the statement writes would pass it:
   `refuse write, the storage limit is reached [table=rooms, usedBytes=…, queuedBytes=…, bytes=…, limitBytes=…]`.
 
 `SELECT`, `DELETE`, `TRUNCATE`, `DROP TABLE`, `DROP PARTITION`, `SET TTL`, `DETACH`, an `ATTACH` of a partition
-detached in column files, `DROP COLUMN`, `RENAME COLUMN`, `ADD COLUMN` and `CREATE TABLE` are never refused, so you
-can always make room. A `DELETE` or a `DETACH … TO PARQUET`
+detached in column files, `DROP COLUMN`, `RENAME COLUMN`, `ADD COLUMN` of any other column and `CREATE TABLE` are never
+refused, so you can always make room. A `DELETE` or a `DETACH … TO PARQUET`
 writes the partitions it changes anew before it removes the old ones ([§7.2](#72-remove-data-yourself)), so it needs
 free space for them while it runs.
 
@@ -1085,6 +1094,7 @@ scrape_configs:
 | `cdb_storage_limit_bytes`, `cdb_storage_used_bytes` | the storage limit and what the data root takes; only with `--storage-limit` |
 | `cdb_storage_accepts_rows` | `1`, or `0` once every statement that adds rows is refused |
 | `cdb_storage_refusals_total{reason}` | commits refused because the `disk` was nearly full or by the `limit`, from every door; `/write` requests that arrive together can share one commit |
+| `cdb_mapped_files`, `cdb_mapped_files_limit` | the partition files mapped into memory, and the number past which cdb releases the ones no read is using ([§9.2](#92-mapped-files)) |
 | `cdb_query_memory_limit_bytes`, `cdb_query_memory_used_bytes` | the memory queries may hold together, and what they hold of it now, estimated ([§9.1](#91-query-memory)) |
 | `cdb_query_memory_refusals_total` | queries refused for want of memory, from every door |
 | `cdb_http_requests_total{path,status}` | HTTP requests; status `cut` is a connection dropped before its answer was whole |
@@ -1133,13 +1143,15 @@ Why they are shaped this way: [readiness and metrics](adr/0022-cdb-readiness-and
 
 ## 9. Limits
 
-Every limit refuses loudly. cdb never cuts a result short in silence.
+Every limit refuses loudly, except the one on mapped files, which refuses nothing. cdb never cuts a result short in
+silence.
 
 | What | Limit | When you reach it |
 |---|---|---|
 | Time for one statement other than `BACKUP`, on a network door | 60 s | HTTP `408`; PostgreSQL wire SQLSTATE `57014` |
 | Rows in one result, on a network door | 1,000,000 | HTTP `400`; PostgreSQL wire SQLSTATE `54000` |
 | Memory all running queries hold together | half the Java heap, or `--query-memory` | HTTP `400` or `503`; PostgreSQL wire SQLSTATE `54000` or `53200` ([§9.1](#91-query-memory)) |
+| Partition files mapped into memory | 65,530, or on Linux half of `vm.max_map_count` | cdb releases the files no read is using ([§9.2](#92-mapped-files)) |
 | Groups in memory (`GROUP BY`, `SAMPLE BY`, `LATEST ON`) | 1,000,000 | `cannot hold more groups in memory [limit=1000000]` |
 | Distinct rows in memory (`DISTINCT`) | 1,000,000 | `cannot hold more distinct rows in memory [limit=1000000]` |
 | Rows an `IN` subquery returns | 1,000,000 | `cannot run an IN subquery past its rows [limit=1000000]` |
@@ -1200,11 +1212,29 @@ reads. Three cases take more:
 For those give Java a larger heap, or lower `--query-threads`. To make a query keep less, read a shorter time range,
 select fewer columns, or add a `LIMIT` to an `ORDER BY`: cdb then keeps only the rows it will answer.
 
-The budget covers the rows an `INSERT` keeps until its commit, and the row group a `read_parquet` is reading. It does
+The budget covers the rows an `INSERT` keeps until its commit, with `REPLACE WHERE` also the rows that stay in the
+partitions its range cuts, and the row group a `read_parquet` is reading. It does
 not cover the rows an `UPDATE` or a `DELETE` rewrites, or an answer a PostgreSQL client fetches in parts, once the first
 part is sent. An embedded program gets the default budget, shared by every data root it opens.
 
 Why it works this way: [one memory budget for all queries](adr/0023-cdb-query-memory.md).
+
+### 9.2 Mapped files
+
+cdb reads a partition by mapping its files into memory: one file for each column a query reads, two for a `VARCHAR` or
+`JSON` column. It releases them 60 s after their last read. The operating system limits how many files can be mapped.
+On Linux the limit is for each process, `vm.max_map_count`. On macOS mapped files count among the open files of the
+whole machine, so a program that maps too many leaves none for the others.
+
+For each data root, cdb keeps to half of `vm.max_map_count` on Linux, and to 65,530 files where it cannot read a
+limit, as on macOS. A query that needs more still runs: cdb first releases files that no read is using, and maps them
+again when they are needed, which takes some tens of microseconds a file. When the reads in progress use all of them,
+the count passes the limit by what they are reading: no query is refused for it. At the limit, cdb logs `store at its
+limit of mappings`, at most every 10 minutes. A program that opens several data roots has this limit for each of them,
+so on Linux raise `vm.max_map_count` when it opens more than one with many partitions.
+
+When `cdb_mapped_files` stays near `cdb_mapped_files_limit`, queries read many small partitions. Partition by a longer
+unit, such as `MONTH` in place of `DAY`, or on Linux raise `vm.max_map_count` and restart cdb.
 
 ## 10. cdb inside comando
 
@@ -1243,6 +1273,126 @@ WHERE ts > dateadd('d', -7, now()) AND duration_ms IS NOT NULL
 GROUP BY agent_type
 ORDER BY agent_type;
 ```
+
+### 10.2 Keep the events of a coding harness
+
+A harness that runs coding agents, such as comando, produces three kinds of event worth keeping. Each kind gets a table
+of its own, with a row per event. The names and rows here are invented; every statement and answer was run on cdb 1.11.0.
+
+| Table | A row is written when | It answers |
+|---|---|---|
+| `turns` | the model has answered once | what the tokens go to, how long an answer takes |
+| `tool_calls` | a tool has returned | which tools fail or are slow, and why |
+| `agent_runs` | a subagent has ended | what a subagent costs, how often it is stopped; the report of [§10.1](#101-report-on-agent-run-times) runs on it too |
+
+```sql
+CREATE TABLE turns (
+    ts TIMESTAMP, host SYMBOL, session VARCHAR, turn_id VARCHAR, model SYMBOL,
+    input_tokens LONG, output_tokens LONG, duration_ms LONG
+) TIMESTAMP(ts) PARTITION BY DAY TTL 90 DAYS DEDUP UPSERT KEYS(ts, turn_id);
+
+CREATE TABLE tool_calls (
+    ts TIMESTAMP, host SYMBOL, session VARCHAR, call_id VARCHAR, tool SYMBOL, outcome SYMBOL, duration_ms LONG,
+    input JSON SCHEMA ({"type":"object","required":["exit"],"properties":{"exit":{"type":"integer"}}})
+) TIMESTAMP(ts) PARTITION BY DAY TTL 90 DAYS DEDUP UPSERT KEYS(ts, call_id);
+
+CREATE TABLE agent_runs (
+    ts TIMESTAMP, host SYMBOL, session VARCHAR, run_id VARCHAR, type SYMBOL, outcome SYMBOL,
+    duration_ms LONG, tokens LONG
+) TIMESTAMP(ts) PARTITION BY DAY TTL 90 DAYS DEDUP UPSERT KEYS(ts, run_id);
+```
+
+Four choices carry over to a harness of your own:
+
+- **A session is a column, not a table.** Its start, its end and its cost are the oldest row, the newest row and the
+  sum of its `turns`. No row has to be changed when it goes on.
+- **`SYMBOL` for a value from a short list, `VARCHAR` for an id.** Hosts, tools and models repeat; sessions and calls
+  do not.
+- **A dedup key on the event's id.** A harness that got no answer sends the event again with the same `ts`, and the
+  table holds it once ([§7.3](#73-replace-a-row-instead-of-adding-one)).
+- **`JSON` for what differs from tool to tool.** A schema refuses an event without the members your reports read
+  ([JSON in cdb](json.md)). A member that most reports read earns a column of its own.
+
+A few rows to ask about:
+
+```sql
+INSERT INTO turns VALUES
+    ('2026-03-02T09:00:00', 'host-01', 's-101', 't-1', 'large', 21000, 900, 14200),
+    ('2026-03-02T09:04:00', 'host-01', 's-101', 't-2', 'large', 26500, 400, 8100),
+    ('2026-03-02T15:30:00', 'host-02', 's-201', 't-3', 'small', 8000, 250, 2300),
+    ('2026-03-03T10:00:00', 'host-02', 's-202', 't-4', 'large', 18000, 1200, 17900),
+    ('2026-03-03T10:07:00', 'host-02', 's-202', 't-5', 'small', 9500, 300, 2600);
+
+INSERT INTO tool_calls VALUES
+    ('2026-03-02T09:00:20', 'host-01', 's-101', 'c-1', 'search', 'ok', 120, {"exit":0}),
+    ('2026-03-02T09:01:05', 'host-01', 's-101', 'c-2', 'test', 'error', 41000, {"exit":1,"failed":3}),
+    ('2026-03-02T09:05:10', 'host-01', 's-101', 'c-3', 'test', 'ok', 39500, {"exit":0,"failed":0}),
+    ('2026-03-02T15:30:40', 'host-02', 's-201', 'c-4', 'build', 'error', 60000, {"exit":124}),
+    ('2026-03-03T10:01:00', 'host-02', 's-202', 'c-5', 'build', 'ok', 22000, {"exit":0}),
+    ('2026-03-03T10:08:00', 'host-02', 's-202', 'c-6', 'test', 'error', 43000, {"exit":1,"failed":1});
+```
+
+The tokens of each day, by model:
+
+```sql
+SELECT ts, model, count() AS turns, sum(input_tokens) AS input, sum(output_tokens) AS output
+FROM turns WHERE ts >= '2026-03-02' SAMPLE BY 1d;
+```
+
+```text
+ts                          | model | turns | input | output
+2026-03-02T00:00:00.000000Z | large |     2 | 47500 |   1300
+2026-03-02T00:00:00.000000Z | small |     1 |  8000 |    250
+2026-03-03T00:00:00.000000Z | large |     1 | 18000 |   1200
+2026-03-03T00:00:00.000000Z | small |     1 |  9500 |    300
+```
+
+The tools, by how often they fail and how long they take:
+
+```sql
+SELECT tool, count() AS calls, sum(CASE WHEN outcome = 'error' THEN 1 ELSE 0 END) AS failed,
+       max(duration_ms) AS slowest_ms
+FROM tool_calls WHERE ts >= '2026-03-02' GROUP BY tool ORDER BY failed DESC, tool;
+```
+
+```text
+tool   | calls | failed | slowest_ms
+test   |     3 |      2 |      43000
+build  |     2 |      1 |      60000
+search |     1 |      0 |        120
+```
+
+Each failed call, its exit code from the document, and the model whose turn made it. The `ASOF JOIN` takes the
+session's newest turn at or before the call:
+
+```sql
+SELECT c.ts, c.tool, c.input ->> 'exit' AS exit_code, t.turn_id, t.model
+FROM tool_calls c ASOF JOIN turns t ON session
+WHERE c.outcome = 'error' ORDER BY c.ts;
+```
+
+```text
+ts                          | tool  | exit_code | turn_id | model
+2026-03-02T09:01:05.000000Z | test  |         1 | t-1     | large
+2026-03-02T15:30:40.000000Z | build |       124 | t-3     | small
+2026-03-03T10:08:00.000000Z | test  |         1 | t-5     | small
+```
+
+The last thing each session did, for a list of who is at work:
+
+```sql
+SELECT session, ts, tool, outcome FROM tool_calls
+WHERE ts >= '2026-03-02' LATEST ON ts PARTITION BY session ORDER BY session;
+```
+
+```text
+session | ts                          | tool  | outcome
+s-101   | 2026-03-02T09:05:10.000000Z | test  | ok
+s-201   | 2026-03-02T15:30:40.000000Z | build | error
+s-202   | 2026-03-03T10:08:00.000000Z | test  | error
+```
+
+What such a load asks of one server, with the numbers of a half-hour run: [the soak](soak.md).
 
 ## Where next
 

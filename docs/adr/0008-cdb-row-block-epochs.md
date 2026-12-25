@@ -26,6 +26,7 @@ Java CPU samples.
 | Owners | unchanged from record 7: request threads fill a block, the applier closes it after publish, the replay in a `finally`, a table's close for blocks never applied; a block's close gives its bytes back to the epoch |
 | Chunks | an epoch cuts segments of up to 256 KiB from 1 MiB chunks it allocates (zeroed once), a larger one allocated alone; the epoch's bytes count whole chunks, so a small block holds a whole chunk and 16 MiB counts held memory. A commit-sized block's segments: 127 ns against 313 ns allocated one by one (a timing probe, median of 7 runs of 200,000 blocks, macOS, JDK 25) |
 | After close | a closed block points its columns at a one-byte segment of a closed shared arena, so a read or write throws (`IllegalStateException`, or `IndexOutOfBoundsException` past that byte) instead of reaching bytes still mapped in an open epoch |
+| Kept columns | an `UPDATE`, or an `ADD COLUMN` of a generated column, copies the columns it will write for each partition out of the shared epochs and closes the rows at once. All copies of a statement are in one arena of their own, closed once at its commit or rollback. In a shared epoch, each copy would hold the memory of the rows it came from until the commit |
 
 ## 3. Consequences
 

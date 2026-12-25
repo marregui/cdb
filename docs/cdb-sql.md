@@ -742,6 +742,13 @@ QuestDB differs in four ways. The last two are as read from its source.
 | Text beside a `UUID` in `CASE` and `coalesce` | reads it as a `UUID` | wants `'…'::UUID` |
 | A comparison with text that is no `UUID` | answers "not equal" | fails the statement and names the text |
 
+#### Generated columns
+
+`device SYMBOL GENERATED ALWAYS AS (doc ->> 'device') STORED` declares a column whose value cdb reads from a JSON
+column of the same row when the row is written. You never write it yourself.
+[Keep a value of a document in its own column](json.md#3-keep-a-value-of-a-document-in-its-own-column) has an example,
+the rules and what it saves.
+
 The clauses after the columns:
 
 | Clause | What it does |
@@ -795,6 +802,7 @@ each time rows are written. A newest row in the future does not hurry it: cdb th
 |---|---|
 | `ALTER TABLE weather ADD COLUMN wind DOUBLE` | a new column; old rows read `NULL` (`false` for `BOOLEAN`) |
 | `ALTER TABLE weather ADD humidity LONG, station SYMBOL` | several columns; `COLUMN` is optional |
+| `ALTER TABLE machine_events ADD COLUMN site SYMBOL GENERATED ALWAYS AS (doc ->> 'site') STORED` | a [generated column](json.md#3-keep-a-value-of-a-document-in-its-own-column), computed for the old rows too |
 | `ALTER TABLE weather RENAME COLUMN wind TO gust` | a new name |
 | `ALTER TABLE weather DROP COLUMN gust` | the column and its data go |
 | `ALTER TABLE weather DROP PARTITION LIST '2026-06-01'` | whole partitions go, by name |
@@ -809,7 +817,8 @@ each time rows are written. A newest row in the future does not hurry it: cdb th
 What each statement answers is in [section 14.1](#141-statements).
 
 `ADD COLUMN IF NOT EXISTS`, `DROP COLUMN IF EXISTS` and `DROP TABLE IF EXISTS` turn the error into a no-op. The
-designated timestamp can be neither renamed nor dropped. A `DEDUP` key and a table's last column cannot be dropped; a `DEDUP` key can be renamed.
+designated timestamp can be neither renamed nor dropped. A `DEDUP` key, a JSON column that a generated column reads and
+a table's last column cannot be dropped; the first two can be renamed.
 `DROP PARTITION WHERE` takes a test on the designated timestamp only.
 
 `DETACH`, `ATTACH` and `DROP DETACHED` apply to partitioned tables; a table with `PARTITION BY NONE` refuses them.
@@ -827,7 +836,7 @@ cdb has no `CREATE TABLE … AS SELECT`. Create the table, then fill it with `IN
 
 After `ALTER TABLE table ALTER COLUMN column` use one of `SET SCHEMA ({…}) [FOR NEW WRITES]`,
 `VALIDATE SCHEMA` or `DROP SCHEMA`. `ADD COLUMN` accepts `JSON SCHEMA ({…})`.
-See [the JSON schema lifecycle](json.md#4-change-a-schema-on-an-existing-column) for when each form applies.
+See [the JSON schema lifecycle](json.md#5-change-a-schema-on-an-existing-column) for when each form applies.
 
 Why these statements have this shape:
 [destructive SQL, EXPLAIN and access](adr/0012-cdb-destructive-sql-explain-and-access.md) and
@@ -854,7 +863,7 @@ The copy answers 12, the rows written. Run the statements below in this order to
 | `DELETE FROM lab WHERE city = 'Lima'` | removes the rows that pass | 3 |
 
 Every statement answers the number of rows it wrote, changed or removed. An `INSERT` without a column list takes
-one value per column, in the table's order.
+one value per column, in the table's order, a generated column left out.
 
 The rules that save you from surprises:
 
@@ -877,6 +886,46 @@ The rules that save you from surprises:
 
 To remove a whole day, `DROP PARTITION` is cheaper than `DELETE`. For high-volume writes, cdb has a second door
 that needs no SQL: line protocol, in [cdb](cdb.md).
+
+### 12.1 Replace the rows of a time range
+
+`INSERT INTO table REPLACE WHERE range query` takes the rows of a time range out and puts the query's rows in, as one
+change. Use it to compute a day again: a second run leaves the same rows instead of adding them twice.
+
+```sql
+INSERT INTO lab REPLACE WHERE ts IN '2026-06-02'
+SELECT * FROM weather WHERE ts IN '2026-06-02';
+```
+
+This gives `lab` the second day as `weather` has it. It answers 5, the rows written; the rows that went are not counted.
+
+| Question | Answer |
+|---|---|
+| What the range can be | `IN` with one interval or a list, `BETWEEN`, `=`, `<`, `<=`, `>` and `>=` between the designated timestamp and constants or `now()`, joined by `AND` and `OR`: `ts >= '2026-06-01' AND ts < '2026-07-01'`. One end may be open: `ts >= '2026-06-01'` |
+| Where the new rows come from | a query, or `VALUES`. A column list goes before `REPLACE`: `INSERT INTO lab (ts, city) REPLACE WHERE …` |
+| What the query sees | the table as it stood before the statement, so it may read the table it writes |
+| A query with no rows | empties the range |
+| What a reader sees | the rows from before or those from after, also when it opens the table after a crash |
+| Other writers | wait. The statement takes the table's writer first and reads after, so it misses no commit answered before |
+| Which files change | a partition wholly in the range is dropped, one the range cuts is written anew, the others keep their files |
+| Memory | the new rows, and the rows that stay in a partition the range cuts, wait in memory for the commit, within the [query memory](cdb.md#91-query-memory), half the Java heap by default. An `INSERT … SELECT` of as many rows needs the same. Split a longer range into several statements |
+
+Everything an `INSERT` does to a row holds here too: generated columns, `DEDUP`, JSON schemas, the TTL, the storage
+limit and the disk check. A statement whose query has no rows only frees space, so the storage limit does not refuse it.
+
+cdb refuses the statement, and nothing changes, in these cases:
+
+| Refused | The message begins |
+|---|---|
+| a new row outside the range | `cannot replace rows by a row outside the range` |
+| a new row whose timestamp is `NULL` | `cannot replace rows by a row with a NULL timestamp` |
+| any other condition, such as one on another column | `cannot replace rows by this condition` |
+| a table without a designated timestamp | `cannot replace rows of a table without designated timestamp` |
+| a range that touches a detached partition | `refuse change of rows in detached partition` |
+
+`REPLACE` is no reserved word: `replace(s, old, new)` is a function and `replace` can name a column.
+[Rebuild derived rows](json.md#6-keep-several-document-versions-and-rebuild-derived-rows) uses the statement from raw
+documents to a proven second run. Why it has this shape: [ADR 0029](adr/0029-cdb-replace-where.md).
 
 ## 13. Inspect
 
@@ -1117,7 +1166,7 @@ Why files are read this way: [ADR 0024](adr/0024-cdb-external-files.md).
 | `ALTER TABLE … DETACH PARTITION LIST [TO PARQUET]` \| `ATTACH PARTITION LIST` \| `DROP DETACHED PARTITION LIST` | the partitions detached, converted, attached or dropped; skipped names are not counted |
 | `DROP TABLE` | zero |
 | `TRUNCATE TABLE` | the attached rows removed |
-| `INSERT` | the rows written |
+| `INSERT`, with [`REPLACE WHERE`](#121-replace-the-rows-of-a-time-range) or without | the rows written; the rows replaced are not counted |
 | `UPDATE`, `DELETE` | the rows changed or removed |
 | `SHOW TABLES` \| `COLUMNS` \| `CREATE TABLE` \| `PARTITIONS` \| `WAL` \| `STORAGE` | rows |
 | `BACKUP [DATABASE] TO 'folder'` | the tables copied |
@@ -1182,7 +1231,8 @@ create_table   ::= "CREATE" "TABLE" [ "IF" "NOT" "EXISTS" ] name "(" create_colu
                    [ "TIMESTAMP" "(" name ")" ] [ "PARTITION" "BY" word ] [ "TTL" number word ]
                    [ "BYPASS" "WAL" | "WAL" ] [ "DEDUP" "UPSERT" "KEYS" "(" name { "," name } ")" ]
 create_column  ::= column_spec [ "DESIGNATED" [ "PARTITION" "BY" word ] ]  -- TIMESTAMP or TIMESTAMP_NS
-column_spec    ::= name type [ symbol_options | json_schema [ "FOR" "NEW" "WRITES" ] ]
+column_spec    ::= name type ( [ symbol_options ] [ generated ] | json_schema [ "FOR" "NEW" "WRITES" ] )
+generated      ::= "GENERATED" "ALWAYS" "AS" "(" expr ")" "STORED"   -- one lookup in a JSON column
 symbol_options ::= [ "CAPACITY" integer ] [ "CACHE" | "NOCACHE" ] [ "INDEX" [ "CAPACITY" integer ] ]
                                                    -- only for SYMBOL
 json_schema    ::= "SCHEMA" "(" json_object ")"   -- only for JSON, raw object text
@@ -1200,7 +1250,7 @@ json_set_schema ::= "SET" json_schema [ "FOR" "NEW" "WRITES" ]
 drop_table     ::= "DROP" "TABLE" [ "IF" "EXISTS" ] name
 truncate       ::= "TRUNCATE" "TABLE" name
 backup         ::= "BACKUP" [ "DATABASE" ] "TO" string
-insert         ::= "INSERT" "INTO" name [ "(" name { "," name } ")" ]
+insert         ::= "INSERT" "INTO" name [ "(" name { "," name } ")" ] [ "REPLACE" "WHERE" expr ]
                    ( "VALUES" "(" expr { "," expr } ")" { "," "(" expr { "," expr } ")" } | query )
 update         ::= "UPDATE" name "SET" name "=" expr { "," name "=" expr } [ "WHERE" expr ]
 delete         ::= "DELETE" "FROM" name [ "WHERE" expr ]
@@ -1353,6 +1403,7 @@ See [write a document in SQL](json.md#11-sql) for scalar literals and examples.
 | `json_object(k, v, …)`, `json_array(v, …)` | a JSON object or array from SQL values | `json_object('rpm', 1800)`: `{"rpm":1800}` |
 | `json_object(k, v, … ABSENT ON NULL)` | the same without the members whose value is `NULL` | `json_object('a', 1, 'b', NULL ABSENT ON NULL)`: `{"a":1}` |
 | `json_type(j)` | the root JSON kind as `VARCHAR` | `json_type(JSON: null)`: `null` |
+| `json_schema_errors(j, schema)` | a JSON array with the path and the rule of the first violations, 100 at most; `schema` is a constant ([details](json.md#42-read-a-violation)) | `json_schema_errors('5', {"maximum":3})`: `[{"path":"$","rule":"maximum"}]` |
 | `json_array_length(j)` | the number of top-level array elements as `LONG` | `json_array_length([1,2])`: `2` |
 | `j ->> key` | `json_extract` of one step: `key` a member's name, or a whole number for an array's element | `'{"s":"ok"}' ->> 's'`: `ok` |
 | `j -> key` | the value at one step as `JSON`, a string with its quotes | `'{"s":"ok"}' -> 's'`: `"ok"` |
@@ -1437,6 +1488,7 @@ cdb refuses these with a clear error. Each has a way round.
 | Rows an `IN (SELECT …)` subquery answers | 1,000,000 |
 | Groups of one `GROUP BY`, `DISTINCT` or set operation | 1,000,000 |
 | Keys an `ASOF JOIN` holds from its right side | 1,000,000 |
+| Entries `json_schema_errors` answers for one document | 100, or as many as reach 16,384 characters |
 
 Over HTTP and the PostgreSQL wire, the server adds two limits of its own: 1,000,000 rows for one result and 60 s
 for one query. A change runs to its end.

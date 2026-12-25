@@ -14,8 +14,10 @@ import java.util.Locale;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Uuids;
+import dev.marregui.cdb.internal.json.JsonPath;
 import dev.marregui.cdb.internal.json.JsonSchema;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
+import dev.marregui.cdb.internal.store.schema.Generated;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 
@@ -25,8 +27,9 @@ import dev.marregui.cdb.internal.store.schema.TableDef;
  * column's index, -1 for none), {@code ttl} (microseconds, or calendar months when negative), {@code dedup} (key
  * names, comma-separated) and one {@code col=<name>:<TYPE>} per column; from format 2 a SYMBOL column adds
  * {@code :capacity=<n>}, then {@code :nocache} when its dictionary is not cached and
- * {@code :index=<block capacity>} when it is indexed. Format 1 is still read, its SYMBOL columns taking cdb's
- * defaults. {@code _txn}: the transaction number, then one
+ * {@code :index=<block capacity>} when it is indexed. A generated column, only in format 7, ends with
+ * {@code :generated=<text|json>,<source column>,<Base64 of its path>}. Format 1 is still read, its SYMBOL columns
+ * taking cdb's defaults. {@code _txn}: the transaction number, then one
  * {@code <folder>\t<rows>\t<columns>} line per partition. The checkpoint writes attached partitions in time order,
  * then detached partitions in time order. The third field counts the leading columns with files and defaults to
  * -1 when absent. A detached entry has an {@code @detached=} prefix, which older readers refuse. A detached
@@ -58,6 +61,11 @@ public final class TableFiles {
     private static final int JSON_SCHEMA_FORMAT = 3;
     private static final int TIMESTAMP_NS_FORMAT = 4;
     private static final int UUID_FORMAT = 5;
+    private static final int GENERATED_FORMAT = 7;
+    // the last option of a generated column, then how its lookup gives the value
+    private static final String GENERATED = "generated=";
+    private static final String AS_TEXT = "text";
+    private static final String AS_JSON = "json";
 
     /** The format before {@link #FORMAT}, still read: its columns carry no options. */
     static final int PREVIOUS_FORMAT = 1;
@@ -119,7 +127,8 @@ public final class TableFiles {
         final StringBuilder sb = new StringBuilder(128);
         int format = FORMAT;
         for (final ColumnDef column : def.columns()) {
-            format = Math.max(format, column.schema() != null ? JSON_SCHEMA_FORMAT : leastFormat(column.type()));
+            format = Math.max(format, column.generated() != null ? GENERATED_FORMAT
+                    : column.schema() != null ? JSON_SCHEMA_FORMAT : leastFormat(column.type()));
         }
         sb.append("format=").append(format).append('\n');
         sb.append("name=").append(def.name()).append('\n');
@@ -141,6 +150,12 @@ public final class TableFiles {
             if (column.schema() != null) {
                 sb.append(column.pending() ? ":stagedSchema=" : ":schema=").append(Base64.getEncoder()
                         .encodeToString(column.schema().text().getBytes(StandardCharsets.UTF_8)));
+            }
+            final Generated generated = column.generated();
+            if (generated != null) {
+                sb.append(':').append(GENERATED).append(generated.asText() ? AS_TEXT : AS_JSON).append(',')
+                        .append(generated.source()).append(',').append(Base64.getEncoder()
+                        .encodeToString(generated.path().text().getBytes(StandardCharsets.UTF_8)));
             }
             sb.append('\n');
         }
@@ -169,9 +184,10 @@ public final class TableFiles {
                 switch (key) {
                     case "format" -> {
                         format = Integer.parseInt(value);
-                        if (format < PREVIOUS_FORMAT || format > UUID_FORMAT) {
+                        if (format < PREVIOUS_FORMAT || format > UUID_FORMAT && format != GENERATED_FORMAT) {
                             throw new CdbException("refuse table of unknown format [file=" + source + ", format="
-                                    + value + ", supported=" + PREVIOUS_FORMAT + ".." + UUID_FORMAT + ']', -1);
+                                    + value + ", supported=" + PREVIOUS_FORMAT + ".." + UUID_FORMAT + '|'
+                                    + GENERATED_FORMAT + ']', -1);
                         }
                     }
                     case "name" -> name = value;
@@ -190,7 +206,21 @@ public final class TableFiles {
             throw new CdbException("cannot read table definition [file=" + source
                     + ", missing=format|name|partitionBy]", -1);
         }
-        return new TableDef(name, columns, timestamp, partitionBy, dedup, ttlMicrosOrMonths);
+        final TableDef def = new TableDef(name, columns, timestamp, partitionBy, dedup, ttlMicrosOrMonths);
+        for (final ColumnDef column : columns) {
+            if (column.generated() != null) {
+                checkSource(def, column, source);
+            }
+        }
+        return def;
+    }
+
+    private static void checkSource(final TableDef def, final ColumnDef column, final String file) {
+        final int c = def.columnIndex(column.generated().source());
+        if (c < 0 || def.columns().get(c).type() != CdbType.JSON || def.columns().get(c).generated() != null) {
+            throw new CdbException("cannot read generated column without its JSON column [file=" + file + ", column="
+                    + column.name() + ", source=" + column.generated().source() + ']', -1);
+        }
     }
 
     public static String encodeTxn(final long number, final List<Entry> partitions) {
@@ -415,9 +445,36 @@ public final class TableFiles {
 
     /**
      * One {@code col} value: the name ends at the first {@code :} ({@link #checkName} refuses one in a name), then the
-     * type, then, from format 2 and only on a SYMBOL, its options; one left out keeps QuestDB's default.
+     * type, then, from format 2 and only on a SYMBOL, its options; one left out keeps QuestDB's default. A generated
+     * column's last option says how it is computed.
      */
     private static ColumnDef column(
+            final String value,
+            final int format,
+            final String source,
+            final String line,
+            final String table
+    ) {
+        final int last = value.lastIndexOf(':');
+        if (format < GENERATED_FORMAT || last < 0 || !value.startsWith(GENERATED, last + 1)) {
+            return plainColumn(value, format, source, line, table);
+        }
+        final String[] parts = value.substring(last + 1 + GENERATED.length()).split(",", -1);
+        if (parts.length != 3 || !parts[0].equals(AS_TEXT) && !parts[0].equals(AS_JSON)) {
+            throw corrupt(source, line);
+        }
+        final JsonPath path;
+        try {
+            path = JsonPath.parse(new String(Base64.getDecoder().decode(parts[2]), StandardCharsets.UTF_8));
+        } catch (final IllegalArgumentException | CdbException failure) {
+            throw new CdbException("cannot read path of generated column [file=" + source + ", table=" + table
+                    + ", line=" + line + ']', failure);
+        }
+        return plainColumn(value.substring(0, last), format, source, line, table).withGenerated(
+                new Generated(parts[1], path, parts[0].equals(AS_TEXT)));
+    }
+
+    private static ColumnDef plainColumn(
             final String value,
             final int format,
             final String source,

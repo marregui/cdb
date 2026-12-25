@@ -48,6 +48,19 @@ final class Lexer {
         return Character.isLetterOrDigit(c) || c == '_' || c == '$';
     }
 
+    /** True when {@code text} is read as one word. */
+    static boolean isWord(final String text) {
+        if (text.isEmpty() || !isIdentifierStart(text.charAt(0))) {
+            return false;
+        }
+        for (int i = 1; i < text.length(); i++) {
+            if (!isIdentifierPart(text.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static boolean isDigit(final char c) {
         return c >= '0' && c <= '9';
     }
