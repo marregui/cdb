@@ -71,10 +71,15 @@ final class RowsBuffer {
         final Vector[] dst = pages[at].columns;
         final Vector[] src = source.columns;
         final int to = index & Rows.ROW_MASK;
+        // a page that holds numbers and keys of one dictionary cannot grow; a key of another is copied as its text
+        boolean grows = false;
         for (int c = 0; c < dst.length; c++) {
             dst[c].copy(src[c], row, to);
+            grows |= dst[c].textBytes() > 0L;
         }
-        measure(at);
+        if (grows) {
+            measure(at);
+        }
     }
 
     int rowCount() {
