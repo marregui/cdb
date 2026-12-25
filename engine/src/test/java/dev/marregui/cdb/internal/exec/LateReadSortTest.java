@@ -313,6 +313,11 @@ class LateReadSortTest {
             }
 
             @Override
+            public long textBytes(final int column, final long from, final int n) {
+                return p.textBytes(column, from, n);
+            }
+
+            @Override
             public void read(final int column, final long from, final int n, final Vector dst, final int at) {
                 values.addAndGet(column, n);
                 p.read(column, from, n, dst, at);

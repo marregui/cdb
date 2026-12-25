@@ -7,8 +7,8 @@ import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
 
 /**
- * Collects rows value by value into pages of {@link Page#CAPACITY}: the caller sets every column of a row, then ends
- * it. The listings are small and held whole, so the pages are built eagerly.
+ * Collects rows value by value into pages, each until it {@link Page#isFull}: the caller sets every column of a row,
+ * then ends it. The listings are small and held whole, so the pages are built eagerly.
  */
 final class PageBuilder {
 
@@ -40,7 +40,7 @@ final class PageBuilder {
     /** Completes the row being written; a full page is set aside and a new one started. */
     void endRow() {
         current.size++;
-        if (current.size == Page.CAPACITY) {
+        if (current.isFull()) {
             pages.add(current);
             current = Page.allocate(fields);
         }

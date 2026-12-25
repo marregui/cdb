@@ -607,6 +607,28 @@ public final class Version implements PartitionReader {
         }
     }
 
+    /**
+     * The distance between two ends of the index, without a read of the texts. A corrupt index gives a wrong number,
+     * which {@link #read} and {@link #fetch} of the rows then refuse.
+     */
+    @Override
+    public long textBytes(final int column, final long from, final int n) {
+        if (n <= 0) {
+            return 0L;
+        }
+        final Mapped m = acquire(column, CdbType.VARCHAR);
+        try {
+            if (m == null) {
+                return 0L;
+            }
+            final MemorySegment ends = m.index();
+            final long start = from == 0L ? 0L : decodeEnd(ends.get(LONG_LE, (from - 1L) * Long.BYTES));
+            return decodeEnd(ends.get(LONG_LE, (from + n - 1L) * Long.BYTES)) - start;
+        } finally {
+            release();
+        }
+    }
+
     /** {@link #read} of the rows {@code rows[from + k]}, each read where it lies. */
     @Override
     public void fetch(final int column, final long[] rows, final int from, final int n, final Vector dst,

@@ -1,6 +1,7 @@
 package dev.marregui.cdb.internal.exec;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import org.jetbrains.annotations.TestOnly;
@@ -27,7 +28,8 @@ import dev.marregui.cdb.internal.vector.Vector;
  * measured on whole chunks once it has run first, and each term that runs after another runs first on a chunk now and
  * then to be measured again; the rows kept are those every term keeps, so the order changes only
  * the cost, never the rows.
- * Pages are full across partition ends, the last may be shorter.
+ * A page is filled across partition ends. The rows whose texts it has room for are found from the texts' lengths
+ * ({@link PartitionReader#textBytes}) before any is copied.
  * Only the positions {@code reads} marks are read from the store (all when it is null); the others' values in a page
  * are left unset, as nothing above reads them ({@code plan.ColumnUse}).
  * The whole-scan cursor owns the reader and closes it after the last page, or on {@link #close()}; a frame's cursor
@@ -55,6 +57,8 @@ final class ScanCursor implements Cursor {
     private final CdbType[] types;
     /** The positions read from the store, ascending. */
     private final int[] live;
+    // the store columns of the live VARCHAR and JSON positions: a SYMBOL is read as its key and takes no text bytes
+    private final int[] textColumns;
     // the positions read, as a mask for the pages this cursor fills; null for all
     private final boolean[] reads;
     private final List<PartitionReader> partitions;
@@ -87,6 +91,12 @@ final class ScanCursor implements Cursor {
     private int partition;
     private long lo;
     private long hi;
+    // the chunk selected last, while rows of it that sel holds are not yet taken: its first row, its count of rows,
+    // and the rows in sel not taken, from open, 0 when a new chunk is selected next
+    private long chunk;
+    private int chunkRows;
+    private int open;
+    private int left;
     // the chunks selected since the last re-ordering
     private int chunks;
     // the chunks selected since the last probe
@@ -133,6 +143,7 @@ final class ScanCursor implements Cursor {
                     live[k++] = i;
                 }
             }
+            textColumns = textColumns(columns, types, live);
             terms = scan.terms().toArray(new Plan.ScanTerm[0]);
             newestFirst = scan.newestFirst();
             sel = terms.length == 0 ? null : new int[Page.CAPACITY];
@@ -226,7 +237,8 @@ final class ScanCursor implements Cursor {
                 dst.clear();
             }
             final int room = Page.CAPACITY - out.size;
-            final int n = terms.length == 0 ? readAll(p, room, dst) : readSelected(p, room, dst);
+            final long textRoom = textColumns.length == 0 ? Page.TEXT_BYTES : out.textRoom();
+            final int n = terms.length == 0 ? readAll(p, room, textRoom, dst) : readSelected(p, room, textRoom, dst);
             if (dst != out) {
                 for (final int c : live) {
                     Rows.copyRange(dst.columns[c], 0, out.columns[c], out.size, n);
@@ -238,7 +250,7 @@ final class ScanCursor implements Cursor {
                 }
             }
             out.size += n;
-            if (out.size == Page.CAPACITY) {
+            if (out.isFull()) {
                 return out;
             }
         }
@@ -272,9 +284,13 @@ final class ScanCursor implements Cursor {
         return scratch;
     }
 
-    /** Up to {@code room} rows from the end the scan reads from, every one of them, into {@code dst} from 0. */
-    private int readAll(final PartitionReader p, final int room, final Page dst) {
-        final int n = (int) Math.min(room, hi - lo);
+    /**
+     * Up to {@code room} rows from the end the scan reads from, the last of them the one whose texts use up
+     * {@code textRoom}, every one of them, into {@code dst} from 0.
+     */
+    private int readAll(final PartitionReader p, final int room, final long textRoom, final Page dst) {
+        final int most = (int) Math.min(room, hi - lo);
+        final int n = fitting(p, newestFirst ? hi - most : lo, most, textRoom);
         final long from = newestFirst ? hi - n : lo;
         read(p, from, n, dst);
         if (newestFirst) {
@@ -286,31 +302,35 @@ final class ScanCursor implements Cursor {
     }
 
     /**
-     * The rows of the next chunk that every term may keep, at most {@code room} of them, into {@code dst} from 0; the
-     * rows of the chunk past the last one taken stay for the next call.
+     * The rows of the next chunk that every term may keep, at most {@code room} of them, the last one that whose texts
+     * use up {@code textRoom}, into {@code dst} from 0; the rows of the chunk past the last one taken stay selected for
+     * the next call, so a chunk is selected once.
      */
-    private int readSelected(final PartitionReader p, final int room, final Page dst) {
-        final int n = (int) Math.min(Page.CAPACITY, hi - lo);
-        final long from = newestFirst ? hi - n : lo;
-        final int kept = select(p, from, n);
-        final int taken = Math.min(kept, room);
-        if (kept == taken) {
-            if (newestFirst) {
-                hi = from;
-            } else {
-                lo = from + n;
-            }
-        } else if (newestFirst) {
-            final int skip = kept - taken;
-            hi = from + sel[skip - 1] + 1;
-            System.arraycopy(sel, skip, sel, 0, taken);
-        } else {
-            lo = from + sel[taken - 1] + 1;
+    private int readSelected(final PartitionReader p, final int room, final long textRoom, final Page dst) {
+        if (left == 0) {
+            chunkRows = (int) Math.min(Page.CAPACITY, hi - lo);
+            chunk = newestFirst ? hi - chunkRows : lo;
+            left = select(p, chunk, chunkRows);
+            open = 0;
         }
-        if (taken == n) {
-            read(p, from, n, dst);
+        final int taken = fittingSelected(p, Math.min(left, room), textRoom);
+        final int first = newestFirst ? open + left - taken : open;
+        left -= taken;
+        if (!newestFirst) {
+            open += taken;
+        }
+        if (left == 0) {
+            // the scan is past the chunk only once its last row is taken: fill reads lo and hi to tell the end
+            if (newestFirst) {
+                hi = chunk;
+            } else {
+                lo = chunk + chunkRows;
+            }
+        }
+        if (taken == chunkRows) {
+            read(p, chunk, taken, dst);
         } else if (taken > 0) {
-            gather(p, from, taken, dst);
+            gather(p, first, taken, dst);
         }
         return taken;
     }
@@ -337,7 +357,7 @@ final class ScanCursor implements Cursor {
             final int t = order[k == 0 ? lead : k <= lead ? k - 1 : k];
             if (count == 0) {
                 final CdbType type = types[terms[t].column()];
-                if (type == CdbType.VARCHAR || type == CdbType.JSON) {
+                if (Rows.isLongText(type)) {
                     p.checkText(columns[terms[t].column()], from, n);
                 }
                 continue;
@@ -427,6 +447,57 @@ final class ScanCursor implements Cursor {
         };
     }
 
+    // how many of the n rows from from, taken from the end the scan reads from, use up textRoom; n when all leave some
+    private int fitting(final PartitionReader p, final long from, final int n, final long textRoom) {
+        if (textBytes(p, from, n) < textRoom) {
+            return n;
+        }
+        int low = 1;
+        int high = n;
+        while (low < high) {
+            final int mid = (low + high) >>> 1;
+            if (textBytes(p, newestFirst ? from + n - mid : from, mid) < textRoom) {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        return high;
+    }
+
+    // fitting of the first most of the rows sel holds of the chunk that are not taken
+    private int fittingSelected(final PartitionReader p, final int most, final long textRoom) {
+        if (most == 0 || textBytes(p, chunk, chunkRows) < textRoom) {
+            return most;
+        }
+        long bytes = 0L;
+        int taken = 0;
+        while (taken < most && bytes < textRoom) {
+            bytes += textBytes(p, chunk + sel[newestFirst ? open + left - 1 - taken : open + taken], 1);
+            taken++;
+        }
+        return taken;
+    }
+
+    private long textBytes(final PartitionReader p, final long from, final int n) {
+        long bytes = 0L;
+        for (final int column : textColumns) {
+            bytes += p.textBytes(column, from, n);
+        }
+        return bytes;
+    }
+
+    private static int[] textColumns(final int[] columns, final CdbType[] types, final int[] live) {
+        final int[] found = new int[live.length];
+        int count = 0;
+        for (final int c : live) {
+            if (Rows.isLongText(types[c])) {
+                found[count++] = columns[c];
+            }
+        }
+        return Arrays.copyOf(found, count);
+    }
+
     private void read(final PartitionReader p, final long from, final int n, final Page dst) {
         for (final int c : live) {
             final Vector v = dst.columns[c];
@@ -435,14 +506,18 @@ final class ScanCursor implements Cursor {
                     v.setLong(i, LateReadCursor.position(partitionIndexes[partition], from + i));
                 }
             } else {
+                if (Rows.isLongText(types[c])) {
+                    v.makeTextRoom(p.textBytes(columns[c], from, n));
+                }
                 p.read(columns[c], from, n, v, 0);
             }
         }
     }
 
-    private void gather(final PartitionReader p, final long from, final int count, final Page dst) {
+    // the count rows of the chunk that sel holds from first
+    private void gather(final PartitionReader p, final int first, final int count, final Page dst) {
         for (int i = 0; i < count; i++) {
-            rows[i] = from + sel[i];
+            rows[i] = chunk + sel[first + i];
         }
         for (final int c : live) {
             final Vector v = dst.columns[c];
@@ -451,6 +526,14 @@ final class ScanCursor implements Cursor {
                     v.setLong(i, LateReadCursor.position(partitionIndexes[partition], rows[i]));
                 }
             } else {
+                // the rows' lengths are summed only where they matter: a chunk of short texts is one small array
+                if (Rows.isLongText(types[c]) && p.textBytes(columns[c], chunk, chunkRows) >= Page.TEXT_BYTES) {
+                    long bytes = 0L;
+                    for (int i = 0; i < count; i++) {
+                        bytes += p.textBytes(columns[c], rows[i], 1);
+                    }
+                    v.makeTextRoom(bytes);
+                }
                 p.fetch(columns[c], rows, 0, count, v, 0);
             }
         }

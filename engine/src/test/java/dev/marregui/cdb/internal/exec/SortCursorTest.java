@@ -118,6 +118,29 @@ class SortCursorTest {
         assertThat(byFlag).isEqualTo(rows(input[1], input[3], input[0], input[2]));
     }
 
+    /// Sorted rows of long texts leave in pages that end at the row that takes their texts to the bound, one long
+    /// text among short ones included.
+    @Test
+    void aPageOfLongTextsEndsAtItsBytes() {
+        final List<Field> fields = List.of(field("i", CdbType.LONG), field("s", CdbType.VARCHAR));
+        final String text = "x".repeat(32_000);
+        for (final int every : new int[] {1, 7}) {
+            final int n = 500;
+            final RowsFakes.Drained out = drain(new SortCursor(RowsFakes.cursor(fields, n, 100,
+                    r -> new Object[] {(long) (n - 1 - r), (r + 1) % every == 0 ? text : "short"}),
+                    List.of(new Plan.SortKey(0, false))));
+            assertThat(out.longs()).as("every=%d", every).isEqualTo(range(0, n));
+            assertThat(out.pages()).as("every=%d", every).hasSizeGreaterThan(1);
+            for (final Page page : out.pages()) {
+                long bytes = 0L;
+                for (int r = 0; r < page.size - 1; r++) {
+                    bytes += page.columns[1].textAt(r).length();
+                }
+                assertThat(bytes).as("every=%d", every).isLessThan(Page.TEXT_BYTES);
+            }
+        }
+    }
+
     /// A second key orders the rows the first leaves equal, each in its own direction.
     @Test
     void ordersByEveryKeyInTurn() {

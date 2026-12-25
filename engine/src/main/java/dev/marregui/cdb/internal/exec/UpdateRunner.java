@@ -337,7 +337,7 @@ final class UpdateRunner {
                 r++;
             }
             if (r > from) {
-                packer.append(page, from, r - from);
+                packer.appendAll(page, from, r - from);
             }
         }
         return packer.flush();

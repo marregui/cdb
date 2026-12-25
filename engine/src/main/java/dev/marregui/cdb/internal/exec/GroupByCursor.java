@@ -90,18 +90,17 @@ final class GroupByCursor implements Cursor {
         }
         final Page out = Page.allocate(fields);
         final int keys = keyFns.length;
-        int row = 0;
-        while (row < Page.CAPACITY && emitted < table.groups()) {
+        while (emitted < table.groups() && !out.isFull()) {
+            final int row = out.size;
             for (int k = 0; k < keys; k++) {
                 table.writeKey(emitted, k, out.columns[k], row);
             }
             for (int a = 0; a < table.aggregates(); a++) {
                 table.writeAggregate(emitted, a, out.columns[keys + a], row);
             }
-            row++;
+            out.size++;
             emitted++;
         }
-        out.size = row;
         return out;
     }
 

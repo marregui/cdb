@@ -25,7 +25,8 @@ import dev.marregui.cdb.internal.vector.Vector;
  * the sort keys need, plus each row's position ({@link ScanCursor#POSITION}); the sort keeps its first limit rows, and
  * only then are the other columns read, for those rows alone ({@link PartitionReader#fetch}). The sort compares the
  * keys alone and is stable in scan order, its frames merged in frame order, so the rows it keeps and their order, ties
- * included, are the eager plan's. The cursor owns the table reader its frames borrow and closes it after the sort.
+ * included, are the eager plan's. A page of the sort whose late texts fill more than one page gives several. The
+ * cursor owns the table reader its frames borrow and closes it after the sort.
  */
 final class LateReadCursor implements Cursor {
 
@@ -43,11 +44,16 @@ final class LateReadCursor implements Cursor {
     // per output position: copied from the sort's page, or fetched here for the kept rows
     private final boolean[] early;
     private final boolean[] late;
+    // true when a late column holds text bytes: only then may a page of the sort give more than one
+    private final boolean lateTexts;
     private final int positionColumn;
     private final long[] rows = new long[Page.CAPACITY];
     private final List<PartitionReader> partitions;
     private Cursor sorted;
     private TableReader reader;
+    // the sort's page read last, null before the first, and its first row not yet handed out
+    private Page in;
+    private int at;
 
     private LateReadCursor(
             final Plan.Scan scan,
@@ -60,9 +66,12 @@ final class LateReadCursor implements Cursor {
         columns = scan.columns();
         early = narrow;
         late = new boolean[columns.length];
+        boolean texts = false;
         for (int c = 0; c < columns.length; c++) {
             late[c] = (full == null || full[c]) && !narrow[c];
+            texts |= late[c] && Rows.isLongText(fields.get(c).type());
         }
+        lateTexts = texts;
         positionColumn = columns.length;
         partitions = reader.partitions();
         this.sorted = sorted;
@@ -171,24 +180,28 @@ final class LateReadCursor implements Cursor {
         if (sorted == null) {
             return null;
         }
-        final Page in = sorted.next();
-        if (in == null) {
-            close();
-            return null;
+        if (in == null || at == in.size) {
+            in = sorted.next();
+            at = 0;
+            if (in == null) {
+                close();
+                return null;
+            }
         }
         final Page out = Page.allocate(fields);
+        final int n = fitting(out);
         for (int c = 0; c < columns.length; c++) {
             if (early[c]) {
-                out.columns[c].copy(in.columns[c], 0, 0, in.size);
+                out.columns[c].copy(in.columns[c], at, 0, n);
             }
         }
         final Vector positions = in.columns[positionColumn];
         int i = 0;
-        while (i < in.size) {
-            final long partition = positions.getLong(i) >>> ROW_BITS;
+        while (i < n) {
+            final long partition = positions.getLong(at + i) >>> ROW_BITS;
             int j = i;
-            while (j < in.size) {
-                final long position = positions.getLong(j);
+            while (j < n) {
+                final long position = positions.getLong(at + j);
                 if (position >>> ROW_BITS != partition) {
                     break;
                 }
@@ -202,7 +215,8 @@ final class LateReadCursor implements Cursor {
             }
             i = j;
         }
-        out.size = in.size;
+        at += n;
+        out.size = n;
         return out;
     }
 
@@ -213,6 +227,7 @@ final class LateReadCursor implements Cursor {
         final TableReader r = reader;
         sorted = null;
         reader = null;
+        in = null;
         RuntimeException failure = null;
         if (s != null) {
             try {
@@ -235,6 +250,37 @@ final class LateReadCursor implements Cursor {
         if (failure != null) {
             throw failure;
         }
+    }
+
+    // how many rows of the sort's page from at the empty page out takes before it is full
+    private int fitting(final Page out) {
+        final int left = in.size - at;
+        if (!lateTexts) {
+            return left;
+        }
+        final long room = out.textRoom();
+        long bytes = 0L;
+        int n = 0;
+        while (n < left && bytes < room) {
+            bytes += rowBytes(out, at + n);
+            n++;
+        }
+        return n;
+    }
+
+    // the text bytes row row of the sort's page takes in out, its late columns' included
+    private long rowBytes(final Page out, final int row) {
+        final long position = in.columns[positionColumn].getLong(row);
+        final PartitionReader p = partitions.get((int) (position >>> ROW_BITS));
+        long bytes = 0L;
+        for (int c = 0; c < columns.length; c++) {
+            if (early[c]) {
+                bytes += out.columns[c].copyBytes(in.columns[c], row, 1);
+            } else if (late[c] && Rows.isLongText(out.columns[c].type)) {
+                bytes += p.textBytes(columns[c], position & ROW_MASK, 1);
+            }
+        }
+        return bytes;
     }
 
     /** The scan under {@code plan} when it is a scan or a row-local filter over one, else null. */

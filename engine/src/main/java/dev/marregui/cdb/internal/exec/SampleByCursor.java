@@ -138,17 +138,15 @@ final class SampleByCursor implements Cursor {
             return null;
         }
         final Page out = Page.allocate(fields);
-        int row = 0;
-        while (row < Page.CAPACITY && emitted < rows) {
+        while (emitted < rows && !out.isFull()) {
             if (fill == null) {
-                writeGroup(order[emitted], out, row);
+                writeGroup(order[emitted], out, out.size);
             } else {
-                writeCell(emitted, out, row);
+                writeCell(emitted, out, out.size);
             }
-            row++;
+            out.size++;
             emitted++;
         }
-        out.size = row;
         return out;
     }
 

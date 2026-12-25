@@ -89,12 +89,15 @@ final class SetOpCursor implements Cursor {
                     return packer.flush();
                 }
                 pos = 0;
+                if (packer.read(page)) {
+                    return packer.full();
+                }
             }
             final Page in = page;
             while (pos < in.size) {
                 final int row = pos++;
                 if (kept(in, row) && seen.add(in, row)) {
-                    packer.append(in, row, 1);
+                    packer.append(row, 1);
                     final Page full = packer.full();
                     if (full != null) {
                         if (pos == in.size) {
