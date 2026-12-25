@@ -2,6 +2,7 @@ package dev.marregui.cdb.server;
 
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsServer;
@@ -31,6 +32,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import javax.net.ssl.SSLContext;
 
 import org.jetbrains.annotations.TestOnly;
@@ -61,6 +63,7 @@ import dev.marregui.cdb.internal.sql.Ast;
 import dev.marregui.cdb.internal.sql.Parser;
 import dev.marregui.cdb.internal.store.IngestKind;
 import dev.marregui.cdb.internal.store.Store;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 
 /**
  * cdb over HTTP. A query sent to {@code GET /exec?query=…} returns JSON with
@@ -116,26 +119,38 @@ public final class CdbServer implements AutoCloseable {
     /** The buffers a body of unknown length takes: those of the longest pooled body. */
     private static final int UNKNOWN_LENGTH_CHUNKS = Limits.POOLED_BODY_BYTES / Limits.BODY_CHUNK_BYTES;
     private static final String BEARER = "Bearer ";
+    /** What a request ends with when its own answer failed for want of memory; made while there is some. */
+    private static final IOException FAILED = new IOException("could not answer request, see the errors logged");
+    /** How often a request that ran out of heap looks for room again; not measured. */
+    private static final long HEAP_POLL_NANOS = TimeUnit.MILLISECONDS.toNanos(10L);
+    /** Room enough for an error's log line and answer, a few KiB each. */
+    private static final int HEAP_ROOM_BYTES = 64 << 10;
+    /** The longest such a request waits: a heap still full by then is not about to empty. Not measured. */
+    private static final long HEAP_WAIT_NANOS = TimeUnit.SECONDS.toNanos(5L);
     private static final String JSON = "application/json; charset=utf-8";
     private static final String NDJSON = "application/x-ndjson; charset=utf-8";
     private static final String INGEST = "/ingest/";
     private static final System.Logger LOG = System.getLogger(CdbServer.class.getName());
     /** Not measured: a query of the corpus runs in milliseconds; one second lets the ones in flight answer. */
     private static final int STOP_DELAY_SECONDS = 1;
+    // written by the threads of requests that ran out of heap, read by none: a field, so that the array is made
+    private static volatile byte[] room;
 
     private final Admission admission;
     private final BodyBuffers bodies;
     private final CommitQueue commits;
+    private final Metrics metrics;
     private final int port;
     private final HttpServer server;
     private boolean closed;
 
     private CdbServer(final HttpServer server, final Admission admission, final CommitQueue commits,
-            final BodyBuffers bodies) {
+            final BodyBuffers bodies, final Metrics metrics) {
         this.server = server;
         this.admission = admission;
         this.commits = commits;
         this.bodies = bodies;
+        this.metrics = metrics;
         this.port = server.getAddress().getPort();
     }
 
@@ -217,6 +232,11 @@ public final class CdbServer implements AutoCloseable {
         return bodies.longest();
     }
 
+    /** What {@code GET /metrics} shows, for a {@link PgServer} to count in. */
+    Metrics metrics() {
+        return metrics;
+    }
+
     static CdbServer start(final Backend backend, final InetSocketAddress address) {
         return start(backend, address, null, Bounds.DEFAULT, null);
     }
@@ -253,24 +273,25 @@ public final class CdbServer implements AutoCloseable {
             final Gate open = new Gate(null, gate.loopback(), gate.port());
             server.setExecutor(requests);
             server.createContext("/exec",
-                    exchange -> counted(exchange, gate, metrics, Metrics.Endpoint.EXEC,
-                            role -> exec(backend, requests, bounds, role, exchange)));
+                    guarded(exchange -> counted(exchange, gate, metrics, Metrics.Endpoint.EXEC,
+                            role -> exec(backend, requests, bounds, role, exchange))));
             server.createContext("/write",
-                    exchange -> counted(exchange, gate, metrics, Metrics.Endpoint.WRITE,
-                            role -> write(backend, commits, bodies, budget, bounds, role, exchange)));
+                    guarded(exchange -> counted(exchange, gate, metrics, Metrics.Endpoint.WRITE,
+                            role -> write(backend, commits, bodies, budget, bounds, role, exchange))));
             server.createContext("/query",
-                    exchange -> counted(exchange, gate, metrics, Metrics.Endpoint.QUERY,
-                            role -> query(backend, requests, budget, bounds, role, exchange)));
+                    guarded(exchange -> counted(exchange, gate, metrics, Metrics.Endpoint.QUERY,
+                            role -> query(backend, requests, budget, bounds, role, exchange))));
             server.createContext("/ingest",
-                    exchange -> counted(exchange, gate, metrics, Metrics.Endpoint.INGEST,
-                            role -> ingest(backend, requests, commits, budget, bounds, role, exchange)));
-            server.createContext("/ready", exchange -> handle(exchange, open, _ -> ready(backend, exchange)));
+                    guarded(exchange -> counted(exchange, gate, metrics, Metrics.Endpoint.INGEST,
+                            role -> ingest(backend, requests, commits, budget, bounds, role, exchange))));
+            server.createContext("/ready",
+                    guarded(exchange -> handle(exchange, open, _ -> ready(backend, exchange))));
             server.createContext("/metrics",
-                    exchange -> handle(exchange, gate, _ -> metrics(backend, metrics, exchange)));
+                    guarded(exchange -> handle(exchange, gate, _ -> metrics(backend, metrics, exchange))));
             requests.deadlines.prestartCoreThread();
             server.start();
             LOG.log(Level.INFO, "serving cdb [address=" + server.getAddress() + ']');
-            return new CdbServer(server, admission, commits, bodies);
+            return new CdbServer(server, admission, commits, bodies, metrics);
         } catch (final IOException e) {
             abandon(server, admission);
             throw new CdbException("could not serve cdb [address=" + address + ']', e);
@@ -314,43 +335,62 @@ public final class CdbServer implements AutoCloseable {
 
     // every exchange is answered and closed: a handler that throws would leave the client without a status. An answer
     // whose status went out before its handler failed is left open instead, as closing it would end its chunked body
-    // as if whole: the IOException thrown, an Error wrapped too, makes the JDK's server drop the connection (it
-    // rethrows an Error and leaves the connection open), so its client sees the answer fail. The log names the path
-    // alone: the query string holds the statement, which may carry what its client keeps to itself
+    // as if whole: the exception thrown makes the JDK's server drop the connection, so its client sees the answer
+    // fail. The log names the path alone: the query string holds the statement, which may carry what its client keeps
+    // to itself
     private static void handle(final HttpExchange exchange, final Gate gate, final Handler handler)
             throws IOException {
         // what runs from here, a statement or a commit, has bounds of its own; writeBounded starts the response's
         Admission.RESPONSE.get().end();
-        boolean answered = false;
         try {
             final Role role = admit(exchange, gate);
             if (role != Role.NONE) {
                 handler.run(role);
             }
-            answered = true;
-        } catch (final RuntimeException e) {
+        } catch (final RuntimeException | Error e) {
+            if (e instanceof OutOfMemoryError) {
+                awaitHeap();
+            }
             LOG.log(Level.WARNING, "could not answer request [path=" + exchange.getRequestURI().getPath() + ']', e);
             if (exchange.getResponseCode() >= 0) {
-                throw cutShort(exchange, e);
+                throw new IOException("cut answer short [path=" + exchange.getRequestURI().getPath() + ']', e);
             }
             send(exchange, 500, JsonWriter.error("", "could not answer request [error=" + e + ']', -1));
-            answered = true;
-        } catch (final Error e) {
-            if (exchange.getResponseCode() >= 0) {
-                LOG.log(Level.WARNING, "could not answer request [path=" + exchange.getRequestURI().getPath() + ']',
-                        e);
-                throw cutShort(exchange, e);
-            }
-            throw e;
-        } finally {
-            if (answered || exchange.getResponseCode() < 0) {
-                exchange.close();
-            }
         }
+        exchange.close();
     }
 
-    private static IOException cutShort(final HttpExchange exchange, final Throwable cause) {
-        return new IOException("cut answer short [path=" + exchange.getRequestURI().getPath() + ']', cause);
+    // no Error reaches the JDK's server: it rethrows one with the connection still counted, and refuses every
+    // connection once as many are. The exception thrown instead is made beforehand, and the JDK's close of the
+    // connection takes a little memory too, so both wait until there is some
+    private static HttpHandler guarded(final HttpHandler handler) {
+        return exchange -> {
+            try {
+                handler.handle(exchange);
+            } catch (final Error _) {
+                awaitHeap();
+                throw FAILED;
+            }
+        };
+    }
+
+    // returns once the heap has a little room, or after HEAP_WAIT_NANOS without
+    private static void awaitHeap() {
+        final long startNanos = System.nanoTime();
+        boolean full = false;
+        while (System.nanoTime() - startNanos < HEAP_WAIT_NANOS) {
+            try {
+                if (full) {
+                    // a virtual thread's park allocates as well, so it may fail like the array
+                    LockSupport.parkNanos(HEAP_POLL_NANOS);
+                }
+                room = new byte[HEAP_ROOM_BYTES];
+                room = null;
+                return;
+            } catch (final OutOfMemoryError _) {
+                full = true;
+            }
+        }
     }
 
     // the client's role, or NONE once the request is answered: a browser's request (it alone sends Origin) and one for
@@ -484,8 +524,26 @@ public final class CdbServer implements AutoCloseable {
                 "ndjson".equals(format) ? Format.LINES : Format.JSON);
     }
 
-    // runs located's statement and answers it in format, once the role may run it and limit is valid
+    // runs located's statement and answers it in format, once the role may run it and limit is valid; the query's
+    // memory is held until the answer is written, as its rows are
     private static void answer(
+            final Backend backend,
+            final Admission admission,
+            final Bounds bounds,
+            final Role role,
+            final HttpExchange exchange,
+            final PgSql.Located located,
+            final String limit,
+            final String lag,
+            final Format format
+    ) throws IOException {
+        QueryMemory.<Void, IOException>scoped(() -> {
+            answerCounted(backend, admission, bounds, role, exchange, located, limit, lag, format);
+            return null;
+        });
+    }
+
+    private static void answerCounted(
             final Backend backend,
             final Admission admission,
             final Bounds bounds,
@@ -521,8 +579,9 @@ public final class CdbServer implements AutoCloseable {
             if (e.isCancellation()) {
                 cancelled(exchange, query, deadlineMillis, startNanos);
             } else {
+                // a query the others left no memory for may run when they end; any other fails again.
                 // /exec keeps the position it always answered; /query's counts characters of the sent text
-                send(exchange, 400, JsonWriter.error(query, e.getMessage(),
+                send(exchange, e.isMemoryBusy() ? 503 : 400, JsonWriter.error(query, e.getMessage(),
                         format == Format.QUESTDB ? e.position() : located.offset(e.position())));
             }
             return;
@@ -945,7 +1004,7 @@ public final class CdbServer implements AutoCloseable {
     private static void metrics(final Backend backend, final Metrics metrics, final HttpExchange exchange)
             throws IOException {
         if (!refused(exchange, "/metrics", "GET")) {
-            send(exchange, 200, Metrics.CONTENT_TYPE, metrics.text(backend.health()));
+            send(exchange, 200, Metrics.CONTENT_TYPE, metrics.text(backend.health(), QueryMemory.budget()));
         }
     }
 

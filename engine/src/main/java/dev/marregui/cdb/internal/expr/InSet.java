@@ -9,6 +9,7 @@ import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
@@ -19,6 +20,9 @@ import dev.marregui.cdb.internal.vector.Vector;
  * {@link JsonKeys}. Not changed once read, so the functions compiled over it on several threads share it.
  */
 public final class InSet {
+
+    // a text in the set: its String and bytes, the hash table's entry and slot, on a 64-bit JVM
+    private static final int ENTRY_BYTES = 80;
 
     private final CdbType domain;
     // DOUBLE values, sorted, -0.0 read as 0.0
@@ -72,6 +76,8 @@ public final class InSet {
         boolean nullListed = false;
         int count = 0;
         long size = 0;
+        final QueryMemory.Holding holding = QueryMemory.hold();
+        long textBytes = 0L;
         for (Page page = rows.next(); page != null; page = rows.next()) {
             size += page.size;
             if (size > maxRows) {
@@ -82,9 +88,9 @@ public final class InSet {
                 if (v.isNull(i)) {
                     nullListed = true;
                 } else if (keys != null) {
-                    texts.add(keys.of(v, i));
+                    textBytes += added(texts, keys.of(v, i));
                 } else if (text) {
-                    texts.add(v.textAt(i));
+                    textBytes += added(texts, v.textAt(i));
                 } else if (domain == CdbType.DOUBLE) {
                     if (count == doubles.length) {
                         doubles = Arrays.copyOf(doubles, 2 * count);
@@ -97,6 +103,7 @@ public final class InSet {
                     longs[count++] = asLong(v, i);
                 }
             }
+            holding.set(textBytes + (long) Long.BYTES * (longs.length + doubles.length));
         }
         final long[] keptLongs = Arrays.copyOf(longs, domain == CdbType.DOUBLE || text ? 0 : count);
         final double[] keptDoubles = Arrays.copyOf(doubles, domain == CdbType.DOUBLE ? count : 0);
@@ -126,6 +133,11 @@ public final class InSet {
     @Override
     public String toString() {
         return "InSet[domain=" + domain + ", size=" + size + ']';
+    }
+
+    // the bytes text takes in the set, 0 when it was in: a hash table's entry and slot, the String and its bytes
+    private static long added(final Set<String> texts, final String text) {
+        return texts.add(text) ? ENTRY_BYTES + text.length() : 0L;
     }
 
     private static long asLong(final Vector v, final int i) {

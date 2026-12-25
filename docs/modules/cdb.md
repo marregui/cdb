@@ -104,7 +104,7 @@ table, and `CdbLayersTest` checks it.
 | `internal.planner` | A syntax tree to a plan: names, types and the shape of the work | `Planner`, `SelectPlanner`, `Binder`, `EachQueryBinder`, `Ddl`, `Pruning`, `ScanTerms`, `Pushdown`, `FileSources`, `Times` |
 | `internal.exec` | Operators over pages of rows, and the runners of statements that change data | `Executor`, `ScanCursor`, `FilterCursor`, `GroupByCursor`, `SampleByCursor`, `LatestOnCursor`, `SortCursor`, `LateReadCursor`, `JoinCursor`, `AsOfJoinCursor`, `JsonEachCursor`, `EachRows`, `WindowCursor`, `ExchangeCursor`, `Frames`; `InsertRunner`, `UpdateRunner`, `DeleteRunner`, `AlterRunner`, `ColumnRunner`, `DropRunner`, `BackupRunner` |
 | `dev.marregui.cdb` | Public. The API's entry points | `Cdb`, `CdbResult` |
-| `internal.server.wire` | What both listeners share: SQL text with parameters, values as text and binary, limits, access | `PgSql`, `PgTypes`, `PgOutput`, `JsonWriter`, `QueryBody`, `Limits`, `Access`, `Role` |
+| `internal.server.wire` | What both listeners share: SQL text with parameters, values as text and binary, limits, access | `PgSql`, `PgTypes`, `PgOutput`, `JsonWriter`, `QueryBody`, `Limits`, `Access`, `Role`, `Metrics` |
 | `internal.server.ingest` | Rows from a request to a commit | `IlpParser`, `JsonLines`, `CommitQueue` |
 | `dev.marregui.cdb.server` | Public. The listeners (module `server`) | `CdbServer`, `PgServer`, `Secrets`, `Tls` |
 | `dev.marregui.cdb` | The server's `main` (module `server`); its name is the one every start command uses | `CdbServe` |
@@ -181,6 +181,12 @@ job on `QueryPool`, whose threads are named `cdb-query-<n>`. The consumer merges
 order. Pool size leaves the frame boundaries and merge order fixed. Floating-point aggregates can round differently
 from an unframed calculation
 ([ADR 0005](../adr/0005-cdb-parallel-queries.md)). By default the pool has one thread fewer than the machine has cores.
+
+**Query memory.** Every structure that keeps rows restates its size to the query's account, `QueryMemory`, after each
+page: `RowsBuffer`, `AggTable`, the frames read ahead, `CdbResult`. An operator finds the account with
+`QueryMemory.current()` when it is built. `Cdb.run` opens the account, and each pool worker binds it while it runs one of
+the query's frames. A new operator that keeps rows must hold them the same way, and `QueryMemoryLimitTest` gets a
+statement for it ([cdb §9.1](../cdb.md#91-query-memory), [ADR 0023](../adr/0023-cdb-query-memory.md)).
 
 > **Learn: a snapshot.** Imagine photographing a whiteboard before someone keeps writing on it. You read your photo;
 > they write on the board; neither waits. cdb gives each query such a photo: the list of partition folders and row
@@ -327,7 +333,7 @@ doors:
 | Listener | Speaks |
 |---|---|
 | `CdbServer` | `GET /exec?query=…` answers JSON; `POST /query` takes the statement and its parameters in the body (`QueryBody`) and answers JSON or JSON lines; `POST /write` takes line protocol; `POST /ingest/<table>` takes JSON lines (`JsonLines`); `GET /ready` and `GET /metrics` (`Metrics`) tell the server's state from `Cdb.health()` |
-| `PgServer` | A subset of the PostgreSQL wire protocol 3.0, with `--pg-port` |
+| `PgServer` | A subset of the PostgreSQL wire protocol 3.0, with `--pg-port`; counts its connections and statements in the `Metrics` of the `CdbServer` it is started with |
 
 `Limits`, `CdbServer` and `PgServer` hold the bounds a request meets; their values are in
 [cdb §9](../cdb.md#9-limits). `PgServer` gives a new connection 10 s to finish its startup. At capacity, up to four
@@ -354,7 +360,7 @@ layout are in [cdb](../cdb.md). The reasons are in [ADR 0012](../adr/0012-cdb-de
   name service) for them.
   A program that takes the module jars instead brings `parquet`'s libraries itself, or leaves `parquet` out.
 - At compile time it adds JetBrains `annotations` (`compileOnly`), which never reach the jar.
-- The tests add JUnit 6, AssertJ, ArchUnit, Lincheck and the PostgreSQL JDBC driver, the client the wire tests
+- The tests add JUnit 6, AssertJ, ArchUnit, Lincheck, DuckDB and the PostgreSQL JDBC driver, the client the wire tests
   connect with. The versions are in `gradle/libs.versions.toml`.
 - A program that embeds cdb depends on the runnable jar, or on `cdb-engine` alone, and calls `Cdb`; anything else
   reaches cdb over a door of the server.
@@ -386,6 +392,7 @@ lists every one, `CDB_<NAME>_SEED` for most.
 | `LargeFilesTest` | A process with a 64 MiB heap aggregates a Parquet and a CSV file larger than it. | |
 | `StoreLincheckTest` | Appends, `DELETE`, `TRUNCATE`, `DROP PARTITION`, `DROP TABLE`, `DROP COLUMN`, `RENAME COLUMN` and `count()` are linearizable (Lincheck). | |
 | `ParallelEquivalenceTest` | Pools of 0, 1, 3 and 11 workers give the same answers. | `CDB_PARALLEL_SEED0`, `CDB_PARALLEL_SEED1` |
+| `SqlDifferentialTest` | Generated statements of every query kind answer as DuckDB does; `CDB_SQL_STATEMENTS` raises their number, 4,000 by default. `SqlTimeLoopsTest` checks `SAMPLE BY`, `LATEST ON` and `NULL` against plain loops, `SqlQuestDbRulesTest` keeps the answers cdb shares with QuestDB and not with DuckDB. | `CDB_SQL_SEED0`, `CDB_SQL_SEED1` |
 | `AnswerDigestTest` | Answers pinned by SHA-256 on pools of 1, 2 and 11 workers. | |
 | `PageBorrowTest`, task `testPageReuse` | A page kept past its loan reads poison; the task runs again with the lender refilling one page. | |
 | `PgProtocolTest` | Malformed and oversized PostgreSQL messages are refused, and the session stays usable. | |

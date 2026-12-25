@@ -14,6 +14,7 @@ import org.apache.parquet.hadoop.CodecFactory;
 import org.apache.parquet.hadoop.metadata.CompressionCodecName;
 
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 
 /**
  * Decompresses pages without native code: Snappy and Zstandard by a Java decoder, the others by Parquet's own. A page
@@ -26,6 +27,8 @@ final class PageCodecs implements CompressionCodecFactory {
     private static final int BUFFER_BYTES = 128 * 1024;
 
     private final String file;
+    // what the query's memory counts for the row group being read
+    private final QueryMemory.Holding holding = QueryMemory.hold();
     private final long maxGroupBytes;
     private final CodecFactory parquet = new CodecFactory(new PlainParquetConfiguration(), BUFFER_BYTES);
     // what the row group being read takes: its loaded chunks and the pages of each column alive at once
@@ -68,6 +71,7 @@ final class PageCodecs implements CompressionCodecFactory {
                     + maxGroupBytes + ']', -1);
         }
         groupBytes += bytes;
+        holding.set(groupBytes);
     }
 
     /** Whether this can decompress {@code codec}. */
@@ -81,6 +85,7 @@ final class PageCodecs implements CompressionCodecFactory {
     /** Starts counting for a row group whose chunks take {@code loadedBytes} as they are stored. */
     void startGroup(final long loadedBytes) {
         groupBytes = loadedBytes;
+        holding.set(loadedBytes);
     }
 
     /** One column's chunk in one row group: Parquet's reader asks for a decompressor for each. */

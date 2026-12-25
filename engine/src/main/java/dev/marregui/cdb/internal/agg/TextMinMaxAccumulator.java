@@ -9,6 +9,8 @@ final class TextMinMaxAccumulator implements Accumulator {
 
     private final boolean max;
     private String[] best = new String[16];
+    // the bytes of the texts in best
+    private long textBytes;
 
     TextMinMaxAccumulator(final boolean max) {
         this.max = max;
@@ -34,6 +36,11 @@ final class TextMinMaxAccumulator implements Accumulator {
     }
 
     @Override
+    public long heapBytes() {
+        return textBytes + (long) Values.REFERENCE_BYTES * best.length;
+    }
+
+    @Override
     public void merge(final int group, final Accumulator from, final int fromGroup) {
         accept(group, ((TextMinMaxAccumulator) from).best[fromGroup]);
     }
@@ -48,7 +55,7 @@ final class TextMinMaxAccumulator implements Accumulator {
         if (!value.isNull(row)) {
             final String current = best[group];
             if (current == null || (max ? value.textCompare(row, current) > 0 : value.textCompare(row, current) < 0)) {
-                best[group] = value.textAt(row);
+                keep(group, value.textAt(row));
             }
         }
     }
@@ -57,8 +64,13 @@ final class TextMinMaxAccumulator implements Accumulator {
         if (v != null) {
             final String current = best[group];
             if (current == null || (max ? v.compareTo(current) > 0 : v.compareTo(current) < 0)) {
-                best[group] = v;
+                keep(group, v);
             }
         }
+    }
+
+    private void keep(final int group, final String v) {
+        textBytes += Values.textBytes(v) - Values.textBytes(best[group]);
+        best[group] = v;
     }
 }

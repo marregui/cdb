@@ -85,6 +85,11 @@ final class AvgAccumulator implements Accumulator {
     }
 
     @Override
+    public long heapBytes() {
+        return (long) (Long.BYTES + Double.BYTES) * counts.length;
+    }
+
+    @Override
     public void merge(final int group, final Accumulator from, final int fromGroup) {
         final AvgAccumulator other = (AvgAccumulator) from;
         // the frames' sums added in frame order, a different grouping of the additions than one per row: usually the

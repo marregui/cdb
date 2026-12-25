@@ -86,7 +86,7 @@ final class ExternalParquetReader implements ExternalParquet {
             return timestamped(reader, fields, unreadable);
         } catch (final CdbException failure) {
             throw failure;
-        } catch (final IOException | RuntimeException failure) {
+        } catch (final IOException | RuntimeException | OutOfMemoryError failure) {
             throw unreadable(file, failure);
         }
     }
@@ -152,7 +152,7 @@ final class ExternalParquetReader implements ExternalParquet {
             } catch (final IOException cleanup) {
                 failure.addSuppressed(cleanup);
             }
-            if (failure instanceof final Error fatal) {
+            if (failure instanceof final Error fatal && !(fatal instanceof OutOfMemoryError)) {
                 throw fatal;
             }
             throw unreadable(file, failure);
@@ -197,8 +197,12 @@ final class ExternalParquetReader implements ExternalParquet {
         return new ExternalSchema(fields, unreadable, index, firstKey, lastKey);
     }
 
+    // a damaged page or footer can claim any number of values, and Parquet's reader makes the array for them before
+    // it reads one: the memory it does not get is the file's failure, not cdb's
     private static CdbException unreadable(final ExternalFile file, final Throwable failure) {
-        return new CdbException("cannot read Parquet file [file=" + file.name() + ']', failure);
+        return new CdbException((failure instanceof OutOfMemoryError
+                ? "cannot read Parquet file that is damaged or needs more memory than cdb has [file="
+                : "cannot read Parquet file [file=") + file.name() + ']', failure);
     }
 
     /** The checked open file as Parquet's reader takes it; closing the stream closes the file. */
@@ -367,7 +371,7 @@ final class ExternalParquetReader implements ExternalParquet {
                 return rows;
             } catch (final CdbException failure) {
                 throw failure;
-            } catch (final IOException | RuntimeException failure) {
+            } catch (final IOException | RuntimeException | OutOfMemoryError failure) {
                 throw unreadable(file, failure);
             }
         }
@@ -436,7 +440,13 @@ final class ExternalParquetReader implements ExternalParquet {
                         throw new CdbException("cannot read Parquet column with unsupported codec [file="
                                 + file.name() + ", column=" + column.name() + ", codec=" + chunk.getCodec() + ']', -1);
                     }
-                    bytes += chunk.getTotalSize();
+                    final long size = chunk.getTotalSize();
+                    if (size < 0) {
+                        throw new IOException("row group has a column of a negative size [column=" + column.name()
+                                + ", bytes=" + size + ']');
+                    }
+                    // false sizes stop at the largest long, so their sum cannot turn negative and pass the limit
+                    bytes += Math.min(size, Long.MAX_VALUE - bytes);
                 }
             }
             if (bytes > maxLoadBytes()) {
@@ -469,6 +479,7 @@ final class ExternalParquetReader implements ExternalParquet {
             if (open != null) {
                 open.close();
             }
+            codecs.startGroup(0L);
         }
 
         // the bytes of the texts the readers are at

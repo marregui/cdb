@@ -18,6 +18,7 @@ import dev.marregui.cdb.internal.store.schema.Compare;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 
 import static dev.marregui.cdb.internal.exec.RowsFakes.drain;
 import static dev.marregui.cdb.internal.exec.RowsFakes.field;
@@ -192,6 +193,26 @@ class ExchangeCursorTest {
                             .isEqualTo(expected);
                 }
             }
+        }
+    }
+
+    /// The pages the workers read ahead are counted in the query's memory, and given back at an early close, while the
+    /// query goes on.
+    @Test
+    void anEarlyCloseGivesBackThePagesReadAhead() {
+        final QueryMemory.Budget budget = new QueryMemory.Budget(1L << 30);
+        try (QueryPool pool = QueryPool.of(3)) {
+            QueryMemory.scoped(budget, () -> {
+                final RowsFakes.FakeReader reader = new RowsFakes.FakeReader(table(), List.of(partition(0, 20_000)));
+                final Cursor cursor = new ExchangeCursor(FrameSource.of(scan(Long.MIN_VALUE, Long.MAX_VALUE, List.of(),
+                        false), reader, 2 * Page.CAPACITY, new QueryContext(null, pool)));
+                assertThat(cursor.next()).isNotNull();
+                // the first frame's second page at least waits to be handed out
+                assertThat(budget.usedBytes()).isPositive();
+                cursor.close();
+                assertThat(budget.usedBytes()).isZero();
+                return null;
+            });
         }
     }
 

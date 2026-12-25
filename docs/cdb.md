@@ -43,6 +43,21 @@ To build the jar yourself, run `./gradlew shadowJar` in the repository. It lands
 This guide describes the `main` branch. A release is cut from it now and then, so a feature described here can be
 missing from the latest release until the next one; build from `main` to have all of them.
 
+With [Homebrew](https://brew.sh), on macOS or Linux, the repository is a tap. The formula installs the latest
+release's jar, Java 25 and a command, `cdb-server`, which takes the arguments of
+[`CdbServe`](#22-a-server-of-your-own):
+
+```sh
+brew tap marregui/cdb https://github.com/marregui/cdb
+brew install marregui/cdb/cdb-server
+cdb-server ~/data/lab 9000 --pg-port 8812 --auth-dir ~/data/lab-secrets
+```
+
+Or let Homebrew keep it running, from login to logout, with `brew services start cdb-server`. The service listens
+on `127.0.0.1`, ports `9000` and `8812`. Its data is in `$(brew --prefix)/var/cdb/db`, its secrets in
+`$(brew --prefix)/var/cdb/auth` and its log in `$(brew --prefix)/var/log/cdb-server.log`. Java options go in the
+variable `JDK_JAVA_OPTIONS`, such as `JDK_JAVA_OPTIONS=-Xmx2g`. Homebrew's own formula `cdb` is another program.
+
 Each release is also a container image for Intel and ARM machines, `ghcr.io/marregui/cdb:<version>`; the tag `latest`
 is the newest release. The image runs `CdbServe` on `/data/db`, HTTP on port `9000` and the PostgreSQL wire on
 `8812`, bound to all addresses inside the container, with the secrets in `/data/auth`
@@ -99,6 +114,7 @@ comando's machine cdb ([§10](#10-cdb-inside-comando)), choose free ports and us
 | `--log-force-ms N` | how long an answered write may wait for the disk ([§6](#6-how-a-write-becomes-durable)) | `0`: never |
 | `--read-max-lag-ms N` | how stale a read may be ([§6](#6-how-a-write-becomes-durable)) | `0`: never |
 | `--query-threads N` | workers that run parts of a query in parallel; `0` runs each query on its caller's thread | cores − 1 |
+| `--query-memory SIZE` | the memory all running queries may hold together, written as `--storage-limit` is ([§9.1](#91-query-memory)) | half the Java heap |
 | `--restore <backup> <root>` | restores a backup and exits ([§7.5](#75-restore)) | |
 
 A negative `--log-force-ms`, `--read-max-lag-ms` or `--query-threads` is refused before anything opens.
@@ -1056,11 +1072,29 @@ scrape_configs:
 | `cdb_storage_limit_bytes`, `cdb_storage_used_bytes` | the storage limit and what the data root takes; only with `--storage-limit` |
 | `cdb_storage_accepts_rows` | `1`, or `0` once every statement that adds rows is refused |
 | `cdb_storage_refusals_total{reason}` | commits refused because the `disk` was nearly full or by the `limit`, from every door; `/write` requests that arrive together can share one commit |
+| `cdb_query_memory_limit_bytes`, `cdb_query_memory_used_bytes` | the memory queries may hold together, and what they hold of it now, estimated ([§9.1](#91-query-memory)) |
+| `cdb_query_memory_refusals_total` | queries refused for want of memory, from every door |
 | `cdb_http_requests_total{path,status}` | HTTP requests; status `cut` is a connection dropped before its answer was whole |
 | `cdb_http_request_duration_seconds{path}` | a histogram of how long they took |
 | `cdb_http_overload_total` | connections closed because 64 requests were in flight |
+| `cdb_pg_connections` | open PostgreSQL wire connections, those sending a cancel request included |
+| `cdb_pg_connections_refused_total` | PostgreSQL wire connections refused because 64 were open, those closed then for a slow startup included |
+| `cdb_pg_statements_total{status}` | PostgreSQL wire statements; status is `ok`, the SQLSTATE of the error answered, or `cut` for a connection dropped before its answer was whole |
+| `cdb_pg_statement_duration_seconds` | a histogram of how long they took |
 
-The counters start at zero with the process. Statements over the PostgreSQL wire are not in the `cdb_http_` metrics.
+The counters start at zero with the process. Statements over the PostgreSQL wire are in the `cdb_pg_` metrics, not in
+the `cdb_http_` ones. The `cdb_pg_` metrics show only when that wire is served: with `--pg-port`, or, embedded, when
+`PgServer.start` is given the `CdbServer` that shows them.
+
+Each statement of a simple query counts. A prepared statement counts when its first `Execute` is answered: fetching its
+later rows does not count again, nor does an error or a lost connection during those fetches. `SET`, `SHOW`, `BEGIN`
+and the like count each time they are executed. A prepared statement refused before it is executed, as one with a
+syntax error usually is, counts once with its SQLSTATE, and so does a query text or an `Execute` that cannot be read.
+One prepared and never executed does not count, nor does an empty statement.
+
+When a connection drops, a statement whose answer was already sent whole keeps its own status; only the others are
+`cut`. A statement's time ends when its answer is written to the output. The send that follows is added when it carries
+that answer alone; when it carries the answers of several statements, it is in none of their times.
 
 These alerts cover what an operator must act on:
 
@@ -1071,9 +1105,11 @@ These alerts cover what an operator must act on:
 | `cdb_storage_accepts_rows == 0` for a minute | every new row is refused; reads go on | free space on the disk, or make room with `DROP PARTITION`, `DELETE` or a shorter TTL; `SHOW STORAGE` names the largest tables; with a limit, raise it |
 | `increase(cdb_storage_refusals_total[5m]) > 0` | some writes no longer fit | the same, before all of them are refused |
 | `cdb_wal_lag_seconds > 60` | the column files fall behind the log | read `wal_apply_stats()` for the table; send fewer, larger batches |
-| `increase(cdb_http_requests_total{status="503"}[5m]) > 0` | large bodies waited more than 5 s for memory | send smaller bodies, or fewer at once |
+| `increase(cdb_query_memory_refusals_total[5m]) > 0` | queries need more memory than they may hold | narrow or stagger the heavy ones, or raise `--query-memory` and the heap |
+| `increase(cdb_http_requests_total{status="503"}[5m]) > 0` | large bodies waited more than 5 s for memory, or a query found it in use | send smaller bodies, or fewer at once; for `/exec` and `/query`, see the alert above |
 | `increase(cdb_http_requests_total{status="408"}[5m]) > 0` | queries ran past 60 s | narrow their time range |
 | `increase(cdb_http_overload_total[5m]) > 0` | too many requests at once | fewer clients, or reuse connections |
+| `increase(cdb_pg_statements_total{status=~"57014\|54000\|53200"}[5m]) > 0` | PostgreSQL wire statements were cancelled or ran past 60 s (`57014`), had too many rows or needed too much memory (`54000`), or found the memory in use (`53200`) | narrow their time range, or aggregate; for `53200`, stagger the heavy ones |
 
 The 99th percentile of write latency is
 `histogram_quantile(0.99, rate(cdb_http_request_duration_seconds_bucket{path="/write"}[5m]))`.
@@ -1090,6 +1126,7 @@ Every limit refuses loudly. cdb never cuts a result short in silence.
 |---|---|---|
 | Time for one statement other than `BACKUP`, on a network door | 60 s | HTTP `408`; PostgreSQL wire SQLSTATE `57014` |
 | Rows in one result, on a network door | 1,000,000 | HTTP `400`; PostgreSQL wire SQLSTATE `54000` |
+| Memory all running queries hold together | half the Java heap, or `--query-memory` | HTTP `400` or `503`; PostgreSQL wire SQLSTATE `54000` or `53200` ([§9.1](#91-query-memory)) |
 | Groups in memory (`GROUP BY`, `SAMPLE BY`, `LATEST ON`) | 1,000,000 | `cannot hold more groups in memory [limit=1000000]` |
 | Distinct rows in memory (`DISTINCT`) | 1,000,000 | `cannot hold more distinct rows in memory [limit=1000000]` |
 | Rows an `IN` subquery returns | 1,000,000 | `cannot run an IN subquery past its rows [limit=1000000]` |
@@ -1109,7 +1146,7 @@ Every limit refuses loudly. cdb never cuts a result short in silence.
 | Columns in one statement: those of every `SELECT` in it, with their group keys, sort expressions, aggregates and window functions, and those each join adds | 16,384 | the statement is refused |
 | Files one `read_parquet` or `read_csv` pattern matches | 10,000 | the statement is refused |
 | One CSV record, its quoted line breaks included | 1 MiB | the statement ends, naming the file and line |
-| Memory one Parquet row group needs: the pages of the columns the query reads | half the heap | the statement ends, naming the file |
+| Memory one Parquet row group needs: the pages of the columns the query reads | half the heap, and what is left of the query memory ([§9.1](#91-query-memory)) | the statement ends, naming the file; when the query memory is short, it is refused as any query is |
 | A table or column name | 127 characters | the statement is refused |
 | `TIMESTAMP_NS` instant (UTC) | `1677-09-21T00:12:43.145224193Z` through `2262-04-11T23:47:16.854775807Z` | timestamp literals and exact conversions from `TIMESTAMP` refuse values outside the range |
 | Processes on one data root | 1 | `refuse to open store another store holds [root=…]` |
@@ -1118,6 +1155,33 @@ Every limit refuses loudly. cdb never cuts a result short in silence.
 
 A network deadline can cancel a write while it waits for a writer lease or runs a source query. Once the
 commit starts, it runs to its normal outcome.
+
+### 9.1 Query memory
+
+A query that sorts, groups, joins or removes duplicates keeps rows in memory, and so does its answer until it is sent.
+cdb estimates what each query keeps and holds all of them to one budget, so that a heavy report is refused before it
+takes the memory that writes and other queries need. The budget is half the Java heap; `--query-memory 2G` sets another.
+Give Java a larger heap with `-Xmx` when you raise it.
+
+| Refusal | Means | HTTP | PostgreSQL wire |
+|---|---|---|---|
+| `cannot hold the query's rows in memory [...]` | the query needs more than the whole budget | `400` | `54000` |
+| `cannot hold the query's rows in memory while other queries use it [...]` | it would fit if it ran alone; try it again later | `503` | `53200` |
+
+When several heavy queries fill the budget together, the one that started first waits up to 5 s for the others, which
+are refused, so the first goes on if it fits the budget by itself.
+
+The first 1 MiB of each query is free of the budget, so a small query runs however much the others hold. Rows that a
+query only reads or passes on are not counted. With texts of ten thousand characters and more, each thread needs tens
+of megabytes for a moment: give Java a larger heap, or lower `--query-threads`. To make a query keep less, read a
+shorter time range, select fewer columns, or add a `LIMIT` to an `ORDER BY`: cdb then keeps only the rows it will
+answer.
+
+The budget covers the rows an `INSERT` keeps until its commit, and the row group a `read_parquet` is reading. It does
+not cover the rows an `UPDATE` or a `DELETE` rewrites, or an answer a PostgreSQL client fetches in parts, once the first
+part is sent. An embedded program gets the default budget, shared by every data root it opens.
+
+Why it works this way: [one memory budget for all queries](adr/0023-cdb-query-memory.md).
 
 ## 10. cdb inside comando
 

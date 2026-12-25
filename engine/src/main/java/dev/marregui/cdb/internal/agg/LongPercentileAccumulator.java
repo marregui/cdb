@@ -18,6 +18,8 @@ final class LongPercentileAccumulator implements Accumulator {
     private final double fraction;
     // significant digits of the histogram, -1 for the exact value
     private final int precision;
+    // the bytes of every group's list
+    private long listBytes;
     private int[] sizes = new int[16];
     private long[][] values = new long[16][];
 
@@ -64,6 +66,11 @@ final class LongPercentileAccumulator implements Accumulator {
             sizes = Arrays.copyOf(sizes, capacity);
             values = Arrays.copyOf(values, capacity);
         }
+    }
+
+    @Override
+    public long heapBytes() {
+        return listBytes + (long) (Integer.BYTES + Values.REFERENCE_BYTES) * sizes.length;
     }
 
     @Override
@@ -135,7 +142,11 @@ final class LongPercentileAccumulator implements Accumulator {
     /** The list of {@code group}, with room for {@code extra} more values. */
     private long[] reserve(final int group, final int extra) {
         final long[] list = Values.room(values[group], (long) sizes[group] + extra);
-        values[group] = list;
+        if (list != values[group]) {
+            listBytes += Values.listBytes(list.length) - (values[group] == null ? 0L
+                    : Values.listBytes(values[group].length));
+            values[group] = list;
+        }
         return list;
     }
 }

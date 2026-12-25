@@ -12,6 +12,11 @@ import dev.marregui.cdb.internal.vector.Vector;
  */
 public final class Values {
 
+    /** The bytes of a reference in an array, with the compressed references every heap under 32 GiB has. */
+    static final int REFERENCE_BYTES = 4;
+    // a String and its array of bytes: their headers and fields, padded, on a 64-bit JVM with compressed references
+    private static final int TEXT_BYTES = 40;
+    private static final int LIST_BYTES = 16; // an array's header
     private static final int INITIAL_CAPACITY = 16;
     // a percentile group's first value list; a sizing hint
     private static final int INITIAL_LIST = 8;
@@ -23,6 +28,8 @@ public final class Values {
     private int capacity;
     private double[] doubleValues;
     private long[] longValues;
+    // the bytes of the texts in textValues; 0 for a SYMBOL, whose texts are its dictionary's
+    private long textBytes;
     private String[] textValues;
 
     /** An empty column of {@code type}. */
@@ -67,6 +74,16 @@ public final class Values {
             return Boolean.compare(nullB, nullA);
         }
         return v.textCompare(a, v, b);
+    }
+
+    /** The heap an array of {@code length} LONG or DOUBLE values takes. */
+    static long listBytes(final int length) {
+        return LIST_BYTES + (long) Long.BYTES * length;
+    }
+
+    /** The heap {@code text} takes, estimated at a byte a character; 0 for null. */
+    public static long textBytes(final String text) {
+        return text == null ? 0L : TEXT_BYTES + text.length();
     }
 
     /** True when values {@code a} and {@code b} of {@code v} are equal as {@link #sameAs} decides it. */
@@ -126,6 +143,15 @@ public final class Values {
         };
     }
 
+    /** The heap the column takes, estimated. */
+    public long heapBytes() {
+        return switch (type) {
+            case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE -> (long) Long.BYTES * capacity;
+            case BOOLEAN -> capacity;
+            case SYMBOL, VARCHAR, JSON -> textBytes + (long) REFERENCE_BYTES * capacity;
+        };
+    }
+
     /** Makes room for indexes {@code [0, size)}. */
     public void ensure(final int size) {
         if (size > capacity) {
@@ -163,7 +189,7 @@ public final class Values {
             case DOUBLE -> doubleValues[index] = source.getDouble(row);
             case BOOLEAN -> booleanValues[index] = source.getBoolean(row);
             // a String of its own, as the page's backing may be bytes it does not keep
-            case SYMBOL, VARCHAR, JSON -> textValues[index] = source.textAt(row);
+            case SYMBOL, VARCHAR, JSON -> setText(index, source.textAt(row));
         }
     }
 
@@ -176,7 +202,7 @@ public final class Values {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> longValues[index] = source.longValues[sourceIndex];
             case DOUBLE -> doubleValues[index] = source.doubleValues[sourceIndex];
             case BOOLEAN -> booleanValues[index] = source.booleanValues[sourceIndex];
-            case SYMBOL, VARCHAR, JSON -> textValues[index] = source.textValues[sourceIndex];
+            case SYMBOL, VARCHAR, JSON -> setText(index, source.textValues[sourceIndex]);
         }
     }
 
@@ -219,5 +245,12 @@ public final class Values {
                     : Arrays.copyOf(textValues, newCapacity);
         }
         capacity = newCapacity;
+    }
+
+    private void setText(final int index, final String text) {
+        if (type != CdbType.SYMBOL) {
+            textBytes += textBytes(text) - textBytes(textValues[index]);
+        }
+        textValues[index] = text;
     }
 }

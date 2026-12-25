@@ -10,6 +10,8 @@ assertj = "3.27.7"
 archunit = "1.5.1"
 # cdb's model checks of its destructive statements against the store's snapshots
 lincheck = "3.7"
+# the reference engine cdb's generated SQL statements are compared with
+duckdb = "2.0.1.0"
 parquet = "1.18.2"
 # the Java decoder of Snappy and Zstandard, the release parquet-hadoop asks for
 aircompressor = "2.0.3"
@@ -26,6 +28,7 @@ assertj = { module = "org.assertj:assertj-core", version.ref = "assertj" }
 archunit = { module = "com.tngtech.archunit:archunit-junit5", version.ref = "archunit" }
 lincheck = { module = "org.jetbrains.lincheck:lincheck", version.ref = "lincheck" }
 aircompressor = { module = "io.airlift:aircompressor", version.ref = "aircompressor" }
+duckdb-jdbc = { module = "org.duckdb:duckdb_jdbc", version.ref = "duckdb" }
 parquet-hadoop = { module = "org.apache.parquet:parquet-hadoop", version.ref = "parquet" }
 hadoop-client-api = { module = "org.apache.hadoop:hadoop-client-api", version.ref = "hadoop" }
 hadoop-client-runtime = { module = "org.apache.hadoop:hadoop-client-runtime", version.ref = "hadoop" }

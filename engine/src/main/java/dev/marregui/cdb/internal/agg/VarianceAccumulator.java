@@ -65,6 +65,11 @@ final class VarianceAccumulator implements Accumulator {
     }
 
     @Override
+    public long heapBytes() {
+        return (2L * Long.BYTES + 2L * Double.BYTES + Integer.BYTES) * counts.length;
+    }
+
+    @Override
     public void merge(final int group, final Accumulator from, final int fromGroup) {
         final VarianceAccumulator other = (VarianceAccumulator) from;
         final long right = other.counts[fromGroup];

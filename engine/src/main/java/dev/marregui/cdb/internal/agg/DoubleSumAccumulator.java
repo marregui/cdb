@@ -56,6 +56,11 @@ final class DoubleSumAccumulator implements Accumulator {
     }
 
     @Override
+    public long heapBytes() {
+        return (long) (Double.BYTES + 1) * sums.length;
+    }
+
+    @Override
     public void merge(final int group, final Accumulator from, final int fromGroup) {
         final DoubleSumAccumulator other = (DoubleSumAccumulator) from;
         // the frames' sums added in frame order, a different grouping of the additions than one per row: usually the

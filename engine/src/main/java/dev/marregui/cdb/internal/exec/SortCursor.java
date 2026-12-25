@@ -12,6 +12,7 @@ import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
@@ -36,6 +37,8 @@ final class SortCursor implements Cursor {
     private final boolean[] descending;
     // the rows to keep, -1 for all
     private final int limit;
+    // the order's bytes, its scratch copy's while it is sorted, and the heap's
+    private final QueryMemory.Holding indexes = QueryMemory.hold();
     private RowsBuffer rows;
     // the input order of each held row once the heap replaced one, else null and a row's index is its input order
     private long[] sequence;
@@ -112,14 +115,23 @@ final class SortCursor implements Cursor {
         out.size = count;
         emitted += count;
         if (emitted == n) {
-            rows = null;
+            letGo();
         }
         return out;
     }
 
     @Override
     public void close() {
+        letGo();
         child.close();
+    }
+
+    private void letGo() {
+        if (rows != null) {
+            rows.release();
+            rows = null;
+        }
+        indexes.release();
     }
 
     private void sort() {
@@ -134,6 +146,8 @@ final class SortCursor implements Cursor {
         }
         child.close();
         if (heap != null) {
+            // the heap and the scratch copy, an int a row each, and the input order, a long
+            indexes.set((2L * Integer.BYTES + Long.BYTES) * heap.length);
             if (heap.length > 1) {
                 mergeSort(heap, new int[heap.length], 0, heap.length);
             }
@@ -141,6 +155,7 @@ final class SortCursor implements Cursor {
             return;
         }
         final int n = buffer.rowCount();
+        indexes.set(2L * Integer.BYTES * n);
         final int[] index = new int[n];
         for (int i = 0; i < n; i++) {
             index[i] = i;
@@ -149,6 +164,7 @@ final class SortCursor implements Cursor {
             mergeSort(index, new int[n], 0, n);
         }
         order = index;
+        indexes.set((long) Integer.BYTES * n);
     }
 
     private void readAll(final RowsBuffer buffer) {
@@ -517,6 +533,11 @@ final class SortCursor implements Cursor {
         }
 
         private void release() {
+            if (runs != null) {
+                for (final SortCursor run : runs) {
+                    run.letGo();
+                }
+            }
             runs = null;
             position = null;
             heap = null;

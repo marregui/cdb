@@ -111,7 +111,13 @@ final class SetOpCursor implements Cursor {
     @Override
     public void close() {
         page = null;
-        rightRows = null;
+        if (seen != null) {
+            seen.release();
+        }
+        if (rightRows != null) {
+            rightRows.release();
+            rightRows = null;
+        }
         Rows.close(left, right);
     }
 

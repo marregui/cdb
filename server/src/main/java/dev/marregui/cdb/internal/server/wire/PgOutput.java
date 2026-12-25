@@ -30,6 +30,8 @@ public final class PgOutput {
     // formats one number or timestamp at a time: append(long) and append(double) write into it without a String
     private final StringBuilder scratch = new StringBuilder(32);
     private byte[] buffer = new byte[INITIAL_BYTES];
+    // the bytes the socket took, in all
+    private long sent;
     private int size;
     private int start = -1;
 
@@ -137,6 +139,16 @@ public final class PgOutput {
         out.flush();
     }
 
+    /** How many bytes the socket took so far; a send that failed adds none, whatever part of it went out. */
+    public long sent() {
+        return sent;
+    }
+
+    /** How many bytes were written here so far: a message is sent whole once {@link #sent} reaches its end. */
+    public long written() {
+        return sent + size;
+    }
+
     /** The buffer's length now. */
     @TestOnly
     int capacity() {
@@ -146,6 +158,7 @@ public final class PgOutput {
     // between whole messages only (end sends after closing its message), so nothing buffered is lost to the shrink
     private void send() throws IOException {
         out.write(buffer, 0, size);
+        sent += size;
         size = 0;
         if (buffer.length > SHRINK_BYTES) {
             buffer = new byte[INITIAL_BYTES];

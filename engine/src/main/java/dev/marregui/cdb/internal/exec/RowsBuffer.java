@@ -6,6 +6,7 @@ import java.util.List;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
@@ -15,7 +16,14 @@ import dev.marregui.cdb.internal.vector.Vector;
  */
 final class RowsBuffer {
 
+    // rows added one at a time are measured each time this many are in, a power of two: a sum over the columns per row
+    // would cost as much as the copy; not measured
+    private static final int MEASURE_ROWS = 64;
+
     private final List<Field> fields;
+    private final QueryMemory.Holding holding = QueryMemory.hold();
+    // the bytes of each page when last measured
+    private long[] pageBytes = new long[4];
     private Page[] pages = new Page[4];
     private int pageCount;
     private int rowCount;
@@ -37,6 +45,7 @@ final class RowsBuffer {
             page.size += count;
             rowCount += count;
             from += count;
+            measure(pageCount - 1);
         }
     }
 
@@ -50,17 +59,22 @@ final class RowsBuffer {
             dst[c].copy(src[c], row, to);
         }
         page.size = to + 1;
+        if ((page.size & (MEASURE_ROWS - 1)) == 0) {
+            measure(pageCount - 1);
+        }
         return rowCount++;
     }
 
     /** Overwrites row {@code index}, already added, with row {@code row} of {@code source}. */
     void set(final int index, final Page source, final int row) {
-        final Vector[] dst = pages[index >>> Rows.PAGE_SHIFT].columns;
+        final int at = index >>> Rows.PAGE_SHIFT;
+        final Vector[] dst = pages[at].columns;
         final Vector[] src = source.columns;
         final int to = index & Rows.ROW_MASK;
         for (int c = 0; c < dst.length; c++) {
             dst[c].copy(src[c], row, to);
         }
+        measure(at);
     }
 
     int rowCount() {
@@ -81,6 +95,19 @@ final class RowsBuffer {
         return pages[row >>> Rows.PAGE_SHIFT];
     }
 
+    /** Stops counting the rows: they are let go. */
+    void release() {
+        holding.release();
+        pages = null;
+    }
+
+    private void measure(final int index) {
+        final long now = pages[index].heapBytes();
+        final long before = pageBytes[index];
+        pageBytes[index] = now;
+        holding.add(now - before);
+    }
+
     private Page room() {
         if (pageCount > 0 && pages[pageCount - 1].size < Page.CAPACITY) {
             return pages[pageCount - 1];
@@ -90,9 +117,14 @@ final class RowsBuffer {
         }
         if (pageCount == pages.length) {
             pages = Arrays.copyOf(pages, pages.length * 2);
+            pageBytes = Arrays.copyOf(pageBytes, pages.length);
         }
         final Page page = Page.allocate(fields);
+        if (pageCount > 0) {
+            measure(pageCount - 1);
+        }
         pages[pageCount++] = page;
+        measure(pageCount - 1);
         return page;
     }
 }

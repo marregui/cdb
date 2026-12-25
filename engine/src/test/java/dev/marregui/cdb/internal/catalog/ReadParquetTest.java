@@ -22,8 +22,10 @@ import java.util.stream.Stream;
 
 import org.apache.parquet.column.ParquetProperties.WriterVersion;
 import org.apache.parquet.example.data.Group;
+import org.apache.parquet.format.ColumnChunk;
 import org.apache.parquet.format.ColumnMetaData;
 import org.apache.parquet.format.CompressionCodec;
+import org.apache.parquet.format.Encoding;
 import org.apache.parquet.format.FileMetaData;
 import org.apache.parquet.format.PageHeader;
 import org.apache.parquet.format.Util;
@@ -45,6 +47,7 @@ import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbOptions;
 import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -358,6 +361,22 @@ class ReadParquetTest {
                 .hasMessageContaining("file=row.parquet");
     }
 
+    /// The pages of the row group being read are in the budget all queries share: over it the statement is refused, and
+    /// within it nothing stays counted at the end.
+    @Test
+    void aRowGroupIsInTheQueryMemory() throws IOException {
+        FileFixture.parquet(files.resolve("big.parquet"), "message t { required binary s (STRING); }", 100,
+                (group, i) -> group.append("s", i + "a".repeat(40_000)));
+        final String sql = "SELECT count(s) FROM read_parquet('big.parquet')";
+        final QueryMemory.Budget small = new QueryMemory.Budget(2L << 20);
+        assertThatThrownBy(() -> QueryMemory.scoped(small, () -> cdb.run(sql)))
+                .isInstanceOfSatisfying(CdbException.class, e -> assertThat(e.isOverMemory()).isTrue());
+        assertThat(small.usedBytes()).isZero();
+        final QueryMemory.Budget enough = new QueryMemory.Budget(8L << 20);
+        assertThat(QueryMemory.scoped(enough, () -> cdb.run(sql)).getLong(0, 0)).isEqualTo(100L);
+        assertThat(enough.usedBytes()).isZero();
+    }
+
     /// A dictionary that claims more values than the heap has room for is refused before an array is made for them.
     @ParameterizedTest
     @ValueSource(ints = {500_000_000, Integer.MAX_VALUE, -1})
@@ -388,6 +407,52 @@ class ReadParquetTest {
                 .hasMessageContaining("file=d.parquet");
     }
 
+    /// A page that claims far more values than it holds makes Parquet's reader ask for an array larger than this JVM's
+    /// heap: in a run of dictionary indexes and in a DELTA page the statement ends naming the file, and the next one
+    /// runs.
+    @Test
+    void aFalseValueCountInAPageIsRefused() throws IOException {
+        assertThat(Runtime.getRuntime().maxMemory()).isLessThan(4L << 28);
+        FileFixture.parquet(files.resolve("run.parquet"), "message t { required binary v (STRING); }", 100,
+                (group, i) -> group.append("v", "v" + i % 3));
+        // indexes of 2 bits, in 2^25 groups of 8
+        changeFirstPage(files.resolve("run.parquet"), Encoding.PLAIN_DICTIONARY, 2, 1 << 26 | 1);
+        FileFixture.parquet(files.resolve("delta.parquet"), "message t { required int64 v; }", 100,
+                (group, i) -> group.append("v", (long) i));
+        // blocks of 128 values in 4 parts, 500,000,000 values, the first 0
+        changeFirstPage(files.resolve("delta.parquet"), Encoding.DELTA_BINARY_PACKED, 128, 4, 500_000_000, 0);
+        for (final String name : List.of("run.parquet", "delta.parquet")) {
+            assertThatThrownBy(() -> cdb.run("SELECT max(v) FROM read_parquet('" + name + "')")).as(name)
+                    .isInstanceOf(CdbException.class).hasMessageContaining("file=" + name)
+                    .hasCauseInstanceOf(OutOfMemoryError.class);
+        }
+        writeGroups(files.resolve("whole.parquet"), 100);
+        assertThat(cdb.run("SELECT sum(l) FROM read_parquet('whole.parquet')").getLong(0, 0)).isEqualTo(4_950L);
+    }
+
+    /// Chunk sizes that are negative, or add up past the largest long, are refused rather than summed under the limit,
+    /// and leave nothing counted in the query memory.
+    @ParameterizedTest
+    @CsvSource({
+            "4611686018427387904,-4611686018427387904,negative size", "-1,1,negative size",
+            "9223372036854775807,9223372036854775807,row group over the limit",
+    })
+    void falseChunkSizesAreRefused(final long first, final long second, final String reason) throws IOException {
+        final Path file = files.resolve("sizes.parquet");
+        writeGroups(file, 100);
+        changeFooter(file, footer -> {
+            final List<ColumnChunk> chunks = footer.getRow_groups().getFirst().getColumns();
+            chunks.get(0).getMeta_data().setTotal_compressed_size(first);
+            chunks.get(1).getMeta_data().setTotal_compressed_size(second);
+        });
+        final QueryMemory.Budget budget = new QueryMemory.Budget(8L << 20);
+        assertThatThrownBy(() -> QueryMemory.scoped(budget,
+                () -> cdb.run("SELECT sum(l), sum(d) FROM read_parquet('sizes.parquet')")))
+                .isInstanceOf(CdbException.class).hasMessageContaining("file=sizes.parquet")
+                .hasStackTraceContaining(reason);
+        assertThat(budget.usedBytes()).isZero();
+    }
+
     /// Only the columns a statement uses are decoded: with the text column's pages overwritten, the others still read.
     @Test
     void onlyTheColumnsUsedAreDecoded() throws IOException {
@@ -414,6 +479,38 @@ class ReadParquetTest {
             assertThatThrownBy(() -> cdb.run("SELECT * FROM read_parquet('" + name + "')"))
                     .isInstanceOf(CdbException.class).hasMessageContaining(name);
         }
+    }
+
+    // gives the file's one column a single data page: each number as a varint, then 64 zero bytes
+    private static void changeFirstPage(final Path file, final Encoding encoding, final int... numbers)
+            throws IOException {
+        final ByteArrayOutputStream body = new ByteArrayOutputStream();
+        for (final int number : numbers) {
+            int left = number;
+            while (left > 0x7F) {
+                body.write(left & 0x7F | 0x80);
+                left >>>= 7;
+            }
+            body.write(left);
+        }
+        body.write(new byte[64]);
+        final byte[] whole = Files.readAllBytes(file);
+        final int end = footerStart(whole);
+        final FileMetaData footer = Util.readFileMetaData(new ByteArrayInputStream(whole, end, whole.length - end));
+        final ColumnMetaData column = footer.getRow_groups().getFirst().getColumns().getFirst().getMeta_data();
+        final int at = Math.toIntExact(column.getData_page_offset());
+        final PageHeader header = Util.readPageHeader(new ByteArrayInputStream(whole, at, end - at));
+        header.setCompressed_page_size(body.size());
+        header.setUncompressed_page_size(body.size());
+        header.unsetCrc();
+        header.getData_page_header().setEncoding(encoding);
+        final ByteArrayOutputStream pages = new ByteArrayOutputStream();
+        pages.write(whole, 0, at);
+        Util.writePageHeader(header, pages);
+        body.writeTo(pages);
+        final long from = column.isSetDictionary_page_offset() ? column.getDictionary_page_offset() : at;
+        column.setTotal_compressed_size(pages.size() - from);
+        writeWithFooter(file, pages.toByteArray(), footer);
     }
 
     // rewrites the footer: its bytes, their length in four bytes and the closing mark

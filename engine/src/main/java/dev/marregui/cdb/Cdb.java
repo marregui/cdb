@@ -16,6 +16,7 @@ import dev.marregui.cdb.internal.sql.Ast;
 import dev.marregui.cdb.internal.sql.Parser;
 import dev.marregui.cdb.internal.store.Store;
 import dev.marregui.cdb.internal.vector.Field;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 
 /**
  * The embedded entry point for cdb, a columnar database partitioned by time. It runs SQL and accepts line-protocol
@@ -82,7 +83,8 @@ public final class Cdb implements AutoCloseable {
             try {
                 return ScopedValue.where(Store.PLANNED_UNDER, defs)
                         .where(Store.READ_CANCEL, cancel)
-                        .call(() -> runPlanned(planned, now, offset, maxRows, cancel));
+                        .call(() -> QueryMemory.scoped(
+                                () -> runPlanned(planned, now, offset, maxRows, cancel)));
             } catch (final Store.DefinitionChanged e) {
                 if (attempt == PLAN_ATTEMPTS) {
                     throw new CdbException("cannot run a statement while table definitions keep changing [attempts="
@@ -95,6 +97,7 @@ public final class Cdb implements AutoCloseable {
     private CdbResult runPlanned(final Planner.Planned planned, final long now, final long offset, final int maxRows,
             final CdbCancel cancel) {
         final QueryContext ctx = new QueryContext(cancel, QueryPool.shared());
+        QueryMemory.current().cancelledBy(cancel);
         if (planned.plan() instanceof Plan.Change change) {
             return CdbResult.updated(Executor.execute(change, store, now, ctx));
         }
