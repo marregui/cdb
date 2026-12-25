@@ -644,7 +644,7 @@ final class Listings {
         return def;
     }
 
-    /** cdb keeps no WAL; a table is reported as QuestDB would have made it: WAL when partitioned. */
+    /** Every table has a log; a table is reported as QuestDB would have made it: WAL when partitioned. */
     private static boolean isWal(final TableDef def) {
         return def.partitionBy() != PartitionBy.NONE;
     }

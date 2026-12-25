@@ -118,9 +118,17 @@ class SignaturesTest {
         assertThatThrownBy(() -> Signatures.returnType("=", List.of(VARCHAR, DOUBLE))).isInstanceOf(CdbException.class);
     }
 
-    /// With `OVER`, `count` takes at most one argument and `row_number` none.
+    /// `count` takes at most one argument, with DISTINCT exactly one, with `OVER` at most one, and `row_number` none.
     @Test
-    void windowCountsTakeNoFurtherArguments() {
+    void countsTakeNoFurtherArguments() {
+        for (final String function : List.of("count", "count_distinct")) {
+            assertThat(Signatures.returnType(function, List.of(VARCHAR))).isEqualTo(LONG);
+            assertThatThrownBy(() -> Signatures.returnType(function, List.of(LONG, LONG)))
+                    .isInstanceOf(CdbException.class);
+        }
+        assertThat(Signatures.returnType("count", List.of())).isEqualTo(LONG);
+        assertThatThrownBy(() -> Signatures.returnType("count_distinct", List.of()))
+                .isInstanceOf(CdbException.class);
         assertThat(Signatures.windowType("count", List.of())).isEqualTo(LONG);
         assertThat(Signatures.windowType("count", List.of(VARCHAR))).isEqualTo(LONG);
         assertThat(Signatures.windowType("row_number", List.of())).isEqualTo(LONG);

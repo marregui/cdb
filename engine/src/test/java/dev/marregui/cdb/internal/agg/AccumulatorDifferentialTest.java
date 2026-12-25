@@ -481,7 +481,10 @@ class AccumulatorDifferentialTest {
             final double position = fraction * (n - 1);
             final int lo = (int) Math.floor(position);
             final int hi = (int) Math.ceil(position);
-            Aggregates.writeDouble(sorted[lo] + (position - lo) * (sorted[hi] - sorted[lo]), out, row);
+            final double between = sorted[lo] + (position - lo) * (sorted[hi] - sorted[lo]);
+            // from an infinity to itself or to a number the arithmetic gives NaN, where the infinity is the answer
+            final boolean stays = sorted[lo] == sorted[hi] || Double.isFinite(sorted[hi]);
+            Aggregates.writeDouble(Double.isNaN(between) && stays ? sorted[lo] : between, out, row);
         }
     }
 }

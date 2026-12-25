@@ -166,6 +166,7 @@ final class SortCursor implements Cursor {
             if (heap.length > 1) {
                 mergeSort(heap, new int[heap.length], 0, heap.length);
             }
+            indexes.set((long) (Integer.BYTES + Long.BYTES) * heap.length);
             order = heap;
             return;
         }
@@ -232,6 +233,8 @@ final class SortCursor implements Cursor {
                 for (; r < room; r++) {
                     buffer.add(page, r);
                 }
+                // the heap, an int a row, and the input order, a long
+                indexes.set((long) (Integer.BYTES + Long.BYTES) * buffer.rowCount());
                 heap = heapOf(buffer.rowCount());
             }
             if (heap.length > 0 && keyColumns.length > 0) {

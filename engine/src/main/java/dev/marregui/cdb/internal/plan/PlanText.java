@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.function.Function;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.json.JsonSchema;
 import dev.marregui.cdb.internal.store.files.ExternalFile;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
@@ -55,7 +56,7 @@ public final class PlanText {
     }
 
     /** A scan's terms, {@code terms [$1 = 'a', $2 >= 5]}; nothing when it has none. */
-    private static void terms(final StringBuilder sink, final List<Plan.ScanTerm> terms) {
+    private static void terms(final StringBuilder sink, final List<Plan.ScanTerm> terms, final List<Field> fields) {
         if (terms.isEmpty()) {
             return;
         }
@@ -72,6 +73,8 @@ public final class PlanText {
             }).append(' ');
             if (t.textValue() != null) {
                 sink.append('\'').append(t.textValue()).append('\'');
+            } else if (fields.get(t.column()).type() == CdbType.UUID) {
+                Uuids.append(sink.append('\''), t.longValue(), t.lowValue()).append('\'');
             } else if (t.longValue() != Long.MIN_VALUE) {
                 sink.append(t.longValue());
             } else {
@@ -90,12 +93,12 @@ public final class PlanText {
         sink.repeat(' ', depth * 2);
         switch (plan) {
             case Plan.Scan(final String table, final int[] columns, final long from, final long to,
-                           final List<Plan.ScanTerm> terms, final boolean newestFirst, final List<Field> _,
+                           final List<Plan.ScanTerm> terms, final boolean newestFirst, final List<Field> fields,
                            final boolean nanos) -> {
                 sink.append("Scan ").append(table).append(' ').append(Arrays.toString(columns));
                 sink.append(' ');
                 range(sink, from, to == Long.MAX_VALUE ? null : Long.valueOf(to), nanos);
-                terms(sink, terms);
+                terms(sink, terms, fields);
                 if (newestFirst) {
                     sink.append(" newest first");
                 }
@@ -106,13 +109,13 @@ public final class PlanText {
                 end(sink, plan, notes);
             }
             case Plan.FileScan(final String function, final List<ExternalFile> files, final int _,
-                               final List<Plan.ScanTerm> terms, final List<Field> _) -> {
+                               final List<Plan.ScanTerm> terms, final List<Field> fields) -> {
                 final int shown = Math.min(files.size(), MAX_FILES);
                 sink.append("FileScan ").append(function).append(files.subList(0, shown));
                 if (shown < files.size()) {
                     sink.append(" and ").append(files.size() - shown).append(" more");
                 }
-                terms(sink, terms);
+                terms(sink, terms, fields);
                 end(sink, plan, notes);
             }
             case Plan.Filter(final Plan child, final Bound predicate) -> {

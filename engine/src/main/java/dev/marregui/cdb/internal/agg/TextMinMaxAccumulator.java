@@ -4,7 +4,7 @@ import java.util.Arrays;
 
 import dev.marregui.cdb.internal.vector.Vector;
 
-/** {@code min} or {@code max} of SYMBOL or VARCHAR by {@link String#compareTo}; NULLs skipped. */
+/** {@code min} or {@code max} of SYMBOL, VARCHAR or JSON by {@link String#compareTo}; NULLs skipped. */
 final class TextMinMaxAccumulator implements Accumulator {
 
     private final boolean max;

@@ -34,9 +34,9 @@ class ParserDepthTest {
         }
     }
 
-    /// The SQL shapes that nest: parentheses, NOT, unary minus, operator chains, set operations and subqueries.
+    /// The SQL shapes that nest: parentheses, NOT, unary minus, operator chains, set operations, subqueries, EXPLAIN.
     private enum Shape {
-        PARENTHESES, NOT, MINUS, SUM, AND, COMPARISON, CAST, UNION, SUBQUERY;
+        PARENTHESES, NOT, MINUS, SUM, AND, COMPARISON, CAST, UNION, SUBQUERY, EXPLAIN;
 
         // a statement of about `n` levels of this shape
         String sql(final int n) {
@@ -50,6 +50,7 @@ class ParserDepthTest {
                 case CAST -> "SELECT 1" + "::LONG".repeat(n - 1);
                 case UNION -> "SELECT 1" + " UNION ALL SELECT 1".repeat(n - 1);
                 case SUBQUERY -> "SELECT * FROM (".repeat(n - 1) + "SELECT 1" + ")".repeat(n - 1);
+                case EXPLAIN -> "EXPLAIN ".repeat(n - 1) + "SELECT 1";
             };
         }
     }

@@ -107,7 +107,7 @@ public sealed interface Ast {
     record LatestOn(String timestamp, List<String> partitionBy) {
     }
 
-    /** {@code SAMPLE BY 1h [FILL(…)] [ALIGN TO CALENDAR]}: {@code unit} one of U, T, s, m, h, d, M, y. */
+    /** {@code SAMPLE BY 1h [FILL(…)] [ALIGN TO CALENDAR]}: {@code unit} one of n, U, T, s, m, h, d, M, y. */
     record SampleBy(long count, String unit, List<String> fill, boolean alignToCalendar) {
     }
 
@@ -291,7 +291,7 @@ public sealed interface Ast {
     record Unary(String op, Expr operand, int pos) implements Expr {
     }
 
-    /** {@code + - * / % || = != <> < <= > >= and or}; {@code <>} is written {@code !=}. */
+    /** {@code + - * / % || -> ->> = != <> < <= > >= and or}; {@code <>} is written {@code !=}. */
     record Binary(String op, Expr left, Expr right, int pos) implements Expr {
     }
 

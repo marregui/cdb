@@ -1,6 +1,7 @@
 package dev.marregui.cdb;
 
 import java.nio.file.Path;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -40,6 +41,19 @@ class CdbExplainTest {
                     "Project [v:LONG=$2] -- per frame on the pool\n"
                             + "  Scan t [0, 1, 2, 3, 4] [-inf, +inf) terms [$1 = 'a'] -- reads [v], selects on [s],"
                             + " frames on the pool\n");
+        }
+    }
+
+    /// A term on a UUID column shows the whole value, that of the smallest high half too.
+    @Test
+    void aUuidTermIsTheValue() {
+        try (Cdb cdb = open()) {
+            cdb.run("CREATE TABLE k (id UUID)");
+            for (final String id : List.of("11111111-2222-3333-4444-555555555555",
+                    "80000000-0000-0000-0000-000000000001")) {
+                assertThat(cdb.explain("SELECT id FROM k WHERE id = '" + id + "'"))
+                        .contains("terms [$0 = '" + id + "']");
+            }
         }
     }
 

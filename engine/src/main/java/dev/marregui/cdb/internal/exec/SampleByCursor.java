@@ -238,6 +238,10 @@ final class SampleByCursor implements Cursor {
             table.mergeFrames(source, this::partial);
         }
         final int groups = table.groups();
+        // the bucket of each group, a long, and an int each: with FILL its key, else its place in the order, the
+        // sort's scratch copy and the order without the groups of no bucket
+        final long groupBytes = (Long.BYTES + (fill == null ? 3L : 1L) * Integer.BYTES) * groups;
+        layout.set(groupBytes);
         final long[] groupBucket = new long[groups];
         final Vector one = Vector.of(CdbType.TIMESTAMP, 1);
         int withBucket = 0;
@@ -253,8 +257,10 @@ final class SampleByCursor implements Cursor {
             // NULL_LONG sorts first: the groups of NULL timestamps lead and are skipped
             order = Arrays.copyOfRange(sorted, groups - withBucket, groups);
             rows = order.length;
+            layout.set((long) Integer.BYTES * rows);
         } else {
             layOutFill(groups, groupBucket, withBucket);
+            layout.add(-groupBytes);
         }
     }
 
@@ -266,7 +272,14 @@ final class SampleByCursor implements Cursor {
         for (int k = 0; k < keyRow.length; k++) {
             keyRow[k] = Vector.of(tableTypes.get(k + 1), 1);
         }
+        final long before = layout.bytes();
         for (int g = 0; g < groups; g++) {
+            if ((g & Rows.ROW_MASK) == 0) {
+                if (source != null) {
+                    source.context().check();
+                }
+                layout.set(before + keyTable.heapBytes());
+            }
             if (groupBucket[g] != Vector.NULL_LONG) {
                 for (int k = 0; k < keyRow.length; k++) {
                     table.writeKey(g, k + 1, keyRow[k], 0);
@@ -275,6 +288,7 @@ final class SampleByCursor implements Cursor {
             }
         }
         keys = keyTable.size();
+        layout.set(before + keyTable.heapBytes());
         if (withBucket == 0) {
             rows = 0;
             return;
@@ -299,7 +313,7 @@ final class SampleByCursor implements Cursor {
             }
         }
         // a start a bucket; a group, the filled cell before and the one after, an int each, a cell
-        layout.set((long) Long.BYTES * bucketCount + 3L * Integer.BYTES * bucketCount * keys);
+        layout.add((long) Long.BYTES * bucketCount + 3L * Integer.BYTES * bucketCount * keys);
         bucketStarts = new long[bucketCount];
         long start = first;
         for (int j = 0; j < bucketCount; j++) {

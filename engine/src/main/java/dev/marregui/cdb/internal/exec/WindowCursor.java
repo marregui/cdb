@@ -49,6 +49,8 @@ final class WindowCursor implements Cursor {
     private final QueryMemory.Holding kept = QueryMemory.hold();
     // what one call's evaluation keeps besides its result: its arguments, sort keys and row orders
     private final QueryMemory.Holding working = QueryMemory.hold();
+    // the value of every partition of an aggregate evaluated on the calling thread
+    private final QueryMemory.Holding accumulated = QueryMemory.hold();
     private boolean closed;
     private int emitted;
     private int[] pageStarts;
@@ -120,6 +122,7 @@ final class WindowCursor implements Cursor {
             pages.clear();
             kept.release();
             working.release();
+            accumulated.release();
             child.close();
         }
     }
@@ -205,6 +208,7 @@ final class WindowCursor implements Cursor {
                     : evaluate(calls[c], n);
             // a number a row is counted above; a text result is measured once it is whole
             working.release();
+            accumulated.release();
             kept.add(Math.max(0L, computed[c].heapBytes() - (long) Long.BYTES * n));
         }
         results = computed;
@@ -242,7 +246,8 @@ final class WindowCursor implements Cursor {
     private Vector evaluateByPartition(final Bound.WindowCall call, final int n) {
         final int[] partition = new int[n];
         final int partitions = partition(call.partitionBy(), partition);
-        // members[starts[p] .. starts[p + 1]) are partition p's rows in input order
+        // members[starts[p] .. starts[p + 1]) are partition p's rows in input order. starts and fill are counted in
+        // working, with the order a task makes: the longest partition's rows and the partitions are at most n + 1
         final int[] starts = new int[partitions + 1];
         for (int row = 0; row < n; row++) {
             starts[partition[row] + 1]++;
@@ -370,7 +375,11 @@ final class WindowCursor implements Cursor {
         accumulator.ensure(Math.max(partitions, 1));
         final Vector value = call.args().isEmpty() ? null : gather(call.args().getFirst(), n);
         if (order != null) {
-            for (final int row : order) {
+            for (int pos = 0; pos < n; pos++) {
+                if ((pos & Rows.ROW_MASK) == 0) {
+                    accumulated.set(accumulator.heapBytes());
+                }
+                final int row = order[pos];
                 accumulator.add(partition[row], value, row);
                 accumulator.write(partition[row], out, row);
                 wrote(out);
@@ -378,8 +387,12 @@ final class WindowCursor implements Cursor {
             return;
         }
         for (int row = 0; row < n; row++) {
+            if ((row & Rows.ROW_MASK) == 0) {
+                accumulated.set(accumulator.heapBytes());
+            }
             accumulator.add(partition[row], value, row);
         }
+        accumulated.set(accumulator.heapBytes());
         for (int row = 0; row < n; row++) {
             accumulator.write(partition[row], out, row);
             wrote(out);
@@ -479,6 +492,10 @@ final class WindowCursor implements Cursor {
             fns[k] = Functions.compile(partitionBy.get(k), nowMicros);
         }
         final AggKeys keys = new AggKeys(types);
+        // counted already and not made yet: three of the four ints a row in working, and the result's long in kept. The
+        // keys take their place first, as they are let go before those are made
+        final long before = working.bytes();
+        final long made = before - (3L * Integer.BYTES + Long.BYTES) * partition.length;
         final Vector[] vectors = new Vector[fns.length];
         for (int p = 0; p < pages.size(); p++) {
             final Page page = pages.get(p);
@@ -489,7 +506,9 @@ final class WindowCursor implements Cursor {
             for (int i = 0; i < page.size; i++) {
                 partition[base + i] = keys.groupOf(vectors, i);
             }
+            working.set(Math.max(before, made + keys.heapBytes()));
         }
+        working.set(before);
         return keys.size();
     }
 

@@ -9,7 +9,7 @@ package dev.marregui.cdb;
  * @param pendingCommits    commits answered from the logs and not yet applied to the column files, a suspended table's
  *                          left out here and in the three below, as they wait for the reopen
  * @param pendingRows       their rows
- * @param pendingBytes      their rows' estimated heap bytes
+ * @param pendingBytes      their rows' estimated bytes in memory
  * @param lagMillis         the age of the oldest commit not yet applied, 0 when none
  * @param freeBytes         the file system's free space for this process
  * @param usedBytes         what the data root takes, measured in the last seconds; -1 without a storage limit, as the

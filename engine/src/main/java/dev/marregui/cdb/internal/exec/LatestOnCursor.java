@@ -209,10 +209,15 @@ final class LatestOnCursor implements Cursor {
             touchedCount = 0;
             holding.set(heapBytes());
         }
-        order = AggSort.sorted(partitions.size(), (a, b) -> {
+        final int n = partitions.size();
+        final long held = heapBytes();
+        // the order and its scratch copy, an int a key each
+        holding.set(held + 2L * Integer.BYTES * n);
+        order = AggSort.sorted(n, (a, b) -> {
             final int byTime = Long.compare(bestMicros[a], bestMicros[b]);
             return byTime != 0 ? byTime : Long.compare(sequence[a], sequence[b]);
         });
+        holding.set(held + (long) Integer.BYTES * n);
     }
 
     /**
@@ -265,6 +270,7 @@ final class LatestOnCursor implements Cursor {
             holding.set(heapBytes());
         }
         final int n = partitions.size();
+        holding.set(heapBytes() + (long) Integer.BYTES * n);
         order = new int[n];
         for (int i = 0; i < n; i++) {
             order[i] = firstSeenOrder ? i : n - 1 - i;

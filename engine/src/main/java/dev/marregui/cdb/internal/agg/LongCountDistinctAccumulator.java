@@ -87,7 +87,8 @@ final class LongCountDistinctAccumulator implements Accumulator {
     @Override
     public long heapBytes() {
         final long keyLongs = lows == null ? keys.length : 2L * keys.length;
-        return Long.BYTES * (counts.length + keyLongs) + (long) Integer.BYTES * groups.length;
+        final long chains = chainHeads == null ? 0L : (long) chainHeads.length + chainNext.length;
+        return Long.BYTES * (counts.length + keyLongs) + Integer.BYTES * (groups.length + chains);
     }
 
     @Override
@@ -171,7 +172,7 @@ final class LongCountDistinctAccumulator implements Accumulator {
         final int[] oldGroups = groups;
         final long[] oldKeys = keys;
         final long[] oldLows = lows;
-        final int capacity = Values.grownCapacity(oldKeys.length, oldKeys.length * 2);
+        final int capacity = Values.grownCapacity(oldKeys.length, oldKeys.length * 2L);
         groups = emptySlots(capacity);
         keys = new long[capacity];
         lows = oldLows == null ? null : new long[capacity];

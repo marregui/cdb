@@ -19,7 +19,7 @@ import dev.marregui.cdb.internal.json.JsonSchema;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 
 /**
- * Rows of one partition held in native memory by column while a commit merges them, NULL as in {@link CdbType}; {@link
+ * The rows of a commit held in native memory by column while a commit merges them, NULL as in {@link CdbType}; {@link
  * #size} rows are valid. The block's memory comes from the epoch of {@link BlockArenas} it joined (filled on a request
  * thread, written by the applier), tagged with its table and counted in bytes, and is given back by {@link #close},
  * which first points every column at a one-byte segment of a closed arena, so a read or write after the close throws

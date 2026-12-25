@@ -15,12 +15,12 @@ import dev.marregui.cdb.internal.vector.Field;
 /**
  * The pre-filter terms of a scan, read from its filter's top-level AND terms that compare a scan column with a value
  * known at plan time, in the domain the filter's comparison uses: a LONG or TIMESTAMP column with a LONG or TIMESTAMP
- * value ({@link Pruning#fold}), a DOUBLE column with a DOUBLE or LONG constant, a SYMBOL or VARCHAR column with a text
- * constant whose UTF-8 bytes decode back to it ({@code =} and {@code !=} only, and not a JSON column met by a JSON
- * value, which compares by value); {@code BETWEEN} as two terms, its
- * bounds swapped when reversed. Left out: a NULL or NaN value, a DOUBLE zero (a scan may compare doubles by
- * {@link Double#compare}, which orders -0.0 below 0.0 where the filter finds them equal), OR, NOT, functions of a
- * column, and the designated timestamp's bounds, which the scan's time range already holds.
+ * value ({@link Pruning#longValue}), a DOUBLE column with a DOUBLE or LONG constant, a SYMBOL or VARCHAR column with a
+ * text constant whose UTF-8 bytes decode back to it ({@code =} and {@code !=} only, and not a JSON column met by a JSON
+ * value, which compares by value); {@code BETWEEN} as two terms, its bounds swapped when reversed. Left out: a NULL or
+ * NaN value, a DOUBLE zero (a scan may compare doubles by {@link Double#compare}, which orders -0.0 below 0.0 where the
+ * filter finds them equal), OR, NOT, functions of a column, and the designated timestamp's bounds, which the scan's
+ * time range already holds.
  */
 final class ScanTerms {
 

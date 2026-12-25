@@ -47,7 +47,7 @@ public interface PartitionReader {
         throw new UnsupportedOperationException("UUID columns are unsupported");
     }
 
-    /** SYMBOL (resolved through the table's dictionary) and VARCHAR columns; NULL as a null reference. */
+    /** SYMBOL (resolved through the table's dictionary), VARCHAR and JSON columns; NULL as a null reference. */
     void texts(int column, long from, int n, String[] dst);
 
     /**

@@ -274,7 +274,8 @@ final class TextColumn extends VariableColumn {
         if (key != Vector.NO_KEY) {
             return dictionary.valueOf(key);
         }
-        return decodeString(bytes, starts[i], length);
+        // the one empty String, not a new one a value: whoever keeps it adds no heap
+        return length == 0 ? "" : decodeString(bytes, starts[i], length);
     }
 
     /** The sign of {@link String#compareTo} of the non-NULL values {@code i} and {@code j} of {@code other}. */

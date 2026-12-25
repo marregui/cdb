@@ -42,12 +42,12 @@ import dev.marregui.cdb.internal.store.schema.PartitionAction;
  *   <li>A single-quoted from item, {@code FROM 'trades'}, is a table name.</li>
  *   <li>A from item's designated-timestamp clause, {@code (SELECT …) timestamp(ts)}, is kept for ASOF inputs.</li>
  * </ul>
- * {@code SHOW} gives {@link Ast.Show#what()} {@code tables}, {@code columns}, {@code create table}, {@code partitions}
- * or {@code wal}. {@code EXPLAIN} takes any statement after it. A statement starts with {@code BACKUP} only when
- * {@code TO} or {@code DATABASE} follows it: {@code backup} alone is a table's name. {@code CREATE
- * TABLE} gives column types and the partition unit upper case; {@code FILL} values are lower-case words or numbers
- * as written. A failure is a {@link CdbException} whose position is the offending token's offset, or the text's
- * length when the statement ends early.
+ * {@code SHOW} gives {@link Ast.Show#what()} {@code tables}, {@code columns}, {@code create table}, {@code partitions},
+ * {@code storage} or {@code wal}. {@code EXPLAIN} takes any statement after it. A statement starts with {@code BACKUP}
+ * only when {@code TO} or {@code DATABASE} follows it: {@code backup} alone is a table's name. {@code CREATE TABLE}
+ * gives column types and the partition unit upper case; {@code FILL} values are lower-case words or numbers as written.
+ * A failure is a {@link CdbException} whose position is the offending token's offset, or the text's length when the
+ * statement ends early.
  */
 public final class Parser {
 
@@ -201,7 +201,10 @@ public final class Parser {
         }
         if (isWord("explain")) {
             final int pos = next().start();
-            return new Ast.Explain(statement(), pos);
+            final int outer = deeper();
+            final Ast.Statement explained = statement();
+            depth = outer;
+            return new Ast.Explain(explained, pos);
         }
         return new Ast.Query(query());
     }

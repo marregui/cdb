@@ -12,6 +12,7 @@ import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
@@ -23,6 +24,8 @@ final class AsOfJoinCursor implements Cursor {
     private static final int INITIAL_SLOTS = 16;
 
     private final QueryContext context;
+    // The slots once they have grown; the rows they point to are counted by their buffer.
+    private final QueryMemory.Holding grownSlots = QueryMemory.hold();
     private final List<Plan.AsOfKey> keys;
     private final Cursor left;
     private final int[] leftColumns;
@@ -124,6 +127,7 @@ final class AsOfJoinCursor implements Cursor {
             latest.release();
             latest = null;
             slots = null;
+            grownSlots.release();
             Rows.close(left, right);
         }
     }
@@ -263,6 +267,7 @@ final class AsOfJoinCursor implements Cursor {
         if (slots.length > Integer.MAX_VALUE / 4) {
             throw new CdbException("cannot grow the ASOF join key table [slots=" + slots.length + ']', -1);
         }
+        grownSlots.set(2L * Integer.BYTES * slots.length);
         slots = new int[slots.length * 2];
         for (int i = 0; i < latest.rowCount(); i++) {
             if ((i & Rows.ROW_MASK) == 0) {
