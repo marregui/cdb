@@ -197,6 +197,7 @@ every overlap and every clipped text.
 | `mod-cdb-` | [cdb internals](modules/cdb.md) |
 | `pkg-<page>-` | [the package's page](packages) |
 | `soak-` | [the soak](soak.md) |
+| `bench-` | [the benchmark](benchmark.md) |
 | `dev-` | this page |
 
 ### 5.2 Where each concept lives
@@ -213,6 +214,7 @@ becomes a link.
 | JSON examples, schema validation and changes, JSON path and array predicate behaviour | [JSON in cdb](json.md) |
 | the Python client: installing it, reading results, DataFrame tools, Arrow types, errors | [cdb from Python](python.md) |
 | the load one server is measured under, how to run it, its numbers, sizing a node | [the soak](soak.md) |
+| cdb's speed beside other databases, and how it is measured | [the benchmark](benchmark.md) |
 | the engine's internals: packages, a query's path, a commit's path, threads, the server, dependencies, tests | [cdb internals](modules/cdb.md) |
 | how one package works: its classes, its rules, where to change it | the package's page in [packages/](packages) |
 | what a release brings and what changes on upgrade | its page in [releases/](releases) |

@@ -1,0 +1,172 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 692" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>Median time of 16 questions in cdb, QuestDB and DuckDB on Linux: as released, no cdb answer comes before 40 ms; with TCP_NODELAY on, cdb's times fall among the others</title>
+<rect width="1100" height="692" fill="#161616"/>
+<text x="40" y="44" fill="#E7C55A" font-size="15" letter-spacing="3">SIXTEEN QUESTIONS ON LINUX</text>
+<text x="40" y="74" fill="#E8E8E8" font-size="21" font-weight="300">As released, every cdb answer waits 40 ms for the network. The engine is faster than that.</text>
+<circle cx="46" cy="103" r="6" fill="#E7C55A"/><text x="58" y="108" fill="#E8E8E8" font-size="14">cdb</text>
+<circle cx="156" cy="103" r="6" fill="#E06C75"/><text x="168" y="108" fill="#E8E8E8" font-size="14">QuestDB</text>
+<circle cx="266" cy="103" r="6" fill="#7FB7A3"/><text x="278" y="108" fill="#E8E8E8" font-size="14">DuckDB</text>
+<text x="190" y="140" fill="#E8E8E8" font-size="15">cdb 1.12.0 as released</text>
+<line x1="239.7" y1="158" x2="239.7" y2="602" stroke="#333333"/>
+<text x="239.7" y="622" fill="#9AA0A6" font-size="13" text-anchor="middle">1 ms</text>
+<line x1="334.7" y1="158" x2="334.7" y2="602" stroke="#333333"/>
+<text x="334.7" y="622" fill="#9AA0A6" font-size="13" text-anchor="middle">10 ms</text>
+<line x1="429.7" y1="158" x2="429.7" y2="602" stroke="#333333"/>
+<text x="429.7" y="622" fill="#9AA0A6" font-size="13" text-anchor="middle">100 ms</text>
+<line x1="524.7" y1="158" x2="524.7" y2="602" stroke="#333333"/>
+<text x="524.7" y="622" fill="#9AA0A6" font-size="13" text-anchor="middle">1,000 ms</text>
+<text x="176" y="183" fill="#E8E8E8" font-size="14" text-anchor="end">fleet</text>
+<line x1="389.6" y1="178" x2="435.0" y2="178" stroke="#555555"/>
+<circle cx="389.6" cy="178" r="6" fill="#7FB7A3"/>
+<circle cx="435.0" cy="178" r="6" fill="#E06C75"/>
+<circle cx="422.4" cy="178" r="6" fill="#E7C55A"/>
+<text x="176" y="210" fill="#E8E8E8" font-size="14" text-anchor="end">filter</text>
+<line x1="305.4" y1="205" x2="409.3" y2="205" stroke="#555555"/>
+<circle cx="341.6" cy="205" r="6" fill="#7FB7A3"/>
+<circle cx="305.4" cy="205" r="6" fill="#E06C75"/>
+<circle cx="409.3" cy="205" r="6" fill="#E7C55A"/>
+<text x="176" y="237" fill="#E8E8E8" font-size="14" text-anchor="end">one-sensor</text>
+<line x1="264.7" y1="232" x2="400.2" y2="232" stroke="#555555"/>
+<circle cx="353.5" cy="232" r="6" fill="#7FB7A3"/>
+<circle cx="264.7" cy="232" r="6" fill="#E06C75"/>
+<circle cx="400.2" cy="232" r="6" fill="#E7C55A"/>
+<text x="176" y="264" fill="#E8E8E8" font-size="14" text-anchor="end">sensor-day</text>
+<line x1="214.4" y1="259" x2="394.7" y2="259" stroke="#555555"/>
+<circle cx="273.9" cy="259" r="6" fill="#7FB7A3"/>
+<circle cx="214.4" cy="259" r="6" fill="#E06C75"/>
+<circle cx="394.7" cy="259" r="6" fill="#E7C55A"/>
+<text x="176" y="291" fill="#E8E8E8" font-size="14" text-anchor="end">dashboard</text>
+<line x1="337.4" y1="286" x2="401.3" y2="286" stroke="#555555"/>
+<circle cx="340.1" cy="286" r="6" fill="#7FB7A3"/>
+<circle cx="337.4" cy="286" r="6" fill="#E06C75"/>
+<circle cx="401.3" cy="286" r="6" fill="#E7C55A"/>
+<text x="176" y="318" fill="#E8E8E8" font-size="14" text-anchor="end">month</text>
+<line x1="290.7" y1="313" x2="407.2" y2="313" stroke="#555555"/>
+<circle cx="407.2" cy="313" r="6" fill="#7FB7A3"/>
+<circle cx="290.7" cy="313" r="6" fill="#E06C75"/>
+<circle cx="405.5" cy="313" r="6" fill="#E7C55A"/>
+<text x="176" y="345" fill="#E8E8E8" font-size="14" text-anchor="end">sensor-days</text>
+<line x1="408.4" y1="340" x2="433.0" y2="340" stroke="#555555"/>
+<circle cx="430.9" cy="340" r="6" fill="#7FB7A3"/>
+<circle cx="408.4" cy="340" r="6" fill="#E06C75"/>
+<circle cx="433.0" cy="340" r="6" fill="#E7C55A"/>
+<text x="176" y="372" fill="#E8E8E8" font-size="14" text-anchor="end">alarms</text>
+<line x1="323.5" y1="367" x2="408.6" y2="367" stroke="#555555"/>
+<circle cx="361.6" cy="367" r="6" fill="#7FB7A3"/>
+<circle cx="323.5" cy="367" r="6" fill="#E06C75"/>
+<circle cx="408.6" cy="367" r="6" fill="#E7C55A"/>
+<text x="176" y="399" fill="#E8E8E8" font-size="14" text-anchor="end">newest</text>
+<line x1="260.4" y1="394" x2="400.5" y2="394" stroke="#555555"/>
+<circle cx="400.5" cy="394" r="6" fill="#7FB7A3"/>
+<circle cx="260.4" cy="394" r="6" fill="#E06C75"/>
+<circle cx="394.1" cy="394" r="6" fill="#E7C55A"/>
+<text x="176" y="426" fill="#E8E8E8" font-size="14" text-anchor="end">percentile</text>
+<line x1="455.4" y1="421" x2="476.6" y2="421" stroke="#555555"/>
+<circle cx="461.6" cy="421" r="6" fill="#7FB7A3"/>
+<circle cx="476.6" cy="421" r="6" fill="#E06C75"/>
+<circle cx="455.4" cy="421" r="6" fill="#E7C55A"/>
+<text x="176" y="453" fill="#E8E8E8" font-size="14" text-anchor="end">active</text>
+<line x1="418.4" y1="448" x2="437.7" y2="448" stroke="#555555"/>
+<circle cx="418.4" cy="448" r="6" fill="#7FB7A3"/>
+<circle cx="420.9" cy="448" r="6" fill="#E06C75"/>
+<circle cx="437.7" cy="448" r="6" fill="#E7C55A"/>
+<text x="176" y="480" fill="#E8E8E8" font-size="14" text-anchor="end">calibrated</text>
+<line x1="503.4" y1="475" x2="544.7" y2="475" stroke="#555555"/>
+<circle cx="544.7" cy="475" r="6" fill="#7FB7A3"/>
+<circle cx="503.4" cy="475" r="6" fill="#E06C75"/>
+<circle cx="538.2" cy="475" r="6" fill="#E7C55A"/>
+<text x="176" y="507" fill="#E8E8E8" font-size="14" text-anchor="end">steps</text>
+<line x1="372.1" y1="502" x2="408.5" y2="502" stroke="#555555"/>
+<circle cx="382.2" cy="502" r="6" fill="#7FB7A3"/>
+<circle cx="372.1" cy="502" r="6" fill="#E06C75"/>
+<circle cx="408.5" cy="502" r="6" fill="#E7C55A"/>
+<text x="176" y="534" fill="#E8E8E8" font-size="14" text-anchor="end">top</text>
+<line x1="372.2" y1="529" x2="445.6" y2="529" stroke="#555555"/>
+<circle cx="372.2" cy="529" r="6" fill="#7FB7A3"/>
+<circle cx="436.7" cy="529" r="6" fill="#E06C75"/>
+<circle cx="445.6" cy="529" r="6" fill="#E7C55A"/>
+<text x="176" y="561" fill="#E8E8E8" font-size="14" text-anchor="end">json-group</text>
+<line x1="426.6" y1="556" x2="444.7" y2="556" stroke="#555555"/>
+<circle cx="426.6" cy="556" r="6" fill="#7FB7A3"/>
+<circle cx="438.6" cy="556" r="6" fill="#E06C75"/>
+<circle cx="444.7" cy="556" r="6" fill="#E7C55A"/>
+<text x="176" y="588" fill="#E8E8E8" font-size="14" text-anchor="end">json-filter</text>
+<line x1="417.5" y1="583" x2="448.7" y2="583" stroke="#555555"/>
+<circle cx="417.6" cy="583" r="6" fill="#7FB7A3"/>
+<circle cx="417.5" cy="583" r="6" fill="#E06C75"/>
+<circle cx="448.7" cy="583" r="6" fill="#E7C55A"/>
+<text x="660" y="140" fill="#E8E8E8" font-size="15">cdb 1.12.0 with TCP_NODELAY on (another machine)</text>
+<line x1="709.7" y1="158" x2="709.7" y2="602" stroke="#333333"/>
+<text x="709.7" y="622" fill="#9AA0A6" font-size="13" text-anchor="middle">1 ms</text>
+<line x1="804.7" y1="158" x2="804.7" y2="602" stroke="#333333"/>
+<text x="804.7" y="622" fill="#9AA0A6" font-size="13" text-anchor="middle">10 ms</text>
+<line x1="899.7" y1="158" x2="899.7" y2="602" stroke="#333333"/>
+<text x="899.7" y="622" fill="#9AA0A6" font-size="13" text-anchor="middle">100 ms</text>
+<line x1="994.7" y1="158" x2="994.7" y2="602" stroke="#333333"/>
+<text x="994.7" y="622" fill="#9AA0A6" font-size="13" text-anchor="middle">1,000 ms</text>
+<line x1="852.5" y1="178" x2="904.3" y2="178" stroke="#555555"/>
+<circle cx="852.5" cy="178" r="6" fill="#7FB7A3"/>
+<circle cx="904.3" cy="178" r="6" fill="#E06C75"/>
+<circle cx="867.9" cy="178" r="6" fill="#E7C55A"/>
+<line x1="794.2" y1="205" x2="833.3" y2="205" stroke="#555555"/>
+<circle cx="812.6" cy="205" r="6" fill="#7FB7A3"/>
+<circle cx="794.2" cy="205" r="6" fill="#E06C75"/>
+<circle cx="833.3" cy="205" r="6" fill="#E7C55A"/>
+<line x1="733.3" y1="232" x2="821.7" y2="232" stroke="#555555"/>
+<circle cx="821.7" cy="232" r="6" fill="#7FB7A3"/>
+<circle cx="733.3" cy="232" r="6" fill="#E06C75"/>
+<circle cx="796.3" cy="232" r="6" fill="#E7C55A"/>
+<line x1="678.7" y1="259" x2="743.5" y2="259" stroke="#555555"/>
+<circle cx="743.5" cy="259" r="6" fill="#7FB7A3"/>
+<circle cx="678.7" cy="259" r="6" fill="#E06C75"/>
+<circle cx="716.3" cy="259" r="6" fill="#E7C55A"/>
+<line x1="798.9" y1="286" x2="805.2" y2="286" stroke="#555555"/>
+<circle cx="805.2" cy="286" r="6" fill="#7FB7A3"/>
+<circle cx="798.9" cy="286" r="6" fill="#E06C75"/>
+<circle cx="800.8" cy="286" r="6" fill="#E7C55A"/>
+<line x1="758.4" y1="313" x2="873.0" y2="313" stroke="#555555"/>
+<circle cx="873.0" cy="313" r="6" fill="#7FB7A3"/>
+<circle cx="758.4" cy="313" r="6" fill="#E06C75"/>
+<circle cx="826.1" cy="313" r="6" fill="#E7C55A"/>
+<line x1="875.1" y1="340" x2="894.4" y2="340" stroke="#555555"/>
+<circle cx="894.4" cy="340" r="6" fill="#7FB7A3"/>
+<circle cx="875.1" cy="340" r="6" fill="#E06C75"/>
+<circle cx="889.3" cy="340" r="6" fill="#E7C55A"/>
+<line x1="795.4" y1="367" x2="829.8" y2="367" stroke="#555555"/>
+<circle cx="828.5" cy="367" r="6" fill="#7FB7A3"/>
+<circle cx="795.4" cy="367" r="6" fill="#E06C75"/>
+<circle cx="829.8" cy="367" r="6" fill="#E7C55A"/>
+<line x1="715.6" y1="394" x2="864.5" y2="394" stroke="#555555"/>
+<circle cx="864.5" cy="394" r="6" fill="#7FB7A3"/>
+<circle cx="723.2" cy="394" r="6" fill="#E06C75"/>
+<circle cx="715.6" cy="394" r="6" fill="#E7C55A"/>
+<line x1="920.2" y1="421" x2="930.3" y2="421" stroke="#555555"/>
+<circle cx="929.1" cy="421" r="6" fill="#7FB7A3"/>
+<circle cx="930.3" cy="421" r="6" fill="#E06C75"/>
+<circle cx="920.2" cy="421" r="6" fill="#E7C55A"/>
+<line x1="880.0" y1="448" x2="888.0" y2="448" stroke="#555555"/>
+<circle cx="880.0" cy="448" r="6" fill="#7FB7A3"/>
+<circle cx="885.0" cy="448" r="6" fill="#E06C75"/>
+<circle cx="888.0" cy="448" r="6" fill="#E7C55A"/>
+<line x1="965.3" y1="475" x2="1012.6" y2="475" stroke="#555555"/>
+<circle cx="1012.6" cy="475" r="6" fill="#7FB7A3"/>
+<circle cx="965.3" cy="475" r="6" fill="#E06C75"/>
+<circle cx="1005.9" cy="475" r="6" fill="#E7C55A"/>
+<line x1="827.9" y1="502" x2="851.2" y2="502" stroke="#555555"/>
+<circle cx="851.2" cy="502" r="6" fill="#7FB7A3"/>
+<circle cx="827.9" cy="502" r="6" fill="#E06C75"/>
+<circle cx="838.5" cy="502" r="6" fill="#E7C55A"/>
+<line x1="839.8" y1="529" x2="902.5" y2="529" stroke="#555555"/>
+<circle cx="839.8" cy="529" r="6" fill="#7FB7A3"/>
+<circle cx="896.4" cy="529" r="6" fill="#E06C75"/>
+<circle cx="902.5" cy="529" r="6" fill="#E7C55A"/>
+<line x1="891.4" y1="556" x2="903.8" y2="556" stroke="#555555"/>
+<circle cx="891.4" cy="556" r="6" fill="#7FB7A3"/>
+<circle cx="903.8" cy="556" r="6" fill="#E06C75"/>
+<circle cx="892.5" cy="556" r="6" fill="#E7C55A"/>
+<line x1="881.8" y1="583" x2="901.2" y2="583" stroke="#555555"/>
+<circle cx="881.8" cy="583" r="6" fill="#7FB7A3"/>
+<circle cx="883.6" cy="583" r="6" fill="#E06C75"/>
+<circle cx="901.2" cy="583" r="6" fill="#E7C55A"/>
+<text x="40" y="674" fill="#9AA0A6" font-size="13">median of 6 rounds, 10,000,000 readings, logarithmic scale · further left is faster</text>
+<text x="1060" y="674" fill="#9AA0A6" font-size="13" text-anchor="end">cdb · docs/benchmark.md</text></svg>

@@ -1,0 +1,56 @@
+# The benchmark of docs/benchmark.md on GitHub's Linux machine, started by hand. The tables go to the run's summary, the
+# raw measurements and the logs to its artifact.
+name: bench
+on:
+  workflow_dispatch:
+    inputs:
+      rows:
+        description: Readings
+        default: '10000000'
+      rounds:
+        description: Rounds
+        default: '6'
+      write_rounds:
+        description: Rounds of the stream and the small writes
+        default: '4'
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - run: as-released
+            java: ''
+          # Java's HTTP server, which cdb 1.12.0 answers through, else holds a small answer back for 40 ms on Linux
+          - run: nodelay
+            java: -Dsun.net.httpserver.nodelay=true
+    env:
+      JAVA_TOOL_OPTIONS: ${{ matrix.java }}
+      ROWS: ${{ inputs.rows || '10000000' }}
+      ROUNDS: ${{ inputs.rounds || '6' }}
+      WRITE_ROUNDS: ${{ inputs.write_rounds || '4' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: |
+          set -o pipefail
+          lscpu
+          df -h .
+          tools/bench/bench.sh --rows "$ROWS" --rounds "$ROUNDS" --write-rounds "$WRITE_ROUNDS" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-${{ matrix.run }}
+          path: |
+            bench.json
+            bench-work/engines/*.log
