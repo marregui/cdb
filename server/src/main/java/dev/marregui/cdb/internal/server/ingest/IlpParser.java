@@ -371,7 +371,7 @@ public final class IlpParser {
         } else if (last == 'n') {
             sink.timestampNanosColumn(name, integer(start, end - 1, "could not parse timestamp field"));
         } else {
-            sink.doubleColumn(name, number(start, end));
+            sink.doubleColumn(name, number(start, end, "could not parse field value", name, -1));
         }
     }
 
@@ -407,10 +407,10 @@ public final class IlpParser {
             }
             position = from;
             if (from == to) {
-                throw error("missing array element");
+                throw elementError("missing array element", name, i);
             }
             if (body[from] == '[') {
-                throw error("refuse array of more than one dimension");
+                throw elementError("refuse array of more than one dimension", name, i);
             }
             if (isNull(from, to)) {
                 if (doubles != null) {
@@ -419,9 +419,9 @@ public final class IlpParser {
                     longs[i] = Long.MIN_VALUE;
                 }
             } else if (body[to - 1] == 'i') {
-                final long value = integer(from, to - 1, "could not parse integer array element");
+                final long value = integer(from, to - 1, "could not parse integer array element", name, i);
                 if (doubles != null) {
-                    throw mixedArray();
+                    throw mixedArray(name, i);
                 }
                 if (longs == null) {
                     longs = new long[count];
@@ -429,9 +429,9 @@ public final class IlpParser {
                 }
                 longs[i] = value;
             } else {
-                final double value = number(from, to);
+                final double value = number(from, to, "could not parse array element", name, i);
                 if (longs != null) {
-                    throw mixedArray();
+                    throw mixedArray(name, i);
                 }
                 if (doubles == null) {
                     doubles = new double[count];
@@ -453,8 +453,8 @@ public final class IlpParser {
         sink.doubleArrayColumn(name, doubles);
     }
 
-    private IlpException mixedArray() {
-        return error("refuse array of both integer and float elements");
+    private IlpException mixedArray(final String name, final int element) {
+        return elementError("refuse array of both integer and float elements", name, element);
     }
 
     private boolean isNull(final int start, final int end) {
@@ -572,6 +572,17 @@ public final class IlpParser {
     // up to MAX_LONG_DIGITS ASCII digits after an optional sign are read here; anything else, other digits than
     // ASCII's included, as Long.parseLong reads it
     private long integer(final int start, final int end, final String reason) {
+        return integer(start, end, reason, null, -1);
+    }
+
+    // element is the number's index in the array of the field name, -1 for a number that stands alone
+    private long integer(
+            final int start,
+            final int end,
+            final String reason,
+            final String name,
+            final int element
+    ) {
         int i = start;
         final boolean negative = i < end && body[i] == '-';
         if (negative || i < end && body[i] == '+') {
@@ -591,12 +602,18 @@ public final class IlpParser {
             return Long.parseLong(new String(body, start, end - start, StandardCharsets.UTF_8));
         } catch (final NumberFormatException _) {
             position = start;
-            throw error(reason);
+            throw elementError(reason, name, element);
         }
     }
 
     // Double.parseDouble also takes "1d", hex and surrounding blanks, which a line-protocol float is not
-    private double number(final int start, final int end) {
+    private double number(
+            final int start,
+            final int end,
+            final String reason,
+            final String name,
+            final int element
+    ) {
         boolean digit = false;
         for (int i = start; i < end; i++) {
             final byte c = body[i];
@@ -621,7 +638,7 @@ public final class IlpParser {
             // fall through to the error below, at the value's start
         }
         position = start;
-        throw error("could not parse field value");
+        throw elementError(reason, name, element);
     }
 
     /**
@@ -739,6 +756,10 @@ public final class IlpParser {
     // the offset counts characters, as the line reads decoded: a byte offset would move past every non-ASCII one
     private IlpException error(final String reason) {
         return error(reason, null);
+    }
+
+    private IlpException elementError(final String reason, final String name, final int element) {
+        return error(element < 0 ? reason : reason + " [field=" + name + ", index=" + element + ']');
     }
 
     private IlpException error(final String reason, final Throwable cause) {

@@ -7,6 +7,7 @@ import java.util.Set;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.sql.Parser;
 import dev.marregui.cdb.internal.store.PartitionInfo;
 import dev.marregui.cdb.internal.store.StorageUsage;
 import dev.marregui.cdb.internal.store.Store;
@@ -508,19 +509,19 @@ final class Listings {
 
     /**
      * {@code SHOW CREATE TABLE table}: the statement as QuestDB writes it, its layout included; a SYMBOL's capacity is
-     * left out as QuestDB leaves it out.
+     * left out as QuestDB leaves it out. A column name that does not read as one without quotes has them.
      */
     static Cursor showCreateTable(final Store store, final String table) {
         final TableDef def = existing(store, table);
         final StringBuilder sb = new StringBuilder(64 + 32 * def.columns().size());
-        sb.append("CREATE TABLE '").append(def.name()).append("' ( \n");
+        sb.append("CREATE TABLE '").append(def.name().replace("'", "''")).append("' ( \n");
         final List<ColumnDef> columns = def.columns();
         for (int i = 0; i < columns.size(); i++) {
             final ColumnDef column = columns.get(i);
             if (i > 0) {
                 sb.append(",\n");
             }
-            sb.append('\t').append(column.name()).append(' ').append(column.type().sqlName());
+            sb.append('\t').append(Parser.nameText(column.name())).append(' ').append(column.type().sqlName());
             if (column.type() == CdbType.SYMBOL && !column.symbolCached()) {
                 sb.append(" NOCACHE");
             }
@@ -533,10 +534,13 @@ final class Listings {
                     sb.append(" FOR NEW WRITES");
                 }
             }
+            if (column.generated() != null) {
+                sb.append(' ').append(column.generated().clause(Parser.nameText(column.generated().source())));
+            }
         }
         sb.append("\n)");
         if (def.timestampIndex() >= 0) {
-            sb.append(" timestamp(").append(columns.get(def.timestampIndex()).name()).append(')');
+            sb.append(" timestamp(").append(Parser.nameText(columns.get(def.timestampIndex()).name())).append(')');
             sb.append(" PARTITION BY ").append(def.partitionBy().name());
             if (def.ttlMicrosOrMonths() != 0) {
                 final long count = ttlValue(def.ttlMicrosOrMonths());
@@ -554,7 +558,7 @@ final class Listings {
             boolean first = true;
             for (final ColumnDef column : columns) {
                 if (isUpsertKey(def, column.name())) {
-                    sb.append(first ? "" : ",").append(column.name());
+                    sb.append(first ? "" : ",").append(Parser.nameText(column.name()));
                     first = false;
                 }
             }

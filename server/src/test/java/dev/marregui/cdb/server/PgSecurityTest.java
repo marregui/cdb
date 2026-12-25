@@ -113,6 +113,8 @@ class PgSecurityTest {
                 assertThat(sqlState(() -> statement.execute("create table u (n LONG)"))).isEqualTo("42501");
                 assertThat(sqlState(() -> statement.executeUpdate(
                         "insert into t values ('2026-11-18T11:00:00.000000Z', 2)"))).isEqualTo("42501");
+                assertThat(sqlState(() -> statement.executeUpdate("insert into t replace where ts in '2026-11-18'"
+                        + " values ('2026-11-18T11:00:00.000000Z', 2)"))).isEqualTo("42501");
                 assertThat(count(statement, "t")).isEqualTo(1);
             }
         }

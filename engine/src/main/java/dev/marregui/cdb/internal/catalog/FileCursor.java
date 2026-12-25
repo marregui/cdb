@@ -64,12 +64,12 @@ public final class FileCursor implements Cursor {
                 ctx.check();
                 final ExternalFile file = scan.files().get(index);
                 final Page page = page();
-                page.size = read(file, page);
+                final boolean more = read(file, page);
                 if (page.size > 0) {
                     checkOrder(file, page);
                     return page;
                 }
-                if (page.size < 0) {
+                if (!more) {
                     index++;
                     release();
                 }
@@ -116,14 +116,14 @@ public final class FileCursor implements Cursor {
         return new Page(columns, 0);
     }
 
-    private int read(final ExternalFile file, final Page page) {
-        final int n;
+    private boolean read(final ExternalFile file, final Page page) {
+        final boolean more;
         try {
             if (rows == null) {
                 rows = open(file);
                 openName = file.name();
             }
-            n = rows.read(page.columns, Page.CAPACITY);
+            more = rows.read(page);
         } catch (final IOException failure) {
             // a file changed under the reader fails in any way: the change is the reason to give
             file.check();
@@ -133,7 +133,7 @@ public final class FileCursor implements Cursor {
             throw failure;
         }
         file.check();
-        return n;
+        return more;
     }
 
     private void release() {

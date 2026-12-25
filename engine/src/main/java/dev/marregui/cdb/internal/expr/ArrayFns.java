@@ -6,6 +6,7 @@ import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.TextValues;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
@@ -483,11 +484,11 @@ final class ArrayFns {
             return false;
         }
         if (out.type == CdbType.DOUBLE_ARRAY) {
-            final double value = isNull ? Double.NaN : Cast.parseDouble(text);
+            final double value = isNull ? Double.NaN : TextValues.toDouble(text);
             out.appendDouble(i, value);
             return isNull || json || Folds.isValue(value) || "NaN".equals(text);
         }
-        final long value = isNull ? Vector.NULL_LONG : Cast.parseLong(text);
+        final long value = isNull ? Vector.NULL_LONG : TextValues.toLong(text, CdbType.LONG);
         out.appendLong(i, value);
         return isNull || json || Folds.isValue(value);
     }

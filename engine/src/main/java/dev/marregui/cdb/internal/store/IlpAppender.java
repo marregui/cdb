@@ -332,7 +332,9 @@ final class IlpAppender implements CdbAppender {
                 if (longValues != null) {
                     longValues[i] = longValue;
                 } else {
-                    doubleValues[i] = isNull ? Double.NaN : whole ? longValue : Double.parseDouble(element);
+                    // the parse keeps the sign of -0, which a LONG has not
+                    doubleValues[i] = isNull ? Double.NaN
+                            : whole && longValue != 0L ? longValue : Double.parseDouble(element);
                     if (Double.isInfinite(doubleValues[i])) {
                         throw new NumberFormatException("infinite");
                     }
@@ -603,6 +605,10 @@ final class IlpAppender implements CdbAppender {
         final int c = writer.def().columnIndex(names[f]);
         if (c < 0) {
             return writer.addColumn(new ColumnDef(names[f], types[f]));
+        }
+        if (writer.def().columns().get(c).generated() != null) {
+            throw new CdbException("refuse field of a generated column [table=" + writer.def().name() + ", column="
+                    + names[f] + ']', -1);
         }
         final CdbType column = writer.def().columns().get(c).type();
         final CdbType field = types[f];

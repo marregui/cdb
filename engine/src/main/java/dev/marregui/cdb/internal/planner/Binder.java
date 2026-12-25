@@ -13,6 +13,7 @@ import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.expr.Signatures;
 import dev.marregui.cdb.internal.json.Json;
 import dev.marregui.cdb.internal.json.JsonPredicate;
+import dev.marregui.cdb.internal.json.JsonSchema;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.sql.Ast;
 import dev.marregui.cdb.internal.sql.Parser;
@@ -524,12 +525,27 @@ final class Binder {
         if ("json_contains".equals(c.name()) && args.size() == 2) {
             args.set(1, jsonValue(args.get(1), c.pos()));
         }
+        if ("json_schema_errors".equals(c.name()) && args.size() == 2) {
+            checkSchema(args.getLast(), c.args().getLast().pos());
+        }
         if ("datediff".equals(c.name()) && args.size() == 3) {
             args.set(1, mixedNanoDiff ? timestampNanosLiteral(args.get(1), c.pos())
                     : toTimestamp(args.get(1), c.pos()));
         }
         arrayNulls(c.name(), args);
         return call(c.name(), args, c.pos());
+    }
+
+    /** Refuses here, once for the statement, a schema a declaration would refuse and one that is not a constant. */
+    private static void checkSchema(final Bound schema, final int pos) {
+        if (!(schema instanceof Bound.Constant(final Object value, final CdbType _))
+                || value == null && !Parser.PARAMETER_NULL_TYPES.isBound()) {
+            throw new CdbException("the schema must be a constant [function=json_schema_errors]", pos);
+        }
+        // a parameter not yet bound is a typed NULL: its value is checked when it comes
+        if (value != null) {
+            JsonSchema.compile(value.toString());
+        }
     }
 
     /** The array, the lambda, then the columns of the row the lambda's body names. */

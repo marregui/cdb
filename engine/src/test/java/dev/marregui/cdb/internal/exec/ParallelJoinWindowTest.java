@@ -26,6 +26,7 @@ import dev.marregui.cdb.internal.store.TableReader;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 import dev.marregui.cdb.internal.vector.Vector;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -166,9 +167,9 @@ class ParallelJoinWindowTest {
         assertThat(checkJoin("SELECT * FROM l LEFT JOIN e ON l.k < e.k")).isEqualTo(total());
     }
 
-    /// A join that multiplies its left rows keeps at most [JoinCursor.FrameJoin#FRAME_PAGES] pages per frame, plus the
-    /// one that crosses the bound, and still answers the serial join's rows: frames of 1,000 left rows times 70 right
-    /// rows join to 69 pages each, the last frame of 500 to 35.
+    /// A join that multiplies its left rows keeps at most [JoinCursor.FrameJoin#FRAME_ROWS] rows per frame, 64 full
+    /// pages here, plus the page that crosses the bound, and still answers the serial join's rows: frames of 1,000 left
+    /// rows times 70 right rows join to 69 pages each, the last frame of 500 to 35.
     @Test
     void aFanOutJoinHoldsAtMostItsBoundPerFrame() {
         for (final int threads : POOLS) {
@@ -182,9 +183,36 @@ class ParallelJoinWindowTest {
                 assertThat(sameRows(got, want)).as("pool=%d", threads)
                         .isEqualTo((long) FAN_LEFT_ROWS * FAN_RIGHT_ROWS);
                 assertThat(got.mostPagesHeld()).as("pool=%d", threads)
-                        .isEqualTo(JoinCursor.FrameJoin.FRAME_PAGES + 1);
+                        .isEqualTo(JoinCursor.FrameJoin.FRAME_ROWS / Page.CAPACITY + 1);
             }
             assertThat(reader.closes()).as("pool=%d", threads).isEqualTo(1);
+        }
+    }
+
+    /// A frame that joins to more than 64 pages because its texts are long, not because its rows are many, is kept
+    /// whole: 512 left rows of 8,000 characters times 17 right rows are 8,704 rows in over 64 pages.
+    @Test
+    void aFrameOfLongTextsIsKeptWhole() {
+        final int left = 512;
+        final int right = 17;
+        final RowsFakes.FakePartition rows = RowsFakes.partition(0, left);
+        for (int i = 0; i < left; i++) {
+            ((String[]) rows.columns()[3])[i] = i + "x".repeat(8_000);
+        }
+        try (QueryPool pool = QueryPool.of(3)) {
+            QueryMemory.scoped(new QueryMemory.Budget(1L << 30), () -> {
+                try (Cursor want = JoinCursor.open(new ScanCursor(FAN_SCAN, new RowsFakes.FakeReader(RowsFakes.table(),
+                        List.of(rows))), RowsFakes.longs(right, 64), "cross", null, NOW, FAN_FIELDS);
+                     JoinCursor.FrameJoin got = (JoinCursor.FrameJoin) JoinCursor.parallel(FrameSource.of(FAN_SCAN,
+                             new RowsFakes.FakeReader(RowsFakes.table(), List.of(rows)), FAN_FRAME_ROWS,
+                             new QueryContext(null, pool)), RowsFakes.longs(right, 64), "cross", null, NOW,
+                             FAN_FIELDS)) {
+                    assertThat(sameRows(got, want)).isEqualTo((long) left * right);
+                    assertThat(got.mostPagesHeld()).as("pages of the one frame")
+                            .isGreaterThanOrEqualTo(left * right * 8_000 / Page.TEXT_BYTES);
+                }
+                return null;
+            });
         }
     }
 

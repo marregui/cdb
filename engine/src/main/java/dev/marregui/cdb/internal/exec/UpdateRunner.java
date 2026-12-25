@@ -3,6 +3,7 @@ package dev.marregui.cdb.internal.exec;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.stream.IntStream;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
@@ -17,6 +18,7 @@ import dev.marregui.cdb.internal.store.TableReader;
 import dev.marregui.cdb.internal.store.TableWriter;
 import dev.marregui.cdb.internal.store.partition.PartitionReader;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
+import dev.marregui.cdb.internal.store.schema.Generated;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 import dev.marregui.cdb.internal.vector.Cursor;
@@ -27,7 +29,8 @@ import dev.marregui.cdb.internal.vector.Vector;
 /**
  * UPDATE: changes the assigned columns where the filter holds, computing them for no other row, in one transaction.
  * On a partitioned table only the partitions where a row matches change, and in them only the assigned columns: the
- * others keep their files, shared with the version before. A table without partitions is rewritten whole. The planner
+ * others keep their files, shared with the version before. A generated column that reads an assigned one is computed
+ * again as its row is written, and changes with it. A table without partitions is rewritten whole. The planner
  * refuses an assignment to a dedup key, which could make two rows one. The column indexes of the update and of its
  * expressions are the table's. A value of LONG or TIMESTAMP is assigned to a DOUBLE column as a number and the
  * other way round truncated, NULL staying NULL. The designated timestamp cannot be assigned. An update that matches no
@@ -58,6 +61,39 @@ final class UpdateRunner {
         }
     }
 
+    /**
+     * Rewrites every row of {@code reader}'s snapshot, so that {@code writer} computes the generated columns added to
+     * it, and commits; a partitioned table's other columns keep their files. False, with nothing written, when there
+     * are no rows. Closes {@code reader}.
+     */
+    static boolean fillGenerated(final TableReader reader, final TableWriter writer) {
+        final TableDef before = reader.def();
+        final TableDef after = writer.def();
+        final int known = before.columns().size();
+        final boolean partitioned = isPartitioned(before);
+        final boolean[] reads = new boolean[known];
+        Arrays.fill(reads, !partitioned);
+        final int[] added = IntStream.range(known, after.columns().size())
+                .filter(c -> after.columns().get(c).generated() != null).toArray();
+        for (final int c : added) {
+            final int source = after.columnIndex(after.columns().get(c).generated().source());
+            if (source < known) {
+                reads[source] = true;
+            }
+        }
+        if (reader.rowCount() == 0) {
+            reader.close();
+            return false;
+        }
+        rewritePartitions("ALTER TABLE", before.name(), null, reader, writer, 0L,
+                (fields, timestamp) -> (page, _) -> {
+                    for (int r = 0; r < page.size; r++) {
+                        append(writer, fields, timestamp, page, r, null, 0, reads);
+                    }
+                }, partitioned ? added : null, reads);
+        return true;
+    }
+
     /** The number of rows changed. */
     static long run(final Plan.Update update, final Store store, final long nowMicros) {
         // the writer first: no commit can land between the snapshot read and the rewrite
@@ -77,9 +113,7 @@ final class UpdateRunner {
         final int[] columns = update.columns();
         // a table without partitions is rewritten whole, every column copied; the planner refuses a dedup key, which
         // could make two rows one
-        final boolean partitioned = def.timestampIndex() >= 0 && def.partitionBy() != null
-                && def.partitionBy() != PartitionBy.NONE;
-        final int[] inPlace = partitioned ? columns : null;
+        final int[] inPlace = isPartitioned(def) ? withGenerated(def, columns) : null;
         // in place, the rows carry their timestamp, the assigned columns and what the values read; else every column
         final boolean[] copied = new boolean[def.columns().size()];
         if (inPlace == null) {
@@ -138,7 +172,7 @@ final class UpdateRunner {
             final boolean[] reads
     ) {
         final TableDef def = reader.def();
-        if (def.timestampIndex() < 0 || def.partitionBy() == null || def.partitionBy() == PartitionBy.NONE) {
+        if (!isPartitioned(def)) {
             return rewrite(statement, table, where, reader, writer, nowMicros, edits);
         }
         try (reader) {
@@ -283,7 +317,7 @@ final class UpdateRunner {
 
     /**
      * Appends row {@code r} of {@code page}, each column from value {@code valueRow} of {@code values} where that holds
-     * a vector, else as it is; {@code values} null keeps the whole row.
+     * a vector, else as it is; {@code values} null keeps the whole row. The writer computes the generated columns.
      */
     static void append(
             final TableWriter writer,
@@ -308,9 +342,10 @@ final class UpdateRunner {
             final int valueRow,
             final boolean[] copied
     ) {
+        final List<ColumnDef> columns = writer.def().columns();
         writer.newRow(timestamp < 0 ? Vector.NULL_LONG : page.columns[timestamp].getLong(r));
         for (int c = 0; c < fields.size(); c++) {
-            if (c != timestamp && (copied == null || copied[c])) {
+            if (c != timestamp && (copied == null || copied[c]) && columns.get(c).generated() == null) {
                 final CdbType type = fields.get(c).type();
                 if (values != null && values[c] != null) {
                     put(writer, c, type, values[c], valueRow);
@@ -337,13 +372,14 @@ final class UpdateRunner {
                 r++;
             }
             if (r > from) {
-                packer.append(page, from, r - from);
+                packer.appendAll(page, from, r - from);
             }
         }
         return packer.flush();
     }
 
-    private static Plan.Scan scanOf(final String table, final TableDef def) {
+    /** Every column and row of the table {@code def} defines. */
+    static Plan.Scan scanOf(final String table, final TableDef def) {
         final List<ColumnDef> columns = def.columns();
         final int[] indexes = new int[columns.size()];
         final List<Field> fields = new ArrayList<>(columns.size());
@@ -393,6 +429,19 @@ final class UpdateRunner {
             assigned[c] = Functions.compile(values.get(i), nowMicros);
         }
         return assigned;
+    }
+
+    static boolean isPartitioned(final TableDef def) {
+        return def.timestampIndex() >= 0 && def.partitionBy() != null && def.partitionBy() != PartitionBy.NONE;
+    }
+
+    // columns, then the generated columns that read one of them
+    private static int[] withGenerated(final TableDef def, final int[] columns) {
+        final IntStream generated = IntStream.range(0, def.columns().size()).filter(g -> {
+            final Generated by = def.columns().get(g).generated();
+            return by != null && Arrays.stream(columns).anyMatch(c -> c == def.columnIndex(by.source()));
+        });
+        return IntStream.concat(Arrays.stream(columns), generated).toArray();
     }
 
     private static boolean numeric(final CdbType type) {

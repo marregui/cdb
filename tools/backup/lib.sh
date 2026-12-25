@@ -7,9 +7,9 @@ if [[ "$repo" == *:* ]]; then
     exit 2
 fi
 
-# Makes the run's folder under build/$1 (backup-smoke) and names it in work.
+# Makes the run's folder under build/$1 (backup-smoke), or under folder $2 instead of build, and names it in work.
 make_work() {
-    local folder="$repo/build/${1:-backup-smoke}"
+    local folder="${2:-$repo/build}/${1:-backup-smoke}"
     mkdir -p "$folder"
     work="$(mktemp -d "$folder/run.XXXXXXXX")"
     echo "Work directory: $work"
@@ -21,9 +21,9 @@ download_release() {
     (cd "$2" && shasum -a 256 -c SHA256SUMS)
 }
 
-# Runs the next servers and restores from jar $1.
+# Runs the next servers and restores from jar $1, with the JVM options that follow it.
 use_jar() {
-    cdb=(java --enable-native-access=ALL-UNNAMED -cp "$1" dev.marregui.cdb.CdbServe)
+    cdb=(java "${@:2}" --enable-native-access=ALL-UNNAMED -cp "$1" dev.marregui.cdb.CdbServe)
 }
 
 server_pid=

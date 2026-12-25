@@ -84,7 +84,7 @@ allprojects {
         System.getenv("CDB_REWRITE_SEED")?.let { systemProperty("cdb.rewrite.seed", it) }
         // ParquetPartitionCodecTest: CDB_PARQUET_CODEC_SEED replays the generated text.
         System.getenv("CDB_PARQUET_CODEC_SEED")?.let { systemProperty("cdb.parquet.codec.seed", it) }
-        // JsonSchemaDifferentialTest: CDB_JSON_SCHEMA_SEED replays a printed seed
+        // JsonSchemaDifferentialTest, JsonSchemaErrorsTest: CDB_JSON_SCHEMA_SEED replays a printed seed
         System.getenv("CDB_JSON_SCHEMA_SEED")?.let { systemProperty("cdb.json.schema.seed", it) }
         // StoreApplyEquivalenceTest: CDB_APPLY_SEED replays a printed seed
         System.getenv("CDB_APPLY_SEED")?.let { systemProperty("cdb.apply.seed", it) }
@@ -103,10 +103,13 @@ allprojects {
         // DestructiveStressTest, DestructiveHttpTest: CDB_DESTRUCTIVE_SEED0/1 replay a printed seed pair
         System.getenv("CDB_DESTRUCTIVE_SEED0")?.let { systemProperty("cdb.destructive.seed0", it) }
         System.getenv("CDB_DESTRUCTIVE_SEED1")?.let { systemProperty("cdb.destructive.seed1", it) }
+        // ReplaceWhereTest: CDB_REPLACE_SEED0/1 replay a printed seed pair
+        System.getenv("CDB_REPLACE_SEED0")?.let { systemProperty("cdb.replace.seed0", it) }
+        System.getenv("CDB_REPLACE_SEED1")?.let { systemProperty("cdb.replace.seed1", it) }
         // TimestampNsMirrorTest: CDB_TIMESTAMP_NS_SEED replays a printed seed
         System.getenv("CDB_TIMESTAMP_NS_SEED")?.let { systemProperty("cdb.timestampNs.seed", it) }
         // the other tests' one printed seed: CDB_<NAME>_SEED replays it as cdb.<name>.seed
-        for (name in listOf("agg", "arena", "block", "exchange", "exec", "ingest", "join_pushdown", "parallel", "parquet", "pg", "pool", "refine", "sample_symbol", "scan", "scan_term_error", "serve", "store", "symbolkey")) {
+        for (name in listOf("agg", "arena", "array_wire", "block", "exchange", "exec", "generated", "ingest", "join_pushdown", "parallel", "parquet", "pg", "pool", "refine", "sample_symbol", "scan", "scan_term_error", "serve", "store", "symbolkey")) {
             System.getenv("CDB_${name.uppercase()}_SEED")?.let { systemProperty("cdb.$name.seed", it) }
         }
     }

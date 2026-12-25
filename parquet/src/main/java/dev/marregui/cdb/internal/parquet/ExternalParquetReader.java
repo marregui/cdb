@@ -36,6 +36,7 @@ import dev.marregui.cdb.internal.store.partition.ExternalParquet;
 import dev.marregui.cdb.internal.store.partition.ExternalRows;
 import dev.marregui.cdb.internal.store.partition.ExternalSchema;
 import dev.marregui.cdb.internal.vector.Field;
+import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /** Reads Parquet files any program wrote, one row group at a time, over the already checked open file. */
@@ -46,9 +47,6 @@ final class ExternalParquetReader implements ExternalParquet {
     // the heap a dictionary takes for each text, UUID or decimal beside its bytes: an object of 32 bytes, padded, and
     // its reference
     private static final long OBJECT_ENTRY_BYTES = 40L;
-    // the text one read takes before it hands its rows out, as a CSV read does: a dictionary repeats a long text in
-    // every row at no cost to the file
-    private static final long READ_BYTES = 4L << 20;
     // the part of the heap one row's texts may take: with the row group's half, and twice as much while a column's
     // array grows, a quarter is left; not measured
     private static final long ROW_SHARE = 8L;
@@ -352,29 +350,29 @@ final class ExternalParquetReader implements ExternalParquet {
         }
 
         @Override
-        public int read(final Vector[] out, final int max) {
+        public boolean read(final Page page) {
             try {
                 if (remaining == 0) {
                     releasePages();
                     if (block == blocks.size()) {
-                        return -1;
+                        return false;
                     }
                     load(block++);
                     if (remaining == 0) {
                         // a skipped group: the caller checks its cancel before the next
-                        return 0;
+                        return true;
                     }
                 }
-                final int rows = sized(out, Math.toIntExact(Math.min(remaining, max)));
+                sized(page, (int) Math.min(remaining, Page.CAPACITY));
                 for (int i = 0; i < columns.length; i++) {
                     if (columns[i] != null && !isSized(columns[i])) {
-                        for (int row = 0; row < rows; row++) {
-                            decode(i, out[i], row);
+                        for (int row = 0; row < page.size; row++) {
+                            decode(i, page.columns[i], row);
                         }
                     }
                 }
-                remaining -= rows;
-                return rows;
+                remaining -= page.size;
+                return true;
             } catch (final CdbException failure) {
                 throw failure;
             } catch (final IOException | RuntimeException | OutOfMemoryError failure) {
@@ -515,25 +513,25 @@ final class ExternalParquetReader implements ExternalParquet {
             return bytes;
         }
 
-        // the texts and lists row by row, as only their values say how many rows a read may take; returns that number
-        private int sized(final Vector[] out, final int max) {
+        // the texts and lists row by row, as only their values say how many of the next max rows the page takes. A
+        // dictionary repeats a long text in every row at no cost to the file, so the page alone bounds them
+        private void sized(final Page page, final int max) {
             int sizedColumns = 0;
             for (final FileColumn column : columns) {
                 sizedColumns += column != null && isSized(column) ? 1 : 0;
             }
             if (sizedColumns == 0) {
-                return max;
+                page.size = max;
+                return;
             }
             final long limit = Runtime.getRuntime().maxMemory() / ROW_SHARE;
-            long read = 0L;
-            int row = 0;
-            while (row < max && read < READ_BYTES) {
+            while (page.size < max && !page.isFull()) {
                 final long texts = rowBytes();
                 // only its elements say how long a list is, so it is read up to what the texts leave
                 long bytes = texts;
                 for (int i = 0; i < columns.length && bytes <= limit; i++) {
                     if (lists[i] != null) {
-                        bytes += lists[i].read(out[i], row, limit - bytes);
+                        bytes += lists[i].read(page.columns[i], page.size, limit - bytes);
                     }
                 }
                 if (bytes > limit) {
@@ -542,19 +540,17 @@ final class ExternalParquetReader implements ExternalParquet {
                             + ", limitBytes=" + limit + ']', -1);
                 }
                 for (final ListValues list : lists) {
-                    if (list != null && row < remaining - 1L) {
+                    if (list != null && page.size < remaining - 1L) {
                         list.next();
                     }
                 }
-                read += bytes;
                 for (int i = 0; i < columns.length; i++) {
                     if (columns[i] != null && columns[i].type().isText()) {
-                        decode(i, out[i], row);
+                        decode(i, page.columns[i], page.size);
                     }
                 }
-                row++;
+                page.size++;
             }
-            return row;
         }
     }
 }

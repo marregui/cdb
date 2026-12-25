@@ -1,6 +1,6 @@
-# The full power-cut suite, every night: more images of the simulated disk than ci.yml checks, on a new seed each time.
-# The seed is the run's id, written to the run's summary before the tests start. To replay one, start this workflow by
-# hand with it, or run the command the summary shows.
+# Two jobs, every night. power-cut: the full suite, more images of the simulated disk than ci.yml checks. soak: a short
+# run of tools/soak on the commit's jar. Both take a new seed each time, the run's id, written to the run's summary
+# before the work starts. To replay one, start this workflow by hand with it, or run the command the summary shows.
 name: nightly
 on:
   schedule:
@@ -42,3 +42,41 @@ jobs:
         with:
           name: power-cut-results
           path: engine/build/test-results/test
+  soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SOAK_SEED: ${{ inputs.seed || github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record the seed
+        run: |
+          [[ "$SOAK_SEED" =~ ^-?[0-9]+$ ]] || { echo "The seed must be a whole number."; exit 1; }
+          {
+            echo "Soak seed \`$SOAK_SEED\` on \`$GITHUB_SHA\`. To replay it:"
+            echo
+            echo '```sh'
+            echo "./gradlew shadowJar"
+            echo "tools/soak/soak.sh build/libs/cdb-0.0.0-SNAPSHOT.jar 300 $SOAK_SEED"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew shadowJar
+      # exit 3 fails the job too: the runner was too slow for 300 seconds to prove every check
+      - name: Soak
+        # named, bash runs with pipefail: tee does not hide a failed run
+        shell: bash
+        run: |
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          tools/soak/soak.sh build/libs/cdb-0.0.0-SNAPSHOT.jar 300 "$SOAK_SEED" 2>&1 |
+            tee -a "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: soak-results
+          path: build/soak/run.*

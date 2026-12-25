@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.stream.IntStream;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
@@ -22,6 +23,7 @@ import dev.marregui.cdb.internal.sql.Ast;
 import dev.marregui.cdb.internal.sql.Parser;
 import dev.marregui.cdb.internal.store.Store;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
+import dev.marregui.cdb.internal.store.schema.Generated;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 import dev.marregui.cdb.internal.vector.Field;
 
@@ -709,7 +711,8 @@ public final class Planner {
 
     /**
      * Each value cast to its column's type, a cast written in the statement taken as written; the designated
-     * timestamp, a deduplication key, a column set twice and a condition other than BOOLEAN are refused.
+     * timestamp, a deduplication key, a generated column, the column a generated deduplication key reads, a column set
+     * twice and a condition other than BOOLEAN are refused.
      */
     private Plan update(final Ast.Update update) {
         final TableDef def = tables.apply(update.table());
@@ -735,6 +738,17 @@ public final class Planner {
             if (def.dedupKeys().contains(def.columns().get(c).name())) {
                 throw new CdbException("cannot update deduplication key [table=" + def.name() + ", column="
                         + a.column() + ']', update.pos());
+            }
+            if (def.columns().get(c).generated() != null) {
+                throw new CdbException("cannot update generated column [table=" + def.name() + ", column="
+                        + a.column() + ']', update.pos());
+            }
+            for (final String key : def.dedupKeys()) {
+                final Generated generated = def.columns().get(def.columnIndex(key)).generated();
+                if (generated != null && def.columnIndex(generated.source()) == c) {
+                    throw new CdbException("cannot update column a deduplication key is generated from [table="
+                            + def.name() + ", column=" + a.column() + ", key=" + key + ']', update.pos());
+                }
             }
             for (int j = 0; j < i; j++) {
                 if (columns[j] == c) {
@@ -781,7 +795,7 @@ public final class Planner {
 
     /**
      * Every row of the VALUES list or of the query, its values cast to the column types; the designated timestamp must
-     * be among the columns, as QuestDB requires.
+     * be among the columns, as QuestDB requires. The condition of REPLACE WHERE is read into ranges of that timestamp.
      */
     private Plan insert(final Ast.Insert insert) {
         final int pos = insert.pos();
@@ -795,6 +809,7 @@ public final class Planner {
             throw new CdbException("cannot insert without designated timestamp [table=" + def.name() + ", column="
                     + def.columns().get(timestamp).name() + ']', pos);
         }
+        final Plan.TimeRanges replaced = insert.replaced() == null ? null : replaced(def, insert.replaced(), pos);
         final List<Plan> sources = new ArrayList<>();
         if (insert.query() != null) {
             final Plan query = query(insert.query(), Map.of()).plan();
@@ -823,21 +838,58 @@ public final class Planner {
                 sources.add(insertSource(def, columns, one.plan(), values, pos));
             }
         }
-        return new Plan.Insert(def.name(), columns, List.copyOf(sources));
+        return new Plan.Insert(def.name(), columns, replaced, List.copyOf(sources));
     }
 
-    /** The indexes of the columns an INSERT lists, every column in table order when it lists none. */
+    private Plan.TimeRanges replaced(final TableDef def, final Ast.Expr condition, final int pos) {
+        final int timestamp = def.timestampIndex();
+        if (timestamp < 0) {
+            throw new CdbException("cannot replace rows of a table without designated timestamp [table=" + def.name()
+                    + ']', pos);
+        }
+        final ColumnDef column = def.columns().get(timestamp);
+        final Binder binder = new Binder(Rel.of(scan(def), def.name(), timestamp), null);
+        final Bound where = binder.bindValue(condition);
+        final Plan.TimeRanges ranges = hasOtherConstant(binder, condition, timestamp) ? null
+                : Pruning.ranges(where, timestamp, column.type(), nowMicros);
+        if (ranges != null) {
+            return ranges;
+        }
+        if (Parser.DESCRIBE_PARAMETER_END.isBound()) {
+            // a statement described before its parameters are bound: the ranges are known when it runs
+            return new Plan.TimeRanges(new long[0], new long[0], column.type() == CdbType.TIMESTAMP_NS);
+        }
+        throw new CdbException("cannot replace rows by this condition: only IN with intervals, BETWEEN, =, <, <=, >"
+                + " and >= between the designated timestamp and constants or now(), joined by AND and OR [table="
+                + def.name() + ", column=" + column.name() + ']', pos);
+    }
+
+    // whether a term of the condition is a constant other than an IN of the designated timestamp, which binds to false
+    // when its intervals hold no instant of the type: one of another column, or a plain false, must not pass for it
+    private static boolean hasOtherConstant(final Binder binder, final Ast.Expr condition, final int timestamp) {
+        if (condition instanceof Ast.Binary(final String op, final Ast.Expr left, final Ast.Expr right, final int _)
+                && ("and".equals(op) || "or".equals(op))) {
+            return hasOtherConstant(binder, left, timestamp) || hasOtherConstant(binder, right, timestamp);
+        }
+        return binder.bindValue(condition) instanceof Bound.Constant && !(condition instanceof final Ast.In in
+                && Pruning.isColumn(binder.bindValue(in.operand()), timestamp));
+    }
+
+    /** The indexes of the columns an INSERT lists, every column not generated in table order when it lists none. */
     private static int[] insertColumns(final TableDef def, final List<String> names, final int pos) {
         if (names.isEmpty()) {
-            final int[] all = new int[def.columns().size()];
-            Arrays.setAll(all, i -> i);
-            return all;
+            return IntStream.range(0, def.columns().size()).filter(c -> def.columns().get(c).generated() == null)
+                    .toArray();
         }
         final int[] columns = new int[names.size()];
         for (int i = 0; i < columns.length; i++) {
             final int c = def.columnIndex(names.get(i));
             if (c < 0) {
                 throw new CdbException("cannot find column [column=" + names.get(i) + ']', pos);
+            }
+            if (def.columns().get(c).generated() != null) {
+                throw new CdbException("cannot insert into generated column [table=" + def.name() + ", column="
+                        + names.get(i) + ']', pos);
             }
             for (int j = 0; j < i; j++) {
                 if (columns[j] == c) {

@@ -41,8 +41,9 @@ import static dev.marregui.cdb.internal.store.StoreRows.rows;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// A power cut after any operation of `ALTER TABLE DROP COLUMN` or `RENAME COLUMN`, of an `UPDATE` that replaces one
-/// day's columns in place or of a `DELETE` of a day, each sharing the files it keeps with the version before, leaves a
-/// disk that opens to the table as before the change or as after it, never between: its definition and its rows from
+/// day's columns in place, of a `DELETE` of a day or of an `INSERT … REPLACE WHERE` that drops one day and writes
+/// another again, each sharing the files it keeps with the version before, leaves a disk that opens to the table as
+/// before the change or as after it, never between: its definition and its rows from
 /// one answered commit. One seeded workload runs once under a [DiskModel], as in [StorePowerCutTest]; every cut point
 /// is then checked on the images the model builds of it. The changes run as SQL through the executor, the path a client
 /// takes. The class sets [StoreFiles#recorder], a static: cdb's tests run no two classes at once in one JVM, and every
@@ -361,6 +362,31 @@ class ColumnChangePowerCutTest {
                 answer(store);
                 assertThat(rows(held)).as("a held snapshot keeps its rows").isEqualTo(heldRows);
             }
+            replaceRanges(store, random);
+        }
+    }
+
+    // under a held reader, a commit waiting in the log: the last row of the second day and the whole third day
+    // replaced by rows read from the table itself, a day without rows filled, and the third day emptied
+    private static void replaceRanges(final Store store, final Random random) {
+        try (final TableReader held = store.reader(M.name())) {
+            final List<String> heldRows = rows(held);
+            try (final TableWriter m = store.writer(M.name(), WAIT_MILLIS)) {
+                mRow(m, random, DAY3 + random.nextLong(Retention.DAY_MICROS));
+                m.commit();
+                answer(store);
+            }
+            final long replaced = change(store, "INSERT INTO m REPLACE WHERE ts >= '2026-11-02T23:59:59' AND ts <"
+                    + " '2026-11-04' SELECT n, d + 1, ts, u, a, 'r' FROM m WHERE ts >= '2026-11-02T23:59:59'");
+            assertThat(replaced).isGreaterThan(1L);
+            answer(store);
+            assertThat(change(store, "INSERT INTO m (ts, n) REPLACE WHERE ts IN '2026-11-04'"
+                    + " VALUES ('2026-11-04T01:00:00.000000Z', 1)")).isOne();
+            answer(store);
+            assertThat(change(store, "INSERT INTO m REPLACE WHERE ts IN '2026-11-03' SELECT * FROM m WHERE n = 0"
+                    + " AND n = 1")).isZero();
+            answer(store);
+            assertThat(rows(held)).as("a held snapshot keeps its rows").isEqualTo(heldRows);
         }
     }
 

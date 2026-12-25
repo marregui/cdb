@@ -126,8 +126,8 @@ public final class PgTypes {
                 case SYMBOL, VARCHAR, JSON -> out.text(result.getText(row, column));
                 case UUID -> out.text(Uuids.append(out.scratch(), result.getUuidHigh(row, column),
                         result.getUuidLow(row, column)));
-                case DOUBLE_ARRAY -> out.text(arrayText(out.scratch(), result.getDoubleArray(row, column)));
-                case LONG_ARRAY -> out.text(arrayText(out.scratch(), result.getLongArray(row, column)));
+                case DOUBLE_ARRAY -> arrayText(out, result.getDoubleArray(row, column));
+                case LONG_ARRAY -> arrayText(out, result.getLongArray(row, column));
             };
         }
         return switch (result.type(column)) {
@@ -145,34 +145,28 @@ public final class PgTypes {
         };
     }
 
-    private static StringBuilder arrayText(final StringBuilder sink, final double[] values) {
-        sink.append('{');
+    private static PgOutput arrayText(final PgOutput out, final double[] values) {
+        final int at = out.beginValue();
+        out.int8('{');
         for (int i = 0; i < values.length; i++) {
             if (i > 0) {
-                sink.append(',');
+                out.int8(',');
             }
-            if (Double.isNaN(values[i])) {
-                sink.append("NULL");
-            } else {
-                sink.append(values[i]);
-            }
+            out.ascii(Double.isNaN(values[i]) ? "NULL" : out.scratch().append(values[i]));
         }
-        return sink.append('}');
+        return out.int8('}').endValue(at);
     }
 
-    private static StringBuilder arrayText(final StringBuilder sink, final long[] values) {
-        sink.append('{');
+    private static PgOutput arrayText(final PgOutput out, final long[] values) {
+        final int at = out.beginValue();
+        out.int8('{');
         for (int i = 0; i < values.length; i++) {
             if (i > 0) {
-                sink.append(',');
+                out.int8(',');
             }
-            if (values[i] == Long.MIN_VALUE) {
-                sink.append("NULL");
-            } else {
-                sink.append(values[i]);
-            }
+            out.ascii(values[i] == Long.MIN_VALUE ? "NULL" : out.scratch().append(values[i]));
         }
-        return sink.append('}');
+        return out.int8('}').endValue(at);
     }
 
     private static PgOutput arrayBinary(final PgOutput out, final double[] values) {
@@ -371,7 +365,8 @@ public final class PgTypes {
     public static String arrayText(final String text, final CdbType type) {
         final Matcher bounds = ARRAY_BOUNDS.matcher(text);
         int i = spaces(text, 0);
-        long declared = -1L;
+        // the upper bound in front of the elements, which is their number; none written is no number an array has
+        long declared = Long.MIN_VALUE;
         if (bounds.region(i, text.length()).lookingAt()) {
             if (bounds.group(3) != null) {
                 throw dimensions(type);
@@ -411,7 +406,7 @@ public final class PgTypes {
             out.append(',');
             i++;
         }
-        if (spaces(text, i + 1) < text.length() || declared >= 0L && declared != index) {
+        if (spaces(text, i + 1) < text.length() || declared != Long.MIN_VALUE && declared != index) {
             throw invalidArray(type, i + 1);
         }
         return out.append(']').toString();

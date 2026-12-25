@@ -13,7 +13,8 @@ import dev.marregui.cdb.internal.json.Json;
 
 /**
  * QuestDB's HTTP JSON, written by hand into a buffer: no value becomes a {@code String} of its own, and a result goes
- * to its {@link Writer} a chunk at a time, so no answer is held whole. Doubles print as
+ * to its {@link Writer} a chunk at a time, inside an array too, so neither an answer nor the JSON of a row or an array
+ * is held whole; a text is, and so are the elements of the one array being written. Doubles print as
  * {@link Double#toString(double)} prints them, which QuestDB's answers match, and a non-finite one as {@code null};
  * an array as a JSON array of its elements, each printed as a scalar is, a NULL one as {@code null}; timestamps as
  * {@code yyyy-MM-ddTHH:mm:ss.ffffffZ}, always six fraction digits; text as JSON strings, non-ASCII kept as it is.
@@ -59,8 +60,8 @@ public final class JsonWriter {
 
     /**
      * {@link #result(String, Rows, long)} written to {@code out} in writes of at most {@link #CHUNK_CHARS}
-     * characters, buffering about one chunk and the row that crosses it; {@code out} is neither flushed nor closed. A
-     * failure of {@code out} leaves part of the answer written.
+     * characters, buffering about one chunk and the text or number that crosses it; {@code out} is neither flushed nor
+     * closed. A failure of {@code out} leaves part of the answer written.
      */
     public static void result(final String query, final Rows rows, final long skipped, final Writer out)
             throws IOException {
@@ -82,7 +83,7 @@ public final class JsonWriter {
             out.write("{\"dml\":\"OK\",\"updated\":" + rows.updateCount() + '}');
             return;
         }
-        // a chunk's worth plus the row that crosses it, before the buffer grows
+        // a chunk's worth plus the value that crosses it, before the buffer grows
         final StringBuilder json = new StringBuilder(2 * CHUNK_CHARS);
         final char[] chunk = new char[CHUNK_CHARS];
         header(json, query, rows).append(",\"dataset\":[");
@@ -91,10 +92,7 @@ public final class JsonWriter {
             if (row > 0) {
                 json.append(',');
             }
-            row(json, rows, row, raw);
-            if (json.length() >= CHUNK_CHARS) {
-                drain(json, out, chunk);
-            }
+            row(json, rows, row, raw, out, chunk);
         }
         json.append("],\"count\":").append(skipped + count).append('}');
         drain(json, out, chunk);
@@ -117,10 +115,8 @@ public final class JsonWriter {
         header(json, query, rows).append("}\n");
         final int count = rows.rowCount();
         for (int row = 0; row < count; row++) {
-            row(json, rows, row, true).append('\n');
-            if (json.length() >= CHUNK_CHARS) {
-                drain(json, out, chunk);
-            }
+            row(json, rows, row, true, out, chunk);
+            json.append('\n');
         }
         drain(json, out, chunk);
     }
@@ -198,38 +194,57 @@ public final class JsonWriter {
         }
     }
 
-    private static void numbers(final StringBuilder json, final double[] values) {
+    private static void numbers(final StringBuilder json, final double[] values, final Writer out, final char[] chunk)
+            throws IOException {
         json.append('[');
         for (int i = 0; i < values.length; i++) {
             if (i > 0) {
                 json.append(',');
             }
             number(json, values[i]);
+            if (json.length() >= CHUNK_CHARS) {
+                drain(json, out, chunk);
+            }
         }
         json.append(']');
     }
 
-    private static void numbers(final StringBuilder json, final long[] values) {
+    private static void numbers(final StringBuilder json, final long[] values, final Writer out, final char[] chunk)
+            throws IOException {
         json.append('[');
         for (int i = 0; i < values.length; i++) {
             if (i > 0) {
                 json.append(',');
             }
             number(json, values[i]);
+            if (json.length() >= CHUNK_CHARS) {
+                drain(json, out, chunk);
+            }
         }
         json.append(']');
     }
 
-    private static StringBuilder row(final StringBuilder json, final Rows rows, final int row, final boolean raw) {
+    // one row, its full chunks handed to out as they fill
+    private static void row(
+            final StringBuilder json,
+            final Rows rows,
+            final int row,
+            final boolean raw,
+            final Writer out,
+            final char[] chunk
+    ) throws IOException {
         json.append('[');
         final int columns = rows.columnCount();
         for (int column = 0; column < columns; column++) {
             if (column > 0) {
                 json.append(',');
             }
-            value(json, rows, row, column, raw);
+            value(json, rows, row, column, raw, out, chunk);
+            if (json.length() >= CHUNK_CHARS) {
+                drain(json, out, chunk);
+            }
         }
-        return json.append(']');
+        json.append(']');
     }
 
     // hands the buffered characters to out through chunk, which a caller reuses, and empties the buffer; a surrogate
@@ -244,8 +259,15 @@ public final class JsonWriter {
         json.setLength(0);
     }
 
-    private static void value(final StringBuilder json, final Rows rows, final int row, final int column,
-            final boolean raw) {
+    private static void value(
+            final StringBuilder json,
+            final Rows rows,
+            final int row,
+            final int column,
+            final boolean raw,
+            final Writer out,
+            final char[] chunk
+    ) throws IOException {
         if (rows.isNull(row, column)) {
             json.append("null");
             return;
@@ -259,8 +281,8 @@ public final class JsonWriter {
             case SYMBOL, VARCHAR -> Json.appendQuoted(json, rows.getText(row, column));
             case UUID -> Uuids.append(json.append('"'), rows.getUuidHigh(row, column), rows.getUuidLow(row, column))
                     .append('"');
-            case DOUBLE_ARRAY -> numbers(json, rows.getDoubleArray(row, column));
-            case LONG_ARRAY -> numbers(json, rows.getLongArray(row, column));
+            case DOUBLE_ARRAY -> numbers(json, rows.getDoubleArray(row, column), out, chunk);
+            case LONG_ARRAY -> numbers(json, rows.getLongArray(row, column), out, chunk);
             // a JSON column holds valid JSON, checked when written; a line break in it is whitespace, which a space
             // replaces so that a JSON line holds one row
             case JSON -> {

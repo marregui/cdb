@@ -16,6 +16,10 @@ import java.util.Arrays;
  */
 final class TextColumn extends VariableColumn {
 
+    // a text set at this length or over is compared with the one before it and shares its bytes when they are equal, so
+    // a function of a document that json_each repeats writes its answer once. A page of shorter ones takes at most
+    // 4 MiB.
+    private static final int REPEAT_BYTES = 4096;
     private static final ValueLayout.OfInt INT_LE = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
 
     private SymbolDictionary dictionary;
@@ -46,35 +50,69 @@ final class TextColumn extends VariableColumn {
         }
     }
 
-    /** Copies value {@code from} of {@code source}, which may be this column, to index {@code to}. */
-    void copy(final TextColumn source, final int from, final int to) {
-        final int key = source.keyAt(from);
-        if (source == this) {
-            copyBytes(source, from, to);
+    /**
+     * What {@link #copy} of {@code n} values of {@code source}, another column, adds to {@link #writtenBytes}, when
+     * value {@code last} of {@code source} was copied just before them; {@code last} is negative when none was.
+     */
+    long copyBytes(final TextColumn source, final int last, final int from, final int n) {
+        final boolean keeps = keys != null && (dictionary == null || dictionary == source.dictionary);
+        if (keeps && source.writtenBytes() == 0L) {
+            return 0L;
+        }
+        long total = 0L;
+        int before = last;
+        for (int i = from, end = Math.min(from + n, source.lengths.length); i < end; i++) {
+            final int key = source.keyAt(i);
+            if (key == Vector.NO_KEY) {
+                total += copyBytes(source, before, i);
+            } else if (!keeps) {
+                total += utf8Length(source.dictionary.valueOf(key));
+            }
+            before = i;
+        }
+        return total;
+    }
+
+    /**
+     * No copy of {@code n} values of {@code source}, another column, adds more to {@link #writtenBytes}: known without
+     * a look at them. {@link Long#MAX_VALUE} when they may be keys of a dictionary this column does not take.
+     */
+    long mostCopyBytes(final TextColumn source, final int n) {
+        return source.dictionary == null || keys != null && (dictionary == null || dictionary == source.dictionary)
+                ? (long) n * source.longestValue() : Long.MAX_VALUE;
+    }
+
+    /** The most bytes a copy of value {@code i} adds to another column: a dictionary's value counts, copied or not. */
+    long mostBytes(final int i) {
+        if (isNull(i)) {
+            return 0L;
+        }
+        final int key = keyAt(i);
+        // 3 bytes at most for a char in UTF-8
+        return key == Vector.NO_KEY ? lengths[i] : 3L * dictionary.valueOf(key).length();
+    }
+
+    @Override
+    void copy(final VariableColumn source, final int from, final int to) {
+        final TextColumn texts = (TextColumn) source;
+        final int key = texts.keyAt(from);
+        if (texts == this) {
+            super.copy(texts, from, to);
             if (keys != null) {
                 keys[to] = key;
             }
         } else if (key != Vector.NO_KEY) {
-            setSymbol(to, source.dictionary, key);
+            setSymbol(to, texts.dictionary, key);
         } else {
-            copyBytes(source, from, to);
+            super.copy(texts, from, to);
         }
     }
 
-    /** Copies {@code n} values of {@code source} from {@code from} to {@code to}; ranges in one column may overlap. */
-    void copy(final TextColumn source, final int from, final int to, final int n) {
-        if (n <= 0) {
-            return;
-        }
-        if (source == this) {
-            copyBytes(source, from, to, n);
-            if (keys != null) {
-                System.arraycopy(keys, from, keys, to, n);
-            }
-            return;
-        }
-        for (int k = 0; k < n; k++) {
-            copy(source, from + k, to + k);
+    @Override
+    void copyWithin(final int from, final int to, final int n) {
+        super.copyWithin(from, to, n);
+        if (keys != null) {
+            System.arraycopy(keys, from, keys, to, n);
         }
     }
 
@@ -144,6 +182,11 @@ final class TextColumn extends VariableColumn {
             return;
         }
         final int length = utf8Length(value);
+        if (length >= REPEAT_BYTES && i > 0 && lengths[i - 1] == length && textEquals(i - 1, value)) {
+            copy(this, i - 1, i);
+            repeated += length;
+            return;
+        }
         final int at = reserve(length);
         encode(value, bytes, at);
         starts[i] = at;
@@ -207,6 +250,18 @@ final class TextColumn extends VariableColumn {
     /** The length of value {@code i}'s bytes in {@link #utf8}. */
     int utf8Length(final int i) {
         return lengths[i];
+    }
+
+    /** Sets value {@code i} to a copy of the {@code length} UTF-8 bytes of {@code data} at {@code start}. */
+    void setText(final int i, final byte[] data, final int start, final int length) {
+        setNull(i);
+        if (length >= REPEAT_BYTES && i > 0 && lengths[i - 1] == length
+                && Arrays.equals(bytes, starts[i - 1], starts[i - 1] + length, data, start, start + length)) {
+            copy(this, i - 1, i);
+            repeated += length;
+            return;
+        }
+        setBytes(i, data, start, length);
     }
 
     /** Value {@code i} as a String, null when NULL; decodes, so call it at output. */

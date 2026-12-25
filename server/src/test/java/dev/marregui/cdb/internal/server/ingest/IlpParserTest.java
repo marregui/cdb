@@ -195,14 +195,14 @@ class IlpParserTest {
     /// Each malformed array, by its message and at the element that breaks it, or at its bracket when it never closes.
     @Test
     void refusesEachMalformedArrayAtItsOffset() {
-        assertRefusal("t f=[1.5,2i]", "refuse array of both integer and float elements", 9);
-        assertRefusal("t f=[2i,null,1.5]", "refuse array of both integer and float elements", 13);
+        assertRefusal("t f=[1.5,2i]", "refuse array of both integer and float elements [field=f, index=1]", 9);
+        assertRefusal("t f=[2i,null,1.5]", "refuse array of both integer and float elements [field=f, index=2]", 13);
         assertRefusal("t f=[1.5, 2]", "refuse space in array", 9);
-        assertRefusal("t f=[1.5,x]", "could not parse field value", 9);
-        assertRefusal("t f=[1.5,1xi]", "could not parse integer array element", 9);
-        assertRefusal("t f=[1.5,]", "missing array element", 9);
-        assertRefusal("t f=[,1]", "missing array element", 5);
-        assertRefusal("t f=[[1]]", "refuse array of more than one dimension", 5);
+        assertRefusal("t f=[1.5,x]", "could not parse array element [field=f, index=1]", 9);
+        assertRefusal("t f=[1.5,1xi]", "could not parse integer array element [field=f, index=1]", 9);
+        assertRefusal("t f=[1.5,]", "missing array element [field=f, index=1]", 9);
+        assertRefusal("t f=[,1]", "missing array element [field=f, index=0]", 5);
+        assertRefusal("t f=[[1]]", "refuse array of more than one dimension [field=f, index=0]", 5);
         assertRefusal("t f=[1.5", "unclosed array", 4);
         assertRefusal("t f==\u0010", "refuse binary field value, write its text such as 1.5 or [1.5,2.5]", 4);
         assertThat(offsetOf("t f=[1]x 1")).as("after array").isEqualTo(7);

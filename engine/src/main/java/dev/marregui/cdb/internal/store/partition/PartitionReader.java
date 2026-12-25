@@ -1,5 +1,7 @@
 package dev.marregui.cdb.internal.store.partition;
 
+import java.nio.charset.StandardCharsets;
+
 import dev.marregui.cdb.internal.store.schema.Compare;
 import dev.marregui.cdb.internal.vector.Vector;
 
@@ -92,6 +94,20 @@ public interface PartitionReader {
             }
             case DOUBLE_ARRAY, LONG_ARRAY -> throw new UnsupportedOperationException("array columns are unsupported");
         }
+    }
+
+    /**
+     * The bytes the values of the {@code n} rows of {@code column}, a VARCHAR, JSON or array one, from row {@code from}
+     * take together, 0 for a NULL: what a reader asks before it copies them, to take the rows a page has room for.
+     */
+    default long textBytes(final int column, final long from, final int n) {
+        final String[] values = new String[n];
+        texts(column, from, n, values);
+        long bytes = 0L;
+        for (final String value : values) {
+            bytes += value == null ? 0 : value.getBytes(StandardCharsets.UTF_8).length;
+        }
+        return bytes;
     }
 
     /**

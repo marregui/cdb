@@ -112,6 +112,55 @@ class ExecStreamTest {
         assertThat(allocated).as("bytes allocated for %d characters", out.chars).isLessThan(out.chars / 8);
     }
 
+    /// One row of large arrays, or of many texts, is written a chunk at a time as rows are: the same characters, and
+    /// nothing of the row's size is allocated.
+    @Test
+    void streamsInsideARow() throws IOException {
+        final double[] doubles = new double[400_000];
+        final long[] longs = new long[400_000];
+        final List<Object> columns = new ArrayList<>(List.of("d", CdbType.DOUBLE_ARRAY, "l", CdbType.LONG_ARRAY));
+        final List<Object> cells = new ArrayList<>(List.of(doubles, longs));
+        for (int i = 0; i < doubles.length; i++) {
+            doubles[i] = 1.0 / (i + 3);
+            longs[i] = Long.MAX_VALUE - i;
+        }
+        for (int i = 0; i < 200; i++) {
+            columns.addAll(List.of("t" + i, CdbType.VARCHAR));
+            cells.add("x".repeat(20_000));
+        }
+        final FakeRows row = FakeRows.query(-1, columns, List.of(cells));
+        final StringBuilder expected = new StringBuilder("[[");
+        for (final double value : doubles) {
+            expected.append(value).append(',');
+        }
+        expected.setCharAt(expected.length() - 1, ']');
+        expected.append(",[");
+        for (final long value : longs) {
+            expected.append(value).append(',');
+        }
+        expected.setCharAt(expected.length() - 1, ']');
+        cells.stream().skip(2).forEach(text -> expected.append(",\"").append(text).append('"'));
+        expected.append(']');
+        final Recording text = new Recording(true);
+        JsonWriter.result(QUERY, row, 0L, text);
+        assertThat(text.text.indexOf("\"dataset\":[" + expected + "],\"count\":1}")).isPositive();
+        final Recording lines = new Recording(true);
+        JsonWriter.lines(QUERY, row, lines);
+        assertThat(lines.text.indexOf("}\n" + expected + '\n')).isPositive();
+        final com.sun.management.ThreadMXBean threads =
+                (com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean();
+        assumeThat(threads.isThreadAllocatedMemorySupported() && threads.isThreadAllocatedMemoryEnabled()).isTrue();
+        final Recording out = new Recording(false);
+        final long threadId = Thread.currentThread().threadId();
+
+        final long before = threads.getThreadAllocatedBytes(threadId);
+        JsonWriter.result(QUERY, row, 0L, out);
+        final long allocated = threads.getThreadAllocatedBytes(threadId) - before;
+
+        assertThat(out.longestWrite).isLessThanOrEqualTo(JsonWriter.CHUNK_CHARS);
+        assertThat(allocated).as("bytes allocated for %d characters", out.chars).isLessThan(out.chars / 8);
+    }
+
     /// Over HTTP the result answers 200, chunked rather than with a length, its body the whole-answer form's bytes.
     @Test
     void execAnswersTheSameBytesChunked() throws IOException, InterruptedException {

@@ -338,9 +338,12 @@ final class JoinCursor implements Cursor {
             final int n = Math.min(rows.rowCount(), Page.CAPACITY);
             for (int c = 0; c < leftWidth; c++) {
                 final Vector dst = probe.columns[c];
-                final Vector src = page.columns[c];
-                for (int i = 0; i < n; i++) {
-                    dst.copy(src, row, i);
+                // the rows share the bytes of one text, however long; without the clear, the array would hold the
+                // text of the row before beside it
+                dst.clear();
+                dst.copy(page.columns[c], row, 0);
+                for (int i = 1; i < n; i++) {
+                    dst.copy(dst, 0, i);
                 }
             }
         }
@@ -429,11 +432,12 @@ final class JoinCursor implements Cursor {
     /**
      * The join over a segment's frames. The first {@link #next()} builds the right on the consumer; then each left
      * frame is joined by a {@link JoinCursor} of its own over the shared {@link Table}, on the pool, and at most
-     * {@link #FRAME_PAGES} of its pages are kept until the consumer reaches the frame. A frame that joins to more is
-     * dropped by its worker and joined again by the consumer when its turn comes, a page at a time: a join that
-     * multiplies rows (a cross join, a key many right rows share) holds no more than the bound per frame, and a
-     * consumer that stops early (a LIMIT above) stops it. Frames are submitted one job each, a bounded window ahead of
-     * the one being emitted. Every page out checks the query's cancel. Used by one consumer thread.
+     * {@link #FRAME_ROWS} of its rows are kept until the consumer reaches the frame, and no more bytes of them than
+     * {@link AheadPages} has room for. A frame that joins to more is dropped by its worker and joined again by the
+     * consumer when its turn comes, a page at a time: a join that multiplies rows (a cross join, a key many right rows
+     * share) holds no more than the bound per frame, and a consumer that stops early (a LIMIT above) stops it. Frames
+     * are submitted one job each, a bounded window ahead of the one being emitted. Every page out checks the query's
+     * cancel. Used by one consumer thread.
      */
     static final class FrameJoin implements Cursor {
 
@@ -445,11 +449,11 @@ final class JoinCursor implements Cursor {
         private static final int AHEAD_PER_THREAD = 2;
 
         /**
-         * The most pages a frame's job keeps for the consumer: 64 pages of {@link Page#CAPACITY} rows, a frame of the
-         * left at one match a row. Set with the window ahead to bound what a fan-out join holds, not measured; a
-         * frame past it costs the consumer the join of those 64 pages again.
+         * The most rows a frame's job keeps for the consumer, a frame of the left at one match a row: a count of rows,
+         * not of pages, as long texts fill a page with a few rows. Set with the window ahead to bound what a fan-out
+         * join holds, not measured; a frame past it costs the consumer the join of those rows again.
          */
-        static final int FRAME_PAGES = 64;
+        static final int FRAME_ROWS = 64 * Page.CAPACITY;
 
         // the pages of the frames joined ahead are counted from when a worker joins them until they are handed out
         private final AheadPages aheadPages = new AheadPages();
@@ -638,22 +642,24 @@ final class JoinCursor implements Cursor {
             return new JoinCursor(source.open(frame), null, built, kind, compiled, leftKey, rightKey, fields);
         }
 
-        /** Frame {@code frame}'s rows joined to {@code built}, on any thread; no pages past {@link #FRAME_PAGES}. */
+        /** Frame {@code frame}'s rows joined to {@code built}, on any thread; no pages past a bound. */
         private Output join(final Table built, final int frame) {
             final QueryContext ctx = source.context();
             final List<Page> out = new ArrayList<>();
             long bytes = 0L;
+            int rows = 0;
             try (Cursor cursor = frame(built, frame)) {
                 Page page;
                 while ((page = cursor.next()) != null) {
                     ctx.check();
                     final long pageBytes = page.heapBytes();
-                    if (out.size() == FRAME_PAGES || !aheadPages.add(pageBytes)) {
+                    if (rows + page.size > FRAME_ROWS || !aheadPages.add(pageBytes)) {
                         // the page past a bound: dropped with the rest, the consumer joins the frame again
                         aheadPages.remove(bytes);
                         return new Output(frame, null, out.size() + 1);
                     }
                     bytes += pageBytes;
+                    rows += page.size;
                     out.add(page);
                 }
             }
@@ -664,7 +670,7 @@ final class JoinCursor implements Cursor {
          * A frame's join as its job hands it to the consumer.
          *
          * @param frame the frame's index
-         * @param pages its pages, or null when it joins to more than {@link #FRAME_PAGES} pages
+         * @param pages its pages, or null when it joins to more than a job keeps
          * @param held the most pages the job held at once
          */
         private record Output(int frame, List<Page> pages, int held) {

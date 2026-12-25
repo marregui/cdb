@@ -82,6 +82,9 @@ public final class ScalarFunctions {
                     (call, now) -> JsonFns.contains(call.args(), now), false, TEXT, DOCUMENT)),
             entry("json_remove", fixedRowLocal(JSON,
                     (call, now) -> JsonFns.edit(call.args(), call.function(), now), false, TEXT, TEXT)),
+            // The binder has checked the schema.
+            entry("json_schema_errors", fixedRowLocal(JSON,
+                    (call, now) -> JsonFns.schemaErrors(call.args(), now), false, TEXT, TEXT)),
             // What the binder wraps a SQL value in where it meets JSON.
             entry("json_scalar", fixedRowLocal(JSON,
                     (call, now) -> JsonFns.scalar(call.args().getFirst(), now), false, ANY)),

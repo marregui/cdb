@@ -16,7 +16,6 @@ import java.util.regex.Pattern;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Timestamps;
-import dev.marregui.cdb.internal.expr.Signatures;
 import dev.marregui.cdb.internal.json.JsonSchema;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.plan.Plan;
@@ -97,6 +96,15 @@ final class Ddl {
             }
             columns.add(column(c, type(c.type(), pos), pos));
         }
+        // the sources are read as written, so one that is generated itself is refused wherever it stands
+        final List<ColumnDef> sources = create.columns().stream().filter(c -> c.generated() == null)
+                .map(c -> new ColumnDef(c.name(), type(c.type(), pos))).toList();
+        for (int i = 0; i < columns.size(); i++) {
+            final Ast.Expr generated = create.columns().get(i).generated();
+            if (generated != null) {
+                columns.set(i, GeneratedColumn.bind(columns.get(i), generated, sources, pos));
+            }
+        }
         final TableDef draft = new TableDef(create.name(), columns, -1, PartitionBy.NONE, List.of(), 0);
         int timestamp = -1;
         if (create.timestamp() != null) {
@@ -104,6 +112,9 @@ final class Ddl {
             if (timestamp < 0 || !columns.get(timestamp).type().isTimestamp()) {
                 throw new CdbException("cannot designate non-timestamp column [column=" + create.timestamp()
                         + (timestamp < 0 ? "" : ", type=" + columns.get(timestamp).type().sqlName()) + ']', pos);
+            }
+            if (columns.get(timestamp).generated() != null) {
+                throw new CdbException("cannot designate a generated column [column=" + create.timestamp() + ']', pos);
             }
         }
         final PartitionBy partitionBy = partitionBy(create.partitionBy(), pos);
@@ -139,7 +150,8 @@ final class Ddl {
     /**
      * {@code ALTER TABLE}: SET TTL as a CREATE reads it; ADD COLUMN refuses a column the table has, except under
      * {@code IF NOT EXISTS} with the same type, which QuestDB skips. A supplied schema must also match the existing
-     * declaration structurally and have the same pending state.
+     * declaration structurally and have the same pending state, and a supplied {@code GENERATED} clause its lookup.
+     * A generated column reads a column of the table or one added before it.
      */
     static Plan alterTable(final Ast.AlterTable alter, final Function<String, TableDef> tables) {
         final int pos = alter.pos();
@@ -173,12 +185,24 @@ final class Ddl {
                     throw new CdbException("refuse schema mismatch for existing column [table=" + def.name()
                             + ", column=" + spec.name() + ']', pos);
                 }
+                if (spec.generated() != null && !GeneratedColumn.bind(new ColumnDef(current.name(), type),
+                        spec.generated(), def.columns(), pos).generated().equals(current.generated())) {
+                    throw new CdbException("cannot add existing column generated another way [table=" + def.name()
+                            + ", column=" + spec.name() + ']', pos);
+                }
                 continue;
             }
             if (!names.add(spec.name().toLowerCase(Locale.ROOT))) {
                 throw new CdbException("cannot repeat column name [name=" + spec.name() + ']', pos);
             }
-            added.add(column(spec, type, pos));
+            final ColumnDef column = column(spec, type, pos);
+            if (spec.generated() == null) {
+                added.add(column);
+            } else {
+                final List<ColumnDef> known = new ArrayList<>(def.columns());
+                known.addAll(added);
+                added.add(GeneratedColumn.bind(column, spec.generated(), known, pos));
+            }
         }
         return new Plan.AddColumns(def.name(), List.copyOf(added));
     }
@@ -197,6 +221,10 @@ final class Ddl {
         if (current.type() != CdbType.JSON) {
             throw new CdbException("cannot change schema of a column other than JSON [table=" + def.name()
                     + ", column=" + set.column() + ']', set.pos());
+        }
+        if (current.generated() != null) {
+            throw new CdbException("cannot change schema of a generated column [table=" + def.name() + ", column="
+                    + current.name() + ']', set.pos());
         }
         final JsonSchema schema = switch (set.action()) {
             case SET, SET_PENDING -> JsonSchema.compile(set.schema());
@@ -258,7 +286,8 @@ final class Ddl {
 
     /**
      * {@code ALTER TABLE DROP COLUMN}: a missing column is refused, except under {@code IF EXISTS}, which keeps the
-     * name given for the runner to find absent. The designated timestamp, a dedup key and the last column stay.
+     * name given for the runner to find absent. The designated timestamp, a dedup key, a column a generated one reads
+     * and the last column stay.
      */
     static Plan dropColumn(final Ast.DropColumn drop, final Function<String, TableDef> tables) {
         final int pos = drop.pos();
@@ -284,6 +313,11 @@ final class Ddl {
                 throw new CdbException("cannot drop a dedup key [table=" + def.name() + ", column=" + column + ']',
                         pos);
             }
+        }
+        final ColumnDef reader = def.generatedFrom(c);
+        if (reader != null) {
+            throw new CdbException("cannot drop a column a generated column reads [table=" + def.name() + ", column="
+                    + column + ", generated=" + reader.name() + ']', pos);
         }
         if (def.columns().size() == 1) {
             throw new CdbException("cannot drop the last column [table=" + def.name() + ", column=" + column + ']',
@@ -385,7 +419,7 @@ final class Ddl {
         }
         final long[] range = {Long.MIN_VALUE, Long.MAX_VALUE};
         final CdbType type = def.columns().get(ts).type();
-        if (!timeRange(where, ts, type, nowMicros, range)) {
+        if (!Pruning.exact(where, ts, type, nowMicros, range)) {
             throw new CdbException("cannot drop partitions by a condition other than a time range [table="
                     + def.name() + ']', pos);
         }
@@ -458,67 +492,13 @@ final class Ddl {
     }
 
     /**
-     * {@code range} narrowed by {@code where} through {@link Pruning#narrow}, true when every top-level AND term is one
-     * it narrows by exactly: a bound on column {@code ts} by a value known at plan time.
-     */
-    private static boolean timeRange(
-            final Bound where,
-            final int ts,
-            final CdbType type,
-            final long nowMicros,
-            final long[] range
-    ) {
-        if (!(where instanceof Bound.Call(final String function, final List<Bound> args, final CdbType _))) {
-            return false;
-        }
-        if ("and".equals(function)) {
-            for (final Bound a : args) {
-                if (!timeRange(a, ts, type, nowMicros, range)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        if ("between".equals(function)) {
-            if (!Pruning.isColumn(args.getFirst(), ts) || Pruning.longValue(type, args.get(1), nowMicros) == null
-                    || Pruning.longValue(type, args.get(2), nowMicros) == null) {
-                return false;
-            }
-        } else if (Signatures.isComparison(function) && !"!=".equals(function)) {
-            final Long right = Pruning.longValue(type, args.getLast(), nowMicros);
-            final Long left = Pruning.longValue(type, args.getFirst(), nowMicros);
-            final boolean columnLeft = Pruning.isColumn(args.getFirst(), ts) && right != null;
-            if (!columnLeft && !(Pruning.isColumn(args.getLast(), ts) && left != null)) {
-                return false;
-            }
-            final String op = columnLeft ? function : Pruning.flip(function);
-            if (type == CdbType.TIMESTAMP_NS && "<".equals(op)
-                    && (columnLeft ? right : left) == Long.MAX_VALUE) {
-                // MAX means unbounded to Pruning. MAX - 1 has the same microsecond floor as the finite MAX.
-                range[1] = Math.min(range[1], Long.MAX_VALUE - 1);
-                return true;
-            }
-            if (">".equals(op) && (columnLeft ? right : left) == Long.MAX_VALUE) {
-                // nothing is later than the last instant; the open upper bound includes the last instant
-                range[0] = Long.MAX_VALUE;
-                return true;
-            }
-        } else {
-            return false;
-        }
-        Pruning.narrow(range, where, ts, type, nowMicros);
-        return true;
-    }
-
-    /**
      * The column {@code spec} declares, its SYMBOL options checked and rounded as QuestDB does: each capacity within
      * its range and raised to a power of two, a cached dictionary's capacity at most
      * {@link #MAX_SYMBOL_CAPACITY_CACHED}.
      */
     private static ColumnDef column(final Ast.ColumnSpec spec, final CdbType type, final int pos) {
         if (spec.schema() != null) {
-            return new ColumnDef(spec.name(), type, 0, false, false, 0, JsonSchema.compile(spec.schema()),
-                    spec.pending());
+            return new ColumnDef(spec.name(), type).withSchema(JsonSchema.compile(spec.schema()), spec.pending());
         }
         if (type != CdbType.SYMBOL) {
             return new ColumnDef(spec.name(), type);

@@ -5,6 +5,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -56,6 +57,7 @@ public final class RowBlock implements AutoCloseable {
      */
     public int size;
     private final String tag;
+    private final BlockArenas arenas;
     private final BlockArenas.Epoch epoch;
     // per column: the values of a fixed-width column, the bytes of the values of a variable-length one
     private final MemorySegment[] values;
@@ -80,34 +82,37 @@ public final class RowBlock implements AutoCloseable {
             throw new IllegalArgumentException("refuse negative capacity [tag=" + tag + ", capacity=" + capacity + ']');
         }
         final int n = columns.size();
-        this.tag = tag;
-        types = new CdbType[n];
-        values = new MemorySegment[n];
-        starts = new MemorySegment[n];
-        lengths = new MemorySegment[n];
-        chars = new MemorySegment[n];
-        used = new long[n];
-        epoch = BlockArenas.shared().join();
+        final CdbType[] columnTypes = new CdbType[n];
+        for (int c = 0; c < n; c++) {
+            columnTypes[c] = columns.get(c).type();
+        }
+        this(tag, columnTypes, BlockArenas.shared(), null);
         try {
             for (int c = 0; c < n; c++) {
-                final CdbType t = columns.get(c).type();
-                types[c] = t;
-                switch (t) {
-                    case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE ->
-                            values[c] = allocate((long) capacity * Long.BYTES, Long.BYTES);
-                    case UUID -> values[c] = allocate((long) capacity * Uuids.BYTES, Long.BYTES);
-                    case BOOLEAN -> values[c] = allocate(capacity, 1L);
-                    case SYMBOL, VARCHAR, JSON -> {
-                        allocateVariable(c, capacity);
-                        chars[c] = allocate((long) capacity * Integer.BYTES, Integer.BYTES);
-                    }
-                    case DOUBLE_ARRAY, LONG_ARRAY -> allocateVariable(c, capacity);
-                }
+                allocateColumn(c, capacity, capacity * VALUE_BYTES_PER_ROW);
             }
         } catch (final RuntimeException | Error e) {
             close();
             throw e;
         }
+    }
+
+    // a block of columns with no memory yet: each throws when touched until allocateColumn; it joins the epoch of
+    // beside, an open block of the same arenas, when there is one
+    private RowBlock(final String tag, final CdbType[] types, final BlockArenas arenas, final RowBlock beside) {
+        final int n = types.length;
+        this.tag = tag;
+        this.types = types;
+        this.arenas = arenas;
+        values = new MemorySegment[n];
+        starts = new MemorySegment[n];
+        lengths = new MemorySegment[n];
+        chars = new MemorySegment[n];
+        used = new long[n];
+        for (final MemorySegment[] segments : List.of(values, starts, lengths, chars)) {
+            Arrays.fill(segments, CLOSED);
+        }
+        epoch = beside == null ? arenas.join() : arenas.join(beside.epoch);
     }
 
     /** Native bytes of every block not yet closed. */
@@ -177,7 +182,7 @@ public final class RowBlock implements AutoCloseable {
 
     /** True for a column whose values vary in length: text, SYMBOL included, or arrays. */
     public boolean isVariable(final int column) {
-        return lengths[column] != null;
+        return types[column].isText() || types[column].isArray();
     }
 
     /** The byte length of value {@code row} of the variable-length {@code column}, {@code -1} when NULL. */
@@ -190,7 +195,7 @@ public final class RowBlock implements AutoCloseable {
      * own; for text 3 per UTF-16 char, the most one encodes to.
      */
     public long valueBytesAtMost(final int column, final int row) {
-        return chars[column] == null ? Math.max(0, valueLength(column, row)) : 3L * textChars(column, row);
+        return types[column].isText() ? 3L * textChars(column, row) : Math.max(0, valueLength(column, row));
     }
 
     /** The UTF-16 length of text value {@code row} of {@code column}, as {@link String#length()}; 0 when set NULL. */
@@ -293,15 +298,49 @@ public final class RowBlock implements AutoCloseable {
         setUtf8(column, row, utf8, chars);
     }
 
+    /** Sets a text value, or a checked JSON text, from the UTF-8 bytes {@code utf8[from, from + length)}. */
+    public void setText(final int column, final int row, final byte[] utf8, final int from, final int length) {
+        int utf16Length = 0;
+        for (int i = from; i < from + length; i++) {
+            final int b = utf8[i] & 0xff;
+            // a continuation byte adds none, the first byte of four a surrogate pair
+            utf16Length += b >= 0xf0 ? 2 : (b & 0xc0) == 0x80 ? 0 : 1;
+        }
+        setUtf8(column, row, utf8, from, length, utf16Length);
+    }
+
+    /** Sets the value to NULL, {@code false} in a BOOLEAN column. */
+    public void setNull(final int column, final int row) {
+        switch (types[column]) {
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> setLong(column, row, Long.MIN_VALUE);
+            case UUID -> setUuid(column, row, Uuids.NULL_HALF, Uuids.NULL_HALF);
+            case DOUBLE -> setDouble(column, row, Double.NaN);
+            case BOOLEAN -> setBoolean(column, row, false);
+            case SYMBOL, VARCHAR, JSON -> setText(column, row, null);
+            case DOUBLE_ARRAY, LONG_ARRAY -> setArray(column, row, null);
+        }
+    }
+
     private void setUtf8(final int column, final int row, final byte[] utf8, final int chars) {
-        setBytes(column, row, utf8);
+        setUtf8(column, row, utf8, 0, utf8.length, chars);
+    }
+
+    private void setUtf8(
+            final int column,
+            final int row,
+            final byte[] utf8,
+            final int from,
+            final int length,
+            final int chars
+    ) {
+        setBytes(column, row, utf8, from, length);
         this.chars[column].setAtIndex(ValueLayout.JAVA_INT, row, chars);
     }
 
     // value row of the variable-length column, not NULL, from its bytes
-    private void setBytes(final int column, final int row, final byte[] value) {
-        final long start = reserve(column, row, value.length);
-        MemorySegment.copy(value, 0, values[column], ValueLayout.JAVA_BYTE, start, value.length);
+    private void setBytes(final int column, final int row, final byte[] value, final int from, final int length) {
+        final long start = reserve(column, row, length);
+        MemorySegment.copy(value, from, values[column], ValueLayout.JAVA_BYTE, start, length);
     }
 
     /** Sets an array from its elements as 8 little-endian bytes each; null for NULL. */
@@ -309,7 +348,7 @@ public final class RowBlock implements AutoCloseable {
         if (elements == null) {
             lengths[column].setAtIndex(ValueLayout.JAVA_INT, row, NULL_LENGTH);
         } else {
-            setBytes(column, row, elements);
+            setBytes(column, row, elements, 0, elements.length);
         }
     }
 
@@ -382,20 +421,28 @@ public final class RowBlock implements AutoCloseable {
     /** Copies only the leading {@code columns} shared by both blocks. */
     public void copyRows(final RowBlock source, final int from, final int to, final int n, final int columns) {
         for (int c = 0; c < columns; c++) {
-            switch (types[c]) {
-                case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE ->
-                        MemorySegment.copy(source.values[c], (long) from * Long.BYTES,
-                        values[c], (long) to * Long.BYTES, (long) n * Long.BYTES);
-                case UUID -> MemorySegment.copy(source.values[c], (long) from * Uuids.BYTES,
-                        values[c], (long) to * Uuids.BYTES, (long) n * Uuids.BYTES);
-                case BOOLEAN -> MemorySegment.copy(source.values[c], from, values[c], to, n);
-                case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> {
-                    for (int i = 0; i < n; i++) {
-                        copyValueRow(source, c, from + i, to + i);
-                    }
-                }
-            }
+            copyColumn(source, c, from, to, n);
         }
+    }
+
+    /**
+     * A block of this one's rows with only {@code columns}, to be kept once this one is closed: its memory is given
+     * back with that of {@code beside}, an open copy the caller closes together with it, null for the first. Its other
+     * columns throw when read or written. The caller closes both.
+     */
+    public RowBlock copyOf(final int[] columns, final RowBlock beside) {
+        final RowBlock copy = new RowBlock(tag, types, BlockArenas.kept(), beside);
+        try {
+            for (final int c : columns) {
+                copy.allocateColumn(c, size, used[c]);
+                copy.copyColumn(this, c, 0, 0, size);
+            }
+        } catch (final RuntimeException | Error e) {
+            copy.close();
+            throw e;
+        }
+        copy.size = size;
+        return copy;
     }
 
     /** Frees the block's native memory; idempotent, safe on a half-built block. */
@@ -413,21 +460,28 @@ public final class RowBlock implements AutoCloseable {
         free(starts);
         free(lengths);
         free(chars);
-        BlockArenas.shared().leave(epoch);
+        arenas.leave(epoch);
         LIVE_BYTES.addAndGet(-freed);
     }
 
-    // the segments of variable-length column c, every row NULL until set: a length of -1 is all one bits
-    private void allocateVariable(final int c, final int capacity) {
-        values[c] = allocate(capacity * VALUE_BYTES_PER_ROW, 1L);
-        starts[c] = allocate((long) capacity * Long.BYTES, Long.BYTES);
-        lengths[c] = allocate((long) capacity * Integer.BYTES, Integer.BYTES);
-        lengths[c].fill((byte) -1);
+    private void copyColumn(final RowBlock source, final int c, final int from, final int to, final int n) {
+        switch (types[c]) {
+            case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE -> MemorySegment.copy(source.values[c],
+                    (long) from * Long.BYTES, values[c], (long) to * Long.BYTES, (long) n * Long.BYTES);
+            case UUID -> MemorySegment.copy(source.values[c], (long) from * Uuids.BYTES,
+                    values[c], (long) to * Uuids.BYTES, (long) n * Uuids.BYTES);
+            case BOOLEAN -> MemorySegment.copy(source.values[c], from, values[c], to, n);
+            case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> {
+                for (int i = 0; i < n; i++) {
+                    copyValueRow(source, c, from + i, to + i);
+                }
+            }
+        }
     }
 
     private void copyValueRow(final RowBlock source, final int c, final int from, final int to) {
         final int length = source.lengths[c].getAtIndex(ValueLayout.JAVA_INT, from);
-        final boolean isText = chars[c] != null;
+        final boolean isText = types[c].isText();
         if (length == NULL_LENGTH) {
             lengths[c].setAtIndex(ValueLayout.JAVA_INT, to, NULL_LENGTH);
             if (isText) {
@@ -478,6 +532,26 @@ public final class RowBlock implements AutoCloseable {
         return segment;
     }
 
+    // the memory of column c for capacity rows, the values of a variable-length one starting at valueBytes
+    private void allocateColumn(final int c, final int capacity, final long valueBytes) {
+        switch (types[c]) {
+            case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE ->
+                    values[c] = allocate((long) capacity * Long.BYTES, Long.BYTES);
+            case UUID -> values[c] = allocate((long) capacity * Uuids.BYTES, Long.BYTES);
+            case BOOLEAN -> values[c] = allocate(capacity, 1L);
+            case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> {
+                values[c] = allocate(valueBytes, 1L);
+                starts[c] = allocate((long) capacity * Long.BYTES, Long.BYTES);
+                lengths[c] = allocate((long) capacity * Integer.BYTES, Integer.BYTES);
+                if (types[c].isText()) {
+                    chars[c] = allocate((long) capacity * Integer.BYTES, Integer.BYTES);
+                }
+                // every row NULL until set, as a fresh String[] was: a length of -1 is all one bits
+                lengths[c].fill((byte) -1);
+            }
+        }
+    }
+
     private MemorySegment allocate(final long byteSize, final long alignment) {
         final MemorySegment segment = epoch.allocate(byteSize, alignment);
         bytes += byteSize;
@@ -489,8 +563,8 @@ public final class RowBlock implements AutoCloseable {
     private void free(final MemorySegment[] segments) {
         for (int c = 0; c < segments.length; c++) {
             final MemorySegment segment = segments[c];
-            if (segment != null) {
-                segments[c] = CLOSED;
+            segments[c] = CLOSED;
+            if (segment != CLOSED) {
                 epoch.free(segment);
             }
         }

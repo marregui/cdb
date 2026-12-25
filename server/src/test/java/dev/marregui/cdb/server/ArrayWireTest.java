@@ -43,11 +43,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /// Arrays through every door, in and out: SQL, line protocol, JSON lines, and bound parameters and answers of the
 /// PostgreSQL wire in text, in binary and in its simple query mode. What a door refuses is refused by name, stores
 /// nothing, and leaves the connection answering. Random arrays come from a seed printed and replayed through
-/// `cdb.array.wire.seed`.
+/// `cdb.array_wire.seed`.
 class ArrayWireTest {
 
     private static final InetSocketAddress BIND = new InetSocketAddress(InetAddress.getLoopbackAddress(), 0);
-    private static final long SEED = Long.getLong("cdb.array.wire.seed", System.nanoTime());
+    private static final long SEED = Long.getLong("cdb.array_wire.seed", System.nanoTime());
     private static final int RANDOM_ROWS = 40;
     private static final int LONG_ARRAY = 100_000;
     private static final int FLOAT8_ARRAY_OID = 1022;
@@ -150,16 +150,16 @@ class ArrayWireTest {
              final CdbServer server = CdbServer.start(cdb, BIND);
              final Http http = new Http()) {
             for (final String[] refused : new String[][] {
-                    {"a=[1.5,2i]", "refuse array of both integer and float elements"},
-                    {"c=[1i,2.5]", "refuse array of both integer and float elements"},
+                    {"a=[1.5,2i]", "refuse array of both integer and float elements [field=a, index=1]"},
+                    {"c=[1i,2.5]", "refuse array of both integer and float elements [field=c, index=1]"},
                     {"a=[1.5, 2.5]", "refuse space in array"},
                     {"a=[1.5\nprobe n=1i", "unclosed array"},
-                    {"a=[1.5,]", "missing array element"},
-                    {"a=[,1.5]", "missing array element"},
-                    {"a=[[1.5],[2.5]]", "refuse array of more than one dimension"},
-                    {"a=[1.5,x]", "could not parse field value"},
-                    {"a=[1.5,\"2\"]", "could not parse field value"},
-                    {"c=[9223372036854775808i]", "could not parse integer array element"},
+                    {"a=[1.5,]", "missing array element [field=a, index=1]"},
+                    {"a=[,1.5]", "missing array element [field=a, index=0]"},
+                    {"a=[[1.5],[2.5]]", "refuse array of more than one dimension [field=a, index=0]"},
+                    {"a=[1.5,x]", "could not parse array element [field=a, index=1]"},
+                    {"a=[1.5,\"2\"]", "could not parse array element [field=a, index=1]"},
+                    {"c=[9223372036854775808i]", "could not parse integer array element [field=c, index=0]"},
                     {"a==\u000e\n\u0001", "refuse binary field value, write its text such as 1.5 or [1.5,2.5]"},
                     {"c=[1.5]", "column=c"},
                     {"a=1.5", "column=a"},
@@ -204,8 +204,10 @@ class ArrayWireTest {
                 assertThat(answer.body()).as(refused[0]).contains(refused[1]).contains("\"line\":2");
             }
             assertThat(cdb.run("SELECT n FROM probe").rowCount()).isZero();
-            assertStatus(204, http.post(server.port(), "/ingest/probe", "{\"ts\":1,\"a\":[1.5, 2],\"c\":[ 1 ]}"));
-            assertThat(row(cdb.run("SELECT a, c FROM probe"), 0)).containsExactly("[1.5, 2.0]", "[1]");
+            assertStatus(204, http.post(server.port(), "/ingest/probe",
+                    "{\"ts\":1,\"a\":[1.5, 2, -0, 0],\"c\":[ 1, -0 ]}"));
+            assertThat(row(cdb.run("SELECT a, c FROM probe"), 0)).containsExactly("[1.5, 2.0, -0.0, 0.0]",
+                    "[1, 0]");
         }
     }
 
@@ -281,6 +283,9 @@ class ArrayWireTest {
                     new PgArray(base, FLOAT8_ARRAY_OID, "{{1.5},{2.5}}"),
                     new PgArray(base, FLOAT8_ARRAY_OID, "[0:1]={1.5,2.5}"),
                     new PgArray(base, FLOAT8_ARRAY_OID, "[2:3]={1.5,2.5}"),
+                    new PgArray(base, FLOAT8_ARRAY_OID, "[1:-1]={1.5}"),
+                    new PgArray(base, FLOAT8_ARRAY_OID, "[1:-1]={}"),
+                    new PgArray(base, FLOAT8_ARRAY_OID, "[1:3]={1.5}"),
                     new PgArray(base, FLOAT8_ARRAY_OID, "{1.5,x}"),
                     new PgArray(base, FLOAT8_ARRAY_OID, "{1.5,1e999}")));
             final List<String> messages = List.of(
@@ -288,6 +293,9 @@ class ArrayWireTest {
                     "refuse array of more than one dimension [type=DOUBLE[]]",
                     "refuse array whose lower bound is not 1 [type=DOUBLE[], lowerBound=0]",
                     "refuse array whose lower bound is not 1 [type=DOUBLE[], lowerBound=2]",
+                    "invalid array parameter [type=DOUBLE[], offset=12]",
+                    "invalid array parameter [type=DOUBLE[], offset=9]",
+                    "invalid array parameter [type=DOUBLE[], offset=11]",
                     "invalid array element [type=DOUBLE[], index=1, value=x]",
                     "invalid array element [type=DOUBLE[], index=1, value=1e999]");
             for (int i = 0; i < refused.size(); i++) {
@@ -298,7 +306,10 @@ class ArrayWireTest {
                         insert.setArray(1, array);
                         insert.execute();
                     }
-                }).as("%s %s", mode, array).isInstanceOf(SQLException.class).hasMessageContaining(messages.get(i));
+                }).as("%s %s", mode, array).isInstanceOf(SQLException.class).hasMessageContaining(messages.get(i))
+                        // a simple query holds the parameter as its text: the client has no number to be told
+                        .satisfies(e -> assertThat(e.getMessage().contains("[parameter=1, "))
+                                .isEqualTo(mode != Mode.SIMPLE));
                 try (final ResultSet rows = connection.createStatement().executeQuery("SELECT count() FROM probe")) {
                     assertThat(rows.next()).isTrue();
                     assertThat(rows.getLong(1)).isZero();

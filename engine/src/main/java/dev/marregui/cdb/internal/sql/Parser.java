@@ -136,6 +136,12 @@ public final class Parser {
         return statement;
     }
 
+    /** {@code name} as a statement writes it: as it is where that reads as a name, else in double quotes. */
+    public static String nameText(final String name) {
+        final boolean word = Lexer.isWord(name) && !RESERVED.contains(lower(name));
+        return word ? name : '"' + name.replace("\"", "\"\"") + '"';
+    }
+
     /** {@code SELECT * FROM (body) ORDER BY … LIMIT …}, for a body that already has its own order or limit. */
     private static Ast.Select wrapped(
             final Ast.QueryBody body,
@@ -625,16 +631,35 @@ public final class Parser {
                 pos);
     }
 
+    /** A column's name, type and options, then an optional {@code GENERATED ALWAYS AS (expression) STORED}. */
+    private Ast.ColumnSpec columnSpec() {
+        final Ast.ColumnSpec column = plainColumnSpec();
+        if (!acceptWord("generated")) {
+            return column;
+        }
+        if (column.schema() != null) {
+            throw new CdbException("cannot give a generated column a JSON schema [column=" + column.name() + ']',
+                    peek().start());
+        }
+        expectWord("always");
+        expectWord("as");
+        expectSymbol("(");
+        final Ast.Expr expression = expression();
+        expectSymbol(")");
+        expectWord("stored");
+        return column.withGenerated(expression);
+    }
+
     /**
      * A column's name and type and, after a SYMBOL only, QuestDB's options in its order:
      * {@code [CAPACITY n] [CACHE | NOCACHE] [INDEX [CAPACITY n]]}. Their values are checked when the table is planned.
      */
-    private Ast.ColumnSpec columnSpec() {
+    private Ast.ColumnSpec plainColumnSpec() {
         final String name = name();
         final String type = typeName("column type");
         if (type.equals("JSON") && acceptWord("schema")) {
             final String schema = schemaObject();
-            return new Ast.ColumnSpec(name, type, -1, false, false, -1, schema, forNewWrites());
+            return new Ast.ColumnSpec(name, type, -1, false, false, -1, schema, forNewWrites(), null);
         }
         if (!type.equals("SYMBOL")) {
             return new Ast.ColumnSpec(name, type);
@@ -720,8 +745,9 @@ public final class Parser {
             columns = names();
             expectSymbol(")");
         }
+        final Ast.Expr replaced = acceptWord("replace") ? replaced() : null;
         if (!acceptWord("values")) {
-            return new Ast.Insert(table, columns, List.of(), query(), pos);
+            return new Ast.Insert(table, columns, replaced, List.of(), query(), pos);
         }
         final List<List<Ast.Expr>> rows = new ArrayList<>();
         do {
@@ -729,7 +755,12 @@ public final class Parser {
             rows.add(expressions());
             expectSymbol(")");
         } while (acceptSymbol(","));
-        return new Ast.Insert(table, columns, List.copyOf(rows), null, pos);
+        return new Ast.Insert(table, columns, replaced, List.copyOf(rows), null, pos);
+    }
+
+    private Ast.Expr replaced() {
+        expectWord("where");
+        return expression();
     }
 
     private Ast.DropPartition partitionNames(final String table, final int pos, final PartitionAction action) {

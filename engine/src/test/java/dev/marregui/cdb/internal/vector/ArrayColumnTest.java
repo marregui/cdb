@@ -2,6 +2,7 @@ package dev.marregui.cdb.internal.vector;
 
 import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Random;
 
 import org.junit.jupiter.api.Test;
@@ -120,6 +121,69 @@ class ArrayColumnTest {
         final long before = vector.heapBytes();
         vector.setLongArray(0, new long[100_000]);
         assertThat(vector.heapBytes() - before).isGreaterThanOrEqualTo(700_000L);
+    }
+
+    /// What a copy adds to the bytes counted is what `copyBytes` says, and never more than `mostCopyBytes`: for random
+    /// arrays, set whole or element by element, some of them copies of one another within their vector.
+    @Test
+    void noCopyAddsMoreThanTheMost() {
+        final Random random = ReferenceCursors.random("noCopyAddsMoreThanTheMost");
+        for (int step = 0; step < STEPS; step++) {
+            final CdbType type = random.nextBoolean() ? CdbType.DOUBLE_ARRAY : CdbType.LONG_ARRAY;
+            final Vector source = Vector.of(type, SLOTS);
+            final String[] model = new String[SLOTS];
+            for (int row = 0; row < SLOTS; row++) {
+                if (row > 0 && random.nextInt(3) == 0) {
+                    source.copy(source, row - 1, row, 1);
+                    model[row] = model[row - 1];
+                } else {
+                    final Object value = ArraySamples.next(random, type);
+                    if (random.nextBoolean()) {
+                        append(source, row, value);
+                    } else {
+                        ArraySamples.set(source, row, value);
+                    }
+                    model[row] = ArraySamples.text(value);
+                }
+            }
+            final Vector target = Vector.of(type, SLOTS);
+            final int from = random.nextInt(SLOTS);
+            final int n = 1 + random.nextInt(SLOTS - from);
+            final long most = target.mostCopyBytes(source, n);
+            final long told = target.copyBytes(source, from, n);
+            final long before = target.textBytes();
+            target.copy(source, from, 0, n);
+            assertThat(target.textBytes() - before).as("step %d", step).isEqualTo(told).isLessThanOrEqualTo(most);
+            for (int i = 0; i < n; i++) {
+                assertThat(ArraySamples.at(target, i)).as("step %d, value %d", step, i).isEqualTo(model[from + i]);
+            }
+        }
+    }
+
+    /// Arrays that a copy within the vector made share their bytes there and in a copy of it, where they count once; a
+    /// shared one that grows leaves the others as they were.
+    @Test
+    void copiesOfOneArrayShareItsBytes() {
+        final Vector vector = Vector.of(CdbType.LONG_ARRAY, 100);
+        vector.setLongArray(0, new long[10_000]);
+        for (int i = 1; i < 98; i++) {
+            vector.copy(vector, 0, i, 1);
+        }
+        vector.setLongArray(98, new long[20_000]);
+        final Vector copy = Vector.of(CdbType.LONG_ARRAY, 100);
+        assertThat(copy.copyBytes(vector, 0, 99)).isEqualTo(240_000L);
+        copy.copy(vector, 0, 0, 99);
+        for (final Vector each : List.of(vector, copy)) {
+            assertThat(each.textBytes()).isEqualTo(240_000L);
+            assertThat(each.heapBytes()).isLessThan(800_000L);
+            assertThat(each.longestText()).isEqualTo(160_000);
+            each.appendLong(5, 7L);
+            for (int i = 0; i < 98; i++) {
+                assertThat(each.arrayLength(i)).as("array %d", i).isEqualTo(i == 5 ? 10_001 : 10_000);
+            }
+            assertThat(each.arrayLong(5, 10_000)).isEqualTo(7L);
+            assertThat(each.arrayLength(98)).isEqualTo(20_000);
+        }
     }
 
     /// An array of more elements than a byte array holds is refused by its size, before any memory is taken for it.

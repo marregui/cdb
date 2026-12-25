@@ -492,7 +492,97 @@ All three are `true`.
 `{"a": 1}` form two groups.
 A join `ON` an equality between two JSON values compares by value, without a hash join.
 
-## 3. Schema rules, precision and errors
+## 3. Keep a value of a document in its own column
+
+A **generated column** holds the result of one lookup in a JSON column. You write the document; cdb computes the
+column as it stores the row. A query that reads the column does not open the document.
+
+```sql
+CREATE TABLE machine_events (
+    ts TIMESTAMP,
+    doc JSON,
+    device SYMBOL GENERATED ALWAYS AS (doc ->> 'device') STORED,
+    rpm DOUBLE GENERATED ALWAYS AS (json_extract(doc, '$.samples[0].rpm')) STORED
+) TIMESTAMP(ts) PARTITION BY DAY;
+
+INSERT INTO machine_events VALUES
+    ('2026-06-01T10:00:00Z', {"device":"motor-7","samples":[{"rpm":1800.5}]}),
+    ('2026-06-01T10:01:00Z', {"device":"motor-8","samples":[]});
+
+SELECT ts, device, rpm FROM machine_events WHERE device = 'motor-7';
+```
+
+```text
+ts                           device   rpm
+2026-06-01T10:00:00.000000Z  motor-7  1800.5
+```
+
+The `INSERT` gives no value for `device` and `rpm`. The second row's `rpm` is `NULL`, because its document has no
+sample.
+
+> **Learn: work once, read often.** If a hundred people ask what page 40 of a book says, you can open the book a
+> hundred times, or copy the page once and hand out the copy. The copy costs a little paper and a little time on the
+> first day. A generated column is such a copy: cdb reads the document once, when the row is written, and every
+> later query reads the short column.
+
+Use one for a member you filter, group or join by, or read in many queries. Leave the lookup in the query for a
+member you read now and then: the column takes disk space and time on each write.
+
+| Question | Answer |
+|---|---|
+| What may stand in the parentheses | one lookup in a JSON column of the same table: `->`, `->>`, `json_extract` or `json_extract_json`, with constant names, indexes and path. A chain such as `doc -> 'samples' -> 0 ->> 'rpm'` is one lookup. It may stand in a `CAST` to the column's own type |
+| Which value the column gets | what `CAST(lookup AS type)` gives in a query on the same document |
+| When the value is `NULL` | a missing path, JSON `null`, a document that is `NULL`, and a value that is no value of the column's type, such as `"fast"` for a `DOUBLE`. The row is stored. A `BOOLEAN` has no `NULL` and reads `false` |
+| Which types | every column type. The designated timestamp cannot be generated; a `DEDUP` key can |
+| Can you write one | no: `INSERT` with its name in the column list, `UPDATE … SET`, HTTP, line protocol and the embedded appender refuse it by name. An `INSERT` without a column list takes the other columns |
+| What an `UPDATE` of the document does | computes the columns again. A document that a `DEDUP` key is generated from cannot be updated |
+| What a lookup in a query does | reads the document. Name the column to use it |
+
+`->` and `json_extract_json` give JSON, so JSON `null` in a `JSON` or `VARCHAR` column is the text `null`, as in a
+query. `->>` and `json_extract` give text, which becomes a `JSON` value only if it is a JSON document.
+
+`ADD COLUMN` computes the column for the rows already stored, in one transaction:
+
+```sql
+ALTER TABLE machine_events
+    ADD COLUMN amps DOUBLE GENERATED ALWAYS AS (json_extract(doc, '$.samples[0].amps')) STORED;
+SHOW CREATE TABLE machine_events;
+```
+
+It reads every document of the table and writes the new column's files, as an `UPDATE` of every row does, so it
+needs disk space and holds up other writes to the table while it runs. Until it commits, memory holds the new
+column's values for the whole table and the documents of one partition. It is refused while a partition is
+detached. `SHOW CREATE TABLE` prints every lookup as `json_extract` or `json_extract_json` with a path.
+
+| Change of the table | Effect |
+|---|---|
+| `DROP COLUMN doc` | refused while a generated column reads it; drop that column first |
+| `RENAME COLUMN doc TO event` | the generated columns read `event` from then on |
+| `DROP COLUMN device` | the document stays as it is |
+
+What it saves and what it costs, on a million documents of 285 bytes on average:
+
+| Median of five | Time |
+|---|---|
+| `count()` and `avg(rpm)` where `device = 'motor-7'`, over the generated columns | 1.4 ms |
+| the same over `doc ->> 'device'` and `json_extract(doc, '$.samples[0].rpm')` | 22 ms |
+| writing the rows with no generated column | 3.1 s |
+| with one, a `SYMBOL` | 3.3 s |
+| with four: a `SYMBOL`, two `DOUBLE` and a `VARCHAR` | 4.4 s |
+
+The rows span ten days and one in a hundred matches, spread over every block, so neither query skips a block. The
+queries run in the process that holds the table, after five runs that are not counted. The writes go through the
+embedded appender, 10,000 rows to a commit, until the column files are written and the table is closed. An Apple
+M2 Max with 32 GB and JDK 25 (`-Xmx4g`) ran the cases in turn. Other work was running on the machine, a load average
+of 13 to 17 on 12 cores, so read the times as ratios.
+
+Each column searches the document again, up to the end when its member stands there, so the cost grows with the
+document. With documents of 19 KB and the members at their end, a row took 184 µs to write with no generated column,
+250 µs with one and 406 µs with four, on the same machine at a load average of 7 to 10.
+
+Why values are computed on write: [generated columns](adr/0027-cdb-generated-columns.md).
+
+## 4. Schema rules, precision and errors
 
 A schema uses the following subset of Draft 2020-12. The root is an object. Use `true` or `false` as a
 subschema where the keyword accepts one.
@@ -525,7 +615,7 @@ SELECT json_any('[9007199254740992.9]', x => x === 9007199254740993) AS rounded_
 
 The result is `false`, `true`.
 
-### 3.1 Match a fixed value or a list of values
+### 4.1 Match a fixed value or a list of values
 
 `enum` takes an array and accepts a value equal to any of its entries. An empty array matches nothing.
 `const` accepts a value equal to its one argument. Both compare JSON values by structure. Objects can match
@@ -564,7 +654,7 @@ CREATE TABLE invalid_enum (payload JSON SCHEMA ({"enum":1}));
 CREATE TABLE invalid_const (payload JSON SCHEMA ({"const":{"rate":1,"rate":2}}));
 ```
 
-### 3.2 Read a violation
+### 4.2 Read a violation
 
 This write is refused because the first sample falls below `minimum`.
 
@@ -580,20 +670,50 @@ the first array element. Path components escape `~` as `~0` and `/` as `~1`. A s
 the problem in the schema. HTTP returns status 400 with the [SQL error response](cdb.md#31-get-exec-sql-in-json-out).
 Line-protocol writes report the same violation in `message` and identify the input line in `line`.
 
-### 3.3 Repeated member names
+A write stops at the first violation. `json_schema_errors(document, schema)` finds them all without writing
+anything. It answers a JSON array with one object for each rule the document breaks:
+
+```sql
+SELECT json_schema_errors(
+    {"device":7,"samples":[{"rpm":1800},{"rpm":-1}]},
+    {"required": ["site"], "properties": {
+        "device": {"type": "string"},
+        "samples": {"items": {"properties": {"rpm": {"minimum": 0}}}}
+    }}
+) AS errors;
+```
+
+```text
+[{"path":"$/device","rule":"type"},{"path":"$/samples/1/rpm","rule":"minimum"},{"path":"$/site","rule":"required"}]
+```
+
+| Question | Answer |
+|---|---|
+| The first entry | the violation a write into a column with this schema reports, with the same path and rule |
+| The order | the document's, then the schema's |
+| A document that passes, SQL `NULL` | `[]`, SQL `NULL` |
+| `anyOf`, `oneOf`, `not` | one entry with that rule; `allOf` gives the entries of its parts |
+| Entries that are no schema keyword | `duplicate key` for a repeated member name, `invalid JSON` at `$` for an unpaired surrogate escape, `false schema` where the schema is `false` |
+| How many | 100 at most, fewer once the array has 16,384 characters, so that one bad document cannot fill the memory; the rest is left out |
+| `document` | a JSON value or JSON text; text that is not JSON is refused |
+| `schema` | a constant, checked before the first row is read, with the errors a declaration gives |
+
+[Section 6.2](#62-count-failures-by-version-and-field) counts the entries of a whole table by field.
+
+### 4.3 Repeated member names
 
 A column with a schema refuses a document that repeats a member name at any depth. cdb checks for repeated
 names before applying schema rules. Schema declarations also refuse repeats at any depth, including inside
 `default`, `enum` and `const`. In a JSON column without a schema, cdb stores repeated members as written,
 and a lookup returns the first match.
 
-### 3.4 Unpaired surrogate escapes
+### 4.4 Unpaired surrogate escapes
 
 An unpaired JSON escape such as `\ud83d` is refused in a schema declaration and in a document written to a
 column with a schema. The diagnostic includes `invalid JSON at byte N`. A JSON column without a schema keeps
 the escape as written, and `->>` and `json_extract` return `?` in its place.
 
-## 4. Change a schema on an existing column
+## 5. Change a schema on an existing column
 
 This example adds a rule to the existing `labels` column and repairs old rows before checking the whole table.
 New writes check the active schema throughout the change.
@@ -647,13 +767,201 @@ drop its schema.
 ALTER TABLE motor_events ALTER COLUMN labels DROP SCHEMA;
 ```
 
-## 5. Archive and back up JSON
+## 6. Keep several document versions and rebuild derived rows
+
+Devices do not all change on the same day, so documents of an old and a new form arrive side by side. Keep every
+document as it came, in a raw table. Fill a second table from it with a query, the transform. When the transform
+changes, or late documents arrive, run it again over the days it concerns.
+
+> **Learn: a derived table.** Think of a recipe and the raw ingredients. As long as you keep the ingredients, you can
+> cook the dish again, today or after you improve the recipe. The raw table holds the ingredients, the query is the
+> recipe, and the derived table is the dish. In cdb, `INSERT … REPLACE WHERE` clears one day's dish and serves the new
+> one in the same instant, so nobody finds an empty plate.
+
+### 6.1 Keep each document with its version
+
+The `doc` column has no schema, so it takes every JSON document. The version is a member of the document, and a
+[generated column](#3-keep-a-value-of-a-document-in-its-own-column) keeps it beside the document. In version 2 the member
+`rpm` is called `speed`, and the temperature is in Celsius instead of Fahrenheit.
+
+```sql
+CREATE TABLE motor_raw (
+    ts TIMESTAMP,
+    doc JSON,
+    v LONG GENERATED ALWAYS AS (doc ->> 'v') STORED
+) TIMESTAMP(ts) PARTITION BY DAY;
+
+INSERT INTO motor_raw VALUES
+    ('2026-06-01T10:05:00Z', {"v":1,"device":"motor-7","rpm":1800,"temp_f":176}),
+    ('2026-06-01T10:20:00Z', {"v":1,"device":"motor-7","rpm":0,"temp_f":176}),
+    ('2026-06-01T10:35:00Z', {"v":1,"device":"motor-7","rpm":-5,"temp_f":"hot"}),
+    ('2026-06-01T11:05:00Z', {"v":2,"device":"motor-7","speed":1840,"temp_c":82}),
+    ('2026-06-01T11:20:00Z', {"v":2,"device":"motor-9","speed":1500,"temp_c":70}),
+    ('2026-06-01T11:35:00Z', {"v":2,"device":"motor-9","rpm":1510,"temp_c":71}),
+    ('2026-06-02T09:00:00Z', {"v":2,"device":"motor-9","speed":1520,"temp_c":72});
+
+SELECT v, count() AS documents FROM motor_raw GROUP BY v ORDER BY v;
+```
+
+```text
+v | documents
+1 | 3
+2 | 4
+```
+
+### 6.2 Count failures by version and field
+
+Each version has its own schema. `CASE` picks the one for the row, [`json_schema_errors`](#42-read-a-violation) lists
+the rules the document breaks, and `json_each` makes a row of each entry, ready for `GROUP BY`.
+
+```sql
+SELECT r.v, e.value ->> 'path' AS field, e.value ->> 'rule' AS rule, count() AS failures
+FROM motor_raw r
+CROSS JOIN json_each(CASE r.v
+    WHEN 1 THEN json_schema_errors(r.doc, {
+        "required": ["device", "rpm", "temp_f"],
+        "properties": {"rpm": {"type": "number", "minimum": 0}, "temp_f": {"type": "number"}}
+    })
+    WHEN 2 THEN json_schema_errors(r.doc, {
+        "required": ["device", "speed", "temp_c"],
+        "properties": {"speed": {"type": "number", "minimum": 0}, "temp_c": {"type": "number"}}
+    })
+    END) e
+GROUP BY r.v, field, rule
+ORDER BY r.v, field;
+```
+
+```text
+v | field    | rule     | failures
+1 | $/rpm    | minimum  | 1
+1 | $/temp_f | type     | 1
+2 | $/speed  | required | 1
+```
+
+One device sent a reading below zero and a temperature that is text. Another says version 2 and still sends `rpm`.
+A document of a version the `CASE` does not name gives no entry; the query of section 6.1 shows such versions.
+The path of a value in an array holds its position, as in `$/samples/0/rpm`, so each position counts apart.
+
+### 6.3 Fill the derived table for a day
+
+The derived table has the transform's own version in a column, so that each row says which transform made it. `CASE`
+on the document's version gives both forms the same columns and units. A value that is missing or is no number reads
+`NULL`, and `avg` skips it.
+
+```sql
+CREATE TABLE motor_hourly (
+    ts TIMESTAMP, device SYMBOL, rpm DOUBLE, temp_c DOUBLE, transform LONG
+) TIMESTAMP(ts) PARTITION BY DAY;
+
+INSERT INTO motor_hourly REPLACE WHERE ts IN '2026-06-01'
+SELECT ts, device, avg(rpm), avg(temp_c), 1
+FROM (
+    SELECT ts, doc ->> 'device' AS device,
+           CASE v WHEN 1 THEN (doc ->> 'rpm')::DOUBLE WHEN 2 THEN (doc ->> 'speed')::DOUBLE END AS rpm,
+           CASE v WHEN 1 THEN ((doc ->> 'temp_f')::DOUBLE - 32) / 1.8
+                  WHEN 2 THEN (doc ->> 'temp_c')::DOUBLE END AS temp_c
+    FROM motor_raw
+    WHERE ts IN '2026-06-01'
+)
+SAMPLE BY 1h;
+
+SELECT * FROM motor_hourly ORDER BY ts, device;
+```
+
+The `INSERT` answers 3, the rows it wrote.
+
+```text
+ts                          | device  | rpm               | temp_c | transform
+2026-06-01T10:00:00.000000Z | motor-7 | 598.3333333333334 | 80.0   | 1
+2026-06-01T11:00:00.000000Z | motor-7 | 1840.0            | 82.0   | 1
+2026-06-01T11:00:00.000000Z | motor-9 | 1500.0            | 70.5   | 1
+```
+
+Give the same range twice: after `REPLACE WHERE` for the rows that go, and in the query for the rows it reads. A row
+the query makes outside the range refuses the whole statement. The rules are in
+[cdb SQL §12.1](cdb-sql.md#121-replace-the-rows-of-a-time-range).
+
+### 6.4 Run it again and prove the rows are the same
+
+Copy the rows of the first run, then send the same statement again.
+
+```sql
+CREATE TABLE motor_hourly_before (
+    ts TIMESTAMP, device SYMBOL, rpm DOUBLE, temp_c DOUBLE, transform LONG
+) TIMESTAMP(ts) PARTITION BY DAY;
+
+INSERT INTO motor_hourly_before SELECT * FROM motor_hourly;
+
+INSERT INTO motor_hourly REPLACE WHERE ts IN '2026-06-01'
+SELECT ts, device, avg(rpm), avg(temp_c), 1
+FROM (
+    SELECT ts, doc ->> 'device' AS device,
+           CASE v WHEN 1 THEN (doc ->> 'rpm')::DOUBLE WHEN 2 THEN (doc ->> 'speed')::DOUBLE END AS rpm,
+           CASE v WHEN 1 THEN ((doc ->> 'temp_f')::DOUBLE - 32) / 1.8
+                  WHEN 2 THEN (doc ->> 'temp_c')::DOUBLE END AS temp_c
+    FROM motor_raw
+    WHERE ts IN '2026-06-01'
+)
+SAMPLE BY 1h;
+```
+
+Both `INSERT` statements answer 3. `EXCEPT` gives the rows of its left side that the right side does not have. Asked
+in both directions, it finds every row that differs:
+
+```sql
+SELECT 'only before' AS side, * FROM (SELECT * FROM motor_hourly_before EXCEPT SELECT * FROM motor_hourly)
+UNION ALL
+SELECT 'only after', * FROM (SELECT * FROM motor_hourly EXCEPT SELECT * FROM motor_hourly_before);
+```
+
+The answer has no rows, so both runs left the same ones. `EXCEPT` compares different rows and does not count
+repeats; the equal answers of the two `INSERT` statements do that.
+
+The same statement gives the same rows as long as the raw rows of the range stay the same and the query calls nothing
+that changes from run to run, such as `now()` in a column or `rnd_double()`. The order of the raw rows matters to
+`first` and `last`, and to the last digits of a sum of `DOUBLE` values; it is the table's order in each run.
+
+### 6.5 Change the transform
+
+Version 2 of the transform leaves out the readings of a motor that stands still or sends a value below zero. Run it
+over the same day.
+
+```sql
+INSERT INTO motor_hourly REPLACE WHERE ts IN '2026-06-01'
+SELECT ts, device, avg(rpm), avg(temp_c), 2
+FROM (
+    SELECT ts, doc ->> 'device' AS device,
+           CASE v WHEN 1 THEN (doc ->> 'rpm')::DOUBLE WHEN 2 THEN (doc ->> 'speed')::DOUBLE END AS rpm,
+           CASE v WHEN 1 THEN ((doc ->> 'temp_f')::DOUBLE - 32) / 1.8
+                  WHEN 2 THEN (doc ->> 'temp_c')::DOUBLE END AS temp_c
+    FROM motor_raw
+    WHERE ts IN '2026-06-01'
+)
+WHERE rpm > 0
+SAMPLE BY 1h;
+
+SELECT * FROM motor_hourly ORDER BY ts, device;
+```
+
+```text
+ts                          | device  | rpm    | temp_c | transform
+2026-06-01T10:00:00.000000Z | motor-7 | 1800.0 | 80.0   | 2
+2026-06-01T11:00:00.000000Z | motor-7 | 1840.0 | 82.0   | 2
+2026-06-01T11:00:00.000000Z | motor-9 | 1500.0 | 70.0   | 2
+```
+
+A reader sees the rows of transform 1 or those of transform 2, never a mix and never an empty day. To rebuild a long
+history, send one statement for each day or month: each is a transaction of its own, and
+`SELECT transform, min(ts), max(ts) FROM motor_hourly` with `GROUP BY transform` shows how far you are.
+
+## 7. Archive and back up JSON
 
 A detached partition is absent from ordinary queries. Schema changes on an existing column require every
 partition to be attached. Reattach or drop detached partitions before using `SET SCHEMA`, including
 `FOR NEW WRITES`, `VALIDATE SCHEMA` or `DROP SCHEMA`. The next checked `SET SCHEMA` or `VALIDATE SCHEMA`
 checks reattached rows along with the rest of the table. You can add a new JSON column with a schema while a
-partition is detached. Its old rows read SQL `NULL` for that column after attach.
+partition is detached. Its old rows read SQL `NULL` for that column after attach. A
+[generated column](#3-keep-a-value-of-a-document-in-its-own-column) cannot be added then, since its old rows need a value.
 
 Detaching to Parquet preserves the original JSON text. A Parquet file imported from outside the table, as a
 backup restore does, is checked for JSON syntax and against schemas whose existing rows have been validated. A
@@ -686,7 +994,7 @@ ALTER TABLE motor_events ATTACH PARTITION LIST '2026-06-01';
 SELECT count() FROM motor_events;
 ```
 
-## 6. Limits and known behaviour
+## 8. Limits and known behaviour
 
 Schema subschemas can nest 64 levels below the root. Schema counts and lengths range from zero to 2,147,483,647.
 The ordinary [server and storage limits](cdb.md#9-limits) also apply. The schema checks shape and values on writes.
@@ -698,11 +1006,11 @@ Use SQL expressions and predicates to query the stored documents.
 | pgjdbc and `?.` in a `PreparedStatement` | pgjdbc reads `?` as a parameter marker | Write `??.`; the driver sends `?.` ([1.3](#13-postgresql-jdbc)) |
 | An unpaired surrogate in a Java string sent through pgjdbc | The driver replaces it with `?` before cdb sees it, so cdb cannot refuse it | Check strings on the client if the difference matters |
 | A raw unpaired surrogate or malformed UTF-8 | Refused on every write path: SQL, HTTP, line protocol and PostgreSQL wire | Send well-formed UTF-8 |
-| An escaped unpaired surrogate such as `\ud83d` | Refused in a schema and in a column with a schema; kept as written in a column without one ([3.4](#34-unpaired-surrogate-escapes)) | Escape both halves of the pair |
+| An escaped unpaired surrogate such as `\ud83d` | Refused in a schema and in a column with a schema; kept as written in a column without one ([4.4](#44-unpaired-surrogate-escapes)) | Escape both halves of the pair |
 | Text cast to `BOOLEAN` | Only `true`, in any case, gives true; `yes`, `on`, `1` and `t` give false, as in QuestDB | Compare the text yourself for other spellings |
 | PostgreSQL casts in simple-mode queries | `INT2`/`INT4`/`INT8`, `FLOAT4`/`FLOAT8`, `REAL`, `DOUBLE PRECISION`, `BOOL`, `UUID` and `TIMESTAMP`/`TIMESTAMPTZ` map to cdb types. `NUMERIC`, `TIME` and `INTERVAL` are refused with `cannot map unsupported type` | Cast to a supported type |
-| Schema changes on an existing column with a detached partition | Refused; adding a new JSON column is allowed ([5](#5-archive-and-back-up-json)) | Attach or drop the partition first |
-| A schema change while writes continue | The change holds the table's writer; a write that waits 30 seconds fails ([4](#4-change-a-schema-on-an-existing-column)) | Run large checks when the table is quiet |
+| Schema changes on an existing column with a detached partition | Refused; adding a new JSON column is allowed ([7](#7-archive-and-back-up-json)) | Attach or drop the partition first |
+| A schema change while writes continue | The change holds the table's writer; a write that waits 30 seconds fails ([5](#5-change-a-schema-on-an-existing-column)) | Run large checks when the table is quiet |
 
 ## Where next
 

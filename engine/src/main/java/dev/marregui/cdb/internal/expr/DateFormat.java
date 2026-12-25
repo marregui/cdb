@@ -1,5 +1,7 @@
 package dev.marregui.cdb.internal.expr;
 
+import dev.marregui.cdb.internal.vector.Civil;
+
 /**
  * A {@code to_str} format, compiled once. A run of one pattern letter is cut greedily into the longest tokens QuestDB
  * knows for it, so {@code SSSS} is {@code SSS} then {@code S}; any other character is copied. Tokens: {@code y} year,

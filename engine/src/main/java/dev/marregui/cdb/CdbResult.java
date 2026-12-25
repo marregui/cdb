@@ -208,7 +208,8 @@ public final class CdbResult {
         return pages.get(p).columns[column].textAt(row - starts[p]);
     }
 
-    // pages are full but the last, as operators fill them to capacity, so the division is right but for short pages
+    // short texts fill every page but the last to its row capacity, so the division finds the page; pages of long texts
+    // hold fewer rows, and the search finds theirs
     private int pageOf(final int row) {
         final int guess = Math.min(row / Page.CAPACITY, pages.size() - 1);
         if (guess >= 0 && starts[guess] <= row && row < starts[guess + 1]) {
