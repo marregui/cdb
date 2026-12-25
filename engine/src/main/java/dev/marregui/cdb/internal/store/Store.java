@@ -93,19 +93,24 @@ public final class Store implements AutoCloseable {
     @TestOnly
     Runnable afterWalForce = () -> {
     };
+    // run by the checkpointer between a table's return and the applier's next look at it
+    // written by a test before it commits, read by the checkpointer
+    @TestOnly
+    volatile Runnable beforeCheckpointEnded = () -> {
+    };
     // run by a logged commit between its record and its queueing; a throw is a failure there
     @TestOnly
     Runnable beforeEnqueue = () -> {
     };
 
     /**
-     * The applier checkpoints the table once this many commits were applied since the last checkpoint: a recovery
+     * The table is checkpointed once this many commits were applied since the last checkpoint: a recovery
      * replays about 256 commits plus those queued. Not measured; set for the plan of the log.
      */
     @TestOnly
     int checkpointRecords = 256;
 
-    /** The applier checkpoints the table once its log holds this many bytes: 16 MiB, as {@link #checkpointRecords}. */
+    /** The table is checkpointed once its log holds this many bytes: 16 MiB, as {@link #checkpointRecords}. */
     @TestOnly
     long checkpointBytes = 16L << 20;
 
@@ -133,7 +138,7 @@ public final class Store implements AutoCloseable {
     public volatile boolean applyOnCommit;
 
     /**
-     * The applier checkpoints a table whose log holds anything this long after its last checkpoint: 30 s, so a quiet
+     * A table whose log holds anything is checkpointed this long after its last checkpoint: 30 s, so a quiet
      * table's recovery replays little. Not measured; set for the plan of the applier.
      */
     @TestOnly
@@ -141,17 +146,19 @@ public final class Store implements AutoCloseable {
 
     /**
      * The longest a read waits for the applier to publish the commits answered before it, and a commit over the queued
-     * budget for it to catch up: 10 s, as the store's wait for an open writer.
+     * budget for it to catch up, or behind a log its table's checkpoint has yet to drain: 10 s, as the store's wait for
+     * an open writer.
      */
-    // written by a test before it reads, read by readers and by commits over the queued budget
+    // written by a test before it reads, read by readers and by commits
     @TestOnly
     volatile long readWaitNanos = TimeUnit.SECONDS.toNanos(10L);
 
     /**
-     * True prevents the applier thread from starting another turn. A turn in progress can still drain its queue,
-     * so set this before creating the table when a test needs commits to stay queued.
+     * True prevents the applier thread from starting another turn, and the checkpointer from starting another
+     * checkpoint. A turn in progress can still drain its queue, so set this before creating the table when a test needs
+     * commits to stay queued.
      */
-    // written by a test, read by the applier thread
+    // written by a test, read by the applier and checkpointer threads
     @TestOnly
     volatile boolean applierPaused;
 
