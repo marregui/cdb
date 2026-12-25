@@ -246,11 +246,12 @@ public final class Json {
         return -1;
     }
 
-    String schemaViolation(final byte[] a, final int from, final int to) {
+    /** The first repeated name or malformed text; with {@code found}, the repeated names go there instead. */
+    String schemaViolation(final byte[] a, final int from, final int to, final JsonSchemaErrors found) {
         if (checkedNames == null) {
             checkedNames = new JsonNameScope();
         }
-        checkedNames.reset();
+        checkedNames.reset(found);
         final int end = value(a, whitespace(a, from, to), to, checkedNames);
         final String duplicate = checkedNames.violation();
         if (duplicate != null) {

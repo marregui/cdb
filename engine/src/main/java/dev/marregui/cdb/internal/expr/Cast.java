@@ -9,18 +9,17 @@ import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.json.Json;
 import dev.marregui.cdb.internal.plan.Bound;
+import dev.marregui.cdb.internal.vector.Civil;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.TextValues;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
  * Conversions between the types, with QuestDB's results: DOUBLE to LONG truncates and is NULL when NaN or out of
- * range; text to LONG reads an optional {@code -}, digits, {@code _} between groups of digits and an optional
- * trailing {@code L} or {@code l}, and anything else, a space included, is NULL; text to DOUBLE ignores characters up
- * to the space at both ends, and a number past the DOUBLE range, which would read as an infinity or as 0, is NaN;
- * text to TIMESTAMP reads the ISO subset of {@link Civil#parse}; text to BOOLEAN is true for {@code true} in any
- * case; numbers to BOOLEAN are true when nonzero and not NULL; text to UUID reads {@link Uuids#isText} and anything
- * else is NULL, and a UUID converts to nothing but text ({@link Signatures#castable}). Unlike QuestDB, which prints a
- * NULL LONG or a NaN as {@code null} or {@code NaN}, NULL stays NULL.
+ * range; text is read as {@link TextValues} says; numbers to BOOLEAN are true when nonzero and not NULL; text to UUID
+ * reads {@link Uuids#isText} and anything else is NULL, and a UUID converts to nothing but text
+ * ({@link Signatures#castable}). Unlike QuestDB, which prints a NULL LONG or a NaN as {@code null} or {@code NaN},
+ * NULL stays NULL.
  */
 public final class Cast {
 
@@ -60,8 +59,7 @@ public final class Cast {
             final Vector in = source.eval(page);
             for (int i = 0, n = page.size; i < n; i++) {
                 final String text = in.textAt(i);
-                final long value = text == null ? Vector.NULL_LONG
-                        : type == CdbType.TIMESTAMP_NS ? Civil.parseNanos(text) : Civil.parse(text);
+                final long value = text == null ? Vector.NULL_LONG : TextValues.toLong(text, type);
                 if (text != null && value == Vector.NULL_LONG) {
                     throw new CdbException("cannot read text as timestamp [text=" + text + ']', -1);
                 }
@@ -134,7 +132,7 @@ public final class Cast {
                             nanos = Timestamps.nanosExact(in.getLong(i));
                         } else if (from.isText()) {
                             final String text = in.textAt(i);
-                            nanos = text == null ? Vector.NULL_LONG : Civil.parseNanos(text);
+                            nanos = text == null ? Vector.NULL_LONG : TextValues.toLong(text, to);
                         } else {
                             nanos = asLong(in, i, false);
                         }
@@ -235,7 +233,7 @@ public final class Cast {
                 if (text == null) {
                     yield Vector.NULL_LONG;
                 }
-                yield timestamp ? Civil.parse(text) : parseLong(text);
+                yield TextValues.toLong(text, timestamp ? CdbType.TIMESTAMP : CdbType.LONG);
             }
             case UUID -> throw uuidRead(CdbType.LONG);
         };
@@ -246,7 +244,10 @@ public final class Cast {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> in.getLong(i) == Vector.NULL_LONG ? Double.NaN : in.getLong(i);
             case DOUBLE -> in.getDouble(i);
             case BOOLEAN -> in.getBoolean(i) ? 1 : 0;
-            case SYMBOL, VARCHAR, JSON -> parseDouble(in.textAt(i));
+            case SYMBOL, VARCHAR, JSON -> {
+                final String text = in.textAt(i);
+                yield text == null ? Double.NaN : TextValues.toDouble(text);
+            }
             case UUID -> throw uuidRead(CdbType.DOUBLE);
         };
     }
@@ -256,7 +257,10 @@ public final class Cast {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> in.getLong(i) != 0 && in.getLong(i) != Vector.NULL_LONG;
             case DOUBLE -> in.getDouble(i) != 0 && !Double.isNaN(in.getDouble(i));
             case BOOLEAN -> in.getBoolean(i);
-            case SYMBOL, VARCHAR, JSON -> "true".equalsIgnoreCase(in.textAt(i));
+            case SYMBOL, VARCHAR, JSON -> {
+                final String text = in.textAt(i);
+                yield text != null && TextValues.toBoolean(text);
+            }
             case UUID -> throw uuidRead(CdbType.BOOLEAN);
         };
     }
@@ -342,22 +346,21 @@ public final class Cast {
     public static boolean read(final String text, final Vector out, final int i) {
         switch (out.type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> {
-                final long value = out.type == CdbType.LONG ? parseLong(text)
-                        : out.type == CdbType.TIMESTAMP ? Civil.parse(text) : Civil.parseNanos(text);
+                final long value = TextValues.toLong(text, out.type);
                 if (value == Vector.NULL_LONG) {
                     return false;
                 }
                 out.setLong(i, value);
             }
             case DOUBLE -> {
-                final double value = parseDouble(text);
+                final double value = TextValues.toDouble(text);
                 if (Double.isNaN(value) && !"NaN".equals(text.strip())) {
                     return false;
                 }
                 out.setDouble(i, value);
             }
             case BOOLEAN -> {
-                final boolean value = "true".equalsIgnoreCase(text);
+                final boolean value = TextValues.toBoolean(text);
                 if (!value && !"false".equalsIgnoreCase(text)) {
                     return false;
                 }
@@ -373,84 +376,5 @@ public final class Cast {
             case SYMBOL, VARCHAR, JSON -> out.setText(i, text);
         }
         return true;
-    }
-
-    private static long parseLong(final String text) {
-        final int n = text.length();
-        final boolean negative = n > 0 && text.charAt(0) == '-';
-        int i = negative ? 1 : 0;
-        if (i == n) {
-            return Vector.NULL_LONG;
-        }
-        long value = 0;
-        int groupDigits = 0;
-        for (; i < n; i++) {
-            final char c = text.charAt(i);
-            if (c == '_') {
-                if (groupDigits == 0) {
-                    return Vector.NULL_LONG;
-                }
-                groupDigits = 0;
-                continue;
-            }
-            if ((c == 'L' || c == 'l') && i == n - 1) {
-                break;
-            }
-            final int digit = c - '0';
-            if (digit < 0 || digit > 9 || value > (Long.MAX_VALUE - digit) / 10) {
-                return Vector.NULL_LONG;
-            }
-            value = value * 10 + digit;
-            groupDigits++;
-        }
-        if (groupDigits == 0) {
-            return Vector.NULL_LONG;
-        }
-        return negative ? -value : value;
-    }
-
-    private static double parseDouble(final String text) {
-        if (text == null) {
-            return Double.NaN;
-        }
-        final double value;
-        try {
-            // trims characters up to the space at both ends, as QuestDB's FastDoubleParser skips them
-            value = Double.parseDouble(text);
-        } catch (final NumberFormatException _) {
-            return Double.NaN;
-        }
-        return (Double.isInfinite(value) || value == 0.0) && pastTheRange(text, value) ? Double.NaN : value;
-    }
-
-    // a numeric literal read as an infinity, or as 0 although its significand has a non-zero digit, overflowed the
-    // DOUBLE range, which QuestDB rejects; the words Infinity and NaN are not literals and keep their value
-    private static boolean pastTheRange(final String text, final double value) {
-        int i = 0;
-        while (text.charAt(i) <= ' ') {
-            i++;
-        }
-        if (text.charAt(i) == '-' || text.charAt(i) == '+') {
-            i++;
-        }
-        final char first = text.charAt(i);
-        if (first == 'I' || first == 'N') {
-            return false;
-        }
-        if (Double.isInfinite(value)) {
-            return true;
-        }
-        final boolean hex = first == '0' && i + 1 < text.length() && (text.charAt(i + 1) | 32) == 'x';
-        for (int j = hex ? i + 2 : i; j < text.length(); j++) {
-            final char c = text.charAt(j);
-            final int lower = c | 32;
-            if (lower == (hex ? 'p' : 'e')) {
-                return false;
-            }
-            if ((c >= '1' && c <= '9') || (hex && lower >= 'a' && lower <= 'f')) {
-                return true;
-            }
-        }
-        return false;
     }
 }

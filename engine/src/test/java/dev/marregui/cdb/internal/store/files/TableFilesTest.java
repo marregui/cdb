@@ -8,16 +8,18 @@ import org.junit.jupiter.api.Test;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.json.JsonPath;
 import dev.marregui.cdb.internal.store.StoreRows;
 import dev.marregui.cdb.internal.store.partition.Retention;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
+import dev.marregui.cdb.internal.store.schema.Generated;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/// The `_meta` text of [TableFiles] preserves column types, options and schemas across its four formats.
+/// The `_meta` text of [TableFiles] preserves column types, options and schemas across its formats.
 /// The `_txn` text reads with or without a checkpoint's `@` lines.
 class TableFilesTest {
 
@@ -77,9 +79,60 @@ class TableFilesTest {
     /// A format newer than this build is refused, naming the formats it reads.
     @Test
     void unknownFormatIsRefused() {
-        assertThatThrownBy(() -> TableFiles.decodeMeta(FORMAT_ONE.replace("format=1", "format=6"), "_meta"))
-                .isInstanceOf(CdbException.class)
-                .hasMessage("refuse table of unknown format [file=_meta, format=6, supported=1..5]");
+        for (final int format : List.of(0, 6, 8)) {
+            assertThatThrownBy(() -> TableFiles.decodeMeta(FORMAT_ONE.replace("format=1", "format=" + format),
+                    "_meta"))
+                    .isInstanceOf(CdbException.class)
+                    .hasMessage("refuse table of unknown format [file=_meta, format=" + format
+                            + ", supported=1..5|7]");
+        }
+    }
+
+    /// A generated column needs its own format number, comes back with its lookup beside the options of its type, and
+    /// leaves the lines of the other columns as they were.
+    @Test
+    void generatedFormatKeepsTheOtherLines() {
+        final String formatThree = "format=3\nname=t\npartitionBy=DAY\ntimestamp=0\nttl=0\ndedup=\n"
+                + "col=ts:TIMESTAMP\ncol=doc:JSON:schema="
+                + Base64.getEncoder().encodeToString("{\"type\":\"object\"}".getBytes(StandardCharsets.UTF_8)) + '\n';
+        final String path = Base64.getEncoder().encodeToString("$.a[0].b".getBytes(StandardCharsets.UTF_8));
+        final String asText = "col=s:SYMBOL:capacity=256:generated=text,doc," + path;
+        final String asJson = "col=j:JSON:generated=json,doc," + path;
+        assertCorrupt(formatThree + asText + '\n', asText);
+        assertCorrupt(formatThree + asJson + '\n', asJson);
+        final String formatSeven = formatThree.replace("format=3", "format=7") + asText + '\n' + asJson + '\n';
+        final TableDef def = TableFiles.decodeMeta(formatSeven, "_meta");
+        assertThat(def.columns().get(2).generated())
+                .isEqualTo(new Generated("doc", JsonPath.parse("$.a[0].b"), true));
+        assertThat(def.columns().get(3).generated())
+                .isEqualTo(new Generated("doc", JsonPath.parse("$.a[0].b"), false));
+        assertThat(TableFiles.encodeMeta(def)).isEqualTo(formatSeven);
+    }
+
+    /// A generated column whose line is damaged, or whose JSON column is not in the file, is refused.
+    @Test
+    void corruptGeneratedColumnsAreRefused() {
+        final String table = "format=7\nname=t\npartitionBy=DAY\ntimestamp=0\nttl=0\ndedup=\n"
+                + "col=ts:TIMESTAMP\ncol=doc:JSON\n";
+        final String path = Base64.getEncoder().encodeToString("$.b".getBytes(StandardCharsets.UTF_8));
+        for (final String line : List.of("col=v:LONG:generated=text,doc", "col=v:LONG:generated=other,doc," + path)) {
+            assertCorrupt(table + line + '\n', line);
+        }
+        final String noPath = Base64.getEncoder().encodeToString("b".getBytes(StandardCharsets.UTF_8));
+        for (final String damaged : List.of("!!!", noPath)) {
+            assertThatThrownBy(() -> TableFiles.decodeMeta(table + "col=v:LONG:generated=text,doc," + damaged + '\n',
+                    "_meta"))
+                    .isInstanceOf(CdbException.class)
+                    .hasMessage("cannot read path of generated column [file=_meta, table=t, "
+                            + "line=col=v:LONG:generated=text,doc," + damaged + ']');
+        }
+        for (final String source : List.of("ts", "gone")) {
+            assertThatThrownBy(() -> TableFiles.decodeMeta(table + "col=v:LONG:generated=text," + source + ',' + path
+                    + '\n', "_meta"))
+                    .isInstanceOf(CdbException.class)
+                    .hasMessage("cannot read generated column without its JSON column [file=_meta, column=v, source="
+                            + source + ']');
+        }
     }
 
     /// Damaged schema encoding and an invalid stored schema name the affected table and column.

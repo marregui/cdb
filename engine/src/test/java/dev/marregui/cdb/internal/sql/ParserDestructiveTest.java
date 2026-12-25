@@ -40,6 +40,28 @@ class ParserDestructiveTest {
         assertThat(errorPosition("DELETE trades")).isEqualTo(7);
     }
 
+    /// `INSERT … REPLACE WHERE` carries its condition beside the rows or the query, after the column list; a plain
+    /// INSERT carries none, and `REPLACE` without `WHERE` or without a source is refused where it breaks off.
+    @Test
+    void insertReplaceWhere() {
+        final String sql = "insert into trades (ts) replace where ts > 5 values (6)";
+        final Ast.Expr condition = new Ast.Binary(">", new Ast.Ident(List.of("ts"), sql.indexOf("ts >")),
+                new Ast.Literal(5L, at(sql, "5")), sql.indexOf("ts >"));
+        assertThat(Parser.parse(sql)).isEqualTo(new Ast.Insert("trades", List.of("ts"), condition,
+                List.of(List.of(new Ast.Literal(6L, at(sql, "6")))), null, 0));
+        assertThat(Parser.parse("INSERT INTO t REPLACE WHERE ts > 5 SELECT * FROM u"))
+                .isInstanceOfSatisfying(Ast.Insert.class, insert -> {
+                    assertThat(insert.replaced()).isInstanceOf(Ast.Binary.class);
+                    assertThat(insert.query()).isNotNull();
+                });
+        assertThat(Parser.parse("INSERT INTO t VALUES (1)"))
+                .isInstanceOfSatisfying(Ast.Insert.class, insert -> assertThat(insert.replaced()).isNull());
+        final String bare = "INSERT INTO t REPLACE VALUES (1)";
+        assertThat(errorPosition(bare)).isEqualTo(at(bare, "VALUES"));
+        final String nothing = "INSERT INTO t REPLACE WHERE ts > 5";
+        assertThat(errorPosition(nothing)).isEqualTo(nothing.length());
+    }
+
     /// `DROP PARTITION LIST` keeps the names in order; `DROP PARTITION WHERE` keeps the condition.
     @Test
     void dropPartition() {

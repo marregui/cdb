@@ -6,19 +6,23 @@ import java.util.Arrays;
 /** Reusable decoded member names for the objects open during a strict JSON scan. */
 final class JsonNameScope {
 
+    private static final String DUPLICATE_KEY = "duplicate key";
     private static final int INITIAL = 16;
     private int count;
     private int end;
     private Name[] entries = new Name[INITIAL];
+    private JsonSchemaErrors errors;
     private int[] first = new int[INITIAL];
     private int[] index = new int[INITIAL];
     private byte[] names = new byte[INITIAL];
     private int[] start = new int[INITIAL];
     private String violation;
 
-    void reset() {
+    /** With {@code found}, every repeated name goes there and the scan goes on; without, the first one ends it. */
+    void reset(final JsonSchemaErrors found) {
         count = 0;
         end = 0;
+        errors = found;
         violation = null;
     }
 
@@ -66,8 +70,14 @@ final class JsonNameScope {
             Arrays.sort(entries, from, count);
             for (int i = from + 1; i < count; i++) {
                 if (entries[i - 1].compareTo(entries[i]) == 0) {
-                    violation = duplicatePath(depth, entries[i]);
-                    return false;
+                    if (errors == null) {
+                        violation = duplicatePath(depth, entries[i]) + ": " + DUPLICATE_KEY;
+                        return false;
+                    }
+                    // a name written three times is one broken rule
+                    if (!errors.isFull() && (i == from + 1 || entries[i - 2].compareTo(entries[i]) != 0)) {
+                        errors.add(duplicatePath(depth, entries[i]), DUPLICATE_KEY);
+                    }
                 }
             }
         }
@@ -96,7 +106,7 @@ final class JsonNameScope {
                 path.append(index[d]);
             }
         }
-        return path.append('/').append(duplicate.pointerStep()).append(": duplicate key").toString();
+        return path.append('/').append(duplicate.pointerStep()).toString();
     }
 
     private final class Name implements Comparable<Name> {
@@ -110,7 +120,7 @@ final class JsonNameScope {
         }
 
         private String pointerStep() {
-            return new String(names, from, to - from, StandardCharsets.UTF_8).replace("~", "~0").replace("/", "~1");
+            return JsonSchema.pointerStep(new String(names, from, to - from, StandardCharsets.UTF_8));
         }
     }
 }

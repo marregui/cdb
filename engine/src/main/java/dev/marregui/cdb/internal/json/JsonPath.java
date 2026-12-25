@@ -65,6 +65,45 @@ public final class JsonPath {
         return new JsonPath(new byte[][]{null}, new int[]{at});
     }
 
+    /** The steps of this path, then those of {@code next}. */
+    public JsonPath then(final JsonPath next) {
+        final byte[][] allKeys = Arrays.copyOf(keys, keys.length + next.keys.length);
+        final int[] allIndexes = Arrays.copyOf(indexes, allKeys.length);
+        System.arraycopy(next.keys, 0, allKeys, keys.length, next.keys.length);
+        System.arraycopy(next.indexes, 0, allIndexes, indexes.length, next.indexes.length);
+        return new JsonPath(allKeys, allIndexes);
+    }
+
+    /** True when an index step names no element of any array: a negative index, or one past the {@code int} range. */
+    public boolean namesNothing() {
+        for (int s = 0; s < indexes.length; s++) {
+            if (isIndex(s) && indexes[s] < 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The path as text that {@link #parse} reads back to an equal path, unless it {@link #namesNothing}. */
+    public String text() {
+        final StringBuilder text = new StringBuilder("$");
+        for (int s = 0; s < indexes.length; s++) {
+            if (isIndex(s)) {
+                text.append('[').append(indexes[s]).append(']');
+                continue;
+            }
+            final String name = new String(keys[s], StandardCharsets.UTF_8);
+            if (name.isEmpty() || name.indexOf('.') >= 0 || name.indexOf('[') >= 0) {
+                text.append('[');
+                Json.appendQuoted(text, name);
+                text.append(']');
+            } else {
+                text.append('.').append(name);
+            }
+        }
+        return text.toString();
+    }
+
     @Override
     public boolean equals(final Object other) {
         return other instanceof JsonPath path && Arrays.deepEquals(keys, path.keys)

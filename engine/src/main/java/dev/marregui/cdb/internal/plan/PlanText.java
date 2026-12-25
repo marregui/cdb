@@ -94,7 +94,7 @@ public final class PlanText {
                            final boolean nanos) -> {
                 sink.append("Scan ").append(table).append(' ').append(Arrays.toString(columns));
                 sink.append(' ');
-                range(sink, from, to, nanos);
+                range(sink, from, to == Long.MAX_VALUE ? null : Long.valueOf(to), nanos);
                 terms(sink, terms);
                 if (newestFirst) {
                     sink.append(" newest first");
@@ -207,8 +207,7 @@ public final class PlanText {
             case Plan.CreateTable(final TableDef def, final boolean ifNotExists) -> {
                 sink.append("CreateTable ").append(def.name()).append(ifNotExists ? " if not exists" : "").append(" (");
                 for (int i = 0; i < def.columns().size(); i++) {
-                    final ColumnDef c = def.columns().get(i);
-                    sink.append(i > 0 ? ", " : "").append(c.name()).append(':').append(c.type());
+                    column(sink.append(i > 0 ? ", " : ""), def.columns().get(i));
                 }
                 sink.append(") timestamp=").append(def.timestampIndex()).append(" partition=")
                         .append(def.partitionBy()).append(" dedup=").append(def.dedupKeys())
@@ -234,8 +233,17 @@ public final class PlanText {
                     subqueries(sink, where, depth + 1, notes);
                 }
             }
-            case Plan.Insert(final String table, final int[] columns, final List<Plan> sources) -> {
+            case Plan.Insert(final String table, final int[] columns, final Plan.TimeRanges replaced,
+                             final List<Plan> sources) -> {
                 sink.append("Insert ").append(table).append(' ').append(Arrays.toString(columns));
+                if (replaced != null) {
+                    sink.append(" replacing");
+                    for (int i = 0; i < replaced.from().length; i++) {
+                        sink.append(i > 0 ? ", " : " ");
+                        final long to = replaced.to()[i];
+                        range(sink, replaced.from()[i], to == Long.MAX_VALUE ? null : to + 1, replaced.nanos());
+                    }
+                }
                 end(sink, plan, notes);
                 for (final Plan source : sources) {
                     put(sink, source, depth + 1, notes);
@@ -244,8 +252,7 @@ public final class PlanText {
             case Plan.AddColumns(final String table, final List<ColumnDef> columns) -> {
                 sink.append("AddColumns ").append(table).append(" (");
                 for (int i = 0; i < columns.size(); i++) {
-                    final ColumnDef c = columns.get(i);
-                    sink.append(i > 0 ? ", " : "").append(c.name()).append(':').append(c.type());
+                    column(sink.append(i > 0 ? ", " : ""), columns.get(i));
                 }
                 sink.append(')');
                 end(sink, plan, notes);
@@ -296,7 +303,7 @@ public final class PlanText {
                 }).append(table);
                 for (int i = 0; i < fromMicros.length; i++) {
                     sink.append(i > 0 ? ", " : " ");
-                    range(sink, fromMicros[i], toMicros[i], false);
+                    range(sink, fromMicros[i], toMicros[i] == Long.MAX_VALUE ? null : Long.valueOf(toMicros[i]), false);
                 }
                 end(sink, plan, notes);
             }
@@ -316,6 +323,13 @@ public final class PlanText {
                 end(sink, plan, notes);
                 put(sink, inner, depth + 1, notes);
             }
+        }
+    }
+
+    private static void column(final StringBuilder sink, final ColumnDef column) {
+        sink.append(column.name()).append(':').append(column.type());
+        if (column.generated() != null) {
+            sink.append(' ').append(column.generated().clause(column.generated().source()));
         }
     }
 
@@ -341,10 +355,10 @@ public final class PlanText {
         }
     }
 
-    /** {@code [from, to)} as instants, the open bounds {@code -inf} and {@code +inf}. */
-    private static void range(final StringBuilder sink, final long from, final long to, final boolean nanos) {
+    /** {@code [from, to)} as instants, the open bounds {@code -inf} and, for {@code to} null, {@code +inf}. */
+    private static void range(final StringBuilder sink, final long from, final Long to, final boolean nanos) {
         sink.append('[').append(from == Long.MIN_VALUE ? "-inf" : instant(from, nanos)).append(", ");
-        sink.append(to == Long.MAX_VALUE ? "+inf" : instant(to, nanos)).append(')');
+        sink.append(to == null ? "+inf" : instant(to, nanos)).append(')');
     }
 
     private static void child(
@@ -461,7 +475,8 @@ public final class PlanText {
                 Math.floorMod(micros, MICROS_PER_SECOND) * 1_000L).toString();
     }
 
-    private static String instant(final long timestamp, final boolean nanos) {
+    /** {@code timestamp}, in nanoseconds when {@code nanos} and else in microseconds, as an ISO instant. */
+    public static String instant(final long timestamp, final boolean nanos) {
         return nanos ? NANO_INSTANT.format(Instant.ofEpochSecond(Math.floorDiv(timestamp, NANOS_PER_SECOND),
                 Math.floorMod(timestamp, NANOS_PER_SECOND))) : instant(timestamp);
     }

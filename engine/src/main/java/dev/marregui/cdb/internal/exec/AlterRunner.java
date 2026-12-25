@@ -3,10 +3,14 @@ package dev.marregui.cdb.internal.exec;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.store.Store;
+import dev.marregui.cdb.internal.store.TableReader;
 import dev.marregui.cdb.internal.store.TableWriter;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 
-/** ALTER TABLE: one transaction through the table's writer; rows written before an added column read it as NULL. */
+/**
+ * ALTER TABLE: one transaction through the table's writer. Rows written before an added column read it as NULL, but a
+ * generated column is computed for them in the same transaction, by the rewrite of an UPDATE.
+ */
 final class AlterRunner {
 
     private AlterRunner() {
@@ -18,8 +22,19 @@ final class AlterRunner {
             return 0;
         }
         try (TableWriter writer = store.writer(add.table(), UpdateRunner.WAIT_MILLIS)) {
+            final int before = writer.def().columns().size();
+            boolean generated = false;
             for (final ColumnDef column : add.columns()) {
                 writer.addColumn(column);
+                // one that reads a column added here is NULL in the rows already there, as that column is
+                generated |= column.generated() != null
+                        && writer.def().columnIndex(column.generated().source()) < before;
+            }
+            if (generated) {
+                final TableReader reader = store.freshReader(add.table());
+                if (UpdateRunner.fillGenerated(reader, writer)) {
+                    return 0;
+                }
             }
             UpdateRunner.commitCheckpoint(writer);
         }
