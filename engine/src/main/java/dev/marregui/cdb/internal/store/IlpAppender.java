@@ -504,6 +504,10 @@ final class IlpAppender implements CdbAppender {
         if (c < 0) {
             return writer.addColumn(new ColumnDef(names[f], types[f]));
         }
+        if (writer.def().columns().get(c).generated() != null) {
+            throw new CdbException("refuse field of a generated column [table=" + writer.def().name() + ", column="
+                    + names[f] + ']', -1);
+        }
         final CdbType column = writer.def().columns().get(c).type();
         final CdbType field = types[f];
         // QuestDB's LineWalAppender casts an integer into TIMESTAMP as its microseconds and a boolean into LONG or

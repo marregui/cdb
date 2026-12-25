@@ -85,6 +85,40 @@ class RowBlockTest {
         }
     }
 
+    /// A copy of some columns outlives its source and holds only their bytes, in an arena the shared ones do not count;
+    /// a column left out throws when touched.
+    @Test
+    void aCopyHoldsOnlyItsColumns() {
+        final long before = RowBlock.liveBytes();
+        final long shared = BlockArenas.shared().openArenas();
+        final RowBlock copy;
+        try (RowBlock block = new RowBlock("t", COLUMNS, 4)) {
+            block.setText(S, 0, "kept");
+            block.setText(S, 1, null);
+            block.setLong(N, 0, 7L);
+            block.setLong(N, 1, 8L);
+            block.setText(V, 0, "x".repeat(100_000));
+            block.size = 2;
+            copy = block.copyOf(new int[]{N, S});
+        }
+        try (copy) {
+            assertThat(copy.size).isEqualTo(2);
+            assertThat(copy.getLong(N, 1)).isEqualTo(8L);
+            assertThat(copy.textAt(S, 0)).isEqualTo("kept");
+            assertThat(copy.textAt(S, 1)).isNull();
+            assertThat(copy.bytes()).isLessThan(100L);
+            assertThat(RowBlock.liveBytes()).isEqualTo(before + copy.bytes());
+            assertThatThrownBy(() -> copy.textAt(V, 0)).isInstanceOfAny(IllegalStateException.class,
+                    IndexOutOfBoundsException.class);
+            assertThatThrownBy(() -> copy.getLong(TS, 1)).isInstanceOfAny(IllegalStateException.class,
+                    IndexOutOfBoundsException.class);
+            BlockArenas.shared().sweep();
+            assertThat(BlockArenas.shared().openArenas()).isLessThanOrEqualTo(shared + 1L);
+        }
+        assertThat(RowBlock.liveBytes()).isEqualTo(before);
+        assertThat(BlockArenas.lone().openArenas()).isZero();
+    }
+
     /// Text past the first segment grows it by doubling: ten thousand values of growing length all read back, and the
     /// block's byte count grows with them.
     @Test

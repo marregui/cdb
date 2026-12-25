@@ -48,6 +48,8 @@ public final class BlockArenas {
     private static final long MAX_ALIGNMENT = Long.BYTES;
     private static final BlockArenas SHARED =
             new BlockArenas(ROTATE_NANOS, ROTATE_BYTES, CHUNK_BYTES, System::nanoTime);
+    // an epoch ends at the next join and its segments are allocated alone, none being cut from a chunk
+    private static final BlockArenas LONE = new BlockArenas(0L, ROTATE_BYTES, MAX_ALIGNMENT, System::nanoTime);
 
     private final LongSupplier clock;
     // guards current, open and every epoch's blocks and retired
@@ -75,6 +77,14 @@ public final class BlockArenas {
     /** The process's row blocks' arenas. */
     public static BlockArenas shared() {
         return SHARED;
+    }
+
+    /**
+     * Arenas of one block each, for the few blocks a statement keeps until its commit: in a shared epoch, each would
+     * keep the memory of every block that was there with it.
+     */
+    static BlockArenas lone() {
+        return LONE;
     }
 
     /** Joins the current epoch, first ending it when too old or too full; the block leaves with {@link #leave}. */

@@ -51,6 +51,8 @@ final class SqlEngines implements AutoCloseable {
         try (final Statement statement = reference.createStatement()) {
             // the tables are small: one thread answers sooner than several that start and stop
             statement.execute("SET threads = 1");
+            // DuckDB 2.0.1.0 sums a group of one row wrongly with it: sum(x) of -814628 grouped by a text is -36
+            statement.execute("SET disabled_optimizers = 'compressed_materialization'");
             return new SqlEngines(Cdb.open(root, new CdbOptions(LOG_FORCE_MILLIS)), reference);
         } catch (final SQLException | RuntimeException e) {
             try {

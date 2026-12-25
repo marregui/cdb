@@ -78,6 +78,8 @@ final class DefaultWriter implements TableWriter {
     private long replayTxn;
     private TableDef def;
     private TableDef committedDef;
+    // the generated columns of the definition the last row ended under
+    private GeneratedColumns generated;
     private RowBlock pending;
     private int capacity;
     private boolean truncated;
@@ -109,6 +111,7 @@ final class DefaultWriter implements TableWriter {
         this.detachedStarts = partitionStarts(snapshot.detached());
         this.committedDef = snapshot.def();
         this.def = committedDef;
+        this.generated = new GeneratedColumns(def);
         this.pending = new RowBlock(def.name(), def.columns(), INITIAL_ROWS);
         this.capacity = INITIAL_ROWS;
     }
@@ -146,6 +149,9 @@ final class DefaultWriter implements TableWriter {
             throw new CdbException("refuse duplicate column [table=" + def.name() + ", column=" + column.name() + ']',
                     -1);
         }
+        if (column.generated() != null && !replay) {
+            checkGenerated(column);
+        }
         def = def.withColumn(column);
         replacePending(capacity);
         final int c = def.columns().size() - 1;
@@ -160,6 +166,24 @@ final class DefaultWriter implements TableWriter {
         return c;
     }
 
+    // the rows already there are the caller's to fill, by the rewrite of an UPDATE, so its refusal applies here too
+    private void checkGenerated(final ColumnDef column) {
+        final String source = column.generated().source();
+        final int c = def.columnIndex(source);
+        if (c < 0 || def.columns().get(c).type() != CdbType.JSON || def.columns().get(c).generated() != null) {
+            throw new CdbException("refuse generated column that does not read a JSON column of its table [table="
+                    + def.name() + ", column=" + column.name() + ", source=" + source + ']', -1);
+        }
+        if (detachedStarts.length > 0) {
+            throw new CdbException("cannot add generated column with detached partitions [table=" + def.name()
+                    + ", column=" + column.name() + ']', -1);
+        }
+        if (pending.size > 0 || inRow) {
+            throw new CdbException("cannot add generated column with rows pending [table=" + def.name() + ", column="
+                    + column.name() + ']', -1);
+        }
+    }
+
     @Override
     public void setTtl(final long ttlMicrosOrMonths) {
         checkOpen();
@@ -168,8 +192,8 @@ final class DefaultWriter implements TableWriter {
 
     /**
      * Refused with rows pending, after another column change in the transaction, for the designated timestamp, a dedup
-     * key or the last column. The commit writes no rows: each partition gets a version of the kept columns' files,
-     * shared, unless the caller truncates and appends every row again.
+     * key, a column a generated one reads or the last column. The commit writes no rows: each partition gets a version
+     * of the kept columns' files, shared, unless the caller truncates and appends every row again.
      */
     @Override
     public void dropColumn(final String name) {
@@ -184,6 +208,11 @@ final class DefaultWriter implements TableWriter {
                 throw new CdbException("cannot drop a dedup key [table=" + def.name() + ", column=" + column + ']',
                         -1);
             }
+        }
+        final ColumnDef reader = def.generatedFrom(c);
+        if (reader != null) {
+            throw new CdbException("cannot drop a column a generated column reads [table=" + def.name() + ", column="
+                    + column + ", generated=" + reader.name() + ']', -1);
         }
         if (def.columns().size() == 1) {
             throw new CdbException("cannot drop the last column [table=" + def.name() + ", column=" + column + ']',
@@ -224,6 +253,10 @@ final class DefaultWriter implements TableWriter {
         if (column.type() != CdbType.JSON) {
             throw new CdbException("cannot change schema of a column other than JSON [table=" + def.name()
                     + ", column=" + name + ']', -1);
+        }
+        if (column.generated() != null) {
+            throw new CdbException("cannot change schema of a generated column [table=" + def.name() + ", column="
+                    + name + ']', -1);
         }
         final ColumnDef next = column.withSchema(schema, pending);
         if (!column.equals(next)) {
@@ -314,6 +347,7 @@ final class DefaultWriter implements TableWriter {
 
     // a refused text drops the row whole, as a refused JSON does
     private void putUuidText(final int column, final String text) {
+        check(column, CdbType.UUID, CdbType.UUID);
         final boolean isNull = text == null;
         if (!isNull && !Uuids.isText(text)) {
             inRow = false;
@@ -440,6 +474,13 @@ final class DefaultWriter implements TableWriter {
         if (!inRow) {
             throw new CdbException("refuse end of row not started [table=" + def.name() + ']', -1);
         }
+        // a logged row holds its generated values, and the log is what the table must equal
+        if (!replay) {
+            if (generated.def() != def) {
+                generated = new GeneratedColumns(def);
+            }
+            generated.fill(pending, pending.size);
+        }
         pending.size++;
         inRow = false;
     }
@@ -550,7 +591,8 @@ final class DefaultWriter implements TableWriter {
             throw new CdbException("refuse column replacement inside a row, a replay or without a designated timestamp"
                     + " [table=" + def.name() + ']', -1);
         }
-        if (truncated || dropCount > 0 || sources != null || def != committedDef) {
+        // columns only added keep the committed ones in their places, so the rest of the partition's files still fit
+        if (truncated || dropCount > 0 || sources != null) {
             throw new CdbException("refuse column replacement with another change pending [table=" + def.name()
                     + ']', -1);
         }
@@ -587,16 +629,24 @@ final class DefaultWriter implements TableWriter {
                         + " unknown column [table=" + def.name() + ", column=" + c + ']', -1);
             }
         }
-        // the new block first: a failed allocation leaves pending as it was, owned once
+        // only what the commit writes stays in memory for every partition of the statement: the other columns, whole
+        // documents among them, go with the block; a failed allocation leaves pending as it was, owned once
         final RowBlock fresh = new RowBlock(def.name(), def.columns(), INITIAL_ROWS);
+        RowBlock kept = null;
         try {
-            replacements.add(new Replacement(lowerBound, columns.clone(), pending));
+            kept = pending.copyOf(written(columns, old.fileColumns, def.columns().size()));
+            replacements.add(new Replacement(lowerBound, columns.clone(), kept));
         } catch (final Throwable t) {
             fresh.close();
+            if (kept != null) {
+                kept.close();
+            }
             throw t;
         }
+        final RowBlock rows = pending;
         pending = fresh;
         capacity = INITIAL_ROWS;
+        rows.close();
     }
 
     // true when the partition starting at lowerBound lies wholly in one of the ranges dropped since the last commit
@@ -2239,6 +2289,10 @@ final class DefaultWriter implements TableWriter {
         if (column < 0 || column >= pending.types.length) {
             throw new CdbException("refuse unknown column index [table=" + def.name() + ", column=" + column + ']', -1);
         }
+        if (!replay && def.columns().get(column).generated() != null) {
+            throw new CdbException("refuse value for generated column [table=" + def.name() + ", column="
+                    + def.columns().get(column).name() + ']', -1);
+        }
         // a JSON column takes text as a VARCHAR column does; putText checks the text
         final CdbType type = pending.types[column] == CdbType.JSON ? CdbType.VARCHAR : pending.types[column];
         if (type != a && type != b && !(type == CdbType.TIMESTAMP_NS && b == CdbType.TIMESTAMP)) {
@@ -2281,13 +2335,7 @@ final class DefaultWriter implements TableWriter {
 
     private static void fillNull(final RowBlock block, final int c, final int from, final int to) {
         for (int r = from; r < to; r++) {
-            switch (block.types[c]) {
-                case LONG, TIMESTAMP, TIMESTAMP_NS -> block.setLong(c, r, Long.MIN_VALUE);
-                case UUID -> block.setUuid(c, r, Uuids.NULL_HALF, Uuids.NULL_HALF);
-                case DOUBLE -> block.setDouble(c, r, Double.NaN);
-                case BOOLEAN -> block.setBoolean(c, r, false);
-                case SYMBOL, VARCHAR, JSON -> block.setText(c, r, null);
-            }
+            block.setNull(c, r);
         }
     }
 }

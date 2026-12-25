@@ -742,6 +742,13 @@ QuestDB differs in four ways. The last two are as read from its source.
 | Text beside a `UUID` in `CASE` and `coalesce` | reads it as a `UUID` | wants `'…'::UUID` |
 | A comparison with text that is no `UUID` | answers "not equal" | fails the statement and names the text |
 
+#### Generated columns
+
+`device SYMBOL GENERATED ALWAYS AS (doc ->> 'device') STORED` declares a column whose value cdb reads from a JSON
+column of the same row when the row is written. You never write it yourself.
+[Keep a value of a document in its own column](json.md#3-keep-a-value-of-a-document-in-its-own-column) has an example,
+the rules and what it saves.
+
 The clauses after the columns:
 
 | Clause | What it does |
@@ -795,6 +802,7 @@ each time rows are written. A newest row in the future does not hurry it: cdb th
 |---|---|
 | `ALTER TABLE weather ADD COLUMN wind DOUBLE` | a new column; old rows read `NULL` (`false` for `BOOLEAN`) |
 | `ALTER TABLE weather ADD humidity LONG, station SYMBOL` | several columns; `COLUMN` is optional |
+| `ALTER TABLE machine_events ADD COLUMN site SYMBOL GENERATED ALWAYS AS (doc ->> 'site') STORED` | a [generated column](json.md#3-keep-a-value-of-a-document-in-its-own-column), computed for the old rows too |
 | `ALTER TABLE weather RENAME COLUMN wind TO gust` | a new name |
 | `ALTER TABLE weather DROP COLUMN gust` | the column and its data go |
 | `ALTER TABLE weather DROP PARTITION LIST '2026-06-01'` | whole partitions go, by name |
@@ -809,7 +817,8 @@ each time rows are written. A newest row in the future does not hurry it: cdb th
 What each statement answers is in [section 14.1](#141-statements).
 
 `ADD COLUMN IF NOT EXISTS`, `DROP COLUMN IF EXISTS` and `DROP TABLE IF EXISTS` turn the error into a no-op. The
-designated timestamp can be neither renamed nor dropped. A `DEDUP` key and a table's last column cannot be dropped; a `DEDUP` key can be renamed.
+designated timestamp can be neither renamed nor dropped. A `DEDUP` key, a JSON column that a generated column reads and
+a table's last column cannot be dropped; the first two can be renamed.
 `DROP PARTITION WHERE` takes a test on the designated timestamp only.
 
 `DETACH`, `ATTACH` and `DROP DETACHED` apply to partitioned tables; a table with `PARTITION BY NONE` refuses them.
@@ -827,7 +836,7 @@ cdb has no `CREATE TABLE … AS SELECT`. Create the table, then fill it with `IN
 
 After `ALTER TABLE table ALTER COLUMN column` use one of `SET SCHEMA ({…}) [FOR NEW WRITES]`,
 `VALIDATE SCHEMA` or `DROP SCHEMA`. `ADD COLUMN` accepts `JSON SCHEMA ({…})`.
-See [the JSON schema lifecycle](json.md#4-change-a-schema-on-an-existing-column) for when each form applies.
+See [the JSON schema lifecycle](json.md#5-change-a-schema-on-an-existing-column) for when each form applies.
 
 Why these statements have this shape:
 [destructive SQL, EXPLAIN and access](adr/0012-cdb-destructive-sql-explain-and-access.md) and
@@ -854,7 +863,7 @@ The copy answers 12, the rows written. Run the statements below in this order to
 | `DELETE FROM lab WHERE city = 'Lima'` | removes the rows that pass | 3 |
 
 Every statement answers the number of rows it wrote, changed or removed. An `INSERT` without a column list takes
-one value per column, in the table's order.
+one value per column, in the table's order, a generated column left out.
 
 The rules that save you from surprises:
 
@@ -1182,7 +1191,8 @@ create_table   ::= "CREATE" "TABLE" [ "IF" "NOT" "EXISTS" ] name "(" create_colu
                    [ "TIMESTAMP" "(" name ")" ] [ "PARTITION" "BY" word ] [ "TTL" number word ]
                    [ "BYPASS" "WAL" | "WAL" ] [ "DEDUP" "UPSERT" "KEYS" "(" name { "," name } ")" ]
 create_column  ::= column_spec [ "DESIGNATED" [ "PARTITION" "BY" word ] ]  -- TIMESTAMP or TIMESTAMP_NS
-column_spec    ::= name type [ symbol_options | json_schema [ "FOR" "NEW" "WRITES" ] ]
+column_spec    ::= name type ( [ symbol_options ] [ generated ] | json_schema [ "FOR" "NEW" "WRITES" ] )
+generated      ::= "GENERATED" "ALWAYS" "AS" "(" expr ")" "STORED"   -- one lookup in a JSON column
 symbol_options ::= [ "CAPACITY" integer ] [ "CACHE" | "NOCACHE" ] [ "INDEX" [ "CAPACITY" integer ] ]
                                                    -- only for SYMBOL
 json_schema    ::= "SCHEMA" "(" json_object ")"   -- only for JSON, raw object text

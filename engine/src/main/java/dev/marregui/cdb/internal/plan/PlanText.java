@@ -207,8 +207,7 @@ public final class PlanText {
             case Plan.CreateTable(final TableDef def, final boolean ifNotExists) -> {
                 sink.append("CreateTable ").append(def.name()).append(ifNotExists ? " if not exists" : "").append(" (");
                 for (int i = 0; i < def.columns().size(); i++) {
-                    final ColumnDef c = def.columns().get(i);
-                    sink.append(i > 0 ? ", " : "").append(c.name()).append(':').append(c.type());
+                    column(sink.append(i > 0 ? ", " : ""), def.columns().get(i));
                 }
                 sink.append(") timestamp=").append(def.timestampIndex()).append(" partition=")
                         .append(def.partitionBy()).append(" dedup=").append(def.dedupKeys())
@@ -244,8 +243,7 @@ public final class PlanText {
             case Plan.AddColumns(final String table, final List<ColumnDef> columns) -> {
                 sink.append("AddColumns ").append(table).append(" (");
                 for (int i = 0; i < columns.size(); i++) {
-                    final ColumnDef c = columns.get(i);
-                    sink.append(i > 0 ? ", " : "").append(c.name()).append(':').append(c.type());
+                    column(sink.append(i > 0 ? ", " : ""), columns.get(i));
                 }
                 sink.append(')');
                 end(sink, plan, notes);
@@ -316,6 +314,13 @@ public final class PlanText {
                 end(sink, plan, notes);
                 put(sink, inner, depth + 1, notes);
             }
+        }
+    }
+
+    private static void column(final StringBuilder sink, final ColumnDef column) {
+        sink.append(column.name()).append(':').append(column.type());
+        if (column.generated() != null) {
+            sink.append(' ').append(column.generated().clause(column.generated().source()));
         }
     }
 
