@@ -123,6 +123,7 @@ class VersionLazyMapTest {
         final Version version = open(mappings);
         try {
             final List<Vector> expected = readAll(version, ROWS);
+            final long mapped = mappings.count();
             final CyclicBarrier start = new CyclicBarrier(READERS + 1);
             final CyclicBarrier halfway = new CyclicBarrier(READERS + 1);
             final CyclicBarrier resume = new CyclicBarrier(READERS + 1);
@@ -205,7 +206,7 @@ class VersionLazyMapTest {
             assertThat(failure.get()).isNull();
             assertThat(wrong.get()).isZero();
             assertThat(reads.get()).isEqualTo(READERS * 3_000);
-            assertThat(mappings.count()).isBetween(0L, 8L);
+            assertThat(mappings.count()).isBetween(0L, mapped);
         } finally {
             version.unmap();
         }
