@@ -109,43 +109,43 @@ One run of 30 minutes, seed 20261224, every check passed:
 | budgets | heap 1 GiB, storage limit 512 MiB, three query threads |
 | load | 563 rows a second in 30 requests a second, all of them reached, and 4 reports a second |
 | table size | 1.66 million rows, held steady by the TTL |
-| other work on the machine | the client itself, and other programs: a load average of 2 to 5 |
+| other work on the machine | the client itself, and other programs: a load average of 5 to 10 |
 
 Milliseconds from the moment a request was due to its whole answer:
 
 | Request | Count | p50 | p99 | Maximum |
 |---|---|---|---|---|
-| write to `tool_calls` | 28,800 | 8 | 15 | 1,130 |
-| write to `turns` | 14,400 | 10 | 14 | 1,144 |
-| write to `agent_runs` | 2,880 | 8 | 13 | 1,181 |
-| write to `readings` | 7,020 | 10 | 17 | 406 |
-| late readings, 1,000 rows a request | 24 | 11 | 20 | 20 |
-| report: the last hour of calls | 900 | 15 | 29 | 1,299 |
-| report: tokens per day | 900 | 19 | 37 | 695 |
-| report: the newest call of each host | 900 | 16 | 28 | 561 |
-| report: percentiles by tool, 6 hours | 900 | 18 | 35 | 123 |
-| report: failures by exit code, from the `JSON`, 24 hours | 900 | 9 | 21 | 375 |
-| report: failed calls with the machine's load, `ASOF JOIN`, 6 hours | 900 | 83 | 120 | 244 |
-| report over the wire: load by gateway, the last hour | 900 | 4 | 8 | 396 |
-| report over the wire: the newest reading of each machine | 900 | 21 | 36 | 70 |
-| the heavy report: percentiles of every reading by machine | 60 | 25 | 77 | 77 |
+| write to `tool_calls` | 28,800 | 8 | 15 | 1,305 |
+| write to `turns` | 14,400 | 10 | 15 | 1,346 |
+| write to `agent_runs` | 2,880 | 8 | 13 | 1,113 |
+| write to `readings` | 7,020 | 9 | 18 | 295 |
+| late readings, 1,000 rows a request | 24 | 10 | 21 | 21 |
+| report: the last hour of calls | 900 | 13 | 31 | 1,102 |
+| report: tokens per day | 900 | 15 | 33 | 1,203 |
+| report: the newest call of each host | 900 | 13 | 25 | 673 |
+| report: percentiles by tool, 6 hours | 900 | 15 | 31 | 303 |
+| report: failures by exit code, from the `JSON`, 24 hours | 900 | 7 | 21 | 256 |
+| report: failed calls with the machine's load, `ASOF JOIN`, 6 hours | 900 | 70 | 110 | 289 |
+| report over the wire: load by gateway, the last hour | 900 | 4 | 7 | 605 |
+| report over the wire: the newest reading of each machine | 900 | 18 | 34 | 71 |
+| the heavy report: percentiles of every reading by machine | 60 | 18 | 71 | 71 |
 
 A write is answered when its rows are forced to the disk, so its time depends on the disk more than on the rows. A
 request that comes due while the server is down is sent again until it is back, so the restart shows in the maxima.
 
 | What | Peak or time |
 |---|---|
-| resident memory of the server | 1,147 MiB |
-| heap still in use after a collection | 306 MiB |
-| data folder | 131 MiB, of which up to 31 MiB temporary: the log not yet applied, and old partition versions |
+| resident memory of the server | 1,136 MiB |
+| heap still in use after a collection | 309 MiB |
+| data folder | 136 MiB, of which up to 38 MiB temporary: the log not yet applied, and old partition versions |
 | writes waiting to be applied | 1.0 s |
-| `BACKUP TO`, under load | 2.6 s for 100 MiB |
-| from starting the killed server to `/ready` | 0.7 s |
-| attempts that failed because of the kill, a request sent again counted each time | 105 |
+| `BACKUP TO`, under load | 2.7 s for 100 MiB |
+| from starting the killed server to `/ready` | 0.8 s |
+| attempts that failed because of the kill, a request sent again counted each time | 113 |
 | late rows, and rows sent twice and kept once | 18,000 and 6,000 |
 | documents refused by their schema, each on purpose | 180 |
-| median of a kind of write, last quarter of the run against the second | 1.05 to 1.15 times |
-| median of a kind of report, last quarter against the second | 1.25 to 1.48 times; the heavy one 22 ms and 42 ms |
+| median of a kind of write, last quarter of the run against the second | 1.00 to 1.06 times |
+| median of a kind of report, last quarter against the second | 1.07 to 1.30 times; the heavy one 28 ms after 15 ms |
 
 Memory, the data folder and the waiting writes are sampled, every second or every five, so a shorter peak can be missed.
 The second quarter and the last are measured on two processes, as the server was killed and started again between them.
@@ -158,12 +158,12 @@ Start from your own rates and scale one figure at a time.
   with a JSON document. At the rate above, 30 days are 1.46 billion rows, or 93 GB. Add the largest partition you
   rewrite, for late rows, and the room for a backup if it goes to the same disk. Set `--storage-limit` below the disk's
   size ([cdb §7.6](cdb.md#76-disk-space)).
-- **Memory.** This load keeps 306 MiB of its 1 GiB heap in use. Resident memory was 1.1 GiB here, and up to 1.5 GiB in
+- **Memory.** This load keeps 309 MiB of its 1 GiB heap in use. Resident memory was 1.1 GiB here, and up to 1.5 GiB in
   runs of two minutes: the heap, and beside it the column files the queries map. Give a container twice the heap.
   Reports that group by many distinct values hold their groups in the heap, and need more of it.
-- **Writes.** The cost is per commit more than per row. A gateway that sends 100 rows in one request waited 10 ms, a
-  host that sends 4 rows waited the same. When writes are slow, send larger batches before you buy a larger machine.
-- **Reports.** A report costs what it reads. The heavy report reads two days, 1.2 million rows, in 25 ms on three
+- **Writes.** The cost is per commit more than per row. A gateway that sends 100 rows in one request waited 9 ms, a
+  host that sends 4 rows waited 10 ms. When writes are slow, send larger batches before you buy a larger machine.
+- **Reports.** A report costs what it reads. The heavy report reads two days, 1.2 million rows, in 18 ms on three
   threads and the caller's. A `WHERE` on the time column keeps a dashboard's reports to the partitions they need
   ([cdb §5.4](cdb.md#54-what-a-query-touches)).
 - **A disk that cannot keep up.** A read waits up to 10 s for the writes answered before it to be applied, then fails
