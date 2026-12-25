@@ -1271,10 +1271,20 @@ longer counts as the first, as its client may be slow and the others would be re
 while it waits for more memory itself, so of several such streams one goes on.
 
 The first 1 MiB of each query is free of the budget, so a small query runs however much the others hold. Rows that a
-query only reads or passes on are not counted, except those a stream of `/arrow` holds for its client. With texts of
-ten thousand characters and more, each thread needs tens of megabytes for a moment: give Java a larger heap, or lower
-`--query-threads`. To make a query keep less, read a shorter time range, select fewer columns, or add a `LIMIT` to an
-`ORDER BY`: cdb then keeps only the rows it will answer.
+query only reads or passes on are not counted, except those a stream of `/arrow` holds for its client. They move in
+pages of at most 1,024 rows, and a page takes no further row once it holds 960 KiB of text, so each thread needs a few
+megabytes for them however many long texts the query reads. Three cases take more:
+
+- a single text of many megabytes;
+- a window function that brings a text from another row, as `lag(s)` does: it adds up to 1,024 texts to a page that
+  its own texts already filled;
+- an expression that writes a long text of its own for each element of a document, as `d.doc || e.value` over
+  `json_each(d.doc) e` does. It writes up to 1,024 of them at once, so a document of 1 MB takes 1 GB. The document
+  itself, or a function of it alone, is held once for all its elements in a page, and the first document of a page
+  does not count to its 960 KiB.
+
+For those give Java a larger heap, or lower `--query-threads`. To make a query keep less, read a shorter time range,
+select fewer columns, or add a `LIMIT` to an `ORDER BY`: cdb then keeps only the rows it will answer.
 
 The budget covers the rows an `INSERT` keeps until its commit, with `REPLACE WHERE` also the rows that stay in the
 partitions its range cuts, and the row group a `read_parquet` is reading. It does

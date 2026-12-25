@@ -7,9 +7,11 @@ import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
- * Copies rows from input pages into output pages of {@link Page#CAPACITY} rows, in the order they are added. A page
- * {@link #full()} or {@link #flush()} hands out is never written again, unless it is given back ({@link #giveBack}).
- * An operator copies until a page fills, hands it out, and resumes where it stopped on its next call.
+ * Copies rows from input pages into output pages, each filled until it {@link Page#isFull}, in the order they are
+ * added. The bytes a page takes are those of the copies: a value that shares the bytes of the one copied before it from
+ * the same input page shares them here too, whatever rows between them were left out. A page {@link #full()} or
+ * {@link #flush()} hands out is never written again, unless it is given back ({@link #giveBack}). An operator copies
+ * until a page fills, hands it out, and resumes where it stopped on its next call.
  */
 final class RowsPacker {
 
@@ -17,6 +19,12 @@ final class RowsPacker {
     private Page current;
     // a page handed out on loan, refilled as the next current page
     private Page returned;
+    // the input page append copies from, and its row the current page's last one is a copy of; -1 when it is of none
+    private Page source;
+    private int last = -1;
+    // whether every row of the input page fits by its texts, in the current page and in a new one after it: only the
+    // number of rows fills a page then, and a filter that keeps many short runs of rows asks nothing more for each
+    private boolean roomy;
 
     RowsPacker(final List<Field> fields) {
         this.fields = fields;
@@ -27,25 +35,46 @@ final class RowsPacker {
         return current == null || current.size == 0;
     }
 
-    /** True when the current page has no room left; {@link #full()} then hands it out. */
+    /** True when the current page takes no further row; {@link #full()} then hands it out. */
     boolean isFull() {
-        return current != null && current.size == Page.CAPACITY;
+        return current != null && current.isFull();
     }
 
     /**
-     * Copies up to {@code n} rows of {@code source} from {@code from}, as many as the current page has room for;
-     * returns how many it copied, at least 1 for {@code n > 0}.
+     * Makes {@code page} the input page {@link #append} copies from. To be called for every input page, one borrowed
+     * again included, as its rows are others then. Its rows share no text with those copied before, so the current page
+     * may be full now: true when it is, to be handed out by {@link #full()} before a row is appended.
      */
-    int append(final Page source, final int from, final int n) {
+    boolean read(final Page page) {
+        source = page;
+        last = -1;
+        final Page to = current();
+        to.countTexts();
+        roomy = to.takesTexts(page);
+        return to.isFull();
+    }
+
+    /**
+     * Copies up to {@code n} rows of the input page ({@link #read}) from {@code from}, past those it copied before, as
+     * many as the current page has room for; returns how many it copied, at least 1 for {@code n > 0}.
+     */
+    int append(final int from, final int n) {
         final Page page = current();
-        final int count = Math.min(n, Page.CAPACITY - page.size);
-        final Vector[] dst = page.columns;
-        final Vector[] src = source.columns;
-        for (int c = 0; c < dst.length; c++) {
-            Rows.copyRange(src[c], from, dst[c], page.size, count);
+        if (page.size == 0 && !roomy) {
+            page.leaveOutShared(source, from);
         }
-        page.size += count;
+        final int count = roomy ? Math.min(n, Page.CAPACITY - page.size) : page.rowsTaken(source, last, from, n);
+        copy(source, last, from, page, count);
+        last = from + count - 1;
         return count;
+    }
+
+    /**
+     * Copies all {@code n} rows of {@code page} from {@code from} into the current page, for a caller that needs the
+     * rows of one input page in one output page: the input's own bound then holds for the output.
+     */
+    void appendAll(final Page page, final int from, final int n) {
+        copy(page, -1, from, current(), n);
     }
 
     /**
@@ -108,8 +137,9 @@ final class RowsPacker {
     /** The current page when it is full, handed out; else null. */
     Page full() {
         final Page page = current;
-        if (page != null && page.size == Page.CAPACITY) {
+        if (page != null && (page.size >= Page.CAPACITY || !roomy && page.isFull())) {
             current = null;
+            last = -1;
             return page;
         }
         return null;
@@ -119,6 +149,9 @@ final class RowsPacker {
     Page flush() {
         final Page page = current;
         current = null;
+        source = null;
+        last = -1;
+        roomy = false;
         return page != null && page.size > 0 ? page : null;
     }
 
@@ -128,6 +161,15 @@ final class RowsPacker {
      */
     void giveBack(final Page page) {
         returned = page;
+    }
+
+    private static void copy(final Page source, final int last, final int from, final Page page, final int n) {
+        final Vector[] dst = page.columns;
+        final Vector[] src = source.columns;
+        for (int c = 0; c < dst.length; c++) {
+            dst[c].copy(src[c], last, from, page.size, n);
+        }
+        page.size += n;
     }
 
     private Page current() {

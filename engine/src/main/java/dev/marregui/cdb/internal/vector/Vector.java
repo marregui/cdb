@@ -314,6 +314,17 @@ public final class Vector {
         }
     }
 
+    /**
+     * Makes room for the {@code more} bytes of the texts set next, so that they grow no array. No room is made for more
+     * than twice {@link Page#TEXT_BYTES}: a page holds that much only with a long text, which the array grows for as
+     * it comes, once its length is checked.
+     */
+    public void makeTextRoom(final long more) {
+        if (more > 0L && more <= 2L * Page.TEXT_BYTES) {
+            texts.makeRoom((int) more);
+        }
+    }
+
     /** Copies value {@code from} of {@code source}, of the same type, to index {@code to} of this vector. */
     public void copy(final Vector source, final int from, final int to) {
         switch (type) {
@@ -330,13 +341,61 @@ public final class Vector {
      * ranges may overlap when {@code source} is this vector.
      */
     public void copy(final Vector source, final int from, final int to, final int n) {
+        copy(source, -1, from, to, n);
+    }
+
+    /**
+     * {@link #copy(Vector, int, int, int)} from another vector, when {@code to - 1} is a copy of its value
+     * {@code last}: a text that shares the bytes of that value there shares them here. {@code last} is negative when
+     * there is none.
+     */
+    public void copy(final Vector source, final int last, final int from, final int to, final int n) {
         switch (type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> System.arraycopy(source.longs, from, longs, to, n);
             case UUID -> System.arraycopy(source.longs, 2 * from, longs, 2 * to, 2 * n);
             case DOUBLE -> System.arraycopy(source.doubles, from, doubles, to, n);
             case BOOLEAN -> System.arraycopy(source.booleans, from, booleans, to, n);
-            case SYMBOL, VARCHAR, JSON -> texts.copy(source.texts, from, to, n);
+            case SYMBOL, VARCHAR, JSON -> texts.copy(source.texts, last, from, to, n);
         }
+    }
+
+    /** What {@link #copy} of {@code n} values of {@code source}, another vector, adds to {@link #textBytes}. */
+    public long copyBytes(final Vector source, final int from, final int n) {
+        return copyBytes(source, -1, from, n);
+    }
+
+    /** {@link #copyBytes(Vector, int, int)} after a copy of value {@code last}; negative when there is none. */
+    public long copyBytes(final Vector source, final int last, final int from, final int n) {
+        return texts == null ? 0L : texts.copyBytes(source.texts, last, from, n);
+    }
+
+    /**
+     * No {@link #copy} of {@code n} values of {@code source}, another vector, adds more to {@link #textBytes}: known
+     * without a look at them, so {@link Long#MAX_VALUE} when only a look can tell.
+     */
+    long mostCopyBytes(final Vector source, final int n) {
+        return texts.mostCopyBytes(source.texts, n);
+    }
+
+    /**
+     * The most text bytes {@link #copy} of value {@code i} adds to another vector: cheaper than {@link #copyBytes},
+     * and more for a dictionary's value, which the other vector may take by its key alone.
+     */
+    public long mostTextBytes(final int i) {
+        return texts == null ? 0L : texts.mostBytes(i);
+    }
+
+    /**
+     * No text value written since the last {@link #clear} takes more bytes than this; 0 for a type that is no text, and
+     * a dictionary's value does not count.
+     */
+    public int longestText() {
+        return texts == null ? 0 : texts.longestText();
+    }
+
+    /** The text bytes written since the last {@link #clear}: 0 for a type that is no text and for dictionary keys. */
+    long textBytes() {
+        return texts == null ? 0L : texts.textBytes();
     }
 
     /** Sets value {@code i} to NULL (false for BOOLEAN). */

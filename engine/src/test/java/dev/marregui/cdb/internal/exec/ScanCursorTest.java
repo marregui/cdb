@@ -8,7 +8,9 @@ import org.junit.jupiter.api.Test;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.store.partition.PartitionReader;
+import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.Compare;
+import dev.marregui.cdb.internal.store.schema.TableDef;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
 
@@ -28,6 +30,7 @@ class ScanCursorTest {
 
     private static final List<Field> X = List.of(field("x", CdbType.LONG));
     private static final int BANDED_ROWS = 256 * Page.CAPACITY;
+    private static final int LONG_TEXT_CHARS = 32_000;
 
     private static Plan.Scan scan(
             final int[] columns,
@@ -62,6 +65,74 @@ class ScanCursorTest {
                 new RowsFakes.FakeReader(table(), parts)));
         assertThat(out.sizes()).containsExactly(1024, 1024, 952);
         assertThat(out.longs()).isEqualTo(range(0, 3000));
+    }
+
+    /// A filtered scan of long texts, whose pages hold a few rows of a chunk each, selects every row once and gives
+    /// each kept one once, in time order and newest first.
+    @Test
+    void aChunkIsSelectedOnceHoweverManyPagesItFills() {
+        final int n = 2 * Page.CAPACITY + 100;
+        final long[] xs = new long[n];
+        final String[] texts = new String[n];
+        final List<Long> expected = new ArrayList<>();
+        final String text = "x".repeat(LONG_TEXT_CHARS);
+        for (int i = 0; i < n; i++) {
+            xs[i] = i;
+            texts[i] = text;
+            if (i != 5) {
+                expected.add((long) i);
+            }
+        }
+        final TableDef def = new TableDef("t", List.of(new ColumnDef("ts", CdbType.TIMESTAMP),
+                new ColumnDef("x", CdbType.LONG), new ColumnDef("s", CdbType.VARCHAR)), 0, null, List.of(), 0);
+        for (final boolean newest : new boolean[] {false, true}) {
+            final RowsFakes.FirstTerms rows = new RowsFakes.FirstTerms(
+                    new RowsFakes.FakePartition(0, n - 1, n, new Object[] {xs, xs, texts}));
+            final ScanCursor cursor = new ScanCursor(new Plan.Scan("t", new int[] {1, 2}, Long.MIN_VALUE,
+                    Long.MAX_VALUE, List.of(new Plan.ScanTerm(0, Compare.NE, 5L, Double.NaN, null)), newest,
+                    List.of(field("x", CdbType.LONG), field("s", CdbType.VARCHAR))),
+                    new RowsFakes.FakeReader(def, List.of(rows)));
+            rows.watch(cursor);
+            final RowsFakes.Drained out = drain(cursor);
+            assertThat(out.longs()).as("newest=%s", newest).isEqualTo(newest ? expected.reversed() : expected);
+            assertThat(out.pages()).as("pages of a few rows, newest=%s", newest)
+                    .hasSizeGreaterThan(n * LONG_TEXT_CHARS / Page.TEXT_BYTES - 1);
+            assertThat(rows.refined()).as("rows selected, newest=%s", newest).isEqualTo(n);
+        }
+    }
+
+    /// A page of long texts holds them in one array of their size, made before they are read: with every row of the
+    /// chunk kept and with some, in time order and newest first.
+    @Test
+    void aPageOfLongTextsHasAnArrayOfTheirSize() {
+        final int n = Page.CAPACITY;
+        final long[] xs = new long[n];
+        final String[] texts = new String[n];
+        for (int i = 0; i < n; i++) {
+            xs[i] = i;
+            texts[i] = "x".repeat(LONG_TEXT_CHARS + i % 7);
+        }
+        final TableDef def = new TableDef("t", List.of(new ColumnDef("ts", CdbType.TIMESTAMP),
+                new ColumnDef("x", CdbType.LONG), new ColumnDef("s", CdbType.VARCHAR)), 0, null, List.of(), 0);
+        final List<List<Plan.ScanTerm>> filters = List.of(List.of(),
+                List.of(new Plan.ScanTerm(0, Compare.GT, 0L, Double.NaN, null)),
+                List.of(new Plan.ScanTerm(0, Compare.NE, n / 2, Double.NaN, null)));
+        for (final List<Plan.ScanTerm> terms : filters) {
+            for (final boolean newest : new boolean[] {false, true}) {
+                try (ScanCursor cursor = new ScanCursor(new Plan.Scan("t", new int[] {1, 2}, Long.MIN_VALUE,
+                        Long.MAX_VALUE, terms, newest, List.of(field("x", CdbType.LONG), field("s", CdbType.VARCHAR))),
+                        new RowsFakes.FakeReader(def,
+                                List.of(new RowsFakes.FakePartition(0, n - 1, n, new Object[] {xs, xs, texts}))))) {
+                    final Page page = cursor.next();
+                    int bytes = 0;
+                    for (int r = 0; r < page.size; r++) {
+                        bytes += page.columns[1].utf8Length(r);
+                    }
+                    assertThat(page.size).as("rows of %s, newest=%s", terms, newest).isLessThan(n);
+                    assertThat(page.columns[1].utf8(0)).as("array of %s, newest=%s", terms, newest).hasSize(bytes);
+                }
+            }
+        }
     }
 
     /// Only the rows inside `[from, to)` are read: the upper bound is exclusive, the lower inclusive, across

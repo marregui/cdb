@@ -13,13 +13,14 @@ import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.QueryMemory;
+import dev.marregui.cdb.internal.vector.SymbolDictionary;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
  * The input sorted by its keys, stable; NULLs first ascending, last descending (a descending key reverses the
  * ascending order), except a DOUBLE NULL, which QuestDB orders as the largest value (its NaN): last ascending, first
  * descending; text by {@link String#compareTo}. The first {@link #next()} reads the whole input and closes it, then
- * pages are emitted full, the last may be shorter.
+ * pages are emitted.
  *
  * <p>With a limit of k, at least 0, only the first k rows of that order are kept and emitted: the first k input rows
  * are buffered as read; from row k + 1 on they form a max-heap (the row that sorts last at the root, ties broken by
@@ -33,6 +34,9 @@ final class SortCursor implements Cursor {
     private static final int INSERTION_RUN = 32;
 
     private final Cursor child;
+    // the columns that hold text, and the others
+    private final int[] textColumns;
+    private final int[] plainColumns;
     private final int[] keyColumns;
     private final boolean[] descending;
     // the rows to keep, -1 for all
@@ -43,6 +47,8 @@ final class SortCursor implements Cursor {
     // the input order of each held row once the heap replaced one, else null and a row's index is its input order
     private long[] sequence;
     private int[] order;
+    // true when no page of these rows can reach its bound of text, so none is looked at row by row
+    private boolean shortTexts;
     private int emitted;
 
     @TestOnly
@@ -52,6 +58,8 @@ final class SortCursor implements Cursor {
 
     SortCursor(final Cursor child, final List<Plan.SortKey> keys, final long limit) {
         this.child = child;
+        textColumns = Rows.columns(child.fields(), true);
+        plainColumns = Rows.columns(child.fields(), false);
         keyColumns = new int[keys.size()];
         descending = new boolean[keys.size()];
         for (int k = 0; k < keyColumns.length; k++) {
@@ -103,17 +111,23 @@ final class SortCursor implements Cursor {
         if (emitted == n) {
             return null;
         }
-        final int count = Math.min(Page.CAPACITY, n - emitted);
         final Page out = Page.allocate(child.fields());
-        for (int c = 0; c < out.columns.length; c++) {
-            final Vector dst = out.columns[c];
-            for (int i = 0; i < count; i++) {
-                final int row = order[emitted + i];
-                dst.copy(rows.pageOf(row).columns[c], row & Rows.ROW_MASK, i);
-            }
+        final int most = Math.min(Page.CAPACITY, n - emitted);
+        // the texts first, as they decide how many rows the page takes: row by row only when they may fill it
+        if (shortTexts || textsFit(most, out.textRoom())) {
+            gather(out, textColumns, most);
+            out.size = most;
         }
-        out.size = count;
-        emitted += count;
+        while (out.size < most && !out.isFull()) {
+            final int row = order[emitted + out.size];
+            final Page from = rows.pageOf(row);
+            for (final int c : textColumns) {
+                out.columns[c].copy(from.columns[c], row & Rows.ROW_MASK, out.size);
+            }
+            out.size++;
+        }
+        gather(out, plainColumns, out.size);
+        emitted += out.size;
         if (emitted == n) {
             letGo();
         }
@@ -145,6 +159,7 @@ final class SortCursor implements Cursor {
             heap = keepFirst(buffer);
         }
         child.close();
+        shortTexts = shortTexts(textColumns, buffer);
         if (heap != null) {
             // the heap and the scratch copy, an int a row each, and the input order, a long
             indexes.set((2L * Integer.BYTES + Long.BYTES) * heap.length);
@@ -165,6 +180,29 @@ final class SortCursor implements Cursor {
         }
         order = index;
         indexes.set((long) Integer.BYTES * n);
+    }
+
+    /** True when a page of any {@link Page#CAPACITY} rows of the buffers has room left for text. */
+    private static boolean shortTexts(final int[] textColumns, final RowsBuffer... buffers) {
+        long row = 0L;
+        for (final int c : textColumns) {
+            int longest = 0;
+            SymbolDictionary dictionary = null;
+            for (final RowsBuffer buffer : buffers) {
+                for (int p = 0; p < buffer.pageCount(); p++) {
+                    final Vector texts = buffer.page(p).columns[c];
+                    final SymbolDictionary own = texts.symbolDictionary();
+                    if (own != null && dictionary != null && own != dictionary) {
+                        // a page takes one dictionary's values as keys and another's as text, of any length
+                        return false;
+                    }
+                    dictionary = own == null ? dictionary : own;
+                    longest = Math.max(longest, texts.longestText());
+                }
+            }
+            row += longest;
+        }
+        return row * Page.CAPACITY < Page.TEXT_BYTES;
     }
 
     private void readAll(final RowsBuffer buffer) {
@@ -209,6 +247,29 @@ final class SortCursor implements Cursor {
             base += page.size;
         }
         return heap;
+    }
+
+    // the columns of the next n rows of the order, into out from its first row
+    private void gather(final Page out, final int[] columns, final int n) {
+        for (final int c : columns) {
+            final Vector dst = out.columns[c];
+            for (int i = 0; i < n; i++) {
+                final int row = order[emitted + i];
+                dst.copy(rows.pageOf(row).columns[c], row & Rows.ROW_MASK, i);
+            }
+        }
+    }
+
+    // true when the texts of the next n rows of the order surely leave some of room
+    private boolean textsFit(final int n, final long room) {
+        long bytes = 0L;
+        for (final int c : textColumns) {
+            for (int i = 0; i < n; i++) {
+                final int row = order[emitted + i];
+                bytes += rows.pageOf(row).columns[c].mostTextBytes(row & Rows.ROW_MASK);
+            }
+        }
+        return bytes < room;
     }
 
     /** The rows {@code 0..n-1}, held in input order, as a max-heap. */
@@ -343,6 +404,9 @@ final class SortCursor implements Cursor {
         private final IntFunction<Cursor> open;
         private final Function<IntFunction<SortCursor>, Job<SortCursor>> submit;
         private final Runnable closeSource;
+        // the columns that hold text, and the others
+        private final int[] textColumns;
+        private final int[] plainColumns;
         private Job<SortCursor> job;
         private boolean inputsClosed;
         // the failure of the load, thrown again by every later call, as the job does
@@ -356,9 +420,14 @@ final class SortCursor implements Cursor {
         private int[] heap;
         private int heapSize;
         private long remaining;
-        // per output row of the page being built: its run and its row in that run's buffer
+        // true when no page of the runs' rows can reach its bound of text
+        private boolean shortTexts;
+        // the next rows of the merge, each its run and its row in that run's buffer: those from pick to picked are not
+        // yet in a page
         private int[] pickRun;
         private int[] pickRow;
+        private int pick;
+        private int picked;
 
         Merged(
                 final List<Field> fields,
@@ -376,6 +445,8 @@ final class SortCursor implements Cursor {
             this.open = open;
             this.submit = submit;
             this.closeSource = closeSource;
+            textColumns = Rows.columns(fields, true);
+            plainColumns = Rows.columns(fields, false);
         }
 
         @Override
@@ -397,11 +468,60 @@ final class SortCursor implements Cursor {
                 }
                 load();
             }
-            if (remaining == 0 || heapSize == 0) {
+            final Page out = Page.allocate(fields);
+            // the picks a full page leaves open the next one, so a page is built of two spans of picks at most
+            while (!out.isFull() && (pick < picked || pickMore())) {
+                fill(out);
+            }
+            if (out.size == 0) {
                 release();
                 return null;
             }
-            final int count = (int) Math.min(Page.CAPACITY, remaining);
+            return out;
+        }
+
+        @Override
+        public void close() {
+            release();
+            closeInputs();
+        }
+
+        // the picked rows into out, until it is full; the texts first, as in the serial sort
+        private void fill(final Page out) {
+            final int first = pick;
+            final int at = out.size;
+            final int most = Math.min(picked - pick, Page.CAPACITY - at);
+            if (shortTexts || textsFit(most, out.textRoom())) {
+                pick += most;
+                gather(out, at, textColumns, first);
+                out.size += most;
+            }
+            while (pick < picked && !out.isFull()) {
+                final int row = pickRow[pick];
+                final Page from = runs[pickRun[pick]].rows.pageOf(row);
+                for (final int c : textColumns) {
+                    out.columns[c].copy(from.columns[c], row & Rows.ROW_MASK, out.size);
+                }
+                pick++;
+                out.size++;
+            }
+            gather(out, at, plainColumns, first);
+        }
+
+        // the columns of the picks from first to pick, into out from row at
+        private void gather(final Page out, final int at, final int[] columns, final int first) {
+            for (final int c : columns) {
+                final Vector dst = out.columns[c];
+                for (int i = first; i < pick; i++) {
+                    final int row = pickRow[i];
+                    dst.copy(runs[pickRun[i]].rows.pageOf(row).columns[c], row & Rows.ROW_MASK, at + i - first);
+                }
+            }
+        }
+
+        // the next rows of the merge into the picks, all of which are in a page; false after the last row
+        private boolean pickMore() {
+            final int count = (int) Math.min(pickRow.length, remaining);
             int n = 0;
             while (n < count && heapSize > 0) {
                 final int run = heap[0];
@@ -417,22 +537,21 @@ final class SortCursor implements Cursor {
                 }
             }
             remaining -= n;
-            final Page out = Page.allocate(fields);
-            for (int c = 0; c < out.columns.length; c++) {
-                final Vector dst = out.columns[c];
-                for (int i = 0; i < n; i++) {
-                    final int row = pickRow[i];
-                    dst.copy(runs[pickRun[i]].rows.pageOf(row).columns[c], row & Rows.ROW_MASK, i);
-                }
-            }
-            out.size = n;
-            return out;
+            pick = 0;
+            picked = n;
+            return n > 0;
         }
 
-        @Override
-        public void close() {
-            release();
-            closeInputs();
+        // true when the texts of the next n picks surely leave some of room
+        private boolean textsFit(final int n, final long room) {
+            long bytes = 0L;
+            for (final int c : textColumns) {
+                for (int i = pick; i < pick + n; i++) {
+                    final int row = pickRow[i];
+                    bytes += runs[pickRun[i]].rows.pageOf(row).columns[c].mostTextBytes(row & Rows.ROW_MASK);
+                }
+            }
+            return bytes < room;
         }
 
         /** Sorts every frame, awaiting them in frame order, then closes the job and the source. */
@@ -454,16 +573,19 @@ final class SortCursor implements Cursor {
                 throw e;
             }
             closeInputs();
+            final RowsBuffer[] buffers = new RowsBuffer[frames];
             long total = 0;
             position = new int[frames];
             heap = new int[frames];
             for (int i = 0; i < frames; i++) {
+                buffers[i] = sorted[i].rows;
                 final int rows = sorted[i].order.length;
                 total += rows;
                 if (rows > 0) {
                     heap[heapSize++] = i;
                 }
             }
+            shortTexts = shortTexts(textColumns, buffers);
             runs = sorted;
             // every run applies the limit as the serial operator reads it, -1 for all
             final int kept = sorted.length == 0 ? -1 : sorted[0].limit;

@@ -54,6 +54,46 @@ class TextColumnTest {
         }
     }
 
+    /// What a copy adds is what `copyBytes` says, and never more than `mostCopyBytes`: for random values put in by each
+    /// route, copied to a column of the same dictionary, of another, of none yet, and to a VARCHAR column.
+    @Test
+    void noCopyAddsMoreThanTheMost() {
+        final Random random = ReferenceCursors.random("noCopyAddsMoreThanTheMost");
+        final Dictionary first = new Dictionary();
+        final Dictionary second = new Dictionary();
+        for (int step = 0; step < STEPS; step++) {
+            final TextColumn source = random.nextInt(3) == 0 ? new TextColumn(SLOTS, false) : bound(first);
+            for (int slot = 0; slot < VALUE_SLOTS; slot++) {
+                put(random, source, slot, string(random), first, second, SCRATCH);
+            }
+            final TextColumn target = switch (random.nextInt(4)) {
+                case 0 -> bound(first);
+                case 1 -> bound(second);
+                case 2 -> new TextColumn(SLOTS, true);
+                default -> new TextColumn(SLOTS, false);
+            };
+            final int from = random.nextInt(SLOTS);
+            final int n = 1 + random.nextInt(SLOTS - from);
+            final long most = target.mostCopyBytes(source, n);
+            final long told = target.copyBytes(source, -1, from, n);
+            final long before = target.textBytes();
+            target.copy(source, -1, from, 0, n);
+            assertThat(target.textBytes() - before).as("step %d", step).isEqualTo(told).isLessThanOrEqualTo(most);
+        }
+    }
+
+    /// Values that a range copied within the column repeats share their bytes in a copy of it too.
+    @Test
+    void aRangeCopiedWithinTheColumnIsShared() {
+        final TextColumn column = new TextColumn(SLOTS, false);
+        column.setText(0, "shared");
+        column.copy(column, -1, 0, 1, 1);
+        final TextColumn copy = new TextColumn(SLOTS, false);
+        copy.copy(column, -1, 0, 0, 2);
+        assertThat(copy.textBytes()).isEqualTo("shared".length());
+        assertThat(copy.textAt(1)).isEqualTo("shared");
+    }
+
     /// Two values keyed in one dictionary compare and test equal by key, without resolving a value.
     @Test
     void keysOfOneDictionaryCompareByKey() {
@@ -117,6 +157,89 @@ class TextColumnTest {
         assertThat(column.textCompare(1, column, 0)).isNegative();
         assertThat(column.textCompare(0, supplementary)).isPositive();
         assertThat(column.textCompare(1, high)).isNegative();
+    }
+
+    /// Values that a copy within the column made share their bytes through a compaction and a copy to another column,
+    /// where they count once.
+    @Test
+    void sharedValuesStaySharedThroughACompactionAndACopy() {
+        final String text = "d".repeat(100_000);
+        final TextColumn column = new TextColumn(100, false);
+        column.setText(0, text);
+        for (int i = 1; i < 98; i++) {
+            column.copy(column, 0, i);
+        }
+        column.setText(98, "e".repeat(200_000));
+        final TextColumn copy = new TextColumn(100, false);
+        assertThat(copy.copyBytes(column, -1, 0, 99)).isEqualTo(300_000L);
+        copy.copy(column, -1, 0, 0, 99);
+
+        for (final TextColumn each : List.of(column, copy)) {
+            assertThat(each.textBytes()).isEqualTo(300_000L);
+            assertThat(each.heapBytes()).isLessThan(1_000_000L);
+            assertThat(each.longestText()).isEqualTo(200_000);
+            for (int i = 0; i < 98; i++) {
+                assertThat(each.textEquals(i, text)).as("value %d", i).isTrue();
+            }
+            assertThat(each.textAt(98)).isEqualTo("e".repeat(200_000));
+        }
+    }
+
+    /// A long text set again and again, as a String or as bytes, takes its bytes once and counts each time, in this
+    /// column and in a copy.
+    @Test
+    void aLongTextSetAgainTakesItsBytesOnceAndCountsEachTime() {
+        final String text = "d".repeat(50_000);
+        final byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
+        final TextColumn column = new TextColumn(40, false);
+        for (int i = 0; i < 40; i++) {
+            if (i % 2 == 0) {
+                column.setText(i, text);
+            } else {
+                column.setText(i, utf8, 0, utf8.length);
+            }
+        }
+        final TextColumn copy = new TextColumn(40, false);
+        assertThat(copy.copyBytes(column, -1, 0, 40)).isEqualTo(2_000_000L);
+        copy.copy(column, -1, 0, 0, 40);
+
+        for (final TextColumn each : List.of(column, copy)) {
+            assertThat(each.textBytes()).isEqualTo(2_000_000L);
+            assertThat(each.heapBytes()).isLessThan(100_000L);
+            assertThat(each.textAt(39)).isEqualTo(text);
+            each.clear();
+            assertThat(each.textBytes()).isZero();
+        }
+    }
+
+    /// Texts set in the room made for them go into one array, which has no spare byte; the room itself is no text.
+    @Test
+    void textsSetInTheRoomMadeForThemGrowNoArray() {
+        final TextColumn column = new TextColumn(Page.CAPACITY, false);
+        column.setText(0, "first");
+        column.makeRoom(100 * 300);
+        assertThat(column.textBytes()).isEqualTo(5);
+        assertThat(column.longestText()).isEqualTo(5);
+        column.setText(1, "x".repeat(300));
+        final byte[] array = column.utf8(1);
+        for (int i = 2; i <= 100; i++) {
+            column.setText(i, "x".repeat(300));
+        }
+        assertThat(column.utf8(100)).isSameAs(array).hasSize(5 + 100 * 300);
+        assertThat(column.textAt(0)).isEqualTo("first");
+    }
+
+    /// A page's column filled to the page's bound with texts of one length keeps little room it does not use.
+    @Test
+    void aColumnFilledToAPagesBoundHasLittleSpareRoom() {
+        for (final int length : new int[] {1_100, 2_000, 32_000, 500_000}) {
+            final TextColumn column = new TextColumn(Page.CAPACITY, false);
+            for (int i = 0; column.textBytes() < Page.TEXT_BYTES; i++) {
+                column.setText(i, i + "x".repeat(length));
+            }
+            assertThat(column.heapBytes()).as("texts of %d bytes", length)
+                    .isLessThan(column.usedBytes(Page.CAPACITY) + length + 1_000);
+        }
     }
 
     /// The two halves of a supplementary char, each an unpaired surrogate (as `substring` makes them), read back as
@@ -183,9 +306,9 @@ class TextColumnTest {
         assertThat(symbol.symbolKey(2)).isEqualTo(Vector.NO_KEY);
 
         final TextColumn bulk = new TextColumn(3, false);
-        bulk.copy(symbol, 0, 0, 3);
+        bulk.copy(symbol, -1, 0, 0, 3);
         final TextColumn back = new TextColumn(3, true);
-        back.copy(bulk, 0, 0, 3);
+        back.copy(bulk, -1, 0, 0, 3);
         assertThat(new String[] {bulk.textAt(0), bulk.textAt(1), bulk.textAt(2)})
             .containsExactly("keyed", "bytes", "varchar");
         assertThat(new String[] {back.textAt(0), back.textAt(1), back.textAt(2)})
@@ -236,8 +359,8 @@ class TextColumnTest {
         final int capacity = 32;
         final TextColumn column = new TextColumn(capacity, true);
         final TextColumn other = new TextColumn(capacity, true);
-        column.copy(column, capacity - 1, 0, 0);
-        column.copy(other, capacity - 1, capacity - 1, 0);
+        column.copy(column, -1, capacity - 1, 0, 0);
+        column.copy(other, -1, capacity - 1, capacity - 1, 0);
         assertThat(column.isNull(0)).isTrue();
         assertThat(column.isNull(capacity - 1)).isTrue();
     }
@@ -265,7 +388,7 @@ class TextColumnTest {
                     final int from = random.nextInt(capacity);
                     final int to = random.nextInt(capacity);
                     final int n = random.nextInt(capacity - Math.max(from, to) + 1);
-                    column.copy(column, from, to, n);
+                    column.copy(column, -1, from, to, n);
                     System.arraycopy(expected, from, expected, to, n);
                 }
                 case 3 -> {
@@ -278,7 +401,7 @@ class TextColumnTest {
                     final int from = random.nextInt(capacity);
                     final int to = random.nextInt(capacity);
                     final int n = random.nextInt(capacity - Math.max(from, to) + 1);
-                    column.copy(other, from, to, n);
+                    column.copy(other, -1, from, to, n);
                     System.arraycopy(otherExpected, from, expected, to, n);
                 }
             }

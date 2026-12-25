@@ -162,7 +162,9 @@ For the SQL forms and schema lifecycle from a user's perspective, see [JSON in c
 3. **Prune.** `ColumnUse` keeps only the columns the plan names, on each side of a join too. An ASOF join keeps of
    each right row only the columns read above it, its keys and its timestamp.
 4. **Execute.** `Executor` builds one `Cursor` per plan node. Each cursor pulls a `Page` of up to 1,024 rows from
-   the one below. A `Vector` holds one column of the page as a primitive array.
+   the one below. A page is also full once it holds 960 KiB of text (`Page.isFull`), so any page may be short, not only
+   the last. The document whose elements `json_each` lists first in a page does not count
+   (`Page.leaveOutTexts`). A `Vector` holds one column of the page as a primitive array.
    A [subquery over the JSON of one row](../json.md#24-compute-over-the-array-of-each-row) is an expression:
    `EachQueryBinder` binds it with the row's columns it reads as arguments, and `EachRows` computes a page of rows
    at once, walking their elements in one pass and aggregating them by row number. It runs per frame like any other

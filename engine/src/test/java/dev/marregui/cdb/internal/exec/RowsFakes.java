@@ -248,7 +248,7 @@ final class RowsFakes {
 
     /// A partition that notes, for each chunk the watched scan selects, in turn, the term its order ranked first then
     /// (`ScanCursor.termOrder()`, taken at the chunk's first refine) and the column of the term that ran first on it,
-    /// the column of that refine.
+    /// the column of that refine. It counts the rows every refine starts from.
     static final class FirstTerms implements PartitionReader {
 
         private final PartitionReader p;
@@ -256,6 +256,7 @@ final class RowsFakes {
         private final List<Integer> firsts = new ArrayList<>();
         private ScanCursor cursor;
         private long chunk = -1L;
+        private long refined;
 
         FirstTerms(final PartitionReader p) {
             this.p = p;
@@ -309,21 +310,21 @@ final class RowsFakes {
         @Override
         public int refineLong(final int column, final long from, final int n, final int[] sel, final int count,
                 final Compare op, final long constant) {
-            note(column, from);
+            note(column, from, count);
             return p.refineLong(column, from, n, sel, count, op, constant);
         }
 
         @Override
         public int refineDouble(final int column, final long from, final int n, final int[] sel, final int count,
                 final Compare op, final double constant) {
-            note(column, from);
+            note(column, from, count);
             return p.refineDouble(column, from, n, sel, count, op, constant);
         }
 
         @Override
         public int refineText(final int column, final long from, final int n, final int[] sel, final int count,
                 final Compare op, final String constant) {
-            note(column, from);
+            note(column, from, count);
             return p.refineText(column, from, n, sel, count, op, constant);
         }
 
@@ -350,7 +351,13 @@ final class RowsFakes {
             return chunks;
         }
 
-        private void note(final int column, final long from) {
+        /// The rows the refines started from, one term's and the next one's each on its own.
+        long refined() {
+            return refined;
+        }
+
+        private void note(final int column, final long from, final int count) {
+            refined += count;
             if (from != chunk) {
                 chunk = from;
                 leads.add(cursor.termOrder()[0]);

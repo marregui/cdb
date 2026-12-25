@@ -70,11 +70,14 @@ final class FilterCursor implements Cursor {
                 if (in == null) {
                     return packer.flush();
                 }
-                if (kept == Page.CAPACITY && packer.isEmpty()) {
+                if (kept == in.size && in.isFull() && packer.isEmpty()) {
                     return in;
                 }
                 page = in;
                 pos = 0;
+                if (packer.read(in)) {
+                    return packer.full();
+                }
             }
             final Page in = page;
             final int size = in.size;
@@ -87,7 +90,7 @@ final class FilterCursor implements Cursor {
                 while (end < size && keep[end]) {
                     end++;
                 }
-                pos += packer.append(in, pos, end - pos);
+                pos += packer.append(pos, end - pos);
                 final Page full = packer.full();
                 if (full != null) {
                     if (pos == size) {

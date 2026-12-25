@@ -19,8 +19,10 @@ import dev.marregui.cdb.internal.vector.Vector;
 /**
  * {@code json_each}: for each input row, one row per child of its JSON value, in document order: the input's columns,
  * then the child's position from 0, its name (NULL in an array) and its value. NULL, a scalar and a text that is not
- * JSON have no child; an outer join keeps their row with the three columns NULL. Each page checks the query's cancel,
- * as a chain of these multiplies the rows of one input page.
+ * JSON have no child; an outer join keeps their row with the three columns NULL. A page holds the input's columns once
+ * per input row, shared by its rows; the first input row's do not count to the page's text bound, so a document longer
+ * than the bound is copied once a page, not once a row. Each page checks the query's cancel, as a chain of these
+ * multiplies the rows of one input page.
  */
 final class JsonEachCursor implements Cursor {
 
@@ -88,7 +90,7 @@ final class JsonEachCursor implements Cursor {
         ctx.check();
         // the output row that holds the current input row's columns, -1 before this page has one
         int copied = -1;
-        while (out.size < Page.CAPACITY) {
+        while (!out.isFull()) {
             if (in == null) {
                 in = child.borrow();
                 if (in == null) {
@@ -161,6 +163,9 @@ final class JsonEachCursor implements Cursor {
             } else {
                 out.columns[c].copy(out.columns[c], copied, at);
             }
+        }
+        if (at == 0) {
+            out.leaveOutTexts();
         }
         final Vector position = out.columns[width];
         final Vector key = out.columns[width + 1];

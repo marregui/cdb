@@ -82,11 +82,11 @@ final class LimitCursor implements Cursor {
         while (true) {
             if (slicing != null) {
                 final Page in = slicing;
-                if (sliceFrom == 0 && sliceTo == in.size && in.size == Page.CAPACITY && packer.isEmpty()) {
+                if (sliceFrom == 0 && sliceTo == in.size && in.isFull() && packer.isEmpty()) {
                     slicing = null;
                     return in;
                 }
-                sliceFrom += packer.append(in, sliceFrom, sliceTo - sliceFrom);
+                sliceFrom += packer.append(sliceFrom, sliceTo - sliceFrom);
                 if (sliceFrom == sliceTo) {
                     slicing = null;
                 }
@@ -112,6 +112,9 @@ final class LimitCursor implements Cursor {
                 slicing = in;
                 sliceFrom = (int) (from - start);
                 sliceTo = (int) (to - start);
+                if (packer.read(in)) {
+                    return packer.full();
+                }
             }
         }
     }
