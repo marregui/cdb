@@ -16,7 +16,7 @@ tools share one layout for columns in memory, Apache Arrow, and Arrow has a stre
 |---|---|
 | Door | `GET` and `POST /arrow`, with the parameters, secrets and roles of `/exec` and `/query`, on the same code. Read statements only: any other is refused before a byte is sent. |
 | Format | The Arrow IPC streaming format: one schema, a record batch for each page the engine hands over, the end marker. The server writes it with the JDK alone. The Arrow Java libraries would bring Netty or `Unsafe` memory and FlatBuffers for a format of three message kinds. |
-| Memory | A query holds the page it sends, the batch made from that page, about 1 MiB at most, and at most 2 MiB of pages its threads read ahead of the client, however many threads run it. That is some 3 MiB, unless a page's texts are long. The batch's buffers serve the next batch too, and are let go once they pass 2 MiB. While the client does not take a batch, the query and its threads stand still, so a slow client slows its own query and nothing more piles up. All of it counts in the query memory ([record 23](0023-cdb-query-memory.md)). What a plan itself must keep comes on top; §3 names those plans. |
+| Memory | A query holds the page it sends, the batch made from that page, about 1 MiB at most, and at most 2 MiB of pages its threads read ahead of the client, however many threads run it. That is some 3 MiB: a page ends at 1,024 rows or 960 KiB of text, so only a single longer text takes more. The batch's buffers serve the next batch too, and are let go once they pass 2 MiB. While the client does not take a batch, the query and its threads stand still, so a slow client slows its own query and nothing more piles up. All of it counts in the query memory ([record 23](0023-cdb-query-memory.md)). What a plan itself must keep comes on top; §3 names those plans. |
 | Streams at once | 16, counted apart from the 64 requests in flight, so slow readers cannot keep `/exec`, `/ready` or `/metrics` from answering. One more waits up to 250 ms for a place, then is refused with `503` and the limit: the server learns that a client has left only when it next writes to it, and a program that reads one answer after another would else be refused. That takes some milliseconds while the query keeps finding rows. A query that searches long for its next row runs on without its client, and keeps its place, until it finds one or 60 s have passed. The wait takes none of the 64 places and no snapshot, and a stop of the server ends it. 16 streams with 3 MiB each hold some 50 MiB, less than half the query memory of a heap of 256 MiB. The gauge `cdb_arrow_streams` counts them. |
 | Rows | No limit: the bound on the other doors protects memory that this one does not use. |
 | Time | The query deadline, 60 s, counts again after each batch, and the write bound, 120 s, holds for each batch: a page of more than 1 MiB goes out as several batches, each with the whole bound. The answer as a whole has no bound. |
@@ -32,9 +32,9 @@ tools share one layout for columns in memory, Apache Arrow, and Arrow has a stre
 - Some plans keep more, because their rows are complete only at the end or come in larger pieces. A sort, a window
   function, a `GROUP BY` or `SAMPLE BY`, `DISTINCT`, `LATEST ON`, a set operation and a `LIMIT` of the last rows keep
   their rows or groups, a join the rows of one side, and an `IN` subquery its values, for as long as the client reads.
-  `read_parquet` keeps the row group it reads. A page is held whole however long its texts are: 1,024 texts of 4,000
-  characters take 8 MiB. A single value longer than 1 MiB is sent whole in one batch. All of these count in the query
-  memory too, and what a plan keeps is refused when that is short, not left to run the heap out.
+  `read_parquet` keeps the row group it reads. A single value longer than 1 MiB is held and sent whole, in one batch.
+  All of these count in the query memory too, and what a plan keeps is refused when that is short, not left to run the
+  heap out.
 - A failure in the middle cannot carry its reason to the client, which learns only that the answer is not whole. The
   reason is in the server's log.
 - pyarrow takes a stream that stops between two batches for a complete one. The marker's bytes are no proof either, as

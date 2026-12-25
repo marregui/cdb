@@ -521,7 +521,7 @@ Together that is some 3 MiB for each stream, and 50 MiB for all 16. These querie
 | `GROUP BY`, `SAMPLE BY`, `DISTINCT`, `LATEST ON`, `UNION`, `EXCEPT`, `INTERSECT` | its groups or distinct rows |
 | a join, an `IN` subquery | the rows of one side, or the subquery's values |
 | `read_parquet` | the row group it is reading, not all of them |
-| texts of a kilobyte and more | a whole page of them, up to 8 MiB for 1,024 texts of 4,000 characters; a single text longer than 1 MiB makes its batch as long |
+| a single text longer than 1 MiB | the whole text, in its page and in its batch; shorter texts end a page once it holds 960 KiB of them |
 
 When a client does not take a batch in time, cdb drops the connection and ends the query. A client that leaves is
 noticed when cdb next sends it a batch: a query that searches long for its next row runs on, and keeps its place among

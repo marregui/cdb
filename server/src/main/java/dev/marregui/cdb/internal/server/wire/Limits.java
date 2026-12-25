@@ -17,7 +17,7 @@ public final class Limits {
      * Arrow streams at once, apart from {@link #MAX_REQUESTS}: a stream lasts as long as its client reads, so it may
      * not keep the other requests out. Each holds the page it sends, a batch of about 1 MiB made of it and at most
      * 2 MiB of pages ahead of its client: some 3 MiB, 50 MiB in all, less than half the query memory of a 256 MiB
-     * heap; more where a page's texts are long, as a page is not bounded. Not measured.
+     * heap; more only where a single text is longer than the 960 KiB of text a page ends at. Not measured.
      */
     public static final int MAX_ARROW_STREAMS = 16;
     /**

@@ -93,7 +93,7 @@ A batch holds up to 1,024 rows. A result without rows still has its schema.
 
 The query runs while you read. When you are slow, the server waits for you. It keeps the rows it is
 sending, up to 1,024 of them, a batch of about 1 MiB made from them, and at most 2 MiB of rows after them: some 3 MiB,
-or more when the texts are long. It does not keep the rest of the answer. That is why no limit holds on the number of
+or more when a single text is longer than 1 MiB. It does not keep the rest of the answer. That is why no limit holds on the number of
 rows or on the whole time. Two bounds remain: the server gives a query up when 60 s pass without a new batch, and when a
 batch waits 120 s for you to take it. So do long work after the loop, or write the batches to a file first. A query that
 sorts, groups or joins still builds its result in the server's memory, within the
