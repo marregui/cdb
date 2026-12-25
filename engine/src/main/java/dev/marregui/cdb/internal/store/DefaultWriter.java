@@ -585,6 +585,16 @@ final class DefaultWriter implements TableWriter {
     }
 
     @Override
+    public void refuseDetached(final long fromMicros, final long toMicros) {
+        for (final long start : detachedStarts) {
+            if (start < toMicros && fromMicros < Retention.next(start, def.partitionBy())) {
+                throw new CdbException("refuse change of rows in detached partition [table=" + def.name()
+                        + ", partition=" + TableFiles.partitionName(start, def.partitionBy()) + ']', -1);
+            }
+        }
+    }
+
+    @Override
     public void replaceColumns(final long lowerBound, final int[] columns) {
         checkOpen();
         if (inRow || replay || def.timestampIndex() < 0) {

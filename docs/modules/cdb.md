@@ -88,7 +88,7 @@ table, and `CdbLayersTest` checks it.
 | Package | Role | Main classes |
 |---|---|---|
 | `dev.marregui.cdb` | Public. The API's values, which every package uses, and `Timestamps` | `CdbType`, `CdbException`, `CommitInDoubtException`, `CdbCancel`, `CdbAppender`, `CdbOptions` |
-| `internal.json` | Checks and predicates over UTF-8 JSON | `Json`, `JsonPath`, `JsonSchema`, `JsonLookup`, `JsonPredicate`, `JsonOperand`, `JsonEvaluator`, `JsonValue`, `JsonNumber`, `JsonEquality`, `JsonContainment`, `JsonEdit`, `JsonChildren`, `TextPattern` |
+| `internal.json` | Checks and predicates over UTF-8 JSON | `Json`, `JsonPath`, `JsonSchema`, `JsonSchemaErrors`, `JsonLookup`, `JsonPredicate`, `JsonOperand`, `JsonEvaluator`, `JsonValue`, `JsonNumber`, `JsonEquality`, `JsonContainment`, `JsonEdit`, `JsonChildren`, `TextPattern` |
 | `internal.vector` | A page of rows, by column | `Vector`, `Page`, `Field`, `Cursor`, `TextColumn`, `SymbolDictionary`, `Civil` (calendar dates), `TextValues` (text to a number or a boolean) |
 | `internal.store.schema` | A table's definition | `TableDef`, `ColumnDef`, `Generated`, `PartitionBy` |
 | `internal.store.files` | The files' formats, writes and forces | `TableFiles`, `StoreFiles`, `StoreDiagnostics`, `ExternalFiles` (the files folder), `ExternalFile` |
@@ -103,7 +103,7 @@ table, and `CdbLayersTest` checks it.
 | `internal.exec.pool` | The threads of parallel queries | `QueryPool`, `QueryContext` |
 | `internal.catalog` | Table, column, partition, write-ahead log and storage listings; the rows of files | `Catalog`, `Listings` (`tables()`, `SHOW COLUMNS`, `show_wal()`, `SHOW STORAGE`), `FileCursor`, `FileTerms`, `CsvRows`, `CsvRecords` |
 | `internal.planner` | A syntax tree to a plan: names, types and the shape of the work | `Planner`, `SelectPlanner`, `Binder`, `EachQueryBinder`, `Ddl`, `GeneratedColumn`, `Pruning`, `ScanTerms`, `Pushdown`, `FileSources`, `Times` |
-| `internal.exec` | Operators over pages of rows, and the runners of statements that change data | `Executor`, `ScanCursor`, `FilterCursor`, `GroupByCursor`, `SampleByCursor`, `LatestOnCursor`, `SortCursor`, `LateReadCursor`, `JoinCursor`, `AsOfJoinCursor`, `JsonEachCursor`, `EachRows`, `WindowCursor`, `ExchangeCursor`, `Frames`; `InsertRunner`, `UpdateRunner`, `DeleteRunner`, `AlterRunner`, `ColumnRunner`, `DropRunner`, `BackupRunner` |
+| `internal.exec` | Operators over pages of rows, and the runners of statements that change data | `Executor`, `ScanCursor`, `FilterCursor`, `GroupByCursor`, `SampleByCursor`, `LatestOnCursor`, `SortCursor`, `LateReadCursor`, `JoinCursor`, `AsOfJoinCursor`, `JsonEachCursor`, `EachRows`, `WindowCursor`, `ExchangeCursor`, `Frames`; `InsertRunner`, `ReplaceRunner`, `UpdateRunner`, `DeleteRunner`, `AlterRunner`, `ColumnRunner`, `DropRunner`, `BackupRunner` |
 | `dev.marregui.cdb` | Public. The API's entry points | `Cdb`, `CdbResult` |
 | `internal.server.wire` | What both listeners share: SQL text with parameters, values as text and binary, limits, access | `PgSql`, `PgTypes`, `PgOutput`, `JsonWriter`, `QueryBody`, `Limits`, `Access`, `Role`, `Metrics` |
 | `internal.server.ingest` | Rows from a request to a commit | `IlpParser`, `JsonLines`, `CommitQueue` |
@@ -219,7 +219,7 @@ A commit takes one of two paths.
 | Path | When | Order of work |
 |---|---|---|
 | Logged | Fewer than 100,000 rows and an estimated log payload below 16 MiB, with no definition change, truncate or partition drop | Append one frame to `_wal`, force it (or leave it to the timed force), answer. The `Applier` writes the column files later. |
-| Direct | At least 100,000 rows, an estimated log payload of at least 16 MiB, a definition change, a truncate, a table rewrite (`UPDATE` or `DELETE`), or a partition change | Apply the queued commits, write any changed column files, checkpoint, answer. |
+| Direct | At least 100,000 rows, an estimated log payload of at least 16 MiB, a definition change, a truncate, a table rewrite (`UPDATE`, `DELETE` or a `REPLACE WHERE` that removes rows), or a partition change | Apply the queued commits, write any changed column files, checkpoint, answer. |
 
 Before either path, a commit that adds or rewrites rows passes `StorageBudget` (`DefaultWriter.admit`): the file
 system's free space must hold the bytes its values take on disk (`diskBytes`), twice for a logged commit; the
@@ -281,6 +281,12 @@ new version that links the rest. The generated columns that read an assigned col
 `ADD COLUMN` of a generated column takes the same way for every partition, the new column alone being written, in the
 transaction that adds it (`AlterRunner`). Until the commit, memory holds the replaced columns of every partition and,
 for one partition at a time, the columns they are computed from. A table without partitions is rewritten whole.
+`INSERT … REPLACE WHERE` (`ReplaceRunner`) takes the writer, reads the snapshot that holds every answered commit,
+and finds the rows of its ranges by their positions, since a partition is sorted by time. It drops each partition
+with a row in them, appends again the rows such a partition keeps, then appends the query's rows. One direct commit
+carries it all, so memory holds the new rows and the kept ones until then. When no row lies in the ranges, it
+commits as any `INSERT`. `Pruning.ranges` reads the condition, with the rules that narrow a scan
+([ADR 0029](../adr/0029-cdb-replace-where.md)).
 `DROP COLUMN` and `RENAME COLUMN` write no rows: the commit gives each partition a new version of links under the new
 names, and a renamed `SYMBOL` column keeps its dictionary. Each of these is a direct commit.
 
@@ -408,7 +414,9 @@ lists every one, `CDB_<NAME>_SEED` for most.
 | `ColumnShareTest` | `UPDATE`, `DELETE`, `DROP COLUMN` and `RENAME COLUMN` rewrite only the partitions and columns they change; the rest keep their files (same inode), the rows match a table written directly, and a held reader keeps its rows. | |
 | `GeneratedColumnTest`, `GeneratedStoreTest`, `GeneratedColumnWireTest` | For random documents written through every door, each generated column equals the `CAST` of its lookup in a query, row by row and for every type, also after an `UPDATE`, `ADD COLUMN`, a reopen from the log, deduplication, a restore, a detach and attach, and a rename. | `CDB_GENERATED_SEED` |
 | `GeneratedColumnDdlTest` | What a generated column's declaration accepts and refuses; `SHOW CREATE TABLE` creates the same table. | |
-| `ColumnChangePowerCutTest` | Column changes, an `UPDATE` in place, an append after it and a `DELETE` survive a power cut at every point of a simulated disk that models hard links. | `CDB_POWERCUT_SEED` |
+| `ColumnChangePowerCutTest` | Column changes, an `UPDATE` in place, an append after it, a `DELETE` and an `INSERT … REPLACE WHERE` survive a power cut at every point of a simulated disk that models hard links. | `CDB_POWERCUT_SEED` |
+| `ReplaceWhereTest`, `ReplaceWhereWireTest` | For random tables, ranges and queries, `INSERT … REPLACE WHERE` leaves the rows a `DELETE` and an `INSERT` leave, twice the same, and the files outside the range stay the same files; what it refuses changes nothing; over HTTP and the PostgreSQL wire too. | `CDB_REPLACE_SEED0`, `CDB_REPLACE_SEED1` |
+| `JsonSchemaErrorsTest` | For random schemas and documents, the first entry of `json_schema_errors` is the violation a write reports, and no entry means the write is accepted. | `CDB_JSON_SCHEMA_SEED` |
 | `CompatTest` | Every data root written by an earlier release, kept under `engine/src/test/resources/compat/`, opens, reads back, takes writes and reopens ([cdb §5.5](../cdb.md#55-data-roots-from-earlier-releases)). | |
 | `ReadParquetTest`, `ReadCsvTest` | Every Parquet type and codec and every CSV form reads back value by value; an archived partition equals its attached rows; what cannot be read is refused by name. | |
 | `FileAccessTest`, `FilesFolderAccessTest` | No path, link or pattern leaves the files folder, with either secret; no file stays open; a file that changes ends the statement. | |

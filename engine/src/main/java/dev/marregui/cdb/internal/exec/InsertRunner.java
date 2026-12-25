@@ -18,7 +18,8 @@ import dev.marregui.cdb.internal.vector.Vector;
 /**
  * INSERT: appends every row of the sources through the table's writer and commits once, so the rows are deduplicated
  * and expired as an append is; a failure on any row rolls back the whole statement. Columns the INSERT leaves out read
- * as NULL. Within {@link #DURABLE} bound true, an INSERT returns once its rows are durable.
+ * as NULL. Within {@link #DURABLE} bound true, an INSERT returns once its rows are durable. With {@code REPLACE WHERE}
+ * the rows of its ranges leave in that one commit ({@link ReplaceRunner}); the sources read the table with them.
  */
 public final class InsertRunner {
 
@@ -49,6 +50,9 @@ public final class InsertRunner {
             long inserted = 0;
             // the writer keeps every row until the commit: what the pages took stands for what it keeps
             final QueryMemory.Holding pending = QueryMemory.hold();
+            final Plan.TimeRanges replaced = insert.replaced();
+            // drops first: they would take the pending rows of their partitions with them
+            final boolean removed = replaced != null && ReplaceRunner.remove(replaced, store, writer, pending, ctx);
             for (final Plan source : insert.sources()) {
                 ctx.check();
                 try (Cursor cursor = Executor.open(source, store, nowMicros, ctx)) {
@@ -57,6 +61,9 @@ public final class InsertRunner {
                     while ((page = cursor.next()) != null) {
                         ctx.check();
                         pending.add(page.usedBytes());
+                        if (replaced != null) {
+                            ReplaceRunner.check(replaced, writer.def(), page, timestamp);
+                        }
                         for (int r = 0; r < page.size; r++) {
                             writer.newRow(timestamp < 0 ? Vector.NULL_LONG : page.columns[timestamp].getLong(r));
                             for (int i = 0; i < columns.length; i++) {
@@ -71,7 +78,15 @@ public final class InsertRunner {
                 }
             }
             ctx.check();
-            writer.commit();
+            if (removed) {
+                if (inserted == 0) {
+                    // rows go and none come: it frees space, as a DELETE does
+                    writer.markDelete();
+                }
+                UpdateRunner.commitCheckpoint(writer);
+            } else {
+                writer.commit();
+            }
             count = inserted;
             ticket = writer.ticket();
         }

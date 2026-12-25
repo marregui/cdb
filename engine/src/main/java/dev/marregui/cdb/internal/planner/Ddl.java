@@ -16,7 +16,6 @@ import java.util.regex.Pattern;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Timestamps;
-import dev.marregui.cdb.internal.expr.Signatures;
 import dev.marregui.cdb.internal.json.JsonSchema;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.plan.Plan;
@@ -414,7 +413,7 @@ final class Ddl {
         }
         final long[] range = {Long.MIN_VALUE, Long.MAX_VALUE};
         final CdbType type = def.columns().get(ts).type();
-        if (!timeRange(where, ts, type, nowMicros, range)) {
+        if (!Pruning.exact(where, ts, type, nowMicros, range)) {
             throw new CdbException("cannot drop partitions by a condition other than a time range [table="
                     + def.name() + ']', pos);
         }
@@ -484,59 +483,6 @@ final class Ddl {
             }
         }
         return false;
-    }
-
-    /**
-     * {@code range} narrowed by {@code where} through {@link Pruning#narrow}, true when every top-level AND term is one
-     * it narrows by exactly: a bound on column {@code ts} by a value known at plan time.
-     */
-    private static boolean timeRange(
-            final Bound where,
-            final int ts,
-            final CdbType type,
-            final long nowMicros,
-            final long[] range
-    ) {
-        if (!(where instanceof Bound.Call(final String function, final List<Bound> args, final CdbType _))) {
-            return false;
-        }
-        if ("and".equals(function)) {
-            for (final Bound a : args) {
-                if (!timeRange(a, ts, type, nowMicros, range)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        if ("between".equals(function)) {
-            if (!Pruning.isColumn(args.getFirst(), ts) || Pruning.longValue(type, args.get(1), nowMicros) == null
-                    || Pruning.longValue(type, args.get(2), nowMicros) == null) {
-                return false;
-            }
-        } else if (Signatures.isComparison(function) && !"!=".equals(function)) {
-            final Long right = Pruning.longValue(type, args.getLast(), nowMicros);
-            final Long left = Pruning.longValue(type, args.getFirst(), nowMicros);
-            final boolean columnLeft = Pruning.isColumn(args.getFirst(), ts) && right != null;
-            if (!columnLeft && !(Pruning.isColumn(args.getLast(), ts) && left != null)) {
-                return false;
-            }
-            final String op = columnLeft ? function : Pruning.flip(function);
-            if (type == CdbType.TIMESTAMP_NS && "<".equals(op)
-                    && (columnLeft ? right : left) == Long.MAX_VALUE) {
-                // MAX means unbounded to Pruning. MAX - 1 has the same microsecond floor as the finite MAX.
-                range[1] = Math.min(range[1], Long.MAX_VALUE - 1);
-                return true;
-            }
-            if (">".equals(op) && (columnLeft ? right : left) == Long.MAX_VALUE) {
-                // nothing is later than the last instant; the open upper bound includes the last instant
-                range[0] = Long.MAX_VALUE;
-                return true;
-            }
-        } else {
-            return false;
-        }
-        Pruning.narrow(range, where, ts, type, nowMicros);
-        return true;
     }
 
     /**

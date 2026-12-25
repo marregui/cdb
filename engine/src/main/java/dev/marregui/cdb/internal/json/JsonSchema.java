@@ -56,7 +56,7 @@ public final class JsonSchema {
         }
         final byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         final Json scanner = new Json();
-        final String violation = scanner.schemaViolation(bytes, 0, bytes.length);
+        final String violation = scanner.schemaViolation(bytes, 0, bytes.length, null);
         if (violation != null) {
             throw new CdbException("invalid JSON schema [violation=" + violation + ']', -1);
         }
@@ -127,14 +127,43 @@ public final class JsonSchema {
 
     /** Uses the caller's scanner. Returns the first failing instance path and assertion, or null. */
     public String violation(final Json scanner, final byte[] bytes, final int from, final int to) {
-        final String violation = scanner.schemaViolation(bytes, from, to);
-        if (violation != null) {
-            return violation;
+        final String violation = scanner.schemaViolation(bytes, from, to, null);
+        return violation == null ? validate(scanner, bytes, from, to, null) : violation;
+    }
+
+    /**
+     * Gathers in {@code found} every rule the well-formed document breaks, by the code {@link #violation(Json, byte[],
+     * int, int)} runs: its answer is the first entry. The rule is the schema's keyword; what a write refuses before it
+     * reads the schema has no keyword and keeps the refusal's words.
+     */
+    public void errors(
+            final Json scanner,
+            final byte[] bytes,
+            final int from,
+            final int to,
+            final JsonSchemaErrors found
+    ) {
+        found.begin();
+        if (scanner.schemaViolation(bytes, from, to, found) != null) {
+            found.add("$", "invalid JSON");
         }
+        if (!found.isFull()) {
+            validate(scanner, bytes, from, to, found);
+        }
+        found.end();
+    }
+
+    private String validate(
+            final Json scanner,
+            final byte[] bytes,
+            final int from,
+            final int to,
+            final JsonSchemaErrors found
+    ) {
         final JsonInput input = scanner.input().of(bytes);
         try {
             final int start = input.start(from, to);
-            return root.validate(input, start, Json.trimEnd(bytes, start, to), "$");
+            return root.validate(input, start, Json.trimEnd(bytes, start, to), "$", found);
         } finally {
             input.clear();
         }
@@ -436,7 +465,11 @@ public final class JsonSchema {
     }
 
     private static String member(final String path, final String key) {
-        return path + '/' + key.replace("~", "~0").replace("/", "~1");
+        return path + '/' + pointerStep(key);
+    }
+
+    static String pointerStep(final String key) {
+        return key.replace("~", "~0").replace("/", "~1");
     }
 
     private static CdbException invalidSchema(final String path, final String reason) {
@@ -551,46 +584,90 @@ public final class JsonSchema {
             List<JsonLiteral> enumeration
     ) {
 
-        String validate(final JsonInput input, final int from, final int to, final String path) {
+        /**
+         * The first broken rule, or null. With {@code found} the broken rules go there and null is the answer, unless
+         * it is full: any other answer then ends the validation.
+         */
+        String validate(
+                final JsonInput input,
+                final int from,
+                final int to,
+                final String path,
+                final JsonSchemaErrors found
+        ) {
             if (!accepts) {
-                return path + ": rejected by the false schema";
+                return fail(input, path, "rejected by the false schema", "false schema", found);
             }
+            String failure;
             final int type = kind(input.byteAt(from));
             final int acceptable = type == NUMBER ? NUMBER | INTEGER : type;
             if (typeMask != 0 && (typeMask & acceptable) == 0) {
-                return path + ": expected " + types + ", got " + nameOf(type);
+                failure = fail(input, path, "expected " + types + ", got " + nameOf(type), "type", found);
+                if (failure != null) {
+                    return failure;
+                }
             }
             if (constant != null || enumeration != null) {
                 if (constant != null && !constant.matches(input, from, to)) {
-                    return path + ": fails const";
+                    failure = fail(input, path, "fails const", "const", found);
+                    if (failure != null) {
+                        return failure;
+                    }
                 }
                 if (enumeration != null && !enumerated(input, from, to)) {
-                    return path + ": fails enum";
+                    failure = fail(input, path, "fails enum", "enum", found);
+                    if (failure != null) {
+                        return failure;
+                    }
                 }
             }
-            final String mismatch = switch (type) {
-                case OBJECT -> validateObject(input, from, to, path);
-                case ARRAY -> validateArray(input, from, to, path);
-                case NUMBER -> validateNumber(input, from, to, path);
-                case STRING -> validateString(input, from, to, path);
+            failure = switch (type) {
+                case OBJECT -> validateObject(input, from, to, path, found);
+                case ARRAY -> validateArray(input, from, to, path, found);
+                case NUMBER -> validateNumber(input, from, to, path, found);
+                case STRING -> validateString(input, from, to, path, found);
                 default -> null;
             };
-            if (mismatch != null) {
-                return mismatch;
+            if (failure != null) {
+                return failure;
             }
             for (int i = 0; i < all.size(); i++) {
-                final String failure = all.get(i).validate(input, from, to, path);
+                failure = all.get(i).validate(input, from, to, path, found);
                 if (failure != null) {
                     return failure;
                 }
             }
             if (!any.isEmpty() && matching(any, input, from, to, path, 1) == 0) {
-                return path + ": fails anyOf";
+                failure = fail(input, path, "fails anyOf", "anyOf", found);
+                if (failure != null) {
+                    return failure;
+                }
             }
             if (!one.isEmpty() && matching(one, input, from, to, path, 2) != 1) {
-                return path + ": fails oneOf";
+                failure = fail(input, path, "fails oneOf", "oneOf", found);
+                if (failure != null) {
+                    return failure;
+                }
             }
-            return negated != null && negated.validate(input, from, to, path) == null ? path + ": fails not" : null;
+            return negated != null && negated.validate(input, from, to, path, null) == null
+                    ? fail(input, path, "fails not", "not", found) : null;
+        }
+
+        // the refusal when the first broken rule ends the validation or found is full, null when it goes on
+        private static String fail(
+                final JsonInput input,
+                final String path,
+                final String reason,
+                final String rule,
+                final JsonSchemaErrors found
+        ) {
+            if (found != null) {
+                found.add(input, rule);
+                if (!found.isFull()) {
+                    return null;
+                }
+            }
+            return path + ": " + reason;
         }
 
         private boolean enumerated(final JsonInput input, final int from, final int to) {
@@ -602,6 +679,7 @@ public final class JsonSchema {
             return false;
         }
 
+        // a part that fails is no broken rule of its own: the whole anyOf or oneOf is
         private static int matching(
                 final List<Rule> rules,
                 final JsonInput input,
@@ -612,23 +690,34 @@ public final class JsonSchema {
         ) {
             int matches = 0;
             for (int i = 0; i < rules.size(); i++) {
-                if (rules.get(i).validate(input, from, to, path) == null && ++matches == limit) {
+                if (rules.get(i).validate(input, from, to, path, null) == null && ++matches == limit) {
                     return matches;
                 }
             }
             return matches;
         }
 
-        private String validateObject(final JsonInput input, final int from, final int to, final String path) {
+        private String validateObject(
+                final JsonInput input,
+                final int from,
+                final int to,
+                final String path,
+                final JsonSchemaErrors found
+        ) {
             if (keys == NO_KEYS && allowAdditional && additional == null && members.equals(UNBOUNDED)) {
                 return null;
             }
             int at = input.start(from + 1, to);
             int count = 0;
             int required = 0;
+            String failure;
             while (input.byteAt(at) != '}') {
-                if (++count > members.max) {
-                    return path + ": exceeds maxProperties";
+                // once, at the first member too many
+                if (count++ == members.max) {
+                    failure = fail(input, path, "exceeds maxProperties", "maxProperties", found);
+                    if (failure != null) {
+                        return failure;
+                    }
                 }
                 final int keyEnd = input.end(at, to);
                 final int start = input.start(input.start(keyEnd, to) + 1, to);
@@ -644,12 +733,17 @@ public final class JsonSchema {
                         required++;
                     }
                 }
-                if (rule == null && !allowAdditional) {
-                    return member(path, input.string(at, keyEnd)) + ": additional property";
-                }
+                final boolean refused = rule == null && !allowAdditional;
                 final Rule applies = rule == null ? additional : rule;
-                if (applies != null) {
-                    final String failure = applies.validate(input, start, end, "");
+                if (refused || applies != null) {
+                    if (found != null) {
+                        found.enterMember(at, keyEnd);
+                    }
+                    failure = refused ? fail(input, "", "additional property", "additionalProperties", found)
+                            : applies.validate(input, start, end, "", found);
+                    if (found != null) {
+                        found.leave();
+                    }
                     if (failure != null) {
                         return member(path, input.string(at, keyEnd)) + failure;
                     }
@@ -657,31 +751,71 @@ public final class JsonSchema {
                 at = next(input, end, to);
             }
             if (count < members.min) {
-                return path + ": below minProperties";
+                failure = fail(input, path, "below minProperties", "minProperties", found);
+                if (failure != null) {
+                    return failure;
+                }
             }
-            if (required != keys.required.length) {
+            // a name written twice, which only a gathering validation passes over, counts twice
+            if (required != keys.required.length || found != null) {
                 for (final byte[] key : keys.required) {
                     if (!input.hasMember(from, to, key)) {
-                        return member(path, new String(key, StandardCharsets.UTF_8)) + ": required property missing";
+                        failure = missing(input, path, new String(key, StandardCharsets.UTF_8), found);
+                        if (failure != null) {
+                            return failure;
+                        }
                     }
                 }
             }
             return null;
         }
 
-        private String validateArray(final JsonInput input, final int from, final int to, final String path) {
+        // like fail, at a member the document does not have
+        private static String missing(
+                final JsonInput input,
+                final String path,
+                final String name,
+                final JsonSchemaErrors found
+        ) {
+            if (found != null) {
+                found.addMissing(input, name);
+                if (!found.isFull()) {
+                    return null;
+                }
+            }
+            return member(path, name) + ": required property missing";
+        }
+
+        private String validateArray(
+                final JsonInput input,
+                final int from,
+                final int to,
+                final String path,
+                final JsonSchemaErrors found
+        ) {
             if (items == null && size.equals(UNBOUNDED)) {
                 return null;
             }
             int at = input.start(from + 1, to);
             int size = 0;
+            String failure;
             while (input.byteAt(at) != ']') {
                 final int end = input.end(at, to);
-                if (size >= this.size.max) {
-                    return path + ": exceeds maxItems";
+                // once, at the first element too many
+                if (size == this.size.max) {
+                    failure = fail(input, path, "exceeds maxItems", "maxItems", found);
+                    if (failure != null) {
+                        return failure;
+                    }
                 }
                 if (items != null) {
-                    final String failure = items.validate(input, at, end, "");
+                    if (found != null) {
+                        found.enterElement(size);
+                    }
+                    failure = items.validate(input, at, end, "", found);
+                    if (found != null) {
+                        found.leave();
+                    }
                     if (failure != null) {
                         return path + '/' + size + failure;
                     }
@@ -689,36 +823,55 @@ public final class JsonSchema {
                 size++;
                 at = next(input, end, to);
             }
-            return size < this.size.min ? path + ": below minItems" : null;
+            return size < this.size.min ? fail(input, path, "below minItems", "minItems", found) : null;
         }
 
-        private String validateNumber(final JsonInput input, final int from, final int to, final String path) {
+        private String validateNumber(
+                final JsonInput input,
+                final int from,
+                final int to,
+                final String path,
+                final JsonSchemaErrors found
+        ) {
             final boolean integer = (typeMask & (INTEGER | NUMBER)) == INTEGER;
             if (!integer && bounds.isEmpty()) {
                 return null;
             }
             final JsonNumber.Cursor value = input.number(from, to);
+            String failure;
             if (integer && !value.isInteger()) {
-                return path + ": expected integer";
+                failure = fail(input, path, "expected integer", "type", found);
+                if (failure != null) {
+                    return failure;
+                }
             }
             for (int i = 0; i < bounds.size(); i++) {
                 final Bound bound = bounds.get(i);
                 if (!bound.allows(value)) {
-                    return path + ": fails " + bound.keyword;
+                    failure = fail(input, path, "fails " + bound.keyword, bound.keyword, found);
+                    if (failure != null) {
+                        return failure;
+                    }
                 }
             }
             return null;
         }
 
-        private String validateString(final JsonInput input, final int from, final int to, final String path) {
+        private String validateString(
+                final JsonInput input,
+                final int from,
+                final int to,
+                final String path,
+                final JsonSchemaErrors found
+        ) {
             if (length.equals(UNBOUNDED)) {
                 return null;
             }
             final int length = input.codePoints(from, to);
             if (length < this.length.min) {
-                return path + ": below minLength";
+                return fail(input, path, "below minLength", "minLength", found);
             }
-            return length > this.length.max ? path + ": exceeds maxLength" : null;
+            return length > this.length.max ? fail(input, path, "exceeds maxLength", "maxLength", found) : null;
         }
     }
 }

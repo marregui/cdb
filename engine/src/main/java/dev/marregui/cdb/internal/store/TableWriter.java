@@ -115,6 +115,13 @@ public interface TableWriter extends AutoCloseable {
     }
 
     /**
+     * Refuses a change of the rows in {@code [fromMicros, toMicros)}, {@link Long#MAX_VALUE} the open end, when a
+     * detached partition's range touches it. Correct as a default for a store without detached partitions.
+     */
+    default void refuseDetached(final long fromMicros, final long toMicros) {
+    }
+
+    /**
      * Replaces, at the next commit, the values of {@code columns} in the committed partition starting at
      * {@code lowerBound} with those of the rows pending: exactly that partition's rows, in its order, each with its
      * designated timestamp; their other columns are ignored. The partition's other columns keep their files, shared

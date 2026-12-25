@@ -887,6 +887,46 @@ The rules that save you from surprises:
 To remove a whole day, `DROP PARTITION` is cheaper than `DELETE`. For high-volume writes, cdb has a second door
 that needs no SQL: line protocol, in [cdb](cdb.md).
 
+### 12.1 Replace the rows of a time range
+
+`INSERT INTO table REPLACE WHERE range query` takes the rows of a time range out and puts the query's rows in, as one
+change. Use it to compute a day again: a second run leaves the same rows instead of adding them twice.
+
+```sql
+INSERT INTO lab REPLACE WHERE ts IN '2026-06-02'
+SELECT * FROM weather WHERE ts IN '2026-06-02';
+```
+
+This gives `lab` the second day as `weather` has it. It answers 5, the rows written; the rows that went are not counted.
+
+| Question | Answer |
+|---|---|
+| What the range can be | `IN` with one interval or a list, `BETWEEN`, `=`, `<`, `<=`, `>` and `>=` between the designated timestamp and constants or `now()`, joined by `AND` and `OR`: `ts >= '2026-06-01' AND ts < '2026-07-01'`. One end may be open: `ts >= '2026-06-01'` |
+| Where the new rows come from | a query, or `VALUES`. A column list goes before `REPLACE`: `INSERT INTO lab (ts, city) REPLACE WHERE …` |
+| What the query sees | the table as it stood before the statement, so it may read the table it writes |
+| A query with no rows | empties the range |
+| What a reader sees | the rows from before or those from after, also when it opens the table after a crash |
+| Other writers | wait. The statement takes the table's writer first and reads after, so it misses no commit answered before |
+| Which files change | a partition wholly in the range is dropped, one the range cuts is written anew, the others keep their files |
+| Memory | the new rows, and the rows that stay in a partition the range cuts, wait in memory for the commit, within the [query memory](cdb.md#91-query-memory), half the Java heap by default. An `INSERT … SELECT` of as many rows needs the same. Split a longer range into several statements |
+
+Everything an `INSERT` does to a row holds here too: generated columns, `DEDUP`, JSON schemas, the TTL, the storage
+limit and the disk check. A statement whose query has no rows only frees space, so the storage limit does not refuse it.
+
+cdb refuses the statement, and nothing changes, in these cases:
+
+| Refused | The message begins |
+|---|---|
+| a new row outside the range | `cannot replace rows by a row outside the range` |
+| a new row whose timestamp is `NULL` | `cannot replace rows by a row with a NULL timestamp` |
+| any other condition, such as one on another column | `cannot replace rows by this condition` |
+| a table without a designated timestamp | `cannot replace rows of a table without designated timestamp` |
+| a range that touches a detached partition | `refuse change of rows in detached partition` |
+
+`REPLACE` is no reserved word: `replace(s, old, new)` is a function and `replace` can name a column.
+[Rebuild derived rows](json.md#6-keep-several-document-versions-and-rebuild-derived-rows) uses the statement from raw
+documents to a proven second run. Why it has this shape: [ADR 0029](adr/0029-cdb-replace-where.md).
+
 ## 13. Inspect
 
 ### 13.1 SHOW and the catalogue functions
@@ -1126,7 +1166,7 @@ Why files are read this way: [ADR 0024](adr/0024-cdb-external-files.md).
 | `ALTER TABLE … DETACH PARTITION LIST [TO PARQUET]` \| `ATTACH PARTITION LIST` \| `DROP DETACHED PARTITION LIST` | the partitions detached, converted, attached or dropped; skipped names are not counted |
 | `DROP TABLE` | zero |
 | `TRUNCATE TABLE` | the attached rows removed |
-| `INSERT` | the rows written |
+| `INSERT`, with [`REPLACE WHERE`](#121-replace-the-rows-of-a-time-range) or without | the rows written; the rows replaced are not counted |
 | `UPDATE`, `DELETE` | the rows changed or removed |
 | `SHOW TABLES` \| `COLUMNS` \| `CREATE TABLE` \| `PARTITIONS` \| `WAL` \| `STORAGE` | rows |
 | `BACKUP [DATABASE] TO 'folder'` | the tables copied |
@@ -1210,7 +1250,7 @@ json_set_schema ::= "SET" json_schema [ "FOR" "NEW" "WRITES" ]
 drop_table     ::= "DROP" "TABLE" [ "IF" "EXISTS" ] name
 truncate       ::= "TRUNCATE" "TABLE" name
 backup         ::= "BACKUP" [ "DATABASE" ] "TO" string
-insert         ::= "INSERT" "INTO" name [ "(" name { "," name } ")" ]
+insert         ::= "INSERT" "INTO" name [ "(" name { "," name } ")" ] [ "REPLACE" "WHERE" expr ]
                    ( "VALUES" "(" expr { "," expr } ")" { "," "(" expr { "," expr } ")" } | query )
 update         ::= "UPDATE" name "SET" name "=" expr { "," name "=" expr } [ "WHERE" expr ]
 delete         ::= "DELETE" "FROM" name [ "WHERE" expr ]
@@ -1363,6 +1403,7 @@ See [write a document in SQL](json.md#11-sql) for scalar literals and examples.
 | `json_object(k, v, …)`, `json_array(v, …)` | a JSON object or array from SQL values | `json_object('rpm', 1800)`: `{"rpm":1800}` |
 | `json_object(k, v, … ABSENT ON NULL)` | the same without the members whose value is `NULL` | `json_object('a', 1, 'b', NULL ABSENT ON NULL)`: `{"a":1}` |
 | `json_type(j)` | the root JSON kind as `VARCHAR` | `json_type(JSON: null)`: `null` |
+| `json_schema_errors(j, schema)` | a JSON array with the path and the rule of the first violations, 100 at most; `schema` is a constant ([details](json.md#42-read-a-violation)) | `json_schema_errors('5', {"maximum":3})`: `[{"path":"$","rule":"maximum"}]` |
 | `json_array_length(j)` | the number of top-level array elements as `LONG` | `json_array_length([1,2])`: `2` |
 | `j ->> key` | `json_extract` of one step: `key` a member's name, or a whole number for an array's element | `'{"s":"ok"}' ->> 's'`: `ok` |
 | `j -> key` | the value at one step as `JSON`, a string with its quotes | `'{"s":"ok"}' -> 's'`: `"ok"` |
@@ -1447,6 +1488,7 @@ cdb refuses these with a clear error. Each has a way round.
 | Rows an `IN (SELECT …)` subquery answers | 1,000,000 |
 | Groups of one `GROUP BY`, `DISTINCT` or set operation | 1,000,000 |
 | Keys an `ASOF JOIN` holds from its right side | 1,000,000 |
+| Entries `json_schema_errors` answers for one document | 100, or as many as reach 16,384 characters |
 
 Over HTTP and the PostgreSQL wire, the server adds two limits of its own: 1,000,000 rows for one result and 60 s
 for one query. A change runs to its end.

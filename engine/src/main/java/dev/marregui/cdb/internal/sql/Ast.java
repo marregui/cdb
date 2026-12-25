@@ -183,8 +183,9 @@ public sealed interface Ast {
     /**
      * {@code INSERT INTO t [(c, …)] VALUES (…)[, (…)]} or {@code INSERT INTO t [(c, …)] SELECT …}: {@code columns}
      * empty when not listed (every column, in table order); exactly one of {@code rows} and {@code query} is set.
+     * {@code replaced} is the condition of {@code REPLACE WHERE}, null without it.
      */
-    record Insert(String table, List<String> columns, List<List<Expr>> rows, QueryBody query, int pos)
+    record Insert(String table, List<String> columns, Expr replaced, List<List<Expr>> rows, QueryBody query, int pos)
             implements Statement {
     }
 
