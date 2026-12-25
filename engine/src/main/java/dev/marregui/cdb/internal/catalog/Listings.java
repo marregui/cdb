@@ -501,6 +501,7 @@ final class Listings {
             case TIMESTAMP, TIMESTAMP_NS -> "timestamp without time zone";
             case SYMBOL, VARCHAR -> "character varying";
             case JSON -> "json";
+            case UUID -> "uuid";
         };
     }
 

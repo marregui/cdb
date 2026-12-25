@@ -54,6 +54,9 @@ public interface TableWriter extends AutoCloseable {
     /** LONG, TIMESTAMP and TIMESTAMP_NS columns. */
     void putLong(int column, long value);
 
+    /** Both halves {@link Long#MIN_VALUE} for NULL. */
+    void putUuid(int column, long high, long low);
+
     void putDouble(int column, double value);
 
     void putBoolean(int column, boolean value);

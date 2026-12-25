@@ -9,8 +9,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Random;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -25,6 +27,7 @@ import org.apache.parquet.io.OutputFile;
 import org.apache.parquet.io.PositionOutputStream;
 import org.apache.parquet.schema.LogicalTypeAnnotation;
 import org.apache.parquet.schema.MessageType;
+import org.apache.parquet.schema.PrimitiveType;
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -32,6 +35,7 @@ import org.junit.jupiter.api.io.TempDir;
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Timestamps;
+import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.internal.json.JsonSchema;
 import dev.marregui.cdb.internal.store.Store;
 import dev.marregui.cdb.internal.store.TableReader;
@@ -121,6 +125,48 @@ class ParquetPartitionCodecTest {
                 partition.texts(1, i, 1, actual);
                 assertThat(text.equals(actual[0])).as("restored text at row %s", i).isTrue();
             }
+        }
+    }
+
+    /// A UUID is a fixed 16-byte value under the UUID logical type, its bytes in the order of its text.
+    @Test
+    void writesUuidsAsTheirLogicalType(@TempDir final Path root) throws IOException {
+        final TableDef def = new TableDef("ids", List.of(new ColumnDef("ts", CdbType.TIMESTAMP),
+                new ColumnDef("u", CdbType.UUID)), 0, PartitionBy.DAY, List.of(), 0L);
+        final Path file = root.resolve("data.parquet");
+        final UUID value = UUID.fromString("00112233-4455-6677-8899-aabbccddeeff");
+        try (final Store store = Store.open(root.resolve("store"))) {
+            store.create(def, false);
+            // The timeout bounds fixture failures. Only this test owns the writer.
+            try (final TableWriter writer = store.writer(def.name(), 5_000L)) {
+                writer.newRow(DAY_MICROS);
+                UuidSamples.put(writer, 1, value);
+                writer.endRow();
+                writer.newRow(DAY_MICROS + 1);
+                writer.endRow();
+                writer.commit();
+            }
+            try (final TableReader reader = store.backupReader(def.name())) {
+                CODEC.write(file, def, reader.partitions().getFirst());
+            }
+        }
+        try (final ParquetFileReader reader = ParquetFileReader.open(new LocalInputFile(file),
+                ParquetReadOptions.builder().build())) {
+            final PrimitiveType type = reader.getFileMetaData().getSchema().getType("u").asPrimitiveType();
+            assertThat(type.getPrimitiveTypeName()).isEqualTo(PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY);
+            assertThat(type.getTypeLength()).isEqualTo(16);
+            assertThat(type.getLogicalTypeAnnotation()).isEqualTo(LogicalTypeAnnotation.uuidType());
+            final byte[] smallest = reader.getFooter().getBlocks().getFirst().getColumns().get(1).getStatistics()
+                    .getMinBytes();
+            assertThat(HexFormat.of().formatHex(smallest)).isEqualTo("00112233445566778899aabbccddeeff");
+        }
+        try (final ParquetFormat.Rows rows = CODEC.open(file, def, DAY_MICROS, 2, DAY_MICROS, DAY_MICROS + 1,
+                ParquetPartition.Origin.IMPORTED)) {
+            assertThat(rows.next()).isTrue();
+            assertThat(new UUID(rows.uuidHigh(1), rows.uuidLow(1))).isEqualTo(value);
+            assertThat(rows.next()).isTrue();
+            assertThat(new UUID(rows.uuidHigh(1), rows.uuidLow(1))).isEqualTo(UuidSamples.NULL);
+            assertThat(rows.next()).isFalse();
         }
     }
 

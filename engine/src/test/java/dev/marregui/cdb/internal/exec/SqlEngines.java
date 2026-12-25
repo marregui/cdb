@@ -158,6 +158,7 @@ final class SqlEngines implements AutoCloseable {
         return switch (type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> result.getLong(row, column);
             case DOUBLE -> result.getDouble(row, column);
+            case UUID -> result.getUuid(row, column).toString();
             default -> result.getText(row, column);
         };
     }

@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.UuidSamples;
 
 /// Test helper: every SQL form the generated statements use, written for cdb and for the reference engine. Where
 /// the two differ by design, the one method here that writes the form quotes the sentence of `docs/cdb-sql.md` that
@@ -346,6 +347,13 @@ final class SqlDialects {
 
     private static String floorMod(final String ref, final long modulus) {
         return "(((" + ref + " % " + modulus + ") + " + modulus + ") % " + modulus + ')';
+    }
+
+    /// A UUID constant, as the text cdb reads as a UUID or as a cast. The pattern of NULL is NULL.
+    static SqlExpr uuid(final String text, final boolean cast) {
+        final String quoted = SqlTables.quoted(text);
+        return SqlExpr.of(CdbType.UUID, cast ? quoted + "::UUID" : quoted,
+                "nullif(" + quoted + "::UUID, " + SqlTables.quoted(UuidSamples.NULL.toString()) + "::UUID)");
     }
 
     private static SqlExpr negatable(final String cdb, final String ref, final boolean negated) {

@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.jetbrains.annotations.TestOnly;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.json.Json;
 import dev.marregui.cdb.internal.json.JsonSchema;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
@@ -85,6 +86,7 @@ public final class RowBlock implements AutoCloseable {
                 switch (t) {
                     case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE ->
                             values[c] = allocate((long) capacity * Long.BYTES, Long.BYTES);
+                    case UUID -> values[c] = allocate((long) capacity * Uuids.BYTES, Long.BYTES);
                     case BOOLEAN -> values[c] = allocate(capacity, 1L);
                     case SYMBOL, VARCHAR, JSON -> {
                         values[c] = allocate(capacity * TEXT_BYTES_PER_ROW, 1L);
@@ -140,6 +142,19 @@ public final class RowBlock implements AutoCloseable {
 
     public void setBoolean(final int column, final int row, final boolean value) {
         values[column].set(ValueLayout.JAVA_BYTE, row, value ? (byte) 1 : (byte) 0);
+    }
+
+    public long uuidHigh(final int column, final int row) {
+        return values[column].getAtIndex(ValueLayout.JAVA_LONG, 2L * row);
+    }
+
+    public long uuidLow(final int column, final int row) {
+        return values[column].getAtIndex(ValueLayout.JAVA_LONG, 2L * row + 1L);
+    }
+
+    public void setUuid(final int column, final int row, final long high, final long low) {
+        values[column].setAtIndex(ValueLayout.JAVA_LONG, 2L * row, high);
+        values[column].setAtIndex(ValueLayout.JAVA_LONG, 2L * row + 1L, low);
     }
 
     /** Text value {@code row} of {@code column} as a String, null when NULL. */
@@ -286,6 +301,8 @@ public final class RowBlock implements AutoCloseable {
                 case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE ->
                         MemorySegment.copy(source.values[c], (long) from * Long.BYTES,
                         values[c], (long) to * Long.BYTES, (long) n * Long.BYTES);
+                case UUID -> MemorySegment.copy(source.values[c], (long) from * Uuids.BYTES,
+                        values[c], (long) to * Uuids.BYTES, (long) n * Uuids.BYTES);
                 case BOOLEAN -> MemorySegment.copy(source.values[c], from, values[c], to, n);
                 case SYMBOL, VARCHAR, JSON -> {
                     for (int i = 0; i < n; i++) {

@@ -33,6 +33,7 @@ import org.apache.parquet.schema.MessageType;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.Cdb;
@@ -494,6 +495,38 @@ class StorageBudgetTest {
         try (Store store = Store.open(root, new CdbOptions(0L, total + 4_000_000))) {
             assertThat(sql(store, "ALTER TABLE p ATTACH PARTITION LIST '2026-11-01'")).isEqualTo(1);
             assertThat(count(store, "p")).isEqualTo(2_010);
+        }
+    }
+
+    /// NULLs take next to nothing in Parquet and a whole slot in a column file, so an ATTACH counts each column's slot:
+    /// three NULL UUID columns, 16 bytes a value, are refused at a limit that three NULL LONG columns fit.
+    @ParameterizedTest
+    @CsvSource({"UUID, false", "LONG, true"})
+    void aParquetAttachCountsTheSlotsOfItsNulls(final String type, final boolean fits) {
+        final int attached = 200_000;
+        final long limit;
+        try (Store store = Store.open(root)) {
+            sql(store, "CREATE TABLE p (ts TIMESTAMP, a " + type + ", b " + type + ", c " + type
+                    + ") TIMESTAMP(ts) PARTITION BY DAY");
+            sql(store, "INSERT INTO p (ts) SELECT x FROM long_sequence(" + attached + ")");
+            sql(store, "INSERT INTO p (ts) VALUES (" + Retention.DAY_MICROS + ")");
+            store.checkpoint("p");
+            assertThat(sql(store, "ALTER TABLE p DETACH PARTITION LIST '1970-01-01' TO PARQUET")).isEqualTo(1);
+            // the LONGs take 6,400,000 bytes attached, the UUIDs 11,200,000
+            limit = store.storageUsage().totalBytes() + 9_000_000L;
+        }
+        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
+            final String attach = "ALTER TABLE p ATTACH PARTITION LIST '1970-01-01'";
+            if (fits) {
+                assertThat(sql(store, attach)).isEqualTo(1);
+            } else {
+                assertThatThrownBy(() -> sql(store, attach))
+                        .isInstanceOf(CdbException.class).hasMessageContaining(LIMIT);
+            }
+            assertThat(count(store, "p")).isEqualTo(fits ? attached + 1 : 1);
+        }
+        try (Store store = Store.open(root)) {
+            assertThat(store.storageUsage().totalBytes()).isLessThanOrEqualTo(limit);
         }
     }
 

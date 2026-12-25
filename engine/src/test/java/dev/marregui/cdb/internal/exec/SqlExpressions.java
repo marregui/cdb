@@ -51,6 +51,7 @@ final class SqlExpressions {
                         + random.between(-2, SqlTables.DAYS * 48 + 2) * 30 * SqlTables.MINUTE_MICROS;
                 yield SqlDialects.time(SqlTables.instant(micros) + "::TIMESTAMP", micros + "::BIGINT");
             }
+            case UUID -> SqlDialects.uuid(SqlTables.uuid(random), true);
             default -> {
                 final String quoted = SqlTables.quoted(TEXTS.get(random.nextInt(TEXTS.size())));
                 yield SqlDialects.text(quoted, quoted);
@@ -118,12 +119,12 @@ final class SqlExpressions {
         if (roll < 15) {
             final List<SqlExpr> list = new ArrayList<>();
             for (int i = random.between(1, 4); i > 0; i--) {
-                list.add(constant(x));
+                list.add(compared(x));
             }
             return SqlDialects.inList(x, list, negated);
         }
         if (roll < 27) {
-            return SqlDialects.between(x, constant(x), constant(x), negated);
+            return SqlDialects.between(x, compared(x), compared(x), negated);
         }
         if (roll < 45 && x.isText()) {
             return SqlDialects.like(x, PATTERNS.get(random.nextInt(PATTERNS.size())), random.percent(40), negated);
@@ -133,7 +134,7 @@ final class SqlExpressions {
         }
         final SqlExpr other = random.percent(25) ? column(scope, x::pairsWith) : null;
         return SqlDialects.compare(COMPARISONS.get(random.nextInt(COMPARISONS.size())), x,
-                other == null ? constant(x) : other);
+                other == null ? compared(x) : other);
     }
 
     /// Any value over `scope`, at most `depth` operators deep; a plain column when `depth` is 0.
@@ -157,8 +158,15 @@ final class SqlExpressions {
             case LONG, DOUBLE -> number(x, scope, depth);
             case SYMBOL, VARCHAR -> text(x, scope);
             case TIMESTAMP -> time(x, scope);
+            case UUID -> SqlDialects.toText(x);
             default -> test(scope, 0);
         };
+    }
+
+    // a constant `x` is compared with: beside a UUID, a plain text reads as one
+    private SqlExpr compared(final SqlExpr x) {
+        return x.type() == CdbType.UUID && random.nextBoolean() ? SqlDialects.uuid(SqlTables.uuid(random), false)
+                : constant(x);
     }
 
     private SqlExpr interval(final SqlExpr x) {

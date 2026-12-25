@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.partition.ParquetFormat;
 import dev.marregui.cdb.internal.store.partition.ParquetFormats;
@@ -48,7 +49,8 @@ class ParquetPartitionPowerCutTest {
             new ColumnDef("k", CdbType.SYMBOL),
             new ColumnDef("l", CdbType.LONG),
             new ColumnDef("v", CdbType.VARCHAR),
-            new ColumnDef("ts", CdbType.TIMESTAMP)), 3, PartitionBy.DAY, List.of(), 0L);
+            new ColumnDef("ts", CdbType.TIMESTAMP),
+            new ColumnDef("u", CdbType.UUID)), 3, PartitionBy.DAY, List.of(), 0L);
     // ANSWERED.get(j): the state once answer j returned, 0 the empty store; ANSWERED_AT.get(j): operations by then;
     // ANSWERED_PARQUET.get(j): the Parquet partitions the table had then
     private static final List<String> ANSWERED = new ArrayList<>();
@@ -210,7 +212,7 @@ class ParquetPartitionPowerCutTest {
                 p.minTimestamp(), p.maxTimestamp(), ParquetPartition.Origin.CDB)) {
             while (rows.next()) {
                 out.add("p:" + rows.textValue(0) + '|' + rows.longValue(1) + '|' + rows.textValue(2) + '|'
-                        + rows.longValue(3));
+                        + rows.longValue(3) + '|' + rows.uuidHigh(4) + '|' + rows.uuidLow(4));
             }
         } catch (final IOException e) {
             throw new AssertionError("cannot read Parquet partition [file=" + p.file() + ']', e);
@@ -223,6 +225,7 @@ class ParquetPartitionPowerCutTest {
         w.putText(0, "k" + random.nextInt(3));
         w.putLong(1, random.nextLong());
         w.putText(2, random.nextBoolean() ? null : "v" + random.nextInt());
+        UuidSamples.put(w, 4, UuidSamples.next(random));
         w.endRow();
     }
 

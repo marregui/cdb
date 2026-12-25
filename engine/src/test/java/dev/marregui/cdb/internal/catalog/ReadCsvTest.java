@@ -89,8 +89,9 @@ class ReadCsvTest {
     @Test
     void aValueConvertsAsCastConvertsIt() throws IOException {
         final List<String> texts = List.of("0", "-5", "9223372036854775807", "1.5", "1e3", "NaN", "2026-01-02",
-                "2026-01-02T03:04:05.123456Z", "x1");
-        for (final String type : List.of("LONG", "DOUBLE", "TIMESTAMP", "TIMESTAMP_NS")) {
+                "2026-01-02T03:04:05.123456Z", "x1",
+                "4F5A0B1C-2D3E-4F60-9a7b-8c9d0e1f2a3b", "4f5a0b1c2d3e4f609a7b8c9d0e1f2a3b");
+        for (final String type : List.of("LONG", "DOUBLE", "TIMESTAMP", "TIMESTAMP_NS", "UUID")) {
             for (final String text : texts) {
                 write("one.csv", "v\n" + text + '\n');
                 final String read = "SELECT v FROM read_csv('one.csv', 'v " + type + "')";

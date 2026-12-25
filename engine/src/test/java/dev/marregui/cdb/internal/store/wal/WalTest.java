@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.AfterEach;
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
@@ -36,7 +38,8 @@ class WalTest {
             new ColumnDef("d", CdbType.DOUBLE),
             new ColumnDef("b", CdbType.BOOLEAN),
             new ColumnDef("s", CdbType.SYMBOL),
-            new ColumnDef("v", CdbType.VARCHAR)
+            new ColumnDef("v", CdbType.VARCHAR),
+            new ColumnDef("u", CdbType.UUID)
     ), 0, PartitionBy.DAY, List.of(), 0L);
     private static final TableDef WIDER = DEF.withColumn(new ColumnDef("extra", CdbType.LONG));
 
@@ -180,7 +183,7 @@ class WalTest {
         assertThatThrownBy(() -> blocks.scan(Wal.open(dir), 0L, DEF))
                 .isInstanceOf(CdbException.class)
                 .hasMessage("refuse log record of another definition [file=" + file + ", offset=" + Wal.HEADER
-                        + ", txn=1, columns=7, expected=6]");
+                        + ", txn=1, columns=8, expected=7]");
         assertThat(Files.size(file)).isEqualTo(size);
     }
 
@@ -418,6 +421,7 @@ class WalTest {
                             rows.setLong(c, r, isNull ? Long.MIN_VALUE : Long.MIN_VALUE + 1L + c * r);
                     case DOUBLE -> rows.setDouble(c, r, isNull ? Double.longBitsToDouble(NAN_BITS) : -0.5 * r);
                     case BOOLEAN -> rows.setBoolean(c, r, !isNull && r % 2 == 0);
+                    case UUID -> rows.setUuid(c, r, Uuids.NULL_HALF, isNull ? Uuids.NULL_HALF : r);
                     case SYMBOL, VARCHAR, JSON -> rows.setText(c, r, switch (r) {
                         case 0 -> "";
                         case 1 -> null;
@@ -440,6 +444,7 @@ class WalTest {
                         assertThat(longs(actual, c, n)).containsExactly(longs(expected, c, n));
                 case DOUBLE -> assertThat(rawBits(actual, c, n)).containsExactly(rawBits(expected, c, n));
                 case BOOLEAN -> assertThat(booleans(actual, c, n)).containsExactly(booleans(expected, c, n));
+                case UUID -> assertThat(uuids(actual, c, n)).containsExactly(uuids(expected, c, n));
                 case SYMBOL, VARCHAR, JSON -> assertThat(texts(actual, c, n)).containsExactly(texts(expected, c, n));
             }
         }
@@ -465,6 +470,14 @@ class WalTest {
         final String[] values = new String[n];
         for (int r = 0; r < n; r++) {
             values[r] = rows.textAt(column, r);
+        }
+        return values;
+    }
+
+    private static UUID[] uuids(final RowBlock rows, final int column, final int n) {
+        final UUID[] values = new UUID[n];
+        for (int r = 0; r < n; r++) {
+            values[r] = new UUID(rows.uuidHigh(column, r), rows.uuidLow(column, r));
         }
         return values;
     }

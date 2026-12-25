@@ -17,6 +17,7 @@ import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.List;
+import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
@@ -28,6 +29,7 @@ import org.apache.parquet.format.CompressionCodec;
 import org.apache.parquet.format.Encoding;
 import org.apache.parquet.format.FileMetaData;
 import org.apache.parquet.format.PageHeader;
+import org.apache.parquet.format.Statistics;
 import org.apache.parquet.format.Util;
 import org.apache.parquet.hadoop.ParquetFileReader;
 import org.apache.parquet.hadoop.metadata.BlockMetaData;
@@ -121,7 +123,7 @@ class ReadParquetTest {
             "optional int96 odd;",
             "optional int32 odd (TIME(MILLIS,true));",
             "optional int64 odd (INTEGER(64,false));",
-            "optional fixed_len_byte_array(16) odd (UUID);",
+            "optional fixed_len_byte_array(16) odd;",
     })
     void aColumnCdbCannotReadIsRefusedOnlyWhenNamed(final String column) throws IOException {
         FileFixture.parquet(files.resolve("odd.parquet"), "message t { required int64 n; " + column + " }", 3,
@@ -284,6 +286,57 @@ class ReadParquetTest {
                 }
             }
         }
+    }
+
+    /// UUIDs another program wrote come back, an absent one and QuestDB's pattern for NULL as NULL; a lookup of one
+    /// reads only the row groups whose smallest and largest value leave room for it, in the unsigned order files keep.
+    @ParameterizedTest
+    @ValueSource(strings = {"PARQUET_1_0", "PARQUET_2_0"})
+    void uuidsOfAnotherProgramAreRead(final WriterVersion version) throws IOException {
+        final Path file = files.resolve("ids.parquet");
+        final int rows = 30_000;
+        // from half of the unsigned range up, so a signed order would turn them round
+        FileFixture.parquet(file, "message t { required int64 n; optional fixed_len_byte_array(16) id (UUID); }",
+                CompressionCodecName.UNCOMPRESSED, version, 16L << 10, rows, (group, i) -> {
+                    group.append("n", (long) i);
+                    if (i != 1) {
+                        final long half = i == 2 ? Long.MIN_VALUE : (i - rows / 2) * (1L << 40);
+                        group.append("id", Binary.fromConstantByteArray(ByteBuffer.allocate(2 * Long.BYTES)
+                                .putLong(i == 2 ? half : half ^ Long.MIN_VALUE).putLong(half).array()));
+                    }
+                });
+        final CdbResult read = cdb.run("SELECT id FROM read_parquet('ids.parquet')");
+        assertThat(read.type(0)).isEqualTo(CdbType.UUID);
+        for (int i = 0; i < rows; i++) {
+            final long half = (i - rows / 2) * (1L << 40);
+            assertThat(read.isNull(i, 0)).as("row %d", i).isEqualTo(i == 1 || i == 2);
+            if (i != 1 && i != 2) {
+                assertThat(read.getUuid(i, 0)).as("row %d", i).isEqualTo(new UUID(half ^ Long.MIN_VALUE, half));
+            }
+        }
+        final long last = (rows - 1 - rows / 2) * (1L << 40);
+        final String lookup = "SELECT n FROM read_parquet('ids.parquet') WHERE id = '"
+                + new UUID(last ^ Long.MIN_VALUE, last) + '\'';
+        assertThat(cdb.run(lookup).getLong(0, 0)).isEqualTo(rows - 1L);
+        spoilAllButTheLastRowGroup(file);
+        assertThat(cdb.run(lookup).getLong(0, 0)).isEqualTo(rows - 1L);
+    }
+
+    /// A bound a file stores cut short is no UUID: its row group is read, not refused or left out.
+    @Test
+    void aUuidBoundCutShortKeepsItsRowGroup() throws IOException {
+        final Path file = files.resolve("cut.parquet");
+        FileFixture.parquet(file, "message t { required fixed_len_byte_array(16) id (UUID); }", 3,
+                (group, i) -> group.append("id", Binary.fromConstantByteArray(
+                        ByteBuffer.allocate(2 * Long.BYTES).putLong(i).putLong(i).array())));
+        changeFooter(file, footer -> {
+            final Statistics bounds = footer.getRow_groups().getFirst().getColumns().getFirst().getMeta_data()
+                    .getStatistics();
+            bounds.setMin_value(Arrays.copyOf(bounds.getMin_value(), Long.BYTES));
+            bounds.setMax_value(Arrays.copyOf(bounds.getMax_value(), Long.BYTES));
+        });
+        assertThat(cdb.run("SELECT id FROM read_parquet('cut.parquet') WHERE id = '" + new UUID(2L, 2L) + '\'')
+                .rowCount()).isEqualTo(1);
     }
 
     /// Zero has two spellings; a row group whose only value is one of them holds the other for a comparison.
@@ -618,16 +671,16 @@ class ReadParquetTest {
 
     private void archive(final String table, final int days, final int rowsPerDay) {
         cdb.run("CREATE TABLE " + table + " (sym SYMBOL, l LONG, d DOUBLE, v VARCHAR, ok BOOLEAN, doc JSON,"
-                + " ns TIMESTAMP_NS, ts TIMESTAMP) TIMESTAMP(ts) PARTITION BY DAY");
+                + " u UUID, ns TIMESTAMP_NS, ts TIMESTAMP) TIMESTAMP(ts) PARTITION BY DAY");
         for (int day = 0; day < days; day++) {
             final StringBuilder insert = new StringBuilder("INSERT INTO " + table + " VALUES ");
             for (int i = 0; i < rowsPerDay; i++) {
                 final String at = Instant.EPOCH.plus(START_MICROS + day * DAY_MICROS + i * 20_000_000L,
                         ChronoUnit.MICROS).toString();
                 insert.append(i == 0 ? "" : ", ").append(i % NULL_EVERY == 0
-                        ? "(NULL, NULL, NULL, NULL, false, NULL, NULL, '" + at + "')"
+                        ? "(NULL, NULL, NULL, NULL, false, NULL, NULL, NULL, '" + at + "')"
                         : "('S" + i % 5 + "', " + i + ", " + i / 8.0 + ", 'text " + i + "', " + (i % 2 == 0)
-                                + ", '{\"i\": " + i + "}', '" + at + "', '" + at + "')");
+                                + ", '{\"i\": " + i + "}', '" + new UUID(-i, i) + "', '" + at + "', '" + at + "')");
             }
             cdb.run(insert.toString());
         }

@@ -5,12 +5,15 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
 
 import org.jetbrains.annotations.TestOnly;
 
+import dev.marregui.cdb.Uuids;
+
 /**
- * The smallest and largest value of each block of {@link #BLOCK_ROWS} rows of one 8-byte column of a {@link Version},
- * NULLs left out, so a scan's pre-filter skips a block no row of which can match and keeps a block every row of which
- * does without reading it. Values are compared as keys: a LONG or TIMESTAMP is its own key; a DOUBLE's key is
- * {@link #doubleKey}, ordered as {@link Double#compare} orders the values. A block holding a NULL (a LONG's
- * {@link Long#MIN_VALUE}, a DOUBLE's NaN) is never skipped.
+ * The smallest and largest key of each block of {@link #BLOCK_ROWS} rows of one fixed-width column of a
+ * {@link Version}, NULLs left out, so a scan's pre-filter skips a block no row of which can match and keeps a block
+ * every row of which does without reading it. Values are compared as keys: a LONG or TIMESTAMP is its own key; a
+ * DOUBLE's key is {@link #doubleKey}, ordered as {@link Double#compare} orders the values; a UUID's is its high half,
+ * which serves equality alone. A block holding a NULL (a LONG's {@link Long#MIN_VALUE}, a DOUBLE's NaN) is never
+ * skipped.
  * <p>
  * A block's bounds are read from the mapped column the first time a scan meets the block, so a scan of a few blocks
  * reads only those. One map serves every reader thread of its version: two threads that race on a block read equal
@@ -18,6 +21,14 @@ import org.jetbrains.annotations.TestOnly;
  * the whole blocks below the other's row count hold the same rows, and only the rest are read again.
  */
 final class ZoneMap {
+
+    /** The keys of a column: what orders its values in the bounds, and which of them are NULL. */
+    enum Keys {
+        LONG,
+        DOUBLE,
+        /** The high halves of a UUID column, for equality alone: their order is not the order of the values. */
+        UUID_HIGH
+    }
 
     /** How far a pre-filter can trust a block's bounds for one comparison. */
     enum Verdict {
@@ -36,23 +47,23 @@ final class ZoneMap {
     private static final long EXPONENT_BITS = 0x7FF0_0000_0000_0000L;
 
     private final long rows;
-    private final boolean doubles;
+    private final Keys keys;
     // per block, null until the first scan that meets it; written by any reader thread, read by every one
     private final AtomicReferenceArray<Zone> zones;
     // the blocks taken built from the version this one appends to
     private final int carried;
 
-    private ZoneMap(final long rows, final boolean doubles, final AtomicReferenceArray<Zone> zones,
+    private ZoneMap(final long rows, final Keys keys, final AtomicReferenceArray<Zone> zones,
             final int carried) {
         this.rows = rows;
-        this.doubles = doubles;
+        this.keys = keys;
         this.zones = zones;
         this.carried = carried;
     }
 
-    /** An empty zone map of the first {@code rows} rows of a column, a DOUBLE column when {@code doubles}. */
-    static ZoneMap of(final long rows, final boolean doubles) {
-        return new ZoneMap(rows, doubles, new AtomicReferenceArray<>(blocks(rows)), 0);
+    /** An empty zone map of the first {@code rows} rows of a column. */
+    static ZoneMap of(final long rows, final Keys keys) {
+        return new ZoneMap(rows, keys, new AtomicReferenceArray<>(blocks(rows)), 0);
     }
 
     /**
@@ -70,7 +81,7 @@ final class ZoneMap {
                 carried++;
             }
         }
-        return new ZoneMap(rows, old.doubles, zones, carried);
+        return new ZoneMap(rows, old.keys, zones, carried);
     }
 
     /**
@@ -128,9 +139,13 @@ final class ZoneMap {
         long low = Long.MAX_VALUE;
         long high = Long.MIN_VALUE;
         boolean nulls = false;
+        final boolean doubles = keys == Keys.DOUBLE;
+        final boolean uuids = keys == Keys.UUID_HIGH;
+        final long width = uuids ? Uuids.BYTES : Long.BYTES;
         for (long row = (long) block << BLOCK_SHIFT; row < end; row++) {
-            final long bits = column.get(Version.LONG_LE, row * Long.BYTES);
-            if (doubles ? isNaN(bits) : bits == Long.MIN_VALUE) {
+            final long bits = column.get(Version.LONG_LE, row * width);
+            if (doubles ? isNaN(bits) : bits == Long.MIN_VALUE
+                    && (!uuids || column.get(Version.LONG_LE, row * width + Long.BYTES) == Uuids.NULL_HALF)) {
                 nulls = true;
             } else {
                 final long key = doubles ? doubleKey(bits) : bits;

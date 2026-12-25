@@ -86,6 +86,7 @@ class AggregatesCannotFailTest {
             case DOUBLE -> v.setDouble(0, 1.5);
             case BOOLEAN -> v.setBoolean(0, true);
             case SYMBOL, VARCHAR, JSON -> v.setText(0, "{}");
+            case UUID -> v.setUuid(0, 1L, 2L);
         }
         v.setNull(1);
         return v;

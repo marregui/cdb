@@ -733,14 +733,19 @@ public final class Store implements AutoCloseable {
 
     /**
      * The disk an {@code ATTACH} of {@code partitions} of a table of {@code def} adds, estimated: for each one detached
-     * as Parquet, its values decoded ({@link ParquetFormat#decodedBytes}), plus 8 bytes a row per column for
-     * offsets; 0 when none is Parquet, as a native attach writes no files.
+     * as Parquet, its values decoded ({@link ParquetFormat#decodedBytes}), plus for each row the slot of every column,
+     * at least 8 bytes: a text's offset, or the value a NULL takes in a column file and not in Parquet. 0 when none is
+     * Parquet, as a native attach writes no files.
      */
     static long attachBytes(final TableDef def, final List<Version> partitions) {
+        long slots = 0L;
+        for (final ColumnDef column : def.columns()) {
+            slots += Math.max(Long.BYTES, TableFiles.width(column.type()));
+        }
         long bytes = 0L;
         for (final Version v : partitions) {
             if (v.isParquet()) {
-                bytes += decodedBytes(v) + v.rowCount() * def.columns().size() * Long.BYTES;
+                bytes += decodedBytes(v) + v.rowCount() * slots;
             }
         }
         return bytes;
@@ -1911,6 +1916,7 @@ public final class Store implements AutoCloseable {
                     case DOUBLE -> writer.putDouble(c, rows.getDouble(c, r));
                     case BOOLEAN -> writer.putBoolean(c, rows.getBoolean(c, r));
                     case SYMBOL, VARCHAR, JSON -> writer.putText(c, rows.textAt(c, r));
+                    case UUID -> writer.putUuid(c, rows.uuidHigh(c, r), rows.uuidLow(c, r));
                 }
             }
             writer.endRow();

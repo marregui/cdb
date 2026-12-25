@@ -2,11 +2,13 @@ package dev.marregui.cdb;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.QueryMemory;
+import dev.marregui.cdb.internal.vector.Vector;
 
 /**
  * The rows of one statement, by column, in the pages the query produced: no copy and no row object. Immutable once
@@ -166,6 +168,26 @@ public final class CdbResult {
     public boolean getBoolean(final int row, final int column) {
         final int p = pageOf(row);
         return pages.get(p).columns[column].getBoolean(row - starts[p]);
+    }
+
+    /** UUID; null for NULL. */
+    public UUID getUuid(final int row, final int column) {
+        final int p = pageOf(row);
+        final Vector values = pages.get(p).columns[column];
+        final int i = row - starts[p];
+        return values.isNull(i) ? null : new UUID(values.uuidHigh(i), values.uuidLow(i));
+    }
+
+    /** The high half of a UUID, {@link Long#MIN_VALUE} in it and in the low one for NULL. */
+    public long getUuidHigh(final int row, final int column) {
+        final int p = pageOf(row);
+        return pages.get(p).columns[column].uuidHigh(row - starts[p]);
+    }
+
+    /** See {@link #getUuidHigh}. */
+    public long getUuidLow(final int row, final int column) {
+        final int p = pageOf(row);
+        return pages.get(p).columns[column].uuidLow(row - starts[p]);
     }
 
     /** SYMBOL, VARCHAR and JSON; null for NULL. */

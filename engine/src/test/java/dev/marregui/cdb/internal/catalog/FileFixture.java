@@ -96,6 +96,7 @@ final class FileFixture {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> result.isNull(row, column) ? "null" : result.getLong(row, column);
             case DOUBLE -> result.isNull(row, column) ? "null" : result.getDouble(row, column);
             case SYMBOL, VARCHAR, JSON -> result.getText(row, column);
+            case UUID -> result.isNull(row, column) ? "null" : result.getUuid(row, column);
         };
     }
 

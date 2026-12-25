@@ -3,11 +3,12 @@ package dev.marregui.cdb.internal.agg;
 import java.util.Arrays;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
- * {@code count_distinct} of LONG, TIMESTAMP, DOUBLE or BOOLEAN: one open-addressing table of (group, value bits) pairs
- * for all groups, NULLs skipped. DOUBLE values compare by their bits, BOOLEAN as 0 and 1.
+ * {@code count_distinct} of LONG, TIMESTAMP, DOUBLE, BOOLEAN or UUID: one open-addressing table of (group, value bits)
+ * pairs for all groups, NULLs skipped. DOUBLE values compare by their bits, BOOLEAN as 0 and 1.
  */
 final class LongCountDistinctAccumulator implements Accumulator {
 
@@ -24,7 +25,13 @@ final class LongCountDistinctAccumulator implements Accumulator {
     private long[] counts = new long[16];
     private int[] groups = emptySlots(INITIAL_SLOTS);
     private long[] keys = new long[INITIAL_SLOTS];
+    // the low halves of UUID keys, whose high halves are keys; null for the types of one long
+    private long[] lows;
     private int size;
+
+    LongCountDistinctAccumulator(final boolean uuid) {
+        lows = uuid ? new long[INITIAL_SLOTS] : null;
+    }
 
     @Override
     public void add(final int group, final Vector value, final int row) {
@@ -32,16 +39,23 @@ final class LongCountDistinctAccumulator implements Accumulator {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> {
                 final long v = value.getLong(row);
                 if (v != Vector.NULL_LONG) {
-                    insert(group, v);
+                    insert(group, v, 0L);
                 }
             }
             case DOUBLE -> {
                 final double v = value.getDouble(row);
                 if (!Double.isNaN(v)) {
-                    insert(group, Double.doubleToLongBits(v));
+                    insert(group, Double.doubleToLongBits(v), 0L);
                 }
             }
-            case BOOLEAN -> insert(group, value.getBoolean(row) ? 1 : 0);
+            case BOOLEAN -> insert(group, value.getBoolean(row) ? 1L : 0L, 0L);
+            case UUID -> {
+                final long high = value.uuidHigh(row);
+                final long low = value.uuidLow(row);
+                if (!Uuids.isNull(high, low)) {
+                    insert(group, high, low);
+                }
+            }
             case SYMBOL, VARCHAR, JSON -> throw new IllegalStateException("cannot count text values as numbers");
         }
     }
@@ -52,7 +66,7 @@ final class LongCountDistinctAccumulator implements Accumulator {
             for (int i = 0; i < rows; i++) {
                 final long v = value.getLong(i);
                 if (v != Vector.NULL_LONG) {
-                    insert(groupOfRow[i], v);
+                    insert(groupOfRow[i], v, 0L);
                 }
             }
         } else {
@@ -71,7 +85,8 @@ final class LongCountDistinctAccumulator implements Accumulator {
 
     @Override
     public long heapBytes() {
-        return (long) Long.BYTES * (counts.length + keys.length) + (long) Integer.BYTES * groups.length;
+        final long keyLongs = lows == null ? keys.length : 2L * keys.length;
+        return Long.BYTES * (counts.length + keyLongs) + (long) Integer.BYTES * groups.length;
     }
 
     @Override
@@ -83,7 +98,7 @@ final class LongCountDistinctAccumulator implements Accumulator {
         }
         other.chain();
         for (int i = other.chainHeads[fromGroup]; i != NO_SLOT; i = other.chainNext[i]) {
-            insert(group, other.keys[i]);
+            insert(group, other.keys[i], other.low(i));
         }
     }
 
@@ -98,8 +113,9 @@ final class LongCountDistinctAccumulator implements Accumulator {
         return slots;
     }
 
-    private static int slot(final int group, final long key, final int mask) {
-        long h = key * 0x9E3779B97F4A7C15L + group;
+    // low is 0 for a key of one long, which leaves its slot what the key alone gives
+    private static int slot(final int group, final long key, final long low, final int mask) {
+        long h = (key ^ low * 0xBF58476D1CE4E5B9L) * 0x9E3779B97F4A7C15L + group;
         h ^= h >>> 29;
         h *= 0xBF58476D1CE4E5B9L;
         h ^= h >>> 32;
@@ -123,17 +139,20 @@ final class LongCountDistinctAccumulator implements Accumulator {
         chainNext = next;
     }
 
-    private void insert(final int group, final long key) {
+    private void insert(final int group, final long key, final long low) {
         final int mask = keys.length - 1;
-        int i = slot(group, key, mask);
+        int i = slot(group, key, low, mask);
         while (groups[i] != EMPTY) {
-            if (groups[i] == group && keys[i] == key) {
+            if (groups[i] == group && keys[i] == key && low(i) == low) {
                 return;
             }
             i = (i + 1) & mask;
         }
         groups[i] = group;
         keys[i] = key;
+        if (lows != null) {
+            lows[i] = low;
+        }
         counts[group]++;
         chainHeads = null;
         chainNext = null;
@@ -143,21 +162,31 @@ final class LongCountDistinctAccumulator implements Accumulator {
         }
     }
 
+    private long low(final int i) {
+        return lows == null ? 0L : lows[i];
+    }
+
     private void rehash() {
         final int[] oldGroups = groups;
         final long[] oldKeys = keys;
+        final long[] oldLows = lows;
         final int capacity = Values.grownCapacity(oldKeys.length, oldKeys.length * 2);
         groups = emptySlots(capacity);
         keys = new long[capacity];
+        lows = oldLows == null ? null : new long[capacity];
         final int mask = capacity - 1;
         for (int j = 0; j < oldKeys.length; j++) {
             if (oldGroups[j] != EMPTY) {
-                int i = slot(oldGroups[j], oldKeys[j], mask);
+                final long low = oldLows == null ? 0L : oldLows[j];
+                int i = slot(oldGroups[j], oldKeys[j], low, mask);
                 while (groups[i] != EMPTY) {
                     i = (i + 1) & mask;
                 }
                 groups[i] = oldGroups[j];
                 keys[i] = oldKeys[j];
+                if (lows != null) {
+                    lows[i] = low;
+                }
             }
         }
     }

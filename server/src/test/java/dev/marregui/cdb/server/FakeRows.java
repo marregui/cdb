@@ -2,11 +2,13 @@ package dev.marregui.cdb.server;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.server.wire.Rows;
 
-/// Rows built by hand: a cell is a `Long` (LONG, TIMESTAMP), a `Double`, a `Boolean`, a `String` or null for NULL.
+/// Rows built by hand: a cell is a `Long` (LONG, TIMESTAMP), a `Double`, a `Boolean`, a `String`, a `UUID` or null for
+/// NULL.
 public record FakeRows(List<String> names, List<CdbType> types, List<List<Object>> cells, long updateCount,
         boolean isDdl,
                 int timestampIndex) implements Rows {
@@ -75,5 +77,15 @@ public record FakeRows(List<String> names, List<CdbType> types, List<List<Object
     @Override
     public String getText(final int row, final int column) {
         return (String) cells.get(row).get(column);
+    }
+
+    @Override
+    public long getUuidHigh(final int row, final int column) {
+        return ((UUID) cells.get(row).get(column)).getMostSignificantBits();
+    }
+
+    @Override
+    public long getUuidLow(final int row, final int column) {
+        return ((UUID) cells.get(row).get(column)).getLeastSignificantBits();
     }
 }
