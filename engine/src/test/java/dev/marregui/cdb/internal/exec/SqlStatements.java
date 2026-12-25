@@ -90,8 +90,7 @@ final class SqlStatements {
 
     // "every left row without a partner, its right side NULL", and "a missing BOOLEAN reads false"
     private static List<SqlExpr> padded(final List<SqlExpr> columns) {
-        return columns.stream().map(x -> x.type() == CdbType.BOOLEAN
-                ? SqlDialects.bool(x.cdb(), SqlDialects.missingIsFalse(x.ref())) : x).toList();
+        return columns.stream().map(SqlDialects::missingIsFalse).toList();
     }
 
     // the outputs of a query as the columns `c0`, `c1`, … of the query around it
@@ -323,6 +322,9 @@ final class SqlStatements {
         for (int i = random.nextInt(3); i > 0; i--) {
             keys.add(key(source.columns));
         }
+        // `HAVING` may repeat a key: the reference reads `(a OR b) OR c` as one list of three and no longer finds the
+        // key `(a OR b)` in it, but it finds a call
+        keys.replaceAll(SqlDialects::missingIsFalse);
         final List<SqlExpr> aggregates = new ArrayList<>();
         for (int i = random.between(1, 4); i > 0; i--) {
             final SqlExpr aggregate = aggregate(source);
