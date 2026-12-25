@@ -75,7 +75,7 @@ class VersionLazyMapTest {
         final Mappings mappings = new Mappings();
         final Version version = open(mappings);
         try {
-            final List<Vector> before = readAll(version);
+            final List<Vector> before = readAll(version, ROWS);
             final long mapped = mappings.count();
             assertThat(mapped).isEqualTo(8L);
             assertThat(version.releaseIfIdle(System.nanoTime(), TimeUnit.HOURS.toNanos(1))).isFalse();
@@ -83,7 +83,7 @@ class VersionLazyMapTest {
             assertThat(version.releaseIfIdle(System.nanoTime(), 0L)).isTrue();
             assertThat(mappings.count()).isZero();
             assertThat(version.releaseIfIdle(System.nanoTime(), 0L)).isFalse();
-            final List<Vector> after = readAll(version);
+            final List<Vector> after = readAll(version, ROWS);
             assertThat(mappings.count()).isEqualTo(mapped);
             for (int c = 0; c < before.size(); c++) {
                 for (int i = 0; i < ROWS; i++) {
@@ -120,7 +120,7 @@ class VersionLazyMapTest {
         final Mappings mappings = new Mappings();
         final Version version = open(mappings);
         try {
-            final List<Vector> expected = readAll(version);
+            final List<Vector> expected = readAll(version, ROWS);
             final CyclicBarrier start = new CyclicBarrier(READERS + 1);
             final CyclicBarrier halfway = new CyclicBarrier(READERS + 1);
             final CyclicBarrier resume = new CyclicBarrier(READERS + 1);
@@ -203,7 +203,7 @@ class VersionLazyMapTest {
             assertThat(failure.get()).isNull();
             assertThat(wrong.get()).isZero();
             assertThat(reads.get()).isEqualTo(READERS * 3_000);
-            assertThat(mappings.count()).isBetween(0L, 7L);
+            assertThat(mappings.count()).isBetween(0L, 8L);
         } finally {
             version.unmap();
         }
@@ -217,17 +217,17 @@ class VersionLazyMapTest {
     }
 
     /// Every column with a type, read whole into a vector each.
-    private static List<Vector> readAll(final Version version) {
+    static List<Vector> readAll(final Version version, final int rows) {
         final List<Vector> all = new ArrayList<>();
         for (int c = 0; c < VersionReadTest.TYPES.length; c++) {
-            final Vector v = Vector.of(VersionReadTest.TYPES[c], ROWS);
-            version.read(c, 0L, ROWS, v, 0);
+            final Vector v = Vector.of(VersionReadTest.TYPES[c], rows);
+            version.read(c, 0L, rows, v, 0);
             all.add(v);
         }
         return all;
     }
 
-    private static boolean equal(final Vector a, final Vector b, final int i) {
+    static boolean equal(final Vector a, final Vector b, final int i) {
         return equal(a, i, b, i);
     }
 

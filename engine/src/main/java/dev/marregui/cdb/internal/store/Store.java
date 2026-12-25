@@ -66,7 +66,7 @@ public final class Store implements AutoCloseable {
     private static final long DROP_APPLY_WAIT_MILLIS = CLOSE_WAIT_MILLIS;
     // the root's lock file; a store holds it from open to close, so two never write one root
     private static final String LOCK = "_lock";
-    // the process's limit on memory mappings, on Linux; absent elsewhere, so no limit is watched
+    // the process's limit on memory mappings, on Linux; absent elsewhere, where Mappings has a limit of its own
     private static final Path MAX_MAP_COUNT = Path.of("/proc/sys/vm/max_map_count");
     // a partition version no read used this long has its mappings released, the next read maps it again: 60 s, set
     // with the lazy mapping and not measured, long enough that a dashboard refreshing each minute keeps its maps
@@ -224,7 +224,7 @@ public final class Store implements AutoCloseable {
     // written by the closing thread, read by every caller and the applier's sweep: once set, no table opens a reader
     // or writer, and a sweep in progress stops
     private volatile boolean closed;
-    // the mappings of every table's versions, counted against the process's limit
+    // the mappings of every table's versions, bounded below the system's limit
     private final Mappings mappings;
     // the channel holding the root's exclusive lock: one store per root, across processes; null until open has it
     private FileChannel lock;
@@ -237,10 +237,10 @@ public final class Store implements AutoCloseable {
     // the folder SQL reads files from; set by open before the store is published, null when it has none
     private ExternalFiles externalFiles;
 
-    private Store(final Path root, final CdbOptions options) {
+    private Store(final Path root, final CdbOptions options, final Path mapLimitFile) {
         this.root = root;
         this.options = options;
-        this.mappings = new Mappings(MAX_MAP_COUNT, root.toString());
+        this.mappings = new Mappings(mapLimitFile, root.toString());
     }
 
     /** Opens the store at {@code root}, creating the folder when it is missing, forcing each commit. */
@@ -253,7 +253,12 @@ public final class Store implements AutoCloseable {
      * timed, a {@link LogForcer} thread forces each table's log within the interval, started after the applier.
      */
     public static Store open(final Path root, final CdbOptions options) {
-        final Store store = new Store(root, options);
+        return open(root, options, MAX_MAP_COUNT);
+    }
+
+    /** {@link #open(Path, CdbOptions)} reading the system's limit on mappings from {@code mapLimitFile}. */
+    static Store open(final Path root, final CdbOptions options, final Path mapLimitFile) {
+        final Store store = new Store(root, options, mapLimitFile);
         try {
             Files.createDirectories(root);
             store.lock = StoreFiles.lockExclusively(root.resolve(LOCK));
@@ -795,7 +800,7 @@ public final class Store implements AutoCloseable {
         }
         return new CdbHealth(logs.size(), suspended, commits, rows, bytes, lagMillis, budget.freeBytes(),
                 budget.usedBytes(), budget.limitBytes(), budget.acceptsRows(this::queuedDiskBytes),
-                budget.diskRefusals(), budget.limitRefusals());
+                budget.diskRefusals(), budget.limitRefusals(), mappings.count(), mappings.limit());
     }
 
     /** The store's disk check. */

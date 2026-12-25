@@ -16,7 +16,7 @@ timed force opened the log file. Bench query E (`select * from bench where seq >
 spent 42 % of its CPU decoding a VARCHAR column for rows the sort dropped. Every column file of every version was
 mapped at open, and Linux bounds a process's mappings by `vm.max_map_count` (65,530 by default). Miguel, 2026-11-16:
 symbols as keys, text as bytes, native page vectors, native ingest, one channel per log, the late read, and mappings
-made lazily, released when idle and warned of at 81 % of the limit; not page reuse across `next()`.
+made lazily, released when idle and bounded; not page reuse across `next()`.
 
 ## 2. Decision
 
@@ -26,7 +26,7 @@ made lazily, released when idle and warned of at 81 % of the limit; not page reu
 | Text | a vector's SYMBOL and VARCHAR values are UTF-8 bytes in one array per vector (`exec.TextColumn`), copied from the mapped file with no String; compared in `String.compareTo` order and hashed as `String.hashCode`, computed from the bytes; decoded at output and in the functions that build or read chars |
 | Symbols | a SYMBOL value read from a table carries its key; two values of one dictionary compare by key (GROUP BY, count distinct, DISTINCT, joins, set operations) |
 | Late read | ORDER BY … LIMIT n, n at most 10,000, over a scan with or without a filter: the scan reads the filter's and the sort's columns plus each row's position; after the sort keeps n rows, their other columns are read (`PartitionReader.fetch`); rows and tie order are the eager plan's |
-| Mappings | a version maps a column's files on its first read; the applier's pass releases every 10 s the mappings of versions no read used for 60 s, and the next read maps them again; a store counts its mappings and logs one WARNING past 81 % of `/proc/sys/vm/max_map_count`, re-armed under 76 %; no limit file (macOS), no warning |
+| Mappings | a version maps a column's files on its first read; the applier's pass releases every 10 s the mappings of versions no read used for 60 s, and the next read maps them again; a store's limit is half of `/proc/sys/vm/max_map_count`, or 65,530 where that file is missing (macOS, which counts each mapped file among the open files of the whole machine); at the limit a read first releases versions no read is using until a quarter of the limit is free, and logs a WARNING at most every 10 min; no read is refused: when reads in progress use every mapping, the count passes the limit by what they are reading. A file mapped again costs about 35 µs (Apple M2 Max, 8,000 files, one reader) |
 | Commit blocks | a queued commit's rows are a row block in native memory, one shared arena per block with its byte count (per 100 ms epoch since [record 8](0008-cdb-row-block-epochs.md)), freed by its owner: the applier once published, the replay once done, the table's close for the blocks never applied |
 | Log channel | each table log keeps one `FileChannel` for its forces, closed with the store |
 | Not built: native page vectors | page vectors stay on the heap. Native memory freed by the GC per query is a defect under the Java standard (G-4.7), and a per-query arena closed at query end needs `CdbResult`, which holds the query's pages and is read from any thread, to be closed by every caller (app and servers), which it is not. With the accessors this is a change of `Vector` and `CdbResult` alone |

@@ -1085,6 +1085,7 @@ scrape_configs:
 | `cdb_storage_limit_bytes`, `cdb_storage_used_bytes` | the storage limit and what the data root takes; only with `--storage-limit` |
 | `cdb_storage_accepts_rows` | `1`, or `0` once every statement that adds rows is refused |
 | `cdb_storage_refusals_total{reason}` | commits refused because the `disk` was nearly full or by the `limit`, from every door; `/write` requests that arrive together can share one commit |
+| `cdb_mapped_files`, `cdb_mapped_files_limit` | the partition files mapped into memory, and the number past which cdb releases the ones no read is using ([§9.2](#92-mapped-files)) |
 | `cdb_query_memory_limit_bytes`, `cdb_query_memory_used_bytes` | the memory queries may hold together, and what they hold of it now, estimated ([§9.1](#91-query-memory)) |
 | `cdb_query_memory_refusals_total` | queries refused for want of memory, from every door |
 | `cdb_http_requests_total{path,status}` | HTTP requests; status `cut` is a connection dropped before its answer was whole |
@@ -1133,13 +1134,15 @@ Why they are shaped this way: [readiness and metrics](adr/0022-cdb-readiness-and
 
 ## 9. Limits
 
-Every limit refuses loudly. cdb never cuts a result short in silence.
+Every limit refuses loudly, except the one on mapped files, which refuses nothing. cdb never cuts a result short in
+silence.
 
 | What | Limit | When you reach it |
 |---|---|---|
 | Time for one statement other than `BACKUP`, on a network door | 60 s | HTTP `408`; PostgreSQL wire SQLSTATE `57014` |
 | Rows in one result, on a network door | 1,000,000 | HTTP `400`; PostgreSQL wire SQLSTATE `54000` |
 | Memory all running queries hold together | half the Java heap, or `--query-memory` | HTTP `400` or `503`; PostgreSQL wire SQLSTATE `54000` or `53200` ([§9.1](#91-query-memory)) |
+| Partition files mapped into memory | 65,530, or on Linux half of `vm.max_map_count` | cdb releases the files no read is using ([§9.2](#92-mapped-files)) |
 | Groups in memory (`GROUP BY`, `SAMPLE BY`, `LATEST ON`) | 1,000,000 | `cannot hold more groups in memory [limit=1000000]` |
 | Distinct rows in memory (`DISTINCT`) | 1,000,000 | `cannot hold more distinct rows in memory [limit=1000000]` |
 | Rows an `IN` subquery returns | 1,000,000 | `cannot run an IN subquery past its rows [limit=1000000]` |
@@ -1195,6 +1198,23 @@ not cover the rows an `UPDATE` or a `DELETE` rewrites, or an answer a PostgreSQL
 part is sent. An embedded program gets the default budget, shared by every data root it opens.
 
 Why it works this way: [one memory budget for all queries](adr/0023-cdb-query-memory.md).
+
+### 9.2 Mapped files
+
+cdb reads a partition by mapping its files into memory: one file for each column a query reads, two for a `VARCHAR` or
+`JSON` column. It releases them 60 s after their last read. The operating system limits how many files can be mapped.
+On Linux the limit is for each process, `vm.max_map_count`. On macOS mapped files count among the open files of the
+whole machine, so a program that maps too many leaves none for the others.
+
+For each data root, cdb keeps to half of `vm.max_map_count` on Linux, and to 65,530 files where it cannot read a
+limit, as on macOS. A query that needs more still runs: cdb first releases files that no read is using, and maps them
+again when they are needed, which takes some tens of microseconds a file. When the reads in progress use all of them,
+the count passes the limit by what they are reading: no query is refused for it. At the limit, cdb logs `store at its
+limit of mappings`, at most every 10 minutes. A program that opens several data roots has this limit for each of them,
+so on Linux raise `vm.max_map_count` when it opens more than one with many partitions.
+
+When `cdb_mapped_files` stays near `cdb_mapped_files_limit`, queries read many small partitions. Partition by a longer
+unit, such as `MONTH` in place of `DAY`, or on Linux raise `vm.max_map_count` and restart cdb.
 
 ## 10. cdb inside comando
 
