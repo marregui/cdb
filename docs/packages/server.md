@@ -37,6 +37,11 @@ as its executor. The JDK therefore calls `Admission.execute` for each request. T
 and starts a virtual thread for the request. With no permit left it throws, and the JDK closes the connection without an
 answer. That costs least at the moment the server has least to give.
 
+The JDK sends the head and the body of an answer in two parts. `start` therefore sets
+`sun.net.httpserver.nodelay` to `true`, unless the operator gave a value, before it makes the server: without it, Linux
+holds the second part back for about 40 ms on a connection that stays open. The JDK reads the property once in a JVM. A
+program that made another JDK HTTP server before it embeds cdb must set the property itself.
+
 On the request's own thread the way is a set of wrapped calls:
 
 1. `guarded` lets no `Error` out. The JDK's server would lose its connection to one without closing it. When the heap

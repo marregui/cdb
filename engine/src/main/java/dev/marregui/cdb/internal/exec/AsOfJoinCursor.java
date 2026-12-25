@@ -5,8 +5,6 @@ import java.util.Arrays;
 import java.util.List;
 
 import dev.marregui.cdb.CdbException;
-import dev.marregui.cdb.CdbType;
-import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.internal.exec.pool.QueryContext;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.vector.Cursor;
@@ -29,17 +27,13 @@ final class AsOfJoinCursor implements Cursor {
     private final List<Plan.AsOfKey> keys;
     private final Cursor left;
     private final int[] leftColumns;
-    private final boolean nanos;
     private final RowsPacker packer;
     private final Plan.AsOfJoin plan;
     private final Cursor right;
     // Positions of packed right columns in the original right input.
     private final int[] rightColumns;
     private final int rightTimestamp;
-    // A ...InUnit time is in its own side's column unit: microseconds for a side that scales (or for both when nanos
-    // is false), nanoseconds otherwise. Sides are compared through the helpers below, never directly.
-    private final boolean scaleLeft;
-    private final boolean scaleRight;
+    private final AsOfTimes times;
     private boolean closed;
     private RowsBuffer latest;
     private Page leftPage;
@@ -62,11 +56,7 @@ final class AsOfJoinCursor implements Cursor {
         this.plan = plan;
         this.context = context;
         packer = new RowsPacker(plan.fields());
-        final boolean leftNanos = left.fields().get(plan.leftTimestamp()).type() == CdbType.TIMESTAMP_NS;
-        final boolean rightNanos = right.fields().get(plan.rightTimestamp()).type() == CdbType.TIMESTAMP_NS;
-        nanos = leftNanos || rightNanos;
-        scaleLeft = nanos && !leftNanos;
-        scaleRight = nanos && !rightNanos;
+        times = new AsOfTimes(left.fields(), right.fields(), plan);
         final int leftWidth = left.fields().size();
         leftColumns = selected(used, leftWidth);
         final boolean[] retain = Arrays.copyOfRange(used, leftWidth, used.length);
@@ -132,7 +122,8 @@ final class AsOfJoinCursor implements Cursor {
         }
     }
 
-    private static int[] selected(final boolean[] mask, final int width) {
+    /** The indexes below {@code width} that {@code mask} marks, ascending. */
+    static int[] selected(final boolean[] mask, final int width) {
         final int[] columns = new int[width];
         int size = 0;
         for (int i = 0; i < width; i++) {
@@ -164,7 +155,7 @@ final class AsOfJoinCursor implements Cursor {
             }
             final long rightInUnit = rightPage.columns[rightTimestamp].getLong(rightRow);
             if (rightInUnit != Vector.NULL_LONG) {
-                if (rightAfter(rightInUnit, leftInUnit)) {
+                if (times.rightAfter(rightInUnit, leftInUnit)) {
                     return;
                 }
                 remember();
@@ -180,37 +171,11 @@ final class AsOfJoinCursor implements Cursor {
         final int index = keys.isEmpty() ? 0 : slots[slot(leftPage, leftRow, true)] - 1;
         if (index >= 0 && plan.toleranceMicros() >= 0) {
             final long rightInUnit = latest.pageOf(index).columns[rightTimestamp].getLong(index & Rows.ROW_MASK);
-            if (pastTolerance(leftInUnit, rightInUnit, plan.toleranceMicros())) {
+            if (times.pastTolerance(leftInUnit, rightInUnit)) {
                 return -1;
             }
         }
         return index;
-    }
-
-    private boolean rightAfter(final long rightInUnit, final long leftInUnit) {
-        if (scaleLeft) {
-            final long rightMicros = Timestamps.microsFloor(rightInUnit);
-            return rightMicros > leftInUnit || rightMicros == leftInUnit
-                    && Math.floorMod(rightInUnit, Timestamps.NANOS_PER_MICRO) != 0;
-        }
-        return rightInUnit > (scaleRight ? Timestamps.microsFloor(leftInUnit) : leftInUnit);
-    }
-
-    // Compare the unsigned difference in whole units, then the sub-microsecond remainders on a tie.
-    private boolean pastTolerance(final long leftInUnit, final long rightInUnit, final long toleranceMicros) {
-        final long nanosPerMicro = Timestamps.NANOS_PER_MICRO;
-        if (scaleLeft || scaleRight) {
-            final long leftMicros = scaleLeft ? leftInUnit : Timestamps.microsFloor(leftInUnit);
-            final long rightMicros = scaleRight ? rightInUnit : Timestamps.microsFloor(rightInUnit);
-            final int age = Long.compareUnsigned(leftMicros - rightMicros, toleranceMicros);
-            return age > 0 || age == 0 && scaleRight && Math.floorMod(leftInUnit, nanosPerMicro) != 0;
-        }
-        final long age = leftInUnit - rightInUnit;
-        if (!nanos) {
-            return age < 0 || age > toleranceMicros;
-        }
-        return toleranceMicros <= Long.divideUnsigned(-1L, nanosPerMicro)
-                && Long.compareUnsigned(age, toleranceMicros * nanosPerMicro) > 0;
     }
 
     private void remember() {

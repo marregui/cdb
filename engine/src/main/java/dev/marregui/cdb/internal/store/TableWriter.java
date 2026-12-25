@@ -76,6 +76,15 @@ public interface TableWriter extends AutoCloseable {
     /** SYMBOL, VARCHAR and JSON columns, a JSON value checked; null for NULL. */
     void putText(int column, String value);
 
+    /**
+     * {@link #putText} of the text whose UTF-8 bytes are {@code utf8[from, from + length)}, as a vector holds them,
+     * copied without making a String of them. False, with nothing written, when the column or the bytes need the
+     * String: the caller then puts that. Correct as a default for a writer that takes Strings only.
+     */
+    default boolean putUtf8(final int column, final byte[] utf8, final int from, final int length) {
+        return false;
+    }
+
     /** Copies an unchanged JSON value from a snapshot during a rewrite or backup. */
     default void copyJson(final int column, final String value) {
         putText(column, value);

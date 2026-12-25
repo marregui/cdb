@@ -111,6 +111,36 @@ public final class Functions {
         };
     }
 
+    /**
+     * True when {@code expr} reads only the row and neither its compilation nor any row can make it fail: a column, a
+     * constant, or a call over such that {@link #cannotFail} accepts. The operands of a comparison, a {@code between}
+     * or an {@code in} must meet without a conversion that can fail: of one type, both texts, both numbers, as a text
+     * read as a TIMESTAMP fails when it is none.
+     */
+    public static boolean neverFails(final Bound expr) {
+        return switch (expr) {
+            case Bound.Column _ -> true;
+            case Bound.Constant(final Object value, final CdbType _) -> !(value instanceof Bound.Subquery);
+            case Bound.Call call -> neverFails(call.args()) && switch (call.function()) {
+                case "=", "!=", "<", "<=", ">", ">=" -> call.args().size() == 2 && meet(call.args());
+                case "between" -> call.args().size() == 3 && meet(call.args());
+                case "in", "not_in" -> constants(call.args()) && meet(call.args());
+                default -> cannotFail(call);
+            };
+            case Bound.Agg _, Bound.WindowCall _ -> false;
+        };
+    }
+
+    /** True when every one of {@code exprs} is {@link #neverFails(Bound)}. */
+    public static boolean neverFails(final List<Bound> exprs) {
+        for (final Bound e : exprs) {
+            if (!neverFails(e)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** Appends value {@code row} of {@code input} as JSON: text quoted, NULL and an infinity as {@code null}. */
     public static void appendJson(final StringBuilder json, final Vector input, final int row) {
         JsonFns.appendValue(json, input, row);
@@ -132,6 +162,28 @@ public final class Functions {
             return value.toString();
         }
         throw new CdbException("argument must be a constant [function=" + function + "]", -1);
+    }
+
+    /** True when each of {@code args} from the second on is a constant. */
+    private static boolean constants(final List<Bound> args) {
+        for (int i = 1; i < args.size(); i++) {
+            if (!(args.get(i) instanceof Bound.Constant)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** True when the first of {@code args} compares with each other one without a conversion that can fail. */
+    private static boolean meet(final List<Bound> args) {
+        final CdbType x = args.getFirst().type();
+        for (int i = 1; i < args.size(); i++) {
+            final CdbType y = args.get(i).type();
+            if (x != y && !(x.isText() && y.isText()) && !(Signatures.isNumeric(x) && Signatures.isNumeric(y))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static VectorFn call(final Bound.Call call, final long nowMicros) {

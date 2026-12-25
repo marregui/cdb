@@ -6,9 +6,11 @@ import java.util.function.IntFunction;
 
 import org.jetbrains.annotations.TestOnly;
 
+import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.exec.pool.Job;
 import dev.marregui.cdb.internal.exec.pool.QueryContext;
 import dev.marregui.cdb.internal.expr.Functions;
+import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.store.Store;
 import dev.marregui.cdb.internal.store.TableReader;
@@ -25,7 +27,8 @@ import dev.marregui.cdb.internal.vector.Field;
  * <p>The source owns the table reader, one snapshot for every frame: it is closed by {@link #close()}, which the
  * operator calls after closing every {@link Job} and frame cursor it opened, so no partition is released under a
  * frame. Frame cursors do not close the reader. Frames of one source may be read on several threads at once: they
- * share the snapshot's partitions, whose reads are stateless, and nothing else.</p>
+ * share the snapshot's partitions, whose reads are stateless, the {@link RuntimeBound} of {@link #bind}, which is safe
+ * for any thread, and nothing else.</p>
  */
 public final class FrameSource implements AutoCloseable {
 
@@ -38,6 +41,9 @@ public final class FrameSource implements AutoCloseable {
     private final List<Frames.Frame> frames;
     // false when the reader is borrowed and its lender closes it
     private final boolean ownsReader;
+    // the bounds the frames' scans apply, null for none, and the scan position they are on; set before a frame opens
+    private RuntimeBound bound;
+    private int boundPosition = -1;
     private boolean closed;
 
     private FrameSource(
@@ -162,6 +168,34 @@ public final class FrameSource implements AutoCloseable {
     }
 
     /**
+     * Lets the scans of the frames leave out rows {@code runtimeBound} rules out, as it stands when they read each
+     * chunk; called once at most, before the first frame opens. Does nothing, and answers false, where the bounded
+     * output column is not a column of the scan as it is, or where an expression of the segment can fail: it then sees
+     * the rows it always saw, so the same error comes.
+     */
+    boolean bind(final RuntimeBound runtimeBound) {
+        int position = runtimeBound.field;
+        Plan plan = segment;
+        while (!(plan instanceof Plan.Scan)) {
+            if (plan instanceof Plan.Filter f && Functions.neverFails(f.predicate())) {
+                plan = f.child();
+            } else if (plan instanceof Plan.Project p && Functions.neverFails(p.exprs())
+                    && p.exprs().get(position) instanceof Bound.Column(final int index, final CdbType _)) {
+                position = index;
+                plan = p.child();
+            } else {
+                return false;
+            }
+        }
+        if (scan.columns()[position] < 0 || scan.fields().get(position).type() != runtimeBound.type()) {
+            return false;
+        }
+        boundPosition = position;
+        bound = runtimeBound;
+        return true;
+    }
+
+    /**
      * Frame {@code frame}'s rows through the segment, in scan order, a page at a time; on any thread, one thread per
      * cursor. The caller closes it; it does not close the reader.
      */
@@ -210,7 +244,7 @@ public final class FrameSource implements AutoCloseable {
     // each frame compiles its own expressions: a compiled function reuses its vectors, so two frames never share one
     private Cursor chain(final Plan plan, final Frames.Frame frame) {
         return switch (plan) {
-            case Plan.Scan s -> new ScanCursor(s, reader, reads.get(s), frame);
+            case Plan.Scan s -> new ScanCursor(s, reader, reads.get(s), frame, bound, boundPosition);
             case Plan.Filter f -> Executor.over(chain(f.child(), frame), c -> Executor.filter(f, c, nowMicros));
             case Plan.Project p -> Executor.over(chain(p.child(), frame), c -> Executor.project(p, c, nowMicros));
             case Plan.Source _, Plan.FileScan _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _,

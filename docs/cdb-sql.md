@@ -433,8 +433,11 @@ The word `asof` before `JOIN` starts an ASOF join. A table alias `asof` must the
 > **Learn: a merge join.** Two lists in time order can be joined by walking them side by side, like merging two
 > sorted decks of cards. The join reads each left row, then moves the right list forward up to that row's time,
 > keeping the latest right row of each key. Neither list is read twice and nothing is sorted. The memory is one row
-> per key, and cdb stops at 1,000,000 keys. Its plan says `AsOfJoin … -- serial timestamp merge`; why it works this
-> way is in [ADR 0019](adr/0019-cdb-asof-join.md).
+> per key, and cdb stops at 1,000,000 keys. When the left side is a table, filtered or not, and the right side
+> has at most 65,536 rows and fits in memory, cdb is faster another way: it reads the right side first, sorts it
+> by key, and lets every core look up its own part of the left. The answer is the same. The plan says
+> `AsOfJoin … -- parallel over frames, right read first` or `-- serial timestamp merge`; why it works this way
+> is in [ADR 0019](adr/0019-cdb-asof-join.md).
 
 ## 8. Queries inside queries
 

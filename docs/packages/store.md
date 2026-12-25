@@ -108,6 +108,9 @@ it, and an open after a crash uses it when `_txn` is still older than the change
 | yes: no new row belongs before a committed one, every column has its files, and no failed commit left bytes there | they are written past the committed end of the same files; the new `Version` has a higher row count |
 | no | `PartitionRewrite` writes a new folder, named after the partition and the transaction |
 
+The rows of a commit to one partition are read where the writer collected them. Only a commit to several partitions
+copies them first, partition by partition.
+
 A reader is safe both ways: no byte below the row count of its version changes.
 
 ### 2.4 The applier's turn

@@ -1,15 +1,17 @@
 # The benchmark: cdb beside QuestDB and DuckDB
 
-![Median times of sixteen questions in the three databases on Linux: as released, no cdb answer comes before 40 ms; with TCP_NODELAY on, cdb's times fall among the others](images/bench-questions.svg)
+![Median times of sixteen questions in cdb, QuestDB and DuckDB on two Linux machines, on a logarithmic scale](images/bench-questions.svg)
 
 ## In one paragraph
 
 This page is for you if you are choosing a database for measurements and want numbers before you try one. The same
-data, questions and memory go to cdb 1.12.0, QuestDB 10.4.0 and DuckDB 2.0.1. A question's time counts only when all
-three answer it alike. In short: cdb accepts durable single-row writes faster than the other two, starts faster and in
-less memory than QuestDB, and is slower than both at loading files. QuestDB answers most questions first. On Linux,
-cdb 1.12.0 also adds about 40 ms to every query on a kept HTTP connection; [§3](#3-the-40-ms-on-linux) says why and
-how to turn it off. Every measure cdb loses is in the tables.
+data, questions and memory go to cdb 1.13.0, QuestDB 10.4.0 and DuckDB 2.0.1. A question's time counts only when all
+three answer it alike.
+
+In short: cdb takes durable single-row writes faster than the other two, starts faster and in less memory than
+QuestDB, and wins the `ASOF JOIN` and the top-100 question by a wide margin. QuestDB is ahead on most filters and
+time buckets, DuckDB on whole-table scans of JSON, and both load files faster. Every measure cdb loses is in
+the tables.
 
 ## 1. What is measured
 
@@ -22,11 +24,12 @@ calibration of each sensor a day. The files are Parquet, one for each table and 
 | A question | asked for 2 s unmeasured, then five times; the round's number is the median of the five |
 | A number below | the median of the rounds, with the smallest and largest in brackets; the best of a row is **bold** |
 | Memory | 4 GB for each engine: cdb a Java heap of 3 GB, QuestDB a heap of 1 GB and 3 GB outside it, DuckDB its `memory_limit` |
-| Machine | GitHub's Linux machine: 4 processors, 16 GB. The three runs met three processor types, so compare within a run only |
+| Machine | GitHub's Linux machine: 4 processors, 16 GB. The two runs met two machines, so compare within a run only |
 
-## 2. Linux, as released
+## 2. On Linux
 
-AMD EPYC 7763. This is the first complete run.
+The first machine has an Intel Xeon 6973P-C, the second an AMD EPYC 7763 64-Core Processor.
+The tables of writes, load and memory are the first machine's.
 
 ### 2.1 Writes
 
@@ -35,93 +38,72 @@ before. DuckDB is a library, so its one client is its own process and it has no 
 
 | | cdb | QuestDB, sync | QuestDB | DuckDB |
 |---|---|---|---|---|
-| stream, rows a second | 495,258 (479,058–568,753) | 420,864 (376,045–429,810) | **674,711 (633,442–787,392)** | – |
-| one client, rows a second | 2,052 (1,921–2,093) | 624 (608–628) | **6,472 (6,438–6,663)** | 985 (973–1,003) |
-| one client, median ms | 0.453 (0.443–0.483) | 1.2 (1.19–1.26) | **0.141 (0.133–0.142)** | 0.972 (0.962–0.991) |
-| one client, p99 ms | 1.27 (1.01–1.5) | 9.06 (8.66–10.3) | **0.411 (0.255–0.99)** | 1.97 (1.64–2.16) |
-| 8 clients, rows a second | 8,301 (7,976–8,463) | 1,278 (1,244–1,286) | **17,260 (16,371–18,352)** | – |
-| 8 clients, median ms | 0.875 (0.858–0.922) | 4.03 (3.98–4.6) | **0.285 (0.275–0.298)** | – |
-| 8 clients, p99 ms | **2.9 (2.8–2.98)** | 35.8 (33.5–37.6) | 2.95 (2.89–3.21) | – |
+| stream, rows a second | 760,876 (588,447–776,870) | 287,919 (284,834–291,564) | **917,649 (789,944–1,095,298)** | – |
+| one client, rows a second | 1,966 (1,882–2,021) | 682 (676–694) | **25,367 (4,605–27,014)** | 967 (957–981) |
+| one client, median ms | 0.478 (0.469–0.485) | 1.31 (1.29–1.31) | **0.0313 (0.0274–0.0545)** | 1.01 (1.01–1.03) |
+| one client, p99 ms | 0.995 (0.881–1.12) | 4.29 (3.78–4.67) | **0.137 (0.126–1.01)** | 1.22 (1.17–1.28) |
+| 8 clients, rows a second | 9,284 (9,110–9,583) | 1,286 (1,282–1,291) | **55,766 (52,674–57,194)** | – |
+| 8 clients, median ms | 0.821 (0.8–0.837) | 4.07 (3.99–4.24) | **0.0575 (0.0534–0.0643)** | – |
+| 8 clients, p99 ms | 1.62 (1.34–1.86) | 31.3 (27.8–34.1) | **1.54 (1.46–1.67)** | – |
 
-`QuestDB, sync` and DuckDB make the same promise as cdb. Over the three Linux runs:
+`QuestDB, sync` and DuckDB make the same promise as cdb. Over the two runs:
 
 | Single rows a second | Times |
 |---|---|
-| cdb over QuestDB with sync, one client | 3.3 to 3.7 |
-| cdb over QuestDB with sync, 8 clients | 6.5 to 10.1 |
-| cdb over DuckDB, one client | 2.1 to 3.8 |
-| QuestDB's default over cdb, one client | 3.2 to 8.2 |
-| QuestDB's default over cdb, 8 clients | 2.1 to 5.2 |
+| cdb over QuestDB with sync, one client | 2.9 to 3.3 |
+| cdb over QuestDB with sync, 8 clients | 6.4 to 7.2 |
+| cdb over DuckDB, one client | 2.0 to 2.1 |
+| QuestDB's default over cdb, one client | 3.0 to 12.9 |
+| QuestDB's default over cdb, 8 clients | 2.0 to 6.0 |
 
 ### 2.2 Load
 
 | | cdb | QuestDB, sync | QuestDB | DuckDB |
 |---|---|---|---|---|
-| load 10,000,000 readings, s | 13 (12.7–13.9) | 5.49 (5.29–5.65) | 4.28 (4.05–4.62) | **1.91 (1.89–1.94)** |
-| load 1,000,000 JSON events, s | 2.91 (2.82–3.05) | 0.974 (0.916–1.05) | **0.646 (0.63–0.72)** | 0.735 (0.713–0.754) |
-| load 30,000 calibrations in 30 statements, s | 1.43 (1.42–1.44) | 0.214 (0.201–0.288) | 0.146 (0.141–0.189) | **0.0538 (0.0511–0.0581)** |
+| load 10,000,000 readings, s | 8.53 (8.34–12.9) | 5.94 (5.72–6.79) | 2.71 (2.56–2.86) | **2.08 (1.92–2.38)** |
+| load 1,000,000 JSON events, s | 1.82 (1.72–1.97) | 1.13 (1.11–1.28) | **0.426 (0.415–0.506)** | 0.86 (0.827–1.53) |
+| load 30,000 calibrations in 30 statements, s | 0.16 (0.158–0.191) | 0.177 (0.166–0.186) | 0.105 (0.0943–0.225) | **0.0541 (0.0532–0.0553)** |
 
 ### 2.3 Questions
 
-Left, cdb as released. Right, the run of [§3](#3-the-40-ms-on-linux), on another machine.
-
-| Question, ms | cdb, as released | QuestDB, as released | DuckDB, as released | cdb, TCP_NODELAY | QuestDB, TCP_NODELAY | DuckDB, TCP_NODELAY |
+| Question, ms | cdb, first machine | QuestDB, first machine | DuckDB, first machine | cdb, second machine | QuestDB, second machine | DuckDB, second machine |
 |---|---|---|---|---|---|---|
-| `fleet`: count, average, minimum and maximum temperature of each gateway, all rows | 83.9 | 114 | **37.9** | 46.3 | 112 | **31.9** |
-| `filter`: count the rows of one status above a vibration, all rows | 61 | **4.92** | 11.8 | 20 | **7.76** | 12.1 |
-| `one-sensor`: count and average of one sensor over 30 days | 49 | **1.83** | 15.8 | 8.15 | **1.77** | 15.1 |
-| `sensor-day`: one sensor's hourly average over one day | 42.9 | **0.542** | 2.29 | 1.17 | **0.472** | 2.27 |
-| `dashboard`: 5-minute average and maximum of each gateway over one day | 50.2 | **10.7** | 11.4 | 9.1 | **8.69** | 10.1 |
-| `month`: hourly average of everything over 30 days | 55.7 | **3.44** | 58 | 16.8 | **3.26** | 52.3 |
-| `sensor-days`: highest vibration of each sensor on each day | 108 | **59.8** | 103 | 77.9 | **55.1** | 88 |
-| `alarms`: the 10 sensors with the most readings above a limit | 60 | **7.62** | 19.2 | 18.4 | **7.98** | 17.8 |
-| `newest`: the newest reading of every sensor | 42.2 | **1.65** | 49.3 | **1.15** | 1.39 | 42.6 |
-| `percentile`: approximate 99th percentile of each gateway | **186** | 312 | 217 | **164** | 210 | 204 |
-| `active`: sensors seen on each day | 121 | 80.9 | **76** | 75.4 | 70 | **62.1** |
-| `calibrated`: average of each gateway, each reading corrected by the calibration in force at its time | 1,387 | **597** | 1,626 | 1,312 | **491** | 1,542 |
-| `steps`: sum of the jumps between one reading and the next of each sensor, one day | 59.9 | **24.8** | 31.7 | 22.7 | **17.6** | 30.9 |
-| `top`: the 100 hottest readings | 147 | 119 | **24.8** | 107 | 92.3 | **23.4** |
-| `json-group`: events and summed level of each kind, read from the JSON document | 144 | 124 | **92.7** | 84 | 110 | **81.8** |
-| `json-filter`: count the events with one nested code | 158 | **74.5** | 74.7 | 104 | 67.8 | **64.8** |
+| `fleet`: count, average, minimum and maximum temperature of each gateway, all rows | 36.1 | 87.1 | **25.7** | 43.4 | 128 | **37.9** |
+| `filter`: count the rows of one status above a vibration, all rows | 16.9 | **5.99** | 9.03 | 19.4 | **5.17** | 12 |
+| `one-sensor`: count and average of one sensor over 30 days | 6.03 | **1.19** | 10 | 7.21 | **1.92** | 15.9 |
+| `sensor-day`: one sensor's hourly average over one day | 0.79 | **0.416** | 1.74 | 0.933 | **0.574** | 2.21 |
+| `dashboard`: 5-minute average and maximum of each gateway over one day | 7.08 | **5.94** | 7.37 | **8.9** | 10.4 | 11.2 |
+| `month`: hourly average of everything over 30 days | 12.6 | **2.35** | 41.2 | 14.1 | **3.01** | 58.3 |
+| `sensor-days`: highest vibration of each sensor on each day | 64.8 | **40.1** | 68.6 | 68.6 | **59** | 104 |
+| `alarms`: the 10 sensors with the most readings above a limit | 15 | **7.48** | 12.3 | 19 | **8.25** | 19.4 |
+| `newest`: the newest reading of every sensor | 0.912 | **0.799** | 32 | **1.3** | 1.48 | 49.5 |
+| `percentile`: approximate 99th percentile of each gateway | 173 | 166 | **157** | **152** | 308 | 218 |
+| `active`: sensors seen on each day | 55.2 | 56.6 | **46.1** | 79.6 | **74.3** | 76.5 |
+| `calibrated`: average of each gateway, each reading corrected by the calibration in force at its time | **139** | 401 | 1,297 | **162** | 593 | 1,653 |
+| `steps`: sum of the jumps between one reading and the next of each sensor, one day | 19.4 | **13** | 23.3 | 21.1 | **20.3** | 32.1 |
+| `top`: the 100 hottest readings | **10.8** | 76.3 | 17 | **14.6** | 115 | 24.8 |
+| `json-group`: events and summed level of each kind, read from the JSON document | 70.7 | 99.1 | **64.6** | 104 | 125 | **92.8** |
+| `json-filter`: count the events with one nested code | 82 | 53 | **50.8** | 118 | 76.3 | **74.7** |
 
-As released, cdb is faster than QuestDB on 2 of the 16 and faster than DuckDB on 4. With
-`TCP_NODELAY` on it is faster than QuestDB on 4 and faster than DuckDB on 9.
+Of the 16, cdb is faster than QuestDB on 5 and 7, and faster than DuckDB on 9 and 11.
 
 ### 2.4 Start, memory and disk
 
 | | cdb | QuestDB | DuckDB |
 |---|---|---|---|
-| start to the first answer, s | 0.581 (0.553–0.617) | 2.62 (2.46–2.7) | **0.147 (0.144–0.153)** |
-| memory after the start, MB | 98.8 (97.6–99.4) | 558 (556–560) | **86.2 (86.1–86.4)** |
-| most memory while loading, MB | 582 (532–632) | 650 (635–663) | **334 (324–339)** |
-| most memory while asking, MB | 1,333 (1,312–1,910) | **1,116 (1,112–1,119)** | 1,449 (1,417–1,555) |
-| the same without mapped files, MB | 847 (825–1,424) | **536 (526–552)** | 1,384 (1,353–1,491) |
+| start to the first answer, s | 0.396 (0.371–0.419) | 1.92 (1.86–1.99) | **0.108 (0.101–0.115)** |
+| memory after the start, MB | 99.3 (98.7–99.9) | 558 (557–612) | **86.1 (85.9–86.2)** |
+| most memory while loading, MB | 663 (610–704) | 639 (630–675) | **334 (326–342)** |
+| most memory while asking, MB | 1,722 (1,660–1,793) | **1,122 (1,119–1,127)** | 1,542 (1,440–1,573) |
+| the same without mapped files, MB | 1,236 (1,174–1,306) | **539 (536–561)** | 1,478 (1,376–1,509) |
 | disk, MB | 472 | 480 | **178** |
 
 DuckDB's start and memory include the Python process it runs in.
 
-## 3. The 40 ms on Linux
+## 3. A laptop, and ten times the data
 
-cdb 1.12.0 sends the head and the body of an HTTP answer separately, and does not ask the network to send the second
-part at once. On a connection that stays open, Linux then holds it back for about 40 ms. A query on a new connection
-does not wait, nor does one over the PostgreSQL wire, and neither do writes to `/write`, whose answers have no body.
-One option of the Java command turns the wait off:
-
-```sh
-java -Dsun.net.httpserver.nodelay=true --enable-native-access=ALL-UNNAMED -jar cdb-1.12.0.jar
-```
-
-On one kept connection, `SELECT 1` takes 43 ms without it and 0.3 ms with it.
-
-> **Learn: why a network waits.** Sending a postcard for every word is wasteful, so a sender with a little left to say
-> waits until the last card is confirmed. The receiver is thrifty too: it confirms late, hoping to do it along with a
-> reply. Each waits for the other, until the receiver's patience ends after 40 ms. `TCP_NODELAY` tells the sender not
-> to wait.
-
-## 4. A laptop, and ten times the data
-
-Apple M2 Max, 12 processors, 32 GB, macOS; three rounds, with other programs open. macOS does not show the 40 ms. The
-writes are left out: on macOS cdb makes the disk empty its own cache at every commit, and it is not known that the
+This section was measured with cdb 1.12.0, before the changes that make the numbers of §2.
+Apple M2 Max, 12 processors, 32 GB, macOS; three rounds, with other programs open. The writes are left out: on macOS cdb makes the disk empty its own cache at every commit, and it is not known that the
 others do.
 
 | Question, ms | cdb, 10 million | QuestDB, 10 million | DuckDB, 10 million | cdb, 100 million | QuestDB, 100 million | DuckDB, 100 million |
@@ -153,7 +135,7 @@ others do.
 
 With ten times the rows, cdb's simple filter takes 20 times as long and QuestDB's 7 times.
 
-## 5. What the numbers do not say
+## 4. What the numbers do not say
 
 - cdb's author wrote this benchmark. Its code and [raw results](../tools/bench/results) are there to be checked.
 - The questions are those of one gateway. There are no joins of large tables, no updates, and only one reader at a time.
@@ -162,14 +144,14 @@ With ten times the rows, cdb's simple filter takes 20 times as long and QuestDB'
   3.6 s instead of 0.05 s. Its percentile runs at two digits of precision, and the answers may differ by 1%.
 - A server's time ends with the last byte of its JSON answer. DuckDB's ends when its rows are Python objects, inside
   its own process, with no network.
-- The clients share the machine with the server. With eight clients they took 23.1% of the processors for QuestDB and
-  11.8% for cdb, so QuestDB's small writes are a little understated.
+- The clients share the machine with the server. With eight clients they took 27.4% of the processors for QuestDB and
+  8.21% for cdb, so QuestDB's small writes are a little understated.
 - cdb and DuckDB keep the documents in their `JSON` type, QuestDB in a `VARCHAR`.
 - Each file is loaded once into a server that has just started.
 - On an Apple processor QuestDB does not use its fastest instructions. On Linux it does.
 - Resident memory counts mapped files, which the system takes back when it needs the space.
 
-## 6. Run it
+## 5. Run it
 
 ```sh
 tools/bench/bench.sh --rows 1000000 --rounds 1 --write-rounds 1
@@ -177,7 +159,7 @@ tools/bench/bench.sh --rows 1000000 --rounds 1 --write-rounds 1
 
 It needs Java 25, Python 3.13 and curl, downloads the three versions, checks their hashes and prints the table. The
 data goes to `bench-work/` and the raw numbers to `bench.json`. Without options it runs the 10,000,000 rows of
-[§2](#2-linux-as-released), which takes about 25 minutes on GitHub's machine.
+[§2](#2-on-linux), which takes about 25 minutes on GitHub's machine.
 
 ## Where next
 

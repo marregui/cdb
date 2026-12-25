@@ -6,6 +6,7 @@ import java.util.function.IntFunction;
 
 import org.jetbrains.annotations.TestOnly;
 
+import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.exec.pool.Job;
 import dev.marregui.cdb.internal.exec.pool.QueryContext;
 import dev.marregui.cdb.internal.plan.Plan;
@@ -41,6 +42,8 @@ final class SortCursor implements Cursor {
     private final boolean[] descending;
     // the rows to keep, -1 for all
     private final int limit;
+    // the bounds the kept rows put on the first key, shared with the other frames' sorts; null for none
+    private final RuntimeBound bound;
     // the order's bytes, its scratch copy's while it is sorted, and the heap's
     private final QueryMemory.Holding indexes = QueryMemory.hold();
     private RowsBuffer rows;
@@ -57,7 +60,18 @@ final class SortCursor implements Cursor {
     }
 
     SortCursor(final Cursor child, final List<Plan.SortKey> keys, final long limit) {
+        this(child, keys, limit, null);
+    }
+
+    // bound, null for none, is on the first key's column
+    private SortCursor(
+            final Cursor child,
+            final List<Plan.SortKey> keys,
+            final long limit,
+            final RuntimeBound bound
+    ) {
         this.child = child;
+        this.bound = bound;
         textColumns = Rows.columns(child.fields(), true);
         plainColumns = Rows.columns(child.fields(), false);
         keyColumns = new int[keys.size()];
@@ -74,11 +88,15 @@ final class SortCursor implements Cursor {
      * ORDER BY, with or without a limit over {@code source}'s frames: each frame sorted stably (or its first
      * {@code limit} rows kept) on the pool, the runs merged with ties in frame order. The answer is the serial
      * operator's, the same bits whatever the pool's size. Owns and closes the source.
+     *
+     * <p>With a limit of k, a frame that holds k rows needs no row of any frame whose first key sorts after that of the
+     * worst of them: k rows sort before it. That key bounds what the scans of all the frames still read; a row equal
+     * on it stays, as the other keys or the input order may let it in.</p>
      */
     static Cursor parallel(final FrameSource source, final List<Plan.SortKey> keys, final long limit) {
         final QueryContext ctx = source.context();
-        return merged(source.fields(), keys, limit, source.frames(), f -> new Checked(source.open(f), ctx),
-                source::submit, source::close);
+        return new Merged(source.fields(), keys, limit, bound(source, keys, limit), source.frames(),
+                f -> new Checked(source.open(f), ctx), source::submit, source::close);
     }
 
     /**
@@ -94,7 +112,21 @@ final class SortCursor implements Cursor {
             final Function<IntFunction<SortCursor>, Job<SortCursor>> submit,
             final Runnable closeSource
     ) {
-        return new Merged(fields, keys, limit, frames, open, submit, closeSource);
+        return new Merged(fields, keys, limit, null, frames, open, submit, closeSource);
+    }
+
+    // the bounds on the first key that the source's scans read, null where they can use none
+    private static RuntimeBound bound(final FrameSource source, final List<Plan.SortKey> keys, final long limit) {
+        if (limit <= 0 || keys.isEmpty()) {
+            return null;
+        }
+        final int column = keys.getFirst().column();
+        final CdbType type = source.fields().get(column).type();
+        if (!RuntimeBound.supports(type)) {
+            return null;
+        }
+        final RuntimeBound bound = new RuntimeBound(column, type);
+        return source.bind(bound) ? bound : null;
     }
 
     @Override
@@ -248,8 +280,28 @@ final class SortCursor implements Cursor {
                 }
             }
             base += page.size;
+            if (bound != null && heap.length > 0) {
+                narrow(heap[0]);
+            }
         }
         return heap;
+    }
+
+    // no row whose first key sorts after that of row worst, the last of limit held rows, is among the first limit
+    private void narrow(final int worst) {
+        final Vector key = rows.pageOf(worst).columns[keyColumns[0]];
+        final int row = worst & Rows.ROW_MASK;
+        if (key.type == CdbType.DOUBLE) {
+            // a NULL, the largest value, narrows nothing: ascending every number sorts before it, descending every
+            // number after it, and those are left to the heap
+            final double value = key.getDouble(row);
+            bound.narrow(descending[0] ? value : Double.NEGATIVE_INFINITY,
+                    descending[0] ? Double.POSITIVE_INFINITY : value);
+        } else {
+            // a NULL is the smallest long, which is also where it sorts
+            final long value = key.getLong(row);
+            bound.narrow(descending[0] ? value : Long.MIN_VALUE, descending[0] ? Long.MAX_VALUE : value);
+        }
     }
 
     // the columns of the next n rows of the order, into out from its first row
@@ -403,6 +455,8 @@ final class SortCursor implements Cursor {
         private final List<Field> fields;
         private final List<Plan.SortKey> keys;
         private final long limit;
+        // shared by the frames' sorts, null for none
+        private final RuntimeBound bound;
         private final int frames;
         private final IntFunction<Cursor> open;
         private final Function<IntFunction<SortCursor>, Job<SortCursor>> submit;
@@ -436,6 +490,7 @@ final class SortCursor implements Cursor {
                 final List<Field> fields,
                 final List<Plan.SortKey> keys,
                 final long limit,
+                final RuntimeBound bound,
                 final int frames,
                 final IntFunction<Cursor> open,
                 final Function<IntFunction<SortCursor>, Job<SortCursor>> submit,
@@ -444,6 +499,7 @@ final class SortCursor implements Cursor {
             this.fields = fields;
             this.keys = keys;
             this.limit = limit;
+            this.bound = bound;
             this.frames = frames;
             this.open = open;
             this.submit = submit;
@@ -614,7 +670,7 @@ final class SortCursor implements Cursor {
         private SortCursor sortFrame(final int frame) {
             final Cursor input = open.apply(frame);
             try {
-                final SortCursor run = new SortCursor(input, keys, limit);
+                final SortCursor run = new SortCursor(input, keys, limit, bound);
                 run.sort();
                 return run;
             } catch (final RuntimeException | Error e) {

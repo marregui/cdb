@@ -142,6 +142,24 @@ class LateReadSortTest {
         }
     }
 
+    /// Once a frame holds the limit, the scans leave out the rows whose first key sorts after its worst: the second key
+    /// is read for a small part of the rows, the NULLs of the first among them.
+    @Test
+    void theKeptRowsBoundWhatTheScansRead() {
+        final String sql = "SELECT * FROM t ORDER BY n DESC, ts LIMIT 7";
+        final Plan plan = ParallelRows.plan(store, sql, NOW_MICROS);
+        final Plan.Sort sort = sortOf(plan);
+        final ParallelRows.Answer eager = ParallelRows.drain(SerialPlans.open(plan, store, NOW_MICROS));
+        for (final QueryPool pool : pools) {
+            final CountingReader reader = new CountingReader(store.reader("t"));
+            final ParallelRows.Answer late = ParallelRows.drain(LateReadCursor.open(sort, reader, NOW_MICROS,
+                    ColumnUse.of(plan), new QueryContext(null, pool)));
+            assertThat(late.differenceFrom(eager, false)).as("pool of %d", pool.threads()).isNull();
+            // a tenth of the rows holds a NULL key, and a frame's first page comes before any bound
+            assertThat(reader.values.get(0)).as("pool of %d, ts", pool.threads()).isLessThan(bigRows / 4);
+        }
+    }
+
     private static void check(final String sql, final boolean mustBeLate) {
         final Plan plan = ParallelRows.plan(store, sql, NOW_MICROS);
         final Plan.Sort sort = sortOf(plan);

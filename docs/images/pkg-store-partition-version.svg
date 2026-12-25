@@ -53,9 +53,9 @@
 <rect x="520" y="446" width="640" height="44" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
 <text x="536" y="473" font-size="13" fill="#9AA0A6">7</text>
 <text x="560" y="473" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">release</text>
-<text x="710" y="473" font-size="13" fill="#E8E8E8">lastReadNanos = now first, pins − 1 second</text>
+<text x="710" y="473" font-size="13" fill="#E8E8E8">its end time first, pins − 1 second</text>
 <rect x="520" y="516" width="640" height="94" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
 <text x="536" y="542" font-size="14" fill="#6FAEE8">a release at the same moment</text>
-<text x="536" y="566" font-size="13" fill="#E8E8E8">It swaps pins from 0 to RELEASING. If a read holds a pin, that fails and nothing is closed.</text>
-<text x="536" y="588" font-size="13" fill="#9AA0A6">A read that finds RELEASING waits on the version's lock, then pins and maps again.</text>
+<text x="536" y="566" font-size="13" fill="#E8E8E8">It shuts the pins, then looks at them. If a read holds one, nothing is closed.</text>
+<text x="536" y="588" font-size="13" fill="#9AA0A6">A read that finds them shut waits on the version's lock, then pins and maps again.</text>
 </svg>

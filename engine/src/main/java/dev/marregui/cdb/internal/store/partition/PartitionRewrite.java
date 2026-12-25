@@ -369,12 +369,13 @@ public final class PartitionRewrite {
     private void fixed(final int c, final Path file) throws IOException {
         final CdbType type = rows.types[c];
         final int width = TableFiles.width(type);
+        final SymbolKeys symbolKeys = type == CdbType.SYMBOL ? new SymbolKeys(symbols.get(c), rows, c) : null;
         data.open(file, mergedRows * width);
         for (int s = 0; s < runCount; s += 2) {
             final long a = runs[s];
             final long b = runs[s + 1];
             if (a < 0L) {
-                newFixed(c, type, (int) ~a, (int) b);
+                newFixed(c, type, (int) ~a, (int) b, symbolKeys);
             } else if (!filed(c)) {
                 nullFixed(type, b - a);
             } else if (type == CdbType.SYMBOL) {
@@ -386,7 +387,13 @@ public final class PartitionRewrite {
         data.finish();
     }
 
-    private void newFixed(final int c, final CdbType type, final int from, final int to) throws IOException {
+    private void newFixed(
+            final int c,
+            final CdbType type,
+            final int from,
+            final int to,
+            final SymbolKeys symbolKeys
+    ) throws IOException {
         for (int pos = from; pos < to; pos++) {
             final int r = order[pos];
             switch (type) {
@@ -397,7 +404,7 @@ public final class PartitionRewrite {
                 }
                 case DOUBLE -> data.putLong(Double.doubleToRawLongBits(rows.getDouble(c, r)));
                 case BOOLEAN -> data.putByte(rows.getBoolean(c, r) ? (byte) 1 : (byte) 0);
-                case SYMBOL -> data.putInt(symbols.get(c).intern(rows.textAt(c, r)));
+                case SYMBOL -> data.putInt(symbolKeys.key(r));
                 case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> throw new IllegalArgumentException(
                         "refuse variable-length value as fixed width [column=" + c + ']');
             }

@@ -551,6 +551,9 @@ final class JoinCursor implements Cursor {
                         close();
                         return null;
                     }
+                    if (rightKey >= 0 && !leftJoin) {
+                        boundLeft(table.rows());
+                    }
                     submit();
                 }
                 if (streaming != null) {
@@ -622,6 +625,35 @@ final class JoinCursor implements Cursor {
         @TestOnly
         int mostPagesHeld() {
             return mostHeld;
+        }
+
+        /**
+         * Lets the left's scans leave out the keys outside the right's lowest and highest, which match no row of an
+         * inner join. A NULL key still comes through, as NULL matches NULL; with only NULL keys on the right, no other
+         * key does. DOUBLE keys are not bounded.
+         */
+        private void boundLeft(final RowsBuffer rows) {
+            final CdbType type = source.fields().get(leftKey).type();
+            if (type == CdbType.DOUBLE || !RuntimeBound.supports(type)) {
+                return;
+            }
+            long low = Long.MAX_VALUE;
+            long high = Long.MIN_VALUE;
+            for (int p = 0; p < rows.pageCount(); p++) {
+                final Page in = rows.page(p);
+                final Vector key = in.columns[rightKey];
+                for (int r = 0; r < in.size; r++) {
+                    final long value = key.getLong(r);
+                    if (value != Vector.NULL_LONG) {
+                        low = Math.min(low, value);
+                        high = Math.max(high, value);
+                    }
+                }
+            }
+            final RuntimeBound bound = new RuntimeBound(leftKey, type);
+            if (source.bind(bound)) {
+                bound.narrow(low, high);
+            }
         }
 
         /** Submits frames until the window ahead is full or every frame is submitted. */

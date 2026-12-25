@@ -472,34 +472,62 @@ public final class RowBlock implements AutoCloseable {
                     values[c], (long) to * Uuids.BYTES, (long) n * Uuids.BYTES);
             case BOOLEAN -> MemorySegment.copy(source.values[c], from, values[c], to, n);
             case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> {
-                for (int i = 0; i < n; i++) {
-                    copyValueRow(source, c, from + i, to + i);
+                if (n > 0) {
+                    copyValues(source, c, from, to, n);
                 }
             }
         }
     }
 
-    private void copyValueRow(final RowBlock source, final int c, final int from, final int to) {
-        final int length = source.lengths[c].getAtIndex(ValueLayout.JAVA_INT, from);
+    // the values of variable-length column c, those that lie one after another in source copied at once
+    private void copyValues(final RowBlock source, final int c, final int from, final int to, final int n) {
+        long total = 0L;
+        for (int i = 0; i < n; i++) {
+            total += Math.max(0, source.lengths[c].getAtIndex(ValueLayout.JAVA_INT, from + i));
+        }
         final boolean isText = types[c].isText();
-        if (length == NULL_LENGTH) {
-            lengths[c].setAtIndex(ValueLayout.JAVA_INT, to, NULL_LENGTH);
+        long at = room(c, total);
+        // the run of source bytes [runFrom, runTo) not yet copied, which goes to runAt
+        long runFrom = 0L;
+        long runTo = 0L;
+        long runAt = at;
+        for (int i = 0; i < n; i++) {
+            final int length = source.lengths[c].getAtIndex(ValueLayout.JAVA_INT, from + i);
+            lengths[c].setAtIndex(ValueLayout.JAVA_INT, to + i, length);
             if (isText) {
-                chars[c].setAtIndex(ValueLayout.JAVA_INT, to, 0);
+                chars[c].setAtIndex(ValueLayout.JAVA_INT, to + i,
+                        length == NULL_LENGTH ? 0 : source.chars[c].getAtIndex(ValueLayout.JAVA_INT, from + i));
             }
-            return;
+            if (length == NULL_LENGTH) {
+                continue;
+            }
+            final long start = source.starts[c].getAtIndex(ValueLayout.JAVA_LONG, from + i);
+            if (start != runTo) {
+                MemorySegment.copy(source.values[c], runFrom, values[c], runAt, runTo - runFrom);
+                runFrom = start;
+                runAt = at;
+            }
+            starts[c].setAtIndex(ValueLayout.JAVA_LONG, to + i, at);
+            runTo = start + length;
+            at += length;
         }
-        final long start = reserve(c, to, length);
-        MemorySegment.copy(source.values[c], source.starts[c].getAtIndex(ValueLayout.JAVA_LONG, from), values[c],
-                start, length);
-        if (isText) {
-            chars[c].setAtIndex(ValueLayout.JAVA_INT, to, source.chars[c].getAtIndex(ValueLayout.JAVA_INT, from));
-        }
+        MemorySegment.copy(source.values[c], runFrom, values[c], runAt, runTo - runFrom);
+        used[c] = at;
     }
 
-    // makes value row of variable-length column c one of length bytes, free ones in its segment, which grows by
-    // doubling when they do not fit; returns their start, for the caller to write
+    // makes value row of variable-length column c one of length bytes, free ones in its segment; returns their start,
+    // for the caller to write
     private long reserve(final int c, final int row, final int length) {
+        final long start = room(c, length);
+        used[c] = start + length;
+        starts[c].setAtIndex(ValueLayout.JAVA_LONG, row, start);
+        lengths[c].setAtIndex(ValueLayout.JAVA_INT, row, length);
+        return start;
+    }
+
+    // where the next length bytes of variable-length column c go in its segment, which grows by doubling when they do
+    // not fit
+    private long room(final int c, final long length) {
         if (closed) {
             // the columns are detached, but a grow would take memory from an epoch the block left
             throw new IllegalStateException("refuse a write to a closed row block [tag=" + tag + ']');
@@ -517,9 +545,6 @@ public final class RowBlock implements AutoCloseable {
             bytes -= old.byteSize();
             LIVE_BYTES.addAndGet(-old.byteSize());
         }
-        used[c] = need;
-        starts[c].setAtIndex(ValueLayout.JAVA_LONG, row, start);
-        lengths[c].setAtIndex(ValueLayout.JAVA_INT, row, length);
         return start;
     }
 
