@@ -25,6 +25,8 @@ public final class Metrics {
     private static final String[] BUCKET_SECONDS =
             {"0.001", "0.005", "0.01", "0.05", "0.1", "0.5", "1", "5", "10", "60"};
 
+    // the Arrow streams being sent
+    private final AtomicLong arrowStreams = new AtomicLong();
     // connections closed unanswered over the bound on requests in flight
     private final LongAdder overload = new LongAdder();
     // the open connections to the PostgreSQL wire, and those refused over the bound on them
@@ -49,6 +51,16 @@ public final class Metrics {
      */
     public void count(final Endpoint endpoint, final int status, final boolean answered, final long nanos) {
         requests[endpoint.ordinal()].count(Integer.toString(status), answered, nanos);
+    }
+
+    /** Counts an Arrow stream ended, one counted before by {@link #countArrowStarted}. */
+    public void countArrowEnded() {
+        arrowStreams.decrementAndGet();
+    }
+
+    /** Counts an Arrow stream being sent until {@link #countArrowEnded}. */
+    public void countArrowStarted() {
+        arrowStreams.incrementAndGet();
     }
 
     /** Counts a connection closed unanswered over the bound on requests in flight. */
@@ -120,6 +132,7 @@ public final class Metrics {
         family(out, "cdb_http_overload_total", "counter",
                 "Connections closed unanswered over the limit of requests in flight.");
         out.append("cdb_http_overload_total ").append(overload.sum()).append('\n');
+        gauge(out, "cdb_arrow_streams", "Arrow streams being sent.", arrowStreams.get());
         requests(out);
         if (pgServed) {
             pg(out);
@@ -170,7 +183,8 @@ public final class Metrics {
         EXEC("/exec"),
         WRITE("/write"),
         QUERY("/query"),
-        INGEST("/ingest");
+        INGEST("/ingest"),
+        ARROW("/arrow");
 
         private final String path;
 

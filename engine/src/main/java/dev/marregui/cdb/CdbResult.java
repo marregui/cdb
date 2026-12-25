@@ -1,9 +1,13 @@
 package dev.marregui.cdb;
 
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+import dev.marregui.cdb.internal.store.Store;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
@@ -56,37 +60,88 @@ public final class CdbResult {
         final CdbResult result;
         try (cursor) {
             final List<Page> pages = new ArrayList<>();
-            long skipped = 0L;
-            int rows = 0;
-            boolean truncated = false;
-            Page page;
-            while ((page = cursor.next()) != null) {
-                if (cancel != null && cancel.cancelled()) {
-                    throw CdbException.queryCancelled();
-                }
-                if (skipped < offset) {
-                    final int drop = (int) Math.min(offset - skipped, page.size);
-                    skipped += drop;
-                    page.dropFirst(drop);
-                }
-                if (maxRows > 0 && rows + page.size > maxRows) {
-                    page.size = maxRows - rows;
-                    truncated = true;
-                }
-                if (page.size > 0) {
-                    final Page own = page.trimmed();
-                    kept.add(own.heapBytes());
-                    pages.add(own);
-                    rows += page.size;
-                }
-                if (truncated) {
-                    break;
-                }
-            }
+            final boolean truncated = CdbResult.<RuntimeException>each(cursor, offset, maxRows, cancel, page -> {
+                final Page own = page.trimmed();
+                kept.add(own.heapBytes());
+                pages.add(own);
+            });
             result = new CdbResult(cursor.fields(), pages, -1, truncated, designated(cursor.fields()));
         }
         memory.settle(before + kept.bytes());
         return result;
+    }
+
+    /**
+     * Hands the rows of {@code cursor}, skipped, bounded and cancelled as {@link #drain(Cursor, long, int, CdbCancel)}
+     * does, to {@code batches} a page at a time, counted in the query's memory until the next, then closes the cursor;
+     * one batch without rows when there are none. From the first on, the query holds no other back that needs memory,
+     * as {@code batches} may be slow. {@code timestampIndex} is each batch's {@link #timestampIndex()}.
+     */
+    static <X extends Throwable> void stream(
+            final Cursor cursor,
+            final long offset,
+            final int maxRows,
+            final CdbCancel cancel,
+            final int timestampIndex,
+            final Batches<X> batches
+    ) throws X {
+        try (cursor) {
+            final List<Field> fields = List.copyOf(cursor.fields());
+            final boolean[] handed = new boolean[1];
+            final QueryMemory.Holding taken = QueryMemory.hold();
+            try {
+                CdbResult.<X>each(cursor, offset, maxRows, cancel, page -> {
+                    if (!handed[0]) {
+                        handed[0] = true;
+                        QueryMemory.current().startSending();
+                    }
+                    taken.set(page.heapBytes());
+                    batches.accept(new CdbResult(fields, List.of(page), -1, false, timestampIndex));
+                });
+            } catch (final Store.DefinitionChanged e) {
+                if (handed[0]) {
+                    // planned again, the query would hand the same rows over twice
+                    throw new CdbException("cannot finish a query whose table definitions changed", e);
+                }
+                throw e;
+            } finally {
+                taken.release();
+            }
+            if (!handed[0]) {
+                batches.accept(new CdbResult(fields, List.of(), -1, false, timestampIndex));
+            }
+        }
+    }
+
+    // hands the pages of cursor to pages, none empty, after the first offset rows and up to maxRows rows (no bound when
+    // not positive), cancel checked before each; true when there were more
+    private static <X extends Throwable> boolean each(final Cursor cursor, final long offset, final int maxRows,
+            final CdbCancel cancel, final Pages<X> pages) throws X {
+        long skipped = 0L;
+        long rows = 0L;
+        Page page;
+        while ((page = cursor.next()) != null) {
+            if (cancel != null && cancel.cancelled()) {
+                throw CdbException.queryCancelled();
+            }
+            if (skipped < offset) {
+                final int drop = (int) Math.min(offset - skipped, page.size);
+                skipped += drop;
+                page.dropFirst(drop);
+            }
+            final boolean truncated = maxRows > 0 && rows + page.size > maxRows;
+            if (truncated) {
+                page.size = (int) (maxRows - rows);
+            }
+            if (page.size > 0) {
+                rows += page.size;
+                pages.accept(page);
+            }
+            if (truncated) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -196,6 +251,32 @@ public final class CdbResult {
         return pages.get(p).columns[column].textAt(row - starts[p]);
     }
 
+    /**
+     * Writes the UTF-8 bytes of a SYMBOL, VARCHAR or JSON to {@code out}, nothing for NULL; always valid UTF-8, an
+     * unpaired surrogate as {@code ?}, as {@link String#getBytes(java.nio.charset.Charset)} writes it.
+     */
+    public void writeText(final int row, final int column, final OutputStream out) throws IOException {
+        final int p = pageOf(row);
+        final int i = row - starts[p];
+        final Vector texts = pages.get(p).columns[column];
+        final byte[] bytes = texts.utf8(i);
+        if (bytes != null && !hasSurrogate(bytes, texts.utf8Start(i), texts.utf8Length(i))) {
+            out.write(bytes, texts.utf8Start(i), texts.utf8Length(i));
+        } else if (!texts.isNull(i)) {
+            out.write(texts.textAt(i).getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    // whether the text holds the 3 bytes of a lone surrogate, U+D800 to U+DFFF: 0xED, then 0xA0 or more
+    private static boolean hasSurrogate(final byte[] bytes, final int start, final int length) {
+        for (int i = start, last = start + length - 1; i < last; i++) {
+            if (bytes[i] == (byte) 0xED && (bytes[i + 1] & 0xFF) >= 0xA0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // short texts fill every page but the last to its row capacity, so the division finds the page; pages of long texts
     // hold fewer rows, and the search finds theirs
     private int pageOf(final int row) {
@@ -214,5 +295,20 @@ public final class CdbResult {
             }
         }
         return lo;
+    }
+
+    /** Takes a query's rows as {@link Cdb#stream} finds them. */
+    @FunctionalInterface
+    public interface Batches<X extends Throwable> {
+
+        /** Takes the next rows; {@code batch} stays valid, and is the callee's to keep or drop. */
+        void accept(CdbResult batch) throws X;
+    }
+
+    /** Takes the pages {@link #each} hands over, each its own to keep. */
+    @FunctionalInterface
+    private interface Pages<X extends Throwable> {
+
+        void accept(Page page) throws X;
     }
 }

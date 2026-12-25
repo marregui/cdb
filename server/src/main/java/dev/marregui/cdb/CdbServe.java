@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.LogManager;
 import javax.net.ssl.SSLContext;
 
 import dev.marregui.cdb.internal.exec.BackupRunner;
@@ -61,6 +62,8 @@ public final class CdbServe {
             + " [--query-memory <size>] [--files-dir <folder>]";
     private static final String RESTORE = "--restore";
     private static final String RESTORE_USAGE = RESTORE + " <backup> <root>";
+    /** The JDK's name of the log manager to use. */
+    private static final String LOG_MANAGER = "java.util.logging.manager";
     /** The exit status of a command line refused before anything is opened. */
     private static final int EXIT_REFUSED = 2;
 
@@ -94,19 +97,22 @@ public final class CdbServe {
             System.exit(EXIT_REFUSED);
             return;
         }
+        if (System.getProperty(LOG_MANAGER) == null) {
+            // read once, as the first logger is made
+            System.setProperty(LOG_MANAGER, StopLog.class.getName());
+        }
         CdbServer.applyJdkLimits();
         final Secrets secrets = options.authDir() == null ? null : Secrets.load(options.authDir());
         final SSLContext tls = Tls.load(options.tlsDir());
         final CountDownLatch stopped = new CountDownLatch(1);
         final CountDownLatch closed = new CountDownLatch(1);
+        if (LogManager.getLogManager() instanceof final StopLog log) {
+            log.closed = closed;
+        }
         // the JVM owns shutdown-hook threads; this one releases main, then holds the exit until main has closed
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             stopped.countDown();
-            try {
-                closed.await(CLOSE_WAIT_SECONDS, TimeUnit.SECONDS);
-            } catch (final InterruptedException _) {
-                Thread.currentThread().interrupt();
-            }
+            awaitClosed(closed);
         }, "cdb-serve-shutdown"));
         try (final Cdb cdb = open(options);
              final CdbServer server = CdbServer.start(cdb, new InetSocketAddress(address, options.port()), secrets,
@@ -234,6 +240,14 @@ public final class CdbServe {
         }
     }
 
+    private static void awaitClosed(final CountDownLatch closed) {
+        try {
+            closed.await(CLOSE_WAIT_SECONDS, TimeUnit.SECONDS);
+        } catch (final InterruptedException _) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     private static boolean absentOrEmpty(final Path root) {
         if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) {
             return true;
@@ -322,6 +336,31 @@ public final class CdbServe {
                     + ']');
         }
         return args[option + 1];
+    }
+
+    /**
+     * The JDK's log manager, whose log stays open until the servers and the store have closed. The JDK closes the log
+     * as the JVM begins to stop, at the same time as they close, and what they log then would be lost. Public, as the
+     * JDK makes it by its name.
+     */
+    public static final class StopLog extends LogManager {
+
+        // written by main once, before anything is served, and read by the JDK's shutdown hook; null until then
+        private volatile CountDownLatch closed;
+
+        /** For the JDK, which makes the process's one log manager. */
+        public StopLog() {
+        }
+
+        /** Closes the log, once what main serves has closed; at once while nothing is served. */
+        @Override
+        public void reset() {
+            final CountDownLatch serving = closed;
+            if (serving != null) {
+                awaitClosed(serving);
+            }
+            super.reset();
+        }
     }
 
     /**

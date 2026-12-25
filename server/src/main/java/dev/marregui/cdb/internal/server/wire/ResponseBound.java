@@ -8,9 +8,10 @@ import java.util.concurrent.TimeUnit;
 /**
  * How long one HTTP request may hold its thread on its client: past the bound the thread is interrupted, which closes
  * the socket channel it is blocked on, so the write fails and the connection goes. Made on the request's thread, which
- * alone starts and ends it, as often as the request writes. It never runs while a statement or a commit does: there an
- * interrupt would close the store's file channels. The timer's callback and {@link #end()} exclude each other, so once
- * {@code end} returns no interrupt of this bound is pending or can still come.
+ * alone starts and ends it, as often as the request writes. It never runs while that thread reads the store or commits
+ * to it: there an interrupt would close the store's file channels. It does run while a streamed query stands still for
+ * its client to take a batch. The timer's callback and {@link #end()} exclude each other, so once {@code end} returns
+ * no interrupt of this bound is pending or can still come, and the query reads on undisturbed.
  */
 public final class ResponseBound {
 

@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cdb-client"
+version = "0.1.0"
+description = "Reads the query results of a cdb server as Arrow data"
+license = "Apache-2.0"
+requires-python = ">=3.13"
+# the first release that reads both extension types cdb sends, arrow.json and arrow.uuid
+dependencies = ["pyarrow>=19"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[tool.setuptools]
+packages = ["cdb_client"]
+
+[tool.setuptools.package-data]
+cdb_client = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

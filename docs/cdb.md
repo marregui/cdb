@@ -177,6 +177,7 @@ try (Cdb cdb = Cdb.open(Path.of("/Users/you/data/lab"))) {
 | `run(sql, offset, maxRows, cancel)` | skips the first `offset` query rows and checks `CdbCancel` during query execution, including a change's source queries |
 | `run(sql, maxRows, maxLagMillis)` | lets this query's reads lag by up to `maxLagMillis` ms |
 | `readMaxLagMillis(ms)` | the default lag of every read, as `--read-max-lag-ms` |
+| `stream(sql, offset, maxRows, cancel, batches)` | hands a query's rows to `batches` page by page, as they are found, and keeps none; refuses a statement that changes the store |
 | `describe(sql)` | the columns `sql` would answer, without running it |
 | `explain(sql)` | the plan as text, as `EXPLAIN` answers it |
 | `appender()` | a line-protocol writer: `table(…)`, `symbol(…)`, `doubleColumn(…)`, `at(micros)`, then `flush()` |
@@ -224,6 +225,7 @@ cdb listens on HTTP and on the PostgreSQL wire. There is no line-protocol TCP po
 | `POST /write` | rows, one per line | status `204` | fast ingestion |
 | PostgreSQL wire | SQL, as a PostgreSQL client | rows | pgjdbc, Grafana, `psql`, SQL tools |
 | `POST /query` | SQL in the body, with parameters | JSON, or JSON lines | programs, gateways, JSON documents ([§3.4](#34-post-query-sql-in-the-body)) |
+| `GET /arrow`, `POST /arrow` | a query, in the URL or in the body | an Arrow stream, sent as the rows are found | notebooks, DataFrames, large results ([§3.6](#36-arrow-rows-as-an-arrow-stream)) |
 | `GET /ready`, `GET /metrics` | nothing | the server's state | probes and Prometheus ([§8](#8-watch-it)) |
 | `POST /ingest/<table>` | one JSON object per line | status `204` | gateways and programs that speak JSON ([§3.5](#35-post-ingesttable-json-lines-in)) |
 
@@ -477,6 +479,71 @@ as `TIMESTAMP_NS` and return ISO text with nine fractional digits. They answer a
 ```json
 {"code":"invalid","message":"invalid timestamp [member=ts] [line=2, offset=7]","line":2}
 ```
+
+### 3.6 `/arrow`: rows as an Arrow stream
+
+`/arrow` answers a query in the streaming format of [Apache Arrow](https://arrow.apache.org/docs/format/Columnar.html),
+which DataFrame tools read without parsing text. From Python, use [the client](python.md); this section is for other
+programs.
+
+```sh
+curl -G http://127.0.0.1:9000/arrow -H "Authorization: Bearer $SECRET" \
+  --data-urlencode "query=SELECT * FROM rooms" -o rooms.arrows
+```
+
+`GET` takes the parameters of [`/exec`](#31-get-exec-sql-in-json-out), `POST` the body of
+[`/query`](#34-post-query-sql-in-the-body) and its parameters `limit` and `max_lag_ms`. It runs reads only: a statement
+that changes the store is refused with `400`, for the owner too.
+
+The answer's type is `application/vnd.apache.arrow.stream`: one schema, then a record batch for each page of up to
+1,024 rows, then the end marker. A page that takes more than 1 MiB goes as several batches. cdb sends each batch as the query finds
+it and does not keep the answer, so its limits differ from the other doors':
+
+| What | On `/arrow` |
+|---|---|
+| Rows in the answer | no limit, unless you set `limit` |
+| Time for the whole | no limit |
+| Time without a finished batch | 60 s; before the first batch, status `408` |
+| Time for the client to take one batch | 120 s |
+| Streams at once | 16, apart from the 64 requests in flight; one more waits up to 250 ms for a place, then is refused with `503` |
+| Pages read ahead of the client | 2 MiB for each stream |
+
+A client that reads slowly slows its query down: while it does not take a batch, the query stands still. The query keeps
+what it holds until it ends: the files it reads, its place among the 16 streams, and its
+[query memory](#91-query-memory). That is three things, however many threads run the query:
+
+- the page being sent, tens of kilobytes for a table of numbers
+- the batch made from it, about 1 MiB at most
+- the pages read ahead, 2 MiB at most
+
+Together that is some 3 MiB for each stream, and 50 MiB for all 16. These queries keep more:
+
+| Query | Keeps as well |
+|---|---|
+| `ORDER BY`, a window function, `LIMIT` with the last rows | the rows it needs for the answer |
+| `GROUP BY`, `SAMPLE BY`, `DISTINCT`, `LATEST ON`, `UNION`, `EXCEPT`, `INTERSECT` | its groups or distinct rows |
+| a join, an `IN` subquery | the rows of one side, or the subquery's values |
+| `read_parquet` | the row group it is reading, not all of them |
+| a single text longer than 1 MiB | the whole text, in its page and in its batch; shorter texts end a page once it holds 960 KiB of them |
+
+When a client does not take a batch in time, cdb drops the connection and ends the query. A client that leaves is
+noticed when cdb next sends it a batch: a query that searches long for its next row runs on, and keeps its place among
+the 16, until it finds one or 60 s have passed.
+
+An error before the first byte is answered as `/exec` answers it, or `/query` for a body. Later the status is already
+sent, so cdb drops the connection without the end marker and counts the request with status `cut`
+([§8.2](#82-metrics-get-metrics)). Each stream that ends early leaves one line in the log with its reason: the query
+failed, the client left or stopped reading, or the server was stopped.
+
+A program of your own must notice such a cut. The answer comes over HTTP/1.1 in chunks, and only a whole one has the
+last, empty chunk; most HTTP libraries raise an error without it. Do not judge by the Arrow end marker,
+`ff ff ff ff 00 00 00 00`: a batch can end in the same bytes, and some Arrow libraries accept a stream without it. A
+proxy that passes the answer on without chunks hides the cut, so the Python client refuses such an answer.
+
+The Arrow type of each column is in [the client's page](python.md#7-types). An infinite `DOUBLE` arrives as infinity.
+The JSON of the other endpoints has no infinity and gives `null` in its place.
+
+Why it works this way: [Arrow streams over HTTP](adr/0028-cdb-arrow-stream.md).
 
 ## 4. Access: two secrets
 
@@ -1100,6 +1167,7 @@ scrape_configs:
 | `cdb_http_requests_total{path,status}` | HTTP requests; status `cut` is a connection dropped before its answer was whole |
 | `cdb_http_request_duration_seconds{path}` | a histogram of how long they took |
 | `cdb_http_overload_total` | connections closed because 64 requests were in flight |
+| `cdb_arrow_streams` | Arrow streams being sent, of the 16 there may be ([§3.6](#36-arrow-rows-as-an-arrow-stream)) |
 | `cdb_pg_connections` | open PostgreSQL wire connections, those sending a cancel request included |
 | `cdb_pg_connections_refused_total` | PostgreSQL wire connections refused because 64 were open, those closed then for a slow startup included |
 | `cdb_pg_statements_total{status}` | PostgreSQL wire statements; status is `ok`, the SQLSTATE of the error answered, or `cut` for a connection dropped before its answer was whole |
@@ -1129,8 +1197,8 @@ These alerts cover what an operator must act on:
 | `increase(cdb_storage_refusals_total[5m]) > 0` | some writes no longer fit | the same, before all of them are refused |
 | `cdb_wal_lag_seconds > 60` | the column files fall behind the log | read `wal_apply_stats()` for the table; send fewer, larger batches |
 | `increase(cdb_query_memory_refusals_total[5m]) > 0` | queries need more memory than they may hold | narrow or stagger the heavy ones, or raise `--query-memory` and the heap |
-| `increase(cdb_http_requests_total{status="503"}[5m]) > 0` | large bodies waited more than 5 s for memory, a query found it in use, or a read waited more than 10 s for the writes before it | send smaller bodies, or fewer at once; for `/exec` and `/query`, see the alerts above on the log and the query memory |
-| `increase(cdb_http_requests_total{status="408"}[5m]) > 0` | queries ran past 60 s | narrow their time range |
+| `increase(cdb_http_requests_total{status="503"}[5m]) > 0` | large bodies waited more than 5 s for memory, a query found it in use, a read waited more than 10 s for the writes before it, or all 16 streams of `/arrow` were taken | send smaller bodies, or fewer at once; for `/exec`, `/query` and `/arrow`, see the alerts above on the log and the query memory; if `cdb_arrow_streams` stays at 16, close the readers no one uses |
+| `increase(cdb_http_requests_total{status="408"}[5m]) > 0` | queries ran past 60 s, on `/arrow` without a first batch | narrow their time range |
 | `increase(cdb_http_overload_total[5m]) > 0` | too many requests at once | fewer clients, or reuse connections |
 | `increase(cdb_pg_statements_total{status=~"57014\|54000\|53200\|55P03"}[5m]) > 0` | PostgreSQL wire statements were cancelled or ran past 60 s (`57014`), had too many rows or needed too much memory (`54000`), found the memory in use (`53200`), or waited more than 10 s for the writes before them (`55P03`) | narrow their time range, or aggregate; for `53200`, stagger the heavy ones; for `55P03`, see `cdb_wal_lag_seconds` |
 
@@ -1148,8 +1216,8 @@ silence.
 
 | What | Limit | When you reach it |
 |---|---|---|
-| Time for one statement other than `BACKUP`, on a network door | 60 s | HTTP `408`; PostgreSQL wire SQLSTATE `57014` |
-| Rows in one result, on a network door | 1,000,000 | HTTP `400`; PostgreSQL wire SQLSTATE `54000` |
+| Time for one statement other than `BACKUP`, on a network door; on `/arrow`, time without a finished batch ([§3.6](#36-arrow-rows-as-an-arrow-stream)) | 60 s | HTTP `408`; PostgreSQL wire SQLSTATE `57014` |
+| Rows in one result, on a network door other than `/arrow` | 1,000,000 | HTTP `400`; PostgreSQL wire SQLSTATE `54000` |
 | Memory all running queries hold together | half the Java heap, or `--query-memory` | HTTP `400` or `503`; PostgreSQL wire SQLSTATE `54000` or `53200` ([§9.1](#91-query-memory)) |
 | Partition files mapped into memory | 65,530, or on Linux half of `vm.max_map_count` | cdb releases the files no read is using ([§9.2](#92-mapped-files)) |
 | Groups in memory (`GROUP BY`, `SAMPLE BY`, `LATEST ON`) | 1,000,000 | `cannot hold more groups in memory [limit=1000000]` |
@@ -1157,12 +1225,14 @@ silence.
 | Rows an `IN` subquery returns | 1,000,000 | `cannot run an IN subquery past its rows [limit=1000000]` |
 | Distinct right-side keys retained by a keyed `ASOF JOIN` | 1,000,000 | `ASOF join key limit reached [limit=1000000]` |
 | Body of one `/write` or `/ingest` | 16 MiB | the request is refused |
-| Shared body budget for `/write`, `/ingest` and `/query` | 64 MiB | `503` after 5 s of waiting |
-| Body of one `/query` | 1 MiB | HTTP `413` |
-| HTTP requests in flight | 64 | the connection is closed |
+| Shared body budget for `/write`, `/ingest`, `/query` and `/arrow` | 64 MiB | `503` after 5 s of waiting |
+| Body of one `/query` or `/arrow` | 1 MiB | HTTP `413` |
+| HTTP requests in flight, the streams of `/arrow` not among them | 64 | the connection is closed |
+| Streams of `/arrow` at once | 16 | after 250 ms of waiting for a place, HTTP `503`, `refuse a stream over the limit of streams at once [limit=16]` |
+| Pages a stream of `/arrow` reads ahead of its client ([§3.6](#36-arrow-rows-as-an-arrow-stream)) | 2 MiB | the query waits for the client |
 | Open HTTP connections, standalone server default | 128 | the connection is closed |
 | Time to read an HTTP request, standalone server default | 30 s | the connection is closed |
-| Time to write an HTTP response, counted from when the answer is ready (for an unknown path or a malformed request, from when the request starts) | 120 s | the connection is closed |
+| Time to write an HTTP response, counted from when the answer is ready (for an unknown path or a malformed request, from when the request starts); on `/arrow`, for each batch by itself | 120 s | the connection is closed |
 | PostgreSQL wire connections | 64 | up to 4 more may send a cancel request within 1 s each |
 | An idle PostgreSQL wire connection | 300 s | cdb closes it |
 | Prepared statements on one connection | 1,024 | the statement is refused |
@@ -1184,6 +1254,8 @@ commit starts, it runs to its normal outcome.
 ### 9.1 Query memory
 
 A query that sorts, groups, joins or removes duplicates keeps rows in memory, and so does its answer until it is sent.
+On [`/arrow`](#36-arrow-rows-as-an-arrow-stream) the answer is not kept; a page of it, the batch made from it and the
+pages read ahead count.
 cdb estimates what each query keeps and holds all of them to one budget, so that a heavy report is refused before it
 takes the memory that writes and other queries need. The budget is half the Java heap; `--query-memory 2G` sets another.
 Give Java a larger heap with `-Xmx` when you raise it.
@@ -1194,12 +1266,14 @@ Give Java a larger heap with `-Xmx` when you raise it.
 | `cannot hold the query's rows in memory while other queries use it [...]` | it would fit if it ran alone; try it again later | `503` | `53200` |
 
 When several heavy queries fill the budget together, the one that started first waits up to 5 s for the others, which
-are refused, so the first goes on if it fits the budget by itself.
+are refused, so the first goes on if it fits the budget by itself. A stream of `/arrow` that has sent its first batch no
+longer counts as the first, as its client may be slow and the others would be refused for as long. It counts again
+while it waits for more memory itself, so of several such streams one goes on.
 
 The first 1 MiB of each query is free of the budget, so a small query runs however much the others hold. Rows that a
-query only reads or passes on are not counted. They move in pages of at most 1,024 rows, and a page takes no further
-row once it holds 960 KiB of text, so each thread needs a few megabytes for them however many long texts the query
-reads. Three cases take more:
+query only reads or passes on are not counted, except those a stream of `/arrow` holds for its client. They move in
+pages of at most 1,024 rows, and a page takes no further row once it holds 960 KiB of text, so each thread needs a few
+megabytes for them however many long texts the query reads. Three cases take more:
 
 - a single text of many megabytes;
 - a window function that brings a text from another row, as `lag(s)` does: it adds up to 1,024 texts to a page that

@@ -5,6 +5,7 @@
 bin/
 examples/
 docs/
+python/
 .idea/
 .settings/
 .classpath

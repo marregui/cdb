@@ -88,6 +88,8 @@ allprojects {
         System.getenv("CDB_JSON_SCHEMA_SEED")?.let { systemProperty("cdb.json.schema.seed", it) }
         // StoreApplyEquivalenceTest: CDB_APPLY_SEED replays a printed seed
         System.getenv("CDB_APPLY_SEED")?.let { systemProperty("cdb.apply.seed", it) }
+        // ArrowWriterTest: CDB_ARROW_SEED replays a printed seed
+        System.getenv("CDB_ARROW_SEED")?.let { systemProperty("cdb.arrow.seed", it) }
         // ParallelEquivalenceTest: CDB_PARALLEL_SEED0/1 replay a printed seed pair, CDB_PARALLEL_QUERIES runs more queries
         System.getenv("CDB_PARALLEL_SEED0")?.let { systemProperty("cdb.parallel.seed0", it) }
         System.getenv("CDB_PARALLEL_SEED1")?.let { systemProperty("cdb.parallel.seed1", it) }

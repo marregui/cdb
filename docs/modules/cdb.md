@@ -61,6 +61,7 @@ its other public types: `CdbOptions`, `CdbResult`, `CdbAppender`, `CdbType`, `Cd
 |---|---|
 | `Cdb.open(root)`, `Cdb.open(root, CdbOptions)` | Opens the store in a folder, creating it when missing, and replays its logs. |
 | `run(sql)`, `run(sql, maxRows)`, `run(sql, offset, maxRows, cancel)` | Runs one statement and returns a `CdbResult`. |
+| `stream(sql, offset, maxRows, cancel, batches)` | Runs a query and hands its pages to `batches` on the caller's thread, holding none. |
 | `run(sql, maxRows, maxLagMillis)`, `run(sql, maxRows, maxLagMillis, cancel)` | The same, reading rows at most that many milliseconds old. |
 | `readMaxLagMillis(millis)` | The read lag of a call that names none; 0 by default. |
 | `describe(sql)`, `explain(sql)` | The columns a statement would answer, planned and not run; the plan as text. |
@@ -105,7 +106,7 @@ table, and `CdbLayersTest` checks it.
 | `internal.planner` | A syntax tree to a plan: names, types and the shape of the work | `Planner`, `SelectPlanner`, `Binder`, `EachQueryBinder`, `Ddl`, `GeneratedColumn`, `Pruning`, `ScanTerms`, `Pushdown`, `FileSources`, `Times` |
 | `internal.exec` | Operators over pages of rows, and the runners of statements that change data | `Executor`, `ScanCursor`, `FilterCursor`, `GroupByCursor`, `SampleByCursor`, `LatestOnCursor`, `SortCursor`, `LateReadCursor`, `JoinCursor`, `AsOfJoinCursor`, `JsonEachCursor`, `EachRows`, `WindowCursor`, `ExchangeCursor`, `Frames`; `InsertRunner`, `ReplaceRunner`, `UpdateRunner`, `DeleteRunner`, `AlterRunner`, `ColumnRunner`, `DropRunner`, `BackupRunner` |
 | `dev.marregui.cdb` | Public. The API's entry points | `Cdb`, `CdbResult` |
-| `internal.server.wire` | What both listeners share: SQL text with parameters, values as text and binary, limits, access | `PgSql`, `PgTypes`, `PgOutput`, `JsonWriter`, `QueryBody`, `Limits`, `Access`, `Role`, `Metrics` |
+| `internal.server.wire` | What both listeners share: SQL text with parameters, values as text and binary, limits, access | `PgSql`, `PgTypes`, `PgOutput`, `JsonWriter`, `ArrowWriter`, `QueryBody`, `Limits`, `Access`, `Role`, `Metrics` |
 | `internal.server.ingest` | Rows from a request to a commit | `IlpParser`, `JsonLines`, `CommitQueue` |
 | `dev.marregui.cdb.server` | Public. The listeners (module `server`) | `CdbServer`, `PgServer`, `Secrets`, `Tls` |
 | `dev.marregui.cdb` | The server's `main` (module `server`); its name is the one every start command uses | `CdbServe` |
@@ -202,10 +203,11 @@ from an unframed calculation
 ([ADR 0005](../adr/0005-cdb-parallel-queries.md)). By default the pool has one thread fewer than the machine has cores.
 
 **Query memory.** Every structure that keeps rows restates its size to the query's account, `QueryMemory`, after each
-page: `RowsBuffer`, `AggTable`, the frames read ahead, `CdbResult`. An operator finds the account with
-`QueryMemory.current()` when it is built. `Cdb.run` opens the account, and each pool worker binds it while it runs one of
-the query's frames. A new operator that keeps rows must hold them the same way, and `QueryMemoryLimitTest` gets a
-statement for it ([cdb §9.1](../cdb.md#91-query-memory), [ADR 0023](../adr/0023-cdb-query-memory.md)).
+page: `RowsBuffer`, `AggTable`, the frames read ahead (at most 2 MiB of them for a query `Cdb.stream` runs),
+`CdbResult`. An operator finds the account with `QueryMemory.current()` when it is built. `Cdb.run` opens the account,
+and each pool worker binds it while it runs one of the query's frames. A new operator that keeps rows must hold them the
+same way, and `QueryMemoryLimitTest` gets a statement for it
+([cdb §9.1](../cdb.md#91-query-memory), [ADR 0023](../adr/0023-cdb-query-memory.md)).
 
 > **Learn: a snapshot.** Imagine photographing a whiteboard before someone keeps writing on it. You read your photo;
 > they write on the board; neither waits. cdb gives each query such a photo: the list of partition folders and row
@@ -366,7 +368,7 @@ doors:
 
 | Listener | Speaks |
 |---|---|
-| `CdbServer` | `GET /exec?query=…` answers JSON; `POST /query` takes the statement and its parameters in the body (`QueryBody`) and answers JSON or JSON lines; `POST /write` takes line protocol; `POST /ingest/<table>` takes JSON lines (`JsonLines`); `GET /ready` and `GET /metrics` (`Metrics`) tell the server's state from `Cdb.health()` |
+| `CdbServer` | `GET /exec?query=…` answers JSON; `POST /query` takes the statement and its parameters in the body (`QueryBody`) and answers JSON or JSON lines; `/arrow` takes a query either way and answers an Arrow stream (`ArrowWriter`), one batch or more for each page `Cdb.stream` hands over, at most 16 streams at once beside the other requests; `POST /write` takes line protocol; `POST /ingest/<table>` takes JSON lines (`JsonLines`); `GET /ready` and `GET /metrics` (`Metrics`) tell the server's state from `Cdb.health()` |
 | `PgServer` | A subset of the PostgreSQL wire protocol 3.0, with `--pg-port`; counts its connections and statements in the `Metrics` of the `CdbServer` it is started with |
 
 `Limits`, `CdbServer` and `PgServer` hold the bounds a request meets; their values are in
