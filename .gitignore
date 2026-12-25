@@ -7,3 +7,6 @@ __pycache__/
 *.egg-info/
 # the quick start's data root and secrets (README.md)
 /cdb-data/
+# tools/bench/bench.sh's downloads, data and results
+/bench-work/
+/bench.json
