@@ -38,7 +38,7 @@ Every jar carries `Implementation-Version` in the manifest. `SELECT version()` o
 | Workflow | When | What |
 |---|---|---|
 | `.github/workflows/ci.yml` | a push to `main`, a pull request | `./gradlew build` on Ubuntu and macOS, Temurin 25; on Ubuntu, job `example` runs the [wind farm example](../examples/analytics/README.md) as written (`smoke.sh`, Docker Compose, Node 22, Grafana), whose first step builds the commit's image from the [Dockerfile](../Dockerfile); job `rehearsal` runs `tools/release/rehearse.sh` on the commit's jar and image |
-| `.github/workflows/nightly.yml` | every night, or by hand | the full power-cut suite (`CDB_POWERCUT_FULL=true`) on a new seed; the run's summary records the seed and the command that replays it |
+| `.github/workflows/nightly.yml` | every night, or by hand | the full power-cut suite (`CDB_POWERCUT_FULL=true`), and 300 seconds of [the soak](soak.md) on the commit's jar, each on a new seed; the run's summary records the seed and the command that replays it |
 | `.github/workflows/release.yml` | a tag `v<version>` | on an Intel and on an ARM machine, `./gradlew assemble -Pversion=<version>` and an image of the same commit, and `tools/release/rehearse.sh` on both; then the image `ghcr.io/marregui/cdb:<version>` for the two, also tagged `latest` when no release has a higher version, and a GitHub release with the runnable `cdb-<version>.jar`, its `SHA256SUMS`, the three modules' jars with theirs, `SHA256SUMS.modules`, and the text of `docs/releases/v<version>.md` |
 
 After a failed build, CI prints the seed pairs recorded by `DestructiveHttpTest` and `DestructiveStressTest`.
@@ -86,6 +86,10 @@ two rows within the same microsecond. It uses the supplied jar directly and need
 Run [`tools/backup/rollback.sh`](../tools/backup/rollback.sh) to rehearse a rollback from v1.11.0 to v1.9.0, or give it
 a candidate jar. It upgrades a root of two related tables, checks that the old release refuses it, and restores the
 backup taken before the upgrade. It needs the same tools.
+
+Run [`tools/soak/soak.sh`](../tools/soak/soak.sh) to put a jar under a mixed load for as long as you say, with a
+backup and a kill on the way. It needs only Java 25. [The soak](soak.md) says what runs and what must hold. Run it for
+30 minutes on a release's jar, and bring the numbers of that page up to date.
 
 The [Dockerfile](../Dockerfile) builds an image from the checkout: `./gradlew shadowJar` in Temurin 25's JDK image, a
 Java runtime cut by `jlink` to the modules `jdeps` finds in the jar, and Google's distroless `base-debian12` as user
@@ -172,6 +176,7 @@ every overlap and every clipped text.
 | `sql-` | [cdb SQL](cdb-sql.md) |
 | `json-` | [JSON in cdb](json.md) |
 | `mod-cdb-` | [cdb internals](modules/cdb.md) |
+| `soak-` | [the soak](soak.md) |
 | `dev-` | this page |
 
 ### 5.2 Where each concept lives
@@ -186,6 +191,7 @@ becomes a link.
 | cdb for its user: running it, the three doors, access, storage, durability, retention, backup, limits and embedding | [cdb](cdb.md) |
 | cdb's SQL: statements, grammar, types and functions | [cdb SQL](cdb-sql.md) |
 | JSON examples, schema validation and changes, JSON path and array predicate behaviour | [JSON in cdb](json.md) |
+| the load one server is measured under, how to run it, its numbers, sizing a node | [the soak](soak.md) |
 | the engine's internals: packages, a query's path, a commit's path, threads, the server, dependencies, tests | [cdb internals](modules/cdb.md) |
 | prerequisites, Gradle tasks, CI, release, the coding standard, these rules, the pictures | this page |
 | why a thing is the way it is | [Decisions](adr/README.md) |

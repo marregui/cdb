@@ -198,6 +198,7 @@ Every option is in [the guide](docs/cdb.md).
 | [The guide](docs/cdb.md) | how to run cdb, reach it, secure it, keep and back up its data |
 | [cdb SQL](docs/cdb-sql.md) | the language, taught from the first query, then the full reference |
 | [JSON in cdb](docs/json.md) | write and query JSON, validate documents, work with arrays |
+| [The soak](docs/soak.md) | what one server holds under a mixed load, and how to size yours |
 | [Wind farm example](examples/analytics/README.md) | a live dashboard on cdb in Grafana, started with one command |
 | [Release notes](https://github.com/marregui/cdb/releases) | what each release brings, with examples |
 | [Internals](docs/modules/cdb.md) and [decisions](docs/adr/README.md) | how the engine works, and why it is built that way |
