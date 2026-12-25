@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.stream.IntStream;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
@@ -22,6 +23,7 @@ import dev.marregui.cdb.internal.sql.Ast;
 import dev.marregui.cdb.internal.sql.Parser;
 import dev.marregui.cdb.internal.store.Store;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
+import dev.marregui.cdb.internal.store.schema.Generated;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 import dev.marregui.cdb.internal.vector.Field;
 
@@ -678,7 +680,8 @@ public final class Planner {
 
     /**
      * Each value cast to its column's type, a cast written in the statement taken as written; the designated
-     * timestamp, a deduplication key, a column set twice and a condition other than BOOLEAN are refused.
+     * timestamp, a deduplication key, a generated column, the column a generated deduplication key reads, a column set
+     * twice and a condition other than BOOLEAN are refused.
      */
     private Plan update(final Ast.Update update) {
         final TableDef def = tables.apply(update.table());
@@ -704,6 +707,17 @@ public final class Planner {
             if (def.dedupKeys().contains(def.columns().get(c).name())) {
                 throw new CdbException("cannot update deduplication key [table=" + def.name() + ", column="
                         + a.column() + ']', update.pos());
+            }
+            if (def.columns().get(c).generated() != null) {
+                throw new CdbException("cannot update generated column [table=" + def.name() + ", column="
+                        + a.column() + ']', update.pos());
+            }
+            for (final String key : def.dedupKeys()) {
+                final Generated generated = def.columns().get(def.columnIndex(key)).generated();
+                if (generated != null && def.columnIndex(generated.source()) == c) {
+                    throw new CdbException("cannot update column a deduplication key is generated from [table="
+                            + def.name() + ", column=" + a.column() + ", key=" + key + ']', update.pos());
+                }
             }
             for (int j = 0; j < i; j++) {
                 if (columns[j] == c) {
@@ -795,18 +809,21 @@ public final class Planner {
         return new Plan.Insert(def.name(), columns, List.copyOf(sources));
     }
 
-    /** The indexes of the columns an INSERT lists, every column in table order when it lists none. */
+    /** The indexes of the columns an INSERT lists, every column not generated in table order when it lists none. */
     private static int[] insertColumns(final TableDef def, final List<String> names, final int pos) {
         if (names.isEmpty()) {
-            final int[] all = new int[def.columns().size()];
-            Arrays.setAll(all, i -> i);
-            return all;
+            return IntStream.range(0, def.columns().size()).filter(c -> def.columns().get(c).generated() == null)
+                    .toArray();
         }
         final int[] columns = new int[names.size()];
         for (int i = 0; i < columns.length; i++) {
             final int c = def.columnIndex(names.get(i));
             if (c < 0) {
                 throw new CdbException("cannot find column [column=" + names.get(i) + ']', pos);
+            }
+            if (def.columns().get(c).generated() != null) {
+                throw new CdbException("cannot insert into generated column [table=" + def.name() + ", column="
+                        + names.get(i) + ']', pos);
             }
             for (int j = 0; j < i; j++) {
                 if (columns[j] == c) {

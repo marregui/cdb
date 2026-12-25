@@ -16,7 +16,12 @@ public interface TableWriter extends AutoCloseable {
 
     TableDef def();
 
-    /** Adds {@code column} at the end of the table; existing rows read it as NULL. Returns its index. */
+    /**
+     * Adds {@code column} at the end of the table; existing rows read it as NULL. A generated column must read a JSON
+     * column of the table that is not generated itself, and is refused with rows pending or partitions detached; the
+     * caller computes it for the rows already there, by {@link #replaceColumns} or by appending them again. Returns its
+     * index.
+     */
     int addColumn(ColumnDef column);
 
     /**
@@ -26,8 +31,9 @@ public interface TableWriter extends AutoCloseable {
     void setTtl(long ttlMicrosOrMonths);
 
     /**
-     * Drops the column {@code name} as the table names it (any case), not the designated timestamp: from the next
-     * commit, one direct transaction, the table has no such column; a reader holding an older snapshot reads it on.
+     * Drops the column {@code name} as the table names it (any case), not the designated timestamp nor one a generated
+     * column reads: from the next commit, one direct transaction, the table has no such column; a reader holding an
+     * older snapshot reads it on.
      * Without a truncate, the commit gives each partition a new version whose files are the kept columns' files,
      * shared: no row is written.
      */
@@ -69,7 +75,7 @@ public interface TableWriter extends AutoCloseable {
         putText(column, value);
     }
 
-    /** Ends the row started by {@link #newRow}. */
+    /** Ends the row started by {@link #newRow}, whose generated columns are computed here and take no value before. */
     void endRow();
 
     /**
@@ -113,8 +119,9 @@ public interface TableWriter extends AutoCloseable {
      * {@code lowerBound} with those of the rows pending: exactly that partition's rows, in its order, each with its
      * designated timestamp; their other columns are ignored. The partition's other columns keep their files, shared
      * with the version before, so the commit writes the replaced columns alone. Refused for the designated timestamp, a
-     * dedup key, rows of another count, or with another change pending; the rows pending move into the replacement,
-     * and the commit refuses rows appended after it. The commit is direct.
+     * dedup key, rows of another count, or with another change pending except columns added; the replacement keeps the
+     * columns the commit writes and lets go of the rows pending, and the commit refuses rows appended after it. The
+     * commit is direct.
      */
     default void replaceColumns(final long lowerBound, final int[] columns) {
         throw new UnsupportedOperationException("column replacement is unsupported");

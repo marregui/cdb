@@ -95,6 +95,15 @@ final class Ddl {
             }
             columns.add(column(c, type(c.type(), pos), pos));
         }
+        // the sources are read as written, so one that is generated itself is refused wherever it stands
+        final List<ColumnDef> sources = create.columns().stream().filter(c -> c.generated() == null)
+                .map(c -> new ColumnDef(c.name(), type(c.type(), pos))).toList();
+        for (int i = 0; i < columns.size(); i++) {
+            final Ast.Expr generated = create.columns().get(i).generated();
+            if (generated != null) {
+                columns.set(i, GeneratedColumn.bind(columns.get(i), generated, sources, pos));
+            }
+        }
         final TableDef draft = new TableDef(create.name(), columns, -1, PartitionBy.NONE, List.of(), 0);
         int timestamp = -1;
         if (create.timestamp() != null) {
@@ -102,6 +111,9 @@ final class Ddl {
             if (timestamp < 0 || !columns.get(timestamp).type().isTimestamp()) {
                 throw new CdbException("cannot designate non-timestamp column [column=" + create.timestamp() + ']',
                         pos);
+            }
+            if (columns.get(timestamp).generated() != null) {
+                throw new CdbException("cannot designate a generated column [column=" + create.timestamp() + ']', pos);
             }
         }
         final PartitionBy partitionBy = partitionBy(create.partitionBy(), pos);
@@ -133,7 +145,8 @@ final class Ddl {
     /**
      * {@code ALTER TABLE}: SET TTL as a CREATE reads it; ADD COLUMN refuses a column the table has, except under
      * {@code IF NOT EXISTS} with the same type, which QuestDB skips. A supplied schema must also match the existing
-     * declaration structurally and have the same pending state.
+     * declaration structurally and have the same pending state, and a supplied {@code GENERATED} clause its lookup.
+     * A generated column reads a column of the table or one added before it.
      */
     static Plan alterTable(final Ast.AlterTable alter, final Function<String, TableDef> tables) {
         final int pos = alter.pos();
@@ -167,12 +180,24 @@ final class Ddl {
                     throw new CdbException("refuse schema mismatch for existing column [table=" + def.name()
                             + ", column=" + spec.name() + ']', pos);
                 }
+                if (spec.generated() != null && !GeneratedColumn.bind(new ColumnDef(current.name(), type),
+                        spec.generated(), def.columns(), pos).generated().equals(current.generated())) {
+                    throw new CdbException("cannot add existing column generated another way [table=" + def.name()
+                            + ", column=" + spec.name() + ']', pos);
+                }
                 continue;
             }
             if (!names.add(spec.name().toLowerCase(Locale.ROOT))) {
                 throw new CdbException("cannot repeat column name [name=" + spec.name() + ']', pos);
             }
-            added.add(column(spec, type, pos));
+            final ColumnDef column = column(spec, type, pos);
+            if (spec.generated() == null) {
+                added.add(column);
+            } else {
+                final List<ColumnDef> known = new ArrayList<>(def.columns());
+                known.addAll(added);
+                added.add(GeneratedColumn.bind(column, spec.generated(), known, pos));
+            }
         }
         return new Plan.AddColumns(def.name(), List.copyOf(added));
     }
@@ -191,6 +216,10 @@ final class Ddl {
         if (current.type() != CdbType.JSON) {
             throw new CdbException("cannot change schema of a column other than JSON [table=" + def.name()
                     + ", column=" + set.column() + ']', set.pos());
+        }
+        if (current.generated() != null) {
+            throw new CdbException("cannot change schema of a generated column [table=" + def.name() + ", column="
+                    + current.name() + ']', set.pos());
         }
         final JsonSchema schema = switch (set.action()) {
             case SET, SET_PENDING -> JsonSchema.compile(set.schema());
@@ -252,7 +281,8 @@ final class Ddl {
 
     /**
      * {@code ALTER TABLE DROP COLUMN}: a missing column is refused, except under {@code IF EXISTS}, which keeps the
-     * name given for the runner to find absent. The designated timestamp, a dedup key and the last column stay.
+     * name given for the runner to find absent. The designated timestamp, a dedup key, a column a generated one reads
+     * and the last column stay.
      */
     static Plan dropColumn(final Ast.DropColumn drop, final Function<String, TableDef> tables) {
         final int pos = drop.pos();
@@ -278,6 +308,11 @@ final class Ddl {
                 throw new CdbException("cannot drop a dedup key [table=" + def.name() + ", column=" + column + ']',
                         pos);
             }
+        }
+        final ColumnDef reader = def.generatedFrom(c);
+        if (reader != null) {
+            throw new CdbException("cannot drop a column a generated column reads [table=" + def.name() + ", column="
+                    + column + ", generated=" + reader.name() + ']', pos);
         }
         if (def.columns().size() == 1) {
             throw new CdbException("cannot drop the last column [table=" + def.name() + ", column=" + column + ']',
@@ -511,8 +546,7 @@ final class Ddl {
      */
     private static ColumnDef column(final Ast.ColumnSpec spec, final CdbType type, final int pos) {
         if (spec.schema() != null) {
-            return new ColumnDef(spec.name(), type, 0, false, false, 0, JsonSchema.compile(spec.schema()),
-                    spec.pending());
+            return new ColumnDef(spec.name(), type).withSchema(JsonSchema.compile(spec.schema()), spec.pending());
         }
         if (type != CdbType.SYMBOL) {
             return new ColumnDef(spec.name(), type);

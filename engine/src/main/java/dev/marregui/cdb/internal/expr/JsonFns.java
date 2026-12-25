@@ -10,6 +10,7 @@ import dev.marregui.cdb.internal.json.Json;
 import dev.marregui.cdb.internal.json.JsonContainment;
 import dev.marregui.cdb.internal.json.JsonEdit;
 import dev.marregui.cdb.internal.json.JsonEvaluator;
+import dev.marregui.cdb.internal.json.JsonLookup;
 import dev.marregui.cdb.internal.json.JsonPath;
 import dev.marregui.cdb.internal.json.JsonPredicate;
 import dev.marregui.cdb.internal.json.JsonProjection;
@@ -444,6 +445,7 @@ final class JsonFns {
         };
         final Vector out = Vector.of(produced, Page.CAPACITY);
         final Json json = new Json();
+        final JsonLookup lookup = new JsonLookup(path, result == Result.TEXT);
         final boolean checked = text.type() == CdbType.JSON;
         return Cast.exact(page -> {
             final Vector in = source.eval(page);
@@ -458,38 +460,16 @@ final class JsonFns {
                     to = a.length;
                 }
                 final boolean readable = a != null && (checked || json.invalidAt(a, from, to) == Json.VALID);
-                final long span = readable ? json.find(a, from, to, path) : Json.ABSENT;
                 if (result == Result.EXISTS) {
-                    out.setBoolean(i, span != Json.ABSENT);
-                } else if (span == Json.ABSENT || result == Result.TEXT && Json.isNull(a, Json.start(span))) {
-                    out.setNull(i);
+                    out.setBoolean(i, readable && json.find(a, from, to, path) != Json.ABSENT);
+                } else if (readable && lookup.find(a, from, to)) {
+                    out.setText(i, lookup.bytes(), lookup.start(), lookup.length());
                 } else {
-                    put(out, i, a, Json.start(span), Json.end(span), result, json);
+                    out.setNull(i);
                 }
             }
             return out;
         }, produced, type);
-    }
-
-    private static void put(
-            final Vector out,
-            final int i,
-            final byte[] a,
-            final int start,
-            final int end,
-            final Result result,
-            final Json json
-    ) {
-        if (result == Result.JSON || !Json.isString(a, start)) {
-            out.setText(i, a, start, end - start);
-            return;
-        }
-        final int n = json.unescape(a, start + 1, end - 1);
-        if (n == Json.RAW) {
-            out.setText(i, a, start + 1, end - start - 2);
-        } else {
-            out.setText(i, json.buffer(), 0, n);
-        }
     }
 
     /** A lambda and the columns of the row it reads. */

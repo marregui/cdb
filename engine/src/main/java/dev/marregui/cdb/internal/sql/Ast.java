@@ -122,7 +122,7 @@ public sealed interface Ast {
      * One column of {@code CREATE TABLE}: its name and type as written, upper case ({@code SYMBOL}, {@code INT}), and a
      * SYMBOL's options as written: {@code CAPACITY n} ({@code capacity}, -1 when absent), {@code NOCACHE}
      * ({@code noCache}), {@code INDEX} ({@code index}) and its {@code CAPACITY n} ({@code indexCapacity}, -1 when
-     * absent).
+     * absent). {@code generated} is the expression of {@code GENERATED ALWAYS AS (…) STORED}, null when absent.
      */
     record ColumnSpec(
             String name,
@@ -132,7 +132,8 @@ public sealed interface Ast {
             boolean index,
             long indexCapacity,
             String schema,
-            boolean pending
+            boolean pending,
+            Expr generated
     ) {
 
         public ColumnSpec(
@@ -143,12 +144,16 @@ public sealed interface Ast {
                 final boolean index,
                 final long indexCapacity
         ) {
-            this(name, type, capacity, noCache, index, indexCapacity, null, false);
+            this(name, type, capacity, noCache, index, indexCapacity, null, false, null);
         }
 
         /** A column written without options. */
         public ColumnSpec(final String name, final String type) {
             this(name, type, -1, false, false, -1);
+        }
+
+        ColumnSpec withGenerated(final Expr value) {
+            return new ColumnSpec(name, type, capacity, noCache, index, indexCapacity, schema, pending, value);
         }
     }
 

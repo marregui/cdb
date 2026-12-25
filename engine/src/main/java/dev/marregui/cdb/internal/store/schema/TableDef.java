@@ -45,6 +45,17 @@ public record TableDef(
         return -1;
     }
 
+    /** The first generated column that reads column {@code c}; null when none does. */
+    public ColumnDef generatedFrom(final int c) {
+        final String source = columns.get(c).name();
+        for (final ColumnDef column : columns) {
+            if (column.generated() != null && column.generated().source().equalsIgnoreCase(source)) {
+                return column;
+            }
+        }
+        return null;
+    }
+
     public boolean hasNanosecondTimestamp() {
         return timestampIndex >= 0 && columns.get(timestampIndex).type() == CdbType.TIMESTAMP_NS;
     }
@@ -72,12 +83,20 @@ public record TableDef(
                 dedupKeys, ttlMicrosOrMonths);
     }
 
-    /** The same table with column {@code c} named {@code to}, a dedup key of its name renamed with it. */
+    /**
+     * The same table with column {@code c} named {@code to}; a dedup key of its name is renamed with it, and the
+     * generated columns that read it read it by its new name.
+     */
     public TableDef withColumnRenamed(final int c, final String to) {
         final ColumnDef old = columns.get(c);
         final List<ColumnDef> renamed = new ArrayList<>(columns);
-        renamed.set(c, new ColumnDef(to, old.type(), old.symbolCapacity(), old.symbolCached(), old.indexed(),
-                old.indexBlockCapacity(), old.schema(), old.pending()));
+        renamed.set(c, old.withName(to));
+        for (int i = 0; i < renamed.size(); i++) {
+            final Generated generated = renamed.get(i).generated();
+            if (generated != null && generated.source().equalsIgnoreCase(old.name())) {
+                renamed.set(i, renamed.get(i).withGenerated(new Generated(to, generated.path(), generated.asText())));
+            }
+        }
         final List<String> keys = new ArrayList<>(dedupKeys.size());
         for (final String key : dedupKeys) {
             keys.add(key.equalsIgnoreCase(old.name()) ? to : key);

@@ -330,6 +330,8 @@ On `TIMESTAMP_NS` columns, a trailing time in nanoseconds or a field with suffix
 Microsecond field values with suffix `t` scale exactly to nanoseconds when the field's column is `TIMESTAMP_NS`.
 Into a `TIMESTAMP` column, an `n` field, or the nanoseconds given to `atNanos`, floors to whole microseconds.
 A new field in an accepted row adds a column. A refused row leaves the schema of an existing table as it was.
+A line with a field or tag named after a [generated column](json.md#3-keep-a-value-of-a-document-in-its-own-column) is
+refused.
 
 For JSON column declarations and writes through either HTTP endpoint, see [JSON in cdb](json.md#1-create-a-column-and-write-a-document).
 
@@ -452,6 +454,7 @@ curl -X POST http://127.0.0.1:9000/ingest/rooms -H "Authorization: Bearer $SECRE
 | `true`, `false` | `BOOLEAN` |
 | an object or an array | its text; into a `JSON` column, checked as `/write` checks it |
 | `null` | the column left unset |
+| a value for a [generated column](json.md#3-keep-a-value-of-a-document-in-its-own-column) | refused; `null` is taken as no value |
 | `ts` | the row's time: text such as `2026-11-18T21:06:40Z`, or a whole number in `precision`; left out, the arrival time |
 
 | Parameter | Meaning |
@@ -622,7 +625,8 @@ must:
 
 | Statement | Writes |
 |---|---|
-| `UPDATE` | the assigned columns of each partition that holds a matching row; other partitions keep their folders |
+| `UPDATE` | the assigned columns, and the generated columns that read one of them, of each partition that holds a matching row; other partitions keep their folders |
+| `ADD COLUMN` of a generated column | that column, in every partition |
 | `DELETE` | each partition that holds a matching row, whole; other partitions keep their folders |
 | `DROP COLUMN`, `RENAME COLUMN` | no rows: each partition gets a new folder of links to the files it keeps |
 
@@ -678,9 +682,10 @@ with a Parquet partition needs cdb 1.3.0 or later. To open it with an older rele
 partition, found with `SELECT name FROM table_partitions('rooms') WHERE format = 'parquet'`, keeping the disk space
 described in [§7.2](#72-remove-data-yourself) free, and take a fresh backup if the backup must open there too.
 
-Tables with a `TIMESTAMP_NS` column use definition format 4, and tables with a `UUID` column format 5. Each requires
-a release that understands it. Adding a column of either type also upgrades the table's definition. Tables without
-these types retain their existing storage format.
+Tables with a `TIMESTAMP_NS` column use definition format 4, tables with a `UUID` column format 5, and tables with a
+[generated column](json.md#3-keep-a-value-of-a-document-in-its-own-column) format 7. Each requires a release that
+understands it. Adding such a column also upgrades the table's definition. Tables without one retain their existing
+storage format.
 
 ## 6. How a write becomes durable
 
@@ -827,7 +832,7 @@ Parquet and half a second per million rows back, so on a table that is being wri
 statement. Writes to other tables go on.
 
 Checked JSON schema changes also hold the table's writer and pause its WAL apply for the scan. See
-[Change a JSON schema](json.md#4-change-a-schema-on-an-existing-column) for the wait limit and measured scan cost.
+[Change a JSON schema](json.md#5-change-a-schema-on-an-existing-column) for the wait limit and measured scan cost.
 
 Detached partitions survive restarts, backups and restores. New queries hide them, and cdb rejects writes into
 their time ranges until they are attached or dropped. TTL, `UPDATE`, `DELETE`, `TRUNCATE` and `DROP PARTITION`
@@ -838,11 +843,10 @@ commit can drop it. To keep an old archived day, back it up or raise or clear th
 you attach it.
 
 `ADD COLUMN` works while partitions are detached; after an attach, their older rows read the new column's missing
-value (`false` for `BOOLEAN`). `DROP COLUMN`, `RENAME COLUMN` and JSON schema DDL (`SET SCHEMA`, including
-`FOR NEW WRITES`, `VALIDATE SCHEMA` and `DROP SCHEMA`) require all partitions to be attached. `SHOW PARTITIONS`
-lists attached and detached partitions with their state and format
-([§8](#8-watch-it)). The statements, their answers and the names they skip:
-[cdb SQL](cdb-sql.md#113-alter-truncate-drop).
+value (`false` for `BOOLEAN`). `ADD COLUMN` of a generated column, `DROP COLUMN`, `RENAME COLUMN` and JSON schema DDL
+(`SET SCHEMA`, including `FOR NEW WRITES`, `VALIDATE SCHEMA` and `DROP SCHEMA`) require all partitions to be attached.
+`SHOW PARTITIONS` lists attached and detached partitions with their state and format ([§8](#8-watch-it)). The
+statements, their answers and the names they skip: [cdb SQL](cdb-sql.md#113-alter-truncate-drop).
 
 Why Parquet: [a detached partition as one Parquet file](adr/0015-cdb-detached-parquet.md).
 
@@ -945,13 +949,14 @@ changes nothing, and reads go on.
   for the file, or the restore fails. Without the space a commit needs, the commit is refused:
   `refuse write, the disk is nearly full [table=rooms, freeBytes=74162176, neededBytes=76708864]`.
 - **A storage limit**, when you set one: `--storage-limit 50G`, or `new CdbOptions(0, limitBytes)` in a program.
-  An `INSERT`, a line-protocol or JSON write, an `UPDATE` and an `ATTACH PARTITION` of a Parquet partition are
-  refused when the data root, the commits waiting in the log and what the statement writes would pass it:
+  An `INSERT`, a line-protocol or JSON write, an `UPDATE`, an `ADD COLUMN` of a
+  [generated column](json.md#3-keep-a-value-of-a-document-in-its-own-column) and an `ATTACH PARTITION` of a Parquet
+  partition are refused when the data root, the commits waiting in the log and what the statement writes would pass it:
   `refuse write, the storage limit is reached [table=rooms, usedBytes=…, queuedBytes=…, bytes=…, limitBytes=…]`.
 
 `SELECT`, `DELETE`, `TRUNCATE`, `DROP TABLE`, `DROP PARTITION`, `SET TTL`, `DETACH`, an `ATTACH` of a partition
-detached in column files, `DROP COLUMN`, `RENAME COLUMN`, `ADD COLUMN` and `CREATE TABLE` are never refused, so you
-can always make room. A `DELETE` or a `DETACH … TO PARQUET`
+detached in column files, `DROP COLUMN`, `RENAME COLUMN`, `ADD COLUMN` of any other column and `CREATE TABLE` are never
+refused, so you can always make room. A `DELETE` or a `DETACH … TO PARQUET`
 writes the partitions it changes anew before it removes the old ones ([§7.2](#72-remove-data-yourself)), so it needs
 free space for them while it runs.
 
