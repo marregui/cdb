@@ -77,7 +77,7 @@ public final class RowBlock implements AutoCloseable {
         for (int c = 0; c < n; c++) {
             columnTypes[c] = columns.get(c).type();
         }
-        this(tag, columnTypes, BlockArenas.shared());
+        this(tag, columnTypes, BlockArenas.shared(), null);
         try {
             for (int c = 0; c < n; c++) {
                 allocateColumn(c, capacity, capacity * TEXT_BYTES_PER_ROW);
@@ -88,8 +88,9 @@ public final class RowBlock implements AutoCloseable {
         }
     }
 
-    // a block of columns with no memory yet: each throws when touched until allocateColumn
-    private RowBlock(final String tag, final CdbType[] types, final BlockArenas arenas) {
+    // a block of columns with no memory yet: each throws when touched until allocateColumn; it joins the epoch of
+    // beside, an open block of the same arenas, when there is one
+    private RowBlock(final String tag, final CdbType[] types, final BlockArenas arenas, final RowBlock beside) {
         final int n = types.length;
         this.tag = tag;
         this.types = types;
@@ -102,7 +103,7 @@ public final class RowBlock implements AutoCloseable {
         for (final MemorySegment[] segments : List.of(values, starts, lengths, chars)) {
             Arrays.fill(segments, CLOSED);
         }
-        epoch = arenas.join();
+        epoch = beside == null ? arenas.join() : arenas.join(beside.epoch);
     }
 
     /** Native bytes of every block not yet closed. */
@@ -336,11 +337,12 @@ public final class RowBlock implements AutoCloseable {
     }
 
     /**
-     * A block of this one's rows with only {@code columns}, in memory that no other block shares, so that a block kept
-     * for long holds no memory of others; its other columns throw when read or written. The caller closes both.
+     * A block of this one's rows with only {@code columns}, to be kept once this one is closed: its memory is given
+     * back with that of {@code beside}, an open copy the caller closes together with it, null for the first. Its other
+     * columns throw when read or written. The caller closes both.
      */
-    public RowBlock copyOf(final int[] columns) {
-        final RowBlock copy = new RowBlock(tag, types, BlockArenas.lone());
+    public RowBlock copyOf(final int[] columns, final RowBlock beside) {
+        final RowBlock copy = new RowBlock(tag, types, BlockArenas.kept(), beside);
         try {
             for (final int c : columns) {
                 copy.allocateColumn(c, size, used[c]);

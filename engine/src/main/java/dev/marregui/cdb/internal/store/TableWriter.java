@@ -119,8 +119,9 @@ public interface TableWriter extends AutoCloseable {
      * {@code lowerBound} with those of the rows pending: exactly that partition's rows, in its order, each with its
      * designated timestamp; their other columns are ignored. The partition's other columns keep their files, shared
      * with the version before, so the commit writes the replaced columns alone. Refused for the designated timestamp, a
-     * dedup key, rows of another count, or with another change pending except columns added; the rows pending move into
-     * the replacement, and the commit refuses rows appended after it. The commit is direct.
+     * dedup key, rows of another count, or with another change pending except columns added; the replacement keeps the
+     * columns the commit writes and lets go of the rows pending, and the commit refuses rows appended after it. The
+     * commit is direct.
      */
     default void replaceColumns(final long lowerBound, final int[] columns) {
         throw new UnsupportedOperationException("column replacement is unsupported");

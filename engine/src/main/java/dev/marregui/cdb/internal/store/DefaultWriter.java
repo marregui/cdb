@@ -634,7 +634,8 @@ final class DefaultWriter implements TableWriter {
         final RowBlock fresh = new RowBlock(def.name(), def.columns(), INITIAL_ROWS);
         RowBlock kept = null;
         try {
-            kept = pending.copyOf(written(columns, old.fileColumns, def.columns().size()));
+            kept = pending.copyOf(written(columns, old.fileColumns, def.columns().size()),
+                    replacements.isEmpty() ? null : replacements.getLast().rows());
             replacements.add(new Replacement(lowerBound, columns.clone(), kept));
         } catch (final Throwable t) {
             fresh.close();

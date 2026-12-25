@@ -845,8 +845,8 @@ you attach it.
 `ADD COLUMN` works while partitions are detached; after an attach, their older rows read the new column's missing
 value (`false` for `BOOLEAN`). `ADD COLUMN` of a generated column, `DROP COLUMN`, `RENAME COLUMN` and JSON schema DDL
 (`SET SCHEMA`, including `FOR NEW WRITES`, `VALIDATE SCHEMA` and `DROP SCHEMA`) require all partitions to be attached.
-`SHOW PARTITIONS` lists attached and detached partitions with their state and format ([§8](#8-watch-it)). The statements, their answers and the names they skip:
-[cdb SQL](cdb-sql.md#113-alter-truncate-drop).
+`SHOW PARTITIONS` lists attached and detached partitions with their state and format ([§8](#8-watch-it)). The
+statements, their answers and the names they skip: [cdb SQL](cdb-sql.md#113-alter-truncate-drop).
 
 Why Parquet: [a detached partition as one Parquet file](adr/0015-cdb-detached-parquet.md).
 
