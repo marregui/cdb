@@ -8,7 +8,7 @@ import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.server.wire.Rows;
 
 /// Rows built by hand: a cell is a `Long` (LONG, TIMESTAMP), a `Double`, a `Boolean`, a `String`, a `UUID`, a
-/// `double[]`, a `long[]` or null for NULL.
+/// `double[]`, a `long[]` or null for NULL, whose number is the one the engine's results hold for it.
 public record FakeRows(List<String> names, List<CdbType> types, List<List<Object>> cells, long updateCount,
         boolean isDdl,
                 int timestampIndex) implements Rows {
@@ -61,17 +61,17 @@ public record FakeRows(List<String> names, List<CdbType> types, List<List<Object
 
     @Override
     public long getLong(final int row, final int column) {
-        return (Long) cells.get(row).get(column);
+        return isNull(row, column) ? Long.MIN_VALUE : (Long) cells.get(row).get(column);
     }
 
     @Override
     public double getDouble(final int row, final int column) {
-        return (Double) cells.get(row).get(column);
+        return isNull(row, column) ? Double.NaN : (Double) cells.get(row).get(column);
     }
 
     @Override
     public boolean getBoolean(final int row, final int column) {
-        return (Boolean) cells.get(row).get(column);
+        return !isNull(row, column) && (Boolean) cells.get(row).get(column);
     }
 
     @Override
@@ -91,11 +91,11 @@ public record FakeRows(List<String> names, List<CdbType> types, List<List<Object
 
     @Override
     public long getUuidHigh(final int row, final int column) {
-        return ((UUID) cells.get(row).get(column)).getMostSignificantBits();
+        return isNull(row, column) ? 0L : ((UUID) cells.get(row).get(column)).getMostSignificantBits();
     }
 
     @Override
     public long getUuidLow(final int row, final int column) {
-        return ((UUID) cells.get(row).get(column)).getLeastSignificantBits();
+        return isNull(row, column) ? 0L : ((UUID) cells.get(row).get(column)).getLeastSignificantBits();
     }
 }

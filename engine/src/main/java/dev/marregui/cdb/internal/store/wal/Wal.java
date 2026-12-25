@@ -32,14 +32,15 @@ import dev.marregui.cdb.internal.store.schema.TableDef;
  * column, in the order they were written. Symbols are logged as text, so a replay interns them again. A commit is
  * durable once its frame is forced: by {@link #append} itself, or by a later {@link #force} that covers the sequence
  * number {@link #write} gave it. The writes, the cuts and the scan hold its monitor: the table's writer appends while
- * the store's applier cuts the log after a checkpoint; {@link #force} holds it only to read the last sequence number,
- * and a durable waiter never takes it.
+ * the store's checkpointer cuts the log after a checkpoint; {@link #force} holds it only to read the last sequence
+ * number, and a durable waiter never takes it.
  * <p>
  * Every number is little-endian. Header: u32 magic {@code CWAL}, u32 version, u64 salt. Frame: u32 body length, u32
  * CRC32C of the salt's 8 bytes then the body. Body: u64 txn, u8 flags (bit 0 truncate, bit 1 definition follows), [u32
  * length and the UTF-8 of the definition as {@code _meta} holds it], u32 rows, u16 columns, then each column's
- * values: LONG and TIMESTAMP i64, DOUBLE its raw bits as i64, BOOLEAN u8, SYMBOL, VARCHAR and JSON an i32 length
- * (-1 for NULL) and the UTF-8 bytes.
+ * values: LONG, TIMESTAMP and TIMESTAMP_NS i64, UUID its high and its low half as i64, DOUBLE its raw bits as i64,
+ * BOOLEAN u8, SYMBOL, VARCHAR and JSON an i32 length (-1 for NULL) and the UTF-8 bytes, DOUBLE_ARRAY and LONG_ARRAY an
+ * i32 length in bytes (-1 for NULL) and the elements, 8 bytes each.
  * <p>
  * The salt is drawn anew when the log is created and at every cut, and forced with the header before a frame follows
  * it: after a power cut, bytes of an earlier generation that a new frame did not overwrite fail their CRC, so the scan
@@ -77,7 +78,7 @@ public final class Wal {
     private static final int MAX_COLUMNS = 0xFFFF;
 
     private final Path file;
-    // records and bytes: written by whoever holds the monitor (a commit's append, the applier's reset, a scan), read
+    // records and bytes: written by whoever holds the monitor (a commit's append, a checkpoint's reset, a scan), read
     // by the applier and the status listing without it, so a read never waits for an append's force
     private volatile int records;
     private volatile long bytes;
@@ -624,9 +625,9 @@ public final class Wal {
     }
 
     /**
-     * Runs {@code drain} holding the log's monitor, so no commit appends meanwhile: the applier's last resort to empty
-     * a log that a stream of commits never let it cut. {@code drain} may call {@link #resetThrough}: a Java monitor
-     * is reentrant by the language (JLS 17.1), not by this class's convention.
+     * Runs {@code drain} holding the log's monitor, so no commit appends meanwhile: the checkpointer's last resort to
+     * empty a log that a stream of commits never let it cut. {@code drain} may call {@link #resetThrough}: a Java
+     * monitor is reentrant by the language (JLS 17.1), not by this class's convention.
      */
     public synchronized void holdingAppends(final Runnable drain) {
         drain.run();

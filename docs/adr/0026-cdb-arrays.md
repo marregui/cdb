@@ -26,7 +26,7 @@ and Parquet know arrays.
 | Casts | `LONG[]` becomes `DOUBLE[]` where the two meet; every other cast is written. Text and JSON in a statement never become an array by themselves. A text parameter of the PostgreSQL wire does in `VALUES` and in `SET`, since a client may send an array without its type; elsewhere the statement casts it. |
 | Arithmetic | The functions and aggregates over arrays call the arithmetic of single numbers per element, so an element follows the rules of a `LONG` or a `DOUBLE`. |
 | Write path | The embedded appender's `doubleArrayColumn` and `longArrayColumn`, and `/write`'s `[1.5,null]` and `[1i,null]`, add the column when the table lacks it. `/ingest` writes a JSON array into a declared array column only, because a missing column takes a JSON array as text. |
-| Wires | HTTP answers a JSON array of numbers. The PostgreSQL wire uses `float8[]` and `int8[]`, as text and in binary, in answers and as parameters. Each wire writes an element with the code that writes one number. |
+| Wires | HTTP answers a JSON array of numbers, and `/arrow` a list column. The PostgreSQL wire uses `float8[]` and `int8[]`, as text and in binary, in answers and as parameters. Each wire writes an element with the code that writes one number. |
 
 ### 2.1 Where cdb differs from QuestDB
 

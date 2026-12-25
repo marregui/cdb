@@ -17,6 +17,8 @@ import dev.marregui.cdb.CdbException;
  * process draw on one {@link Budget}, as they share one heap. A query that would pass it is refused with an error,
  * before the heap runs out under every other query and the writers. When several queries fill the budget together, the
  * one that started first waits a moment while the others are refused and give theirs back, so one of them always ends.
+ * A query that sends its rows while it runs counts so until it sends some, and later only while it waits for memory
+ * ({@link #startSending}).
  *
  * <p>A query's first {@link #FREE_BYTES} are not drawn from the budget, so a small query runs however much the others
  * hold. What an operator is given a page at a time and does not keep is not counted, nor are the store's own
@@ -30,7 +32,7 @@ public final class QueryMemory {
 
     /**
      * What a query holds without drawing on the budget: 1 MiB, some pages of an ordinary table. The servers run at most
-     * 128 queries at once, so at most 128 MiB is held outside the budget; set with the budget, not measured.
+     * 144 queries at once, so at most 144 MiB is held outside the budget; set with the budget, not measured.
      */
     static final long FREE_BYTES = 1L << 20;
 
@@ -55,13 +57,20 @@ public final class QueryMemory {
     // the pages read ahead of the query, in the budget and in no part of held; written under this account's monitor by
     // the query's threads
     private long ahead;
+    // the most `ahead` may be; guarded by this account's monitor
+    private long aheadLimit;
     // written by the thread that runs the query before its operators are built, read by its threads while they wait
     private volatile CdbCancel cancel;
     // written under this account's monitor by the query's threads, read by any
     private volatile long held;
+    // set as the query hands its first rows to a receiver; guarded by this account's monitor
+    private boolean sending;
+    // the query's threads that wait for memory; guarded by this account's monitor
+    private int waiting;
 
     private QueryMemory(final Budget budget) {
         this.budget = budget;
+        aheadLimit = budget == null ? 0L : budget.limitBytes / AHEAD_SHARE;
         number = budget == null ? 0L : budget.started.incrementAndGet();
     }
 
@@ -137,15 +146,16 @@ public final class QueryMemory {
 
     /**
      * Counts {@code bytes} of a page read before the query asks for it, true; or counts nothing, false, when the budget
-     * has no room for it or the query's pages read ahead would pass their share, {@link #AHEAD_SHARE}. The reader then
-     * stops, and the page is read again when the query comes to it, so reading ahead never refuses a query.
+     * has no room for it or the query's pages read ahead would pass their share, {@link #AHEAD_SHARE}, or the less
+     * {@link #limitAhead} sets. The reader then stops, and the page is read again when the query comes to it, so
+     * reading ahead never refuses a query.
      */
     public boolean addAhead(final long bytes) {
         if (budget == null) {
             return true;
         }
         synchronized (this) {
-            if (ahead + bytes > budget.limitBytes / AHEAD_SHARE || !budget.draw(bytes, 0L)) {
+            if (ahead + bytes > aheadLimit || !budget.draw(bytes, 0L)) {
                 return false;
             }
             ahead += bytes;
@@ -163,6 +173,18 @@ public final class QueryMemory {
     /** The bytes the query holds. */
     public long heldBytes() {
         return held;
+    }
+
+    /**
+     * Holds the query's pages read ahead to {@code bytes}, when that is less than their share of the budget: for a
+     * query whose reader may be slow, which would else keep that share from the others for as long.
+     */
+    public void limitAhead(final long bytes) {
+        if (budget != null) {
+            synchronized (this) {
+                aheadLimit = Math.min(aheadLimit, bytes);
+            }
+        }
     }
 
     /** Counts {@code bytes} less. */
@@ -215,6 +237,23 @@ public final class QueryMemory {
         budget.running.remove(number);
     }
 
+    /**
+     * Tells that the query hands its rows to a receiver from now on, which may take them slowly or not at all: the
+     * query is the oldest for no other any more, as each of them would be refused for as long. When it needs more
+     * itself, it counts among them again for as long as it waits: else several such queries would each wait as the
+     * oldest, and all be refused.
+     */
+    public void startSending() {
+        if (budget != null) {
+            synchronized (this) {
+                sending = true;
+                if (waiting == 0) {
+                    budget.running.remove(number);
+                }
+            }
+        }
+    }
+
     /** Runs {@code op}, a part of this account's query, on the calling thread. */
     public <R, X extends Throwable> R within(final ScopedValue.CallableOp<R, X> op) throws X {
         return within(op, false);
@@ -231,16 +270,21 @@ public final class QueryMemory {
         final long needed = held + bytes;
         refuseTooLarge(needed);
         final long startNanos = System.nanoTime();
-        while (budget.isOldest(number) && System.nanoTime() - startNanos < WAIT_NANOS
-                && !Thread.currentThread().isInterrupted()) {
-            final CdbCancel by = cancel;
-            if (by != null && by.cancelled()) {
-                throw CdbException.queryCancelled();
+        startWaiting();
+        try {
+            while (budget.isOldest(number) && System.nanoTime() - startNanos < WAIT_NANOS
+                    && !Thread.currentThread().isInterrupted()) {
+                final CdbCancel by = cancel;
+                if (by != null && by.cancelled()) {
+                    throw CdbException.queryCancelled();
+                }
+                LockSupport.parkNanos(this, POLL_NANOS);
+                if (fits(bytes)) {
+                    return;
+                }
             }
-            LockSupport.parkNanos(this, POLL_NANOS);
-            if (fits(bytes)) {
-                return;
-            }
+        } finally {
+            endWaiting();
         }
         throw CdbException.overMemory("cannot hold the query's rows in memory while other queries use it"
                 + " [neededBytes=" + needed + ", limitBytes=" + (budget.limitBytes + FREE_BYTES) + ']', true);
@@ -249,6 +293,13 @@ public final class QueryMemory {
     private void countRefusal() {
         if (refused.compareAndSet(false, true)) {
             budget.refused.increment();
+        }
+    }
+
+    private synchronized void endWaiting() {
+        waiting--;
+        if (sending && waiting == 0) {
+            budget.running.remove(number);
         }
     }
 
@@ -266,7 +317,9 @@ public final class QueryMemory {
         final long now = held + bytes;
         final long drawn = Math.max(0L, now - FREE_BYTES) - Math.max(0L, held - FREE_BYTES);
         if (drawn > 0L) {
-            budget.running.add(number);
+            if (!sending) {
+                budget.running.add(number);
+            }
             if (!budget.draw(drawn, ahead)) {
                 return false;
             }
@@ -275,6 +328,11 @@ public final class QueryMemory {
         }
         held = now;
         return true;
+    }
+
+    private synchronized void startWaiting() {
+        waiting++;
+        budget.running.add(number);
     }
 
     // `whole` for a statement, false for a part of one
@@ -298,7 +356,8 @@ public final class QueryMemory {
 
         private final long limitBytes;
         private final LongAdder refused = new LongAdder();
-        // the numbers of the queries that draw on the budget and have not ended, a result still being sent aside
+        // the numbers of the queries that draw on the budget and have not ended; a result still being sent is
+        // no part, and a query that sends its rows as it finds them only while it waits for memory
         private final ConcurrentSkipListSet<Long> running = new ConcurrentSkipListSet<>();
         private final AtomicLong started = new AtomicLong();
         // changed by every query's threads

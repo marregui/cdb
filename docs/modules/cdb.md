@@ -61,6 +61,7 @@ its other public types: `CdbOptions`, `CdbResult`, `CdbAppender`, `CdbType`, `Cd
 |---|---|
 | `Cdb.open(root)`, `Cdb.open(root, CdbOptions)` | Opens the store in a folder, creating it when missing, and replays its logs. |
 | `run(sql)`, `run(sql, maxRows)`, `run(sql, offset, maxRows, cancel)` | Runs one statement and returns a `CdbResult`. |
+| `stream(sql, offset, maxRows, cancel, batches)` | Runs a query and hands its pages to `batches` on the caller's thread, holding none. |
 | `run(sql, maxRows, maxLagMillis)`, `run(sql, maxRows, maxLagMillis, cancel)` | The same, reading rows at most that many milliseconds old. |
 | `readMaxLagMillis(millis)` | The read lag of a call that names none; 0 by default. |
 | `describe(sql)`, `explain(sql)` | The columns a statement would answer, planned and not run; the plan as text. |
@@ -95,7 +96,7 @@ table, and `CdbLayersTest` checks it.
 | `internal.store.wal` | The log and the rows it holds until they are applied | `Wal`, `RowBlock`, `BlockArenas` |
 | `internal.store.partition` | One partition: reading it, rewriting it, keeping it as Parquet | `Version`, `PartitionReader`, `PartitionRewrite`, `Dedup`, `Mappings`, `SymbolTable`, `ZoneMap`, `Retention`, `ParquetFormat`, `ParquetInflate`, `ExternalParquet`, `ExternalRows`, `ExternalSchema` |
 | `internal.parquet` | The Parquet file of a detached partition, and the Parquet files of `read_parquet` (module `parquet`) | `ParquetPartitionCodec`, `ExternalParquetReader`, `FileColumn`, `ListValues`, `PageCodecs` |
-| `internal.store` | Snapshots, commits and the threads behind them, which share the locks of section 5 | `Store`, `TableState`, `DefaultWriter`, `GeneratedColumns`, `Applier`, `ApplySchedule`, `Checkpoint`, `LogForcer`, `IlpAppender`, `StorageBudget` |
+| `internal.store` | Snapshots, commits and the threads behind them, which share the locks of section 5 | `Store`, `TableState`, `DefaultWriter`, `GeneratedColumns`, `Applier`, `ApplySchedule`, `Checkpointer`, `Checkpoint`, `LogForcer`, `IlpAppender`, `StorageBudget` |
 | `internal.sql` | Text to a syntax tree | `Lexer`, `Parser`, `Ast` |
 | `internal.plan` | The plan tree | `Plan`, `Bound`, `ColumnUse`, `PlanText` |
 | `internal.expr` | Expressions and functions, with their type rules | `Functions`, `ScalarFunctions`, `Signatures`, `Arithmetic`, `Comparison`, `Logic`, `Cast`, `InSet`, `Like`, `TimeFns`, `DateFormat`, `TextFns`, `JsonFns`, `GeneratorFns` |
@@ -105,7 +106,7 @@ table, and `CdbLayersTest` checks it.
 | `internal.planner` | A syntax tree to a plan: names, types and the shape of the work | `Planner`, `SelectPlanner`, `Binder`, `EachQueryBinder`, `Ddl`, `GeneratedColumn`, `Pruning`, `ScanTerms`, `Pushdown`, `FileSources`, `Times` |
 | `internal.exec` | Operators over pages of rows, and the runners of statements that change data | `Executor`, `ScanCursor`, `FilterCursor`, `GroupByCursor`, `SampleByCursor`, `LatestOnCursor`, `SortCursor`, `LateReadCursor`, `JoinCursor`, `AsOfJoinCursor`, `JsonEachCursor`, `EachRows`, `WindowCursor`, `ExchangeCursor`, `Frames`; `InsertRunner`, `ReplaceRunner`, `UpdateRunner`, `DeleteRunner`, `AlterRunner`, `ColumnRunner`, `DropRunner`, `BackupRunner` |
 | `dev.marregui.cdb` | Public. The API's entry points | `Cdb`, `CdbResult` |
-| `internal.server.wire` | What both listeners share: SQL text with parameters, values as text and binary, limits, access | `PgSql`, `PgTypes`, `PgOutput`, `JsonWriter`, `QueryBody`, `Limits`, `Access`, `Role`, `Metrics` |
+| `internal.server.wire` | What both listeners share: SQL text with parameters, values as text and binary, limits, access | `PgSql`, `PgTypes`, `PgOutput`, `JsonWriter`, `ArrowWriter`, `QueryBody`, `Limits`, `Access`, `Role`, `Metrics` |
 | `internal.server.ingest` | Rows from a request to a commit | `IlpParser`, `JsonLines`, `CommitQueue` |
 | `dev.marregui.cdb.server` | Public. The listeners (module `server`) | `CdbServer`, `PgServer`, `Secrets`, `Tls` |
 | `dev.marregui.cdb` | The server's `main` (module `server`); its name is the one every start command uses | `CdbServe` |
@@ -211,10 +212,11 @@ from an unframed calculation
 ([ADR 0005](../adr/0005-cdb-parallel-queries.md)). By default the pool has one thread fewer than the machine has cores.
 
 **Query memory.** Every structure that keeps rows restates its size to the query's account, `QueryMemory`, after each
-page: `RowsBuffer`, `AggTable`, the frames read ahead, `CdbResult`. An operator finds the account with
-`QueryMemory.current()` when it is built. `Cdb.run` opens the account, and each pool worker binds it while it runs one of
-the query's frames. A new operator that keeps rows must hold them the same way, and `QueryMemoryLimitTest` gets a
-statement for it ([cdb §9.1](../cdb.md#91-query-memory), [ADR 0023](../adr/0023-cdb-query-memory.md)).
+page: `RowsBuffer`, `AggTable`, the frames read ahead (at most 2 MiB of them for a query `Cdb.stream` runs),
+`CdbResult`. An operator finds the account with `QueryMemory.current()` when it is built. `Cdb.run` opens the account,
+and each pool worker binds it while it runs one of the query's frames. A new operator that keeps rows must hold them the
+same way, and `QueryMemoryLimitTest` gets a statement for it
+([cdb §9.1](../cdb.md#91-query-memory), [ADR 0023](../adr/0023-cdb-query-memory.md)).
 
 > **Learn: a snapshot.** Imagine photographing a whiteboard before someone keeps writing on it. You read your photo;
 > they write on the board; neither waits. cdb gives each query such a photo: the list of partition folders and row
@@ -264,9 +266,10 @@ forms of every converted partition; how much space to keep free is in
 The applier is one thread per store. It takes each table's queued commits in log order, up to 100,000 rows a
 batch. Its pause between rounds adapts between 100 ms and 5 s. Queued rows wait in native memory (`RowBlock`,
 `BlockArenas`); once the queued commits pass an estimated 64 MiB, a new commit waits up to 10 s for the applier.
-The applier never waits for a table's apply lock: when a writer holds it (a direct commit, or a partition change
-that converts whole partitions for seconds), the applier skips that table and comes back to it 10 ms later, so the
-other tables' commits keep being applied. Three failures in a row suspend the table's applying ([ADR 0003](../adr/0003-cdb-applies-commits-from-its-log.md),
+The applier never waits for a table's apply lock: when another thread holds it (a checkpoint, a direct commit, or a
+partition change that converts whole partitions for seconds), the applier skips that table and comes back to it 10 ms
+later, so the other tables' commits keep being applied. Three failures in a row suspend the table's applying
+([ADR 0003](../adr/0003-cdb-applies-commits-from-its-log.md),
 [ADR 0008](../adr/0008-cdb-row-block-epochs.md)).
 
 A batch lands in one of three ways:
@@ -279,7 +282,10 @@ A batch lands in one of three ways:
 
 A **checkpoint** forces the column files, replaces `_txn` by a rename, deletes replaced folders and cuts the log
 back to its header. It runs after 256 applied commits, 16 MiB of log, 30 s of idleness, a direct commit, or at
-close.
+close. A direct commit and the close checkpoint on their own thread. For the other three, the applier hands the table to
+the checkpointer, a second thread of the store: it checkpoints one table after another, each under that table's apply
+lock, so a slow force of one table does not hold back the applies of the others. A table that waits its turn is still
+applied, so its log grows: past four checkpoints' worth, 64 MiB, each commit into it waits up to 10 s for the checkpoint.
 
 **Changes to committed rows.** No path writes into a column file below the rows its version committed: appends go
 past the end, and anything else writes a new version folder. So a new version hard-links the files of every column
@@ -345,7 +351,8 @@ A writer takes locks in one fixed order, so two writers cannot deadlock:
 
 | Thread | Kind | Work |
 |---|---|---|
-| `cdb-applier-<root>` | platform | Writes logged commits into the column files, checkpoints. |
+| `cdb-applier-<root>` | platform | Writes logged commits into the column files, hands a table due for a checkpoint to the checkpointer. |
+| `cdb-checkpointer-<root>` | platform | Checkpoints the tables the applier hands it, one after another. |
 | `cdb-query-<n>` | platform | Runs the frames of parallel queries. |
 | `cdb-log-force-<root>` | platform | Forces the log on a timer, when that option is on. |
 | `cdb-storage-<root>` | platform | Measures the data root every 10 s and after a refusal, when a storage limit is set. |
@@ -356,7 +363,7 @@ A writer takes locks in one fixed order, so two writers cannot deadlock:
 | `cdb-pg-deadline-<port>` | platform | One scheduler for PostgreSQL startup and statement deadlines. |
 | `cdb-serve-shutdown` | platform | The shutdown hook of `CdbServe`: holds the exit until the store has closed. |
 
-In cdb's own code, only `CdbServe`, `CdbServer`, `PgServer`, `Applier`, `QueryPool`, `LogForcer` and `StorageBudget` create threads.
+In cdb's own code, only `CdbServe`, `CdbServer`, `PgServer`, `Applier`, `Checkpointer`, `QueryPool`, `LogForcer` and `StorageBudget` create threads.
 A test checks cdb's own bytecode
 ([ADR 0004](../adr/0004-cdb-threads.md)). Every 10 s the applier releases the mapped files of
 each version no read used for 60 s, so a version's files are released 60 to 70 s after its last read
@@ -370,7 +377,7 @@ doors:
 
 | Listener | Speaks |
 |---|---|
-| `CdbServer` | `GET /exec?query=…` answers JSON; `POST /query` takes the statement and its parameters in the body (`QueryBody`) and answers JSON or JSON lines; `POST /write` takes line protocol; `POST /ingest/<table>` takes JSON lines (`JsonLines`); `GET /ready` and `GET /metrics` (`Metrics`) tell the server's state from `Cdb.health()` |
+| `CdbServer` | `GET /exec?query=…` answers JSON; `POST /query` takes the statement and its parameters in the body (`QueryBody`) and answers JSON or JSON lines; `/arrow` takes a query either way and answers an Arrow stream (`ArrowWriter`), one batch or more for each page `Cdb.stream` hands over, at most 16 streams at once beside the other requests; `POST /write` takes line protocol; `POST /ingest/<table>` takes JSON lines (`JsonLines`); `GET /ready` and `GET /metrics` (`Metrics`) tell the server's state from `Cdb.health()` |
 | `PgServer` | A subset of the PostgreSQL wire protocol 3.0, with `--pg-port`; counts its connections and statements in the `Metrics` of the `CdbServer` it is started with |
 
 `Limits`, `CdbServer` and `PgServer` hold the bounds a request meets; their values are in

@@ -34,4 +34,6 @@ record takes the next number.
 | [0025](0025-cdb-uuid.md) | 2026-12-24 | cdb stores a UUID as two longs in a 16-byte slot, with QuestDB's reserved pattern for NULL |
 | [0026](0026-cdb-arrays.md) | 2026-12-25 | cdb stores `DOUBLE[]` and `LONG[]` as a `VARCHAR` stores text, with an 8-byte unit |
 | [0027](0027-cdb-generated-columns.md) | 2026-12-25 | cdb stores a JSON lookup as a generated column, computed once as the row is written |
+| [0028](0028-cdb-arrow-stream.md) | 2026-12-25 | cdb streams a query's rows as Arrow record batches on `/arrow`, page by page, and a small Python client reads them |
 | [0029](0029-cdb-replace-where.md) | 2026-12-25 | cdb replaces the rows of a time range by a query's rows in one commit: `INSERT … REPLACE WHERE` |
+| [0030](0030-cdb-checkpointer.md) | 2026-12-25 | cdb checkpoints on a thread of its own |

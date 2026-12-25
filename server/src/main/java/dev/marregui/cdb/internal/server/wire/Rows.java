@@ -1,11 +1,15 @@
 package dev.marregui.cdb.internal.server.wire;
 
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+
 import dev.marregui.cdb.CdbType;
 
 /**
- * The answer to one statement as the JSON writer reads it: {@link dev.marregui.cdb.CdbResult}'s accessors, plus
- * what QuestDB's JSON shows and the result does not carry: the designated timestamp's column and whether the
- * statement was DDL. Values follow {@link CdbType}'s NULL sentinels.
+ * The answer to one statement, or a batch of its rows, as the JSON and Arrow writers read it:
+ * {@link dev.marregui.cdb.CdbResult}'s accessors, plus what QuestDB's JSON shows and the result does not carry: the
+ * designated timestamp's column and whether the statement was DDL. Values follow {@link CdbType}'s NULL sentinels.
  */
 public interface Rows {
 
@@ -45,4 +49,12 @@ public interface Rows {
     long getUuidHigh(int row, int column);
 
     long getUuidLow(int row, int column);
+
+    /** Writes the UTF-8 bytes of a text to {@code out}, nothing for NULL; an unpaired surrogate goes as {@code ?}. */
+    default void writeText(final int row, final int column, final OutputStream out) throws IOException {
+        final String text = getText(row, column);
+        if (text != null) {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+        }
+    }
 }

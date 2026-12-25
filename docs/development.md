@@ -15,6 +15,7 @@ each holds is in [cdb internals §2](modules/cdb.md#2-what-it-offers), and its r
 |---|---|
 | JDK | 25 (`release = 25`) |
 | Gradle | the wrapper, `./gradlew` |
+| Python | 3.13 or newer, only for the client in `python/` |
 | OS | macOS or Linux (CI runs both) |
 
 ## 2. Gradle tasks
@@ -37,10 +38,21 @@ Every jar carries `Implementation-Version` in the manifest. `SELECT version()` o
 
 | Workflow | When | What |
 |---|---|---|
-| `.github/workflows/ci.yml` | a push to `main`, a pull request | `./gradlew build` on Ubuntu and macOS, Temurin 25; on Ubuntu, job `example` runs the [wind farm example](../examples/analytics/README.md) as written (`smoke.sh`, Docker Compose, Node 22, Grafana), whose first step builds the commit's image from the [Dockerfile](../Dockerfile); job `rehearsal` runs `tools/release/rehearse.sh` on the commit's jar and image |
+| `.github/workflows/ci.yml` | a push to `main`, a pull request | `./gradlew build` on Ubuntu and macOS, Temurin 25; on Ubuntu, job `example` runs the [wind farm example](../examples/analytics/README.md) as written (`smoke.sh`, Docker Compose, Node 22, Grafana), whose first step builds the commit's image from the [Dockerfile](../Dockerfile); job `python` runs the tests of the [Python client](python.md) on Python 3.13 against the commit's jar; job `rehearsal` runs `tools/release/rehearse.sh` on the commit's jar and image |
 | `.github/workflows/formula.yml` | a change to `Formula/` | on Ubuntu and macOS, installs the [Homebrew formula](../Formula/cdb-server.rb), starts its server, writes a row and reads it back |
 | `.github/workflows/nightly.yml` | every night, or by hand | the full power-cut suite (`CDB_POWERCUT_FULL=true`), and 300 seconds of [the soak](soak.md) on the commit's jar, each on a new seed; the run's summary records the seed and the command that replays it |
 | `.github/workflows/release.yml` | a tag `v<version>` | on an Intel and on an ARM machine, `./gradlew assemble -Pversion=<version>` and an image of the same commit, and `tools/release/rehearse.sh` on both; then the image `ghcr.io/marregui/cdb:<version>` for the two, also tagged `latest` when no release has a higher version, and a GitHub release with the runnable `cdb-<version>.jar`, its `SHA256SUMS`, the three modules' jars with theirs, `SHA256SUMS.modules`, and the text of `docs/releases/v<version>.md` |
+
+The Python client's tests start the newest runnable jar in `build/libs`, or the one `CDB_JAR` names:
+
+```sh
+./gradlew shadowJar
+python3 -m venv build/python && build/python/bin/pip install './python[test]'
+build/python/bin/python -m pytest -s python/tests/test_client.py python/tests/test_types.py
+```
+
+`-s` shows the seed of the random tables; set `CDB_PYTHON_SEED` to it to get the same tables again. After a change to
+the client, install it again.
 
 After a failed build, CI prints the seed pairs recorded by `DestructiveHttpTest` and `DestructiveStressTest`.
 To replay a pair, set `CDB_DESTRUCTIVE_SEED0` and `CDB_DESTRUCTIVE_SEED1` to its values and run
@@ -112,7 +124,7 @@ cdb follows the [Java Coding Standard v3.0.0](https://github.com/marregui/java-s
 | 1. Version | v3.0.0, JDK 25 |
 | 2. Hot paths | Per-row code, hot by its throughput: the store's ingest, apply and replay loops (`internal.store` and its packages), the executor's kernels and cursors (`internal.vector`, `internal.expr`, `internal.agg`, `internal.exec`), the server's row encoders and line-protocol parser (`internal.server`) |
 | 3. Applied | G-10.10 (`-Xlint:all -Werror`, `serial` excluded); G-9.5 (`this-escape`); G-10.2, G-10.8's braces and line limit, G-10.11 and G-16.10's module imports (the standard's Checkstyle configuration in `config/checkstyle/checkstyle.xml`, main and test code); page borrowing, threads and the order of the packages (`CdbArchitectureTest`, `CdbThreadConfinementTest`, `CdbLayersTest`; records 4, 9, 21); every other rule by review |
-| 4. Departures | The store opens and maps its own column files and copies mappings in bulk; the applier, the timed log force and the query pool run platform threads (records 3, 5, 6); G-11.4: most tests draw from one printed seed; G-15.9: the store format is one-way since the write-ahead log (record 2), and an older engine refuses a newer store; G-5.7: `CdbException` carries no error code, so its message is the user-facing error and the contract the tests assert (a fragment, or the whole text in differential tests); G-10.5: a boolean accessor is named by its state alone (`closed()`, `cancelled()`), as a record's is, a text or byte length is `length()`, `isEmpty()` has no `notEmpty()` where nothing asks it (`RowsPacker`), and a holder of static helpers may be singular (`Arithmetic`); G-7.6: a wait for a table's apply lock, for the table-creation lock, for the storage walk's lock and for a log's monitor has no bound of its own, as their holder waits on the disk alone; past the log write, giving up would also leave the commit in doubt |
+| 4. Departures | The store opens and maps its own column files and copies mappings in bulk; the applier, the checkpointer, the timed log force and the query pool run platform threads (records 3, 5, 6, 30); G-11.4: most tests draw from one printed seed; G-15.9: the store format is one-way since the write-ahead log (record 2), and an older engine refuses a newer store; G-5.7: `CdbException` carries no error code, so its message is the user-facing error and the contract the tests assert (a fragment, or the whole text in differential tests); G-10.5: a boolean accessor is named by its state alone (`closed()`, `cancelled()`), as a record's is, a text or byte length is `length()`, `isEmpty()` has no `notEmpty()` where nothing asks it (`RowsPacker`), and a holder of static helpers may be singular (`Arithmetic`); G-7.6: a wait for a table's apply lock, for the table-creation lock, for the storage walk's lock and for a log's monitor has no bound of its own, as their holder waits on the disk alone; past the log write, giving up would also leave the commit in doubt |
 | 5. Not applied | None |
 | 6. Project packages | `^dev\.marregui\.cdb\.` |
 | 7. Member order | Alphabetical inside a band; related constants and lock fields keep their declaration order |
@@ -180,6 +192,7 @@ every overlap and every clipped text.
 | `cdb-` | [cdb](cdb.md) |
 | `sql-` | [cdb SQL](cdb-sql.md) |
 | `json-` | [JSON in cdb](json.md) |
+| `python-` | [cdb from Python](python.md) |
 | `mod-cdb-` | [cdb internals](modules/cdb.md) |
 | `soak-` | [the soak](soak.md) |
 | `dev-` | this page |
@@ -196,6 +209,7 @@ becomes a link.
 | cdb for its user: running it, the three doors, access, storage, durability, retention, backup, limits and embedding | [cdb](cdb.md) |
 | cdb's SQL: statements, grammar, types and functions | [cdb SQL](cdb-sql.md) |
 | JSON examples, schema validation and changes, JSON path and array predicate behaviour | [JSON in cdb](json.md) |
+| the Python client: installing it, reading results, DataFrame tools, Arrow types, errors | [cdb from Python](python.md) |
 | the load one server is measured under, how to run it, its numbers, sizing a node | [the soak](soak.md) |
 | the engine's internals: packages, a query's path, a commit's path, threads, the server, dependencies, tests | [cdb internals](modules/cdb.md) |
 | prerequisites, Gradle tasks, CI, release, the coding standard, these rules, the pictures | this page |

@@ -15,6 +15,7 @@ lives on one page; the others link to it. Start with the path that matches what 
 | [cdb](cdb.md) | Running the server, connecting clients, access, storage, durability, retention, backup and restore, monitoring, limits and embedding |
 | [cdb SQL](cdb-sql.md) | The SQL cdb runs, taught on one example from the first query on: filters, aggregates, joins and `ASOF JOIN`, windows, `SAMPLE BY`, `LATEST ON`, making and changing tables; then the reference of statements, grammar, types, operators and functions |
 | [JSON in cdb](json.md) | Write and read JSON, check documents with schemas and filter arrays |
+| [cdb from Python](python.md) | Query results in a notebook or a script: installing the client, reading batch by batch, pandas, Polars and DuckDB, types and errors |
 | [The soak](soak.md) | What one server holds and how fast it answers under events, readings, reports, a backup and a crash at once; how to size a node, and how to run the test on yours |
 | [cdb internals](modules/cdb.md) | How the engine works inside: its packages, a query's path, a commit's path, readers, writers and threads, the server, the dependencies allowed, the tests |
 | [Developing cdb](development.md) | The prerequisites, the Gradle tasks, CI, releases, the coding standard, the rules these pages follow and how their pictures are drawn |
@@ -31,8 +32,9 @@ You want a database to run and send data to.
 1. The [quick start](../README.md#quick-start): run the jar, write a row, read it back.
 2. [cdb](cdb.md), from "When to use it" through the three doors.
 3. The same page's sections on access, durability, retention and backup, before you keep data you care about.
-4. The [wind farm example](../examples/analytics/README.md) for a live dashboard over cdb, end to end.
-5. [The soak](soak.md), to choose a heap and a disk.
+4. [cdb from Python](python.md), if you analyse data in notebooks.
+5. The [wind farm example](../examples/analytics/README.md) for a live dashboard over cdb, end to end.
+6. [The soak](soak.md), to choose a heap and a disk.
 
 ### 2.2 Write SQL
 

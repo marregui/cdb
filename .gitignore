@@ -1,5 +1,9 @@
 build/
 /.gradle/
 /bin/
+# what Python and pip leave beside the client
+__pycache__/
+.pytest_cache/
+*.egg-info/
 # the quick start's data root and secrets (README.md)
 /cdb-data/

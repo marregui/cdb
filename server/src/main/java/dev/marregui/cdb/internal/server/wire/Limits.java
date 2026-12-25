@@ -13,6 +13,20 @@ public final class Limits {
 
     /** Not measured: the kit's clients send one request at a time per process; a few dozen run at once at most. */
     public static final int MAX_REQUESTS = 64;
+    /**
+     * Arrow streams at once, apart from {@link #MAX_REQUESTS}: a stream lasts as long as its client reads, so it may
+     * not keep the other requests out. Each holds the page it sends, a batch of about 1 MiB made of it and at most
+     * 2 MiB of pages ahead of its client: some 3 MiB, 50 MiB in all, less than half the query memory of a 256 MiB
+     * heap; more only where a single text is longer than the 960 KiB of text a page ends at. Not measured.
+     */
+    public static final int MAX_ARROW_STREAMS = 16;
+    /**
+     * How long a stream over {@link #MAX_ARROW_STREAMS} waits for a place: the server learns that a client has left
+     * when it next writes to it. For a query that keeps finding rows that was measured as at most 14 ms after the
+     * client closed; this is many times that. A query that searches long for its next row keeps its place until it
+     * finds one or meets {@link #QUERY_DEADLINE_MILLIS}, and no wait worth having covers that.
+     */
+    public static final long ARROW_STREAM_WAIT_MILLIS = 250;
     /** The kit's {@code qdb} sends at most 1,000 lines a request, a few hundred bytes each; not measured beyond it. */
     public static final int MAX_BODY_BYTES = 16 << 20;
     /** A query runs at most this long, then is cancelled: HTTP answers 408, PG wire SQLSTATE 57014. */
