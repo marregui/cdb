@@ -1,5 +1,8 @@
 package dev.marregui.cdb.internal.planner;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 
 import dev.marregui.cdb.CdbType;
@@ -7,6 +10,7 @@ import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.internal.expr.Functions;
 import dev.marregui.cdb.internal.expr.Signatures;
 import dev.marregui.cdb.internal.plan.Bound;
+import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.Vector;
 
@@ -56,6 +60,165 @@ final class Pruning {
             if (value != null) {
                 bound(range, onLeft ? function : flip(function), value);
             }
+        }
+    }
+
+    /**
+     * {@code range} narrowed by {@code where} through {@link #narrow}, true when every top-level AND term is one it
+     * narrows by exactly: a bound on column {@code ts} by a value known at plan time.
+     */
+    static boolean exact(
+            final Bound where,
+            final int ts,
+            final CdbType type,
+            final long nowMicros,
+            final long[] range
+    ) {
+        if (!(where instanceof Bound.Call(final String function, final List<Bound> args, final CdbType _))) {
+            return false;
+        }
+        if ("and".equals(function)) {
+            for (final Bound a : args) {
+                if (!exact(a, ts, type, nowMicros, range)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if ("between".equals(function)) {
+            if (!isColumn(args.getFirst(), ts) || longValue(type, args.get(1), nowMicros) == null
+                    || longValue(type, args.get(2), nowMicros) == null) {
+                return false;
+            }
+        } else if (Signatures.isComparison(function) && !"!=".equals(function)) {
+            final Long right = longValue(type, args.getLast(), nowMicros);
+            final Long left = longValue(type, args.getFirst(), nowMicros);
+            final boolean columnLeft = isColumn(args.getFirst(), ts) && right != null;
+            if (!columnLeft && !(isColumn(args.getLast(), ts) && left != null)) {
+                return false;
+            }
+            final String op = columnLeft ? function : flip(function);
+            if (type == CdbType.TIMESTAMP_NS && "<".equals(op)
+                    && (columnLeft ? right : left) == Long.MAX_VALUE) {
+                // MAX is the open end of a range. MAX - 1 has the same microsecond floor as the finite MAX.
+                range[1] = Math.min(range[1], Long.MAX_VALUE - 1);
+                return true;
+            }
+            if (">".equals(op) && (columnLeft ? right : left) == Long.MAX_VALUE) {
+                // nothing is later than the last instant; the open upper bound includes the last instant
+                range[0] = Long.MAX_VALUE;
+                return true;
+            }
+        } else {
+            return false;
+        }
+        narrow(range, where, ts, type, nowMicros);
+        return true;
+    }
+
+    /**
+     * The ranges of column {@code ts} where {@code where} holds, when it is made only of {@link #exact} terms, lists of
+     * known values and intervals, joined by AND and OR; null for any other condition.
+     */
+    static Plan.TimeRanges ranges(final Bound where, final int ts, final CdbType type, final long nowMicros) {
+        final List<long[]> found = union(where, ts, type, nowMicros);
+        if (found == null) {
+            return null;
+        }
+        found.sort(Comparator.comparingLong(range -> range[0]));
+        final long[] from = new long[found.size()];
+        final long[] to = new long[found.size()];
+        int count = 0;
+        for (final long[] range : found) {
+            if (count > 0 && (to[count - 1] == Long.MAX_VALUE || range[0] <= to[count - 1] + 1)) {
+                to[count - 1] = Math.max(to[count - 1], range[1]);
+            } else {
+                from[count] = range[0];
+                to[count++] = range[1];
+            }
+        }
+        return new Plan.TimeRanges(Arrays.copyOf(from, count), Arrays.copyOf(to, count),
+                type == CdbType.TIMESTAMP_NS);
+    }
+
+    // the ranges, both ends in them, in no order, overlapping or not, none empty; null when where has a term that is
+    // no range
+    private static List<long[]> union(final Bound where, final int ts, final CdbType type, final long nowMicros) {
+        final List<long[]> out = new ArrayList<>();
+        if (where instanceof Bound.Constant(final Object value, final CdbType _) && Boolean.FALSE.equals(value)) {
+            // IN with intervals that hold no instant
+            return out;
+        }
+        if (!(where instanceof Bound.Call(final String function, final List<Bound> args, final CdbType _))) {
+            return null;
+        }
+        if ("or".equals(function)) {
+            for (final Bound a : args) {
+                final List<long[]> one = union(a, ts, type, nowMicros);
+                if (one == null) {
+                    return null;
+                }
+                out.addAll(one);
+            }
+            return out;
+        }
+        if ("and".equals(function)) {
+            out.add(new long[] {Long.MIN_VALUE, Long.MAX_VALUE});
+            for (final Bound a : args) {
+                final List<long[]> one = union(a, ts, type, nowMicros);
+                if (one == null) {
+                    return null;
+                }
+                final List<long[]> both = new ArrayList<>();
+                for (final long[] left : out) {
+                    for (final long[] right : one) {
+                        addRange(both, Math.max(left[0], right[0]), Math.min(left[1], right[1]));
+                    }
+                }
+                out.clear();
+                out.addAll(both);
+            }
+            return out;
+        }
+        if ("in".equals(function) && isColumn(args.getFirst(), ts)) {
+            for (final Bound a : args.subList(1, args.size())) {
+                final Long value = longValue(type, a, nowMicros);
+                if (value == null) {
+                    return null;
+                }
+                addRange(out, value, value);
+            }
+            return out;
+        }
+        if (!exact(where, ts, type, nowMicros, new long[] {Long.MIN_VALUE, Long.MAX_VALUE})) {
+            return null;
+        }
+        if ("between".equals(function)) {
+            final long one = longValue(type, args.get(1), nowMicros);
+            final long other = longValue(type, args.get(2), nowMicros);
+            addRange(out, Math.min(one, other), Math.max(one, other));
+            return out;
+        }
+        final boolean onLeft = isColumn(args.getFirst(), ts);
+        final long value = longValue(type, onLeft ? args.getLast() : args.getFirst(), nowMicros);
+        switch (onLeft ? function : flip(function)) {
+            case ">" -> {
+                if (value < Long.MAX_VALUE) {
+                    addRange(out, value + 1, Long.MAX_VALUE);
+                }
+            }
+            case ">=" -> addRange(out, value, Long.MAX_VALUE);
+            // above MIN_VALUE, which is NULL and no value
+            case "<" -> addRange(out, Long.MIN_VALUE, value - 1);
+            case "<=" -> addRange(out, Long.MIN_VALUE, value);
+            default -> addRange(out, value, value);
+        }
+        return out;
+    }
+
+    private static void addRange(final List<long[]> out, final long from, final long to) {
+        if (from <= to) {
+            out.add(new long[] {from, to});
         }
     }
 

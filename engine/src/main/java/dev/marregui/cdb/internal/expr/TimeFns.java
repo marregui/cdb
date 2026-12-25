@@ -6,6 +6,7 @@ import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.internal.plan.Bound;
+import dev.marregui.cdb.internal.vector.Civil;
 import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.Vector;
 

@@ -49,6 +49,9 @@ public final class BlockArenas {
     private static final long MAX_ALIGNMENT = Long.BYTES;
     private static final BlockArenas SHARED =
             new BlockArenas(ROTATE_NANOS, ROTATE_BYTES, CHUNK_BYTES, System::nanoTime);
+    // an age of 0 ends an epoch at the next join, and with its last block; a chunk of one long has every segment past
+    // two bytes allocated alone, so an epoch holds little more than its blocks ask for
+    private static final BlockArenas KEPT = new BlockArenas(0L, ROTATE_BYTES, MAX_ALIGNMENT, System::nanoTime);
 
     private final LongSupplier clock;
     // guards current, open and every epoch's blocks and retired
@@ -78,6 +81,15 @@ public final class BlockArenas {
         return SHARED;
     }
 
+    /**
+     * The arenas of the blocks a statement keeps until its commit, one block for each partition it rewrites: in an
+     * epoch of {@link #shared}, each would keep the memory of every block that was there with it. The first joins with
+     * {@link #join()} and the others with {@link #join(Epoch)}, so that a statement closes one arena.
+     */
+    static BlockArenas kept() {
+        return KEPT;
+    }
+
     /** Joins the current epoch, first ending it when too old or too full; the block leaves with {@link #leave}. */
     Epoch join() {
         Epoch ended = null;
@@ -104,6 +116,18 @@ public final class BlockArenas {
         }
         close(ended);
         return joined;
+    }
+
+    /** Joins {@code epoch}, which another block of the caller is in, whatever its age and size. */
+    Epoch join(final Epoch epoch) {
+        lock.lock();
+        try {
+            assert epoch.blocks > 0 : "an epoch joined that no block holds open";
+            epoch.blocks++;
+            return epoch;
+        } finally {
+            lock.unlock();
+        }
     }
 
     /** A block leaves {@code epoch}; the epoch's arena closes when it was the last block and the epoch ended. */

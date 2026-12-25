@@ -166,6 +166,8 @@ class HttpQueryIngestTest {
     void rolesHoldOnBothEndpoints() throws Exception {
         assertThat(post("/query", "select 1", readOnly).statusCode()).isEqualTo(200);
         assertThat(post("/query", "{\"sql\": \"create table t (x long)\"}", readOnly).statusCode()).isEqualTo(403);
+        assertThat(post("/query", "{\"sql\": \"insert into t replace where ts > $1 select * from t\", \"params\": [0]}",
+                readOnly).statusCode()).isEqualTo(403);
         final HttpResponse<String> ingest = post("/ingest/t", "{\"x\": 1}", readOnly);
         assertThat(ingest.statusCode()).isEqualTo(403);
         assertThat(ingest.body()).startsWith("{\"code\":\"invalid\"");
