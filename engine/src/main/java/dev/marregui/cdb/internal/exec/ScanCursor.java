@@ -27,7 +27,8 @@ import dev.marregui.cdb.internal.vector.Vector;
  * terms run in an order the cursor adapts as it goes, the one that keeps the smallest share of the rows first, a term
  * measured on whole chunks once it has run first, and each term that runs after another runs first on a chunk now and
  * then to be measured again; the rows kept are those every term keeps, so the order changes only
- * the cost, never the rows.
+ * the cost, never the rows. A {@link RuntimeBound} of the operator above drops more rows, which that operator does not
+ * need.
  * A page is filled across partition ends. The rows whose texts it has room for are found from the texts' lengths
  * ({@link PartitionReader#textBytes}) before any is copied.
  * Only the positions {@code reads} marks are read from the store (all when it is null); the others' values in a page
@@ -65,6 +66,9 @@ final class ScanCursor implements Cursor {
     private final long[] starts;
     private final long[] ends;
     private final Plan.ScanTerm[] terms;
+    // the bounds the operator above puts on the scan's position boundPosition as it runs; null for none
+    private final RuntimeBound bound;
+    private final int boundPosition;
     private final boolean newestFirst;
     private final boolean ownsReader;
     private final int[] sel;
@@ -109,12 +113,24 @@ final class ScanCursor implements Cursor {
     }
 
     ScanCursor(final Plan.Scan scan, final TableReader reader, final boolean[] reads) {
-        this(scan, reader, reads, null, true);
+        this(scan, reader, reads, null, true, null, -1);
     }
 
     /** The rows of {@code frame} alone, in scan order; the cursor does not close {@code reader}. */
     ScanCursor(final Plan.Scan scan, final TableReader reader, final boolean[] reads, final Frames.Frame frame) {
-        this(scan, reader, reads, frame, false);
+        this(scan, reader, reads, frame, null, -1);
+    }
+
+    /** The rows of {@code frame} but some that {@code bound}, null for none, rules out by scan position {@code at}. */
+    ScanCursor(
+            final Plan.Scan scan,
+            final TableReader reader,
+            final boolean[] reads,
+            final Frames.Frame frame,
+            final RuntimeBound bound,
+            final int at
+    ) {
+        this(scan, reader, reads, frame, false, bound, at);
     }
 
     // frame null: every partition's rows in range
@@ -123,8 +139,12 @@ final class ScanCursor implements Cursor {
             final TableReader reader,
             final boolean[] reads,
             final Frames.Frame frame,
-            final boolean ownsReader
+            final boolean ownsReader,
+            final RuntimeBound bound,
+            final int boundPosition
     ) {
+        this.bound = bound;
+        this.boundPosition = boundPosition;
         this.reader = reader;
         this.ownsReader = ownsReader;
         this.reads = reads == null ? null : reads.clone();
@@ -146,7 +166,8 @@ final class ScanCursor implements Cursor {
             textColumns = textColumns(columns, types, live);
             terms = scan.terms().toArray(new Plan.ScanTerm[0]);
             newestFirst = scan.newestFirst();
-            sel = terms.length == 0 ? null : new int[Page.CAPACITY];
+            final boolean selects = terms.length > 0 || bound != null;
+            sel = selects ? new int[Page.CAPACITY] : null;
             order = new int[terms.length];
             // equalities first, each group as written: a first guess, as an equality most often keeps fewer rows than
             // a range or an inequality, which the re-orderings correct. Each frame's cursor starts from it, and a
@@ -168,7 +189,7 @@ final class ScanCursor implements Cursor {
             firstOffered = new long[terms.length];
             firstKept = new long[terms.length];
             share = new double[terms.length];
-            rows = terms.length == 0 ? null : new long[Page.CAPACITY];
+            rows = selects ? new long[Page.CAPACITY] : null;
             final List<Frames.Frame> ranges;
             if (frame != null) {
                 ranges = frame.fromRow() < frame.toRow() ? List.of(frame) : List.of();
@@ -238,7 +259,7 @@ final class ScanCursor implements Cursor {
             }
             final int room = Page.CAPACITY - out.size;
             final long textRoom = textColumns.length == 0 ? Page.TEXT_BYTES : out.textRoom();
-            final int n = terms.length == 0 ? readAll(p, room, textRoom, dst) : readSelected(p, room, textRoom, dst);
+            final int n = sel == null ? readAll(p, room, textRoom, dst) : readSelected(p, room, textRoom, dst);
             if (dst != out) {
                 for (final int c : live) {
                     Rows.copyRange(dst.columns[c], 0, out.columns[c], out.size, n);
@@ -347,12 +368,22 @@ final class ScanCursor implements Cursor {
      * term at {@link #probe} runs first and the others follow in order. As every term runs first on some chunks and
      * after another on the others, the whole-chunk and the refining paths of its kernel both run in any order, so a
      * new order runs code an earlier one has already run. Once no row is left, a VARCHAR or JSON term still checks
-     * the chunk's stored text offsets, so a corrupt chunk is refused in any order.
+     * the chunk's stored text offsets, so a corrupt chunk is refused in any order. The operator's bounds run before
+     * every term, so the terms' shares are of the rows the bounds left.
      */
     private int select(final PartitionReader p, final long from, final int n) {
         final int lead = order.length > 1 && ++sinceProbe == PROBE_CHUNKS ? nextProbe() : 0;
         // a count of n offers the whole chunk: the first term writes sel, which holds nothing of this chunk yet
-        int count = n;
+        int count = bound == null ? n : bound.refine(p, columns[boundPosition], from, n, sel);
+        if (count < n) {
+            // the rows the bounds drop are read by no one else, so a damaged text among them is refused here
+            for (final int column : textColumns) {
+                p.checkText(column, from, n);
+            }
+        }
+        if (order.length == 0) {
+            return PartitionReader.keepAll(sel, n, count);
+        }
         for (int k = 0; k < order.length; k++) {
             final int t = order[k == 0 ? lead : k <= lead ? k - 1 : k];
             if (count == 0) {
@@ -368,7 +399,7 @@ final class ScanCursor implements Cursor {
                     firstOffered[t] >>= 1;
                     firstKept[t] >>= 1;
                 }
-                firstOffered[t] += n;
+                firstOffered[t] += count;
                 firstKept[t] += kept;
             } else {
                 note(t, count, kept);

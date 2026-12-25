@@ -137,6 +137,30 @@ class InsertTest {
         }
     }
 
+    /// `INSERT ... SELECT` copies text as it stands: NULL, empty, two- to four-byte characters, and those whose bytes
+    /// start as a surrogate's would; rows of several days, out of order and mixed, land in their partitions in order.
+    @Test
+    void insertSelectCopiesTextOfEveryLengthAcrossPartitions() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run(TABLE);
+            cdb.run("CREATE TABLE src (n LONG, ts TIMESTAMP, s SYMBOL, v VARCHAR)");
+            cdb.run("INSERT INTO src VALUES"
+                    + " (1, '2026-11-16T10:00:00.000000Z', 'b', 'caf\u00e9'),"
+                    + " (2, '2026-11-15T10:00:00.000000Z', 'a', ''),"
+                    + " (3, '2026-11-15T09:00:00.000000Z', null, null),"
+                    + " (4, '2026-11-15T08:00:00.000000Z', '', '\ud55c\uae00'),"
+                    + " (5, '2026-11-16T09:00:00.000000Z', '\ud55c', '\u20ac \ud83d\ude00'),"
+                    + " (6, '2026-11-17T09:00:00.000000Z', 'a', 'end')");
+            assertThat(cdb.run("INSERT INTO t (n, ts, s, v) SELECT n, ts, s, v || '' FROM src ORDER BY n")
+                    .updateCount()).isEqualTo(6);
+            cdb.run("INSERT INTO t (n, ts, s, v) SELECT n + 10, ts, v, s FROM src WHERE n = 5");
+            assertThat(rows(cdb.run("SELECT n, s, v FROM t ORDER BY ts, n"))).containsExactly(
+                    "4||\ud55c\uae00", "3||", "2|a|", "5|\ud55c|\u20ac \ud83d\ude00",
+                    "15|\u20ac \ud83d\ude00|\ud55c", "1|b|caf\u00e9", "6|a|end");
+            assertThat(rows(cdb.run("SELECT n FROM t WHERE s IS NULL OR v IS NULL"))).containsExactly("3");
+        }
+    }
+
     /// The rows survive a reopen: the statement committed them.
     @Test
     void insertedRowsSurviveAReopen() {

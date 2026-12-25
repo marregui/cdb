@@ -2,6 +2,7 @@ package dev.marregui.cdb.internal.exec;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Function;
 
 import dev.marregui.cdb.internal.exec.pool.Job;
 import dev.marregui.cdb.internal.exec.pool.QueryPool;
@@ -25,6 +26,9 @@ public final class ExchangeCursor implements Cursor {
     // the pages of the frames read ahead are counted from when a worker reads them until they are handed out; a frame
     // that finds no room is read here instead, a page at a time
     private final AheadPages ahead = new AheadPages();
+    private final List<Field> fields;
+    // what each frame's rows go through before they are read, on the thread that reads the frame
+    private final Function<Cursor, Cursor> perFrame;
     private final FrameSource source;
     // submitted at the first next, so a cursor never read costs the pool nothing
     private Job<List<Page>> job;
@@ -39,12 +43,22 @@ public final class ExchangeCursor implements Cursor {
 
     /** The rows of {@code source}; the cursor owns the source. */
     public ExchangeCursor(final FrameSource source) {
+        this(source, source.fields(), Function.identity());
+    }
+
+    /**
+     * The rows, of {@code fields}, that {@code perFrame} makes of each frame's; it is called on several threads at
+     * once. The cursor owns the source.
+     */
+    ExchangeCursor(final FrameSource source, final List<Field> fields, final Function<Cursor, Cursor> perFrame) {
         this.source = source;
+        this.fields = fields;
+        this.perFrame = perFrame;
     }
 
     @Override
     public List<Field> fields() {
-        return source.fields();
+        return fields;
     }
 
     @Override
@@ -85,7 +99,7 @@ public final class ExchangeCursor implements Cursor {
                 }
                 pages = job.await(frame);
                 if (pages == null) {
-                    streaming = source.open(frame);
+                    streaming = open(frame);
                 }
                 page = 0;
                 frame++;
@@ -121,11 +135,15 @@ public final class ExchangeCursor implements Cursor {
         }
     }
 
+    private Cursor open(final int f) {
+        return Executor.over(source.open(f), perFrame);
+    }
+
     /** Frame {@code f}'s pages through the segment, on any thread; null when there is no room for them. */
     private List<Page> pages(final int f) {
         final List<Page> out = new ArrayList<>();
         long bytes = 0L;
-        try (final Cursor cursor = source.open(f)) {
+        try (final Cursor cursor = open(f)) {
             Page p;
             while ((p = cursor.next()) != null) {
                 final long pageBytes = p.heapBytes();

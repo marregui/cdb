@@ -184,8 +184,8 @@ public final class CdbServer implements AutoCloseable {
      * starts one. The time to write a response is this server's own bound ({@link Limits#RESPONSE_WRITE_MILLIS}).
      */
     public static void applyJdkLimits() {
-        limit("sun.net.httpserver.maxReqTime", Limits.HTTP_MAX_REQUEST_SECONDS);
-        limit("jdk.httpserver.maxConnections", Limits.HTTP_MAX_CONNECTIONS);
+        unlessSet("sun.net.httpserver.maxReqTime", Integer.toString(Limits.HTTP_MAX_REQUEST_SECONDS));
+        unlessSet("jdk.httpserver.maxConnections", Integer.toString(Limits.HTTP_MAX_CONNECTIONS));
     }
 
     /** The port served, the real one when started on port 0. */
@@ -261,6 +261,9 @@ public final class CdbServer implements AutoCloseable {
         final Semaphore budget = new Semaphore(Math.toIntExact(bounds.bodyBudgetBytes()), true);
         HttpServer server = null;
         Admission admission = null;
+        // the JDK sends the head and the body of an answer apart; without TCP_NODELAY, Linux holds the body back until
+        // the client confirms the head, 40 ms on a kept connection. Read once, as the JVM's first HTTP server is made
+        unlessSet("sun.net.httpserver.nodelay", "true");
         try {
             if (tls == null) {
                 server = HttpServer.create(address, 0);
@@ -321,9 +324,9 @@ public final class CdbServer implements AutoCloseable {
         }
     }
 
-    private static void limit(final String property, final int value) {
+    private static void unlessSet(final String property, final String value) {
         if (System.getProperty(property) == null) {
-            System.setProperty(property, Integer.toString(value));
+            System.setProperty(property, value);
         }
     }
 

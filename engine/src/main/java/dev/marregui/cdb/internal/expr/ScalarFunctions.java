@@ -318,9 +318,10 @@ public final class ScalarFunctions {
      * in each, so a {@code timestamp_sequence} counts its rows per frame instead of per result; false by mistake
      * costs only speed. {@code cannotFail}: neither the call's compilation nor any row can make it fail where its
      * arguments do not ({@link Functions#cannotFail}). Marked true by mistake, a filter term with it is moved below
-     * a join ({@code Pushdown}), and a statement that succeeds fails on a row it would never have evaluated; false by
-     * mistake costs only speed. Every name is classified for both in {@code ScalarFunctionsFlagsTest} and
-     * {@code FunctionsCannotFailTest}, so a new entry or a swapped pair fails there.
+     * a join ({@code Pushdown}), and a statement that succeeds fails on a row it would never have evaluated, or a scan
+     * drops a row whose error the statement should give ({@code RuntimeBound}); false by mistake costs only speed.
+     * Every name is classified for both in {@code ScalarFunctionsFlagsTest} and {@code FunctionsCannotFailTest}, so a
+     * new entry or a swapped pair fails there.
      */
     record Definition(int min, int max, TypeRule type, Compiler compiler, boolean rowLocal, boolean cannotFail) {
     }

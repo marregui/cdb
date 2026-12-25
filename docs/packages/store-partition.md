@@ -51,9 +51,15 @@ A version reads by its row count and never by a file's size. A commit that faile
 A column is mapped by the first read that needs it. All columns of a version share one `Arena`, so one close unmaps them
 together. That close must not happen under a reader, whose read would fail halfway.
 
-So every read *pins* the version: it adds one to `pins` and takes it away at the end. `releaseIfIdle` closes the arena
-only if it can swap `pins` from 0 to a special negative value. A read that meets that value waits on the version's lock,
-which the release holds, and then maps the files again. Reads need no lock as long as the file is mapped.
+So every read *pins* the version: it adds one to a count and takes it away at the end. `releaseIfIdle` first shuts the
+pins, and closes the arena only if it then finds no read counted. A read that finds the pins shut takes its count back,
+waits on the version's lock, which the release holds, and then maps the files again. Reads need no lock as long as the
+file is mapped.
+
+The threads of one scan read the same version at the same time, 1,024 rows a step. With one count for all of them they
+waited for each other's writes to it, longer than they read. So `Pins` keeps up to 16 counts, 128 bytes apart, and a
+thread uses the one its id gives. Beside each count stands the time its last read ended. Only a release looks at all of
+them.
 
 Three callers end the mapping of a version that readers can see (a version that was never published is unmapped by the
 code that made it):
@@ -103,6 +109,9 @@ A `SymbolTable` belongs to a column of the whole table, not to one partition. Th
 a text, through a hash table. A reader goes the other way, from the key into an array. Only one thread writes. It puts
 the new text into the array, publishes the array, and raises `size` last, so a reader that sees the size also sees every
 text below it.
+
+The rows of a commit do not each ask it. `SymbolKeys` finds a row's key by the bytes of its text, and asks the table
+once per distinct text, at the first row that has it. The keys are the ones the table would give asked row by row.
 
 New texts reach the file when a checkpoint calls `sync`, in pieces of about 64 MiB, forced. `_txn` then notes how many
 bytes count. On open the file is cut to that length. A file that is *shorter* has lost texts that rows refer to, and is
@@ -167,7 +176,7 @@ one, Parquet is refused with a message that names `cdb-parquet`.
 | State | Guarded by |
 |---|---|
 | the arena, the mapping of a column, `dropped` | the lock of the `Version` |
-| "a read is in flight" | `pins`, changed by compare-and-set; no lock on the way of a read |
+| "a read is in flight" | the counts of `Pins`, atomic, and its flag `shut`; no lock on the way of a read |
 | how many snapshots hold a version | the state lock of `TableState`, not this package |
 | zone maps, cached texts, the last constant | atomic arrays; two threads may build the same value, and either result is right |
 | the count of mappings | an atomic number; `roomLock` lets one reader at a time make room |
@@ -180,7 +189,10 @@ readers that make room could wait for each other.
 ### 2.10 What must stay true
 
 - A committed byte of a column file never changes. Mapped readers and carried zone maps depend on it.
-- A read writes `lastReadNanos` before it takes its pin away. A release that sees no pin then also sees the time.
+- A read writes the time before it takes its pin away. A release that sees no pin then also sees the time.
+- A read counts itself and then looks at `shut`; a release sets `shut` and then looks at the counts. In any other
+  order, each could miss the other.
+- A pin is taken away on the thread that took it, as the thread's id says which count it is in.
 - A pre-filter never drops a row that matches. A wrong bound here gives a wrong answer, not a slow one.
 - Zone maps are carried only for an append in place, and only for full blocks.
 - A key of a dictionary keeps its text for ever, and a key is on the disk before a `_txn` names rows that use it.
@@ -197,6 +209,7 @@ readers that make room could wait for each other.
 | `TextCache` | Up to 1,024 short texts of one text column, for code that reads `String`s; a query's result does not use it. |
 | `Mappings` | Counts the mapped files of the whole store and unmaps unused versions at the limit. |
 | `SymbolTable` | The dictionary of one symbol column: text to key, key to text, and its file. |
+| `SymbolKeys` | The keys of one symbol column of a commit's rows, found by bytes; asks the `SymbolTable` once per text. |
 | `Dedup` | The order of a commit's new rows and which of them a later one replaces. Knows only the `RowBlock`. |
 | `PartitionRewrite` | Merges those rows with the old version into a new folder. |
 | `Retention` | Where a partition starts and ends, and whether the TTL has passed. |

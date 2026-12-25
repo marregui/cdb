@@ -279,7 +279,8 @@ public final class Executor {
                             src -> JoinCursor.parallel(src, r, j.kind(), j.on(), nowMicros, j.fields()),
                             l -> JoinCursor.open(l, r, j.kind(), j.on(), nowMicros, j.fields())));
             case Plan.AsOfJoin j -> over(build(j.right(), store, nowMicros, use, ctx),
-                    r -> over(build(j.left(), store, nowMicros, use, ctx),
+                    r -> parallel(j.left(), true, store, nowMicros, use, ctx,
+                            src -> new AsOfFramesCursor(src, r, j, use.asOfOutput(j)),
                             l -> new AsOfJoinCursor(l, r, j, use.asOfOutput(j), ctx)));
             case Plan.JsonEach e -> over(build(e.child(), store, nowMicros, use, ctx),
                     c -> new JsonEachCursor(c, e, nowMicros, ctx));
@@ -523,7 +524,10 @@ public final class Executor {
                 noteQuery(j.right(), reads, notes);
             }
             case Plan.AsOfJoin j -> {
-                notes.put(j, "serial timestamp merge");
+                notes.put(j, perFrame(true, j.left())
+                        ? "parallel over frames, right read first; a serial timestamp merge when the right has"
+                                + " more than 65,536 rows or no room"
+                        : "serial timestamp merge");
                 noteQuery(j.left(), reads, notes);
                 noteQuery(j.right(), reads, notes);
             }

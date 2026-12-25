@@ -40,6 +40,37 @@ class RowBlockTest {
                 .hasMessageContaining("elements=268435455, limit=268435454");
     }
 
+    /// Rows copied together read as they did, wherever their bytes lie in the source: one after another, out of order
+    /// after a value set twice, apart with bytes between, empty and NULL; the target's other rows keep theirs, and a
+    /// value set after the copy does not write over it.
+    @Test
+    void rowsCopiedTogetherReadAsTheyDid() {
+        try (RowBlock source = new RowBlock("t", COLUMNS, 6);
+                RowBlock target = new RowBlock("t", COLUMNS, 9)) {
+            final String[] values = {"zero", "one", "dos \u00e9\ud83d\ude00", null, "", "five"};
+            for (int r = 0; r < values.length; r++) {
+                source.setLong(TS, r, r);
+                source.setText(V, r, "first " + r);
+                source.setText(S, r, values[r]);
+            }
+            source.setText(V, 4, "set again");
+            source.setText(V, 1, "set again, later");
+            source.setText(V, 3, null);
+            target.setText(S, 0, "kept");
+            target.setText(S, 7, "written over");
+            target.setText(S, 5, "written over by NULL");
+            target.copyRows(source, 1, 3, 5);
+            target.setText(S, 8, "after");
+            assertThat(target.textAt(S, 0)).isEqualTo("kept");
+            assertThat(target.textAt(S, 8)).isEqualTo("after");
+            for (int r = 1; r < values.length; r++) {
+                assertThat(target.getLong(TS, r + 2)).isEqualTo(r);
+                assertThat(target.textAt(S, r + 2)).isEqualTo(values[r]);
+                assertThat(target.textAt(V, r + 2)).isEqualTo(source.textAt(V, r));
+            }
+        }
+    }
+
     /// Every type reads back the value set, NULL sentinels and NaN bits included; a text row never set reads NULL.
     @Test
     void everyTypeReadsBackWhatWasSet() {

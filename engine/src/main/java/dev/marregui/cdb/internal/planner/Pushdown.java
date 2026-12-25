@@ -6,7 +6,6 @@ import java.util.List;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.agg.Aggregates;
 import dev.marregui.cdb.internal.expr.Functions;
-import dev.marregui.cdb.internal.expr.Signatures;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.store.schema.Compare;
@@ -249,40 +248,11 @@ final class Pushdown {
     }
 
     /**
-     * True when {@code b} reads only the row and neither its compilation nor any row can make it fail: a column, a
-     * constant, or a call over such that {@link Functions#cannotFail} accepts. The operands of a comparison, a
-     * {@code between} or an {@code in} must meet without a conversion that can fail: of one type, both texts, both
-     * numbers, as a text read as a TIMESTAMP fails when it is none. With {@code fixedOnly}, a {@code dateadd} unit is
-     * not years or months.
+     * True when {@code b} is {@link Functions#neverFails(Bound)} and, with {@code fixedOnly}, no {@code dateadd} in it
+     * has a unit of years or months.
      */
     private static boolean safe(final Bound b, final boolean fixedOnly) {
-        return switch (b) {
-            case Bound.Column _ -> true;
-            case Bound.Constant(final Object value, final CdbType _) -> !(value instanceof Bound.Subquery);
-            case Bound.Call call -> safe(call, fixedOnly);
-            case Bound.Agg _, Bound.WindowCall _ -> false;
-        };
-    }
-
-    private static boolean safe(final Bound.Call call, final boolean fixedOnly) {
-        final List<Bound> args = call.args();
-        return safe(args, fixedOnly) && switch (call.function()) {
-            case "=", "!=", "<", "<=", ">", ">=" -> args.size() == 2 && meet(args.get(0), args.get(1));
-            case "between" -> args.size() == 3 && meet(args.get(0), args.get(1)) && meet(args.get(0), args.get(2));
-            case "in", "not_in" -> constantList(args);
-            case "dateadd" -> Functions.cannotFail(call) && !(fixedOnly && calendarUnit(args.getFirst()));
-            default -> Functions.cannotFail(call);
-        };
-    }
-
-    /**
-     * True when {@code unit} is the constant unit of years or months: a term moved below a join meets a scan whose
-     * range {@link Pruning} folds it into, and {@link Times#dateadd} refuses an instant out of the calendar's range for
-     * those, where the run time wraps.
-     */
-    private static boolean calendarUnit(final Bound unit) {
-        return unit instanceof Bound.Constant(final Object value, final CdbType _)
-                && value instanceof final String name && Times.calendarUnit(name);
+        return Functions.neverFails(b) && !(fixedOnly && calendarStep(b));
     }
 
     private static boolean safe(final List<Bound> args, final boolean fixedOnly) {
@@ -294,21 +264,25 @@ final class Pushdown {
         return true;
     }
 
-    /** True when {@code in}'s values, {@code args} from the second on, are constants that meet its operand. */
-    private static boolean constantList(final List<Bound> args) {
-        for (int i = 1; i < args.size(); i++) {
-            if (!(args.get(i) instanceof Bound.Constant) || !meet(args.getFirst(), args.get(i))) {
-                return false;
+    /**
+     * True when {@code b} holds a {@code dateadd} by the constant unit of years or months: a term moved below a join
+     * meets a scan whose range {@link Pruning} folds it into, and {@link Times#dateadd} refuses an instant out of the
+     * calendar's range for those, where the run time wraps.
+     */
+    private static boolean calendarStep(final Bound b) {
+        if (!(b instanceof Bound.Call(final String function, final List<Bound> args, final CdbType _))) {
+            return false;
+        }
+        if ("dateadd".equals(function) && args.getFirst() instanceof Bound.Constant(final Object unit, final CdbType _)
+                && unit instanceof final String name && Times.calendarUnit(name)) {
+            return true;
+        }
+        for (final Bound a : args) {
+            if (calendarStep(a)) {
+                return true;
             }
         }
-        return true;
-    }
-
-    /** True when {@code a} and {@code b} compare without a conversion that can fail. */
-    private static boolean meet(final Bound a, final Bound b) {
-        final CdbType x = a.type();
-        final CdbType y = b.type();
-        return x == y || x.isText() && y.isText() || Signatures.isNumeric(x) && Signatures.isNumeric(y);
+        return false;
     }
 
     /** The smallest and the largest column index {@code b} reads, into {@code span}; unchanged when it reads none. */

@@ -32,6 +32,7 @@ import dev.marregui.cdb.internal.store.partition.ParquetInflate;
 import dev.marregui.cdb.internal.store.partition.ParquetPartition;
 import dev.marregui.cdb.internal.store.partition.PartitionRewrite;
 import dev.marregui.cdb.internal.store.partition.Retention;
+import dev.marregui.cdb.internal.store.partition.SymbolKeys;
 import dev.marregui.cdb.internal.store.partition.SymbolTable;
 import dev.marregui.cdb.internal.store.partition.Version;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
@@ -399,6 +400,23 @@ final class DefaultWriter implements TableWriter {
     @Override
     public void putText(final int column, final String value) {
         putText(column, value, false);
+    }
+
+    @Override
+    public boolean putUtf8(final int column, final byte[] utf8, final int from, final int length) {
+        if (column < 0 || column >= pending.types.length
+                || pending.types[column] != CdbType.SYMBOL && pending.types[column] != CdbType.VARCHAR) {
+            return false;
+        }
+        for (int i = from; i < from + length; i++) {
+            // the first byte of a surrogate, which a vector holds in three bytes and putText refuses, among others
+            if (utf8[i] == (byte) 0xED) {
+                return false;
+            }
+        }
+        check(column, CdbType.SYMBOL, CdbType.VARCHAR);
+        pending.setText(column, pending.size, utf8, from, length);
+        return true;
     }
 
     @Override
@@ -2054,7 +2072,9 @@ final class DefaultWriter implements TableWriter {
                 }
             }
             final Version v;
-            try (final RowBlock rows = pendingRows(byFloor, from, to)) {
+            // the rows of a commit to one partition are used where they are, in their written order
+            try (final RowBlock copied = to - from == n ? null : pendingRows(byFloor, from, to)) {
+                final RowBlock rows = copied == null ? pending : copied;
                 final int[] order = Dedup.order(rows, ts, keys);
                 if (old != null && store.appendInPlace
                         && appendable(old, ts < 0 ? Long.MIN_VALUE : rows.getLong(ts, order[0]), ts, keys.length)) {
@@ -2124,8 +2144,12 @@ final class DefaultWriter implements TableWriter {
         final int k = to - from;
         final RowBlock rows = new RowBlock(def.name(), def.columns(), k);
         try {
-            for (int i = 0; i < k; i++) {
-                rows.copyRow(pending, byFloor[from + i], i);
+            int run = 0;
+            for (int i = 1; i <= k; i++) {
+                if (i == k || byFloor[from + i] != byFloor[from + i - 1] + 1) {
+                    rows.copyRows(pending, byFloor[from + run], run, i - run);
+                    run = i;
+                }
             }
         } catch (final RuntimeException | Error e) {
             rows.close();
@@ -2211,9 +2235,9 @@ final class DefaultWriter implements TableWriter {
                 }
             }
             case SYMBOL -> {
-                final SymbolTable symbols = state.symbols().get(c);
+                final SymbolKeys keys = new SymbolKeys(state.symbols().get(c), block, c);
                 for (final int r : order) {
-                    buffer.putInt(symbols.intern(block.textAt(c, r)));
+                    buffer.putInt(keys.key(r));
                 }
             }
             case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> throw new IllegalArgumentException(

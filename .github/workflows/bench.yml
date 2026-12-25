@@ -13,6 +13,10 @@ on:
       write_rounds:
         description: Rounds of the stream and the small writes
         default: '4'
+      build:
+        description: Measure the commit's own cdb, not the released one
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -22,14 +26,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - run: as-released
-            java: ''
-          # Java's HTTP server, which cdb 1.12.0 answers through, else holds a small answer back for 40 ms on Linux
-          - run: nodelay
-            java: -Dsun.net.httpserver.nodelay=true
+        # two machines, as GitHub's are not alike
+        run: [1, 2]
     env:
-      JAVA_TOOL_OPTIONS: ${{ matrix.java }}
       ROWS: ${{ inputs.rows || '10000000' }}
       ROUNDS: ${{ inputs.rounds || '6' }}
       WRITE_ROUNDS: ${{ inputs.write_rounds || '4' }}
@@ -42,6 +41,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - if: inputs.build
+        run: |
+          ./gradlew --no-daemon shadowJar
+          echo "BENCH_CDB_JAR=$(ls "$PWD"/build/libs/cdb-*.jar)" >> "$GITHUB_ENV"
       - run: |
           set -o pipefail
           lscpu

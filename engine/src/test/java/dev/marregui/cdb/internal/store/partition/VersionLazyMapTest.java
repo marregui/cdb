@@ -7,6 +7,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Random;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
@@ -211,6 +213,71 @@ class VersionLazyMapTest {
             version.unmap();
         }
         assertThat(mappings.count()).isZero();
+    }
+
+    /// A pin held by a thread of any stripe keeps a release out, the last read's time keeps out one with an idle time,
+    /// and while a release has the pins shut no thread of any stripe pins. Threads one after the other have ids one
+    /// after the other, so twice as many threads as stripes reach every stripe.
+    @Test
+    void aPinInAnyStripeKeepsAReleaseOut() throws InterruptedException {
+        final long nowNanos = System.nanoTime();
+        final Version.Pins pins = new Version.Pins(nowNanos);
+        for (int t = 0; t < 2 * Version.Pins.STRIPES; t++) {
+            final AtomicReference<Throwable> failure = new AtomicReference<>();
+            final CountDownLatch pinned = new CountDownLatch(1);
+            final CountDownLatch unpin = new CountDownLatch(1);
+            final AtomicInteger refused = new AtomicInteger();
+            final Thread reader = Thread.ofPlatform().name("version-lazy-map-test-pin-" + t).start(() -> {
+                try {
+                    if (!pins.tryPin()) {
+                        throw new IllegalStateException("refuse pin while open");
+                    }
+                    pinned.countDown();
+                    if (!unpin.await(10, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("no word to unpin");
+                    }
+                    if (!pins.tryPin()) {
+                        refused.incrementAndGet();
+                    }
+                    pins.unpin(nowNanos + 5L);
+                } catch (final Throwable e) {
+                    failure.compareAndSet(null, e);
+                } finally {
+                    pinned.countDown();
+                }
+            });
+            assertThat(pinned.await(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(pins.shut(nowNanos, Long.MIN_VALUE)).as("thread %d", t).isFalse();
+            unpin.countDown();
+            assertThat(reader.join(Duration.ofSeconds(10))).isTrue();
+            assertThat(failure.get()).isNull();
+            assertThat(refused.get()).isEqualTo(1);
+            pins.reopen();
+            assertThat(pins.shut(nowNanos + 10L, 6L)).as("thread %d idle for 5 ns", t).isFalse();
+            pins.reopen();
+            assertThat(pins.shut(nowNanos + 10L, 5L)).as("thread %d idle long enough", t).isTrue();
+            pins.reopen();
+        }
+    }
+
+    /// Threads that read at the same time write to stripes apart, as many as there are stripes: each stripe a thread
+    /// of its own when their ids follow one another.
+    @Test
+    void threadsInARowPinInStripesOfTheirOwn() throws InterruptedException {
+        final Set<Integer> stripes = ConcurrentHashMap.newKeySet();
+        final List<Thread> threads = new ArrayList<>();
+        for (int t = 0; t < Version.Pins.STRIPES; t++) {
+            threads.add(Thread.ofPlatform().name("version-lazy-map-test-stripe-" + t).unstarted(
+                    () -> stripes.add(Version.Pins.stripe())));
+        }
+        for (final Thread thread : threads) {
+            thread.start();
+        }
+        for (final Thread thread : threads) {
+            assertThat(thread.join(Duration.ofSeconds(10))).isTrue();
+        }
+        // another thread of the JVM may take an id between two of them
+        assertThat(stripes).hasSizeGreaterThan(Version.Pins.STRIPES / 2);
     }
 
     private Version open(final Mappings mappings) throws IOException {

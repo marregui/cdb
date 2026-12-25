@@ -67,7 +67,7 @@ public final class InsertRunner {
                         for (int r = 0; r < page.size; r++) {
                             writer.newRow(timestamp < 0 ? Vector.NULL_LONG : page.columns[timestamp].getLong(r));
                             for (int i = 0; i < columns.length; i++) {
-                                if (i != timestamp) {
+                                if (i != timestamp && !putUtf8(writer, columns[i], page.columns[i], r)) {
                                     UpdateRunner.put(writer, columns[i], fields.get(i).type(), page.columns[i], r);
                                 }
                             }
@@ -109,6 +109,15 @@ public final class InsertRunner {
             Thread.currentThread().interrupt();
             throw new CommitInDoubtException("wrote rows, not yet durable, wait interrupted [table=" + table + ']', e);
         }
+    }
+
+    // whether the writer took value row of v as the text bytes v holds
+    private static boolean putUtf8(final TableWriter writer, final int column, final Vector v, final int row) {
+        if (!v.type.isText()) {
+            return false;
+        }
+        final byte[] utf8 = v.utf8(row);
+        return utf8 != null && writer.putUtf8(column, utf8, v.utf8Start(row), v.utf8Length(row));
     }
 
     /** The position of the designated timestamp {@code timestamp} among {@code columns}; -1 for a table without one. */

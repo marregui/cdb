@@ -106,11 +106,12 @@ The planner moves simple conditions, such as `temp > 20`, into the scan as *term
 `gather` copies the other columns for the rows still standing.
 
 Equalities go first at the start. Every 8 chunks, `reorder` sorts the terms by the share of rows each one kept, and
-halves the old counts so newer data weighs more. Three rules make this safe:
+halves the old counts so newer data weighs more. Four rules make this safe:
 
 - The order changes the cost, never the rows.
 - A term on numbers may keep a row whose value is NULL. The filter above the scan decides about it. A term on text is
   exact.
+- An operator above may narrow a column while it runs (`RuntimeBound`). The scan applies those bounds before the terms.
 - When no row is left, the text and JSON terms still check their stored offsets, so a damaged file is found in any
   order.
 
@@ -179,6 +180,12 @@ In parallel, each frame sorts its own rows. The query's thread waits for all of 
 rows, the one from the lower frame goes first, which is the serial order. The snapshot is given back before the first
 row goes out.
 
+With a limit of `k` the frames help each other. A frame that holds `k` rows knows that no row worse than its worst one
+can be in the answer. It says so in a `RuntimeBound` on the first key, and the scans of all frames leave such rows out,
+often a whole block at a time by its zone map. A row equal on the first key stays, and so does one whose key is NULL.
+This needs a first key that is a `LONG`, `DOUBLE` or timestamp column of the table, and filters and expressions that
+cannot fail: a row left out must not hide an error.
+
 `LateReadCursor` takes over when the limit is at most 10,000, the input is a scan or a filtered scan, and there is a
 column the sort does not need. It scans only the columns of the keys and the filter, plus each row's position:
 `partition << 40 | row`. After the sort it fetches the rest for the rows that won.
@@ -197,11 +204,21 @@ of the left input, and for one left row in the order of the right.
 A left join fills the right columns with NULL where no row matches. An inner or cross join with an empty right side ends
 at once and reads no left row.
 
-In parallel (`FrameJoin`) the frames share the finished table and only read it. A join can make far more rows than it
+In parallel (`FrameJoin`) the frames share the finished table and only read it. In an inner hash join on a LONG or
+timestamp key, the lowest and the highest right key bound the left's scan (`RuntimeBound`), so it skips the blocks
+whose keys all lie outside; rows with a NULL key still come through, as NULL matches NULL. A join can make far more rows than it
 reads, so a worker keeps at most 65,536 result rows per frame. Past that, or without memory to read ahead, the frame is
 joined again by the query's thread, page by page.
 
-`AsOfJoinCursor` walks both inputs together in time order, always on one thread. For each key it remembers the last
+**ASOF JOIN** runs one of two ways, with the same answer. Over a left segment, `AsOfFramesCursor` reads the
+right side first into an `AsOfTable`: per key, its rows in time order. The left's frames then search that
+table on the pool, each through an `AsOfProbeCursor`, and leave in frame order. The pages and the table are
+counted as pages read ahead, of which a streamed query has 2 MiB. When there is no room for them, when the
+right has more than 65,536 rows (`MOST_RIGHT_ROWS`), or when it fails or has too many keys, the pages read so far go to
+`AsOfJoinCursor`, which reads the rest. So a `LIMIT` never waits for a large right side. An aggregate above still reads the joined pages on one thread, so the last digits of a double
+sum stay the same.
+
+`AsOfJoinCursor` walks both inputs together in time order, on one thread. For each key it remembers the last
 right row not after the left row's time. Every left row gives exactly one row. Up to 1,000,000 keys are remembered, and
 their table counts in the query's memory, as the rows it points at do. See [ADR 0019](../adr/0019-cdb-asof-join.md).
 
@@ -231,6 +248,10 @@ repeat the input row; long texts are shared, not copied, per element.
 `InsertRunner` takes the table's writer, opens each source query, and appends its pages. It checks for a cancel at each
 page and once more just before the commit. The source reads the table as it was before the insert, so
 `INSERT INTO t SELECT … FROM t` ends.
+
+A text goes from the page to the writer as bytes, through `TableWriter.putUtf8`. When that answers false,
+`UpdateRunner.put` passes a `String`: for a JSON or UUID column, and for bytes that may be half of a surrogate pair,
+which the writer refuses.
 
 `UpdateRunner` and `DeleteRunner` take the writer first, for which they wait up to 30 s, and only then open a reader.
 No other commit can fall between those two. The `IN` subqueries of the statement have run before that, on snapshots
@@ -315,9 +336,12 @@ it runs to its commit.
 | `LatestOnCursor` | the newest row per key, read backwards where that ends sooner |
 | `SortCursor` | `ORDER BY`, whole or the first `k` rows |
 | `LateReadCursor` | `ORDER BY` with a small limit: reads the wide columns for the winners only |
+| `RuntimeBound` | bounds a running operator puts on a column, which the scans below it read |
 | `WindowCursor` | window functions over the whole input |
 | `JoinCursor` | inner, left and cross joins, by hash or by loop |
-| `AsOfJoinCursor` | the last right row at each left row's time |
+| `AsOfJoinCursor` | the last right row at each left row's time, by one merge |
+| `AsOfFramesCursor`, `AsOfProbeCursor` | the same over the left's frames, on the pool |
+| `AsOfTable`, `AsOfTimes` | the right rows by key and time; how the two sides' times compare |
 | `Rows` | compares, hashes and copies single rows; the three meanings of equal |
 | `RowsPacker` | copies rows into a page until it is full |
 | `RowsBuffer` | many rows by number, their bytes counted |
@@ -349,8 +373,8 @@ worth a run after any change here: `ParallelEquivalenceTest` compares the parall
 | speed up a scan's terms | `ScanCursor.select`, `reorder` | `ScanCursorTest`, `ShiftingSelectivityTest`, `ScanTermsCorruptTextTest` |
 | change how groups are found | `AggKeys`, `AggTable.add` | `AggSymbolKeyTest`, `AggTableMergeTest`, `GroupLimitTest` |
 | add a bucket unit or a fill | `AggBuckets`, `SampleByCursor.layOutFill` | `AggBucketsTest`, `SampleByCursorTest`, `SampleByRunsTest` |
-| change an order or a limit | `SortCursor`, `LateReadCursor.applies` | `SortCursorTest`, `SortCursorTopKTest`, `LateReadSortTest`, `ParallelSortTest` |
-| change a join | `JoinCursor`, `AsOfJoinCursor` | `JoinCursorTest`, `ParallelJoinWindowTest`, `AsOfJoinTest` |
+| change an order or a limit | `SortCursor`, `LateReadCursor.applies` | `SortCursorTest`, `SortCursorTopKTest`, `LateReadSortTest`, `RuntimeBoundTest`, `ParallelSortTest` |
+| change a join | `JoinCursor`, `AsOfJoinCursor`, `AsOfFramesCursor` | `JoinCursorTest`, `JoinKeyBoundTest`, `ParallelJoinWindowTest`, `AsOfJoinTest`, `AsOfFramesCursorTest` |
 | change `LATEST ON` | `LatestOnCursor.newestFirst` | `LatestOnCursorDifferentialTest`, `LatestOnEarlyStopTest` |
 | add a window function | `WindowCursor` | `WindowCursorTest`, `WindowValueFunctionsTest`, `WindowNullOrderTest` |
 | change what a rewrite touches | `UpdateRunner.rewritePartitions`, `ReplaceRunner.keep` | `RowsUpdateTest`, `DeleteRunnerTest`, `ReplaceWhereTest` |

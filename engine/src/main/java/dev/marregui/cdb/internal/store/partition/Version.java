@@ -13,8 +13,8 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicIntegerArray;
+import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
 import org.jetbrains.annotations.TestOnly;
@@ -40,7 +40,7 @@ import dev.marregui.cdb.internal.vector.Vector;
  * may run past what the committed rows need (an append in place that failed leaves bytes after the committed end): the
  * version reads by its row count, never by a file's size.
  * <p>
- * Each read pins the version for its length ({@link #pins}), so a release closes the arena only while no read is in
+ * Each read pins the version for its length ({@link Pins}), so a release closes the arena only while no read is in
  * flight, and a read that meets a release waits for it on the version's lock.
  * <p>
  * Each version keeps, per column, what its reads derive once: a {@link ZoneMap} of an 8-byte column, a
@@ -58,8 +58,6 @@ public final class Version implements PartitionReader {
     private static final int TEXT_UNIT = TableFiles.unit(CdbType.VARCHAR);
     private static final VarHandle BYTES_AS_LONGS = MethodHandles.byteArrayViewVarHandle(long[].class,
             ByteOrder.LITTLE_ENDIAN);
-    /** {@link #pins} while a release closes the arena: no read may pin. */
-    private static final int RELEASING = Integer.MIN_VALUE;
     private static final int NULL_UNKNOWN = 0;
     private static final int NULL_NONE = 1;
     private static final int NULL_SOME = 2;
@@ -92,13 +90,9 @@ public final class Version implements PartitionReader {
     private final AtomicIntegerArray nulls;
     // per column, the rows below which a SYMBOL column is known to hold no NULL, from the version appended to
     private final long[] nullFreeRows;
-    // reads in flight, RELEASING while a release closes the arena; reader threads raise and lower it, a release swaps
-    // it between 0 and RELEASING under the lock
-    private final AtomicInteger pins = new AtomicInteger();
     private final Object lock = new Object();
-    // written by each reader thread as its read ends, before it lowers pins; read by a release after its swap of pins,
-    // so it sees the last read's time
-    private volatile long lastReadNanos;
+    // null until the first read, which makes it under the lock; reader threads and releases read it. Kept from then on
+    private volatile Pins pins;
     // guarded by lock
     private Arena arena;
     // guarded by lock: the mappings the arena holds
@@ -144,7 +138,6 @@ public final class Version implements PartitionReader {
         this.probes = new AtomicReferenceArray<>(types.length);
         this.nulls = new AtomicIntegerArray(types.length);
         this.nullFreeRows = new long[types.length];
-        this.lastReadNanos = System.nanoTime();
         if (appendedTo != null) {
             carry(appendedTo);
         }
@@ -339,22 +332,22 @@ public final class Version implements PartitionReader {
      * reads on any thread: a read that starts during the release waits for it.
      */
     public boolean releaseIfIdle(final long nowNanos, final long idleNanos) {
-        if (nowNanos - lastReadNanos < idleNanos) {
+        final Pins held = pins;
+        if (held == null || !held.idle(nowNanos, idleNanos)) {
             return false;
         }
         synchronized (lock) {
-            if (arena == null || !pins.compareAndSet(0, RELEASING)) {
+            if (arena == null) {
                 return false;
             }
             try {
-                // read after the swap: every read that ended before it wrote its time first
-                if (nowNanos - lastReadNanos < idleNanos) {
+                if (!held.shut(nowNanos, idleNanos)) {
                     return false;
                 }
                 closeArena();
                 return true;
             } finally {
-                pins.set(0);
+                held.reopen();
             }
         }
     }
@@ -940,9 +933,9 @@ public final class Version implements PartitionReader {
 
     @Override
     public void checkText(final int column, final long from, final int n) {
-        final Mapped m = acquire(column, CdbType.SYMBOL, CdbType.VARCHAR);
+        final Mapped m = acquire(column, column < types.length ? types[column] : CdbType.VARCHAR);
         try {
-            // a missing column is all NULL and a SYMBOL column holds fixed-width keys: neither has text offsets
+            // a missing column is all NULL and a SYMBOL column holds fixed-width keys: neither has end offsets
             if (m != null && types[column] != CdbType.SYMBOL) {
                 checkEnds(column, m.index(), m.data(), from, n);
             }
@@ -1355,9 +1348,10 @@ public final class Version implements PartitionReader {
     /** {@link #checkedEnd} of every row of the chunk {@code [from, from + n)}, reading only its end offsets. */
     private void checkEnds(final int column, final MemorySegment ends, final MemorySegment segment, final long from,
             final int n) {
+        final int unit = TableFiles.unit(types[column]);
         long start = from == 0L ? 0L : decodeEnd(ends.get(LONG_LE, (from - 1L) * Long.BYTES));
         for (int i = 0; i < n; i++) {
-            start = checkedEnd(column, from + i, ends.get(LONG_LE, (from + i) * Long.BYTES), start, segment, TEXT_UNIT);
+            start = checkedEnd(column, from + i, ends.get(LONG_LE, (from + i) * Long.BYTES), start, segment, unit);
         }
     }
 
@@ -1418,25 +1412,27 @@ public final class Version implements PartitionReader {
     }
 
     private void pin() {
-        while (true) {
-            final int p = pins.get();
-            if (p >= 0) {
-                if (pins.compareAndSet(p, p + 1)) {
-                    return;
+        Pins held = pins;
+        if (held == null) {
+            synchronized (lock) {
+                held = pins;
+                if (held == null) {
+                    held = new Pins(System.nanoTime());
+                    pins = held;
                 }
-            } else {
-                // a release holds the lock while it closes the arena: wait for it there, then pin again
-                synchronized (lock) {
-                    assert pins.get() >= 0;
-                }
+            }
+        }
+        while (!held.tryPin()) {
+            // a release holds the lock while it closes the arena: wait for it there, then pin again
+            synchronized (lock) {
+                assert !held.shut;
             }
         }
     }
 
+    // on the thread that pinned
     private void release() {
-        // the time before the pin drops: a release that sees the drop sees the time
-        lastReadNanos = System.nanoTime();
-        pins.decrementAndGet();
+        pins.unpin(System.nanoTime());
     }
 
     /**
@@ -1598,5 +1594,87 @@ public final class Version implements PartitionReader {
             tail = tail << Byte.SIZE | bytes[j] & 0xFFL;
         }
         return tail;
+    }
+
+    /**
+     * The reads in flight of one version and when the last ones ended. Each reader thread counts in one of several
+     * stripes, chosen by its id and 128 bytes apart, so the threads of one scan write to no common cache line; a
+     * release looks at all of them.
+     */
+    static final class Pins {
+
+        /** The stripes: a power of two, one a processor up to 16, which bounds a version's pins to about 2 KB. */
+        static final int STRIPES = Integer.highestOneBit(
+                Math.clamp(2L * Runtime.getRuntime().availableProcessors() - 1L, 1, 16));
+        // 128 bytes: a cache line where lines are longest, two where a processor fetches them in pairs
+        private static final int STRIDE = 128 / Long.BYTES;
+
+        // per stripe, from the second stride on, its pins and then the time its last read ended; written by the reader
+        // threads of the stripe, read by a release
+        private final AtomicLongArray stripes = new AtomicLongArray((STRIPES + 1) * STRIDE);
+        // true while a release closes the arena; written by it under the version's lock, read by reader threads
+        private volatile boolean shut;
+
+        Pins(final long nowNanos) {
+            for (int s = 1; s <= STRIPES; s++) {
+                stripes.setPlain(s * STRIDE + 1, nowNanos);
+            }
+        }
+
+        /** Counts a read of this thread in; false, and nothing counted, while a release has the pins shut. */
+        boolean tryPin() {
+            final int at = stripe();
+            // volatile store, then volatile load; shut() does the same the other way round. So this read sees the
+            // release, or the release sees this read, or both, and then both give way
+            stripes.getAndIncrement(at);
+            if (!shut) {
+                return true;
+            }
+            stripes.getAndDecrement(at);
+            return false;
+        }
+
+        /** Counts the read out, on the thread that pinned, its end at {@code nowNanos}. */
+        void unpin(final long nowNanos) {
+            final int at = stripe();
+            // the time before the pin drops: a release that sees the drop sees the time
+            stripes.setRelease(at + 1, nowNanos);
+            stripes.getAndDecrement(at);
+        }
+
+        /** True when no read ended within {@code idleNanos} before {@code nowNanos}. */
+        boolean idle(final long nowNanos, final long idleNanos) {
+            for (int s = 1; s <= STRIPES; s++) {
+                if (nowNanos - stripes.get(s * STRIDE + 1) < idleNanos) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /**
+         * Keeps new reads out; true when none is in flight and {@link #idle} holds. Under the version's lock, and
+         * {@link #reopen} follows whatever it returned.
+         */
+        boolean shut(final long nowNanos, final long idleNanos) {
+            shut = true;
+            for (int s = 1; s <= STRIPES; s++) {
+                if (stripes.get(s * STRIDE) != 0L) {
+                    return false;
+                }
+            }
+            // read after the pins: every read that ended before wrote its time first
+            return idle(nowNanos, idleNanos);
+        }
+
+        /** Lets reads in again. */
+        void reopen() {
+            shut = false;
+        }
+
+        /** Where this thread counts its pins. */
+        static int stripe() {
+            return ((int) Thread.currentThread().threadId() & STRIPES - 1) * STRIDE + STRIDE;
+        }
     }
 }
