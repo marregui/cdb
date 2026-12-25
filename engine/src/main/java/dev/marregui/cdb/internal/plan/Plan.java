@@ -61,9 +61,21 @@ public sealed interface Plan {
     /**
      * A top-level AND term of a scan's filter: output column {@code column} (an index into the scan's fields) compared
      * by {@code op} with a constant of its type: {@code longValue} for LONG and TIMESTAMP, {@code doubleValue} for
-     * DOUBLE, {@code textValue} for SYMBOL and VARCHAR ({@link Compare#EQ} and {@link Compare#NE} only).
+     * DOUBLE, {@code textValue} for SYMBOL and VARCHAR ({@link Compare#EQ} and {@link Compare#NE} only), and the high
+     * half {@code longValue} with the low half {@code lowValue} for UUID ({@link Compare#EQ} only).
      */
-    record ScanTerm(int column, Compare op, long longValue, double doubleValue, String textValue) {
+    record ScanTerm(int column, Compare op, long longValue, double doubleValue, String textValue, long lowValue) {
+
+        /** A term of a type of one value. */
+        public ScanTerm(
+                final int column,
+                final Compare op,
+                final long longValue,
+                final double doubleValue,
+                final String textValue
+        ) {
+            this(column, op, longValue, doubleValue, textValue, 0L);
+        }
     }
 
     /**

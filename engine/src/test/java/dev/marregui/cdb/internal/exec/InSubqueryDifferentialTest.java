@@ -170,6 +170,7 @@ class InSubqueryDifferentialTest {
                     case TIMESTAMP -> timestamp(result.getLong(row, 0));
                     case TIMESTAMP_NS -> "(" + result.getLong(row, 0) + ")::TIMESTAMP_NS";
                     case SYMBOL, VARCHAR, JSON -> "'" + result.getText(row, 0) + "'";
+                    case UUID -> "'" + result.getUuid(row, 0) + "'";
                 });
             }
         }

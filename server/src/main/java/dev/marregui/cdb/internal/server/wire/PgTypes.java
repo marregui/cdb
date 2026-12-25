@@ -21,6 +21,7 @@ import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Timestamps;
+import dev.marregui.cdb.Uuids;
 
 /**
  * cdb's types on the PostgreSQL wire: each {@link CdbType}'s OID and its text and binary value encodings, as QuestDB's
@@ -72,6 +73,7 @@ public final class PgTypes {
             case TIMESTAMP, TIMESTAMP_NS -> TIMESTAMP;
             case SYMBOL, VARCHAR -> VARCHAR;
             case JSON -> JSON;
+            case UUID -> UUID_OID;
         };
     }
 
@@ -80,6 +82,7 @@ public final class PgTypes {
         return switch (type) {
             case BOOLEAN -> 1;
             case LONG, DOUBLE, TIMESTAMP, TIMESTAMP_NS -> 8;
+            case UUID -> Uuids.BYTES;
             case SYMBOL, VARCHAR, JSON -> -1;
         };
     }
@@ -108,6 +111,8 @@ public final class PgTypes {
                 case TIMESTAMP_NS ->
                         out.text(JsonWriter.dateTimeNanos(out.scratch(), result.getLong(row, column), ' '));
                 case SYMBOL, VARCHAR, JSON -> out.text(result.getText(row, column));
+                case UUID -> out.text(Uuids.append(out.scratch(), result.getUuidHigh(row, column),
+                        result.getUuidLow(row, column)));
             };
         }
         return switch (result.type(column)) {
@@ -118,6 +123,8 @@ public final class PgTypes {
             case TIMESTAMP_NS -> out.int32(Long.BYTES)
                     .int64(Math.floorDiv(result.getLong(row, column), Timestamps.NANOS_PER_MICRO) - PG_EPOCH_MICROS);
             case SYMBOL, VARCHAR, JSON -> out.text(result.getText(row, column));
+            case UUID -> out.int32(Uuids.BYTES).int64(result.getUuidHigh(row, column))
+                    .int64(result.getUuidLow(row, column));
         };
     }
 
@@ -136,6 +143,7 @@ public final class PgTypes {
             case TIMESTAMP_NS -> JsonWriter.dateTimeNanos(new StringBuilder(), result.getLong(row, column), ' ')
                     .toString();
             case SYMBOL, VARCHAR, JSON -> result.getText(row, column);
+            case UUID -> Uuids.text(result.getUuidHigh(row, column), result.getUuidLow(row, column));
         };
         return text.getBytes(StandardCharsets.UTF_8);
     }
@@ -156,6 +164,8 @@ public final class PgTypes {
                     .putLong(Math.floorDiv(result.getLong(row, column), Timestamps.NANOS_PER_MICRO) - PG_EPOCH_MICROS)
                     .array();
             case SYMBOL, VARCHAR, JSON -> result.getText(row, column).getBytes(StandardCharsets.UTF_8);
+            case UUID -> ByteBuffer.allocate(Uuids.BYTES).putLong(result.getUuidHigh(row, column))
+                    .putLong(result.getUuidLow(row, column)).array();
         };
     }
 

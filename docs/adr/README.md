@@ -30,3 +30,4 @@ record takes the next number.
 | [0021](0021-cdb-modules-and-package-order.md) | 2026-12-23 | cdb is three modules, two public packages and one checked order of packages |
 | [0022](0022-cdb-readiness-and-metrics.md) | 2026-12-24 | cdb answers probes on `/ready` and Prometheus on `/metrics`; degraded is not unready, and no table name is a label |
 | [0023](0023-cdb-query-memory.md) | 2026-12-24 | cdb holds all queries to one memory budget, half the heap by default, and refuses the one that would pass it |
+| [0025](0025-cdb-uuid.md) | 2026-12-24 | cdb stores a UUID as two longs in a 16-byte slot, with QuestDB's reserved pattern for NULL |

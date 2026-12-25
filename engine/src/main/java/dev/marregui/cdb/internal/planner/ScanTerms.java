@@ -3,6 +3,7 @@ package dev.marregui.cdb.internal.planner;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.expr.Signatures;
@@ -102,6 +103,12 @@ final class ScanTerms {
                     out.add(new Plan.ScanTerm(column, op, Long.MIN_VALUE, Double.NaN, text));
                 }
             }
+            case UUID -> {
+                if (op == Compare.EQ && value instanceof Bound.Constant(final UUID uuid, final CdbType _)) {
+                    out.add(new Plan.ScanTerm(column, op, uuid.getMostSignificantBits(), Double.NaN, null,
+                            uuid.getLeastSignificantBits()));
+                }
+            }
             case BOOLEAN -> {
             }
         }
@@ -172,7 +179,7 @@ final class ScanTerms {
                     out.add(new Plan.ScanTerm(column, Compare.LE, Long.MIN_VALUE, Math.max(a, b), null));
                 }
             }
-            case BOOLEAN, SYMBOL, VARCHAR, JSON -> {
+            case BOOLEAN, SYMBOL, VARCHAR, JSON, UUID -> {
             }
         }
     }

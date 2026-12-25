@@ -4,10 +4,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Function;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.expr.Signatures;
 import dev.marregui.cdb.internal.json.Json;
 import dev.marregui.cdb.internal.json.JsonPredicate;
@@ -82,7 +84,7 @@ final class Binder {
                     call(op, List.of(bind(left), bind(right)), pos);
             case Ast.Call c -> function(c);
             case Ast.Cast(final Ast.Expr operand, final String type, final int pos) ->
-                    cast(bind(operand), Ddl.type(type, pos), pos);
+                    explicitCast(bind(operand), Ddl.type(type, pos), pos);
             case Ast.Case(final Ast.Expr operand, final List<Ast.When> whens, final Ast.Expr otherwise,
                           final int pos) -> caseOf(operand, whens, otherwise, pos);
             case Ast.In in -> in(in);
@@ -106,7 +108,17 @@ final class Binder {
         return b;
     }
 
-    /** {@code b} as a value of {@code to}: the same, a typed NULL, a parsed timestamp, or a cast. */
+    private static Bound explicitCast(final Bound b, final CdbType to, final int pos) {
+        if (b.type() != null && !Signatures.castable(b.type(), to)) {
+            throw new CdbException("cannot cast between types [type=" + b.type() + ", target=" + to + ']', pos);
+        }
+        return cast(b, to, pos);
+    }
+
+    /**
+     * {@code b} as a value of {@code to}: the same, a typed NULL, a parsed timestamp, a UUID, NULL when the text is
+     * none, or a cast.
+     */
     static Bound cast(final Bound b, final CdbType to, final int pos) {
         if (b instanceof Bound.Constant(final Object value, final CdbType _)) {
             if (value == null) {
@@ -118,6 +130,9 @@ final class Binder {
             if (to == CdbType.TIMESTAMP_NS && value instanceof final String s) {
                 return new Bound.Constant(Times.parseNanos(s, pos), CdbType.TIMESTAMP_NS);
             }
+            if (to == CdbType.UUID && value instanceof final String s) {
+                return uuidConstant(Uuids.parseOrNull(s));
+            }
         }
         if (b.type() == to) {
             return b;
@@ -128,7 +143,8 @@ final class Binder {
     /**
      * {@code function} over {@code args}, after typing NULLs as the first typed argument and, where a TIMESTAMP meets a
      * string constant in a comparison or an addition, reading the string as a timestamp; where a LONG or DOUBLE meets
-     * one in a comparison or {@code in}, reading it as that number ({@link #number}).
+     * one in a comparison or {@code in}, reading it as that number ({@link #number}); where a UUID meets one in a
+     * comparison, reading it as a UUID.
      */
     static Bound call(final String function, final List<Bound> args, final int pos) {
         CdbType first = null;
@@ -159,7 +175,7 @@ final class Binder {
             if (coerce && timestamp == CdbType.TIMESTAMP) {
                 out.add(toTimestamp(t, pos));
             } else if (coerce && !hasDouble && t instanceof Bound.Constant(final String s, final CdbType type)
-                    && isSqlText(type)) {
+                    && Signatures.isSqlText(type)) {
                 out.add(new Bound.Constant(Times.comparisonNanos(s, pos), CdbType.TIMESTAMP_NS));
             } else {
                 out.add(t);
@@ -168,6 +184,7 @@ final class Binder {
         final boolean listed = "in".equals(function) || "not_in".equals(function);
         if (timestamp == null && (Signatures.isComparison(function) || listed || "between".equals(function))) {
             jsonValues(out, pos);
+            textsAsUuids(out, pos);
         }
         if (timestamp != CdbType.TIMESTAMP_NS && !mixedJsonTimestamp && (Signatures.isComparison(function) || listed)) {
             textsAsNumbers(function, out, pos);
@@ -229,21 +246,46 @@ final class Binder {
         final boolean listed = "in".equals(function) || "not_in".equals(function);
         for (int i = 0; i < args.size(); i++) {
             if (args.get(i) instanceof Bound.Constant(final Object value, final CdbType type)) {
-                if (value instanceof final String s && isSqlText(type)) {
+                if (value instanceof final String s && Signatures.isSqlText(type)) {
                     args.set(i, number(s, target, ordering || listed && i > 0, listed && i > 0, pos));
-                } else if (value == null && isSqlText(type)) {
+                } else if (value == null && Signatures.isSqlText(type)) {
                     args.set(i, new Bound.Constant(null, target));
                 }
             }
         }
     }
 
-    private static boolean isNumber(final CdbType type) {
-        return type == CdbType.LONG || type == CdbType.DOUBLE;
+    /** The string constants of {@code args} read as UUIDs where one of {@code args} is a UUID. */
+    private static void textsAsUuids(final List<Bound> args, final int pos) {
+        boolean uuid = false;
+        for (final Bound a : args) {
+            uuid |= a.type() == CdbType.UUID;
+        }
+        for (int i = 0; uuid && i < args.size(); i++) {
+            if (args.get(i) instanceof Bound.Constant(final Object value, final CdbType type)
+                    && Signatures.isSqlText(type)) {
+                args.set(i, value instanceof final String s ? uuid(s, pos) : new Bound.Constant(null, CdbType.UUID));
+            }
+        }
     }
 
-    private static boolean isSqlText(final CdbType type) {
-        return type == CdbType.VARCHAR || type == CdbType.SYMBOL;
+    private static Bound uuid(final String text, final int pos) {
+        final UUID uuid = Uuids.parseOrNull(text);
+        if (uuid == null) {
+            throw new CdbException("cannot read text as UUID [text=" + text + ']', pos);
+        }
+        return uuidConstant(uuid);
+    }
+
+    // the UUID whose halves are NULL's is NULL
+    private static Bound uuidConstant(final UUID uuid) {
+        final boolean isNull = uuid == null
+                || Uuids.isNull(uuid.getMostSignificantBits(), uuid.getLeastSignificantBits());
+        return new Bound.Constant(isNull ? null : uuid, CdbType.UUID);
+    }
+
+    private static boolean isNumber(final CdbType type) {
+        return type == CdbType.LONG || type == CdbType.DOUBLE;
     }
 
     /**
@@ -451,10 +493,10 @@ final class Binder {
 
     private static Bound toTimestamp(final Bound b, final int pos) {
         if (b instanceof Bound.Constant(final Object value, final CdbType type)) {
-            if (value instanceof final String s && isSqlText(type)) {
+            if (value instanceof final String s && Signatures.isSqlText(type)) {
                 return new Bound.Constant(Times.parse(s, pos), CdbType.TIMESTAMP);
             }
-            if (value == null && (type == null || isSqlText(type))) {
+            if (value == null && (type == null || Signatures.isSqlText(type))) {
                 return new Bound.Constant(null, CdbType.TIMESTAMP);
             }
         }
@@ -463,10 +505,10 @@ final class Binder {
 
     private static Bound timestampNanosLiteral(final Bound b, final int pos) {
         if (b instanceof Bound.Constant(final Object value, final CdbType type)) {
-            if (value instanceof final String text && isSqlText(type)) {
+            if (value instanceof final String text && Signatures.isSqlText(type)) {
                 return new Bound.Constant(Times.parseNanos(text, pos), CdbType.TIMESTAMP_NS);
             }
-            if (value == null && (type == null || isSqlText(type))) {
+            if (value == null && (type == null || Signatures.isSqlText(type))) {
                 return new Bound.Constant(null, CdbType.TIMESTAMP_NS);
             }
         }
@@ -507,7 +549,7 @@ final class Binder {
         for (final Ast.Expr v : in.values()) {
             final Bound b = bind(v);
             values.add(b);
-            if (b instanceof Bound.Constant(final String s, final CdbType type) && isSqlText(type)) {
+            if (b instanceof Bound.Constant(final String s, final CdbType type) && Signatures.isSqlText(type)) {
                 texts.add(s);
             }
         }
@@ -555,7 +597,7 @@ final class Binder {
                     in.pos());
         }
         final CdbType valueType = query.cols().getFirst().type();
-        if (subject.type() != null && subject.type().isTimestamp() && isSqlText(valueType)) {
+        if (subject.type() != null && subject.type().isTimestamp() && Signatures.isSqlText(valueType)) {
             // a written-out text reads as an interval at plan time ('2026-11-15' is that day); a subquery's texts are
             // known only when it runs, so the shape is refused rather than given another meaning
             throw new CdbException("cannot compare a timestamp with an IN subquery of text; cast its column to"

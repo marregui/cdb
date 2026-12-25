@@ -170,6 +170,9 @@ Use `timestampNanosColumn(name, nanos)` for a nanosecond field and `atNanos(nano
 timestamp. If the table is missing, `atNanos` creates it with a nanosecond designated timestamp. On an existing
 nanosecond table, `at(micros)` scales the supplied microseconds exactly.
 
+Use `uuidColumn(name, uuid)` for a `java.util.UUID`, or `uuidColumn(name, high, low)` to give its two 64-bit halves
+without making an object. Both add a `UUID` column when the table lacks one.
+
 A SQL change waiting for a table's writer lease checks for cancellation before taking the lease. An INSERT checks
 while reading its sources and immediately before starting its commit.
 If a check stops it, all staged rows are discarded. UPDATE and DELETE check cancellation while running their
@@ -177,8 +180,9 @@ IN subqueries, before rewriting the target table. A commit already in progress r
 If a committed INSERT is waiting for its durable write, it reports the outcome of that wait even if a cancel arrives.
 
 A `CdbResult` gives `columnCount()`, `columnName(c)`, `type(c)`, `rowCount()`, `updateCount()` (the statement's
-change count or `-1` for a query), `truncated()`, and the values through `isNull`, `getLong`, `getDouble`, `getBoolean` and
-`getText`. A statement cdb refuses throws `CdbException`; its `position()` is the offset in the SQL text, or `-1`.
+change count or `-1` for a query), `truncated()`, and the values through `isNull`, `getLong`, `getDouble`, `getBoolean`,
+`getText` and `getUuid`. `getUuidHigh` and `getUuidLow` answer a UUID's halves without making an object.
+A statement cdb refuses throws `CdbException`; its `position()` is the offset in the SQL text, or `-1`.
 `Cdb` is safe to share between threads: any number of queries run at once, and one writer at a time changes a table.
 
 Embedded, nothing bounds a query's time or its rows unless you do: the deadline and the result limit of
@@ -270,10 +274,10 @@ rooms,room=kitchen temperature=22 1795122400'
 | Part of a line | Example | Becomes |
 |---|---|---|
 | table | `rooms` | the table; cdb creates it when it is missing |
-| tag | `room=kitchen` | a `SYMBOL` column |
+| tag | `room=kitchen` | a `SYMBOL` column; into an existing `UUID` column, as for a text field |
 | field, whole number | `count=3i` | `LONG` |
 | field, number | `temperature=21.5` | `DOUBLE` |
-| field, text | `note="door open"` | `VARCHAR`; into an existing `JSON` column, the text must be JSON or the line is refused |
+| field, text | `note="door open"` | `VARCHAR`; into an existing `JSON` or `UUID` column, the text must be JSON or a UUID, or the line is refused. cdb never makes a `UUID` column from a line |
 | field, true or false | `ok=t` | `BOOLEAN` |
 | field, time | `seen=1795036000000000t` | `TIMESTAMP`, in microseconds |
 | field, time | `seen=1795036000000000123n` | `TIMESTAMP_NS`, in nanoseconds |
@@ -348,6 +352,7 @@ transactions: each statement applies when it runs, and `BEGIN`, `COMMIT` and `RO
 column is described as PostgreSQL's `json` (type OID 114), so a client shows it as JSON; its values are their text.
 A `TIMESTAMP_NS` column uses PostgreSQL's `timestamp` (type OID 1114). Text results carry nine fractional digits.
 Binary results floor to whole microseconds, and a bound PostgreSQL timestamp on insert scales from microseconds.
+A `UUID` column is PostgreSQL's `uuid` (type OID 2950), in results and as a parameter, as text or as 16 bytes.
 For a server-prepared query, Describe reports the result type of a cast, including with pgjdbc's
 `prepareThreshold=-1`. Execution applies the cast to the bound value.
 A parameterized `EXPLAIN` reports its text column during Describe and plans its body on Execute.
@@ -423,7 +428,7 @@ curl -X POST http://127.0.0.1:9000/ingest/rooms -H "Authorization: Bearer $SECRE
 
 | Member | Becomes |
 |---|---|
-| a string | `VARCHAR`; into an existing `JSON` column, the text must be JSON or the line is refused |
+| a string | `VARCHAR`; into an existing `JSON` or `UUID` column, the text must be JSON or a UUID, or the line is refused |
 | a whole number | `LONG` |
 | any other number | `DOUBLE` |
 | `true`, `false` | `BOOLEAN` |
@@ -446,7 +451,7 @@ before the body was read stay made.
 For an existing `TIMESTAMP_NS` column, `/ingest` accepts time text with up to nine fractional digits or a whole
 number of nanoseconds since 1970. This includes the designated column, for which the numeric unit comes from the
 column type. SQL parameters cast to `TIMESTAMP_NS` accept the same forms. HTTP query results name the column type
-as `TIMESTAMP_NS` and return ISO text with nine fractional digits.
+as `TIMESTAMP_NS` and return ISO text with nine fractional digits. They answer a `UUID` as its lower-case text.
 
 ```json
 {"code":"invalid","message":"invalid timestamp [member=ts] [line=2, offset=7]","line":2}
@@ -545,6 +550,7 @@ resolution. Rows within a nanosecond table keep their full precision for sorting
 | `SYMBOL` | a text that repeats: a room, a device, a status | a 4-byte key into the column's dictionary |
 | `VARCHAR` | any text | its UTF-8 bytes, plus an 8-byte offset |
 | `JSON` | one JSON text, optionally checked against a column schema | as `VARCHAR` |
+| `UUID` | a 128-bit identifier ([in SQL](cdb-sql.md#uuid-columns)) | 16 bytes |
 
 A `SYMBOL` column stores each distinct text once, in `<column>.sym`, and a small number per row. Ten million rows
 that say `kitchen` or `attic` cost four bytes each, and comparing them is comparing numbers.
@@ -634,9 +640,9 @@ with a Parquet partition needs cdb 1.3.0 or later. To open it with an older rele
 partition, found with `SELECT name FROM table_partitions('rooms') WHERE format = 'parquet'`, keeping the disk space
 described in [§7.2](#72-remove-data-yourself) free, and take a fresh backup if the backup must open there too.
 
-Tables with a `TIMESTAMP_NS` column use definition format 4 and require a release that understands it.
-Adding a `TIMESTAMP_NS` column also upgrades the table's definition. Tables without that type retain their
-existing storage format.
+Tables with a `TIMESTAMP_NS` column use definition format 4, and tables with a `UUID` column format 5. Each requires
+a release that understands it. Adding a column of either type also upgrades the table's definition. Tables without
+these types retain their existing storage format.
 
 ## 6. How a write becomes durable
 
@@ -937,18 +943,19 @@ How the limit counts:
 - Space freed by a `DROP` counts after the next measure. A refused statement can be retried: the refusal starts that
   measure. `SHOW STORAGE` measures at once.
 - Files cdb may not read, such as a mount point's `lost+found`, are not counted.
-- A statement's size is the size of the values it writes, as they take the disk: 8 bytes a number, 1 a boolean,
-  a text's UTF-8 bytes plus 8, a symbol's too (counted as if new to the table). Rows that go through the log count
-  twice: once when logged, once more, with any partition their apply writes anew, until the applier writes them.
+- A statement's size is the size of the values it writes, as they take the disk: 8 bytes a number, 16 a `UUID`,
+  1 a boolean, a text's UTF-8 bytes plus 8, a symbol's too (counted as if new to the table). Rows that go through the
+  log count twice: once when logged, once more, with any partition their apply writes anew, until the applier writes
+  them.
 - An `UPDATE` is checked once, at its commit, by the new column files of every partition it rewrites together,
   columns added since a partition was written included (they are written NULL). On a
   table without partitions it writes the whole table anew, and is checked by the size of the table's new values. A
   `DELETE` writes fewer rows than it frees, and is not checked. A program that truncates a table or drops partitions
   through the embedded writer, and appends rows in the same commit, is checked by the rows it appends.
 - An `ATTACH` of a Parquet partition is checked by the uncompressed size the Parquet file's footer records, plus 8
-  bytes per value. A compressed file can be much smaller than the columns it becomes. A text column that another
-  program wrote with a dictionary or with delta strings is read first and counted by its values, as its footer then
-  records only the encoded form.
+  bytes per value, or 16 for a `UUID`. A compressed file can be much smaller than the columns it becomes, and a `NULL`
+  takes room in a column alone. A text column that another program wrote with a dictionary or with delta strings is
+  read first and counted by its values, as its footer then records only the encoded form.
 - Statements checked at the same moment are each checked against the same measure, so together they can pass the
   limit by their own sizes. The limit bounds the data root to within the statements running at once.
 - A commit already answered is always applied, whatever the limit and the free space.

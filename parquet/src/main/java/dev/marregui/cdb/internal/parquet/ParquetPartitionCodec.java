@@ -2,6 +2,8 @@ package dev.marregui.cdb.internal.parquet;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -52,6 +54,7 @@ import org.apache.parquet.schema.Types;
 import org.jetbrains.annotations.VisibleForTesting;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.json.Json;
 import dev.marregui.cdb.internal.json.JsonSchema;
 import dev.marregui.cdb.internal.store.partition.ParquetFormat;
@@ -361,6 +364,7 @@ public final class ParquetPartitionCodec implements ParquetFormat {
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> PrimitiveTypeName.INT64;
                 case DOUBLE -> PrimitiveTypeName.DOUBLE;
                 case SYMBOL, VARCHAR, JSON -> PrimitiveTypeName.BINARY;
+                case UUID -> PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY;
             };
             final Types.PrimitiveBuilder<PrimitiveType> field = Types.primitive(physical, repetition);
             switch (column.type()) {
@@ -370,6 +374,7 @@ public final class ParquetPartitionCodec implements ParquetFormat {
                         LogicalTypeAnnotation.TimeUnit.NANOS));
                 case SYMBOL, VARCHAR -> field.as(LogicalTypeAnnotation.stringType());
                 case JSON -> field.as(LogicalTypeAnnotation.jsonType());
+                case UUID -> field.length(Uuids.BYTES).as(LogicalTypeAnnotation.uuidType());
                 case BOOLEAN, LONG, DOUBLE -> {
                 }
             }
@@ -562,8 +567,28 @@ public final class ParquetPartitionCodec implements ParquetFormat {
             return value == null ? null : value.toStringUsingUTF8();
         }
 
+        @Override
+        public long uuidHigh(final int column) {
+            return uuidHalf(column, 0);
+        }
+
+        @Override
+        public long uuidLow(final int column) {
+            return uuidHalf(column, Long.BYTES);
+        }
+
         private Binary binaryValue(final int column) {
             return hasValue(column) ? columns[column].getBinary() : null;
+        }
+
+        // Parquet stores a UUID's bytes in the order of its text, the high half first
+        private long uuidHalf(final int column, final int offset) {
+            final Binary value = binaryValue(column);
+            if (value == null) {
+                return Uuids.NULL_HALF;
+            }
+            final ByteBuffer bytes = value.toByteBuffer();
+            return bytes.order(ByteOrder.BIG_ENDIAN).getLong(bytes.position() + offset);
         }
 
         private static int[] jsonColumns(final List<ColumnDef> definitions, final int storedColumns) {
@@ -691,6 +716,9 @@ public final class ParquetPartitionCodec implements ParquetFormat {
         private final PartitionReader source;
         private final Map<String, Binary> symbols = new HashMap<>();
         private final String[] texts = new String[1];
+        private final byte[] uuid = new byte[Uuids.BYTES];
+        private final ByteBuffer uuidBytes = ByteBuffer.wrap(uuid);
+        private final long[] uuidHalves = new long[2];
         private final Vector[] utf8;
 
         private SourceRows(final TableDef def, final PartitionReader source) {
@@ -741,6 +769,15 @@ public final class ParquetPartitionCodec implements ParquetFormat {
                     column.write(binary, 0, defined);
                     yield binary.length() + Integer.BYTES;
                 }
+                case UUID -> {
+                    if (Uuids.isNull(uuidHalves[0], uuidHalves[1])) {
+                        column.writeNull(0, 0);
+                    } else {
+                        uuidBytes.putLong(0, uuidHalves[0]).putLong(Long.BYTES, uuidHalves[1]);
+                        column.write(Binary.fromReusedByteArray(uuid), 0, defined);
+                    }
+                    yield Uuids.BYTES;
+                }
             };
         }
 
@@ -755,6 +792,7 @@ public final class ParquetPartitionCodec implements ParquetFormat {
                     final Binary archived = actual.binaryValue(c);
                     yield expected == null ? archived == null : archived != null && expected.equals(archived);
                 }
+                case UUID -> uuidHalves[0] == actual.uuidHigh(c) && uuidHalves[1] == actual.uuidLow(c);
             };
         }
 
@@ -786,6 +824,7 @@ public final class ParquetPartitionCodec implements ParquetFormat {
                 case BOOLEAN -> source.booleans(c, row, 1, booleans);
                 case DOUBLE -> source.doubles(c, row, 1, doubles);
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> source.longs(c, row, 1, longs);
+                case UUID -> source.uuids(c, row, 1, uuidHalves);
                 case SYMBOL, VARCHAR, JSON -> {
                 }
             }

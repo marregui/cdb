@@ -379,7 +379,10 @@ final class SelectPlanner {
             final List<CdbType> types = new ArrayList<>();
             if (!c.star()) {
                 for (final Ast.Expr a : c.args()) {
-                    final Bound b = binder.bindValue(a);
+                    // the third argument is the default of lag and lead: a bare NULL there has the type of the first
+                    final Bound b = args.size() == 2
+                            ? Binder.typed(binder.bind(a), types.getFirst())
+                            : binder.bindValue(a);
                     args.add(b);
                     types.add(b.type());
                 }

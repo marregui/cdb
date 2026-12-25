@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.UUID;
 import java.util.function.LongUnaryOperator;
 import java.util.stream.Stream;
 
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.internal.exec.Executor;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.planner.Planner;
@@ -284,6 +286,7 @@ class ColumnShareTest {
                 case DOUBLE -> w.putDouble(c, (Double) values[c]);
                 case BOOLEAN -> w.putBoolean(c, (Boolean) values[c]);
                 case SYMBOL, VARCHAR, JSON -> w.putText(c, (String) values[c]);
+                case UUID -> UuidSamples.put(w, c, (UUID) values[c]);
             }
         }
         w.endRow();

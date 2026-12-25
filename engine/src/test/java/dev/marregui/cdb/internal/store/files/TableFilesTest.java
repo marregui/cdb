@@ -63,12 +63,23 @@ class TableFilesTest {
         assertThat(TableFiles.encodeMeta(TableFiles.decodeMeta(formatFour, "_meta"))).isEqualTo(formatFour);
     }
 
+    /// A UUID column needs its own format number, and leaves the lines of the other columns as they were.
+    @Test
+    void uuidFormatKeepsTheOtherLines() {
+        final String formatFour = "format=4\nname=t\npartitionBy=DAY\ntimestamp=0\nttl=0\ndedup=\n"
+                + "col=ts:TIMESTAMP\ncol=precise:TIMESTAMP_NS\n";
+        final String uuidColumn = "col=id:UUID";
+        assertCorrupt(formatFour + uuidColumn + '\n', uuidColumn);
+        final String formatFive = formatFour.replace("format=4", "format=5") + uuidColumn + '\n';
+        assertThat(TableFiles.encodeMeta(TableFiles.decodeMeta(formatFive, "_meta"))).isEqualTo(formatFive);
+    }
+
     /// A format newer than this build is refused, naming the formats it reads.
     @Test
     void unknownFormatIsRefused() {
-        assertThatThrownBy(() -> TableFiles.decodeMeta(FORMAT_ONE.replace("format=1", "format=5"), "_meta"))
+        assertThatThrownBy(() -> TableFiles.decodeMeta(FORMAT_ONE.replace("format=1", "format=6"), "_meta"))
                 .isInstanceOf(CdbException.class)
-                .hasMessage("refuse table of unknown format [file=_meta, format=5, supported=1..4]");
+                .hasMessage("refuse table of unknown format [file=_meta, format=6, supported=1..5]");
     }
 
     /// Damaged schema encoding and an invalid stored schema name the affected table and column.

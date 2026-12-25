@@ -3,7 +3,9 @@ package dev.marregui.cdb.internal.store;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.store.partition.PartitionReader;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.TableDef;
@@ -88,6 +90,14 @@ public final class StoreRows {
                 partition.booleans(c, 0L, n, booleans);
                 for (int r = 0; r < n; r++) {
                     out[r] = Boolean.toString(booleans[r]);
+                }
+            }
+            case UUID -> {
+                final long[] halves = new long[2 * n];
+                partition.uuids(c, 0L, n, halves);
+                for (int r = 0; r < n; r++) {
+                    out[r] = Uuids.isNull(halves[2 * r], halves[2 * r + 1]) ? "null"
+                            : new UUID(halves[2 * r], halves[2 * r + 1]).toString();
                 }
             }
             case SYMBOL, VARCHAR, JSON -> {

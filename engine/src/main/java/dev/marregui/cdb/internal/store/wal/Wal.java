@@ -739,6 +739,11 @@ public final class Wal {
                         frame.putLong(rows.getLong(c, r));
                     }
                 }
+                case UUID -> {
+                    for (int r = 0; r < n; r++) {
+                        frame.putLong(rows.uuidHigh(c, r)).putLong(rows.uuidLow(c, r));
+                    }
+                }
                 case DOUBLE -> {
                     for (int r = 0; r < n; r++) {
                         frame.putLong(Double.doubleToRawLongBits(rows.getDouble(c, r)));
@@ -824,6 +829,12 @@ public final class Wal {
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> {
                     for (int r = 0; r < size; r++) {
                         rows.setLong(c, r, body.getLong());
+                    }
+                }
+                case UUID -> {
+                    for (int r = 0; r < size; r++) {
+                        final long high = body.getLong();
+                        rows.setUuid(c, r, high, body.getLong());
                     }
                 }
                 case DOUBLE -> {

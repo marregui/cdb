@@ -4,6 +4,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -11,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.internal.exec.pool.QueryContext;
 import dev.marregui.cdb.internal.exec.pool.QueryPool;
 import dev.marregui.cdb.internal.plan.Plan;
@@ -48,6 +50,8 @@ class ParallelEquivalenceTest {
     private static TwoSeedRandom random;
     // per table: its days
     private static long[] spans;
+    // the values of the u columns; the first ones are the keys of dim, whose u is one row's alone
+    private static UUID[] pool;
 
     @BeforeAll
     static void writeTables() {
@@ -58,6 +62,12 @@ class ParallelEquivalenceTest {
         }
         store = Store.open(root);
         spans = new long[TABLES.length];
+        pool = new UUID[2 * DIM_KEYS];
+        for (int i = 0; i < pool.length; i++) {
+            pool[i] = i < UuidSamples.SORTED.size()
+                    ? UuidSamples.SORTED.get(i)
+                    : new UUID(random.nextLong(), random.nextLong());
+        }
         for (int i = 0; i < TABLES.length; i++) {
             // the first table spans several frames, the others any size down to empty
             final int rows = switch (i) {
@@ -156,14 +166,15 @@ class ParallelEquivalenceTest {
             case GROUP_BY -> groupBy(table, t);
             case SAMPLE_BY -> sampleBy(table, t);
             case LATEST_ON -> "SELECT * FROM " + table + where(t) + " LATEST ON ts PARTITION BY "
-                    + pick("sym", "s", "sym, flag", "n", "flag");
-            case DISTINCT -> "SELECT DISTINCT " + pick("sym", "sym, flag", "s", "n", "flag, sym, n") + " FROM " + table
-                    + where(t);
+                    + pick("sym", "s", "sym, flag", "n", "flag", "u");
+            case DISTINCT -> "SELECT DISTINCT " + pick("sym", "sym, flag", "s", "n", "flag, sym, n", "u", "u, flag")
+                    + " FROM " + table + where(t);
             case SORT -> "SELECT * FROM " + table + where(t) + " ORDER BY "
-                    + pick("n DESC, ts", "s, ts DESC", "sym, n", "d", "at DESC", "p, sym") + limit(true);
+                    + pick("n DESC, ts", "s, ts DESC", "sym, n", "d", "at DESC", "p, sym", "u, ts", "u DESC, n")
+                    + limit(true);
             case LIMIT -> "SELECT * FROM " + table + where(t) + limit(false);
             case SET_OP -> {
-                final String columns = pick("sym, flag", "sym", "s", "n");
+                final String columns = pick("sym, flag", "sym", "s", "n", "u");
                 final int other = random.nextInt(TABLES.length);
                 yield "SELECT " + columns + " FROM " + table + where(t) + ' '
                         + pick("UNION", "UNION ALL", "EXCEPT", "INTERSECT") + " SELECT " + columns + " FROM "
@@ -173,19 +184,21 @@ class ParallelEquivalenceTest {
                     ? "SELECT * FROM t2 CROSS JOIN dim"
                     : "SELECT " + table + ".ts, " + table + ".sym, " + table + ".n, " + table + ".p, dim.label, dim.w"
                             + " FROM " + table + ' ' + pick("JOIN", "LEFT JOIN") + " dim ON " + table
-                            + ".sym = dim.sym";
+                            + pick(".sym = dim.sym", ".u = dim.u");
             case WINDOW -> "SELECT ts, sym, n, " + pick(
                     "row_number() OVER (PARTITION BY sym ORDER BY ts DESC) rn",
                     "sum(n) OVER (PARTITION BY sym) lsum_w",
                     "avg(p) OVER (PARTITION BY flag ORDER BY ts) avg_w",
                     "lag(n) OVER (PARTITION BY s ORDER BY ts) lag_n",
+                    "lag(u) OVER (PARTITION BY u ORDER BY ts) lag_u",
+                    "first_value(u) OVER (PARTITION BY sym ORDER BY ts) first_u",
                     "count() OVER (PARTITION BY sym) cw") + " FROM " + table + where(t);
         };
     }
 
     private static String groupBy(final String table, final int t) {
         final List<String> keys = new ArrayList<>();
-        for (final String key : new String[] {"sym", "flag", "s", "n % 7 k7"}) {
+        for (final String key : new String[] {"sym", "flag", "s", "n % 7 k7", "u"}) {
             if (random.percent(30)) {
                 keys.add(key);
             }
@@ -197,11 +210,13 @@ class ParallelEquivalenceTest {
                     "avg(n) avg_n", "avg(p) avg_p", "min(d) min_d", "max(p) max_p", "min(ts) min_ts",
                     "max(at) max_at", "first(n) first_n", "last(s) last_s", "first(sym) first_sym", "last(d) last_d",
                     "count_distinct(s) cd_s", "count_distinct(n) cd_n", "approx_percentile(p, 0.9) ap_p",
+                    "count(u) cu", "count_distinct(u) cd_u", "min(u) min_u", "max(u) max_u", "first(u) first_u",
+                    "last(u) last_u",
                     "percentile_disc(n, 0.5) pd_n", "percentile_cont(p, 0.5) pc_p") + i);
         }
         final StringBuilder sql = new StringBuilder("SELECT ").append(String.join(", ", select));
         if (random.percent(20)) {
-            sql.append(" FROM (SELECT ts, sym, n, d * 2 d, p + 1 p, flag, s, at FROM ").append(table)
+            sql.append(" FROM (SELECT ts, sym, n, d * 2 d, p + 1 p, flag, s, at, u FROM ").append(table)
                     .append(where(t)).append(')');
         } else {
             sql.append(" FROM ").append(table).append(where(t));
@@ -217,7 +232,7 @@ class ParallelEquivalenceTest {
     }
 
     private static String sampleBy(final String table, final int t) {
-        final String keys = random.percent(30) ? "sym, " : "";
+        final String keys = random.percent(30) ? pick("sym, ", "u, ") : "";
         return "SELECT ts, " + keys + "count() c, avg(p) avg_p, max(d) max_d, first(n) first_n, last(s) last_s,"
                 + " sum(p) sum_p, min(at) min_at FROM " + table + where(t) + " SAMPLE BY "
                 + pick("15m", "1h", "6h", "1d");
@@ -225,7 +240,7 @@ class ParallelEquivalenceTest {
 
     // a WHERE clause of table t, or none
     private static String where(final int t) {
-        return switch (random.nextInt(7)) {
+        return switch (random.nextInt(9)) {
             case 0 -> " WHERE n > " + random.between(-1_000, 1_000);
             case 1 -> " WHERE sym = 's" + random.nextInt(DIM_KEYS) + '\'';
             case 2 -> {
@@ -236,6 +251,8 @@ class ParallelEquivalenceTest {
             }
             case 3 -> " WHERE d > 0 OR flag";
             case 4 -> " WHERE s IS NOT NULL AND p < 500";
+            case 5 -> " WHERE u = '" + pool[random.nextInt(pool.length)] + '\'';
+            case 6 -> " WHERE u >= '" + pool[random.nextInt(pool.length)] + '\'';
             default -> "";
         };
     }
@@ -262,7 +279,7 @@ class ParallelEquivalenceTest {
                 .toString();
     }
 
-    // ts, sym, n, d, p, flag, s, at: rows spread evenly over the days, one in eight on the previous row's timestamp
+    // ts, sym, n, d, p, flag, s, at, u: rows spread evenly over the days, one in eight on the previous row's timestamp
     private static void write(final String table, final int rows, final int days) {
         store.create(new TableDef(table, List.of(
                 new ColumnDef("ts", CdbType.TIMESTAMP),
@@ -272,7 +289,8 @@ class ParallelEquivalenceTest {
                 new ColumnDef("p", CdbType.DOUBLE),
                 new ColumnDef("flag", CdbType.BOOLEAN),
                 new ColumnDef("s", CdbType.VARCHAR),
-                new ColumnDef("at", CdbType.TIMESTAMP)), 0, PartitionBy.DAY, List.of(), 0L), false);
+                new ColumnDef("at", CdbType.TIMESTAMP),
+                new ColumnDef("u", CdbType.UUID)), 0, PartitionBy.DAY, List.of(), 0L), false);
         final int symbols = random.between(1, DIM_KEYS);
         final int texts = random.between(1, 500);
         final int nullPercent = random.nextInt(30);
@@ -302,6 +320,9 @@ class ParallelEquivalenceTest {
                 if (!random.percent(nullPercent)) {
                     writer.putLong(7, START_MICROS + (long) (random.nextDouble() * spanMicros));
                 }
+                if (!random.percent(nullPercent)) {
+                    UuidSamples.put(writer, 8, pool[random.nextInt(pool.length)]);
+                }
                 writer.endRow();
             }
             writer.commit();
@@ -315,13 +336,15 @@ class ParallelEquivalenceTest {
                 new ColumnDef("ts", CdbType.TIMESTAMP),
                 new ColumnDef("sym", CdbType.SYMBOL),
                 new ColumnDef("label", CdbType.VARCHAR),
-                new ColumnDef("w", CdbType.DOUBLE)), 0, PartitionBy.NONE, List.of(), 0L), false);
+                new ColumnDef("w", CdbType.DOUBLE),
+                new ColumnDef("u", CdbType.UUID)), 0, PartitionBy.NONE, List.of(), 0L), false);
         try (final TableWriter writer = store.writer("dim", WAIT_MILLIS)) {
             for (int k = 0; k < DIM_KEYS; k++) {
                 writer.newRow(START_MICROS + k);
                 writer.putText(1, "s" + k);
                 writer.putText(2, "label" + k);
                 writer.putDouble(3, k / 4.0);
+                UuidSamples.put(writer, 4, pool[k]);
                 writer.endRow();
             }
             writer.commit();

@@ -36,7 +36,8 @@ class FunctionsCannotFailTest {
             "json_object absent on null", "json_member", "split_part",
             "json_contains", "json_remove", "json_scalar",
             "json_set", "json_project", "->", "->>",
-            "datediff", "timestamp_floor", "date_trunc", "rnd_symbol", "rnd_double", "timestamp_sequence");
+            "datediff", "timestamp_floor", "date_trunc", "rnd_symbol", "rnd_double", "rnd_uuid4",
+            "timestamp_sequence");
 
     private static final Path SOURCE = Path.of("src/main/java/dev/marregui/cdb/internal/expr/Functions.java");
     private static final Pattern CASE = Pattern.compile("case\\s+(\"[^\"]+\"(?:,\\s+\"[^\"]+\")*)\\s+->");

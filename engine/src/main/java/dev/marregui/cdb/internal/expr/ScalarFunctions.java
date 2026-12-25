@@ -16,6 +16,7 @@ import static dev.marregui.cdb.CdbType.JSON;
 import static dev.marregui.cdb.CdbType.LONG;
 import static dev.marregui.cdb.CdbType.SYMBOL;
 import static dev.marregui.cdb.CdbType.TIMESTAMP;
+import static dev.marregui.cdb.CdbType.UUID;
 import static dev.marregui.cdb.CdbType.VARCHAR;
 import static java.util.Map.entry;
 
@@ -105,6 +106,8 @@ public final class ScalarFunctions {
                     (call, _) -> GeneratorFns.rndSymbol(call.args(), call.type()), false, false)),
             entry("rnd_double", new Definition(0, 0, (_, _) -> DOUBLE,
                     (call, _) -> GeneratorFns.rndDouble(call.type()), false, false)),
+            entry("rnd_uuid4", new Definition(0, 0, (_, _) -> UUID,
+                    (call, _) -> GeneratorFns.rndUuid4(call.type()), false, false)),
             entry("timestamp_sequence", new Definition(2, 2, ScalarFunctions::timestampSequence,
                     (call, now) -> GeneratorFns.timestampSequence(call.args(), call.type(), now), false, false))
     );

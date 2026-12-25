@@ -3,6 +3,7 @@ package dev.marregui.cdb.internal.exec;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.UUID;
 import java.util.function.IntFunction;
 
 import dev.marregui.cdb.CdbException;
@@ -160,6 +161,8 @@ final class WindowCursor implements Cursor {
                     && arg.type() == CdbType.TIMESTAMP ? Timestamps.nanosSaturated(n.longValue()) : n.longValue());
             case Boolean b when type == CdbType.BOOLEAN -> v.setBoolean(0, b);
             case String s when type.isText() -> v.setText(0, s);
+            case UUID u when type == CdbType.UUID ->
+                    v.setUuid(0, u.getMostSignificantBits(), u.getLeastSignificantBits());
             default -> throw new CdbException("cannot use this window default [value=" + value + ", type=" + type
                     + ']', -1);
         }

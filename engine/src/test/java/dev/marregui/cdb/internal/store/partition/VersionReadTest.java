@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -17,6 +18,8 @@ import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.UuidSamples;
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
@@ -35,12 +38,13 @@ class VersionReadTest {
     static final int B = 3;
     static final int S = 4;
     static final int V = 5;
+    static final int U = 6;
     /// A LONG column with no file in the version, added after it was written.
-    static final int LATE = 6;
+    static final int LATE = 7;
     /// A column past the version's definition.
-    static final int BEYOND = 7;
+    static final int BEYOND = 8;
     static final CdbType[] TYPES = {CdbType.TIMESTAMP, CdbType.LONG, CdbType.DOUBLE, CdbType.BOOLEAN, CdbType.SYMBOL,
-            CdbType.VARCHAR, CdbType.LONG};
+            CdbType.VARCHAR, CdbType.UUID, CdbType.LONG};
     static final TableDef DEF = new TableDef("t", List.of(
             new ColumnDef("ts", CdbType.TIMESTAMP),
             new ColumnDef("l", CdbType.LONG),
@@ -48,6 +52,7 @@ class VersionReadTest {
             new ColumnDef("b", CdbType.BOOLEAN),
             new ColumnDef("s", CdbType.SYMBOL),
             new ColumnDef("v", CdbType.VARCHAR),
+            new ColumnDef("u", CdbType.UUID),
             new ColumnDef("late", CdbType.LONG)), TS, PartitionBy.DAY, List.of(), 0L);
     private static final String[] WORDS = {"ok", "warning", "", "ñandú", "日本語", "😀 emoji", "€", "a longer value"};
     private static final int ROWS = 5_000;
@@ -172,6 +177,12 @@ class VersionReadTest {
                     version.booleans(c, row, 1, one);
                     assertThat(dst.getBoolean(at + k)).as("column %d row %d", c, row).isEqualTo(one[0]);
                 }
+                case UUID -> {
+                    final long[] one = new long[2];
+                    version.uuids(c, row, 1, one);
+                    assertThat(dst.uuidHigh(at + k)).as("column %d row %d", c, row).isEqualTo(one[0]);
+                    assertThat(dst.uuidLow(at + k)).as("column %d row %d", c, row).isEqualTo(one[1]);
+                }
                 case SYMBOL, VARCHAR, JSON -> {
                     final String[] one = new String[1];
                     version.texts(c, row, 1, one);
@@ -197,12 +208,15 @@ class VersionReadTest {
         final ByteBuffer s = le(rows * Integer.BYTES);
         final ByteBuffer vi = le(rows * Long.BYTES);
         final ByteArrayOutputStream vd = new ByteArrayOutputStream();
+        final ByteBuffer u = le(rows * Uuids.BYTES);
         for (int r = 0; r < rows; r++) {
             ts.putLong(1_000_000L * r);
             l.putLong(random.nextInt(10) == 0 ? Long.MIN_VALUE : random.nextLong());
             d.putDouble(random.nextInt(10) == 0 ? Double.NaN : random.nextGaussian() * 1e6);
             b[r] = (byte) (random.nextBoolean() ? 1 : 0);
             s.putInt(random.nextInt(10) == 0 ? -1 : symbols.get(S).intern(WORDS[random.nextInt(WORDS.length)]));
+            final UUID uuid = UuidSamples.next(random);
+            u.putLong(uuid.getMostSignificantBits()).putLong(uuid.getLeastSignificantBits());
             if (random.nextInt(10) == 0) {
                 vi.putLong(~(long) vd.size());
             } else {
@@ -217,6 +231,7 @@ class VersionReadTest {
         Files.write(folder.resolve("s.d"), s.array());
         Files.write(folder.resolve("v.i"), vi.array());
         Files.write(folder.resolve("v.d"), vd.toByteArray());
+        Files.write(folder.resolve("u.d"), u.array());
     }
 
     private static ByteBuffer le(final int bytes) {

@@ -5,8 +5,10 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.UUID;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.UuidSamples;
 
 /// Test helper: small random tables of one shape, and the statements that write them into cdb and into the reference
 /// engine. `r` is partitioned by day and `q` by hour, `n` has no designated timestamp and a NULL here and there in
@@ -20,7 +22,8 @@ record SqlTables(long baseMicros, List<Table> tables) {
             new Column("l", CdbType.LONG),
             new Column("d", CdbType.DOUBLE),
             new Column("b", CdbType.BOOLEAN),
-            new Column("j", CdbType.JSON));
+            new Column("j", CdbType.JSON),
+            new Column("u", CdbType.UUID));
     static final int TS = 0;
     static final int LONG_BOUND = 1_000_000;
     // every DOUBLE is a multiple of an eighth
@@ -30,6 +33,10 @@ record SqlTables(long baseMicros, List<Table> tables) {
     static final long HOUR_MICROS = 60 * MINUTE_MICROS;
     static final long DAY_MICROS = 24 * HOUR_MICROS;
     static final int DAYS = 4;
+    // few enough that rows share them, one of them NULL's own pattern
+    private static final List<UUID> UUIDS = List.of(UuidSamples.NULL, UuidSamples.NIL, UuidSamples.MAX,
+            new UUID(1L, Long.MIN_VALUE), new UUID(1L, Long.MAX_VALUE), new UUID(Long.MIN_VALUE, 1L),
+            new UUID(0x4F5A_0B1C_2D3E_4F60L, 0x9A7B_8C9D_0E1F_2A3BL));
     private static final int BATCH_ROWS = 100;
     // an ordinary week, the days around 1970 where microseconds change sign, and a leap day
     private static final List<String> BASES =
@@ -42,6 +49,11 @@ record SqlTables(long baseMicros, List<Table> tables) {
 
     static String instant(final long micros) {
         return quoted(Instant.EPOCH.plus(micros, ChronoUnit.MICROS).toString());
+    }
+
+    /// The text of a UUID the rows of the tables hold, or of NULL's own pattern.
+    static String uuid(final TwoSeedRandom random) {
+        return UUIDS.get(random.nextInt(UUIDS.size())).toString();
     }
 
     static long micros(final String instant) {
@@ -114,6 +126,7 @@ record SqlTables(long baseMicros, List<Table> tables) {
             row.add(random.percent(15) ? null : random.between(-20, 40) / 8.0);
             row.add(random.percent(10) ? null : random.nextBoolean());
             row.add(random.percent(10) ? null : document(random));
+            row.add(random.percent(10) ? null : uuid(random));
             rows.add(row);
         }
         return new Table(name, partitionBy, rows);
@@ -145,7 +158,7 @@ record SqlTables(long baseMicros, List<Table> tables) {
         List<String> referenceStatements() {
             final List<String> statements = new ArrayList<>();
             statements.add("CREATE TABLE " + name + " (rn BIGINT, ts BIGINT, s VARCHAR, v VARCHAR, l BIGINT, d DOUBLE,"
-                    + " b BOOLEAN, j JSON)");
+                    + " b BOOLEAN, j JSON, u UUID)");
             addInserts(statements, stored(), true);
             return statements;
         }
@@ -162,6 +175,9 @@ record SqlTables(long baseMicros, List<Table> tables) {
                 case BOOLEAN -> value == null && reference ? "false" : String.valueOf(value);
                 case TIMESTAMP -> value == null || reference ? String.valueOf(value) : instant((Long) value);
                 case SYMBOL, VARCHAR, JSON -> value == null ? "NULL" : quoted((String) value);
+                // "`80000000-0000-0000-8000-000000000000` is `NULL`"
+                case UUID -> value == null || reference && value.equals(UuidSamples.NULL.toString()) ? "NULL"
+                        : quoted((String) value);
                 case LONG, DOUBLE, TIMESTAMP_NS -> String.valueOf(value);
             };
         }

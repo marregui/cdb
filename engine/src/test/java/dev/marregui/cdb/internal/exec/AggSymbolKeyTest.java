@@ -19,6 +19,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.internal.exec.pool.QueryContext;
 import dev.marregui.cdb.internal.exec.pool.QueryPool;
 import dev.marregui.cdb.internal.plan.Plan;
@@ -278,6 +279,7 @@ class AggSymbolKeyTest {
                             case DOUBLE -> Double.doubleToRawLongBits(v.getDouble(r));
                             case BOOLEAN -> v.getBoolean(r);
                             case SYMBOL, VARCHAR, JSON -> v.textAt(r);
+                            case UUID -> UuidSamples.at(v, r);
                         });
                     }
                     out.add(row);

@@ -1,6 +1,7 @@
 package dev.marregui.cdb.internal.store.partition;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.store.wal.RowBlock;
 
 /** Orders a partition's rows for a commit, and drops the rows a later one replaces. */
@@ -161,6 +162,7 @@ public final class Dedup {
         for (final int c : keyColumns) {
             final long v = switch (block.types[c]) {
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> block.getLong(c, row);
+                case UUID -> Uuids.hash(block.uuidHigh(c, row), block.uuidLow(c, row));
                 case DOUBLE -> Double.doubleToLongBits(block.getDouble(c, row));
                 case BOOLEAN -> block.getBoolean(c, row) ? 1L : 0L;
                 case SYMBOL, VARCHAR, JSON -> block.textHash(c, row);
@@ -175,6 +177,8 @@ public final class Dedup {
             final CdbType type = block.types[c];
             final boolean same = switch (type) {
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> block.getLong(c, a) == block.getLong(c, b);
+                case UUID -> block.uuidHigh(c, a) == block.uuidHigh(c, b)
+                        && block.uuidLow(c, a) == block.uuidLow(c, b);
                 case DOUBLE -> Double.doubleToLongBits(block.getDouble(c, a))
                         == Double.doubleToLongBits(block.getDouble(c, b));
                 case BOOLEAN -> block.getBoolean(c, a) == block.getBoolean(c, b);

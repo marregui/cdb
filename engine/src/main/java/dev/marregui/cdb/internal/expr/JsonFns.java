@@ -5,6 +5,7 @@ import java.util.List;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.json.Json;
 import dev.marregui.cdb.internal.json.JsonContainment;
 import dev.marregui.cdb.internal.json.JsonEdit;
@@ -278,6 +279,10 @@ final class JsonFns {
                 text.of(in, i);
                 value.read(json, text.bytes, text.from, text.to);
             }
+            case UUID -> {
+                final byte[] utf8 = Uuids.text(in.uuidHigh(i), in.uuidLow(i)).getBytes(StandardCharsets.UTF_8);
+                value.setText(utf8, 0, utf8.length);
+            }
             case TIMESTAMP, TIMESTAMP_NS -> throw new CdbException(
                     "cannot compare a timestamp with JSON [type=" + in.type + ']', -1);
         }
@@ -411,7 +416,7 @@ final class JsonFns {
         }
         switch (input.type) {
             case VARCHAR, SYMBOL -> Json.appendQuoted(document, input.textAt(row));
-            case TIMESTAMP, TIMESTAMP_NS -> {
+            case TIMESTAMP, TIMESTAMP_NS, UUID -> {
                 document.append('"');
                 Cast.appendText(document, input, row);
                 document.append('"');

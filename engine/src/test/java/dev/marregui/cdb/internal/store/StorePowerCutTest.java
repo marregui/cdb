@@ -25,6 +25,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.partition.Retention;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
@@ -57,7 +58,8 @@ class StorePowerCutTest {
     private static final TableDef E = new TableDef("e", List.of(
             new ColumnDef("l", CdbType.LONG),
             new ColumnDef("v", CdbType.VARCHAR),
-            new ColumnDef("s", CdbType.SYMBOL)), -1, PartitionBy.NONE, List.of(), 0L);
+            new ColumnDef("s", CdbType.SYMBOL),
+            new ColumnDef("u", CdbType.UUID)), -1, PartitionBy.NONE, List.of(), 0L);
     private static final String[] KEYS = {"a", "b", "c", null};
     private static final TableDef M = new TableDef("m", List.of(
             new ColumnDef("k", CdbType.SYMBOL),
@@ -66,7 +68,8 @@ class StorePowerCutTest {
             new ColumnDef("b", CdbType.BOOLEAN),
             new ColumnDef("v", CdbType.VARCHAR),
             new ColumnDef("at", CdbType.TIMESTAMP),
-            new ColumnDef("ts", CdbType.TIMESTAMP)), 6, PartitionBy.DAY, List.of("ts", "k"), 0L);
+            new ColumnDef("ts", CdbType.TIMESTAMP),
+            new ColumnDef("u", CdbType.UUID)), 6, PartitionBy.DAY, List.of("ts", "k"), 0L);
     private static final long SECOND = 1_000_000L;
     private static final long SEED = Long.getLong("cdb.powercut.seed", System.nanoTime());
     // the full run: adversarial images and recovery cuts at every third point, three mixes per cut, and the check of
@@ -487,6 +490,7 @@ class StorePowerCutTest {
         if (random.nextInt(8) != 0) {
             m.putLong(5, DAY1 + random.nextLong(4L * Retention.DAY_MICROS));
         }
+        UuidSamples.put(m, 7, UuidSamples.next(random));
         m.endRow();
     }
 
@@ -498,6 +502,7 @@ class StorePowerCutTest {
         }
         e.putText(1, random.nextInt(8) == 0 ? null : "e" + random.nextInt(1_000));
         e.putText(2, KEYS[random.nextInt(KEYS.length)]);
+        UuidSamples.put(e, 3, UuidSamples.next(random));
         e.endRow();
     }
 

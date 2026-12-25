@@ -422,6 +422,7 @@ final class ScanCursor implements Cursor {
                     p.refineLong(column, from, n, sel, count, term.op(), term.longValue());
             case DOUBLE -> p.refineDouble(column, from, n, sel, count, term.op(), term.doubleValue());
             case SYMBOL, VARCHAR, JSON -> p.refineText(column, from, n, sel, count, term.op(), term.textValue());
+            case UUID -> p.refineUuid(column, from, n, sel, count, term.longValue(), term.lowValue());
             case BOOLEAN -> PartitionReader.keepAll(sel, n, count);
         };
     }

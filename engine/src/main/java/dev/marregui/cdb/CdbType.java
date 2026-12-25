@@ -2,8 +2,9 @@ package dev.marregui.cdb;
 
 /**
  * The column and value types cdb stores and computes. NULL uses a sentinel per type: {@link Long#MIN_VALUE}
- * for LONG and both timestamp types, NaN for DOUBLE, a null reference for SYMBOL, VARCHAR and JSON; BOOLEAN has no
- * NULL (false). TIMESTAMP counts microseconds since the epoch, UTC. TIMESTAMP_NS counts nanoseconds.
+ * for LONG and both timestamp types, and in both halves of a UUID ({@link Uuids}), NaN for DOUBLE, a null reference
+ * for SYMBOL, VARCHAR and JSON; BOOLEAN has no NULL (false). TIMESTAMP counts microseconds since the epoch, UTC.
+ * TIMESTAMP_NS counts nanoseconds.
  * INT columns of a {@code CREATE TABLE} are stored as LONG.
  * JSON is a VARCHAR whose every value is one JSON text (RFC 8259), checked when it is written; it is stored,
  * compared and hashed as its text.
@@ -16,7 +17,8 @@ public enum CdbType {
     SYMBOL,
     VARCHAR,
     JSON,
-    TIMESTAMP_NS;
+    TIMESTAMP_NS,
+    UUID;
 
     /** The type's name in {@code /exec} JSON and in {@code table_columns()}. */
     public String sqlName() {

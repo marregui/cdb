@@ -1245,6 +1245,16 @@ public final class CdbServer implements AutoCloseable {
         public String getText(final int row, final int column) {
             return result.getText(row, column);
         }
+
+        @Override
+        public long getUuidHigh(final int row, final int column) {
+            return result.getUuidHigh(row, column);
+        }
+
+        @Override
+        public long getUuidLow(final int row, final int column) {
+            return result.getUuidLow(row, column);
+        }
     }
 
     /**

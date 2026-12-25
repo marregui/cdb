@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.internal.exec.pool.QueryContext;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.vector.Page;
@@ -324,6 +325,7 @@ class SampleBySymbolCacheTest {
                     case DOUBLE -> Double.doubleToRawLongBits(out.getDouble(0));
                     case BOOLEAN -> out.getBoolean(0);
                     case SYMBOL, VARCHAR, JSON -> String.valueOf(out.textAt(0));
+                    case UUID -> UuidSamples.at(out, 0);
                 });
             }
             cells.add(row);

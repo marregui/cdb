@@ -61,7 +61,9 @@ final class IlpAppender implements CdbAppender {
     private int fields;
     private String[] names = new String[INITIAL_FIELDS];
     private CdbType[] types = new CdbType[INITIAL_FIELDS];
+    // the high half of a UUID field, its low half in lows
     private long[] longs = new long[INITIAL_FIELDS];
+    private long[] lows = new long[INITIAL_FIELDS];
     private double[] doubles = new double[INITIAL_FIELDS];
     private String[] texts = new String[INITIAL_FIELDS];
     private boolean closed;
@@ -138,6 +140,14 @@ final class IlpAppender implements CdbAppender {
     public CdbAppender timestampNanosColumn(final String column, final long nanos) {
         add(column, CdbType.TIMESTAMP_NS);
         longs[fields - 1] = nanos;
+        return this;
+    }
+
+    @Override
+    public CdbAppender uuidColumn(final String column, final long high, final long low) {
+        add(column, CdbType.UUID);
+        longs[fields - 1] = high;
+        lows[fields - 1] = low;
         return this;
     }
 
@@ -222,6 +232,13 @@ final class IlpAppender implements CdbAppender {
             }
             switch (writer.def().columns().get(c).type()) {
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> writer.putLong(c, longs[f]);
+                case UUID -> {
+                    if (types[f] == CdbType.UUID) {
+                        writer.putUuid(c, longs[f], lows[f]);
+                    } else {
+                        writer.putText(c, texts[f]);
+                    }
+                }
                 case DOUBLE -> writer.putDouble(c, types[f] == CdbType.DOUBLE ? doubles[f] : (double) longs[f]);
                 case BOOLEAN -> writer.putBoolean(c, longs[f] != 0L);
                 case SYMBOL, VARCHAR, JSON -> writer.putText(c, texts[f]);
@@ -229,6 +246,7 @@ final class IlpAppender implements CdbAppender {
         }
         writer.endRow();
     }
+
 
     @Override
     public void flush() {
@@ -359,6 +377,7 @@ final class IlpAppender implements CdbAppender {
             names = Arrays.copyOf(names, grown);
             types = Arrays.copyOf(types, grown);
             longs = Arrays.copyOf(longs, grown);
+            lows = Arrays.copyOf(lows, grown);
             doubles = Arrays.copyOf(doubles, grown);
             texts = Arrays.copyOf(texts, grown);
         }
@@ -496,7 +515,8 @@ final class IlpAppender implements CdbAppender {
                         || kind == IngestKind.JSON && column == CdbType.TIMESTAMP_NS && field == CdbType.VARCHAR)
                 || column == CdbType.VARCHAR && field == CdbType.SYMBOL
                 || column == CdbType.SYMBOL && field == CdbType.VARCHAR
-                || column == CdbType.JSON && (field == CdbType.VARCHAR || field == CdbType.SYMBOL);
+                || (column == CdbType.JSON || column == CdbType.UUID)
+                        && (field == CdbType.VARCHAR || field == CdbType.SYMBOL);
         if (!fits) {
             throw new CdbException("refuse field of another type than its column [table=" + writer.def().name()
                     + ", column=" + names[f] + ", columnType=" + column + ", fieldType=" + field + ']', -1);

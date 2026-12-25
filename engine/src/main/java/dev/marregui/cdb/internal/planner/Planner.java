@@ -13,6 +13,7 @@ import java.util.function.Function;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.catalog.Catalog;
 import dev.marregui.cdb.internal.expr.Signatures;
 import dev.marregui.cdb.internal.plan.Bound;
@@ -706,10 +707,8 @@ public final class Planner {
             }
             final CdbType to = def.columns().get(c).type();
             final Bound bound = binder.bind(a.value());
-            // a text assigned to a JSON column is checked by the writer, on the rows the condition hits only: a cast
-            // here would check every row the rewrite reads
-            final boolean checkedByWriter = to == CdbType.JSON && bound.type() != null && bound.type().isText();
-            final Bound value = checkedByWriter ? bound : Binder.cast(bound, to, update.pos());
+            // a cast here would check every row the rewrite reads, the writer only those the condition hits
+            final Bound value = checkedByWriter(bound, to) ? bound : stored(bound, a.column(), to, update.pos());
             if (implicitCast(bound, value) && !castable(bound.type(), to)) {
                 throw new CdbException("cannot assign value of other type [column=" + a.column() + ", type="
                         + bound.type() + ", target=" + to + ']', update.pos());
@@ -827,9 +826,8 @@ public final class Planner {
             final ColumnDef column = def.columns().get(columns[i]);
             final CdbType to = column.type();
             final CdbType from = values.get(i).type();
-            // a text inserted into a JSON column is checked once, by the writer, which names the table and column
-            final Bound value = to == CdbType.JSON && from != null && from.isText() ? values.get(i)
-                    : Binder.cast(values.get(i), to, pos);
+            final boolean checkedByWriter = checkedByWriter(values.get(i), to);
+            final Bound value = checkedByWriter ? values.get(i) : stored(values.get(i), column.name(), to, pos);
             if (implicitCast(values.get(i), value) && !insertable(values.get(i).type(), to)) {
                 throw new CdbException("cannot insert value of other type [column=" + column.name() + ", type="
                         + values.get(i).type() + ", target=" + to + ']', pos);
@@ -839,9 +837,31 @@ public final class Planner {
                 throw new CdbException("cannot insert NULL designated timestamp [column=" + column.name() + ']', pos);
             }
             cast.add(value);
-            fields.add(new Field(column.name(), to));
+            // a projection keeps text as text: a UUID column's is read by the writer
+            fields.add(new Field(column.name(), checkedByWriter && to == CdbType.UUID ? from : to));
         }
         return new Plan.Project(input, List.copyOf(cast), List.copyOf(fields));
+    }
+
+    /**
+     * Whether {@code value} is a text the writer of a {@code to} column checks, once, naming the table and the column:
+     * any for a JSON column, one that is no constant for a UUID column.
+     */
+    private static boolean checkedByWriter(final Bound value, final CdbType to) {
+        if (value.type() == null || !value.type().isText()) {
+            return false;
+        }
+        return to == CdbType.JSON || to == CdbType.UUID && value.type() != CdbType.JSON
+                && !(value instanceof Bound.Constant);
+    }
+
+    /** {@code value} as a value of {@code column}; a text constant that is no UUID is refused by a UUID column. */
+    private static Bound stored(final Bound value, final String column, final CdbType to, final int pos) {
+        if (to == CdbType.UUID && value instanceof Bound.Constant(final String text, final CdbType _)
+                && !Uuids.isText(text)) {
+            throw new CdbException("cannot read text as UUID [column=" + column + ", text=" + text + ']', pos);
+        }
+        return Binder.cast(value, to, pos);
     }
 
     /**

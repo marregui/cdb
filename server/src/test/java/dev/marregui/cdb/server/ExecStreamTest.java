@@ -248,6 +248,16 @@ class ExecStreamTest {
         }
 
         @Override
+        public long getUuidHigh(final int row, final int column) {
+            return rows.getUuidHigh(row, column);
+        }
+
+        @Override
+        public long getUuidLow(final int row, final int column) {
+            return rows.getUuidLow(row, column);
+        }
+
+        @Override
         public long updateCount() {
             return rows.updateCount();
         }

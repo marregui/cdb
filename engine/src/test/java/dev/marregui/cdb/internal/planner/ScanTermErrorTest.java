@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.internal.catalog.Catalog;
 import dev.marregui.cdb.internal.exec.Executor;
 import dev.marregui.cdb.internal.plan.Plan;
@@ -122,6 +123,7 @@ class ScanTermErrorTest {
                             case DOUBLE -> v.getDouble(r);
                             case BOOLEAN -> v.getBoolean(r);
                             case SYMBOL, VARCHAR, JSON -> String.valueOf(v.textAt(r));
+                            case UUID -> UuidSamples.at(v, r);
                         });
                     }
                     out.add(row);

@@ -5,8 +5,10 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.json.Json;
 import dev.marregui.cdb.internal.json.JsonValue;
 import dev.marregui.cdb.internal.plan.Bound;
@@ -17,8 +19,8 @@ import dev.marregui.cdb.internal.vector.Vector;
 /**
  * Comparisons, {@code in}, {@code not_in} and {@code between}, with QuestDB's NULL rules: two NULLs compare equal, so
  * {@code =}, {@code <=} and {@code >=} are true and the others false; one NULL makes only {@code !=} true. The operands
- * meet in {@link Cast#common}, a text meeting a TIMESTAMP is read as one and fails when it is none; doubles compare by
- * value, so -0.0 equals 0.0. {@code between} is false when any operand
+ * meet in {@link Cast#common}, a text meeting a TIMESTAMP or a UUID is read as one and fails when it is none; doubles
+ * compare by value, so -0.0 equals 0.0; UUIDs order as their texts do. {@code between} is false when any operand
  * is NULL and swaps reversed bounds. A text constant meeting a text column is matched against each row's value in
  * place, without decoding the row; for {@code =}, {@code !=} and {@code in}, a SYMBOL row that carries a dictionary
  * key is matched by that key against the constant's key in the same dictionary, resolved once per dictionary. Two
@@ -109,6 +111,9 @@ final class Comparison {
         }
         if (Cast.isLongs(domain) && allConstant(args)) {
             return Cast.exact(new LongSet(operand, values, negated), CdbType.BOOLEAN, type);
+        }
+        if (domain == CdbType.UUID && allConstant(args)) {
+            return uuidIn(args, operand, negated, type);
         }
         final String[] constants = new String[values.length];
         for (int j = 0; j < constants.length; j++) {
@@ -281,6 +286,7 @@ final class Comparison {
             case DOUBLE -> a.getDouble(i) < b.getDouble(i) ? -1 : a.getDouble(i) == b.getDouble(i) ? 0 : 1;
             case BOOLEAN -> Boolean.compare(a.getBoolean(i), b.getBoolean(i));
             case SYMBOL, VARCHAR, JSON -> Integer.signum(a.textCompare(i, b, i));
+            case UUID -> Uuids.compare(a.uuidHigh(i), a.uuidLow(i), b.uuidHigh(i), b.uuidLow(i));
         };
     }
 
@@ -322,6 +328,37 @@ final class Comparison {
             final int order = left.order(right);
             return order == JsonValue.DIFFERENT ? NO_ORDER : order;
         }
+    }
+
+    /** {@code in} over a list of constants the binder read as UUIDs: one probe per row, not one per value. */
+    private static VectorFn uuidIn(
+            final List<Bound> args,
+            final VectorFn operand,
+            final boolean negated,
+            final CdbType type
+    ) {
+        final UuidSet set = new UuidSet();
+        boolean nullListed = false;
+        for (final Bound arg : args.subList(1, args.size())) {
+            if (arg instanceof Bound.Constant(final Object value, final CdbType _)) {
+                if (value == null) {
+                    nullListed = true;
+                } else {
+                    final UUID uuid = (UUID) value;
+                    set.add(uuid.getMostSignificantBits(), uuid.getLeastSignificantBits());
+                }
+            }
+        }
+        final boolean listsNull = nullListed;
+        final Vector out = Vector.of(CdbType.BOOLEAN, Page.CAPACITY);
+        return Cast.exact(page -> {
+            final Vector x = operand.eval(page);
+            for (int i = 0, n = page.size; i < n; i++) {
+                final boolean found = x.isNull(i) ? listsNull : set.contains(x.uuidHigh(i), x.uuidLow(i));
+                out.setBoolean(i, found != negated);
+            }
+            return out;
+        }, CdbType.BOOLEAN, type);
     }
 
     /** Whether every value of {@code in}'s list, {@code args} from the second on, is a constant. */

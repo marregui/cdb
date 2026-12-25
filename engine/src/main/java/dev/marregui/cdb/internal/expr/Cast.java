@@ -1,23 +1,26 @@
 package dev.marregui.cdb.internal.expr;
 
 import java.util.List;
+import java.util.UUID;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Timestamps;
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.json.Json;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
- * Conversions between the six types, with QuestDB's results: DOUBLE to LONG truncates and is NULL when NaN or out of
+ * Conversions between the types, with QuestDB's results: DOUBLE to LONG truncates and is NULL when NaN or out of
  * range; text to LONG reads an optional {@code -}, digits, {@code _} between groups of digits and an optional
  * trailing {@code L} or {@code l}, and anything else, a space included, is NULL; text to DOUBLE ignores characters up
  * to the space at both ends, and a number past the DOUBLE range, which would read as an infinity or as 0, is NaN;
  * text to TIMESTAMP reads the ISO subset of {@link Civil#parse}; text to BOOLEAN is true for {@code true} in any
- * case; numbers to BOOLEAN are true when nonzero and not NULL. Unlike QuestDB, which prints a NULL LONG or a NaN
- * as {@code null} or {@code NaN}, NULL stays NULL.
+ * case; numbers to BOOLEAN are true when nonzero and not NULL; text to UUID reads {@link Uuids#isText} and anything
+ * else is NULL, and a UUID converts to nothing but text ({@link Signatures#castable}). Unlike QuestDB, which prints a
+ * NULL LONG or a NaN as {@code null} or {@code NaN}, NULL stays NULL.
  */
 public final class Cast {
 
@@ -31,14 +34,28 @@ public final class Cast {
 
     /**
      * {@code arg} compiled and read as {@code type} in a comparison: as {@link #arg}, except that a text read as a
-     * TIMESTAMP must be one, as QuestDB fails on {@code Invalid date} where a cast gives NULL.
+     * TIMESTAMP must be one, as QuestDB fails on {@code Invalid date} where a cast gives NULL, and so a text read as a
+     * UUID.
      */
     static VectorFn operand(final Bound arg, final CdbType type, final long nowMicros) {
-        if (!type.isTimestamp() || !arg.type().isText()) {
+        if (!type.isTimestamp() && type != CdbType.UUID || !arg.type().isText()) {
             return arg(arg, type, nowMicros);
         }
         final VectorFn source = Functions.compile(arg, nowMicros);
         final Vector out = Vector.of(type, Page.CAPACITY);
+        if (type == CdbType.UUID) {
+            return page -> {
+                final Vector in = source.eval(page);
+                for (int i = 0, n = page.size; i < n; i++) {
+                    final String text = in.textAt(i);
+                    if (text != null && !Uuids.isText(text)) {
+                        throw new CdbException("cannot read text as UUID [text=" + text + ']', -1);
+                    }
+                    setUuid(out, i, text);
+                }
+                return out;
+            };
+        }
         return page -> {
             final Vector in = source.eval(page);
             for (int i = 0, n = page.size; i < n; i++) {
@@ -141,9 +158,24 @@ public final class Cast {
                         out.setText(i, asText(in, i, sink));
                     }
                 }
+                case UUID -> {
+                    for (int i = 0; i < n; i++) {
+                        final String text = asText(in, i, sink);
+                        setUuid(out, i, text != null && Uuids.isText(text) ? text : null);
+                    }
+                }
             }
             return out;
         };
+    }
+
+    // text is null for NULL, else a UUID's
+    private static void setUuid(final Vector out, final int i, final String text) {
+        if (text == null) {
+            out.setNull(i);
+        } else {
+            out.setUuid(i, Uuids.high(text), Uuids.low(text));
+        }
     }
 
     static boolean sameStorage(final CdbType a, final CdbType b) {
@@ -205,6 +237,7 @@ public final class Cast {
                 }
                 yield timestamp ? Civil.parse(text) : parseLong(text);
             }
+            case UUID -> throw uuidRead(CdbType.LONG);
         };
     }
 
@@ -214,6 +247,7 @@ public final class Cast {
             case DOUBLE -> in.getDouble(i);
             case BOOLEAN -> in.getBoolean(i) ? 1 : 0;
             case SYMBOL, VARCHAR, JSON -> parseDouble(in.textAt(i));
+            case UUID -> throw uuidRead(CdbType.DOUBLE);
         };
     }
 
@@ -223,6 +257,7 @@ public final class Cast {
             case DOUBLE -> in.getDouble(i) != 0 && !Double.isNaN(in.getDouble(i));
             case BOOLEAN -> in.getBoolean(i);
             case SYMBOL, VARCHAR, JSON -> "true".equalsIgnoreCase(in.textAt(i));
+            case UUID -> throw uuidRead(CdbType.BOOLEAN);
         };
     }
 
@@ -241,6 +276,7 @@ public final class Cast {
             case DOUBLE -> Double.isNaN(in.getDouble(i)) ? null : Double.toString(in.getDouble(i));
             case BOOLEAN -> in.getBoolean(i) ? "true" : "false";
             case SYMBOL, VARCHAR, JSON -> in.textAt(i);
+            case UUID -> in.isNull(i) ? null : Uuids.text(in.uuidHigh(i), in.uuidLow(i));
         };
     }
 
@@ -268,7 +304,17 @@ public final class Cast {
                     sink.append(in.textAt(i));
                 }
             }
+            case UUID -> {
+                if (!in.isNull(i)) {
+                    Uuids.append(sink, in.uuidHigh(i), in.uuidLow(i));
+                }
+            }
         }
+    }
+
+    // the planner refuses every such conversion (Signatures.castable), so a call that gets here is a planner defect
+    private static IllegalStateException uuidRead(final CdbType to) {
+        return new IllegalStateException("cannot convert a UUID to another type [target=" + to + ']');
     }
 
     private static void appendTimestamp(final StringBuilder sink, final Vector in, final int i) {

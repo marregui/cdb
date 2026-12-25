@@ -66,8 +66,9 @@ final class Ddl {
             case "SYMBOL" -> CdbType.SYMBOL;
             case "VARCHAR", "STRING", "CHAR" -> CdbType.VARCHAR;
             case "JSON" -> CdbType.JSON;
+            case "UUID" -> CdbType.UUID;
             case "NUMERIC", "DECIMAL" -> throw unsupportedType(name, "DOUBLE or LONG", pos);
-            case "UUID", "TIME", "TIMETZ", "INTERVAL" -> throw unsupportedType(name, "VARCHAR", pos);
+            case "TIME", "TIMETZ", "INTERVAL" -> throw unsupportedType(name, "VARCHAR", pos);
             default -> throw unsupportedType(name, null, pos);
         };
     }

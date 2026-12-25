@@ -12,6 +12,7 @@ import java.util.Objects;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.store.files.Growth;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.files.TableFiles;
@@ -254,6 +255,7 @@ public final class PartitionRewrite {
             for (int kk = 0; kk < keys.length; kk++) {
                 switch (rows.types[keys[kk]]) {
                     case LONG, TIMESTAMP, TIMESTAMP_NS -> keyLongs[kk] = new long[CHUNK_ROWS];
+                    case UUID -> keyLongs[kk] = new long[2 * CHUNK_ROWS];
                     case DOUBLE -> keyDoubles[kk] = new double[CHUNK_ROWS];
                     case BOOLEAN -> keyBooleans[kk] = new boolean[CHUNK_ROWS];
                     case SYMBOL, VARCHAR, JSON -> keyTexts[kk] = new String[CHUNK_ROWS];
@@ -264,6 +266,7 @@ public final class PartitionRewrite {
             final int c = keys[kk];
             switch (rows.types[c]) {
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> old.longs(c, at, n, keyLongs[kk]);
+                case UUID -> old.uuids(c, at, n, keyLongs[kk]);
                 case DOUBLE -> old.doubles(c, at, n, keyDoubles[kk]);
                 case BOOLEAN -> old.booleans(c, at, n, keyBooleans[kk]);
                 case SYMBOL, VARCHAR, JSON -> old.texts(c, at, n, keyTexts[kk]);
@@ -276,6 +279,7 @@ public final class PartitionRewrite {
         for (final int c : keys) {
             final long v = switch (rows.types[c]) {
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> rows.getLong(c, r);
+                case UUID -> Uuids.hash(rows.uuidHigh(c, r), rows.uuidLow(c, r));
                 case DOUBLE -> Double.doubleToLongBits(rows.getDouble(c, r));
                 case BOOLEAN -> rows.getBoolean(c, r) ? 1L : 0L;
                 case SYMBOL, VARCHAR, JSON -> Objects.hashCode(rows.textAt(c, r));
@@ -290,6 +294,7 @@ public final class PartitionRewrite {
         for (int kk = 0; kk < keys.length; kk++) {
             final long v = switch (rows.types[keys[kk]]) {
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> keyLongs[kk][x];
+                case UUID -> Uuids.hash(keyLongs[kk][2 * x], keyLongs[kk][2 * x + 1]);
                 case DOUBLE -> Double.doubleToLongBits(keyDoubles[kk][x]);
                 case BOOLEAN -> keyBooleans[kk][x] ? 1L : 0L;
                 case SYMBOL, VARCHAR, JSON -> Objects.hashCode(keyTexts[kk][x]);
@@ -304,6 +309,8 @@ public final class PartitionRewrite {
             final int c = keys[kk];
             final boolean same = switch (rows.types[c]) {
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> keyLongs[kk][x] == rows.getLong(c, r);
+                case UUID -> keyLongs[kk][2 * x] == rows.uuidHigh(c, r)
+                        && keyLongs[kk][2 * x + 1] == rows.uuidLow(c, r);
                 case DOUBLE -> Double.doubleToLongBits(keyDoubles[kk][x])
                         == Double.doubleToLongBits(rows.getDouble(c, r));
                 case BOOLEAN -> keyBooleans[kk][x] == rows.getBoolean(c, r);
@@ -379,6 +386,10 @@ public final class PartitionRewrite {
             final int r = order[pos];
             switch (type) {
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> data.putLong(rows.getLong(c, r));
+                case UUID -> {
+                    data.putLong(rows.uuidHigh(c, r));
+                    data.putLong(rows.uuidLow(c, r));
+                }
                 case DOUBLE -> data.putLong(Double.doubleToRawLongBits(rows.getDouble(c, r)));
                 case BOOLEAN -> data.putByte(rows.getBoolean(c, r) ? (byte) 1 : (byte) 0);
                 case SYMBOL -> data.putInt(symbols.get(c).intern(rows.textAt(c, r)));
@@ -393,6 +404,10 @@ public final class PartitionRewrite {
         for (long i = 0L; i < count; i++) {
             switch (type) {
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> data.putLong(Long.MIN_VALUE);
+                case UUID -> {
+                    data.putLong(Uuids.NULL_HALF);
+                    data.putLong(Uuids.NULL_HALF);
+                }
                 case DOUBLE -> data.putLong(Double.doubleToRawLongBits(Double.NaN));
                 case BOOLEAN -> data.putByte((byte) 0);
                 case SYMBOL -> data.putInt(-1);
