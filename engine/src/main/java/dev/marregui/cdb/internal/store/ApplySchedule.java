@@ -6,7 +6,8 @@ import java.util.concurrent.TimeUnit;
  * When the applier applies one table: once its oldest queued commit is older than the interval, at once when a reader
  * waits or the store's queued bytes press. The interval adapts after each batch: halved when a reader waited (it reads
  * often, so fresher batches save its waits), doubled when the batch took more than half the interval (batches are
- * cheaper per commit when larger), else drawn a quarter of the way back to the base. Owned by the applier thread.
+ * cheaper per commit when larger), else drawn a quarter of the way back to the base. Adapted under the
+ * table's apply lock, by the applier and by a checkpoint that drains the log; asked by the applier without it.
  */
 final class ApplySchedule {
 
@@ -16,7 +17,9 @@ final class ApplySchedule {
     static final long BASE_NANOS = TimeUnit.SECONDS.toNanos(1L);
     static final long MAX_NANOS = TimeUnit.SECONDS.toNanos(5L);
 
-    private long intervalNanos = BASE_NANOS;
+    // written by the applier and the checkpointer, under the table's apply lock; read by the applier and the status
+    // listing without it
+    private volatile long intervalNanos = BASE_NANOS;
 
     long intervalNanos() {
         return intervalNanos;

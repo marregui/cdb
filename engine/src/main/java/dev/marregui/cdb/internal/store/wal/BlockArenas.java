@@ -26,7 +26,8 @@ import org.jetbrains.annotations.TestOnly;
  * {@link #ROTATE_BYTES} ends it for new blocks at the next join, but blocks already in it keep allocating as their text
  * grows, and one block never closed keeps the whole epoch; an epoch past {@link #ROTATE_NANOS} with no open block is
  * closed by the last block that leaves it, or by {@link #sweep} on the applier's pass, so nothing stays held while no
- * commit comes. Thread-safe: blocks join on request threads and leave on the applier, the replay and a table's close.
+ * commit comes. Thread-safe: blocks join on request threads and leave on the applier, the checkpointer, the replay and
+ * a table's close.
  */
 public final class BlockArenas {
 

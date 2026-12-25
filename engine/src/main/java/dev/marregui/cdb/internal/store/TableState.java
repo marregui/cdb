@@ -45,12 +45,13 @@ final class TableState {
 
     final Path dir;
     final String key;
-    // its own monitor's: the lease holder appends, the applier cuts after a checkpoint
+    // its own monitor's: the lease holder appends, whoever checkpoints cuts after it
     final Wal wal;
 
     /**
      * Held by whoever writes the column files, the dictionaries, {@link #torn}, {@link #written} and {@link #created},
-     * or checkpoints: the applier, a direct commit, the store's checkpoint and close. Taken before {@link #lock}.
+     * or checkpoints: the applier, the checkpointer, a direct commit, the store's checkpoint and close. Taken before
+     * {@link #lock}.
      */
     final ReentrantLock applyLock = new ReentrantLock();
     // the store's mappings, shared by every table's versions
@@ -81,15 +82,15 @@ final class TableState {
     private volatile long loggedTxn;
     // written under lock when a snapshot is published; read by readers deciding whether to wait
     private volatile long appliedTxn;
-    // written by the applier when it gives up on the table; read by commits and readers
+    // written by the applier or the checkpointer when it gives up on the table; read by commits and readers
     private volatile boolean suspended;
-    // applyLock's: set by the drop before it lets the lock go, so a turn of the applier that takes the lock after it
-    // writes nothing into the dropped folder
+    // applyLock's: set by the drop before it lets the lock go, so a turn of the applier or the checkpointer that
+    // takes the lock after it writes nothing into the dropped folder
     private boolean forgotten;
-    // the last apply failure, written by the applier under applyLock and cleared by its next apply; read by the status
-    // listing
+    // the last apply failure, written by the applier or the checkpointer's drain under applyLock and cleared by the
+    // next apply; read by the status listing
     private volatile String lastError;
-    // the applier's, under applyLock; the status listing reads them racily
+    // written under applyLock by whoever applies or checkpoints; the status listing reads them racily
     private volatile long applies;
     private volatile long demandedApplies;
     private volatile long appliedTxns;
@@ -98,12 +99,12 @@ final class TableState {
     private volatile long applyMicros;
     private volatile long checkpoints;
     private volatile long checkpointNanos = System.nanoTime();
-    // the applier thread's alone
     final ApplySchedule schedule = new ApplySchedule();
-    // the applier thread's alone: batches failed in a row
-    int failures;
-    // the applier thread's alone: when a failed batch is retried, by System.nanoTime()
-    long retryNanos;
+    // batches failed in a row: written under applyLock by the applier and the checkpointer, whose drain applies too;
+    // read by the applier without it
+    volatile int failures;
+    // when a failed batch is retried, by System.nanoTime(): written before failures and read after it, by the same
+    volatile long retryNanos;
     // guarded by lock
     private Snapshot current;
     // guarded by lock: the snapshot the checkpointed _txn names; a folder it names is never deleted
@@ -135,8 +136,8 @@ final class TableState {
     // applyLock's: the folders applies wrote to since the last checkpoint, and those of them they created
     private final Set<String> written = new HashSet<>();
     private final Set<String> created = new HashSet<>();
-    // Set under lock by the writer, applier or log forcer and read by commits and status. The lock orders a failed
-    // force with WAL enqueue, which is the point at which the writer may answer its commit.
+    // Set under lock by the writer, the applier, the checkpointer or the log forcer and read by commits and status. The
+    // lock orders a failed force with WAL enqueue, which is the point at which the writer may answer its commit.
     private volatile Poison poison;
 
     /**
@@ -278,7 +279,10 @@ final class TableState {
         lastError = error;
     }
 
-    /** Marks the table dropped, the caller holding {@link #applyLock}: the applier's later turns apply nothing. */
+    /**
+     * Marks the table dropped, the caller holding {@link #applyLock}: later turns of the applier and the
+     * checkpointer write nothing.
+     */
     void forget() {
         forgotten = true;
     }

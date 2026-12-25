@@ -4,7 +4,7 @@ comando's record 162.
 
 | Date | Status | Decided by |
 |---|---|---|
-| 2026-11-15 | accepted; built; the checkpoints row's drain guard corrected after [record 4](0004-cdb-threads.md) | Miguel and Claude |
+| 2026-11-15 | accepted; built; the checkpoints row's drain guard corrected after [record 4](0004-cdb-threads.md); checkpoints moved to a thread of their own by [record 30](0030-cdb-checkpointer.md) | Miguel and Claude |
 
 ## 1. Context
 

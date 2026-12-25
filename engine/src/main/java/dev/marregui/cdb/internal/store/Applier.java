@@ -1,6 +1,7 @@
 package dev.marregui.cdb.internal.store;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -21,12 +22,12 @@ import dev.marregui.cdb.internal.store.wal.BlockArenas;
 
 /**
  * The store's applier: one platform thread (its batches write and force files, which pins a virtual thread) that writes
- * the commits each table's log answered into its column files, many at once, and publishes them; then checkpoints the
- * table when its log holds enough. It serves the tables a commit queued, then the tables whose deadline (schedule,
- * retry, idle checkpoint) came, and parks until the earliest deadline or a signal: an idle store costs no pass over its
- * tables. A batch is one call of the commit's file code over the rows of contiguous commits in log order, so it keeps
- * the same rows as one commit at a time: dedup keeps the last row written, the sort is stable, and the TTL's newest
- * timestamp only grows. A failed batch is retried with the interval backed off; after
+ * the commits each table's log answered into its column files, many at once, and publishes them; then hands the table
+ * to its {@link Checkpointer} when its log holds enough. It serves the tables a commit queued, then the tables whose
+ * deadline (schedule, retry, idle checkpoint) came, and parks until the earliest deadline or a signal: an idle store
+ * costs no pass over its tables. A batch is one call of the commit's file code over the rows of contiguous commits in
+ * log order, so it keeps the same rows as one commit at a time: dedup keeps the last row written, the sort is stable,
+ * and the TTL's newest timestamp only grows. A failed batch is retried with the interval backed off; after
  * {@link #MAX_FAILURES} the table is suspended until the store reopens and replays its log.
  */
 final class Applier {
@@ -43,15 +44,20 @@ final class Applier {
     private static final long IDLE_PARK_NANOS = TimeUnit.SECONDS.toNanos(1L);
     // a turn's answer when the table has nothing due: it keeps no deadline
     private static final long NOTHING_DUE = Long.MAX_VALUE;
-    // how soon the thread looks again at a table whose apply lock a writer holds (a direct commit, a partition change
-    // that converts whole partitions): not measured, set short next to a read's wait and long enough that a change of
-    // seconds costs at most a hundred skipped turns a second; the thread serves the other tables meanwhile
+    // how soon the thread looks again at a table whose apply lock another holds (a checkpoint, a direct commit, a
+    // partition change that converts whole partitions): not measured, set short next to a read's wait and long enough
+    // that a change of seconds costs at most a hundred skipped turns a second; the thread serves the other tables
+    // meanwhile
     private static final long BUSY_RETRY_NANOS = TimeUnit.MILLISECONDS.toNanos(10L);
-    // the close waits this long for a batch in flight: as the store's wait for an open writer
+    // the checkpoints' worth of log, 64 MiB, at which a checkpoint drains it, as a stream of commits kept its cut from
+    // running that long, and past which the commits of a table that waits for its checkpoint wait too; not measured
+    private static final long DRAIN_CHECKPOINTS = 4L;
+    // the close waits this long for a batch and a checkpoint in flight, in all: as the store's wait for an open writer
     private static final long JOIN_MILLIS = 10_000L;
 
     private final Store store;
     private final Thread thread;
+    private final Checkpointer checkpointer;
     // the heap estimate of every table's queued commits
     private final AtomicLong queuedBytes = new AtomicLong();
     // the tables a commit queued since their last turn, each once (inQueue): as many as the store's tables at most, so
@@ -83,22 +89,35 @@ final class Applier {
     Applier(final Store store, final String name) {
         this.store = store;
         this.thread = Thread.ofPlatform().daemon().name("cdb-applier-" + name).unstarted(this::run);
+        this.checkpointer = new Checkpointer(this, name);
     }
 
     void start() {
+        checkpointer.start();
         thread.start();
     }
 
-    /** Stops the thread after its batch in flight; idempotent. */
+    /**
+     * Stops the thread after its batch in flight and the checkpointer after its checkpoint in progress, waiting for
+     * both within one bound; idempotent. Tables still waiting for a checkpoint are left to the close.
+     */
     void stop() {
         stopped = true;
         LockSupport.unpark(thread);
+        checkpointer.stop();
+        final long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(JOIN_MILLIS);
+        try {
+            join(thread, deadlineNanos);
+            join(checkpointer.thread(), deadlineNanos);
+        } catch (final InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void join(final Thread thread, final long deadlineNanos) throws InterruptedException {
+        // a thread that never started, its store's open having failed, is not alive
         if (thread.isAlive() && Thread.currentThread() != thread) {
-            try {
-                thread.join(JOIN_MILLIS);
-            } catch (final InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
+            thread.join(Duration.ofNanos(Math.max(0L, deadlineNanos - System.nanoTime())));
         }
     }
 
@@ -106,6 +125,8 @@ final class Applier {
      * Called by a commit once queued: queues its table for the thread, and when the store's queued commits are over
      * budget waits up to the read wait for the thread to bring them under half of it, so a writer faster than the
      * applier slows to it. Over half the budget every table with queued commits is due, so the thread serves them all.
+     * A commit also waits, no longer in all, while its table is handed to the checkpointer and its log has outgrown
+     * what a checkpoint drains: its rows are applied meanwhile, so the budget alone would let the log grow without end.
      */
     void committed(final TableState state, final long bytes) {
         final long total = queuedBytes.addAndGet(bytes);
@@ -114,9 +135,9 @@ final class Applier {
         } else {
             enqueue(state);
         }
+        final long deadlineNanos = System.nanoTime() + store.readWaitNanos;
         if (total > store.queuedBudgetBytes) {
             waitedForBudget = true;
-            final long deadlineNanos = System.nanoTime() + store.readWaitNanos;
             // an interrupted thread's park returns at once: the commit is answered, its wait given up
             while (queuedBytes.get() > store.queuedBudgetBytes / 2L && !stopped
                     && !Thread.currentThread().isInterrupted()) {
@@ -131,6 +152,19 @@ final class Applier {
             // flag, so no later batch clears it: the commit clears it itself once under half
             clearPressureWhenUnderHalf();
         }
+        // a table given up is checkpointed no more, so its log is not cut
+        while (logToDrain(state) && checkpointer.has(state) && !state.suspended() && !state.poisoned() && !stopped
+                && !Thread.currentThread().isInterrupted()) {
+            final long leftNanos = deadlineNanos - System.nanoTime();
+            if (leftNanos <= 0L) {
+                break;
+            }
+            LockSupport.parkNanos(checkpointer, Math.min(leftNanos, TimeUnit.MILLISECONDS.toNanos(1L)));
+        }
+    }
+
+    private boolean logToDrain(final TableState state) {
+        return state.wal.bytes() >= DRAIN_CHECKPOINTS * store.checkpointBytes;
     }
 
     /**
@@ -221,7 +255,7 @@ final class Applier {
             } catch (final Throwable t) {
                 // every logged commit relies on this thread: it goes on, after a pause, and serves every table once,
                 // so one whose turn this pass took off the queue is not missed
-                report(t);
+                report("applier pass failed, it goes on", t);
                 scanAll = true;
                 LockSupport.parkNanos(this, BUSY_RETRY_NANOS);
             }
@@ -269,9 +303,9 @@ final class Applier {
     }
 
     // called where a throw would end the thread: the log line itself may fail when memory ran out
-    private static void report(final Throwable failure) {
+    static void report(final String message, final Throwable failure) {
         try {
-            LOG.log(System.Logger.Level.ERROR, "applier pass failed, it goes on", failure);
+            LOG.log(System.Logger.Level.ERROR, message, failure);
         } catch (final Throwable _) {
             // nothing is left to report it with
         }
@@ -284,21 +318,8 @@ final class Applier {
         try {
             untilNanos = serve(state);
         } catch (final Throwable t) {
-            // an Error (out of memory, a mapping limit) leaves the table's files half-written: it is suspended, as
-            // after repeated failures, and the thread goes on serving the others
-            // first, and without allocating: what describes the failure may fail of it too
-            state.suspend("apply failed");
-            queuedBytes.addAndGet(-state.takeBudgetBytes());
-            clearPressureWhenUnderHalf();
+            giveUp(state, t);
             untilNanos = NOTHING_DUE;
-            try {
-                state.failed(String.valueOf(t));
-                StoreDiagnostics.log(LOG, System.Logger.Level.ERROR,
-                        "suspend table, its apply failed, log kept [table=" + StoreDiagnostics.printable(state.key)
-                                + ']', t);
-            } catch (final Throwable unreported) {
-                report(unreported);
-            }
         }
         final Deadline next = untilNanos == NOTHING_DUE
                 ? null
@@ -312,7 +333,25 @@ final class Applier {
         }
     }
 
-    // applies the table when due and checkpoints it when its log holds enough; the nanos until its next turn is due
+    // an Error (out of memory, a mapping limit) leaves the table's files half-written: it is suspended, as after
+    // repeated failures, and the thread that met it goes on serving the others
+    private void giveUp(final TableState state, final Throwable failure) {
+        // first, and without allocating: what describes the failure may fail of it too
+        state.suspend("apply failed");
+        queuedBytes.addAndGet(-state.takeBudgetBytes());
+        clearPressureWhenUnderHalf();
+        try {
+            state.failed(String.valueOf(failure));
+            StoreDiagnostics.log(LOG, System.Logger.Level.ERROR,
+                    "suspend table, its apply failed, log kept [table=" + StoreDiagnostics.printable(state.key) + ']',
+                    failure);
+        } catch (final Throwable unreported) {
+            report("cannot report suspended table", unreported);
+        }
+    }
+
+    // applies the table when due and hands it to the checkpointer when its log holds enough; the nanos until its next
+    // turn is due
     private long serve(final TableState state) {
         if (state.suspended()) {
             return NOTHING_DUE;
@@ -345,13 +384,15 @@ final class Applier {
                 applyAllHeld(state, demanded);
                 state.schedule.applied(System.nanoTime() - startNanos, demanded);
                 state.failures = 0;
-                checkpointIfDue(state);
+                if (dueForCheckpoint(state)) {
+                    checkpointer.hand(state);
+                }
             } catch (final RuntimeException e) {
                 failed(state, e);
             } finally {
                 state.applyLock.unlock();
             }
-        } else if (dueForCheckpoint(state)) {
+        } else if (!checkpointer.has(state) && dueForCheckpoint(state)) {
             if (!state.applyLock.tryLock()) {
                 return BUSY_RETRY_NANOS;
             }
@@ -359,9 +400,7 @@ final class Applier {
                 if (state.forgotten()) {
                     return NOTHING_DUE;
                 }
-                checkpointIfDue(state);
-            } catch (final RuntimeException e) {
-                failed(state, e);
+                checkpointer.hand(state);
             } finally {
                 state.applyLock.unlock();
             }
@@ -382,30 +421,79 @@ final class Applier {
         if (oldestNanos != Long.MIN_VALUE) {
             return state.schedule.untilDueNanos(nowNanos, oldestNanos);
         }
-        if (checkpointPending(state)) {
-            return Math.max(0L, store.checkpointIdleNanos - (nowNanos - state.checkpointNanos()));
+        // a table handed over is looked at again once its checkpoint ends (checkpointEnded), so it keeps no deadline.
+        // One due and not handed over, as memory ran out, waits at least the pause of a busy one: never a turn after
+        // another
+        if (checkpointPending(state) && !checkpointer.has(state)) {
+            return Math.max(BUSY_RETRY_NANOS, store.checkpointIdleNanos - (nowNanos - state.checkpointNanos()));
         }
         return NOTHING_DUE;
     }
 
+    /**
+     * The checkpointer's turn of {@code state}, on its thread: false when the table's {@link TableState#applyLock}
+     * stayed held for {@code waitMillis}, else true, the table checkpointed if it is still due. Not due any more, and
+     * left as it is: a table dropped, closed, poisoned or suspended since it was handed over, one whose failed batch
+     * waits for its retry, and any while the applier is paused. An Error suspends the table, as in the applier's turn.
+     */
+    boolean checkpointHanded(final TableState state, final long waitMillis) {
+        try {
+            if (!state.tryApplyLock(waitMillis)) {
+                return false;
+            }
+            try {
+                final boolean retrying = state.failures > 0
+                        && state.oldestQueuedNanos(Long.MIN_VALUE) != Long.MIN_VALUE;
+                if (!state.forgotten() && !state.suspended() && !retrying && !store.applierPaused) {
+                    checkpointIfDue(state);
+                }
+            } catch (final RuntimeException e) {
+                failed(state, e);
+            } finally {
+                state.applyLock.unlock();
+            }
+        } catch (final Throwable t) {
+            giveUp(state, t);
+        }
+        return true;
+    }
+
+    /** Runs the tests' hook between a table's return by the checkpointer and {@link #checkpointEnded}. */
+    void beforeCheckpointEnded() {
+        store.beforeCheckpointEnded.run();
+    }
+
+    /**
+     * Called by the checkpointer once {@code state} is no longer handed over: a table with commits queued meanwhile,
+     * or published after the checkpoint's snapshot, gets a turn of the thread, which sets its next deadline.
+     */
+    void checkpointEnded(final TableState state) {
+        if (state.oldestQueuedNanos(Long.MIN_VALUE) != Long.MIN_VALUE || checkpointPending(state)) {
+            enqueue(state);
+        }
+    }
+
+    // called with applyLock held, by the applier's thread or the checkpointer's
     private void failed(final TableState state, final RuntimeException e) {
         state.schedule.failed();
-        state.failures++;
-        final long backoffNanos = RETRY_NANOS << (state.failures - 1);
+        final int failures = state.failures + 1;
+        final long backoffNanos = RETRY_NANOS << (failures - 1);
+        // before the count, whose reader without the lock then reads this failure's retry
         state.retryNanos = System.nanoTime() + backoffNanos;
+        state.failures = failures;
         final String error = e.getMessage();
-        if (state.failures >= MAX_FAILURES) {
+        if (failures >= MAX_FAILURES) {
             state.suspend(error);
             // its commits stay queued until the reopen replays them: they no longer press the other tables
             queuedBytes.addAndGet(-state.takeBudgetBytes());
             clearPressureWhenUnderHalf();
             StoreDiagnostics.log(LOG, System.Logger.Level.ERROR,
                     "suspend table, cannot apply its logged commits, log kept [table="
-                            + StoreDiagnostics.printable(state.key) + ", failures=" + state.failures + ']', e);
+                            + StoreDiagnostics.printable(state.key) + ", failures=" + failures + ']', e);
         } else {
             state.failed(error);
             LOG.log(System.Logger.Level.WARNING, "cannot apply logged commits, retrying [table="
-                    + StoreDiagnostics.printable(state.key) + ", failures=" + state.failures + ", retryMillis="
+                    + StoreDiagnostics.printable(state.key) + ", failures=" + failures + ", retryMillis="
                     + TimeUnit.NANOSECONDS.toMillis(backoffNanos) + ", cause=" + StoreDiagnostics.cause(e) + ']');
         }
     }
@@ -466,16 +554,16 @@ final class Applier {
     }
 
     /**
-     * Called with applyLock held to checkpoint the published snapshot when due. Past the drain threshold, this holds
-     * the log's monitor while applying queued commits and checkpointing.
+     * Called with applyLock held, by the checkpointer or by a commit that applies on its own thread, to checkpoint the
+     * published snapshot when due. Past the drain threshold, this holds the log's monitor while applying queued
+     * commits and checkpointing.
      */
     void checkpointIfDue(final TableState state) {
         if (!dueForCheckpoint(state)) {
             return;
         }
-        // 4 checkpoints' worth of log, 64 MiB: a stream of commits kept the cut from running that long; not measured.
-        // The drain holds the log's monitor, so appends wait for it (one apply and one checkpoint) and the cut follows
-        if (state.wal.bytes() >= 4L * store.checkpointBytes) {
+        // the drain holds the log's monitor, so appends wait for it (one apply and one checkpoint) and the cut follows
+        if (logToDrain(state)) {
             state.wal.holdingAppends(() -> {
                 applyAllHeld(state, false);
                 checkpoint(state);

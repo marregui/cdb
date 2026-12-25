@@ -62,7 +62,7 @@ class StoreSuspendDirectTest {
     @ParameterizedTest
     @EnumSource(Waiting.class)
     @SuppressWarnings("try") // The CLOSE case drives the first close from a competing thread.
-    void directChangeWaitingForTheApplierRefusesAPoisonedTable(
+    void directChangeWaitingForTheCheckpointRefusesAPoisonedTable(
             final Waiting waiting,
             @TempDir final Path root
     ) throws InterruptedException {
@@ -73,7 +73,7 @@ class StoreSuspendDirectTest {
         StoreFiles.recorder = new SilentRecorder() {
             @Override
             public void forcing(final Path file) throws IOException {
-                if (txnTemp.equals(file) && Thread.currentThread().getName().startsWith("cdb-applier-")
+                if (txnTemp.equals(file) && Thread.currentThread().getName().startsWith("cdb-checkpointer-")
                         && fail.getAndSet(false)) {
                     entered.countDown();
                     await(release);
@@ -118,7 +118,7 @@ class StoreSuspendDirectTest {
                 if (waiting == Waiting.WAL) {
                     assertThat(beforeAppend.await(LATCH_SECONDS, TimeUnit.SECONDS)).isTrue();
                     release.countDown();
-                    // This acquisition follows the checkpoint failure and the applier's release.
+                    // This acquisition follows the checkpoint failure and the checkpointer's release.
                     assertThat(state.tryApplyLock(TimeUnit.SECONDS.toMillis(LATCH_SECONDS))).isTrue();
                     state.applyLock.unlock();
                 } else {
