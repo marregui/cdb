@@ -54,6 +54,7 @@ import org.jetbrains.annotations.VisibleForTesting;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.json.Json;
 import dev.marregui.cdb.internal.json.JsonSchema;
+import dev.marregui.cdb.internal.store.partition.ExternalParquet;
 import dev.marregui.cdb.internal.store.partition.ParquetFormat;
 import dev.marregui.cdb.internal.store.partition.ParquetPartition;
 import dev.marregui.cdb.internal.store.partition.PartitionReader;
@@ -64,11 +65,31 @@ import dev.marregui.cdb.internal.vector.Vector;
 
 /** The {@link ParquetFormat} over Apache Parquet Java, found as a service. */
 public final class ParquetPartitionCodec implements ParquetFormat {
+    static final String COLUMN_TYPE = "cdb.type.";
+    // The schemas read are flat. Values are read directly from the column cursors.
+    static final GroupConverter FLAT = new GroupConverter() {
+        private final PrimitiveConverter primitive = new PrimitiveConverter() {
+        };
+
+        @Override
+        public Converter getConverter(final int fieldIndex) {
+            return primitive;
+        }
+
+        @Override
+        public void start() {
+        }
+
+        @Override
+        public void end() {
+        }
+    };
+    static final String FORMAT = "cdb.partition.format";
+    static final String FORMAT_VERSION = "1";
+    static final String TIMESTAMP_INDEX = "cdb.timestamp.index";
+
     // Keep the logger referenced because JUL retains loggers weakly.
     private static final Logger CODEC_POOL_LOG = logger(CodecPool.class.getName(), Level.WARNING);
-    private static final String COLUMN_TYPE = "cdb.type.";
-    private static final String FORMAT = "cdb.partition.format";
-    private static final String FORMAT_VERSION = "1";
     private static final Logger NATIVE_LOADER_LOG = logger(NativeCodeLoader.class.getName(), Level.SEVERE);
     // Keep normal page, compression and read buffers below a 512 KiB G1 humongous allocation.
     private static final int PAGE_BYTES = 128 * 1024;
@@ -80,7 +101,6 @@ public final class ParquetPartitionCodec implements ParquetFormat {
     // A conservative unbenchmarked cap on narrow rows within a row group.
     private static final int ROW_GROUP_ROWS = 65_536;
     private static final String SCHEMA_NAME = "cdb_partition";
-    private static final String TIMESTAMP_INDEX = "cdb.timestamp.index";
 
     /** For {@link java.util.ServiceLoader}. */
     public ParquetPartitionCodec() {
@@ -213,7 +233,7 @@ public final class ParquetPartitionCodec implements ParquetFormat {
         PageReadStore next;
         while ((next = reader.readNextRowGroup()) != null) {
             try (PageReadStore pages = next) {
-                final ColumnReadStoreImpl store = new ColumnReadStoreImpl(pages, FileRows.FLAT, projection, createdBy);
+                final ColumnReadStoreImpl store = new ColumnReadStoreImpl(pages, FLAT, projection, createdBy);
                 for (final ColumnDescriptor descriptor : projection.getColumns()) {
                     final ColumnReader column = store.getColumnReader(descriptor);
                     final int defined = descriptor.getMaxDefinitionLevel();
@@ -227,6 +247,11 @@ public final class ParquetPartitionCodec implements ParquetFormat {
             }
         }
         return bytes;
+    }
+
+    @Override
+    public ExternalParquet external() {
+        return new ExternalParquetReader();
     }
 
     @Override
@@ -453,25 +478,6 @@ public final class ParquetPartitionCodec implements ParquetFormat {
     }
 
     private static final class FileRows implements Rows {
-        // The archive schema is flat. Values are read directly from the column cursors.
-        private static final GroupConverter FLAT = new GroupConverter() {
-            private final PrimitiveConverter primitive = new PrimitiveConverter() {
-            };
-
-            @Override
-            public Converter getConverter(final int fieldIndex) {
-                return primitive;
-            }
-
-            @Override
-            public void start() {
-            }
-
-            @Override
-            public void end() {
-            }
-        };
-
         private final ColumnReader[] columns;
         private final Path file;
         private final List<ColumnDef> definitions;

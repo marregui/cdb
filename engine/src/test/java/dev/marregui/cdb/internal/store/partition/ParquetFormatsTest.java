@@ -23,5 +23,9 @@ class ParquetFormatsTest {
                 ParquetFormats.find(ClassLoader.getPlatformClassLoader())))
                 .isInstanceOf(CdbException.class)
                 .hasMessageContaining("without cdb-parquet on the classpath");
+        assertThatThrownBy(() -> ParquetFormats.external(
+                ParquetFormats.find(ClassLoader.getPlatformClassLoader())))
+                .isInstanceOf(CdbException.class)
+                .hasMessageContaining("cannot use read_parquet without cdb-parquet");
     }
 }
