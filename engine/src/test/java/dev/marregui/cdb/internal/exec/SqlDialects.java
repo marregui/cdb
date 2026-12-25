@@ -226,6 +226,11 @@ final class SqlDialects {
         return "coalesce(" + ref + ", false)";
     }
 
+    /// `x`, its NULL read as false when it is a BOOLEAN; any other type stays as it is.
+    static SqlExpr missingIsFalse(final SqlExpr x) {
+        return x.type() == CdbType.BOOLEAN ? bool(x.cdb(), missingIsFalse(x.ref())) : x;
+    }
+
     static SqlExpr not(final SqlExpr x) {
         return bool("(NOT " + x.cdb() + ')', "(NOT " + x.ref() + ')');
     }

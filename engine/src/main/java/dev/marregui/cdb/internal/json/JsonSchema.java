@@ -869,7 +869,10 @@ public final class JsonSchema {
             }
             final int length = input.codePoints(from, to);
             if (length < this.length.min) {
-                return fail(input, path, "below minLength", "minLength", found);
+                final String failure = fail(input, path, "below minLength", "minLength", found);
+                if (failure != null) {
+                    return failure;
+                }
             }
             return length > this.length.max ? fail(input, path, "exceeds maxLength", "maxLength", found) : null;
         }
