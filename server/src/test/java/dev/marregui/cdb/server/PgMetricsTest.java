@@ -60,7 +60,8 @@ class PgMetricsTest {
              CdbServer server = CdbServer.start(cdb, LOOPBACK);
              PgServer pg = PgServer.start(cdb, LOOPBACK, null, null, server);
              Http http = new Http()) {
-            assertThat(statuses(metrics(http, server))).isEqualTo(Map.of("53200", 0L, "54000", 0L, "57014", 0L));
+            assertThat(statuses(metrics(http, server))).isEqualTo(
+                    Map.of("53200", 0L, "54000", 0L, "55P03", 0L, "57014", 0L));
 
             // the driver's SET on connecting, BEGIN, the query and COMMIT
             try (Connection connection = connect(pg, "extended")) {
@@ -90,7 +91,8 @@ class PgMetricsTest {
                         e -> assertThat(e.getSQLState()).isEqualTo("42000"));
             }
 
-            final Map<String, Long> expected = Map.of("42000", 1L, "53200", 0L, "54000", 0L, "57014", 1L, "ok", 8L);
+            final Map<String, Long> expected = Map.of("42000", 1L, "53200", 0L, "54000", 0L, "55P03", 0L,
+                    "57014", 1L, "ok", 8L);
             final String text = await(http, server, metrics -> statuses(metrics).equals(expected));
             assertThat(statuses(text)).isEqualTo(expected);
             assertThat(text).contains("cdb_pg_statement_duration_seconds_count 10\n",
@@ -151,8 +153,8 @@ class PgMetricsTest {
                 client.send('D', "P\0");
                 client.executeAndSync();
             }
-            final Map<String, Long> raw = Map.of("08P01", 1L, "42000", 2L, "53200", 0L, "54000", 0L, "57014", 0L,
-                    "ok", 1L);
+            final Map<String, Long> raw = Map.of("08P01", 1L, "42000", 2L, "53200", 0L, "54000", 0L, "55P03", 0L,
+                    "57014", 0L, "ok", 1L);
             final String text = await(http, server, metrics -> statuses(metrics).equals(raw));
             assertThat(statuses(text)).isEqualTo(raw);
             assertThat(text).contains("cdb_pg_statement_duration_seconds_count 4\n");

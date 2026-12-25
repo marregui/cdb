@@ -32,7 +32,7 @@ public final class Metrics {
     private final LongAdder pgRefused = new LongAdder();
     // the SQLSTATEs an alert can watch from the start: a cancel or the deadline, too many rows or too much memory,
     // memory in use by other queries
-    private final Tally pgStatements = new Tally("57014", "54000", "53200");
+    private final Tally pgStatements = new Tally("57014", "54000", "53200", "55P03");
     private final Tally[] requests = new Tally[Endpoint.values().length];
     // whether a PostgreSQL wire counts here: written by the thread that starts it, read by each scrape's
     private volatile boolean pgServed;
