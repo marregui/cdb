@@ -515,11 +515,20 @@ final class Applier {
                         + StoreDiagnostics.printable(state.key) + ", txn=" + snapshot.txn() + ']', failure);
     }
 
-    /** Throws a read's failure to see the commits answered before it: the applier gave up or the wait ran out. */
+    /**
+     * A read's failure to see the commits answered before it: the wait ran out, and a later read may see them, or the
+     * applier gave up on the table, and none does until cdb restarts, or the table was dropped or the store closed.
+     */
     static CdbException notApplied(final TableState state, final long txn) {
-        return new CdbException("cannot read table, its logged commits are not applied [table=" + state.key
-                + ", appliedTxn=" + state.appliedTxn() + ", loggedTxn=" + txn + ", suspended=" + state.suspended()
-                + ']', -1);
+        if (state.current() == null) {
+            return new CdbException("cannot read table, it was dropped or its store closed [table=" + state.key + ']',
+                    -1);
+        }
+        final boolean suspended = state.suspended();
+        final String message = "cannot read table, its logged commits are not applied" + (suspended ? "" : " yet")
+                + " [table=" + state.key + ", appliedTxn=" + state.appliedTxn() + ", loggedTxn=" + txn
+                + ", suspended=" + suspended + ']';
+        return suspended ? new CdbException(message, -1) : CdbException.notYetApplied(message);
     }
 
     // the thread's next turn of one table

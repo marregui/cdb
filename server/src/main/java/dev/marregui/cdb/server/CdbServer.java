@@ -579,9 +579,11 @@ public final class CdbServer implements AutoCloseable {
             if (e.isCancellation()) {
                 cancelled(exchange, query, deadlineMillis, startNanos);
             } else {
-                // a query the others left no memory for may run when they end; any other fails again.
+                // a query the others left no memory for may run when they end, and one that came before the commits
+                // it waits for were applied may see them later; any other fails again.
                 // /exec keeps the position it always answered; /query's counts characters of the sent text
-                send(exchange, e.isMemoryBusy() ? 503 : 400, JsonWriter.error(query, e.getMessage(),
+                final int status = e.isMemoryBusy() || e.isNotYetApplied() ? 503 : 400;
+                send(exchange, status, JsonWriter.error(query, e.getMessage(),
                         format == Format.QUESTDB ? e.position() : located.offset(e.position())));
             }
             return;

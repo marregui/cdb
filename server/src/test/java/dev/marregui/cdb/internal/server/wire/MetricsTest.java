@@ -84,7 +84,8 @@ class MetricsTest {
         metrics.servePg();
         assertThat(metrics.text(NO_LIMIT, MEMORY).lines()).contains("cdb_pg_connections 0",
                 "cdb_pg_connections_refused_total 0", "cdb_pg_statements_total{status=\"53200\"} 0",
-                "cdb_pg_statements_total{status=\"54000\"} 0", "cdb_pg_statements_total{status=\"57014\"} 0",
+                "cdb_pg_statements_total{status=\"54000\"} 0", "cdb_pg_statements_total{status=\"55P03\"} 0",
+                "cdb_pg_statements_total{status=\"57014\"} 0",
                 "cdb_pg_statement_duration_seconds_count 0");
 
         metrics.countPgOpened();
