@@ -9,6 +9,7 @@ import dev.marregui.cdb.internal.expr.Functions;
 import dev.marregui.cdb.internal.expr.Signatures;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.plan.Plan;
+import dev.marregui.cdb.internal.store.schema.Compare;
 import dev.marregui.cdb.internal.vector.Field;
 
 /**
@@ -40,6 +41,7 @@ final class Pushdown {
         }
         return switch (child) {
             case Plan.Scan scan -> scan(planner, scan, predicate, timestamp);
+            case Plan.FileScan scan -> fileScan(planner, scan, predicate);
             case Plan.Join join -> join(planner, join, predicate);
             case Plan.JsonEach each -> jsonEach(planner, each, predicate);
             case Plan.AsOfJoin join -> asOfJoin(planner, join, predicate);
@@ -69,6 +71,31 @@ final class Pushdown {
                 scan.newestFirst(), fields, scan.nanosecondBounds());
         // the scan's terms keep exactly the rows the filter would
         return ScanTerms.exact(predicate, fields) ? narrowed : new Plan.Filter(narrowed, predicate);
+    }
+
+    private static Plan fileScan(final Planner planner, final Plan.FileScan scan, final Bound predicate) {
+        final List<Field> fields = scan.fields();
+        final List<Plan.ScanTerm> all = new ArrayList<>(scan.terms());
+        if (scan.timestamp() >= 0) {
+            final long[] range = {Long.MIN_VALUE, Long.MAX_VALUE};
+            Pruning.narrow(range, predicate, scan.timestamp(), fields.get(scan.timestamp()).type(),
+                    planner.nowMicros());
+            if (range[0] != Long.MIN_VALUE) {
+                all.add(new Plan.ScanTerm(scan.timestamp(), Compare.GE, range[0], Double.NaN, null));
+            }
+            if (range[1] != Long.MAX_VALUE) {
+                all.add(new Plan.ScanTerm(scan.timestamp(), Compare.LT, range[1], Double.NaN, null));
+            }
+        }
+        final List<Bound> terms = new ArrayList<>();
+        conjuncts(predicate, terms);
+        // as for a table: a term that can fail sees every row the time range keeps
+        if (planner.scanShortcuts() && safe(terms, false)) {
+            all.addAll(ScanTerms.of(predicate, fields, scan.timestamp(), planner.nowMicros()));
+            all.addAll(ScanTerms.textRanges(terms, fields));
+        }
+        return new Plan.Filter(new Plan.FileScan(scan.function(), scan.files(), scan.timestamp(),
+                List.copyOf(all), fields), predicate);
     }
 
     private static Plan join(final Planner planner, final Plan.Join join, final Bound predicate) {
@@ -160,11 +187,12 @@ final class Pushdown {
      * projection, a join or an aggregate whose predicate, expressions, condition, keys and aggregates are
      * {@link #safe(Bound, boolean)}, over such. An aggregate with keys fails past its group limit, so it qualifies only
      * where {@code read}, that is where the plan is read whenever the join above it is: not under the left side of an
-     * inner or cross join, which goes unread when its right side has no row. Anything else may fail.
+     * inner or cross join, which goes unread when its right side has no row. A scan of files counts as a scan of a
+     * table: what can fail in it is the file, not a row the predicate decides. Anything else may fail.
      */
     private static boolean cannotFail(final Plan plan, final boolean read) {
         return switch (plan) {
-            case Plan.Scan _ -> true;
+            case Plan.Scan _, Plan.FileScan _ -> true;
             case Plan.Filter(final Plan child, final Bound predicate) ->
                     safe(predicate, false) && cannotFail(child, read);
             case Plan.Project(final Plan child, final List<Bound> exprs, final List<Field> _) ->
@@ -197,6 +225,7 @@ final class Pushdown {
     private static int timestamp(final Planner planner, final Plan side) {
         return switch (side) {
             case Plan.Scan scan -> planner.timestamp(scan);
+            case Plan.FileScan scan -> scan.timestamp();
             case Plan.Join(final Plan left, final Plan _, final String _, final Bound _, final List<Field> _) ->
                     timestamp(planner, left);
             case Plan.JsonEach each -> timestamp(planner, each.child());

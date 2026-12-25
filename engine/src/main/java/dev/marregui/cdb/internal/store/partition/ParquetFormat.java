@@ -30,6 +30,9 @@ public interface ParquetFormat {
     /** The bytes {@code file}'s values take decoded. */
     long decodedBytes(Path file) throws IOException;
 
+    /** The reader of Parquet files that are no partition of a table. */
+    ExternalParquet external();
+
     /** Writes a candidate and compares every decoded row to the pinned source before it may be published. */
     void write(Path file, TableDef def, PartitionReader source) throws IOException;
 

@@ -11,9 +11,19 @@ public final class ParquetFormats {
     private ParquetFormats() {
     }
 
+    /** The reader of Parquet files that are no partition; refused when the program carries none. */
+    public static ExternalParquet external() {
+        return external(Installed.FORMAT);
+    }
+
     /** The format on cdb's own classpath; refused when the program carries none. */
     public static ParquetFormat installed() {
         return required(Installed.FORMAT);
+    }
+
+    static ExternalParquet external(final Optional<ParquetFormat> found) {
+        return found.orElseThrow(() -> new CdbException(
+                "cannot use read_parquet without cdb-parquet on the classpath", -1)).external();
     }
 
     /** The format {@code loader} finds, empty when it finds none. */

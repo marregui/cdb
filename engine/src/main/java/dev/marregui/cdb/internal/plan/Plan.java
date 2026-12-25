@@ -5,6 +5,7 @@ import java.util.List;
 import org.jetbrains.annotations.TestOnly;
 
 import dev.marregui.cdb.internal.json.JsonSchema;
+import dev.marregui.cdb.internal.store.files.ExternalFile;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.Compare;
 import dev.marregui.cdb.internal.store.schema.PartitionAction;
@@ -72,6 +73,22 @@ public sealed interface Plan {
      * {@code one_row} (a single row with no column, for a SELECT without FROM).
      */
     record Source(String function, List<String> args, List<Field> fields) implements Plan {
+    }
+
+    /**
+     * The rows of {@code files} one after the other, read by {@code function}, {@code read_parquet} or
+     * {@code read_csv}. {@code fields} are every column cdb can read; the executor
+     * decodes those the plan above reads. The rows are in
+     * ascending order of the field {@code timestamp}, -1 when no such order is known. {@code terms} only let the reader
+     * leave out a part of a file no row of which can match: the {@link Filter} above still decides each row.
+     */
+    record FileScan(
+            String function,
+            List<ExternalFile> files,
+            int timestamp,
+            List<ScanTerm> terms,
+            List<Field> fields
+    ) implements Plan {
     }
 
     record Filter(Plan child, Bound predicate) implements Plan {

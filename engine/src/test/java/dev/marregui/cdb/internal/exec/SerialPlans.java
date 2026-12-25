@@ -39,6 +39,7 @@ final class SerialPlans {
         return switch (plan) {
             case Plan.Scan s -> new ScanCursor(s, store.reader(s.table()), reads.get(s));
             case Plan.Source s -> Catalog.open(s, store);
+            case Plan.FileScan _ -> throw new IllegalArgumentException("no plan of tables [plan=" + plan + ']');
             case Plan.Filter f -> over(build(f.child(), store, nowMicros, reads),
                     c -> new FilterCursor(c, Functions.compile(f.predicate(), nowMicros)));
             case Plan.Project p -> over(build(p.child(), store, nowMicros, reads),

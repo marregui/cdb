@@ -30,6 +30,7 @@ import dev.marregui.cdb.internal.server.wire.PgSql;
 import dev.marregui.cdb.internal.server.wire.PgTypes;
 import dev.marregui.cdb.internal.server.wire.Role;
 import dev.marregui.cdb.internal.sql.Parser;
+import dev.marregui.cdb.internal.store.Store;
 import dev.marregui.cdb.internal.vector.QueryMemory;
 
 /**
@@ -452,20 +453,7 @@ final class PgSession {
         } catch (final CommitInDoubtException e) {
             throw new Refused(STATEMENT_COMPLETION_UNKNOWN, e.getMessage(), e);
         } catch (final CdbException e) {
-            if (e.isCancellation()) {
-                final long ranMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
-                throw ranMillis >= deadlineMillis
-                        ? new Refused(QUERY_CANCELED, "cancel statement past its deadline [deadlineMillis="
-                                + deadlineMillis + ", ranMillis=" + ranMillis + ']', e)
-                        : new Refused(QUERY_CANCELED, e.getMessage(), e);
-            }
-            if (e.isNotYetApplied()) {
-                throw new Refused(NOT_YET_APPLIED, e.getMessage(), e);
-            }
-            if (e.isMemoryBusy() || e.isOverMemory()) {
-                throw new Refused(e.isMemoryBusy() ? OUT_OF_MEMORY : PROGRAM_LIMIT_EXCEEDED, e.getMessage(), e);
-            }
-            throw e;
+            throw refusal(e, startNanos, deadlineMillis);
         } finally {
             ended.run();
         }
@@ -561,13 +549,53 @@ final class PgSession {
     private CdbResult describe(final PgSql.Located sql, final int[] oids) {
         try {
             if (oids.length == 0) {
-                return cdb.describe(sql.sql());
+                return planned(sql.sql());
             }
             return ScopedValue.where(Parser.PARAMETER_NULL_TYPES,
                     pos -> parameterNullType(sql, oids, pos, true))
-                    .where(Parser.DESCRIBE_PARAMETER_END, sql::parameterEnd).call(() -> cdb.describe(sql.sql()));
+                    .where(Parser.DESCRIBE_PARAMETER_END, sql::parameterEnd).call(() -> planned(sql.sql()));
         } catch (final CdbException e) {
             throw located(e, sql);
+        }
+    }
+
+    // what a statement that failed with `failure` answers: a cancel says whether the deadline was its cause, a refusal
+    // for memory or for commits not yet applied whether sending the statement again can help
+    private static RuntimeException refusal(
+            final CdbException failure,
+            final long startNanos,
+            final long deadlineMillis
+    ) {
+        if (failure.isNotYetApplied()) {
+            return new Refused(NOT_YET_APPLIED, failure.getMessage(), failure);
+        }
+        if (failure.isMemoryBusy() || failure.isOverMemory()) {
+            return new Refused(failure.isMemoryBusy() ? OUT_OF_MEMORY : PROGRAM_LIMIT_EXCEEDED, failure.getMessage(),
+                    failure);
+        }
+        if (!failure.isCancellation()) {
+            return failure;
+        }
+        final long ranMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+        return new Refused(QUERY_CANCELED, ranMillis >= deadlineMillis
+                ? "cancel statement past its deadline [deadlineMillis=" + deadlineMillis + ", ranMillis=" + ranMillis
+                        + ']'
+                : failure.getMessage(), failure);
+    }
+
+    // describing plans the statement, which may open thousands of files: it ends as the statement itself would
+    private CdbResult planned(final String sql) {
+        final CdbCancel cancel = new CdbCancel();
+        running = cancel;
+        final long startNanos = System.nanoTime();
+        final long deadlineMillis = Limits.deadlineMillis(sql, policy.deadlineMillis());
+        final Runnable ended = deadlines.start(cancel, deadlineMillis);
+        try {
+            return ScopedValue.where(Store.READ_CANCEL, cancel).call(() -> cdb.describe(sql));
+        } catch (final CdbException e) {
+            throw refusal(e, startNanos, deadlineMillis);
+        } finally {
+            ended.run();
         }
     }
 

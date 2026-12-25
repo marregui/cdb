@@ -130,6 +130,7 @@ tasks.shadowJar {
     // Keep the archive libraries and logging provider private to CDB when the jar is embedded.
     relocate("org.apache.parquet", "dev.marregui.cdb.internal.shaded.parquet")
     relocate("org.apache.hadoop", "dev.marregui.cdb.internal.shaded.hadoop")
+    relocate("io.airlift.compress", "dev.marregui.cdb.internal.shaded.aircompressor")
     relocate("org.slf4j", "dev.marregui.cdb.internal.shaded.slf4j")
     // Archive dependencies must not replace the embedding application's JVM-wide providers.
     exclude("META-INF/services/javax.xml.stream.*", "META-INF/services/sun.net.spi.*")
