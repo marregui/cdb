@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 330" role="img" aria-labelledby="title">
+  <title id="title">A query's rows travel from cdb to Python as Arrow batches, one page at a time, and pandas, Polars and DuckDB read them</title>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M1 1L7 4L1 7" fill="none" stroke="#E7C55A"/>
+    </marker>
+  </defs>
+  <rect width="960" height="330" fill="#171717"/>
+  <g font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+    <text x="34" y="35" fill="#E7C55A" font-size="15" letter-spacing="3">CDB FROM PYTHON</text>
+    <text x="34" y="61" fill="#E8E8E8" font-size="19">The rows arrive while the query runs, one batch at a time.</text>
+    <g fill="#1E1E1E">
+      <rect x="34" y="96" width="190" height="138" rx="4" stroke="#E7C55A"/>
+      <rect x="548" y="96" width="176" height="138" rx="4" stroke="#AEB6C1"/>
+      <rect x="784" y="96" width="142" height="36" rx="4" stroke="#AEB6C1"/>
+      <rect x="784" y="143" width="142" height="36" rx="4" stroke="#AEB6C1"/>
+      <rect x="784" y="190" width="142" height="36" rx="4" stroke="#AEB6C1"/>
+      <rect x="284" y="126" width="56" height="70" rx="3" stroke="#E7C55A"/>
+      <rect x="358" y="126" width="56" height="70" rx="3" stroke="#E7C55A"/>
+      <rect x="432" y="126" width="56" height="70" rx="3" stroke="#E7C55A"/>
+    </g>
+    <g stroke="#E7C55A" stroke-opacity="0.55">
+      <path d="M302.500 126V196M321.500 126V196M376.500 126V196M395.500 126V196M450.500 126V196M469.500 126V196"/>
+    </g>
+    <g fill="#E8E8E8" font-size="16">
+      <text x="50" y="126">cdb runs the query</text>
+      <text x="564" y="126">Your notebook</text>
+      <text x="855" y="119" text-anchor="middle">pandas</text>
+      <text x="855" y="166" text-anchor="middle">Polars</text>
+      <text x="855" y="213" text-anchor="middle">DuckDB</text>
+    </g>
+    <g fill="#AEB6C1" font-size="14">
+      <text x="50" y="154">reads at most 2 MiB</text>
+      <text x="50" y="174">ahead, and waits</text>
+      <text x="50" y="194">when you are slow</text>
+      <text x="564" y="154" font-family="Menlo, Consolas, monospace">client.reader</text>
+      <text x="564" y="174">holds one batch</text>
+      <text x="564" y="200" font-family="Menlo, Consolas, monospace">client.table</text>
+      <text x="564" y="220">holds the whole result</text>
+      <text x="386" y="113" text-anchor="middle">Arrow batches</text>
+      <text x="386" y="220" text-anchor="middle">columns of up to 1,024 rows</text>
+    </g>
+    <text x="34" y="268" fill="#E8E8E8" font-size="15">An answer that breaks off raises an error. It never passes for the whole.</text>
+    <text x="34" y="303" fill="#9AA0A6" font-size="13">cdb · docs/python.md</text>
+    <g stroke="#E7C55A" fill="none" marker-end="url(#arrow)">
+      <path d="M230 161H278"/>
+      <path d="M494 161H542"/>
+      <path d="M730 161H778"/>
+      <path d="M730 150L778 118"/>
+      <path d="M730 172L778 204"/>
+    </g>
+  </g>
+</svg>

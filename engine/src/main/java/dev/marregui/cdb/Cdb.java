@@ -28,6 +28,9 @@ public final class Cdb implements AutoCloseable {
     // the plans of one statement a column change overtakes each time before it fails: not measured, a column change
     // holds its table's writer for a whole rewrite, so a second plan almost always runs
     private static final int PLAN_ATTEMPTS = 8;
+    // the pages a streamed query's threads may read ahead of its receiver, together: some 25 pages of a table of ten
+    // numbers, so its threads are busy while the receiver keeps up, and little for one that does not
+    private static final long STREAM_AHEAD_BYTES = 2L << 20;
 
     private final Store store;
     // written by a test before it queries, read by the querying threads; given the statement's cancel, null when the
@@ -71,6 +74,47 @@ public final class Cdb implements AutoCloseable {
      * whose durability wait fails reports {@link CommitInDoubtException}. {@code cancel} may be null.
      */
     public CdbResult run(final String sql, final long offset, final int maxRows, final CdbCancel cancel) {
+        return planned(sql, cancel, (planned, now) -> {
+            if (planned.plan() instanceof Plan.Change change) {
+                return CdbResult.updated(Executor.execute(change, store, now, context(cancel)));
+            }
+            return CdbResult.drain(Executor.open(planned.plan(), store, now, context(cancel)), offset, maxRows, cancel)
+                    .withTimestampIndex(planned.timestamp());
+        });
+    }
+
+    /**
+     * Runs the query {@code sql} as {@link #run(String, long, int, CdbCancel)} does and hands its rows to
+     * {@code batches} as they are found, holding none of them: at most a page of rows a call, in order, on this
+     * thread. A query with no rows hands over one batch without rows, so {@code batches} always learns the columns.
+     * While {@code batches} works the query's threads read at most 2 MiB of pages ahead, then stand still; the query
+     * ends with what {@code batches} throws. What the query keeps to find its rows, as a sort keeps them all, is held
+     * until it ends. A statement that changes the store is refused and not run. A failure after the first batch leaves
+     * {@code batches} with part of the rows.
+     */
+    public <X extends Throwable> void stream(final String sql, final long offset, final int maxRows,
+            final CdbCancel cancel, final CdbResult.Batches<X> batches) throws X {
+        this.<Void, X>planned(sql, cancel, (planned, now) -> {
+            if (planned.plan() instanceof Plan.Change) {
+                throw new CdbException("refuse to stream a statement that changes the store", -1);
+            }
+            QueryMemory.current().limitAhead(STREAM_AHEAD_BYTES);
+            CdbResult.stream(Executor.open(planned.plan(), store, now, context(cancel)), offset, maxRows, cancel,
+                    planned.timestamp(), batches);
+            return null;
+        });
+    }
+
+    // the context a statement runs in, its account of memory told of cancel
+    private static QueryContext context(final CdbCancel cancel) {
+        QueryMemory.current().cancelledBy(cancel);
+        return new QueryContext(cancel, QueryPool.shared());
+    }
+
+    // plans sql and runs it as planned, in a memory account of its own; run is called again, with a new plan, when a
+    // column change refuses the first
+    private <R, X extends Throwable> R planned(final String sql, final CdbCancel cancel, final PlannedRun<R, X> run)
+            throws X {
         beforeQuery.accept(cancel);
         final long now = nowMicros();
         final Ast.Statement statement = Parser.parse(sql);
@@ -83,8 +127,7 @@ public final class Cdb implements AutoCloseable {
             try {
                 return ScopedValue.where(Store.PLANNED_UNDER, defs)
                         .where(Store.READ_CANCEL, cancel)
-                        .call(() -> QueryMemory.scoped(
-                                () -> runPlanned(planned, now, offset, maxRows, cancel)));
+                        .<R, X>call(() -> QueryMemory.<R, X>scoped(() -> run.run(planned, now)));
             } catch (final Store.DefinitionChanged e) {
                 if (attempt == PLAN_ATTEMPTS) {
                     throw new CdbException("cannot run a statement while table definitions keep changing [attempts="
@@ -92,17 +135,6 @@ public final class Cdb implements AutoCloseable {
                 }
             }
         }
-    }
-
-    private CdbResult runPlanned(final Planner.Planned planned, final long now, final long offset, final int maxRows,
-            final CdbCancel cancel) {
-        final QueryContext ctx = new QueryContext(cancel, QueryPool.shared());
-        QueryMemory.current().cancelledBy(cancel);
-        if (planned.plan() instanceof Plan.Change change) {
-            return CdbResult.updated(Executor.execute(change, store, now, ctx));
-        }
-        return CdbResult.drain(Executor.open(planned.plan(), store, now, ctx), offset, maxRows, cancel)
-                .withTimestampIndex(planned.timestamp());
     }
 
     /**
@@ -180,5 +212,12 @@ public final class Cdb implements AutoCloseable {
     private static long nowMicros() {
         final Instant now = Instant.now();
         return now.getEpochSecond() * 1_000_000L + now.getNano() / 1_000;
+    }
+
+    /** Runs a planned statement, {@code nowMicros} the time it was planned at. */
+    @FunctionalInterface
+    private interface PlannedRun<R, X extends Throwable> {
+
+        R run(Planner.Planned planned, long nowMicros) throws X;
     }
 }

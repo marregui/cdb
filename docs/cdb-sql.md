@@ -1439,7 +1439,8 @@ cdb refuses these with a clear error. Each has a way round.
 | Keys an `ASOF JOIN` holds from its right side | 1,000,000 |
 
 Over HTTP and the PostgreSQL wire, the server adds two limits of its own: 1,000,000 rows for one result and 60 s
-for one query. A change runs to its end.
+for one query. [`/arrow`](cdb.md#36-arrow-rows-as-an-arrow-stream) sends rows as it finds them and has neither: it
+bounds the time between two batches. A change runs to its end.
 
 A server started with secrets has two roles. The reader's secret runs queries, `SHOW` and `EXPLAIN`. Every other
 statement needs the owner's secret. The secrets, the server's limits and the answer for each are in [cdb](cdb.md).

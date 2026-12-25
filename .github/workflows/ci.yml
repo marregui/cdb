@@ -38,6 +38,24 @@ jobs:
         with:
           node-version: 22
       - run: examples/analytics/smoke.sh
+  # the Python client's tests against the commit's jar
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: ./gradlew shadowJar -Pversion=0.0.0-ci
+      - run: python -m pip install './python[test]'
+      # -s prints the seed of the random tables
+      - run: python -m pytest -s python/tests/test_client.py python/tests/test_types.py
   # the commit's jar and image through a kill, a lost reply, an upgrade, a restore and a full disk
   rehearsal:
     runs-on: ubuntu-latest
