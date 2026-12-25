@@ -2,9 +2,6 @@
 # raw measurements and the logs to its artifact.
 name: bench
 on:
-  # until the file is on main, where it can be started by hand
-  push:
-    branches: [bench]
   workflow_dispatch:
     inputs:
       rows:

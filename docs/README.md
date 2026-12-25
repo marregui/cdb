@@ -17,6 +17,7 @@ lives on one page; the others link to it. Start with the path that matches what 
 | [JSON in cdb](json.md) | Write and read JSON, check documents with schemas and filter arrays |
 | [cdb from Python](python.md) | Query results in a notebook or a script: installing the client, reading batch by batch, pandas, Polars and DuckDB, types and errors |
 | [The soak](soak.md) | What one server holds and how fast it answers under events, readings, reports, a backup and a crash at once; how to size a node, and how to run the test on yours |
+| [The benchmark](benchmark.md) | How fast cdb loads, answers, writes and starts beside QuestDB and DuckDB, where it loses, and how to run the comparison yourself |
 | [cdb internals](modules/cdb.md) | How the engine works inside: its packages, a query's path, a commit's path, readers, writers and threads, the server, the dependencies allowed, the tests |
 | [The packages](packages) | How each package of the code works, one page per package: what it does, its classes, its rules and where to change it; [the store](packages/store.md) is one to start with |
 | [Developing cdb](development.md) | The prerequisites, the Gradle tasks, CI, releases, the coding standard, the rules these pages follow and how their pictures are drawn |

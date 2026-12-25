@@ -210,6 +210,7 @@ Every option is in [the guide](docs/cdb.md).
 | [cdb from Python](docs/python.md) | how to read results of any size into pandas, Polars and DuckDB |
 | [JSON in cdb](docs/json.md) | write and query JSON, validate documents, work with arrays |
 | [The soak](docs/soak.md) | what one server holds under a mixed load, and how to size yours |
+| [The benchmark](docs/benchmark.md) | cdb beside QuestDB and DuckDB, with every measure it loses |
 | [Wind farm example](examples/analytics/README.md) | a live dashboard on cdb in Grafana, started with one command |
 | [Release notes](https://github.com/marregui/cdb/releases) | what each release brings, with examples |
 | [Internals](docs/modules/cdb.md) and [decisions](docs/adr/README.md) | how the engine works, and why it is built that way |
