@@ -39,6 +39,14 @@ public sealed class CdbException extends RuntimeException permits CommitInDoubtE
         this.kind = kind;
     }
 
+    /**
+     * A read that waited for the commits answered before it and ran out of time: they are safe in the log and still
+     * being applied, so running it again may work.
+     */
+    public static CdbException notYetApplied(final String message) {
+        return new CdbException(message, -1, Kind.NOT_YET_APPLIED);
+    }
+
     /** A statement that stopped at a cancellation check. */
     public static CdbException queryCancelled() {
         return new CdbException("query cancelled", -1, Kind.CANCELLED);
@@ -62,6 +70,11 @@ public sealed class CdbException extends RuntimeException permits CommitInDoubtE
         return kind == Kind.MEMORY_BUSY;
     }
 
+    /** Whether the read gave up waiting for commits that are still being applied, so running it again may work. */
+    public boolean isNotYetApplied() {
+        return kind == Kind.NOT_YET_APPLIED;
+    }
+
     /** Whether the query was refused because it needs more memory than all queries may use together. */
     public boolean isOverMemory() {
         return kind == Kind.OVER_MEMORY;
@@ -77,6 +90,7 @@ public sealed class CdbException extends RuntimeException permits CommitInDoubtE
         STATEMENT,
         CANCELLED,
         MEMORY_BUSY,
+        NOT_YET_APPLIED,
         OVER_MEMORY
     }
 }

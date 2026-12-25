@@ -101,6 +101,32 @@ class ReadLagTest {
         }
     }
 
+    /// A read that gave up waiting for the commits before it can be sent again: HTTP answers `503` on both query
+    /// endpoints and the PostgreSQL wire `55P03`, whose session goes on.
+    @Test
+    void aReadThatCameTooEarlyIsToldToTryAgain() throws Exception {
+        try (final CdbServer server = CdbServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+             final PgServer pg = PgServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+             final HttpClient client = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
+             final Connection connection = connect(pg.port());
+             final Statement statement = connection.createStatement()) {
+            cdb.beforeQuery = _ -> {
+                throw CdbException.notYetApplied("cannot read table, its logged commits are not applied yet");
+            };
+            final HttpResponse<String> exec = exec(client, server.port(), "");
+            assertThat(exec.statusCode()).isEqualTo(503);
+            assertThat(exec.body()).contains("not applied yet");
+            assertThat(client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/query"))
+                    .timeout(TIMEOUT).POST(HttpRequest.BodyPublishers.ofString(QUERY)).build(),
+                    HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(503);
+            assertThatThrownBy(() -> statement.execute(QUERY)).isInstanceOfSatisfying(SQLException.class,
+                    e -> assertThat(e.getSQLState()).isEqualTo("55P03"));
+            cdb.beforeQuery = _ -> {
+            };
+            assertThat(statement.execute(QUERY)).isTrue();
+        }
+    }
+
     /// `SET cdb.max_lag_ms` (with `=` or `TO`, quoted or not) binds every later query of the connection, `RESET` and
     /// `DEFAULT` unbind them, another connection never sees it, and the extended protocol is bound as well.
     @Test

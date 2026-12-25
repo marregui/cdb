@@ -18,6 +18,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
@@ -120,7 +121,8 @@ class StoreApplyTest {
             store.readWaitNanos = SHORT_WAIT_NANOS;
             // a wait here would run out and throw: the paused thread publishes nothing
             assertThat(ScopedValue.where(Store.READ_MAX_LAG_MILLIS, 60_000L).call(() -> read(store))).isEqualTo(old);
-            assertThatThrownBy(() -> read(store)).isInstanceOf(CdbException.class);
+            assertThatThrownBy(() -> read(store)).isInstanceOfSatisfying(CdbException.class,
+                    e -> assertThat(e.isNotYetApplied()).isTrue());
 
             store.readWaitNanos = TimeUnit.SECONDS.toNanos(10L);
             store.applierPaused = false;
@@ -132,6 +134,24 @@ class StoreApplyTest {
             assertThat(after.pendingTxns()).isZero();
             assertThat(after.applies() - before.applies()).as("batches").isEqualTo(1L);
             assertThat(after.appliedTxns() - before.appliedTxns()).as("commits applied").isEqualTo(10L);
+        }
+    }
+
+    /// A table dropped while a read waits for its commits: the read is told so, not to try again.
+    @Test
+    void aReadWhoseTableIsDroppedMeanwhileIsNotToldToTryAgain(@TempDir final Path root) throws Exception {
+        try (final Store store = Store.open(root)) {
+            store.applierPaused = true;
+            store.create(M, false);
+            commit(store, 0, TS);
+            final FutureTask<List<String>> waiting = new FutureTask<>(() -> read(store));
+            final Thread reader = Thread.ofPlatform().name("store-apply-test-reader").start(waiting);
+            assertEventually(() -> Arrays.stream(reader.getStackTrace())
+                    .anyMatch(frame -> frame.getMethodName().equals("awaitApplied")), "the read waiting");
+            store.dropTable(M.name(), WAIT_MILLIS);
+            assertThatThrownBy(() -> waiting.get(5L, TimeUnit.SECONDS)).cause().isInstanceOfSatisfying(
+                    CdbException.class, e -> assertThat(e.isNotYetApplied()).isFalse())
+                    .hasMessageContaining("dropped");
         }
     }
 
@@ -278,7 +298,9 @@ class StoreApplyTest {
                 assertThat(status.appliedTxn()).isZero();
                 assertThat(status.pendingTxns()).isEqualTo(3L);
                 assertThatThrownBy(() -> commit(store, 3, TS + 3L)).isInstanceOf(CdbException.class);
-                assertThatThrownBy(() -> read(store)).isInstanceOf(CdbException.class);
+                // no later read sees the commits before a reopen, so none is told to try again
+                assertThatThrownBy(() -> read(store)).isInstanceOfSatisfying(CdbException.class,
+                        e -> assertThat(e.isNotYetApplied()).isFalse()).hasMessageContaining("suspended=true");
             }
             failing.set(false);
             StoreFiles.recorder = null;

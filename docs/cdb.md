@@ -711,6 +711,12 @@ By default cdb is as safe and as fresh as it can be. You can trade a little of e
 | Safety of a write | every commit reaches the disk before its answer | answer first, reach the disk within `N` ms | `--log-force-ms N`; embedded, `new CdbOptions(N)` |
 | Freshness of a read | a read sees every write answered before it began | a read may miss writes younger than `N` ms | `--read-max-lag-ms N`, `max_lag_ms=N`, `SET cdb.max_lag_ms`; embedded, `readMaxLagMillis(N)` |
 
+A read waits up to 10 s for the writes answered before it. When a slow disk or a backup keeps them from the column
+files for longer, the read is refused with `its logged commits are not applied yet`: HTTP `503`, or SQLSTATE `55P03` on
+the PostgreSQL wire. Nothing is lost, and the same read works once cdb has caught up. A read that allows a lag need not
+wait. When the message says `suspended=true`, cdb gave up on the table and waiting does not help:
+[§8.2](#82-metrics-get-metrics) says what to do.
+
 With `--log-force-ms N`, a crash of the cdb process still loses nothing. A power cut can lose the answered writes
 of about the last `N` ms. One write can insist on the disk anyway: `durable=true` on `/write`, or
 `SET cdb.durable = on`.
@@ -1083,10 +1089,10 @@ These alerts cover what an operator must act on:
 | `increase(cdb_storage_refusals_total[5m]) > 0` | some writes no longer fit | the same, before all of them are refused |
 | `cdb_wal_lag_seconds > 60` | the column files fall behind the log | read `wal_apply_stats()` for the table; send fewer, larger batches |
 | `increase(cdb_query_memory_refusals_total[5m]) > 0` | queries need more memory than they may hold | narrow or stagger the heavy ones, or raise `--query-memory` and the heap |
-| `increase(cdb_http_requests_total{status="503"}[5m]) > 0` | large bodies waited more than 5 s for memory, or a query found it in use | send smaller bodies, or fewer at once; for `/exec` and `/query`, see the alert above |
+| `increase(cdb_http_requests_total{status="503"}[5m]) > 0` | large bodies waited more than 5 s for memory, a query found it in use, or a read waited more than 10 s for the writes before it | send smaller bodies, or fewer at once; for `/exec` and `/query`, see the alerts above on the log and the query memory |
 | `increase(cdb_http_requests_total{status="408"}[5m]) > 0` | queries ran past 60 s | narrow their time range |
 | `increase(cdb_http_overload_total[5m]) > 0` | too many requests at once | fewer clients, or reuse connections |
-| `increase(cdb_pg_statements_total{status=~"57014\|54000\|53200"}[5m]) > 0` | PostgreSQL wire statements were cancelled or ran past 60 s (`57014`), had too many rows or needed too much memory (`54000`), or found the memory in use (`53200`) | narrow their time range, or aggregate; for `53200`, stagger the heavy ones |
+| `increase(cdb_pg_statements_total{status=~"57014\|54000\|53200\|55P03"}[5m]) > 0` | PostgreSQL wire statements were cancelled or ran past 60 s (`57014`), had too many rows or needed too much memory (`54000`), found the memory in use (`53200`), or waited more than 10 s for the writes before them (`55P03`) | narrow their time range, or aggregate; for `53200`, stagger the heavy ones; for `55P03`, see `cdb_wal_lag_seconds` |
 
 The 99th percentile of write latency is
 `histogram_quantile(0.99, rate(cdb_http_request_duration_seconds_bucket{path="/write"}[5m]))`.

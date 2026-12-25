@@ -41,7 +41,8 @@ import dev.marregui.cdb.internal.vector.QueryMemory;
  * statement but a query, SHOW or EXPLAIN with {@code 42501}. A query past the {@link Policy}'s deadline is
  * cancelled ({@code 57014}; a change takes no cancel and runs to its end), and a result past its rows or a query too
  * large for the memory all queries share is refused ({@code 54000}), or one that finds that memory in use
- * ({@code 53200}); statement text never reaches the log. Simple queries run each {@code
+ * ({@code 53200}); a read whose wait for the commits before it ran out answers {@code 55P03}; statement text
+ * never reaches the log. Simple queries run each {@code
  * ;}-separated statement; the extended protocol keeps named and unnamed statements and portals, binds {@code $n}
  * parameters as SQL literals ({@link PgTypes#literal}), and after an error skips to the next Sync; any other message
  * that fails, an unknown one included, is answered with an error and ReadyForQuery. Every count and length read from
@@ -98,6 +99,8 @@ final class PgSession {
     private static final String PROGRAM_LIMIT_EXCEEDED = "54000";
     /** PostgreSQL's {@code out_of_memory}: other queries hold the memory the statement needs, so a retry may work. */
     private static final String OUT_OF_MEMORY = "53200";
+    /** PostgreSQL's {@code lock_not_available}, a wait that ran out: the commits a read needs are being applied. */
+    private static final String NOT_YET_APPLIED = "55P03";
     private static final String PROTOCOL_VIOLATION = "08P01";
     private static final String INTERNAL_ERROR = "XX000";
     private static final short[] TEXT = {};
@@ -455,6 +458,9 @@ final class PgSession {
                         ? new Refused(QUERY_CANCELED, "cancel statement past its deadline [deadlineMillis="
                                 + deadlineMillis + ", ranMillis=" + ranMillis + ']', e)
                         : new Refused(QUERY_CANCELED, e.getMessage(), e);
+            }
+            if (e.isNotYetApplied()) {
+                throw new Refused(NOT_YET_APPLIED, e.getMessage(), e);
             }
             if (e.isMemoryBusy() || e.isOverMemory()) {
                 throw new Refused(e.isMemoryBusy() ? OUT_OF_MEMORY : PROGRAM_LIMIT_EXCEEDED, e.getMessage(), e);
