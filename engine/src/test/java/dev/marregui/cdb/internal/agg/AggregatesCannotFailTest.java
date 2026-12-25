@@ -36,6 +36,17 @@ class AggregatesCannotFailTest {
         assertThat(accepted).isGreaterThan(0);
     }
 
+    /// A sum or an average of any number or timestamp is answered true, the nanosecond one included.
+    @Test
+    void aSumOfEveryNumberIsAccepted() {
+        for (final CdbType in : List.of(CdbType.LONG, CdbType.DOUBLE, CdbType.TIMESTAMP, CdbType.TIMESTAMP_NS)) {
+            for (final String function : List.of("sum", "avg")) {
+                assertThat(Aggregates.cannotFail(new Bound.Agg(function, List.of(new Bound.Column(0, in)), false,
+                        CdbType.DOUBLE))).as("%s of %s", function, in).isTrue();
+            }
+        }
+    }
+
     /// The aggregates with a failing path, on their type, their constants or DISTINCT, are answered false.
     @Test
     void aggregateThatCanFailIsNot() {

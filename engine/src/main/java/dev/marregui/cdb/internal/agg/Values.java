@@ -35,13 +35,16 @@ public final class Values {
     // the high halves of a UUID column, whose low halves are lowValues
     private long[] longValues;
     private long[] lowValues;
-    // the bytes of the texts in textValues; 0 for a SYMBOL, whose texts are its dictionary's
+    // the bytes of the texts in textValues; 0 while a SYMBOL's texts are all its dictionary's
     private long textBytes;
+    // false while every text is a dictionary's own, which this column does not add to the heap
+    private boolean textsCopied;
     private String[] textValues;
 
     /** An empty column of {@code type}. */
     public Values(final CdbType type) {
         this.type = type;
+        textsCopied = type != CdbType.SYMBOL;
         allocate(INITIAL_CAPACITY);
     }
 
@@ -127,7 +130,7 @@ public final class Values {
         return needed > list.length ? Arrays.copyOf(list, grownCapacity(list.length, needed)) : list;
     }
 
-    /** {@link #room(double[], int)} for LONG values. */
+    /** {@link #room(double[], long)} for LONG values. */
     static long[] room(final long[] list, final long needed) {
         if (list == null) {
             return new long[grownCapacity(0, Math.max(INITIAL_LIST, needed))];
@@ -218,7 +221,9 @@ public final class Values {
             case DOUBLE -> doubleValues[index] = source.getDouble(row);
             case BOOLEAN -> booleanValues[index] = source.getBoolean(row);
             // a String of its own, as the page's backing may be bytes it does not keep
-            case SYMBOL, VARCHAR, JSON -> setText(index, source.textAt(row));
+            case SYMBOL, VARCHAR, JSON -> setText(index, source.textAt(row),
+                    // a copied text has bytes in its vector, but for the empty one, which takes no heap of its own
+                    textsCopied || source.textBytes() > 0L);
             case UUID -> {
                 longValues[index] = source.uuidHigh(row);
                 lowValues[index] = source.uuidLow(row);
@@ -237,7 +242,7 @@ public final class Values {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> longValues[index] = source.longValues[sourceIndex];
             case DOUBLE -> doubleValues[index] = source.doubleValues[sourceIndex];
             case BOOLEAN -> booleanValues[index] = source.booleanValues[sourceIndex];
-            case SYMBOL, VARCHAR, JSON -> setText(index, source.textValues[sourceIndex]);
+            case SYMBOL, VARCHAR, JSON -> setText(index, source.textValues[sourceIndex], source.textsCopied);
             case UUID -> {
                 longValues[index] = source.longValues[sourceIndex];
                 lowValues[index] = source.lowValues[sourceIndex];
@@ -316,8 +321,15 @@ public final class Values {
         longArrays[index] = values;
     }
 
-    private void setText(final int index, final String text) {
-        if (type != CdbType.SYMBOL) {
+    // copied: text is not a dictionary's own. From the first such text on, every text counts, the dictionary's too
+    private void setText(final int index, final String text, final boolean copied) {
+        if (copied && !textsCopied) {
+            textsCopied = true;
+            for (final String held : textValues) {
+                textBytes += textBytes(held);
+            }
+        }
+        if (textsCopied) {
             textBytes += textBytes(text) - textBytes(textValues[index]);
         }
         textValues[index] = text;

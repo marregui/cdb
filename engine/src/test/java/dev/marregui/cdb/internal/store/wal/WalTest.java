@@ -9,7 +9,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -132,6 +136,49 @@ class WalTest {
         blocks.scan(afterCut, 0L, DEF);
         afterCut.append(2L, false, null, sample(DEF, 1));
         assertThat(blocks.scan(Wal.open(dir), 0L, DEF)).extracting(Wal.Entry::txn).containsExactly(1L, 2L);
+    }
+
+    /// Damage in a record that others follow cuts them all, as the scan cannot tell it from a write a crash cut
+    /// short; the cut is logged with its size, and a whole log says nothing.
+    @Test
+    void aCutIsLoggedWithItsSize(@TempDir final Path dir) throws IOException {
+        final Path file = dir.resolve(Wal.FILE);
+        final Wal wal = Wal.open(dir);
+        wal.append(1L, false, null, sample(DEF, 1));
+        final long whole = wal.bytes();
+        wal.append(2L, false, null, sample(DEF, 1));
+        wal.append(3L, false, null, sample(DEF, 1));
+        final byte[] image = Files.readAllBytes(file);
+        final List<String> lines = new CopyOnWriteArrayList<>();
+        final Logger logger = Logger.getLogger(Wal.class.getName());
+        final Handler capture = new Handler() {
+            @Override
+            public void close() {
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void publish(final LogRecord record) {
+                if (record.getMessage().contains(file.toString())) {
+                    lines.add(record.getMessage());
+                }
+            }
+        };
+        logger.addHandler(capture);
+        try {
+            assertThat(blocks.scan(Wal.open(dir), 0L, DEF)).hasSize(3);
+            assertThat(lines).isEmpty();
+            image[(int) whole + Wal.FRAME] ^= 1;
+            Files.write(file, image);
+            assertThat(blocks.scan(Wal.open(dir), 0L, DEF)).extracting(Wal.Entry::txn).containsExactly(1L);
+        } finally {
+            logger.removeHandler(capture);
+        }
+        assertThat(lines).containsExactly("cut log after its last whole record [file=" + file + ", keptBytes=" + whole
+                + ", cutBytes=" + (image.length - whole) + ", records=1]");
     }
 
     /// One bit flipped anywhere in the last frame, length and CRC included, never yields a wrong entry: CRC32C

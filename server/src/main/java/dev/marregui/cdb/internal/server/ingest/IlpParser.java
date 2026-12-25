@@ -20,10 +20,10 @@ import dev.marregui.cdb.Timestamps;
  * backslash takes the next character as it is ({@code \ }, {@code \,}, {@code \=} in names and tags, {@code \"} and
  * {@code \\} in a quoted string, where a line break may also stand). Field values: {@code 1i} LONG, a number DOUBLE,
  * {@code t}, {@code T}, {@code true}, {@code True}, {@code TRUE} (and {@code f} alike) BOOLEAN, a quoted string
- * VARCHAR, {@code 1t} TIMESTAMP in microseconds, {@code [1.5,null]} DOUBLE[] and {@code [1i,null]} LONG[], without
- * spaces; an array with no number in it is a DOUBLE[]. QuestDB's binary values, whose first byte is a second
- * {@code =}, are refused. The row's timestamp is in the request's {@link Precision}; a line without one takes the
- * time the request arrived. Blank lines are skipped. One parser per body; not thread-safe.
+ * VARCHAR, {@code 1t} TIMESTAMP in microseconds, {@code 1n} TIMESTAMP_NS in nanoseconds, {@code [1.5,null]} DOUBLE[]
+ * and {@code [1i,null]} LONG[], without spaces; an array with no number in it is a DOUBLE[]. QuestDB's binary values,
+ * whose first byte is a second {@code =}, are refused. The row's timestamp is in the request's {@link Precision}; a
+ * line without one takes the time the request arrived. Blank lines are skipped. One parser per body; not thread-safe.
  *
  * <p>The body is UTF-8 bytes, read in place: every byte the grammar looks at is ASCII, which UTF-8 never uses inside
  * a longer sequence. Names and strings are decoded between those bytes and malformed sequences are refused.

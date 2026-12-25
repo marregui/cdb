@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.internal.vector.QueryMemory;
@@ -67,6 +68,18 @@ class QueryMemoryLimitTest {
         assertThat(rowsWith(LARGE_BYTES, sql)).isEqualTo(1);
     }
 
+    /// The table of the distinct keys counts beside the rows: each budget, in MiB, holds the rows and not the table.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            16 | SELECT max(r) FROM (SELECT row_number() OVER (PARTITION BY s) r FROM w)
+            25 | SELECT count() FROM (SELECT ts, s, count() c FROM w SAMPLE BY 7d FILL(NULL))
+            35.1 | SELECT count() FROM (SELECT ts, s, count() c FROM w SAMPLE BY 12h FILL(NULL))
+            6.7 | SELECT count() FROM w a ASOF JOIN w b ON (s)""")
+    void aTableOfKeysIsHeldToTheBudget(final double mebibytes, final String sql) {
+        refusedWith((long) (mebibytes * (1L << 20)), sql);
+        assertThat(rowsWith(LARGE_BYTES, sql)).isEqualTo(1);
+    }
+
     /// The rows of the answer count too, as they are held until they are sent.
     @Test
     void aResultIsHeldToTheBudget() {
@@ -110,7 +123,11 @@ class QueryMemoryLimitTest {
     }
 
     private static void refusedWithASmallBudget(final String sql) {
-        final QueryMemory.Budget budget = new QueryMemory.Budget(SMALL_BYTES);
+        refusedWith(SMALL_BYTES, sql);
+    }
+
+    private static void refusedWith(final long bytes, final String sql) {
+        final QueryMemory.Budget budget = new QueryMemory.Budget(bytes);
         assertThatThrownBy(() -> QueryMemory.scoped(budget, () -> cdb.run(sql)))
                 .isInstanceOfSatisfying(CdbException.class, e -> assertThat(e.isOverMemory()).isTrue());
         assertThat(budget.usedBytes()).isZero();

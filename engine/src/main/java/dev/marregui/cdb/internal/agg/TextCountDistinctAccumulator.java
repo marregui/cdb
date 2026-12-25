@@ -6,7 +6,7 @@ import dev.marregui.cdb.internal.vector.SymbolDictionary;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
- * {@code count_distinct} of SYMBOL or VARCHAR: one open-addressing table of (group, text) pairs, NULLs skipped. A
+ * {@code count_distinct} of SYMBOL, VARCHAR or JSON: one open-addressing table of (group, text) pairs, NULLs skipped. A
  * SYMBOL value whose vector carries its key in the dictionary this table saw first is compared by key, without
  * decoding; any other value by its text.
  */
@@ -60,7 +60,8 @@ final class TextCountDistinctAccumulator implements Accumulator {
 
     @Override
     public long heapBytes() {
-        return textBytes + (long) Long.BYTES * counts.length
+        final long chains = chainHeads == null ? 0L : (long) chainHeads.length + chainNext.length;
+        return textBytes + (long) Long.BYTES * counts.length + Integer.BYTES * chains
                 + (long) (3 * Integer.BYTES + Values.REFERENCE_BYTES) * strings.length;
     }
 
@@ -190,7 +191,7 @@ final class TextCountDistinctAccumulator implements Accumulator {
         final int[] oldHashes = hashes;
         final int[] oldKeys = keys;
         final String[] oldStrings = strings;
-        final int capacity = Values.grownCapacity(oldStrings.length, oldStrings.length * 2);
+        final int capacity = Values.grownCapacity(oldStrings.length, oldStrings.length * 2L);
         groups = new int[capacity];
         hashes = new int[capacity];
         keys = new int[capacity];

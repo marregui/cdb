@@ -89,7 +89,7 @@ public final class Store implements AutoCloseable {
     Runnable beforeWalAppend = () -> {
     };
 
-    /** Run by a logged commit right after its record is forced, before the commit is visible. */
+    /** Run by a logged commit once its record is written (forced unless the force is timed) and its rows queued. */
     @TestOnly
     Runnable afterWalForce = () -> {
     };

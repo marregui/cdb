@@ -422,7 +422,10 @@ public final class StoreFiles {
         return buffer.flip().getLong();
     }
 
-    /** Cuts {@code file} to {@code size} bytes; used on open, before anything maps it. */
+    /**
+     * Cuts {@code file} to {@code size} bytes: a column file only on open, before anything maps it; a log and a
+     * dictionary, which nothing maps, at any time.
+     */
     public static void truncate(final Path file, final long size) throws IOException {
         try (final FileChannel channel = open(file, StandardOpenOption.WRITE)) {
             channel.truncate(size);

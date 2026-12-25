@@ -475,7 +475,7 @@ public final class Vector {
     }
 
     /** The bytes of texts or arrays written since the last {@link #clear}: 0 for other types and dictionary keys. */
-    long textBytes() {
+    public long textBytes() {
         return variable == null ? 0L : variable.writtenBytes();
     }
 

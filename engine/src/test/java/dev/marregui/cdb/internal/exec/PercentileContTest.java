@@ -60,6 +60,34 @@ class PercentileContTest {
         }
     }
 
+    /// Between two equal infinities, or an infinity and a number, the infinity is the answer; between the two
+    /// infinities there is none.
+    @Test
+    void infinitiesAreValues() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            final String big = "CASE WHEN x > %d THEN 1e308 * 10 WHEN x > %d THEN x * 1.0 ELSE -1e308 * 10 END";
+            assertThat(rows(cdb.run("SELECT percentile_cont(" + big.formatted(1, 0) + ", 1), percentile_cont("
+                    + big.formatted(1, 0) + ", 0.9), percentile_cont(" + big.formatted(1, 0) + ", 0.25)"
+                    + " FROM long_sequence(3)"))).containsExactly("Infinity|Infinity|Infinity");
+            assertThat(rows(cdb.run("SELECT percentile_cont(" + big.formatted(9, 2) + ", 0), percentile_cont("
+                    + big.formatted(9, 2) + ", 0.1), percentile_cont(" + big.formatted(9, 2) + ", 0.4)"
+                    + " FROM long_sequence(4)"))).containsExactly("-Infinity|-Infinity|-Infinity");
+            assertThat(rows(cdb.run("SELECT percentile_cont(" + big.formatted(1, 1) + ", 0.5)"
+                    + " FROM long_sequence(2)"))).containsExactly("");
+        }
+    }
+
+    /// Two finite values further apart than the largest DOUBLE have a finite value between them.
+    @Test
+    void finiteValuesFarApartGiveAFiniteAnswer() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            final String far = "CASE WHEN x = 1 THEN -1.5e308 ELSE 1.5e308 END";
+            assertThat(rows(cdb.run("SELECT percentile_cont(" + far + ", 0.5), percentile_cont(" + far + ", 0.25),"
+                    + " percentile_cont(" + far + ", 0.75), percentile_cont(" + far + ", 1) FROM long_sequence(2)")))
+                    .containsExactly("0.0|-7.5E307|7.5E307|1.5E308");
+        }
+    }
+
     /// Per GROUP BY key, as QuestDB's `x % 3` groups over 1 to 10 give, and per SAMPLE BY bucket.
     @Test
     void worksPerGroupAndPerBucket() {

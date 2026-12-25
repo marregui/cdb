@@ -304,6 +304,10 @@ public final class Wal {
             }
         }
         if (end < size) {
+            // the end of a write a crash cut short looks as damage in an older record does: said, as the latter loses
+            // commits that were answered as durable
+            LOG.log(System.Logger.Level.WARNING, "cut log after its last whole record [file=" + file + ", keptBytes="
+                    + end + ", cutBytes=" + (size - end) + ", records=" + frames + ']');
             StoreFiles.truncate(file, end);
         }
         records = frames;

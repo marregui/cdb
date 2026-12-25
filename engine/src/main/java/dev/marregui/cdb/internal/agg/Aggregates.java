@@ -98,7 +98,8 @@ public final class Aggregates {
         };
         return switch (agg.function()) {
             case "count" -> numberOut;
-            case "sum", "avg" -> numberOut && (in == CdbType.LONG || in == CdbType.TIMESTAMP || in == CdbType.DOUBLE);
+            case "sum", "avg" -> numberOut && in != null
+                    && (in == CdbType.LONG || in.isTimestamp() || in == CdbType.DOUBLE);
             case "min", "max" -> in != null && in != CdbType.BOOLEAN && !in.isArray() && keeps(in, agg.type());
             case "first", "last" -> in != null && keeps(in, agg.type());
             default -> false;

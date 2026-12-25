@@ -34,11 +34,11 @@ import dev.marregui.cdb.internal.vector.Vector;
  * stay mapped until the version is dropped or {@link #releaseIfIdle} finds it idle; the next read maps again. The
  * table's state counts the holders ({@link #refs}, guarded by the state's lock) and frees the version when the last
  * lets go: the arena is closed and the folder deleted. Reads are stateless, so one version serves every reader thread
- * at once. Column files: {@code <col>.d} fixed width (8 bytes LONG, TIMESTAMP, DOUBLE; 1 byte BOOLEAN; a 4-byte key
- * SYMBOL), VARCHAR {@code <col>.i} (8-byte end offsets, a NULL as the end's complement) and {@code <col>.d} (UTF-8),
- * little-endian; an array column the same two files, its {@code <col>.d} the elements, 8 bytes each. A file may run
- * past what the committed rows need (an append in place that failed leaves bytes after the committed end): the version
- * reads by its row count, never by a file's size.
+ * at once. Column files: {@code <col>.d} fixed width (8 bytes LONG, TIMESTAMP, DOUBLE; 16 bytes UUID; 1 byte BOOLEAN; a
+ * 4-byte key SYMBOL), VARCHAR {@code <col>.i} (8-byte end offsets, a NULL as the end's complement) and {@code <col>.d}
+ * (UTF-8), little-endian; an array column the same two files, its {@code <col>.d} the elements, 8 bytes each. A file
+ * may run past what the committed rows need (an append in place that failed leaves bytes after the committed end): the
+ * version reads by its row count, never by a file's size.
  * <p>
  * Each read pins the version for its length ({@link #pins}), so a release closes the arena only while no read is in
  * flight, and a read that meets a release waits for it on the version's lock.

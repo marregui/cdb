@@ -58,7 +58,7 @@ final class Applier {
     private final Store store;
     private final Thread thread;
     private final Checkpointer checkpointer;
-    // the heap estimate of every table's queued commits
+    // the estimated memory of the rows of every table's queued commits
     private final AtomicLong queuedBytes = new AtomicLong();
     // the tables a commit queued since their last turn, each once (inQueue): as many as the store's tables at most, so
     // never full. Offered by committing threads, polled by the thread

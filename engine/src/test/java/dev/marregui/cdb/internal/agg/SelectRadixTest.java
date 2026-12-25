@@ -77,7 +77,10 @@ class SelectRadixTest {
             final double position = 0.95 * (sorted.length - 1);
             final int lo = (int) Math.floor(position);
             final int hi = (int) Math.ceil(position);
-            final double expected = sorted[lo] + (position - lo) * (sorted[hi] - sorted[lo]);
+            final double between = sorted[lo] + (position - lo) * (sorted[hi] - sorted[lo]);
+            // NaN from an infinity to itself or to a number, where the answer is the infinity
+            final boolean stays = sorted[lo] == sorted[hi] || Double.isFinite(sorted[hi]);
+            final double expected = Double.isNaN(between) && stays ? sorted[lo] : between;
             assertThat(Double.doubleToRawLongBits(out.getDouble(0))).isEqualTo(Double.doubleToRawLongBits(expected));
         }
     }

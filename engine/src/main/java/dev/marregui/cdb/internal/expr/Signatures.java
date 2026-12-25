@@ -8,7 +8,7 @@ import dev.marregui.cdb.CdbType;
 
 /**
  * The result types of scalar functions, operators and aggregates. For example, {@code count} and {@code sum} of
- * LONG return LONG, {@code avg} returns DOUBLE and {@code dateadd} returns TIMESTAMP.
+ * LONG return LONG, {@code avg} returns DOUBLE and {@code dateadd} returns the type of its last argument.
  *
  * <p>{@link #windowType} handles calls with {@code OVER}. For a LONG {@code x}, {@code sum(x) OVER ()} returns
  * DOUBLE and the plain aggregate {@code sum(x)} returns LONG.
@@ -53,7 +53,7 @@ public final class Signatures {
             case "is_null", "is_not_null" -> unary(function, args, CdbType.BOOLEAN);
             case "like", "ilike" -> like(function, args);
             case "case" -> caseOf(function, args);
-            case "count", "count_distinct" -> CdbType.LONG;
+            case "count", "count_distinct" -> count(function, args);
             case "sum" -> numeric(function, args, 1);
             case "avg", "approx_median", "stddev", "stddev_samp", "stddev_pop", "variance", "var_samp", "var_pop"
                     -> numericTo(function, args, CdbType.DOUBLE);
@@ -146,12 +146,7 @@ public final class Signatures {
     public static CdbType windowType(final String function, final List<CdbType> args) {
         return switch (function) {
             case "sum", "avg" -> numericTo(function, args, CdbType.DOUBLE);
-            case "count" -> {
-                if (args.size() > 1) {
-                    throw mismatch(function, args);
-                }
-                yield CdbType.LONG;
-            }
+            case "count" -> count(function, args);
             case "row_number" -> {
                 expect(function, args, 0);
                 yield CdbType.LONG;
@@ -222,6 +217,14 @@ public final class Signatures {
     private static CdbType numericTo(final String function, final List<CdbType> args, final CdbType out) {
         numeric(function, args, 1);
         return out;
+    }
+
+    /** One argument at most, as a second one would be ignored; {@code count} alone does without. */
+    private static CdbType count(final String function, final List<CdbType> args) {
+        if (args.size() > 1 || args.isEmpty() && !"count".equals(function)) {
+            throw mismatch(function, args);
+        }
+        return CdbType.LONG;
     }
 
     private static CdbType negation(final String function, final List<CdbType> args) {

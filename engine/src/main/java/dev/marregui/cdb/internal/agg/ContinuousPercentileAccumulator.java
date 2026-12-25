@@ -104,7 +104,23 @@ final class ContinuousPercentileAccumulator implements Accumulator {
         // after the selection every value past lo is at least the low one, so the high one is their least
         final double low = Select.kthDouble(list, n, lo);
         final double high = hi == lo ? low : Select.minDouble(list, hi, n);
-        Aggregates.writeDouble(low + (position - lo) * (high - low), out, row);
+        Aggregates.writeDouble(between(low, high, position - lo), out, row);
+    }
+
+    /**
+     * The value {@code part} of the way, below 1, from {@code low} to {@code high}. From an infinity to itself or to a
+     * finite value it stays that infinity; from one infinity to the other there is none: NaN. Between two finite
+     * values it is finite.
+     */
+    static double between(final double low, final double high, final double part) {
+        if (Double.isInfinite(low) && (low == high || Double.isFinite(high))) {
+            return low;
+        }
+        final double range = high - low;
+        // two finite values can lie further apart than the largest DOUBLE
+        return Double.isInfinite(range) && Double.isFinite(low) && Double.isFinite(high)
+                ? low * (1.0 - part) + high * part
+                : low + part * range;
     }
 
     private void append(final int group, final double v) {

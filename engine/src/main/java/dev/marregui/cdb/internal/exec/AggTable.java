@@ -177,11 +177,13 @@ final class AggTable {
                 : "cannot merge a table of other aggregates";
         final int count = partial.keys.size();
         // the group here of each of the partial's, found or added in the partial's first-seen order
+        final long intoBytes = (long) Integer.BYTES * count;
+        holding.set(heapBytes() + intoBytes);
         final int[] into = new int[count];
         for (int g = 0; g < count; g++) {
             if ((g & (MERGE_CHECK_GROUPS - 1)) == 0) {
                 ctx.check();
-                holding.set(heapBytes());
+                holding.set(heapBytes() + intoBytes);
             }
             into[g] = keys.groupOf(partial.keys, g);
         }
@@ -193,10 +195,12 @@ final class AggTable {
             for (int g = 0; g < count; g++) {
                 if ((g & (MERGE_CHECK_GROUPS - 1)) == 0) {
                     ctx.check();
-                    holding.set(heapBytes());
+                    holding.set(heapBytes() + intoBytes);
                 }
                 accumulator.merge(into[g], from, g);
             }
+            // being merged from may have made it larger
+            partial.holding.set(partial.heapBytes());
         }
         holding.set(heapBytes());
     }

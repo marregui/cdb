@@ -141,7 +141,7 @@ final class TableState {
     private volatile Poison poison;
 
     /**
-     * A commit answered from the log, not yet applied: its rows, when it was queued, its rows' heap estimate and the
+     * A commit answered from the log, not yet applied: its rows, when it was queued, its rows' estimated memory and the
      * bytes its apply will write on disk, the partitions it writes anew included.
      */
     record Queued(long txn, RowBlock rows, long queuedNanos, long bytes, long diskBytes) {
@@ -423,7 +423,7 @@ final class TableState {
         }
     }
 
-    /** The heap estimate of the queued commits. */
+    /** The estimated memory of the queued commits' rows. */
     long queuedBytes() {
         lock.lock();
         try {

@@ -2,10 +2,11 @@ package dev.marregui.cdb.internal.store.wal;
 
 /**
  * One table's log and its application, as {@code wal_tables()} and {@code wal_apply_stats()} list them: a commit is
- * answered once its record is forced in the log; the store's applier then writes many commits at once into the column
- * files and publishes them. The batch counters move right after a batch is published, so a reader the publish woke
- * may see them a moment behind. When startup recovery failed, the table is suspended and has no live transaction or
- * apply counters. Unknown numeric fields are {@link Long#MIN_VALUE}, which the SQL listings present as NULL.
+ * answered once its record is in the log, and forced unless the force is timed; the store's applier then writes many
+ * commits at once into the column files and publishes them. The batch counters move right after a batch is published,
+ * so a reader the publish woke may see them a moment behind. When startup recovery failed, the table is suspended and
+ * has no live transaction or apply counters. Unknown numeric fields are {@link Long#MIN_VALUE}, which the SQL listings
+ * present as NULL.
  *
  * @param table           the table's name
  * @param suspended       true when the table refuses commits until the store reopens: a failed force or apply
@@ -13,7 +14,7 @@ package dev.marregui.cdb.internal.store.wal;
  * @param loggedTxn       the last transaction answered, in the log
  * @param pendingTxns     commits logged and not yet applied
  * @param pendingRows     their rows
- * @param pendingBytes    their rows' estimated heap bytes
+ * @param pendingBytes    their rows' estimated bytes in memory
  * @param lagMillis       the age of the oldest commit not yet applied, 0 when none
  * @param intervalMillis  the applier's current interval for the table
  * @param applies         batches applied since the store opened

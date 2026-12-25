@@ -153,7 +153,8 @@ final class Arithmetic {
     }
 
     /**
-     * {@code round(x)}: half away from zero as {@link Math#round(double)}; {@code round(x, scale)}: QuestDB's half-up.
+     * {@code round(x)}: half up as {@link Math#round(double)}; {@code round(x, scale)}: half away from zero, as
+     * QuestDB's.
      */
     static VectorFn round(final List<Bound> args, final CdbType type, final long nowMicros) {
         final VectorFn a = Cast.arg(args.get(0), CdbType.DOUBLE, nowMicros);
