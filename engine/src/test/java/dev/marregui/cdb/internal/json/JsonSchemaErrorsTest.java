@@ -62,6 +62,9 @@ class JsonSchemaErrorsTest {
             {"allOf":[{"minimum":3},{"items":true},{"const":7}]}; 1; $ minimum,$ const
             {"minLength":3}; "ab"; $ minLength
             {"maxLength":1}; "ab"; $ maxLength
+            {"minLength":3,"maxLength":1}; "ab"; $ minLength,$ maxLength
+            {"minItems":3,"maxItems":1}; [1,2]; $ maxItems,$ minItems
+            {"minProperties":3,"maxProperties":1}; {"a":1,"b":2}; $ maxProperties,$ minProperties
             {"type":"object"}; {"a":1,"b":{"c":1,"c":2,"c":3},"a":2}; $/b/c duplicate key,$/a duplicate key
             {"required":["a","b"]}; {"a":1,"a":2}; $/a duplicate key,$/b required
             {"properties":{"a":{"maxLength":0}}}; {"a":"\\ud800"}; $ invalid JSON,$/a maxLength
