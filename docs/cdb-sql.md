@@ -680,7 +680,7 @@ CREATE TABLE weather (
 ) TIMESTAMP(ts) PARTITION BY DAY;
 ```
 
-A column is a name and a type. cdb has nine types:
+A column is a name and a type. cdb has eleven types:
 
 | Type | Holds | Write a value as |
 |---|---|---|
@@ -693,9 +693,11 @@ A column is a name and a type. cdb has nine types:
 | `VARCHAR` | any text | `'It''s fine'` |
 | `JSON` | one JSON text: an object, an array, a string, a number, `true`, `false` or `null` | `'{"status":"ok","busy":true}'` |
 | `UUID` | a 128-bit identifier | `'0193a1c2-7b1e-7c44-9f10-3d5e8a6b2c01'` |
+| `DOUBLE[]` | many numbers with a fraction in one value: a waveform, a spectrum | `ARRAY[1.5, 2.5]` |
+| `LONG[]` | many whole numbers in one value | `ARRAY[1, 2]` |
 
 Choose `SYMBOL` for a column with few different values and `VARCHAR` for free text. cdb stores each symbol's text
-once; [cdb §5.2](cdb.md#52-column-types) shows how each type is stored. Other type names map onto these nine
+once; [cdb §5.2](cdb.md#52-column-types) shows how each type is stored. Other type names map onto these eleven
 ([section 14.4](#144-types-and-casts)).
 
 #### JSON columns with a schema
@@ -741,6 +743,120 @@ QuestDB differs in four ways. The last two are as read from its source.
 | `to_uuid(lo, hi)` | has it | does not |
 | Text beside a `UUID` in `CASE` and `coalesce` | reads it as a `UUID` | wants `'…'::UUID` |
 | A comparison with text that is no `UUID` | answers "not equal" | fails the statement and names the text |
+
+#### Array columns
+
+A `DOUBLE[]` or `LONG[]` column holds one array of numbers per row, of any length. An array takes 8 bytes per element
+and 8 per row. It suits a value that is many numbers measured at one time. Here each row is a short vibration sample
+of a motor:
+
+```sql
+CREATE TABLE vibration (ts TIMESTAMP, motor SYMBOL, wave DOUBLE[]) TIMESTAMP(ts) PARTITION BY DAY;
+INSERT INTO vibration VALUES
+  ('2026-06-01T06:00:00Z', 'motor-7', ARRAY[0.5, -1.5, 2.0, -1.0]),
+  ('2026-06-01T06:10:00Z', 'motor-7', ARRAY[1.5, -2.5, 3.0, -2.0]),
+  ('2026-06-01T06:20:00Z', 'motor-9', ARRAY[0.25, NULL, 0.75]);
+```
+
+The peak of each sample, its power (the mean of the squares) and its first two readings:
+
+```sql
+SELECT ts, motor, array_max(wave) AS peak, array_avg(wave * wave) AS power, wave[1:3] AS head
+FROM vibration ORDER BY ts;
+```
+
+```text
+ts                    motor    peak  power   head
+2026-06-01T06:00:00Z  motor-7  2.0   1.875   [0.5,-1.5]
+2026-06-01T06:10:00Z  motor-7  3.0   5.375   [1.5,-2.5]
+2026-06-01T06:20:00Z  motor-9  0.75  0.3125  [0.25,null]
+```
+
+The mean wave of each motor, position by position:
+
+```sql
+SELECT motor, array_elem_avg(wave) AS mean_wave, count(wave) AS samples
+FROM vibration GROUP BY motor ORDER BY motor;
+```
+
+```text
+motor    mean_wave            samples
+motor-7  [1.0,-2.0,2.5,-1.5]  2
+motor-9  [0.25,null,0.75]     1
+```
+
+**Write and read arrays.** These work on any expression that gives an array, a column or another:
+
+| You write | Answers |
+|---|---|
+| `ARRAY[1, 2]`, `ARRAY[temp, temp + 0.5]` | an array of the elements: a `LONG[]` when all are `LONG`, a `DOUBLE[]` when one is a `DOUBLE`. An element is any expression that gives a number, or `NULL` |
+| `ARRAY[]::DOUBLE[]` | an empty array. It needs the cast, which says its type |
+| `a[i]` | element `i`, counted from 1; `NULL` when there is none at `i`, or when `i` is `NULL`. `i` is any expression that gives a `LONG` |
+| `a[low:high]` | the elements from `low` up to, but not including, `high`: `ARRAY[7, 8, 9][1:3]` is `[7,8]`. Bounds outside the array are cut to it, so the answer can be empty. A `NULL` bound gives `NULL` |
+| `a[low:]` | the elements from `low` to the end; `ARRAY[7, 8, 9][2:][1]` is `8` |
+| `a = b`, `a <> b` | two arrays are equal with the same length and equal elements, NULL equal to NULL and 0.0 to -0.0 |
+| `a + b`, `a - b`, `a * b`, `a / b` | element by element: `ARRAY[1, 2] + ARRAY[10, 20]` is `[11,22]`. Two arrays of different lengths fail: `cannot combine arrays of different lengths [left=3, right=2]` |
+| `a * 0.5`, `10 / a` | the number with every element: `10 / ARRAY[2, 4]` is `[5,2]`. The rules for `LONG`, `DOUBLE` and division by zero are those of two numbers |
+
+A bracket after an expression reads an element. A bracket where a value starts is a [JSON array](json.md#11-sql).
+
+Arrays of different lengths fail the statement for any row it reads, also when another condition of the `WHERE` or a
+`CASE` would leave that row out, as cdb works out every part of an expression for all rows. Leave such rows out in a
+subquery first:
+
+```sql
+SELECT dot_product(a, b) p
+FROM (SELECT ARRAY[1, 2] a, ARRAY[3, 4] b UNION ALL SELECT ARRAY[1], ARRAY[3, 4])
+WHERE dim_length(a, 1) = dim_length(b, 1)
+```
+
+**Functions.** In all of them a `NULL` array gives `NULL`.
+
+| Function | Answers | Example |
+|---|---|---|
+| `dim_length(a, 1)` | the number of elements. An array has one dimension, so any other than 1 fails | `dim_length(ARRAY[1, 2], 1)`: `2` |
+| `array_count(a)` | the number of elements that are not `NULL` | `array_count(ARRAY[1, NULL])`: `1` |
+| `array_sum(a)` | the total, in the type of the elements; a NULL element adds nothing, and the sum of none is 0 | `array_sum(ARRAY[1, 2])`: `3` |
+| `array_avg(a)` | the mean of the elements that are not `NULL`, a `DOUBLE`; `NULL` when there are none | `array_avg(ARRAY[1, 2])`: `1.5` |
+| `array_min(a)`, `array_max(a)` | the smallest and the largest element that is not `NULL`; `NULL` when there are none | `array_max(ARRAY[3, 2])`: `3` |
+| `dot_product(a, b)` | the sum of the products of the elements at the same position; a pair with a NULL adds nothing. Different lengths fail | `dot_product(ARRAY[1, 2], ARRAY[3, 4])`: `11` |
+| `array_cum_sum(a)` | the running total as an array of the same length; a NULL element adds nothing | `array_cum_sum(ARRAY[1, 2, NULL, 3])`: `[1,3,3,6]` |
+| `array_position(a, x)` | the position of the first element equal to `x`, counted from 1; `NULL` when there is none. A `NULL` finds the first `NULL` | `array_position(ARRAY[5, 6], 6)`: `2` |
+
+**Aggregates.** `array_elem_sum(a)`, `array_elem_avg(a)`, `array_elem_min(a)` and `array_elem_max(a)` fold the arrays of
+a group position by position, in `GROUP BY` and `SAMPLE BY`. The answer is as long as the longest array. A `NULL`
+array, a `NULL` element and a position past an array's end are skipped, and a position with nothing else is `NULL`.
+`array_elem_avg` answers a `DOUBLE[]` and the others the type of `a`. `first(a)` and `last(a)` give the array of the
+first and last row, and `count(a)` the number of arrays that are not `NULL`. The arrays a query keeps count as its
+[memory](cdb.md#91-query-memory).
+
+**Casts.** A cast to an array or from one changes the whole value:
+
+| Cast | Answers |
+|---|---|
+| `LONG[]` to `DOUBLE[]` | every element as a `DOUBLE`. It needs no `::` where the two meet: in `=`, arithmetic, `CASE`, `coalesce`, and when a `LONG[]` is written to a `DOUBLE[]` column |
+| `DOUBLE[]` to `LONG[]` | each element as the cast of one number: a cast to LONG cuts the fraction, and a number a LONG cannot hold is NULL. `ARRAY[1.9, -1.9, 1e300]::LONG[]` is `[1,-1,null]` |
+| to `VARCHAR` | the text `[1.0,2.0]`, a `NULL` element as `null` |
+| from text | the same form read back: `'[1.0, 2, null]'::DOUBLE[]`. Text with any other element gives `NULL` |
+| to `JSON` | a JSON array of numbers; a `NULL` element, and an infinity, become `null` |
+| from `JSON` | an array of numbers and nulls: `(JSON: [1, 2.5, null])::DOUBLE[]`. In a `LONG[]` a number with a fraction or an exponent, `1.0` and `1e2` too, or outside the range of `LONG` is a `NULL` element, as in the cast of one number. Any other JSON gives `NULL` |
+
+A text is no array by itself: write `'[1.0]'::DOUBLE[]` in an `INSERT`, an `UPDATE` or a comparison. An array
+parameter of a PostgreSQL client needs no cast in `VALUES` and in `SET`
+([cdb §3.3](cdb.md#33-the-postgresql-wire)). Elsewhere, as in `INSERT … SELECT ?` and `array_sum(?)`, write
+`?::DOUBLE[]`: many clients send a parameter without its type.
+
+| Question | Answer |
+|---|---|
+| Written by | `INSERT` and `UPDATE` with any array expression, `read_csv` and `read_parquet`, [`/write`](cdb.md#32-post-write-rows-in-as-line-protocol), [`/ingest`](cdb.md#35-post-ingesttable-json-lines-in) into a declared column, a parameter of a [PostgreSQL client](cdb.md#33-the-postgresql-wire), and the [embedded API](cdb.md#23-inside-your-program)'s `doubleArrayColumn` and `longArrayColumn` |
+| Read by | a query through [each door](cdb.md#3-the-three-doors) and the embedded API |
+| `NULL` | a `NULL` array and an empty array are different values. A NULL element is NaN in a `DOUBLE[]`, and the smallest whole number in a `LONG[]` |
+| Works with | `WHERE`, `IS NULL`, `CASE`, `coalesce`, `UPDATE`, `DELETE`, backups and archived partitions, and a join, `ORDER BY`, `LATEST ON` or `UNION ALL` by other columns |
+| `SAMPLE BY` | fills an array with `PREV` or `NULL`. `LINEAR` or a constant leaves it `NULL` |
+| Refused | `<`, `<=`, `>`, `>=`, `BETWEEN`, `IN`, `ORDER BY`, `GROUP BY`, `DISTINCT`, `min`, `max`, a key of `SAMPLE BY`, `PARTITION BY` in `LATEST ON` and in a window, a key of `DEDUP UPSERT KEYS`, the designated timestamp, `%` and `-a`. An array is no join key. The message names the type |
+
+QuestDB has `DOUBLE[]` and most of these functions.
+[ADR 0026](adr/0026-cdb-arrays.md) lists where cdb differs, and why.
 
 #### Generated columns
 
@@ -986,7 +1102,7 @@ A PostgreSQL client learns a schema from `information_schema.columns`, and cdb a
 every table, with `table_catalog` (`cdb`), `table_schema` (`public`), `table_name`, `column_name`, `ordinal_position`
 (from 1), `column_default` (NULL), `is_nullable` (`YES`) and `data_type`, PostgreSQL's name for the type the wire sends
 the column as (`bigint`, `double precision`, `boolean`, `timestamp without time zone`, `character varying`, `json`,
-`uuid`).
+`uuid`; an array is `ARRAY`).
 It is the only schema-qualified name a `FROM` reads:
 
 ```sql
@@ -1109,15 +1225,18 @@ no file is refused. As in a shell, `*` skips names that start with a dot. No oth
 | `TIMESTAMP` in milliseconds or microseconds, `DATE` | `TIMESTAMP`; a date is its midnight |
 | `TIMESTAMP` in nanoseconds | `TIMESTAMP_NS` |
 | `UUID` | `UUID` |
+| `LIST` of `DOUBLE` | `DOUBLE[]` |
+| `LIST` of signed 64-bit whole numbers | `LONG[]` |
 
 A time without a zone is read as UTC. An absent value is `NULL`. cdb cannot read any other column: a nested one, a
-`LIST`, a `MAP` or an `INT96`, for example. A query that does not name such a column runs; one that names it, or says
+`LIST` of another type, a `MAP` or an `INT96`, for example. A query that does not name such a column runs; one that names it, or says
 `SELECT *`, is refused with the column's name. A file that cdb archived keeps cdb's own column types.
 
 **A CSV file** follows RFC 4180. A comma ends a field and a line break ends a record. A field in double quotes can hold
 both, and a doubled quote for one quote. The text is UTF-8; a byte order mark at the start is skipped. An empty field
 is `NULL`, and `""` is an empty text. A listed type converts its field as `CAST` does, except that text that does not
-convert ends the statement. The error gives the file, the line and the column:
+convert ends the statement. An array type reads the text form of an array, in double quotes for its commas:
+`"[1.0,2.0]"`. The error gives the file, the line and the column:
 
 ```sql
 SELECT city, population FROM read_csv('cities.csv', 'population LONG');
@@ -1269,10 +1388,11 @@ concat         ::= additive { ( "||" | "->" | "->>" ) additive }
 additive       ::= multiplicative { ( "+" | "-" ) multiplicative }
 multiplicative ::= unary { ( "*" | "/" | "%" ) unary }
 unary          ::= "-" unary | cast
-cast           ::= primary { "::" type }
+cast           ::= primary { "::" type | "[" expr [ ":" [ expr ] ] "]" }
 primary        ::= number | string | "NULL" | "TRUE" | "FALSE" | "*" | "(" query ")" | "(" expr ")"
                  | "CASE" [ expr ] "WHEN" expr "THEN" expr { "WHEN" expr "THEN" expr } [ "ELSE" expr ] "END"
                  | "CAST" "(" expr "AS" type ")"
+                 | "ARRAY" "[" [ expr { "," expr } ] "]"
                  | "JSON_OBJECT" "(" [ expr "," expr { "," expr "," expr } ] [ "ABSENT" "ON" "NULL" ] ")"
                  | word "(" [ "*" | [ "DISTINCT" ] expr { "," expr } ] ")"
                    [ "OVER" "(" [ "PARTITION" "BY" expr { "," expr } ] [ "ORDER BY" order_item { "," order_item } ] ")" ]
@@ -1316,6 +1436,7 @@ A statement that parses can still be refused later: for an unknown table, column
 | Text | `'single quoted'`; write `''` for a quote inside |
 | Numbers | digits are a `LONG` (`1L` is accepted too); a decimal point or an exponent makes a `DOUBLE` |
 | JSON | bare objects and arrays use standard JSON. Prefix a JSON scalar with `JSON:`, for example `JSON: "motor-7"` or `JSON: null`; the prefix is optional before an object or array. JSON compares by value in `=`, `!=`, `IN` and `IN (subquery)`, with JSON or with a SQL value ([JSON guide](json.md#26-compare-documents)). The grammar's `json_literal` is a separate rule for lambda comparisons |
+| Brackets | `[` where a value starts opens a JSON array, after `ARRAY` an array of numbers, and after an expression an element or a slice of it |
 | Comments | `-- to the end of the line` and `/* between the marks */` |
 | Case | keywords and names ignore case; text values do not |
 
@@ -1323,7 +1444,7 @@ A statement that parses can still be refused later: for an unknown table, column
 
 | You write | cdb stores |
 |---|---|
-| `BOOLEAN`, `LONG`, `DOUBLE`, `TIMESTAMP`, `TIMESTAMP_NS`, `SYMBOL`, `VARCHAR`, `JSON`, `UUID` | the type itself |
+| `BOOLEAN`, `LONG`, `DOUBLE`, `TIMESTAMP`, `TIMESTAMP_NS`, `SYMBOL`, `VARCHAR`, `JSON`, `UUID`, `DOUBLE[]`, `LONG[]` | the type itself |
 | `INT`, `INTEGER`, `SHORT`, `BYTE`, `INT8`, `INT4`, `INT2` | `LONG` |
 | `FLOAT`, `FLOAT8`, `FLOAT4`, `REAL`, `DOUBLE PRECISION` | `DOUBLE` |
 | `BOOL` | `BOOLEAN` |
@@ -1352,6 +1473,8 @@ and casts.
 | `ts::LONG` | microseconds since 1970: `1780293600000000` |
 | `sum(rain)::DOUBLE / count(*)` | a division with a fraction: `0.9166666666666666` |
 
+The casts of arrays are in [section 11.1](#array-columns).
+
 Casts from text to `BOOLEAN` or `BOOL` return true for `true` in any case. They accept every other text value
 and return false.
 
@@ -1366,11 +1489,12 @@ In pgjdbc simple query mode, a timestamp binding uses cdb's `TIMESTAMP` type. If
 
 ### 14.5 Operators
 
-From tightest to loosest. Brackets override the order.
+From tightest to loosest. Brackets override the order. `+`, `-`, `*`, `/`, `=` and `<>` also take
+[arrays](#array-columns).
 
 | Operators | Notes |
 |---|---|
-| `::` | cast |
+| `::`, `[i]`, `[low:high]` | cast; an element and a slice of an array |
 | `-x` | negation |
 | `*` `/` `%` | `LONG` with `LONG` stays `LONG`: `7 / 2` is `3`; `%` is the remainder, signed like its left side |
 | `+` `-` | a `DOUBLE` on either side makes the answer a `DOUBLE` |
@@ -1413,6 +1537,7 @@ See [write a document in SQL](json.md#11-sql) for scalar literals and examples.
 | `json_contains(j, part)` | whether `j` has every member and element of `part` | `json_contains([1,2], [2])`: `true` |
 | `json_set(j, path, value)`, `json_remove(j, path)` | `j` with the value at `path` set, the missing objects on the way made, or taken out | `json_set({"a":1}, '.b', 2)`: `{"a":1,"b":2}` |
 | `json_project(j, from, to)`, `json_project(j, mappings)` | a new object with the value at `from` placed at `to`, or built by a JSON array of `{"from": path, "to": path}` mappings in order; a missing `from` is left out, the last mapping to a member wins; `NULL` for a `NULL` or non-object `j` ([details](json.md#25-change-a-document)) | `json_project({"a":{"b":1}}, '$.a.b', '$.x.y')`: `{"x":{"y":1}}` |
+| `dim_length`, `array_count`, `array_sum`, `array_avg`, `array_min`, `array_max`, `dot_product`, `array_cum_sum`, `array_position` | arrays: [section 11.1](#array-columns) | |
 | `now()`, `hour`, `date_trunc`, `timestamp_floor`, `dateadd`, `datediff`, `to_str` | time: [section 10.3](#103-time-functions) | |
 | `rnd_double()`, `rnd_symbol(a, b, …)`, `rnd_uuid4()`, `timestamp_sequence(start, step)` | practice data: [section 13.1](#131-show-and-the-catalogue-functions) | |
 
@@ -1430,6 +1555,7 @@ For JSON paths, lambda operators, optional steps and how the functions handle mi
 | `sum(x)`, `avg(x)` | the total (in the type of `x`) and the mean (a `DOUBLE`) |
 | `min(x)`, `max(x)` | the smallest and largest: numbers, texts, timestamps and UUIDs |
 | `first(x)`, `last(x)` | `x` of the first and of the last row in time |
+| `array_elem_sum(a)`, `array_elem_avg(a)`, `array_elem_min(a)`, `array_elem_max(a)` | the arrays of the group folded position by position: [section 11.1](#array-columns) |
 | `json_array_agg(x)` | every `x` of the group as one JSON array, in time order, `NULL` as JSON `null` |
 | `json_object_agg(name, x)` | the group as one JSON object, a member per row in time order; a `NULL` name fails |
 | `percentile_cont(x, p)` | the value below which the share `p` (0 to 1) of the values lies, interpolated |
@@ -1477,7 +1603,7 @@ cdb refuses these with a clear error. Each has a way round.
 | `CREATE TABLE … AS SELECT` | `CREATE TABLE`, then `INSERT INTO … SELECT` |
 | `COPY` | `INSERT INTO … SELECT … FROM read_csv(…)` ([section 13.4](#134-read-files-read_parquet-and-read_csv)) |
 | several statements in one `/exec` request | one request each, or the PostgreSQL wire |
-| types beyond the nine and their aliases | the nearest supported type |
+| types beyond the eleven and their aliases | the nearest supported type |
 | nanosecond timestamp sequences, nanosecond precision in `ASOF JOIN TOLERANCE`, or changing a column's timestamp type | `TIMESTAMP_NS` columns, whole-microsecond tolerances and explicit casts when writing to a new column |
 
 ### 14.8 Limits and access

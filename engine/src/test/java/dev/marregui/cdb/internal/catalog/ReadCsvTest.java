@@ -106,6 +106,22 @@ class ReadCsvTest {
         }
     }
 
+    /// A listed array column reads the text form of an array, as `CAST` does; another text ends the statement.
+    @Test
+    void anArrayColumnReadsTheTextForm() throws IOException {
+        write("waves.csv", "d,l\n\"[1.5, null]\",\"[1,2]\"\n[],\n");
+        final CdbResult result = cdb.run("SELECT d, l FROM read_csv('waves.csv', 'd DOUBLE[], l LONG[]')");
+        assertThat(result.type(0)).isEqualTo(CdbType.DOUBLE_ARRAY);
+        assertThat(result.getDoubleArray(0, 0)).containsExactly(1.5, Double.NaN);
+        assertThat(result.getLongArray(0, 1)).containsExactly(1L, 2L);
+        assertThat(result.getDoubleArray(1, 0)).isEmpty();
+        assertThat(result.isNull(1, 1)).isTrue();
+        write("bad.csv", "d\n[1;2]\n");
+        assertThatThrownBy(() -> cdb.run("SELECT d FROM read_csv('bad.csv', 'd DOUBLE[]')"))
+                .isInstanceOf(CdbException.class)
+                .hasMessageContaining("[file=bad.csv, line=2, column=d, type=DOUBLE[], value=[1;2]]");
+    }
+
     /// A value that does not convert ends the statement with its file, line and column; the line counts the line
     /// breaks inside quotes.
     @Test

@@ -9,10 +9,12 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.LongStream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
@@ -31,7 +33,8 @@ class WalWindowTest {
             new ColumnDef("d", CdbType.DOUBLE),
             new ColumnDef("b", CdbType.BOOLEAN),
             new ColumnDef("s", CdbType.SYMBOL),
-            new ColumnDef("v", CdbType.VARCHAR)
+            new ColumnDef("v", CdbType.VARCHAR),
+            new ColumnDef("a", CdbType.LONG_ARRAY)
     ), 0, PartitionBy.DAY, List.of(), 0L);
     private static final TableDef WIDER = DEF.withColumn(new ColumnDef("extra", CdbType.LONG));
     // commits of the log: every seventh one large, about 13 kB, longer than every window below but the default
@@ -216,7 +219,7 @@ class WalWindowTest {
         }
     }
 
-    /// `n` rows of `def`, set from `txn` and the row, a NULL text every third row and a longer text every fifth.
+    /// `n` rows of `def`, set from `txn` and the row, a NULL text or array every third row, a longer one every fifth.
     private static RowBlock rows(final TableDef def, final long txn, final int n) {
         final RowBlock rows = new RowBlock(def.columns(), n);
         rows.size = n;
@@ -228,6 +231,9 @@ class WalWindowTest {
                     case DOUBLE -> rows.setDouble(c, r, v / 4.0);
                     case BOOLEAN -> rows.setBoolean(c, r, v % 2L == 0L);
                     case UUID -> rows.setUuid(c, r, v, -v);
+                    case DOUBLE_ARRAY -> rows.setDoubleArray(c, r, r % 3 == 1 ? null : new double[r % 5 == 0 ? 6 : 1]);
+                    case LONG_ARRAY -> rows.setLongArray(c, r, r % 3 == 1 ? null
+                            : LongStream.range(v, v + (r % 5 == 0 ? 6L : 1L)).toArray());
                     case SYMBOL, VARCHAR, JSON -> rows.setText(c, r, r % 3 == 1 ? null
                             : "t" + v + (r % 5 == 0 ? "-".repeat(40) : ""));
                 }
@@ -263,6 +269,8 @@ class WalWindowTest {
                         case DOUBLE -> Double.doubleToRawLongBits(rows.getDouble(c, r));
                         case BOOLEAN -> rows.getBoolean(c, r);
                         case UUID -> new UUID(rows.uuidHigh(c, r), rows.uuidLow(c, r));
+                        case DOUBLE_ARRAY -> ArraySamples.text(rows.doubleArrayAt(c, r));
+                        case LONG_ARRAY -> ArraySamples.text(rows.longArrayAt(c, r));
                         case SYMBOL, VARCHAR, JSON -> rows.textAt(c, r);
                     });
                 }

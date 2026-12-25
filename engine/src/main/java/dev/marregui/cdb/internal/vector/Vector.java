@@ -5,17 +5,19 @@ import java.lang.foreign.ValueLayout;
 import java.nio.ByteOrder;
 import java.util.Arrays;
 
+import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Uuids;
 
 /**
  * One column of a {@link Page}, read and written through its accessors: {@link #getLong} for LONG and TIMESTAMP,
  * {@link #getDouble} for DOUBLE, {@link #getBoolean} for BOOLEAN, the text accessors for SYMBOL, VARCHAR and JSON,
- * {@link #uuidHigh} and {@link #uuidLow} for UUID.
- * NULL is the type's sentinel ({@link CdbType}): {@link #NULL_LONG}, NaN, a null text. Values past the page's size are
- * unspecified. Text is held as UTF-8 bytes, and a SYMBOL value set by key as the key of the vector's one
- * {@link SymbolDictionary} ({@link TextColumn}); it compares and hashes as {@link String} does (the sign of
- * {@link String#compareTo}, {@link String#hashCode}).
+ * {@link #uuidHigh} and {@link #uuidLow} for UUID, the array accessors for DOUBLE_ARRAY and LONG_ARRAY.
+ * NULL is the type's sentinel ({@link CdbType}): {@link #NULL_LONG}, NaN, a null text, a null array. Values past the
+ * page's size are unspecified. Text is held as UTF-8 bytes, and a SYMBOL value set by key as the key of the vector's
+ * one {@link SymbolDictionary} ({@link TextColumn}); it compares and hashes as {@link String} does (the sign of
+ * {@link String#compareTo}, {@link String#hashCode}). An array is held as the bytes of its elements
+ * ({@link ArrayColumn}).
  */
 public final class Vector {
 
@@ -32,22 +34,32 @@ public final class Vector {
             ValueLayout.JAVA_DOUBLE_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
 
     public final CdbType type;
+    private final ArrayColumn arrays;
     private final boolean[] booleans;
     private final double[] doubles;
     // a UUID takes two: value i's high half at 2i, its low half at 2i + 1
     private final long[] longs;
     private final TextColumn texts;
+    // texts or arrays, for what does not depend on what the bytes mean; null for a fixed-width type
+    private final VariableColumn variable;
 
     private Vector(final CdbType type, final int capacity, final boolean full, final boolean kept) {
         this.type = type;
         longs = switch (type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> new long[capacity];
             case UUID -> new long[2 * capacity];
-            case BOOLEAN, DOUBLE, SYMBOL, VARCHAR, JSON -> null;
+            case BOOLEAN, DOUBLE, SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> null;
         };
         doubles = type == CdbType.DOUBLE ? new double[capacity] : null;
         booleans = type == CdbType.BOOLEAN ? new boolean[capacity] : null;
         texts = type.isText() ? new TextColumn(capacity, type == CdbType.SYMBOL, full, kept) : null;
+        arrays = type.isArray() ? new ArrayColumn(type, capacity, full, kept) : null;
+        variable = texts != null ? texts : arrays;
+    }
+
+    /** The refusal of {@code operation} over a value of the array {@code type}, at the statement's {@code position}. */
+    public static CdbException arrayRefused(final String operation, final CdbType type, final int position) {
+        return new CdbException("cannot " + operation + " an array [type=" + type + ']', position);
     }
 
     /** A vector of {@code type} for up to {@code capacity} values. */
@@ -61,8 +73,8 @@ public final class Vector {
     }
 
     /**
-     * {@link #of}, its text arrays sized for all {@code capacity} values at once rather than grown from a few: for a
-     * vector that is filled, as a page a scan lends.
+     * {@link #of}, the arrays of its variable-length values sized for all {@code capacity} values at once rather than
+     * grown from a few: for a vector that is filled, as a page a scan lends.
      */
     static Vector ofFull(final CdbType type, final int capacity) {
         return new Vector(type, capacity, true, false);
@@ -75,7 +87,7 @@ public final class Vector {
             case UUID -> longs.length / 2;
             case DOUBLE -> doubles.length;
             case BOOLEAN -> booleans.length;
-            case SYMBOL, VARCHAR, JSON -> texts.capacity();
+            case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> variable.capacity();
         };
     }
 
@@ -85,7 +97,7 @@ public final class Vector {
             case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE -> (long) Long.BYTES * n;
             case UUID -> (long) Uuids.BYTES * n;
             case BOOLEAN -> n;
-            case SYMBOL, VARCHAR, JSON -> texts.usedBytes(n);
+            case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> variable.usedBytes(n);
         };
     }
 
@@ -95,7 +107,7 @@ public final class Vector {
             case LONG, TIMESTAMP, TIMESTAMP_NS, UUID -> (long) Long.BYTES * longs.length;
             case DOUBLE -> (long) Double.BYTES * doubles.length;
             case BOOLEAN -> booleans.length;
-            case SYMBOL, VARCHAR, JSON -> texts.heapBytes();
+            case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> variable.heapBytes();
         };
     }
 
@@ -132,10 +144,10 @@ public final class Vector {
         texts.readSymbols(at, src, offset, n, dictionary);
     }
 
-    /** Empties the vector for a refill: text bytes let go, the dictionary unbound, the arrays kept. */
+    /** Empties the vector for a refill: variable-length bytes let go, the dictionary unbound, the arrays kept. */
     public void clear() {
-        if (texts != null) {
-            texts.clear();
+        if (variable != null) {
+            variable.clear();
         }
     }
 
@@ -146,7 +158,7 @@ public final class Vector {
             case UUID -> Arrays.fill(longs, 0, 2 * n, POISON_LONG);
             case DOUBLE -> Arrays.fill(doubles, 0, n, POISON_DOUBLE);
             case BOOLEAN -> Arrays.fill(booleans, 0, n, true);
-            case SYMBOL, VARCHAR, JSON -> texts.poison(n);
+            case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> variable.poison(n);
         }
     }
 
@@ -222,9 +234,72 @@ public final class Vector {
         return texts.utf8Length(i);
     }
 
-    /** Sets text value {@code i} to a copy of {@code length} UTF-8 bytes of {@code data} at {@code start}. */
-    public void setText(final int i, final MemorySegment data, final long start, final int length) {
-        texts.setText(i, data, start, length);
+    /**
+     * Sets variable-length value {@code i} to a copy of the {@code length} stored bytes of {@code data} at
+     * {@code start}: a text's UTF-8, an array's elements.
+     */
+    public void setBytes(final int i, final MemorySegment data, final long start, final int length) {
+        variable.setBytes(i, data, start, length);
+    }
+
+    /** The elements of array value {@code i} as the store keeps them, in a new array; null when NULL. */
+    public byte[] arrayBytes(final int i) {
+        return arrays.arrayBytes(i);
+    }
+
+    /** The number of elements of array value {@code i}, -1 when it is NULL. */
+    public int arrayLength(final int i) {
+        return arrays.arrayLength(i);
+    }
+
+    /** Element {@code k}, from 0, of the non-NULL DOUBLE_ARRAY value {@code i}; NaN when the element is NULL. */
+    public double arrayDouble(final int i, final int k) {
+        return Double.longBitsToDouble(arrays.elementBits(i, k));
+    }
+
+    /** Element {@code k}, from 0, of the non-NULL LONG_ARRAY value {@code i}; {@link #NULL_LONG} when NULL. */
+    public long arrayLong(final int i, final int k) {
+        return arrays.elementBits(i, k);
+    }
+
+    /** True when the non-NULL arrays {@code i} of this and {@code j} of {@code other}, of the same type, are equal. */
+    public boolean arrayEquals(final int i, final Vector other, final int j) {
+        return arrays.arrayEquals(i, other.arrays, j);
+    }
+
+    /** DOUBLE_ARRAY value {@code i} as a new array, null when NULL. */
+    public double[] doubleArrayAt(final int i) {
+        return arrays.doublesAt(i);
+    }
+
+    /** LONG_ARRAY value {@code i} as a new array, null when NULL. */
+    public long[] longArrayAt(final int i) {
+        return arrays.longsAt(i);
+    }
+
+    /** Sets DOUBLE_ARRAY value {@code i} to a copy of {@code values}; null sets NULL. */
+    public void setDoubleArray(final int i, final double[] values) {
+        arrays.setDoubles(i, values);
+    }
+
+    /** Sets LONG_ARRAY value {@code i} to a copy of {@code values}; null sets NULL. */
+    public void setLongArray(final int i, final long[] values) {
+        arrays.setLongs(i, values);
+    }
+
+    /** Sets array value {@code i} to an empty array, which {@link #appendDouble} or {@link #appendLong} fills. */
+    public void startArray(final int i) {
+        arrays.start(i, 0);
+    }
+
+    /** Adds an element to the started DOUBLE_ARRAY value {@code i}; fill one value before the next. */
+    public void appendDouble(final int i, final double value) {
+        arrays.append(i, Double.doubleToRawLongBits(value));
+    }
+
+    /** Adds an element to the started LONG_ARRAY value {@code i}; fill one value before the next. */
+    public void appendLong(final int i, final long value) {
+        arrays.append(i, value);
     }
 
     /**
@@ -280,11 +355,11 @@ public final class Vector {
             case UUID -> Uuids.isNull(longs[2 * i], longs[2 * i + 1]);
             case DOUBLE -> Double.isNaN(doubles[i]);
             case BOOLEAN -> false;
-            case SYMBOL, VARCHAR, JSON -> texts.isNull(i);
+            case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> variable.isNull(i);
         };
     }
 
-    /** Puts values {@code [at, at + n)} in reverse order, in place; a text value's bytes stay where they are. */
+    /** Puts values {@code [at, at + n)} in reverse order, in place; a variable-length value's bytes stay put. */
     public void reverse(final int at, final int n) {
         for (int i = at, j = at + n - 1; i < j; i++, j--) {
             switch (type) {
@@ -309,19 +384,19 @@ public final class Vector {
                     booleans[i] = booleans[j];
                     booleans[j] = t;
                 }
-                case SYMBOL, VARCHAR, JSON -> texts.swap(i, j);
+                case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> variable.swap(i, j);
             }
         }
     }
 
     /**
-     * Makes room for the {@code more} bytes of the texts set next, so that they grow no array. No room is made for more
-     * than twice {@link Page#TEXT_BYTES}: a page holds that much only with a long text, which the array grows for as
-     * it comes, once its length is checked.
+     * Makes room for the {@code more} bytes of the values set next, so that they grow no array. No room is made for
+     * more than twice {@link Page#TEXT_BYTES}: a page holds that much only with a long value, which the array grows
+     * for as it comes, once its length is checked.
      */
     public void makeTextRoom(final long more) {
         if (more > 0L && more <= 2L * Page.TEXT_BYTES) {
-            texts.makeRoom((int) more);
+            variable.makeRoom((int) more);
         }
     }
 
@@ -332,7 +407,7 @@ public final class Vector {
             case UUID -> setUuid(to, source.uuidHigh(from), source.uuidLow(from));
             case DOUBLE -> doubles[to] = source.doubles[from];
             case BOOLEAN -> booleans[to] = source.booleans[from];
-            case SYMBOL, VARCHAR, JSON -> texts.copy(source.texts, from, to);
+            case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> variable.copy(source.variable, from, to);
         }
     }
 
@@ -346,7 +421,7 @@ public final class Vector {
 
     /**
      * {@link #copy(Vector, int, int, int)} from another vector, when {@code to - 1} is a copy of its value
-     * {@code last}: a text that shares the bytes of that value there shares them here. {@code last} is negative when
+     * {@code last}: one that shares the bytes of that value there shares them here. {@code last} is negative when
      * there is none.
      */
     public void copy(final Vector source, final int last, final int from, final int to, final int n) {
@@ -355,7 +430,7 @@ public final class Vector {
             case UUID -> System.arraycopy(source.longs, 2 * from, longs, 2 * to, 2 * n);
             case DOUBLE -> System.arraycopy(source.doubles, from, doubles, to, n);
             case BOOLEAN -> System.arraycopy(source.booleans, from, booleans, to, n);
-            case SYMBOL, VARCHAR, JSON -> texts.copy(source.texts, last, from, to, n);
+            case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> variable.copy(source.variable, last, from, to, n);
         }
     }
 
@@ -366,7 +441,10 @@ public final class Vector {
 
     /** {@link #copyBytes(Vector, int, int)} after a copy of value {@code last}; negative when there is none. */
     public long copyBytes(final Vector source, final int last, final int from, final int n) {
-        return texts == null ? 0L : texts.copyBytes(source.texts, last, from, n);
+        if (texts != null) {
+            return texts.copyBytes(source.texts, last, from, n);
+        }
+        return arrays == null ? 0L : arrays.copyBytes(source.arrays, last, from, n);
     }
 
     /**
@@ -374,28 +452,31 @@ public final class Vector {
      * without a look at them, so {@link Long#MAX_VALUE} when only a look can tell.
      */
     long mostCopyBytes(final Vector source, final int n) {
-        return texts.mostCopyBytes(source.texts, n);
+        return texts == null ? (long) n * source.arrays.longestValue() : texts.mostCopyBytes(source.texts, n);
     }
 
     /**
-     * The most text bytes {@link #copy} of value {@code i} adds to another vector: cheaper than {@link #copyBytes},
+     * The most bytes {@link #copy} of value {@code i} adds to another vector: cheaper than {@link #copyBytes},
      * and more for a dictionary's value, which the other vector may take by its key alone.
      */
     public long mostTextBytes(final int i) {
-        return texts == null ? 0L : texts.mostBytes(i);
+        if (texts != null) {
+            return texts.mostBytes(i);
+        }
+        return arrays == null ? 0L : (long) Long.BYTES * Math.max(0, arrays.arrayLength(i));
     }
 
     /**
-     * No text value written since the last {@link #clear} takes more bytes than this; 0 for a type that is no text, and
-     * a dictionary's value does not count.
+     * No text or array written since the last {@link #clear} takes more bytes than this; 0 for a type of fixed size.
+     * A dictionary's value does not count.
      */
     public int longestText() {
-        return texts == null ? 0 : texts.longestText();
+        return variable == null ? 0 : variable.longestValue();
     }
 
-    /** The text bytes written since the last {@link #clear}: 0 for a type that is no text and for dictionary keys. */
+    /** The bytes of texts or arrays written since the last {@link #clear}: 0 for other types and dictionary keys. */
     long textBytes() {
-        return texts == null ? 0L : texts.textBytes();
+        return variable == null ? 0L : variable.writtenBytes();
     }
 
     /** Sets value {@code i} to NULL (false for BOOLEAN). */
@@ -405,7 +486,7 @@ public final class Vector {
             case UUID -> setUuid(i, Uuids.NULL_HALF, Uuids.NULL_HALF);
             case DOUBLE -> doubles[i] = Double.NaN;
             case BOOLEAN -> booleans[i] = false;
-            case SYMBOL, VARCHAR, JSON -> texts.setNull(i);
+            case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> variable.setNull(i);
         }
     }
 }

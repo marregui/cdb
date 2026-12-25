@@ -92,11 +92,12 @@ public interface PartitionReader {
                     dst.setText(at + i, values[i]);
                 }
             }
+            case DOUBLE_ARRAY, LONG_ARRAY -> throw new UnsupportedOperationException("array columns are unsupported");
         }
     }
 
     /**
-     * The UTF-8 bytes the texts of the {@code n} rows of {@code column}, a VARCHAR or JSON one, from row {@code from}
+     * The bytes the values of the {@code n} rows of {@code column}, a VARCHAR, JSON or array one, from row {@code from}
      * take together, 0 for a NULL: what a reader asks before it copies them, to take the rows a page has room for.
      */
     default long textBytes(final int column, final long from, final int n) {

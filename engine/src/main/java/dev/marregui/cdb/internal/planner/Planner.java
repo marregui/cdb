@@ -438,6 +438,29 @@ public final class Planner {
         return List.copyOf(fields);
     }
 
+    /** Refuses a term {@code =} of {@code on} between an array of the left side and one of the right. */
+    private static void refuseArrayKeys(final Bound on, final int leftWidth, final int pos) {
+        final List<Bound> terms = new ArrayList<>();
+        Pushdown.conjuncts(on, terms);
+        for (final Bound term : terms) {
+            if (term instanceof Bound.Call(final String function, final List<Bound> args, final CdbType _)
+                    && "=".equals(function) && args.getFirst().type().isArray()
+                    && side(args.getFirst(), leftWidth) * side(args.getLast(), leftWidth) < 0) {
+                Binder.refuseArray("join on", args.getFirst().type(), pos);
+            }
+        }
+    }
+
+    /** -1 when {@code value} reads columns of a join's left side only, 1 when of its right side only, else 0. */
+    private static int side(final Bound value, final int leftWidth) {
+        final int[] span = {Integer.MAX_VALUE, -1};
+        Pushdown.columns(value, span);
+        if (span[1] < 0) {
+            return 0;
+        }
+        return span[1] < leftWidth ? -1 : span[0] >= leftWidth ? 1 : 0;
+    }
+
     private Rel join(final Rel left, final Rel right, final String kind, final Ast.Expr on, final int pos) {
         count(right.width(), pos);
         final List<Rel.Col> cols = new ArrayList<>(left.cols());
@@ -449,6 +472,9 @@ public final class Planner {
         final Bound predicate = on == null ? null : new Binder(both, null).bindValue(on);
         if (predicate != null && predicate.type() != CdbType.BOOLEAN) {
             throw new CdbException("cannot join on non-boolean condition [kind=" + kind + ']', pos);
+        }
+        if (predicate != null) {
+            refuseArrayKeys(predicate, left.width(), pos);
         }
         final Plan.Join join = new Plan.Join(left.plan(), right.plan(), kind, predicate, fields);
         return new Rel(join, cols, left.timestamp(), left.typed(), unreadable);
@@ -520,7 +546,7 @@ public final class Planner {
     ) {
         final CdbType a = left.cols().get(l).type();
         final CdbType b = right.cols().get(r).type();
-        if (a == CdbType.JSON || b == CdbType.JSON || a != b && !(a.isText() && b.isText())) {
+        if (a == CdbType.JSON || b == CdbType.JSON || a.isArray() || a != b && !(a.isText() && b.isText())) {
             throw new CdbException("incompatible ASOF key [key=" + key + ", left=" + a + ", right=" + b + ']', pos);
         }
         return new Plan.AsOfKey(l, r);
@@ -572,6 +598,9 @@ public final class Planner {
                 throw new CdbException("cannot combine column types [column=" + left.cols().get(i).name() + ", left="
                         + l + ", right=" + r + ']', setOp.pos());
             }
+            if (!"union all".equals(setOp.op())) {
+                Binder.refuseArray("combine distinct rows of", t, setOp.pos());
+            }
             types.add(t);
         }
         final List<String> names = new ArrayList<>(left.width());
@@ -584,7 +613,9 @@ public final class Planner {
         if (!setOp.orderBy().isEmpty()) {
             final List<Plan.SortKey> keys = new ArrayList<>();
             for (final Ast.OrderItem o : setOp.orderBy()) {
-                keys.add(new Plan.SortKey(outputIndex(o.expr(), names), o.descending()));
+                final int at = outputIndex(o.expr(), names);
+                Binder.refuseArray("order by", types.get(at), setOp.pos());
+                keys.add(new Plan.SortKey(at, o.descending()));
             }
             out = new Plan.Sort(out, List.copyOf(keys), -1);
         }
@@ -726,7 +757,7 @@ public final class Planner {
                 }
             }
             final CdbType to = def.columns().get(c).type();
-            final Bound bound = binder.bind(a.value());
+            final Bound bound = Binder.arrayText(binder.bind(a.value()), to);
             // a cast here would check every row the rewrite reads, the writer only those the condition hits
             final Bound value = checkedByWriter(bound, to) ? bound : stored(bound, a.column(), to, update.pos());
             if (implicitCast(bound, value) && !castable(bound.type(), to)) {
@@ -883,12 +914,13 @@ public final class Planner {
         for (int i = 0; i < columns.length; i++) {
             final ColumnDef column = def.columns().get(columns[i]);
             final CdbType to = column.type();
-            final CdbType from = values.get(i).type();
-            final boolean checkedByWriter = checkedByWriter(values.get(i), to);
-            final Bound value = checkedByWriter ? values.get(i) : stored(values.get(i), column.name(), to, pos);
-            if (implicitCast(values.get(i), value) && !insertable(values.get(i).type(), to)) {
+            final Bound bound = Binder.arrayText(values.get(i), to);
+            final CdbType from = bound.type();
+            final boolean checkedByWriter = checkedByWriter(bound, to);
+            final Bound value = checkedByWriter ? bound : stored(bound, column.name(), to, pos);
+            if (implicitCast(bound, value) && !insertable(from, to)) {
                 throw new CdbException("cannot insert value of other type [column=" + column.name() + ", type="
-                        + values.get(i).type() + ", target=" + to + ']', pos);
+                        + from + ", target=" + to + ']', pos);
             }
             if (columns[i] == def.timestampIndex() && value instanceof Bound.Constant(final Object v, final CdbType _)
                     && v == null) {
@@ -938,7 +970,8 @@ public final class Planner {
 
     private static boolean castable(final CdbType from, final CdbType to) {
         return from.isText() && to.isText() || from == CdbType.LONG && to == CdbType.DOUBLE
-                || from == CdbType.LONG && to.isTimestamp() || from.isTimestamp() && to.isTimestamp();
+                || from == CdbType.LONG && to.isTimestamp() || from.isTimestamp() && to.isTimestamp()
+                || from == CdbType.LONG_ARRAY && to == CdbType.DOUBLE_ARRAY;
     }
 
     /**

@@ -54,6 +54,69 @@ final class SqlDialects {
                 '(' + a.ref() + ' ' + symbol + ' ' + right + ')', bound, bits);
     }
 
+    /// The array `text` writes, `[1.5,null]`: a LONG[] as the constructor, a DOUBLE[] as the cast of its text.
+    static SqlExpr array(final CdbType type, final String text) {
+        final boolean whole = type == CdbType.LONG_ARRAY;
+        return SqlExpr.number(type, whole ? "ARRAY" + text + "::LONG[]" : quotedArray(text),
+                '(' + text + (whole ? "::BIGINT[])" : "::DOUBLE[])"), SqlTables.ELEMENT_BOUND,
+                whole ? 0 : SqlTables.DOUBLE_BITS);
+    }
+
+    /// `+`, `-`, `*` or `/` of `x` with itself turned round one operator: two arrays of one length.
+    static SqlExpr arrayArithmetic(final char operator, final SqlExpr x) {
+        final SqlExpr element = element(x, "e");
+        final SqlExpr result = arithmetic(operator, element, arithmetic('+', element, number(1L)));
+        return arrayOf(result, '(' + x.cdb() + ' ' + operator + " (" + x.cdb() + " + 1))", x);
+    }
+
+    /// `+`, `-`, `*` or `/` of every element of `x` with `y`, or of `y` with every element.
+    static SqlExpr arrayArithmetic(final char operator, final SqlExpr x, final SqlExpr y, final boolean turned) {
+        final SqlExpr element = element(x, "e");
+        return turned
+                ? arrayOf(arithmetic(operator, y, element), '(' + y.cdb() + ' ' + operator + ' ' + x.cdb() + ')', x)
+                : arrayOf(arithmetic(operator, element, y), '(' + x.cdb() + ' ' + operator + ' ' + y.cdb() + ')', x);
+    }
+
+    /// `array_avg`, over the elements that are not NULL.
+    static SqlExpr arrayAverage(final SqlExpr x) {
+        return SqlExpr.number(CdbType.DOUBLE, "array_avg(" + x.cdb() + ')', "(list_sum(" + x.ref()
+                + ")::DOUBLE / nullif(" + countOf(x) + ", 0))", x.bound(), SqlExpr.ANY_BITS);
+    }
+
+    /// `array_min` or `array_max`.
+    static SqlExpr arrayBest(final SqlExpr x, final boolean max) {
+        final String name = max ? "max(" : "min(";
+        return SqlExpr.number(elementType(x), "array_" + name + x.cdb() + ')', "list_" + name + x.ref() + ')',
+                x.bound(), x.bits());
+    }
+
+    /// A LONG[] as a DOUBLE[], or a DOUBLE[] as a LONG[]: "the fraction is cut, not rounded".
+    static SqlExpr arrayCast(final SqlExpr x) {
+        return x.type() == CdbType.LONG_ARRAY
+                ? SqlExpr.number(CdbType.DOUBLE_ARRAY, x.cdb() + "::DOUBLE[]", '(' + x.ref() + "::DOUBLE[])",
+                        x.bound(), 0)
+                : SqlExpr.number(CdbType.LONG_ARRAY, x.cdb() + "::LONG[]",
+                        "list_transform(" + x.ref() + ", lambda e: trunc(e)::BIGINT)", x.bound(), 0);
+    }
+
+    /// `array_count`, the elements that are not NULL, or `dim_length`, all of them.
+    static SqlExpr arrayLength(final SqlExpr x, final boolean counted) {
+        return counted ? whole("array_count(" + x.cdb() + ')', countOf(x), SqlTables.ELEMENTS)
+                : whole("dim_length(" + x.cdb() + ", 1)", "len(" + x.ref() + ")::BIGINT", SqlTables.ELEMENTS);
+    }
+
+    /// `array_sum`: 0 for an array without a value, NULL for NULL.
+    static SqlExpr arraySum(final SqlExpr x) {
+        return SqlExpr.number(elementType(x), "array_sum(" + x.cdb() + ')', sumOf(x, x.ref()),
+                x.bound() * SqlTables.ELEMENTS, x.bits());
+    }
+
+    /// `x::VARCHAR`: `[1.5,null]`.
+    static SqlExpr arrayText(final SqlExpr x) {
+        return text(x.cdb() + "::VARCHAR", "(CASE WHEN " + x.ref() + " IS NOT NULL THEN '[' || array_to_string("
+                + "list_transform(" + x.ref() + ", lambda e: coalesce(e::VARCHAR, 'null')), ',') || ']' END)");
+    }
+
     /// "`BETWEEN` accepts its bounds in either order".
     static SqlExpr between(final SqlExpr x, final SqlExpr a, final SqlExpr b, final boolean negated) {
         final String range = "coalesce(" + x.ref() + " BETWEEN least(" + a.ref() + ", " + b.ref() + ") AND greatest("
@@ -126,6 +189,19 @@ final class SqlDialects {
         final String name = '\'' + TRUNC_UNITS.get(unit % TRUNC_UNITS.size()) + '\'';
         return time("date_trunc(" + name + ", " + ts.cdb() + ')',
                 epoch("date_trunc(" + name + ", make_timestamp(" + ts.ref() + "))::TIMESTAMP"));
+    }
+
+    /// `dot_product` of `x` with itself: "a pair with a NULL adds nothing".
+    static SqlExpr dotProduct(final SqlExpr x) {
+        final String squares = "list_transform(" + x.ref() + ", lambda e: e * e)";
+        return SqlExpr.number(elementType(x), "dot_product(" + x.cdb() + ", " + x.cdb() + ')', sumOf(x, squares),
+                x.bound() * x.bound() * SqlTables.ELEMENTS, 2 * x.bits());
+    }
+
+    /// `x[index]`, counted from 1, NULL out of range: the reference counts a negative index from the end.
+    static SqlExpr element(final SqlExpr x, final SqlExpr index) {
+        return SqlExpr.number(elementType(x), x.cdb() + '[' + index.cdb() + ']', "(CASE WHEN " + index.ref()
+                + " >= 1 THEN " + x.ref() + '[' + index.ref() + "] END)", x.bound(), x.bits());
     }
 
     static SqlExpr floor(final SqlExpr x, final boolean down) {
@@ -270,6 +346,12 @@ final class SqlDialects {
                 whole ? 0 : SqlTables.DOUBLE_BITS);
     }
 
+    /// `array_position`, NULL when no element is equal.
+    static SqlExpr position(final SqlExpr x, final SqlExpr value) {
+        return whole("array_position(" + x.cdb() + ", " + value.cdb() + ')',
+                "nullif(list_position(" + x.ref() + ", " + value.ref() + "), 0)::BIGINT", SqlTables.ELEMENTS);
+    }
+
     static SqlExpr replace(final SqlExpr x, final String from, final String to) {
         final String tail = ", " + SqlTables.quoted(from) + ", " + SqlTables.quoted(to) + ')';
         return text("replace(" + x.cdb() + tail, "replace(" + x.ref() + tail);
@@ -287,9 +369,25 @@ final class SqlDialects {
                 x.bound() + 10, SqlExpr.ANY_BITS);
     }
 
+    /// `array_cum_sum`: "a NULL element adds nothing". The lambda reads nothing but its parameters: the reference fails
+    /// with an internal error on one that reads an aggregate of the query.
+    static SqlExpr runningSum(final SqlExpr x) {
+        final String type = x.type() == CdbType.LONG_ARRAY ? "BIGINT[]" : "DOUBLE[]";
+        return SqlExpr.number(x.type(), "array_cum_sum(" + x.cdb() + ')', "(list_reduce(list_transform(" + x.ref()
+                + ", lambda e: [coalesce(e, 0)]::" + type + "), lambda a, e: a || [coalesce(a[-1], 0) + e[1]]::" + type
+                + ", []::" + type + "))",
+                x.bound() * SqlTables.ELEMENTS, x.bits());
+    }
+
     /// `a - b` of two instants, "a `LONG` of microseconds".
     static SqlExpr since(final SqlExpr a, final SqlExpr b) {
         return whole('(' + a.cdb() + " - " + b.cdb() + ')', '(' + a.ref() + " - " + b.ref() + ')', 1e13);
+    }
+
+    /// `x[low:high]`, `high` excluded, or `x[low:]` for a negative `high`: the reference's upper bound is included.
+    static SqlExpr slice(final SqlExpr x, final int low, final int high) {
+        return SqlExpr.number(x.type(), x.cdb() + '[' + low + ':' + (high < 0 ? "" : high) + ']',
+                x.ref() + '[' + low + ':' + (high < 0 ? "" : high - 1) + ']', x.bound(), x.bits());
     }
 
     static SqlExpr splitPart(final SqlExpr x, final String separator, final int part) {
@@ -346,6 +444,24 @@ final class SqlDialects {
         return SqlExpr.number(CdbType.LONG, cdb, ref, bound, 0);
     }
 
+    // the array of `element`, an expression over the element `e` of `x`
+    private static SqlExpr arrayOf(final SqlExpr element, final String cdb, final SqlExpr x) {
+        return SqlExpr.number(element.type() == CdbType.LONG ? CdbType.LONG_ARRAY : CdbType.DOUBLE_ARRAY, cdb,
+                "list_transform(" + x.ref() + ", lambda e: " + element.ref() + ')', element.bound(), element.bits());
+    }
+
+    private static String countOf(final SqlExpr x) {
+        return "len(list_filter(" + x.ref() + ", lambda e: e IS NOT NULL))::BIGINT";
+    }
+
+    private static SqlExpr element(final SqlExpr x, final String name) {
+        return SqlExpr.number(elementType(x), name, name, x.bound(), x.bits());
+    }
+
+    private static CdbType elementType(final SqlExpr x) {
+        return x.type() == CdbType.LONG_ARRAY ? CdbType.LONG : CdbType.DOUBLE;
+    }
+
     private static String epoch(final String timestamp) {
         return "epoch_us(" + timestamp + ')';
     }
@@ -365,12 +481,23 @@ final class SqlDialects {
         return bool(cdb, negated ? "(NOT " + ref + ')' : ref);
     }
 
+    private static String quotedArray(final String text) {
+        return SqlTables.quoted(text) + "::DOUBLE[]";
+    }
+
+    // the sum of `list`, made of the elements of `x`: 0 without a value, NULL for a NULL `x`
+    private static String sumOf(final SqlExpr x, final String list) {
+        return "(CASE WHEN " + x.ref() + " IS NOT NULL THEN coalesce(list_sum(" + list + "), 0) END)::"
+                + (x.type() == CdbType.LONG_ARRAY ? "BIGINT" : "DOUBLE");
+    }
+
     private static SqlExpr unify(final SqlExpr a, final SqlExpr b, final String cdb, final String ref) {
-        if (!a.isNumber()) {
+        if (!a.isNumber() && !a.type().isArray()) {
             return SqlExpr.of(a.type() == b.type() ? a.type() : CdbType.VARCHAR, cdb, ref);
         }
         final boolean lossy = a.bits() == SqlExpr.ANY_BITS || b.bits() == SqlExpr.ANY_BITS;
-        return SqlExpr.number(a.type() == b.type() ? a.type() : CdbType.DOUBLE, cdb, ref,
+        return SqlExpr.number(a.type() == b.type() ? a.type()
+                        : a.type().isArray() ? CdbType.DOUBLE_ARRAY : CdbType.DOUBLE, cdb, ref,
                 Math.max(a.bound(), b.bound()), lossy ? SqlExpr.ANY_BITS : Math.max(a.bits(), b.bits()));
     }
 

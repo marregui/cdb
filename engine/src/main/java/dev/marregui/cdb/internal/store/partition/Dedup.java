@@ -157,6 +157,11 @@ public final class Dedup {
         return ts;
     }
 
+    /** The refusal of array column {@code c} as a dedup key, which no definition names as one. */
+    static IllegalArgumentException arrayKey(final int c) {
+        return new IllegalArgumentException("refuse array as dedup key [column=" + c + ']');
+    }
+
     private static long hash(final RowBlock block, final int[] keyColumns, final int row) {
         long h = 1L;
         for (final int c : keyColumns) {
@@ -166,6 +171,7 @@ public final class Dedup {
                 case DOUBLE -> Double.doubleToLongBits(block.getDouble(c, row));
                 case BOOLEAN -> block.getBoolean(c, row) ? 1L : 0L;
                 case SYMBOL, VARCHAR, JSON -> block.textHash(c, row);
+                case DOUBLE_ARRAY, LONG_ARRAY -> throw arrayKey(c);
             };
             h = h * 0x9E3779B97F4A7C15L + v;
         }
@@ -183,6 +189,7 @@ public final class Dedup {
                         == Double.doubleToLongBits(block.getDouble(c, b));
                 case BOOLEAN -> block.getBoolean(c, a) == block.getBoolean(c, b);
                 case SYMBOL, VARCHAR, JSON -> block.textEquals(c, a, b);
+                case DOUBLE_ARRAY, LONG_ARRAY -> throw arrayKey(c);
             };
             if (!same) {
                 return false;

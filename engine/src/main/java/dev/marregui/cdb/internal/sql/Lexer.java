@@ -22,6 +22,8 @@ final class Lexer {
     private final SqlJson json;
     private final List<Token> tokens = new ArrayList<>();
     private int offset;
+    // the brackets open outside a JSON lambda, where a colon stands between the bounds of a slice
+    private int brackets;
 
     private Lexer(final String sql) {
         this.sql = sql;
@@ -76,6 +78,9 @@ final class Lexer {
             tokens.add(token);
             if (token.kind() == Kind.SYMBOL) {
                 json.punctuation(token.start());
+                if (!json.inLambda()) {
+                    brackets += "[".equals(token.text()) ? 1 : "]".equals(token.text()) ? -1 : 0;
+                }
             }
         }
     }
@@ -217,7 +222,7 @@ final class Lexer {
             }
         }
         final char c = sql.charAt(offset);
-        if (ONE_CHARACTER_SYMBOLS.indexOf(c) < 0) {
+        if (ONE_CHARACTER_SYMBOLS.indexOf(c) < 0 && !(c == ':' && brackets > 0 && !json.inLambda())) {
             throw new CdbException("unexpected character [char=" + printable(c) + ", position=" + start + "]", start);
         }
         offset++;

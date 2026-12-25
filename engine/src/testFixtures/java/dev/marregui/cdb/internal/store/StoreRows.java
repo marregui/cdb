@@ -5,10 +5,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.store.partition.PartitionReader;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.TableDef;
+import dev.marregui.cdb.internal.vector.Vector;
 
 /// Reads a snapshot's rows back as text, for the store's tests: one line per row, the columns' values joined by `|`,
 /// a NULL as `null`.
@@ -98,6 +100,13 @@ public final class StoreRows {
                 for (int r = 0; r < n; r++) {
                     out[r] = Uuids.isNull(halves[2 * r], halves[2 * r + 1]) ? "null"
                             : new UUID(halves[2 * r], halves[2 * r + 1]).toString();
+                }
+            }
+            case DOUBLE_ARRAY, LONG_ARRAY -> {
+                final Vector arrays = Vector.of(column.type(), n);
+                partition.read(c, 0L, n, arrays, 0);
+                for (int r = 0; r < n; r++) {
+                    out[r] = String.valueOf(ArraySamples.at(arrays, r));
                 }
             }
             case SYMBOL, VARCHAR, JSON -> {

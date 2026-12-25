@@ -192,6 +192,9 @@ nanosecond table, `at(micros)` scales the supplied microseconds exactly.
 Use `uuidColumn(name, uuid)` for a `java.util.UUID`, or `uuidColumn(name, high, low)` to give its two 64-bit halves
 without making an object. Both add a `UUID` column when the table lacks one.
 
+Use `doubleArrayColumn(name, values)` for a `double[]` and `longArrayColumn(name, values)` for a `long[]`. Both add the
+column, `DOUBLE[]` or `LONG[]`, when the table lacks it, and copy the values before they return.
+
 A SQL change waiting for a table's writer lease checks for cancellation before taking the lease. An INSERT checks
 while reading its sources and immediately before starting its commit.
 If a check stops it, all staged rows are discarded. UPDATE and DELETE check cancellation while running their
@@ -201,6 +204,7 @@ If a committed INSERT is waiting for its durable write, it reports the outcome o
 A `CdbResult` gives `columnCount()`, `columnName(c)`, `type(c)`, `rowCount()`, `updateCount()` (the statement's
 change count or `-1` for a query), `truncated()`, and the values through `isNull`, `getLong`, `getDouble`, `getBoolean`,
 `getText` and `getUuid`. `getUuidHigh` and `getUuidLow` answer a UUID's halves without making an object.
+`getDoubleArray` and `getLongArray` answer a new array, or `null` for a `NULL`.
 A statement cdb refuses throws `CdbException`; its `position()` is the offset in the SQL text, or `-1`.
 `Cdb` is safe to share between threads: any number of queries run at once, and one writer at a time changes a table.
 
@@ -262,6 +266,19 @@ A query answers with its columns, its rows and a count:
 
 `timestamp` is the position of the table's time column, or `-1` when the result has none.
 
+An [array column](cdb-sql.md#array-columns) answers a JSON array of numbers. `SELECT ARRAY[0.5, NULL, 2.5] AS wave`:
+
+```json
+{"query":"SELECT ARRAY[0.5, NULL, 2.5] AS wave",
+ "columns":[{"name":"wave","type":"DOUBLE[]"}],
+ "timestamp":-1,
+ "dataset":[[[0.5,null,2.5]]],
+ "count":1}
+```
+
+An empty array is `[]` and a `NULL` array `null`. JSON has no infinity, so an infinite element is `null` too, as an
+infinite `DOUBLE` is.
+
 | What you send | What comes back |
 |---|---|
 | a query | `columns`, `dataset`, `count` |
@@ -301,6 +318,8 @@ rooms,room=kitchen temperature=22 1795122400'
 | field, true or false | `ok=t` | `BOOLEAN` |
 | field, time | `seen=1795036000000000t` | `TIMESTAMP`, in microseconds |
 | field, time | `seen=1795036000000000123n` | `TIMESTAMP_NS`, in nanoseconds |
+| field, array of numbers | `wave=[0.5,-1.5,null]` | `DOUBLE[]` |
+| field, array of whole numbers | `counts=[1i,2i,null]` | `LONG[]`; into an existing `DOUBLE[]` column, each becomes a `DOUBLE` |
 | trailing number | `1795036000` | the row's time |
 
 | Parameter | Meaning |
@@ -308,6 +327,17 @@ rooms,room=kitchen temperature=22 1795122400'
 | `precision` | the unit of the trailing time: `n` nanoseconds (the default), `u` microseconds, `ms`, `s` |
 | `durable=true` | wait for durability confirmation before returning `204` |
 | `create=false` | refuse, with 404 and no row written, a body with a row for a table that does not exist, rather than make the table by day with no TTL; a writer whose table has its own DDL makes it and sends the body again |
+
+An array has no spaces inside, and its elements are of one kind, all with `i` or all without:
+
+```sh
+curl -X POST "http://127.0.0.1:9000/write?precision=s" -H "Authorization: Bearer $SECRET" \
+  --data-binary 'spectra,motor=motor-7 wave=[0.5,-1.5,null],counts=[1i,2i,null] 1795036000'
+```
+
+`[]` and an array of only `null` go into a column of either type, and make a `DOUBLE[]` column when it is missing. An
+infinite element is a number too large for a `DOUBLE`, such as `1e999`. cdb reads the text form alone: a client that
+writes arrays in QuestDB's binary form is refused with a message that names the text form.
 
 A table that cdb creates this way gets a time column named `timestamp` and `PARTITION BY DAY`. An explicit
 `precision=n` gives each new table in the request a `TIMESTAMP_NS` designation. With no explicit precision or
@@ -375,6 +405,22 @@ column is described as PostgreSQL's `json` (type OID 114), so a client shows it 
 A `TIMESTAMP_NS` column uses PostgreSQL's `timestamp` (type OID 1114). Text results carry nine fractional digits.
 Binary results floor to whole microseconds, and a bound PostgreSQL timestamp on insert scales from microseconds.
 A `UUID` column is PostgreSQL's `uuid` (type OID 2950), in results and as a parameter, as text or as 16 bytes.
+A `DOUBLE[]` column is PostgreSQL's `float8[]` (type OID 1022) and a `LONG[]` column its `int8[]` (type OID 1016), in
+results and as a parameter, as PostgreSQL's text `{0.5,NULL,2.5}` or its binary form. A parameter of more than one
+dimension, or whose first element is not at position 1, is refused. In `VALUES` and in `SET` it needs no cast; elsewhere
+write `?::DOUBLE[]`, as many clients send a parameter without its type. The server builds each row's message whole, so
+a row too large for its heap ends the query with an error (`54000`), and the connection goes on. In Java:
+
+```java
+var insert = connection.prepareStatement("INSERT INTO spectra (timestamp, motor, wave) VALUES (now(), ?, ?)");
+insert.setString(1, "motor-8");
+insert.setArray(2, connection.createArrayOf("float8", new Double[]{0.5, null, 2.5}));
+insert.executeUpdate();
+var rows = connection.createStatement().executeQuery("SELECT wave FROM spectra WHERE motor = 'motor-8'");
+rows.next();
+var wave = (Double[]) rows.getArray(1).getArray(); // [0.5, null, 2.5]
+```
+
 For a server-prepared query, Describe reports the result type of a cast, including with pgjdbc's
 `prepareThreshold=-1`. Execution applies the cast to the bound value.
 A parameterized `EXPLAIN` reports its text column during Describe and plans its body on Execute.
@@ -418,10 +464,17 @@ Parameter `n` takes the place of `$n` as a literal of its JSON kind:
 | any other number | `DOUBLE` |
 | `true`, `false` | `BOOLEAN` |
 | `null` | SQL `NULL` |
-| an object or an array | its text cast to `JSON` |
+| an object or an array | its text cast to `JSON`; `$1::DOUBLE[]` or `$1::LONG[]` makes an array of numbers of it |
 
 SQL binding refuses comparisons between JSON and either timestamp type, including JSON supplied as a parameter.
 To pass an instant, bind its ISO text and cast it to the timestamp column's type.
+
+Write the cast where SQL needs an array of numbers. This compares each sample with a given pattern:
+
+```sh
+curl -X POST http://127.0.0.1:9000/query -H "Authorization: Bearer $SECRET" \
+  --data-binary '{"sql": "SELECT motor, dot_product(wave, $1::DOUBLE[]) AS score FROM spectra", "params": [[2, 1, 0.5]]}'
+```
 
 A lambda's body (`x => …`) takes no JSON value, bound or written; pass an array as the function's first argument.
 
@@ -451,13 +504,22 @@ curl -X POST http://127.0.0.1:9000/ingest/rooms -H "Authorization: Bearer $SECRE
 | Member | Becomes |
 |---|---|
 | a string | `VARCHAR`; into an existing `JSON` or `UUID` column, the text must be JSON or a UUID, or the line is refused |
-| a whole number | `LONG` |
+| a whole number | `LONG`; into an existing `DOUBLE` column it becomes a `DOUBLE`, and `-0` becomes `0.0`: write `-0.0` to keep the sign |
 | any other number | `DOUBLE` |
 | `true`, `false` | `BOOLEAN` |
-| an object or an array | its text; into a `JSON` column, checked as `/write` checks it |
+| an object or an array | its text; into a `JSON` column, checked as `/write` checks it; into a `DOUBLE[]` or `LONG[]` column, an array of numbers and nulls |
 | `null` | the column left unset |
 | a value for a [generated column](json.md#3-keep-a-value-of-a-document-in-its-own-column) | refused; `null` is taken as no value |
 | `ts` | the row's time: text such as `2026-11-18T21:06:40Z`, or a whole number in `precision`; left out, the arrival time |
+
+An array of numbers needs its column declared, because a missing column is made for the array's text:
+
+```sh
+curl -X POST http://127.0.0.1:9000/ingest/spectra -H "Authorization: Bearer $SECRET" \
+  --data-binary '{"ts": 1795036060000, "motor": "motor-9", "wave": [0.25, null, 0.75], "counts": [3, 4]}'
+```
+
+A `LONG[]` takes whole numbers, as a `LONG` column does: `4.5` or `1.0` in one refuses the body.
 
 | Parameter | Meaning |
 |---|---|
@@ -496,8 +558,8 @@ curl -G http://127.0.0.1:9000/arrow -H "Authorization: Bearer $SECRET" \
 that changes the store is refused with `400`, for the owner too.
 
 The answer's type is `application/vnd.apache.arrow.stream`: one schema, then a record batch for each page of up to
-1,024 rows, then the end marker. A page that takes more than 1 MiB goes as several batches. cdb sends each batch as the query finds
-it and does not keep the answer, so its limits differ from the other doors':
+1,024 rows, then the end marker. A page that takes more than 1 MiB goes as several batches. cdb sends each batch as the
+query finds it and does not keep the answer, so its limits differ from the other doors':
 
 | What | On `/arrow` |
 |---|---|
@@ -524,7 +586,7 @@ Together that is some 3 MiB for each stream, and 50 MiB for all 16. These querie
 | `GROUP BY`, `SAMPLE BY`, `DISTINCT`, `LATEST ON`, `UNION`, `EXCEPT`, `INTERSECT` | its groups or distinct rows |
 | a join, an `IN` subquery | the rows of one side, or the subquery's values |
 | `read_parquet` | the row group it is reading, not all of them |
-| a single text longer than 1 MiB | the whole text, in its page and in its batch; shorter texts end a page once it holds 960 KiB of them |
+| a single text or array longer than 1 MiB | the whole value, in its page and in its batch; shorter texts and arrays end a page once it holds 960 KiB of them |
 
 When a client does not take a batch in time, cdb drops the connection and ends the query. A client that leaves is
 noticed when cdb next sends it a batch: a query that searches long for its next row runs on, and keeps its place among
@@ -658,6 +720,7 @@ resolution. Rows within a nanosecond table keep their full precision for sorting
 | `VARCHAR` | any text | its UTF-8 bytes, plus an 8-byte offset |
 | `JSON` | one JSON text, optionally checked against a column schema | as `VARCHAR` |
 | `UUID` | a 128-bit identifier ([in SQL](cdb-sql.md#uuid-columns)) | 16 bytes |
+| `DOUBLE[]`, `LONG[]` | an array of numbers ([in SQL](cdb-sql.md#array-columns)) | 8 bytes per element, plus an 8-byte offset |
 
 A `SYMBOL` column stores each distinct text once, in `<column>.sym`, and a small number per row. Ten million rows
 that say `kitchen` or `attic` cost four bytes each, and comparing them is comparing numbers.
@@ -751,9 +814,10 @@ partition, found with `SELECT name FROM table_partitions('rooms') WHERE format =
 described in [§7.2](#72-remove-data-yourself) free, and take a fresh backup if the backup must open there too.
 
 Tables with a `TIMESTAMP_NS` column use definition format 4, tables with a `UUID` column format 5, and tables with a
-[generated column](json.md#3-keep-a-value-of-a-document-in-its-own-column) format 7. Each requires a release that
-understands it. Adding such a column also upgrades the table's definition. Tables without one retain their existing
-storage format.
+`DOUBLE[]` or `LONG[]` column format 6, and tables with a
+[generated column](json.md#3-keep-a-value-of-a-document-in-its-own-column) format 7, with array columns too. Each
+requires a release that understands it. Adding such a column also upgrades the table's definition. Tables without one
+retain their existing storage format.
 
 ## 6. How a write becomes durable
 
@@ -1064,7 +1128,8 @@ How the limit counts:
   measure. `SHOW STORAGE` measures at once.
 - Files cdb may not read, such as a mount point's `lost+found`, are not counted.
 - A statement's size is the size of the values it writes, as they take the disk: 8 bytes a number, 16 a `UUID`,
-  1 a boolean, a text's UTF-8 bytes plus 8, a symbol's too (counted as if new to the table). Rows that go through the
+  1 a boolean, a text's UTF-8 bytes plus 8, a symbol's too (counted as if new to the table), 8 an array's element plus
+  8 the array. Rows that go through the
   log count twice: once when logged, once more, with any partition their apply writes anew, until the applier writes
   them.
 - An `UPDATE` is checked once, at its commit, by the new column files of every partition it rewrites together,
@@ -1073,7 +1138,7 @@ How the limit counts:
   `DELETE` writes fewer rows than it frees, and is not checked. A program that truncates a table or drops partitions
   through the embedded writer, and appends rows in the same commit, is checked by the rows it appends.
 - An `ATTACH` of a Parquet partition is checked by the uncompressed size the Parquet file's footer records, plus 8
-  bytes per value, or 16 for a `UUID`. A compressed file can be much smaller than the columns it becomes, and a `NULL`
+  bytes per value, or 16 for a `UUID`. An array counts 8 bytes for each of its elements. A compressed file can be much smaller than the columns it becomes, and a `NULL`
   takes room in a column alone. A text column that another program wrote with a dictionary or with delta strings is
   read first and counted by its values, as its footer then records only the encoded form.
 - Statements checked at the same moment are each checked against the same measure, so together they can pass the
@@ -1272,10 +1337,10 @@ while it waits for more memory itself, so of several such streams one goes on.
 
 The first 1 MiB of each query is free of the budget, so a small query runs however much the others hold. Rows that a
 query only reads or passes on are not counted, except those a stream of `/arrow` holds for its client. They move in
-pages of at most 1,024 rows, and a page takes no further row once it holds 960 KiB of text, so each thread needs a few
-megabytes for them however many long texts the query reads. Three cases take more:
+pages of at most 1,024 rows, and a page takes no further row once it holds 960 KiB of text and arrays, so each thread
+needs a few megabytes for them however many long values the query reads. Three cases take more:
 
-- a single text of many megabytes;
+- a single text or array of many megabytes;
 - a window function that brings a text from another row, as `lag(s)` does: it adds up to 1,024 texts to a page that
   its own texts already filled;
 - an expression that writes a long text of its own for each element of a document, as `d.doc || e.value` over

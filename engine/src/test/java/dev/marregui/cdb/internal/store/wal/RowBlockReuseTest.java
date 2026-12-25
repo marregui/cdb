@@ -45,7 +45,7 @@ class RowBlockReuseTest {
                 for (int r = 0; r < ROWS; r++) {
                     stale |= block.getLong(N, r) != 0L;
                     assertThat(block.textAt(S, r)).as("block %d row %d", i, r).isNull();
-                    assertThat(block.textLength(V, r)).as("block %d row %d", i, r).isEqualTo(-1);
+                    assertThat(block.valueLength(V, r)).as("block %d row %d", i, r).isEqualTo(-1);
                 }
                 unzeroed += stale ? 1 : 0;
                 for (int r = 0; r < ROWS; r++) {

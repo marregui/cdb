@@ -81,7 +81,6 @@ public final class ArrowReader {
             final Table field = new Table(slot + bytes.getInt(slot));
             assertThat(field.int8(1)).as("nullable").isEqualTo(1);
             assertThat(field.position(4)).as("no dictionary").isZero();
-            assertThat(bytes.getInt(field.vector(5))).as("no children").isZero();
             final Map<String, String> metadata = new LinkedHashMap<>();
             if (field.position(6) != 0) {
                 final int pairs = field.vector(6);
@@ -91,7 +90,25 @@ public final class ArrowReader {
                     metadata.put(pair.string(0), pair.string(1));
                 }
             }
-            columns.add(new Column(field.string(0), type(field, metadata)));
+            final int children = field.vector(5);
+            final CdbType type;
+            if (field.int8(2) == 12) {
+                assertThat(bytes.getInt(children)).as("a list has one child").isEqualTo(1);
+                assertThat(metadata).isEmpty();
+                final Table child = new Table(children + 4 + bytes.getInt(children + 4));
+                assertThat(child.string(0)).isEqualTo("item");
+                assertThat(child.int8(1)).as("a nullable element").isEqualTo(1);
+                assertThat(bytes.getInt(child.vector(5))).as("no children of an element").isZero();
+                type = switch (type(child, Map.of())) {
+                    case DOUBLE -> CdbType.DOUBLE_ARRAY;
+                    case LONG -> CdbType.LONG_ARRAY;
+                    default -> throw new AssertionError("a list of other elements");
+                };
+            } else {
+                assertThat(bytes.getInt(children)).as("no children").isZero();
+                type = type(field, metadata);
+            }
+            columns.add(new Column(field.string(0), type));
         }
     }
 
@@ -134,7 +151,8 @@ public final class ArrowReader {
         final int count = Math.toIntExact(batch.int64(0));
         final int nodes = batch.vector(1);
         final int buffers = batch.vector(2);
-        assertThat(bytes.getInt(nodes)).isEqualTo(columns.size());
+        assertThat(bytes.getInt(nodes)).as("a node a column, and one for an array's elements").isEqualTo(
+                columns.size() + (int) columns.stream().filter(column -> column.type().isArray()).count());
         aligned(nodes + 4L);
         aligned(buffers + 4L);
         final int firstRow = rows.size();
@@ -142,14 +160,33 @@ public final class ArrowReader {
             rows.add(new ArrayList<>());
         }
         final Slices slices = new Slices(buffers, body, bodyBytes);
+        int node = nodes + 4;
         for (int c = 0; c < columns.size(); c++) {
-            assertThat(bytes.getLong(nodes + 4 + 16 * c)).as("rows of column %d", c).isEqualTo(count);
-            final long nulls = bytes.getLong(nodes + 12 + 16 * c);
+            assertThat(bytes.getLong(node)).as("rows of column %d", c).isEqualTo(count);
+            final long nulls = bytes.getLong(node + 8);
+            node += 16;
             final CdbType type = columns.get(c).type();
             final ByteBuffer validity = slices.next();
             validityBytes.add(validity.limit());
             assertThat(validity.limit()).as("validity of column %d", c).isIn(nulls == 0 ? 0 : -1, (count + 7) / 8);
-            final ByteBuffer offsets = type.isText() ? slices.next() : null;
+            final ByteBuffer offsets = type.isText() || type.isArray() ? slices.next() : null;
+            final ByteBuffer elements;
+            if (type.isArray()) {
+                final int length = Math.toIntExact(bytes.getLong(node));
+                final long nullElements = bytes.getLong(node + 8);
+                node += 16;
+                assertThat(length).as("elements of column %d", c).isEqualTo(offsets.getInt(4 * count));
+                elements = slices.next();
+                assertThat(elements.limit()).as("validity of the elements of column %d", c)
+                        .isEqualTo(nullElements == 0 ? 0 : (length + 7) / 8);
+                long nullsFound = 0;
+                for (int i = 0; i < length && nullElements > 0; i++) {
+                    nullsFound += bit(elements, i) ? 0 : 1;
+                }
+                assertThat(nullsFound).as("NULL elements of column %d", c).isEqualTo(nullElements);
+            } else {
+                elements = null;
+            }
             final ByteBuffer data = slices.next();
             assertThat((long) data.limit()).as("data of column %d", c).isEqualTo(switch (type) {
                 case LONG, DOUBLE, TIMESTAMP, TIMESTAMP_NS -> 8L * count;
@@ -160,12 +197,17 @@ public final class ArrowReader {
                     assertThat(offsets.getInt(0)).isZero();
                     yield offsets.getInt(4 * count);
                 }
+                case DOUBLE_ARRAY, LONG_ARRAY -> {
+                    assertThat(offsets.limit()).isEqualTo(4 * (count + 1));
+                    assertThat(offsets.getInt(0)).isZero();
+                    yield 8L * offsets.getInt(4 * count);
+                }
             });
             long nullsRead = 0;
             for (int row = 0; row < count; row++) {
                 final boolean valid = validity.limit() == 0 || bit(validity, row);
                 nullsRead += valid ? 0 : 1;
-                rows.get(firstRow + row).add(valid ? value(type, offsets, data, row) : null);
+                rows.get(firstRow + row).add(valid ? value(type, offsets, elements, data, row) : null);
             }
             assertThat(nullsRead).as("NULLs of column %d", c).isEqualTo(nulls);
         }
@@ -173,7 +215,9 @@ public final class ArrowReader {
         batchRows.add(count);
     }
 
-    private static Object value(final CdbType type, final ByteBuffer offsets, final ByteBuffer data, final int row) {
+    // elements holds the validity of an array's elements, empty when none is NULL
+    private static Object value(final CdbType type, final ByteBuffer offsets, final ByteBuffer elements,
+            final ByteBuffer data, final int row) {
         return switch (type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> data.getLong(8 * row);
             case DOUBLE -> data.getDouble(8 * row);
@@ -181,6 +225,16 @@ public final class ArrowReader {
             case UUID -> {
                 final ByteBuffer printed = data.duplicate().order(ByteOrder.BIG_ENDIAN);
                 yield new UUID(printed.getLong(16 * row), printed.getLong(16 * row + 8));
+            }
+            case DOUBLE_ARRAY, LONG_ARRAY -> {
+                final int start = offsets.getInt(4 * row);
+                final List<Object> values = new ArrayList<>();
+                for (int i = start; i < offsets.getInt(4 * row + 4); i++) {
+                    values.add(elements.limit() > 0 && !bit(elements, i) ? null
+                            : type == CdbType.LONG_ARRAY ? (Object) data.getLong(8 * i)
+                                    : (Object) data.getDouble(8 * i));
+                }
+                yield values;
             }
             case SYMBOL, VARCHAR, JSON -> {
                 final int start = offsets.getInt(4 * row);
@@ -204,7 +258,7 @@ public final class ArrowReader {
 
     /// A stream as read: its columns, a `SYMBOL` as the `VARCHAR` it is sent as; the rows of each batch; the length of
     /// each validity buffer, batch by batch and column by column; and the cells, null for NULL, a timestamp the number
-    /// sent.
+    /// sent, an array the list of its elements.
     public record Stream(List<Column> columns, List<Integer> batchRows, List<Integer> validityBytes,
             List<List<Object>> rows) {
     }

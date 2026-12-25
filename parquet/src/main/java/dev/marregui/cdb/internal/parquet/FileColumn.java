@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import org.apache.parquet.column.ColumnReader;
 import org.apache.parquet.column.statistics.Statistics;
 import org.apache.parquet.io.api.Binary;
+import org.apache.parquet.schema.GroupType;
 import org.apache.parquet.schema.LogicalTypeAnnotation;
 import org.apache.parquet.schema.LogicalTypeAnnotation.DecimalLogicalTypeAnnotation;
 import org.apache.parquet.schema.LogicalTypeAnnotation.IntLogicalTypeAnnotation;
@@ -22,7 +23,7 @@ import dev.marregui.cdb.internal.json.Json;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
- * A flat column of a Parquet file and how its values become cdb's.
+ * A column of a Parquet file, flat or a list of numbers, and how its values become cdb's.
  *
  * @param name the column's name in the file
  * @param type the cdb type its values are read as
@@ -40,8 +41,12 @@ record FileColumn(String name, CdbType type, Form form, int scale) {
 
     /** The column {@code field} is, null when cdb reads no column of its shape. */
     static FileColumn of(final Type field) {
-        if (!field.isPrimitive() || field.isRepetition(Type.Repetition.REPEATED)) {
+        if (field.isRepetition(Type.Repetition.REPEATED)) {
             return null;
+        }
+        if (!field.isPrimitive()) {
+            return field.getLogicalTypeAnnotation() instanceof LogicalTypeAnnotation.ListLogicalTypeAnnotation
+                    ? ofList(field.asGroupType()) : null;
         }
         final PrimitiveType primitive = field.asPrimitiveType();
         final LogicalTypeAnnotation logical = field.getLogicalTypeAnnotation();
@@ -78,7 +83,10 @@ record FileColumn(String name, CdbType type, Form form, int scale) {
         return bound(min, out, 0) && bound(max, out, 1);
     }
 
-    /** Writes the value {@code reader} is at to row {@code i} of {@code out}; a value cdb cannot hold throws. */
+    /**
+     * Writes the value {@code reader} is at to row {@code i} of {@code out}; a value cdb cannot hold throws. A list is
+     * read by {@link ListValues}.
+     */
     void read(final ColumnReader reader, final Vector out, final int i, final Json json) {
         switch (form) {
             case BOOLEAN -> out.setBoolean(i, reader.getBoolean());
@@ -104,6 +112,7 @@ record FileColumn(String name, CdbType type, Form form, int scale) {
                 }
                 out.setText(i, utf8, 0, utf8.length);
             }
+            case LIST -> throw new IllegalStateException("a list is not one value");
         }
     }
 
@@ -153,6 +162,35 @@ record FileColumn(String name, CdbType type, Form form, int scale) {
         }
         return logical instanceof IntLogicalTypeAnnotation
                 ? new FileColumn(name, CdbType.LONG, Form.UNSIGNED_INT, 0) : null;
+    }
+
+    // the list's one repeated field is its element, or in newer files a group of nothing but the element
+    private static FileColumn ofList(final GroupType list) {
+        if (list.getFieldCount() != 1 || !list.getType(0).isRepetition(Type.Repetition.REPEATED)) {
+            return null;
+        }
+        final Type repeated = list.getType(0);
+        final Type element;
+        if (repeated.isPrimitive()) {
+            element = repeated;
+        } else {
+            final GroupType entry = repeated.asGroupType();
+            if (entry.getFieldCount() != 1 || entry.getType(0).isRepetition(Type.Repetition.REPEATED)) {
+                return null;
+            }
+            element = entry.getType(0);
+        }
+        if (!element.isPrimitive()) {
+            return null;
+        }
+        final LogicalTypeAnnotation logical = element.getLogicalTypeAnnotation();
+        return switch (element.asPrimitiveType().getPrimitiveTypeName()) {
+            case DOUBLE -> logical == null
+                    ? new FileColumn(list.getName(), CdbType.DOUBLE_ARRAY, Form.LIST, 0) : null;
+            case INT64 -> logical == null || logical instanceof final IntLogicalTypeAnnotation whole && whole.isSigned()
+                    ? new FileColumn(list.getName(), CdbType.LONG_ARRAY, Form.LIST, 0) : null;
+            case BOOLEAN, FLOAT, INT32, INT96, BINARY, FIXED_LEN_BYTE_ARRAY -> null;
+        };
     }
 
     private static FileColumn ofLong(final String name, final LogicalTypeAnnotation logical) {
@@ -210,7 +248,7 @@ record FileColumn(String name, CdbType type, Form form, int scale) {
                 uuid((Binary) value, out, i);
             }
             // their files order values in ways cdb's do not, or are not worth a filter
-            case BOOLEAN, UNSIGNED_INT, DECIMAL_INT, DECIMAL_LONG, DECIMAL_BYTES -> {
+            case BOOLEAN, UNSIGNED_INT, DECIMAL_INT, DECIMAL_LONG, DECIMAL_BYTES, LIST -> {
                 return false;
             }
         }
@@ -220,6 +258,6 @@ record FileColumn(String name, CdbType type, Form form, int scale) {
     /** How a stored value is read. */
     enum Form {
         BOOLEAN, INT, UNSIGNED_INT, DATE, LONG, MILLIS, FLOAT, DOUBLE, DECIMAL_INT, DECIMAL_LONG, DECIMAL_BYTES, TEXT,
-        JSON, UUID
+        JSON, UUID, LIST
     }
 }

@@ -7,6 +7,7 @@ import java.util.List;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.store.files.TableFiles;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 
@@ -30,7 +31,7 @@ public final class ParquetInflate {
 
     /**
      * Writes into the empty folder {@code dir} the rows of {@code rows}, which must yield {@code expectedRows} rows;
-     * returns their count. A text column over {@code maxTextBytes} is refused.
+     * returns their count. A variable-length column over {@code maxTextBytes} is refused.
      * On a throw the files are left as far as they got: the caller deletes the folder.
      */
     public static long write(final Path dir, final TableDef def, final List<SymbolTable> symbols,
@@ -45,14 +46,14 @@ public final class ParquetInflate {
         int files = 0;
         for (int c = 0; c < n; c++) {
             types[c] = columns.get(c).type();
-            files += types[c].isVarchar() ? 2 : 1;
+            files += types[c].isVariable() ? 2 : 1;
         }
         final int bytes = Math.clamp(ALL_BUFFER_BYTES / Math.max(1, files), MIN_BUFFER_BYTES, MAX_BUFFER_BYTES) & ~7;
         long count = 0L;
         for (int c = 0; c < n; c++) {
             data[c] = new PartitionRewrite.Sink();
             data[c].open(dir.resolve(columns.get(c).name() + ".d"), bytes);
-            if (types[c].isVarchar()) {
+            if (types[c].isVariable()) {
                 index[c] = new PartitionRewrite.Sink();
                 index[c].open(dir.resolve(columns.get(c).name() + ".i"), bytes);
             }
@@ -74,19 +75,19 @@ public final class ParquetInflate {
                     case DOUBLE -> data[c].putLong(Double.doubleToRawLongBits(rows.doubleValue(c)));
                     case BOOLEAN -> data[c].putByte(rows.booleanValue(c) ? (byte) 1 : (byte) 0);
                     case SYMBOL -> data[c].putInt(symbols.get(c).intern(rows.textValue(c)));
-                    case VARCHAR, JSON -> {
-                        final String text = rows.textValue(c);
-                        if (text == null) {
+                    case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> {
+                        final byte[] value = types[c].isArray() ? rows.arrayValue(c) : utf8(rows.textValue(c));
+                        if (value == null) {
                             index[c].putLong(~ends[c]);
                         } else {
-                            final byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
-                            ends[c] += utf8.length;
+                            ends[c] += value.length;
                             if (ends[c] > maxTextBytes) {
-                                throw new CdbException("refuse text column over 2 GB in one partition [table="
-                                        + def.name() + ", dir=" + dir + ", column=" + columns.get(c).name()
-                                        + ", bytes=" + ends[c] + ", limit=" + maxTextBytes + ']', -1);
+                                throw new CdbException("refuse " + TableFiles.valueName(types[c])
+                                        + " column over 2 GB in one partition [table=" + def.name() + ", dir=" + dir
+                                        + ", column=" + columns.get(c).name() + ", bytes=" + ends[c] + ", limit="
+                                        + maxTextBytes + ']', -1);
                             }
-                            data[c].putBytes(utf8);
+                            data[c].putBytes(value);
                             index[c].putLong(ends[c]);
                         }
                     }
@@ -104,5 +105,9 @@ public final class ParquetInflate {
             }
         }
         return count;
+    }
+
+    private static byte[] utf8(final String text) {
+        return text == null ? null : text.getBytes(StandardCharsets.UTF_8);
     }
 }

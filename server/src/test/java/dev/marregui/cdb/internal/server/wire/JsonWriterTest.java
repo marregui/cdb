@@ -79,6 +79,22 @@ class JsonWriterTest {
                         + "[\"1970-01-01T00:00:00.000000001Z\"],[null]],\"count\":3}");
     }
 
+    /// An array is a JSON array of numbers written as single ones are, a NULL element and an infinity as null; a NULL
+    /// array is null and an empty one `[]`, as JSON lines too.
+    @Test
+    void writesArraysOfNumbers() {
+        final FakeRows rows = FakeRows.query(-1, List.of("d", CdbType.DOUBLE_ARRAY, "l", CdbType.LONG_ARRAY), List.of(
+                row(new double[] {1.5, Double.NaN, -0.0, 1e20, Double.POSITIVE_INFINITY},
+                        new long[] {Long.MAX_VALUE, Long.MIN_VALUE, -1L}),
+                row(new double[0], new long[0]), row(null, null)));
+
+        assertThat(JsonWriter.result("q", rows)).isEqualTo(
+                "{\"query\":\"q\",\"columns\":[{\"name\":\"d\",\"type\":\"DOUBLE[]\"},"
+                        + "{\"name\":\"l\",\"type\":\"LONG[]\"}],\"timestamp\":-1,"
+                        + "\"dataset\":[[[1.5,null,-0.0,1.0E20,null],[9223372036854775807,null,-1]],[[],[]],"
+                        + "[null,null]],\"count\":3}");
+    }
+
     /// Doubles as Java prints them, a NULL (NaN) and an infinity as null, negative zero kept:
     /// `select 1.5 b, 0.1 c, 2.0 d, 1e20 e, 1e-5 f, 123456789.123 g, cast(null as double) h, 1.0/0 i, -0.0 k, 3.0/7 j
     /// from long_sequence(1)`.

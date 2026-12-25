@@ -71,6 +71,9 @@ final class SqlStatements {
             return switch (column.type()) {
                 case LONG -> SqlExpr.number(column.type(), name, name, SqlTables.LONG_BOUND, 0);
                 case DOUBLE -> SqlExpr.number(column.type(), name, name, SqlTables.LONG_BOUND, SqlTables.DOUBLE_BITS);
+                case DOUBLE_ARRAY -> SqlExpr.number(column.type(), name, name, SqlTables.ELEMENT_BOUND,
+                        SqlTables.DOUBLE_BITS);
+                case LONG_ARRAY -> SqlExpr.number(column.type(), name, name, SqlTables.ELEMENT_BOUND, 0);
                 default -> SqlExpr.of(column.type(), name, name);
             };
         }).toList();
@@ -149,7 +152,7 @@ final class SqlStatements {
         if (x.type() == CdbType.JSON) {
             return null;
         }
-        if (roll == 3) {
+        if (roll == 3 || x.type().isArray() && roll < 6) {
             return SqlDialects.whole("count(" + x.cdb() + ')', "count(" + x.ref() + ')', ROWS_BOUND);
         }
         if (roll < 6) {
@@ -163,7 +166,7 @@ final class SqlStatements {
             return source.order.isEmpty() ? null : inOrder(roll == 6 ? "first" : "last", x, source);
         }
         if (roll < 12) {
-            return x.type() == CdbType.BOOLEAN ? null : call(roll < 10 ? "min" : "max", x);
+            return x.type() == CdbType.BOOLEAN || x.type().isArray() ? null : call(roll < 10 ? "min" : "max", x);
         }
         return x.isNumber() ? statistic(x, roll) : null;
     }
@@ -234,9 +237,9 @@ final class SqlStatements {
                 for (int i = random.between(3, 5); i > 0; i--) {
                     outputs.add(expressions.value(inner.columns, 1));
                 }
-                if (outputs.stream().allMatch(x -> x.type() == CdbType.JSON)) {
+                if (outputs.stream().noneMatch(SqlExpr::isKey)) {
                     // the query around it needs a column it can group by and compare
-                    outputs.add(expressions.column(inner.columns, x -> x.type() != CdbType.JSON));
+                    outputs.add(expressions.column(inner.columns, SqlExpr::isKey));
                 }
                 final String rn = inner.order.getFirst();
                 final Limit limit = random.percent(25) ? limit() : Limit.NONE;
@@ -391,14 +394,15 @@ final class SqlStatements {
 
     private Source joined(final Source left, final Source right, final boolean outer, final boolean equal) {
         final List<SqlExpr> both = concat(left.columns, right.columns);
-        final SqlExpr key = expressions.column(left.columns, x -> x.type() != CdbType.JSON
+        final SqlExpr key = expressions.column(left.columns, x -> x.isKey()
                 && x.type() != CdbType.BOOLEAN && right.columns.stream().anyMatch(x::pairsWith));
         SqlExpr on = null;
         if (equal && key != null) {
             on = SqlDialects.compare("=", key, expressions.column(right.columns, key::pairsWith));
         }
         if (on == null || random.percent(30)) {
-            final SqlExpr more = expressions.test(both, 1);
+            // "an array is no join key": ON takes no array column, as a drawn equality of two is refused there
+            final SqlExpr more = expressions.test(both.stream().filter(x -> !x.type().isArray()).toList(), 1);
             on = on == null ? more : SqlDialects.and(on, more, random.percent(90));
         }
         final boolean bare = !outer && random.percent(5) && !equal;
@@ -421,7 +425,7 @@ final class SqlStatements {
         }
         final SqlExpr filter = random.percent(60)
                 ? expressions.testOf(expressions.jsonRead(source.columns), source.columns) : null;
-        if (read.type() != CdbType.JSON && random.percent(30)) {
+        if (read.isKey() && random.percent(30)) {
             return grouped(source, read);
         }
         final List<SqlExpr> outputs = new ArrayList<>(List.of(read));
@@ -436,8 +440,7 @@ final class SqlStatements {
     // a group key: a column, or an expression over one
     private SqlExpr key(final List<SqlExpr> scope) {
         final SqlExpr x = expressions.value(scope, random.percent(30) ? 1 : 0);
-        return SqlDialects.oneZero(
-                x.type() == CdbType.JSON ? expressions.column(scope, y -> y.type() != CdbType.JSON) : x);
+        return SqlDialects.oneZero(x.isKey() ? x : expressions.column(scope, SqlExpr::isKey));
     }
 
     private Limit limit() {
@@ -468,7 +471,8 @@ final class SqlStatements {
         final List<SqlExpr> outputs = new ArrayList<>();
         for (int i = random.between(1, distinct ? 3 : 5); i > 0; i--) {
             final SqlExpr x = expressions.value(source.columns, random.nextInt(3));
-            outputs.add(distinct ? SqlDialects.oneZero(x) : x);
+            outputs.add(!distinct ? x : SqlDialects.oneZero(
+                    x.type().isArray() ? expressions.column(source.columns, SqlExpr::isKey) : x));
         }
         final SqlExpr filter = test == null ? maybeTest(source.columns) : test;
         return select(source, outputs, filter, distinct);
@@ -664,7 +668,7 @@ final class SqlStatements {
             final int bits, final String summed, final boolean framed) {
         final List<SqlExpr> partitions = new ArrayList<>();
         for (int i = random.nextInt(3); i > 0; i--) {
-            partitions.add(SqlDialects.oneZero(expressions.column(source.columns, x -> x.type() != CdbType.JSON)));
+            partitions.add(SqlDialects.oneZero(expressions.column(source.columns, SqlExpr::isKey)));
         }
         final List<String> cdbKeys = new ArrayList<>();
         final List<String> refKeys = new ArrayList<>();
@@ -701,11 +705,16 @@ final class SqlStatements {
         final String ref = '(' + x.ref() + ')';
         // the total of a window needs no order of its rows, the first six do
         final int roll = source.order.isEmpty() ? random.between(6, 11) : random.nextInt(12);
+        if (x.type().isArray() && roll > 3 && roll != 6 && roll != 9) {
+            // a window keeps no array of its own
+            return null;
+        }
         return switch (roll) {
             case 0, 1, 2, 3 -> {
                 final String name = roll < 2 ? "lag" : "lead";
                 final int places = random.between(1, 3);
-                final SqlExpr other = x.type() == CdbType.BOOLEAN ? null : expressions.constant(x);
+                final SqlExpr other = x.type() == CdbType.BOOLEAN || x.type().isArray() ? null
+                        : expressions.constant(x);
                 final String tail = random.nextBoolean() ? "" : ", " + places;
                 final boolean defaulted = !tail.isEmpty() && other != null && other.type() == x.type()
                         && random.nextBoolean();
@@ -732,7 +741,7 @@ final class SqlStatements {
     private Body withSubquery() {
         final Source source = random.percent(85) ? anySource() : join(random.nextBoolean());
         final Source inner = source("z");
-        final SqlExpr x = expressions.column(source.columns, y -> y.type() != CdbType.JSON);
+        final SqlExpr x = expressions.column(source.columns, SqlExpr::isKey);
         final SqlExpr y = expressions.column(inner.columns, x::pairsWith);
         final SqlExpr test = maybeTest(inner.columns);
         final int form = random.nextInt(10);

@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
@@ -50,7 +52,8 @@ class ParquetPartitionPowerCutTest {
             new ColumnDef("l", CdbType.LONG),
             new ColumnDef("v", CdbType.VARCHAR),
             new ColumnDef("ts", CdbType.TIMESTAMP),
-            new ColumnDef("u", CdbType.UUID)), 3, PartitionBy.DAY, List.of(), 0L);
+            new ColumnDef("u", CdbType.UUID),
+            new ColumnDef("a", CdbType.LONG_ARRAY)), 3, PartitionBy.DAY, List.of(), 0L);
     // ANSWERED.get(j): the state once answer j returned, 0 the empty store; ANSWERED_AT.get(j): operations by then;
     // ANSWERED_PARQUET.get(j): the Parquet partitions the table had then
     private static final List<String> ANSWERED = new ArrayList<>();
@@ -212,7 +215,8 @@ class ParquetPartitionPowerCutTest {
                 p.minTimestamp(), p.maxTimestamp(), ParquetPartition.Origin.CDB)) {
             while (rows.next()) {
                 out.add("p:" + rows.textValue(0) + '|' + rows.longValue(1) + '|' + rows.textValue(2) + '|'
-                        + rows.longValue(3) + '|' + rows.uuidHigh(4) + '|' + rows.uuidLow(4));
+                        + rows.longValue(3) + '|' + rows.uuidHigh(4) + '|' + rows.uuidLow(4) + '|'
+                        + Arrays.toString(rows.arrayValue(5)));
             }
         } catch (final IOException e) {
             throw new AssertionError("cannot read Parquet partition [file=" + p.file() + ']', e);
@@ -226,6 +230,7 @@ class ParquetPartitionPowerCutTest {
         w.putLong(1, random.nextLong());
         w.putText(2, random.nextBoolean() ? null : "v" + random.nextInt());
         UuidSamples.put(w, 4, UuidSamples.next(random));
+        ArraySamples.put(w, 5, ArraySamples.next(random, CdbType.LONG_ARRAY));
         w.endRow();
     }
 

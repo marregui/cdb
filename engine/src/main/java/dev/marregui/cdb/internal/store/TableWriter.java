@@ -67,6 +67,12 @@ public interface TableWriter extends AutoCloseable {
 
     void putBoolean(int column, boolean value);
 
+    /** DOUBLE_ARRAY columns: copies {@code value}, null for NULL. */
+    void putDoubleArray(int column, double[] value);
+
+    /** LONG_ARRAY columns: copies {@code value}, null for NULL. */
+    void putLongArray(int column, long[] value);
+
     /** SYMBOL, VARCHAR and JSON columns, a JSON value checked; null for NULL. */
     void putText(int column, String value);
 

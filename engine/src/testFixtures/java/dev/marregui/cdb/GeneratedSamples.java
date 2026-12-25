@@ -110,6 +110,8 @@ public final class GeneratedSamples {
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> result.getLong(row, 0);
                 case DOUBLE -> result.getDouble(row, 0);
                 case SYMBOL, VARCHAR, JSON -> result.getText(row, 0);
+                case DOUBLE_ARRAY, LONG_ARRAY ->
+                        throw new IllegalArgumentException("no column of arrays is generated");
                 case UUID -> result.getUuid(row, 0);
             });
         }

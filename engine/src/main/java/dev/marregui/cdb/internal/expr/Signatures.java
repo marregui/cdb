@@ -19,7 +19,7 @@ public final class Signatures {
             "count", "count_distinct", "count_if", "sum", "avg", "min", "max", "first", "last",
             "approx_percentile", "approx_median", "percentile_disc", "percentile_cont",
             "stddev", "stddev_samp", "stddev_pop", "variance", "var_samp", "var_pop", "json_array_agg",
-            "json_object_agg"
+            "json_object_agg", "array_elem_sum", "array_elem_avg", "array_elem_min", "array_elem_max"
     );
     private static final Set<String> COMPARISONS = Set.of("=", "!=", "<", "<=", ">", ">=");
     private static final Set<String> WINDOW_ONLY = Set.of("lag", "lead", "row_number", "first_value", "last_value");
@@ -42,7 +42,8 @@ public final class Signatures {
         }
         return switch (function) {
             case "+", "-" -> additive(function, args);
-            case "*", "/", "%" -> numeric(function, args, 2);
+            case "*", "/" -> elementwise(function, args);
+            case "%" -> numeric(function, args, 2);
             case "neg" -> negation(function, args);
             case "=", "!=", "<", "<=", ">", ">=" -> comparison(function, args);
             case "and", "or" -> logical(function, args, 2);
@@ -58,6 +59,8 @@ public final class Signatures {
                     -> numericTo(function, args, CdbType.DOUBLE);
             case "min", "max" -> minMax(function, args);
             case "first", "last" -> unary(function, args, null);
+            case "array_elem_sum", "array_elem_min", "array_elem_max" -> array(function, args, null);
+            case "array_elem_avg" -> array(function, args, CdbType.DOUBLE_ARRAY);
             case "approx_percentile" -> approxPercentile(function, args);
             case "percentile_disc" -> percentileDisc(function, args);
             case "percentile_cont" -> percentileCont(function, args);
@@ -75,8 +78,8 @@ public final class Signatures {
 
     /**
      * The common type of two values of a set operation's column or a CASE's branches, as QuestDB widens them (LONG and
-     * DOUBLE to DOUBLE, SYMBOL and VARCHAR to VARCHAR, TIMESTAMP and TIMESTAMP_NS to TIMESTAMP_NS); null when they have
-     * none.
+     * DOUBLE to DOUBLE, SYMBOL and VARCHAR to VARCHAR, TIMESTAMP and TIMESTAMP_NS to TIMESTAMP_NS), and LONG_ARRAY and
+     * DOUBLE_ARRAY to DOUBLE_ARRAY; null when they have none.
      */
     public static CdbType unify(final CdbType a, final CdbType b) {
         if (a == b) {
@@ -91,7 +94,12 @@ public final class Signatures {
         if (a.isText() && b.isText()) {
             return CdbType.VARCHAR;
         }
-        return null;
+        return a.isArray() && b.isArray() ? CdbType.DOUBLE_ARRAY : null;
+    }
+
+    /** The type of an array's elements; of any other type, the type itself. */
+    public static CdbType elementOf(final CdbType type) {
+        return type == CdbType.DOUBLE_ARRAY ? CdbType.DOUBLE : type == CdbType.LONG_ARRAY ? CdbType.LONG : type;
     }
 
     public static boolean isNumeric(final CdbType t) {
@@ -100,9 +108,13 @@ public final class Signatures {
 
     /**
      * Whether a cast written in a statement may turn {@code from} into {@code to}: a UUID and the texts convert into
-     * each other, a UUID and any other type do not.
+     * each other, a UUID and any other type do not; an array converts to and from the other array type and the texts,
+     * JSON among them, and nothing else.
      */
     public static boolean castable(final CdbType from, final CdbType to) {
+        if (from.isArray() || to.isArray()) {
+            return (from.isArray() || from.isText()) && (to.isArray() || to.isText());
+        }
         return from == to || from != CdbType.UUID && to != CdbType.UUID || isSqlText(from) || isSqlText(to);
     }
 
@@ -144,7 +156,7 @@ public final class Signatures {
                 expect(function, args, 0);
                 yield CdbType.LONG;
             }
-            case "min", "max", "first", "last" -> unary(function, args, null);
+            case "min", "max", "first", "last" -> kept(function, args);
             case "lag", "lead" -> windowValue(function, args);
             case "first_value", "last_value" -> unary(function, args, null);
             default -> throw new CdbException("cannot type unknown window function [function=" + function + ']', -1);
@@ -165,13 +177,40 @@ public final class Signatures {
         if (l == CdbType.LONG && r.isTimestamp() && "+".equals(function)) {
             return r;
         }
-        return numeric(function, args, 2);
+        return elementwise(function, args);
+    }
+
+    /** One array argument; {@code out} null: its own type. */
+    private static CdbType array(final String function, final List<CdbType> args, final CdbType out) {
+        if (!unary(function, args, null).isArray()) {
+            throw mismatch(function, args);
+        }
+        return out == null ? args.getFirst() : out;
+    }
+
+    /** Two numbers, two arrays or an array and a number: DOUBLE, or an array of it, where either has one. */
+    private static CdbType elementwise(final String function, final List<CdbType> args) {
+        expect(function, args, 2);
+        final CdbType element = numeric(function, args.stream().map(Signatures::elementOf).toList(), args);
+        if (!args.getFirst().isArray() && !args.getLast().isArray()) {
+            return element;
+        }
+        return element == CdbType.DOUBLE ? CdbType.DOUBLE_ARRAY : CdbType.LONG_ARRAY;
     }
 
     private static CdbType numeric(final String function, final List<CdbType> args, final int arity) {
         expect(function, args, arity);
+        return numeric(function, args, args);
+    }
+
+    /** DOUBLE where one of {@code types} is, else LONG; a type that is no number refuses {@code args}. */
+    private static CdbType numeric(
+            final String function,
+            final List<CdbType> types,
+            final List<CdbType> args
+    ) {
         boolean dbl = false;
-        for (final CdbType t : args) {
+        for (final CdbType t : types) {
             if (!isNumeric(t)) {
                 throw mismatch(function, args);
             }
@@ -222,9 +261,11 @@ public final class Signatures {
         final CdbType first = args.getFirst();
         final boolean timestamp = args.stream().anyMatch(CdbType::isTimestamp);
         final boolean uuid = !timestamp && args.contains(CdbType.UUID);
+        final boolean equality = "=".equals(function) || "!=".equals(function);
         for (final CdbType other : args) {
             if (timestamp ? !timestampOperand(other)
-                    : uuid ? other != CdbType.UUID && !isSqlText(other) : !comparable(first, other)) {
+                    : uuid ? other != CdbType.UUID && !isSqlText(other)
+                    : !comparable(first, other) && !(equality && first.isArray() && other.isArray())) {
                 throw mismatch(function, args);
             }
         }
@@ -265,10 +306,19 @@ public final class Signatures {
     private static CdbType minMax(final String function, final List<CdbType> args) {
         expect(function, args, 1);
         final CdbType t = args.getFirst();
-        if (t == CdbType.BOOLEAN) {
+        if (t == CdbType.BOOLEAN || t.isArray()) {
             throw mismatch(function, args);
         }
         return t.isText() ? CdbType.VARCHAR : t;
+    }
+
+    /** A window function that keeps one value of its argument for a frame, which it does not do for an array. */
+    private static CdbType kept(final String function, final List<CdbType> args) {
+        final CdbType type = unary(function, args, null);
+        if (type.isArray()) {
+            throw mismatch(function, args);
+        }
+        return type;
     }
 
     private static CdbType approxPercentile(final String function, final List<CdbType> args) {
@@ -322,7 +372,8 @@ public final class Signatures {
         if (args.size() == 3) {
             final CdbType fallback = args.getLast();
             if (value.isTimestamp() && fallback == CdbType.JSON || fallback.isTimestamp() && value == CdbType.JSON
-                    || value != fallback && (value == CdbType.UUID || fallback == CdbType.UUID)) {
+                    || value != fallback && (value == CdbType.UUID || value.isArray() || fallback == CdbType.UUID
+                    || fallback.isArray())) {
                 throw mismatch(function, args);
             }
         }
@@ -341,10 +392,11 @@ public final class Signatures {
     }
 
     /**
-     * Without a timestamp, equal types, two numbers or two texts share a comparison domain.
+     * Without a timestamp, equal types, two numbers or two texts share a comparison domain; arrays, which have no
+     * order, share none.
      */
     private static boolean comparable(final CdbType a, final CdbType b) {
-        return a == b || isNumeric(a) && isNumeric(b) || a.isText() && b.isText();
+        return a == b && !a.isArray() || isNumeric(a) && isNumeric(b) || a.isText() && b.isText();
     }
 
     private static boolean timestampOperand(final CdbType type) {

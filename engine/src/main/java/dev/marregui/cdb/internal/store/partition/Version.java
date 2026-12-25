@@ -36,8 +36,9 @@ import dev.marregui.cdb.internal.vector.Vector;
  * lets go: the arena is closed and the folder deleted. Reads are stateless, so one version serves every reader thread
  * at once. Column files: {@code <col>.d} fixed width (8 bytes LONG, TIMESTAMP, DOUBLE; 1 byte BOOLEAN; a 4-byte key
  * SYMBOL), VARCHAR {@code <col>.i} (8-byte end offsets, a NULL as the end's complement) and {@code <col>.d} (UTF-8),
- * little-endian. A file may run past what the committed rows need (an append in place that failed leaves bytes after
- * the committed end): the version reads by its row count, never by a file's size.
+ * little-endian; an array column the same two files, its {@code <col>.d} the elements, 8 bytes each. A file may run
+ * past what the committed rows need (an append in place that failed leaves bytes after the committed end): the version
+ * reads by its row count, never by a file's size.
  * <p>
  * Each read pins the version for its length ({@link #pins}), so a release closes the arena only while no read is in
  * flight, and a read that meets a release waits for it on the version's lock.
@@ -54,6 +55,7 @@ public final class Version implements PartitionReader {
     static final ValueLayout.OfLong LONG_LE = ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
     static final ValueLayout.OfDouble DOUBLE_LE = ValueLayout.JAVA_DOUBLE_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
     static final ValueLayout.OfInt INT_LE = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
+    private static final int TEXT_UNIT = TableFiles.unit(CdbType.VARCHAR);
     private static final VarHandle BYTES_AS_LONGS = MethodHandles.byteArrayViewVarHandle(long[].class,
             ByteOrder.LITTLE_ENDIAN);
     /** {@link #pins} while a release closes the arena: no read may pin. */
@@ -214,7 +216,7 @@ public final class Version implements PartitionReader {
                     if (firstAbsent < 0) {
                         firstAbsent = c;
                     }
-                    if (column.type().isVarchar() && Files.exists(dir.resolve(column.name() + ".i"))) {
+                    if (column.type().isVariable() && Files.exists(dir.resolve(column.name() + ".i"))) {
                         throw missing(def, dir, d.getFileName().toString());
                     }
                     continue;
@@ -225,7 +227,7 @@ public final class Version implements PartitionReader {
                 dataFiles[c] = d;
                 final long dataSize = Files.size(d);
                 mapped += dataSize;
-                if (column.type().isVarchar()) {
+                if (column.type().isVariable()) {
                     final Path i = dir.resolve(column.name() + ".i");
                     final long indexSize = Files.size(i);
                     mapped += indexSize;
@@ -378,8 +380,8 @@ public final class Version implements PartitionReader {
     }
 
     /**
-     * The committed bytes of column {@code column}'s data file: for VARCHAR, its rows' UTF-8 text; 0 for a column
-     * added after this version was written.
+     * The committed bytes of column {@code column}'s data file: for a variable-length column, its rows' values; 0 for a
+     * column added after this version was written.
      */
     public long dataBytes(final int column) {
         return column < dataFiles.length && dataFiles[column] != null ? dataLength[column] : 0L;
@@ -401,31 +403,35 @@ public final class Version implements PartitionReader {
     }
 
     /**
-     * The end, in text column {@code column}'s data file, of row {@code row}'s text, where the next row's starts: 0
-     * for row -1. The column has its files in this version.
+     * The end, in variable-length column {@code column}'s data file, of row {@code row}'s value, where the next row's
+     * starts: 0 for row -1. The column has its files in this version.
      */
-    long textEnd(final int column, final long row) {
+    long valueEnd(final int column, final long row) {
         if (row < 0L) {
             return 0L;
         }
-        final Mapped m = acquire(column, CdbType.VARCHAR);
+        final CdbType type = types[column];
+        final Mapped m = acquire(column, type);
         try {
             final MemorySegment data = filed(m, column).data();
             final long start = row == 0L ? 0L : decodeEnd(m.index().get(LONG_LE, (row - 1L) * Long.BYTES));
-            return checkedEnd(column, row, m.index().get(LONG_LE, row * Long.BYTES), start, data);
+            return checkedEnd(column, row, m.index().get(LONG_LE, row * Long.BYTES), start, data,
+                    TableFiles.unit(type));
         } finally {
             release();
         }
     }
 
     /**
-     * Writes the index entries of text rows {@code [from, from + n)} of {@code column} into {@code dst} at {@code at},
-     * little-endian, as a file whose row {@code from} starts at byte {@code base} holds them: every end moved by the
-     * same distance, a NULL's still the complement of its end. Each entry is checked as {@link #texts} checks it.
-     * Returns the end in this version of row {@code from + n - 1}. The column has its files in this version.
+     * Writes the index entries of rows {@code [from, from + n)} of the variable-length {@code column} into {@code dst}
+     * at {@code at}, little-endian, as a file whose row {@code from} starts at byte {@code base} holds them: every end
+     * moved by the same distance, a NULL's still the complement of its end. Each entry is checked as {@link #read}
+     * checks it. Returns the end in this version of row {@code from + n - 1}. The column has its files in this version.
      */
     long copyEnds(final int column, final long from, final int n, final byte[] dst, final int at, final long base) {
-        final Mapped m = acquire(column, CdbType.VARCHAR);
+        final CdbType type = types[column];
+        final int unit = TableFiles.unit(type);
+        final Mapped m = acquire(column, type);
         try {
             final MemorySegment data = filed(m, column).data();
             final MemorySegment ends = m.index();
@@ -433,7 +439,7 @@ public final class Version implements PartitionReader {
             long start = first;
             for (int i = 0; i < n; i++) {
                 final long raw = ends.get(LONG_LE, (from + i) * Long.BYTES);
-                final long end = checkedEnd(column, from + i, raw, start, data);
+                final long end = checkedEnd(column, from + i, raw, start, data, unit);
                 final long moved = base + (end - first);
                 BYTES_AS_LONGS.set(dst, at + i * Long.BYTES, raw < 0L ? ~moved : moved);
                 start = end;
@@ -557,7 +563,7 @@ public final class Version implements PartitionReader {
             long start = from == 0L ? 0L : decodeEnd(ends.get(LONG_LE, (from - 1L) * Long.BYTES));
             for (int i = 0; i < n; i++) {
                 final long raw = ends.get(LONG_LE, (from + i) * Long.BYTES);
-                final long end = checkedEnd(column, from + i, raw, start, segment);
+                final long end = checkedEnd(column, from + i, raw, start, segment, TEXT_UNIT);
                 dst[i] = raw < 0L ? null : cache.text(segment, start, (int) (end - start));
                 start = end;
             }
@@ -591,13 +597,14 @@ public final class Version implements PartitionReader {
                     }
                 }
                 case SYMBOL -> dst.readSymbols(at, segment, from * Integer.BYTES, n, symbols[column]);
-                case VARCHAR, JSON -> {
+                case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> {
+                    final int unit = TableFiles.unit(types[column]);
                     final MemorySegment ends = m.index();
                     long start = from == 0L ? 0L : decodeEnd(ends.get(LONG_LE, (from - 1L) * Long.BYTES));
                     for (int i = 0; i < n; i++) {
                         final long raw = ends.get(LONG_LE, (from + i) * Long.BYTES);
-                        final long end = checkedEnd(column, from + i, raw, start, segment);
-                        setText(dst, at + i, segment, raw, start, end);
+                        final long end = checkedEnd(column, from + i, raw, start, segment, unit);
+                        setValue(dst, at + i, segment, raw, start, end);
                         start = end;
                     }
                 }
@@ -616,7 +623,7 @@ public final class Version implements PartitionReader {
         if (n <= 0) {
             return 0L;
         }
-        final Mapped m = acquire(column, CdbType.VARCHAR);
+        final Mapped m = acquire(column, column < types.length ? types[column] : CdbType.VARCHAR);
         try {
             if (m == null) {
                 return 0L;
@@ -670,14 +677,15 @@ public final class Version implements PartitionReader {
                         setSymbol(dst, at + k, dictionary, segment.get(INT_LE, rows[from + k] * Integer.BYTES));
                     }
                 }
-                case VARCHAR, JSON -> {
+                case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> {
+                    final int unit = TableFiles.unit(types[column]);
                     final MemorySegment ends = m.index();
                     for (int k = 0; k < n; k++) {
                         final long row = rows[from + k];
                         final long start = row == 0L ? 0L : decodeEnd(ends.get(LONG_LE, (row - 1L) * Long.BYTES));
                         final long raw = ends.get(LONG_LE, row * Long.BYTES);
-                        final long end = checkedEnd(column, row, raw, start, segment);
-                        setText(dst, at + k, segment, raw, start, end);
+                        final long end = checkedEnd(column, row, raw, start, segment, unit);
+                        setValue(dst, at + k, segment, raw, start, end);
                     }
                 }
             }
@@ -894,7 +902,7 @@ public final class Version implements PartitionReader {
         long start = from == 0L ? 0L : decodeEnd(ends.get(LONG_LE, (from - 1L) * Long.BYTES));
         for (int i = 0; i < n; i++) {
             final long raw = ends.get(LONG_LE, (from + i) * Long.BYTES);
-            final long end = checkedEnd(column, from + i, raw, start, segment);
+            final long end = checkedEnd(column, from + i, raw, start, segment, TEXT_UNIT);
             final boolean equal = end - start == length && equalBytes(segment, start, utf8, tail);
             sel[kept] = i;
             kept += (raw >= 0L && equal ? keepEqual : keepOther) ? 1 : 0;
@@ -1018,7 +1026,7 @@ public final class Version implements PartitionReader {
                 final long row = from + sel[i];
                 final long start = row == 0L ? 0L : decodeEnd(ends.get(LONG_LE, (row - 1L) * Long.BYTES));
                 final long raw = ends.get(LONG_LE, row * Long.BYTES);
-                final long end = checkedEnd(column, row, raw, start, segment);
+                final long end = checkedEnd(column, row, raw, start, segment, TEXT_UNIT);
                 dst[i] = raw < 0L ? null : cache.text(segment, start, (int) (end - start));
             }
         } finally {
@@ -1039,12 +1047,12 @@ public final class Version implements PartitionReader {
         }
     }
 
-    private static void setText(final Vector dst, final int i, final MemorySegment segment, final long raw,
+    private static void setValue(final Vector dst, final int i, final MemorySegment segment, final long raw,
             final long start, final long end) {
         if (raw < 0L) {
             dst.setNull(i);
         } else {
-            dst.setText(i, segment, start, (int) (end - start));
+            dst.setBytes(i, segment, start, (int) (end - start));
         }
     }
 
@@ -1330,13 +1338,16 @@ public final class Version implements PartitionReader {
         return probe;
     }
 
-    /** The end of the text at {@code row}, checked to lie between its start and the end of the data. */
+    /**
+     * The end of the value at {@code row}, checked to lie between its start and the end of the data, a multiple of
+     * {@code unit} bytes, a power of two, from its start.
+     */
     private long checkedEnd(final int column, final long row, final long raw, final long start,
-            final MemorySegment segment) {
+            final MemorySegment segment, final int unit) {
         final long end = decodeEnd(raw);
-        if (end < start || end > segment.byteSize()) {
-            throw new CdbException("refuse corrupt text offsets [dir=" + dir + ", column=" + column + ", row=" + row
-                    + ']', -1);
+        if (end < start || end > segment.byteSize() || (end - start & unit - 1L) != 0L) {
+            throw new CdbException("refuse corrupt " + TableFiles.valueName(types[column]) + " offsets [dir=" + dir
+                    + ", column=" + column + ", row=" + row + ']', -1);
         }
         return end;
     }
@@ -1346,7 +1357,7 @@ public final class Version implements PartitionReader {
             final int n) {
         long start = from == 0L ? 0L : decodeEnd(ends.get(LONG_LE, (from - 1L) * Long.BYTES));
         for (int i = 0; i < n; i++) {
-            start = checkedEnd(column, from + i, ends.get(LONG_LE, (from + i) * Long.BYTES), start, segment);
+            start = checkedEnd(column, from + i, ends.get(LONG_LE, (from + i) * Long.BYTES), start, segment, TEXT_UNIT);
         }
     }
 
@@ -1363,7 +1374,7 @@ public final class Version implements PartitionReader {
     private Mapped acquire(final int column, final CdbType type) {
         return switch (type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> acquire(column, CdbType.LONG, CdbType.TIMESTAMP);
-            case DOUBLE, BOOLEAN, UUID -> acquire(column, type, type);
+            case DOUBLE, BOOLEAN, UUID, DOUBLE_ARRAY, LONG_ARRAY -> acquire(column, type, type);
             case SYMBOL, VARCHAR, JSON -> acquire(column, CdbType.SYMBOL, CdbType.VARCHAR);
         };
     }
@@ -1395,7 +1406,7 @@ public final class Version implements PartitionReader {
         }
         // room is made without the pin: a reader that waits for others keeps nothing they may need
         release();
-        final int needed = types[column].isVarchar() ? 2 : 1;
+        final int needed = types[column].isVariable() ? 2 : 1;
         mappings.reserve(needed);
         pin();
         try {
@@ -1461,7 +1472,7 @@ public final class Version implements PartitionReader {
             mappings.opened(this);
         }
         try {
-            final MemorySegment index = types[column].isVarchar()
+            final MemorySegment index = types[column].isVariable()
                     ? committed(indexFiles[column], mapFile(indexFiles[column]), rowCount * Long.BYTES)
                     : null;
             final MemorySegment data = committed(dataFiles[column], mapFile(dataFiles[column]), dataLength[column]);

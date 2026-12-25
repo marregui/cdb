@@ -5,6 +5,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Random;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
@@ -17,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.io.TempDir;
 
+import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.vector.Vector;
 
@@ -77,7 +79,7 @@ class VersionLazyMapTest {
         try {
             final List<Vector> before = readAll(version, ROWS);
             final long mapped = mappings.count();
-            assertThat(mapped).isEqualTo(8L);
+            assertThat(mapped).isEqualTo(10L);
             assertThat(version.releaseIfIdle(System.nanoTime(), TimeUnit.HOURS.toNanos(1))).isFalse();
             assertThat(mappings.count()).isEqualTo(mapped);
             assertThat(version.releaseIfIdle(System.nanoTime(), 0L)).isTrue();
@@ -121,6 +123,7 @@ class VersionLazyMapTest {
         final Version version = open(mappings);
         try {
             final List<Vector> expected = readAll(version, ROWS);
+            final long mapped = mappings.count();
             final CyclicBarrier start = new CyclicBarrier(READERS + 1);
             final CyclicBarrier halfway = new CyclicBarrier(READERS + 1);
             final CyclicBarrier resume = new CyclicBarrier(READERS + 1);
@@ -203,7 +206,7 @@ class VersionLazyMapTest {
             assertThat(failure.get()).isNull();
             assertThat(wrong.get()).isZero();
             assertThat(reads.get()).isEqualTo(READERS * 3_000);
-            assertThat(mappings.count()).isBetween(0L, 8L);
+            assertThat(mappings.count()).isBetween(0L, mapped);
         } finally {
             version.unmap();
         }
@@ -238,6 +241,7 @@ class VersionLazyMapTest {
             case BOOLEAN -> a.getBoolean(i) == b.getBoolean(j);
             case SYMBOL, VARCHAR, JSON -> a.isNull(i) ? b.isNull(j) : !b.isNull(j) && a.textEquals(i, b, j);
             case UUID -> a.uuidHigh(i) == b.uuidHigh(j) && a.uuidLow(i) == b.uuidLow(j);
+            case DOUBLE_ARRAY, LONG_ARRAY -> Objects.equals(ArraySamples.at(a, i), ArraySamples.at(b, j));
         };
     }
 }

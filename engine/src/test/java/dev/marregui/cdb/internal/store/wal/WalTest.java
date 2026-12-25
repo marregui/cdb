@@ -39,7 +39,9 @@ class WalTest {
             new ColumnDef("b", CdbType.BOOLEAN),
             new ColumnDef("s", CdbType.SYMBOL),
             new ColumnDef("v", CdbType.VARCHAR),
-            new ColumnDef("u", CdbType.UUID)
+            new ColumnDef("u", CdbType.UUID),
+            new ColumnDef("da", CdbType.DOUBLE_ARRAY),
+            new ColumnDef("la", CdbType.LONG_ARRAY)
     ), 0, PartitionBy.DAY, List.of(), 0L);
     private static final TableDef WIDER = DEF.withColumn(new ColumnDef("extra", CdbType.LONG));
 
@@ -183,8 +185,27 @@ class WalTest {
         assertThatThrownBy(() -> blocks.scan(Wal.open(dir), 0L, DEF))
                 .isInstanceOf(CdbException.class)
                 .hasMessage("refuse log record of another definition [file=" + file + ", offset=" + Wal.HEADER
-                        + ", txn=1, columns=8, expected=7]");
+                        + ", txn=1, columns=10, expected=9]");
         assertThat(Files.size(file)).isEqualTo(size);
+    }
+
+    /// A frame whose CRC holds but whose array ends inside an element is corruption: refused by name, nothing cut.
+    @Test
+    void anArrayOfABrokenElementIsRefused(@TempDir final Path dir) throws IOException {
+        final Path file = dir.resolve(Wal.FILE);
+        // the columns da and la
+        for (final int column : new int[] {7, 8}) {
+            Files.deleteIfExists(file);
+            final RowBlock rows = sample(DEF, 1);
+            rows.setArray(column, 0, new byte[Long.BYTES + Integer.BYTES]);
+            Wal.open(dir).append(1L, false, null, rows);
+            final long size = Files.size(file);
+            assertThatThrownBy(() -> blocks.scan(Wal.open(dir), 0L, DEF)).as("column %d", column)
+                    .isInstanceOf(CdbException.class)
+                    .hasMessage("refuse log record that does not decode [file=" + file + ", offset=" + Wal.HEADER
+                            + ", txn=1, problem=array of a broken element, value=12]");
+            assertThat(Files.size(file)).isEqualTo(size);
+        }
     }
 
     /// Frames at or below the checkpointed transaction, left by a checkpoint that crashed before its reset, are
@@ -409,7 +430,7 @@ class WalTest {
     }
 
     /// `n` rows in the columns of `def`, the same for the same arguments: row 1 holds every NULL, row 0 the
-    /// smallest non-NULL values and an empty text, row 2 non-ASCII text.
+    /// smallest non-NULL values, an empty text and empty arrays, row 2 non-ASCII text and a NULL element.
     private RowBlock sample(final TableDef def, final int n) {
         final RowBlock rows = blocks.keep(new RowBlock(def.columns(), n));
         rows.size = n;
@@ -422,6 +443,16 @@ class WalTest {
                     case DOUBLE -> rows.setDouble(c, r, isNull ? Double.longBitsToDouble(NAN_BITS) : -0.5 * r);
                     case BOOLEAN -> rows.setBoolean(c, r, !isNull && r % 2 == 0);
                     case UUID -> rows.setUuid(c, r, Uuids.NULL_HALF, isNull ? Uuids.NULL_HALF : r);
+                    case DOUBLE_ARRAY -> rows.setDoubleArray(c, r, switch (r) {
+                        case 0 -> new double[0];
+                        case 1 -> null;
+                        default -> new double[] {-0.0, Double.longBitsToDouble(NAN_BITS), r};
+                    });
+                    case LONG_ARRAY -> rows.setLongArray(c, r, switch (r) {
+                        case 0 -> new long[0];
+                        case 1 -> null;
+                        default -> new long[] {Long.MIN_VALUE, Long.MAX_VALUE, r};
+                    });
                     case SYMBOL, VARCHAR, JSON -> rows.setText(c, r, switch (r) {
                         case 0 -> "";
                         case 1 -> null;
@@ -445,6 +476,8 @@ class WalTest {
                 case DOUBLE -> assertThat(rawBits(actual, c, n)).containsExactly(rawBits(expected, c, n));
                 case BOOLEAN -> assertThat(booleans(actual, c, n)).containsExactly(booleans(expected, c, n));
                 case UUID -> assertThat(uuids(actual, c, n)).containsExactly(uuids(expected, c, n));
+                case DOUBLE_ARRAY -> assertThat(doubleArrays(actual, c, n)).isEqualTo(doubleArrays(expected, c, n));
+                case LONG_ARRAY -> assertThat(longArrays(actual, c, n)).isEqualTo(longArrays(expected, c, n));
                 case SYMBOL, VARCHAR, JSON -> assertThat(texts(actual, c, n)).containsExactly(texts(expected, c, n));
             }
         }
@@ -480,6 +513,24 @@ class WalTest {
             values[r] = new UUID(rows.uuidHigh(column, r), rows.uuidLow(column, r));
         }
         return values;
+    }
+
+    // the raw bits of each array's elements, a NaN's payload included
+    private static String doubleArrays(final RowBlock rows, final int column, final int n) {
+        final long[][] values = new long[n][];
+        for (int r = 0; r < n; r++) {
+            final double[] value = rows.doubleArrayAt(column, r);
+            values[r] = value == null ? null : Arrays.stream(value).mapToLong(Double::doubleToRawLongBits).toArray();
+        }
+        return Arrays.deepToString(values);
+    }
+
+    private static String longArrays(final RowBlock rows, final int column, final int n) {
+        final long[][] values = new long[n][];
+        for (int r = 0; r < n; r++) {
+            values[r] = rows.longArrayAt(column, r);
+        }
+        return Arrays.deepToString(values);
     }
 
     private static long[] rawBits(final RowBlock rows, final int column, final int n) {

@@ -76,15 +76,28 @@ class TableFilesTest {
         assertThat(TableFiles.encodeMeta(TableFiles.decodeMeta(formatFive, "_meta"))).isEqualTo(formatFive);
     }
 
+    /// An array column needs its own format number, and leaves the lines of the other columns as they were.
+    @Test
+    void arrayFormatKeepsTheOtherLines() {
+        final String formatFive = "format=5\nname=t\npartitionBy=DAY\ntimestamp=0\nttl=0\ndedup=\n"
+                + "col=ts:TIMESTAMP\ncol=id:UUID\n";
+        final String doubles = "col=da:DOUBLE_ARRAY";
+        final String longs = "col=la:LONG_ARRAY";
+        assertCorrupt(formatFive + doubles + '\n', doubles);
+        assertCorrupt(formatFive + longs + '\n', longs);
+        final String formatSix = formatFive.replace("format=5", "format=6") + doubles + '\n' + longs + '\n';
+        assertThat(TableFiles.encodeMeta(TableFiles.decodeMeta(formatSix, "_meta"))).isEqualTo(formatSix);
+    }
+
     /// A format newer than this build is refused, naming the formats it reads.
     @Test
     void unknownFormatIsRefused() {
-        for (final int format : List.of(0, 6, 8)) {
+        for (final int format : List.of(0, 8)) {
             assertThatThrownBy(() -> TableFiles.decodeMeta(FORMAT_ONE.replace("format=1", "format=" + format),
                     "_meta"))
                     .isInstanceOf(CdbException.class)
                     .hasMessage("refuse table of unknown format [file=_meta, format=" + format
-                            + ", supported=1..5|7]");
+                            + ", supported=1..7]");
         }
     }
 
@@ -107,6 +120,9 @@ class TableFilesTest {
         assertThat(def.columns().get(3).generated())
                 .isEqualTo(new Generated("doc", JsonPath.parse("$.a[0].b"), false));
         assertThat(TableFiles.encodeMeta(def)).isEqualTo(formatSeven);
+        final String withArray = formatSeven + "col=da:DOUBLE_ARRAY\n";
+        assertThat(TableFiles.encodeMeta(TableFiles.decodeMeta(withArray, "_meta"))).as("with an array column too")
+                .isEqualTo(withArray);
     }
 
     /// A generated column whose line is damaged, or whose JSON column is not in the file, is refused.

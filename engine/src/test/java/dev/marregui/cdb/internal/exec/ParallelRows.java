@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
+import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.plan.Plan;
@@ -61,6 +62,7 @@ final class ParallelRows {
                             case BOOLEAN -> bits[c][at + i] = v.getBoolean(i) ? 1L : 0L;
                             case SYMBOL, VARCHAR, JSON -> texts[c][at + i] = v.textAt(i);
                             case UUID -> texts[c][at + i] = Uuids.text(v.uuidHigh(i), v.uuidLow(i));
+                            case DOUBLE_ARRAY, LONG_ARRAY -> texts[c][at + i] = ArraySamples.at(v, i);
                         }
                     }
                 }
@@ -71,11 +73,11 @@ final class ParallelRows {
     }
 
     private static boolean holdsText(final CdbType type) {
-        return type.isText() || type == CdbType.UUID;
+        return type.isText() || type == CdbType.UUID || type.isArray();
     }
 
     /// A query's rows by column: `bits[c]` for a number, a boolean (1 or 0) or a timestamp, `texts[c]` for text and
-    /// for the text of a UUID.
+    /// for the text of a UUID or an array.
     record Answer(List<Field> fields, int rows, long[][] bits, String[][] texts) {
 
         /// The first difference from `expected`, null when none. A DOUBLE column whose name starts with `sum_` or
@@ -117,7 +119,7 @@ final class ParallelRows {
             return switch (answer.fields.get(c).type()) {
                 case DOUBLE -> Double.longBitsToDouble(answer.bits[c][r]) + " (bits "
                         + Long.toHexString(answer.bits[c][r]) + ')';
-                case SYMBOL, VARCHAR, JSON, UUID -> String.valueOf(answer.texts[c][r]);
+                case SYMBOL, VARCHAR, JSON, UUID, DOUBLE_ARRAY, LONG_ARRAY -> String.valueOf(answer.texts[c][r]);
                 case LONG, TIMESTAMP, TIMESTAMP_NS, BOOLEAN -> String.valueOf(answer.bits[c][r]);
             };
         }

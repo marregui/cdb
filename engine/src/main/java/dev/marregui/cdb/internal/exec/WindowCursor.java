@@ -175,6 +175,11 @@ final class WindowCursor implements Cursor {
         return v;
     }
 
+    /** True for a type whose values a vector appends to one byte buffer: text, a SYMBOL's included, and arrays. */
+    private static boolean sharesBuffer(final CdbType type) {
+        return type.isText() || type.isArray();
+    }
+
     private void compute() {
         int n = 0;
         Page page;
@@ -232,7 +237,7 @@ final class WindowCursor implements Cursor {
      * {@code call}, which has PARTITION BY, one task per partition on the context's pool. The partitions, the sort
      * keys and the argument are read here; a task sorts its partition's rows, in input order, by the call's ORDER BY
      * (stable, as the serial sort's ties) and writes only those rows of the output, so the tasks share no state but
-     * what they read. A text output is written by one thread, the consumer: its values share one byte buffer.
+     * what they read. A text or array output is written by one thread, the consumer: its values share one byte buffer.
      */
     private Vector evaluateByPartition(final Bound.WindowCall call, final int n) {
         final int[] partition = new int[n];
@@ -297,8 +302,8 @@ final class WindowCursor implements Cursor {
                 };
             }
         };
-        if (partitions > 0 && call.type().isText()) {
-            // a text vector appends every value to one byte buffer, so tasks writing rows of it at once would race:
+        if (partitions > 0 && sharesBuffer(call.type())) {
+            // the vector appends every value to one byte buffer, so tasks writing rows of it at once would race:
             // the partitions run here, in order, which gives the same values the pool would
             for (int p = 0; p < partitions; p++) {
                 ctx.check();
@@ -435,10 +440,10 @@ final class WindowCursor implements Cursor {
         return new Shift(value, offset, "lead".equals(function), fallback);
     }
 
-    // a value was written to out: a text result is measured as it grows, as one long text may be repeated in every row.
-    // Text results are written by the consumer alone; a pool task writes numbers and changes nothing here
+    // a value was written to out: a text or array result is measured as it grows, as one long value may be repeated in
+    // every row. Such results are written by the consumer alone; a pool task writes numbers and changes nothing here
     private void wrote(final Vector out) {
-        if (out.type.isText() && ++unmeasured == MEASURE_VALUES) {
+        if (sharesBuffer(out.type) && ++unmeasured == MEASURE_VALUES) {
             unmeasured = 0;
             final long now = out.heapBytes();
             working.add(now - measured);

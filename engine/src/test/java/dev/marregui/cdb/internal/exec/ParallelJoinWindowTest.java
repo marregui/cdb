@@ -10,6 +10,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
@@ -267,6 +268,14 @@ class ParallelJoinWindowTest {
         checkWindow("SELECT i, row_number() OVER (PARTITION BY k, s), lag(s) OVER (PARTITION BY k) FROM l");
     }
 
+    /// `lag` and `lead` of an array by partition match the serial window at every pool size: the values share one byte
+    /// buffer, which the pool's tasks must not write at once.
+    @Test
+    void arraysByPartitionMatchTheSerialWindow() {
+        checkWindow("SELECT i, lag(a, 3) OVER (PARTITION BY s ORDER BY ts), lead(b) OVER (PARTITION BY k ORDER BY ts) "
+                + "FROM (SELECT ts, k, s, i, ARRAY[x, i, NULL] a, ARRAY[i, k] b FROM l)");
+    }
+
     /// Running aggregates with ORDER BY and whole-partition ones without, first and last among them.
     @Test
     void aggregatesByPartitionMatchTheSerialWindow() {
@@ -426,6 +435,7 @@ class ParallelJoinWindowTest {
                 case BOOLEAN -> v.getBoolean(r);
                 case SYMBOL, VARCHAR, JSON -> String.valueOf(v.textAt(r));
                 case UUID -> UuidSamples.at(v, r);
+                case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.at(v, r);
             });
         }
         return row;

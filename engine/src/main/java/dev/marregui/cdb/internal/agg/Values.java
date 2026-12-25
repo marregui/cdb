@@ -25,9 +25,13 @@ public final class Values {
     private static final int MAX_CAPACITY = Integer.MAX_VALUE - 8;
 
     private final CdbType type;
+    // the heap of the arrays in doubleArrays or longArrays
+    private long arrayBytes;
     private boolean[] booleanValues;
     private int capacity;
+    private double[][] doubleArrays;
     private double[] doubleValues;
+    private long[][] longArrays;
     // the high halves of a UUID column, whose low halves are lowValues
     private long[] longValues;
     private long[] lowValues;
@@ -49,6 +53,7 @@ public final class Values {
             case BOOLEAN -> Boolean.compare(v.getBoolean(a), v.getBoolean(b));
             case SYMBOL, VARCHAR, JSON -> compareTexts(v, a, b);
             case UUID -> compareUuids(v, a, b);
+            case DOUBLE_ARRAY, LONG_ARRAY -> throw Vector.arrayRefused("order by", v.type, -1);
         };
     }
 
@@ -107,6 +112,7 @@ public final class Values {
             case BOOLEAN -> v.getBoolean(a) == v.getBoolean(b);
             case SYMBOL, VARCHAR, JSON -> sameText(v, a, v, b);
             case UUID -> v.uuidHigh(a) == v.uuidHigh(b) && v.uuidLow(a) == v.uuidLow(b);
+            case DOUBLE_ARRAY, LONG_ARRAY -> throw Vector.arrayRefused("group by", v.type, -1);
         };
     }
 
@@ -155,6 +161,7 @@ public final class Values {
             case BOOLEAN -> Boolean.hashCode(v.getBoolean(row));
             case SYMBOL, VARCHAR, JSON -> v.isNull(row) ? 0 : v.textHash(row);
             case UUID -> Uuids.hash(v.uuidHigh(row), v.uuidLow(row));
+            case DOUBLE_ARRAY, LONG_ARRAY -> throw Vector.arrayRefused("group by", v.type, -1);
         };
     }
 
@@ -165,6 +172,7 @@ public final class Values {
             case UUID -> (long) Uuids.BYTES * capacity;
             case BOOLEAN -> capacity;
             case SYMBOL, VARCHAR, JSON -> textBytes + (long) REFERENCE_BYTES * capacity;
+            case DOUBLE_ARRAY, LONG_ARRAY -> arrayBytes + (long) REFERENCE_BYTES * capacity;
         };
     }
 
@@ -183,6 +191,7 @@ public final class Values {
             case BOOLEAN -> booleanValues[index] == source.getBoolean(row);
             case SYMBOL, VARCHAR, JSON -> sameText(textValues[index], source, row);
             case UUID -> longValues[index] == source.uuidHigh(row) && lowValues[index] == source.uuidLow(row);
+            case DOUBLE_ARRAY, LONG_ARRAY -> throw Vector.arrayRefused("keep in a group", type, -1);
         };
     }
 
@@ -198,6 +207,7 @@ public final class Values {
             case SYMBOL, VARCHAR, JSON -> sameText(textValues[index], source.textValues[sourceIndex]);
             case UUID -> longValues[index] == source.longValues[sourceIndex]
                     && lowValues[index] == source.lowValues[sourceIndex];
+            case DOUBLE_ARRAY, LONG_ARRAY -> throw Vector.arrayRefused("keep in a group", type, -1);
         };
     }
 
@@ -213,6 +223,8 @@ public final class Values {
                 longValues[index] = source.uuidHigh(row);
                 lowValues[index] = source.uuidLow(row);
             }
+            case DOUBLE_ARRAY -> setArray(index, source.doubleArrayAt(row));
+            case LONG_ARRAY -> setArray(index, source.longArrayAt(row));
         }
     }
 
@@ -230,6 +242,9 @@ public final class Values {
                 longValues[index] = source.longValues[sourceIndex];
                 lowValues[index] = source.lowValues[sourceIndex];
             }
+            // the array itself, which nothing changes once it is kept
+            case DOUBLE_ARRAY -> setArray(index, source.doubleArrays[sourceIndex]);
+            case LONG_ARRAY -> setArray(index, source.longArrays[sourceIndex]);
         }
     }
 
@@ -245,6 +260,8 @@ public final class Values {
             case BOOLEAN -> out.setBoolean(row, booleanValues[index]);
             case SYMBOL, VARCHAR, JSON -> out.setText(row, textValues[index]);
             case UUID -> out.setUuid(row, longValues[index], lowValues[index]);
+            case DOUBLE_ARRAY -> out.setDoubleArray(row, doubleArrays[index]);
+            case LONG_ARRAY -> out.setLongArray(row, longArrays[index]);
         }
     }
 
@@ -271,12 +288,32 @@ public final class Values {
             case SYMBOL, VARCHAR, JSON -> textValues = textValues == null
                     ? new String[newCapacity]
                     : Arrays.copyOf(textValues, newCapacity);
+            case DOUBLE_ARRAY -> doubleArrays = doubleArrays == null
+                    ? new double[newCapacity][]
+                    : Arrays.copyOf(doubleArrays, newCapacity);
+            case LONG_ARRAY -> longArrays = longArrays == null
+                    ? new long[newCapacity][]
+                    : Arrays.copyOf(longArrays, newCapacity);
             case UUID -> {
                 longValues = longValues == null ? new long[newCapacity] : Arrays.copyOf(longValues, newCapacity);
                 lowValues = lowValues == null ? new long[newCapacity] : Arrays.copyOf(lowValues, newCapacity);
             }
         }
         capacity = newCapacity;
+    }
+
+    // values is null for NULL
+    private void setArray(final int index, final double[] values) {
+        arrayBytes += values == null ? 0 : listBytes(values.length);
+        arrayBytes -= doubleArrays[index] == null ? 0 : listBytes(doubleArrays[index].length);
+        doubleArrays[index] = values;
+    }
+
+    // values is null for NULL
+    private void setArray(final int index, final long[] values) {
+        arrayBytes += values == null ? 0 : listBytes(values.length);
+        arrayBytes -= longArrays[index] == null ? 0 : listBytes(longArrays[index].length);
+        longArrays[index] = values;
     }
 
     private void setText(final int index, final String text) {

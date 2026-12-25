@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.vector.QueryMemory;
 import dev.marregui.cdb.server.FakeRows;
@@ -123,6 +124,108 @@ class ArrowWriterTest {
         assertThat(read.columns()).extracting(ArrowReader.Column::name).hasSize(19).startsWith("", "n", "nn")
                 .endsWith("größe");
         assertThat(read.rows()).containsExactly(row);
+    }
+
+    /// Arrays of both types come back element by element, a NULL array, an empty one and a NULL element told apart,
+    /// between columns of other types; the validity of elements is sent only where one is NULL.
+    @Test
+    void arraysReadBack() throws IOException {
+        final List<Object> columns = List.of("n", CdbType.LONG, "d", CdbType.DOUBLE_ARRAY, "l", CdbType.LONG_ARRAY,
+                "s", CdbType.VARCHAR);
+        final List<List<Object>> rows = List.of(
+                List.of(1L, new double[] {1.5, Double.NaN, -0.0, Double.POSITIVE_INFINITY}, new long[] {7L}, "a"),
+                Arrays.asList(null, null, null, null),
+                List.of(3L, new double[0], new long[] {Long.MAX_VALUE, Long.MIN_VALUE + 1L}, ""),
+                Arrays.asList(4L, new double[] {2.5}, null, "b"));
+
+        final byte[] stream = written(FakeRows.query(-1, columns, rows),
+                FakeRows.query(-1, columns, rows.subList(2, 3)));
+        final ArrowReader.Stream read = ArrowReader.read(stream);
+
+        assertThat(read.columns()).extracting(ArrowReader.Column::type).containsExactly(CdbType.LONG,
+                CdbType.DOUBLE_ARRAY, CdbType.LONG_ARRAY, CdbType.VARCHAR);
+        assertThat(read.rows()).containsExactly(
+                List.of(1L, Arrays.asList(1.5, null, -0.0, Double.POSITIVE_INFINITY), List.of(7L), "a"),
+                Arrays.asList(null, null, null, null),
+                List.of(3L, List.of(), List.of(Long.MAX_VALUE, Long.MIN_VALUE + 1L), ""),
+                Arrays.asList(4L, List.of(2.5), null, "b"),
+                List.of(3L, List.of(), List.of(Long.MAX_VALUE, Long.MIN_VALUE + 1L), ""));
+    }
+
+    /// Random arrays in batches of random sizes read back; the seed is printed and is replayed with CDB_ARROW_SEED.
+    @Test
+    void randomArraysReadBack() throws IOException {
+        final long seed = Long.getLong("cdb.arrow.seed", System.nanoTime());
+        System.out.println("ArrowWriterTest.randomArraysReadBack seed=" + seed);
+        final Random random = new Random(seed);
+        final List<Rows> batches = new ArrayList<>();
+        final List<List<Object>> expected = new ArrayList<>();
+        for (int i = 0; i < 50; i++) {
+            final List<List<Object>> rows = new ArrayList<>();
+            for (int r = 1 + random.nextInt(100); r > 0; r--) {
+                final Object doubles = ArraySamples.next(random, CdbType.DOUBLE_ARRAY);
+                final Object longs = ArraySamples.next(random, CdbType.LONG_ARRAY);
+                rows.add(Arrays.asList(doubles, longs));
+                expected.add(Arrays.asList(elements(doubles), elements(longs)));
+            }
+            batches.add(FakeRows.query(-1, List.of("d", CdbType.DOUBLE_ARRAY, "l", CdbType.LONG_ARRAY), rows));
+        }
+
+        final ArrowReader.Stream read = ArrowReader.read(written(batches.toArray(new Rows[0])));
+
+        assertThat(read.rows()).as("seed %d", seed).isEqualTo(expected);
+    }
+
+    /// The validity of an array's elements counts in what a batch takes, a bit for each, and in the bytes above which
+    /// the buffers are let go; it is let go with them.
+    @Test
+    void elementValidityCounts() throws IOException {
+        final int elements = 1_024;
+        final int rowBits = elements * (Long.SIZE + 1) + Integer.SIZE + 1;
+        final int full = Math.ceilDiv(8 * ArrowWriter.SPLIT_BYTES, rowBits);
+
+        final ArrowReader.Stream read = ArrowReader.read(written(FakeRows.query(-1, List.of("l", CdbType.LONG_ARRAY),
+                Collections.nCopies(2 * full, List.of(new long[elements])))));
+
+        assertThat(full).isLessThan(Math.ceilDiv(8 * ArrowWriter.SPLIT_BYTES, rowBits - elements));
+        assertThat(read.batchRows()).containsExactly(full, full);
+
+        // the text and the elements stay below two batches' bytes by half of what the elements' validity takes
+        final int count = ArrowWriter.SPLIT_BYTES / Long.BYTES;
+        final long[] nulls = new long[count];
+        Arrays.fill(nulls, Long.MIN_VALUE);
+        final String text = "t".repeat(ArrowWriter.SPLIT_BYTES - count / Byte.SIZE / 2);
+        final List<Object> columns = List.of("l", CdbType.LONG_ARRAY, "v", CdbType.VARCHAR);
+        final Rows large = FakeRows.query(-1, columns, List.of(List.of(nulls, text)));
+        final Rows small = FakeRows.query(-1, columns, List.of(List.of(new long[] {Long.MIN_VALUE}, "")));
+
+        assertThat(heldAfter(large)).isGreaterThan(2L * ArrowWriter.SPLIT_BYTES)
+                .isLessThan(2L * ArrowWriter.SPLIT_BYTES + count / Byte.SIZE);
+        assertThat(heldAfter(large, small)).isEqualTo(heldAfter(small));
+    }
+
+    /// A page of long arrays goes out as several batches, a longer array than a batch whole, and its buffers are let
+    /// go.
+    @Test
+    void longArraysSplitAPage() throws IOException {
+        final int half = ArrowWriter.SPLIT_BYTES / 2 / Long.BYTES;
+        final List<List<Object>> rows = List.of(
+                List.of(new long[half]), List.of(new long[half]), List.of(new long[4 * half]), List.of(new long[1]));
+        final Rows page = FakeRows.query(-1, List.of("l", CdbType.LONG_ARRAY), rows);
+
+        final ArrowReader.Stream read = ArrowReader.read(written(page));
+
+        assertThat(read.batchRows()).containsExactly(2, 1, 1);
+        assertThat(read.rows()).extracting(row -> ((List<?>) row.getFirst()).size())
+                .containsExactly(half, half, 4 * half, 1);
+        QueryMemory.<Void, IOException>scoped(() -> {
+            final ArrowWriter writer = new ArrowWriter(OutputStream.nullOutputStream());
+            for (int from = 0; from < rows.size();) {
+                from = writer.batch(page, from);
+            }
+            assertThat(QueryMemory.current().heldBytes()).isLessThan(2L * ArrowWriter.SPLIT_BYTES);
+            return null;
+        });
     }
 
     /// A page whose texts together pass the split's bytes goes out as several batches, whichever column is the long
@@ -238,6 +341,29 @@ class ArrowWriterTest {
 
         assertThat(read.batchRows()).as("seed %d", seed).hasSize(50);
         assertThat(read.rows()).as("seed %d", seed).isEqualTo(rows);
+    }
+
+    // the elements of an array as a stream read gives them, null for NULL
+    private static List<Object> elements(final Object array) {
+        return switch (array) {
+            case null -> null;
+            case double[] doubles -> Arrays.stream(doubles)
+                    .mapToObj(value -> Double.isNaN(value) ? null : (Object) value).toList();
+            case long[] longs -> Arrays.stream(longs)
+                    .mapToObj(value -> value == Long.MIN_VALUE ? null : (Object) value).toList();
+            default -> throw new IllegalArgumentException("unexpected array [value=" + array + ']');
+        };
+    }
+
+    // what a writer's buffers hold once it wrote these pages, a batch each
+    private static long heldAfter(final Rows... pages) throws IOException {
+        return QueryMemory.<Long, IOException>scoped(() -> {
+            final ArrowWriter writer = new ArrowWriter(OutputStream.nullOutputStream());
+            for (final Rows page : pages) {
+                writer.batch(page, 0);
+            }
+            return QueryMemory.current().heldBytes();
+        });
     }
 
     // rows of EVERY_TYPE, about one cell in five NULL

@@ -27,12 +27,14 @@ class FunctionsCannotFailTest {
     private static final Set<String> CANNOT_FAIL = Set.of("now", "neg", "+", "-", "*", "/", "%", "abs", "round",
             "ceil", "ceiling", "floor",
             "and", "or", "not", "is_null", "is_not_null", "case", "coalesce", "cast", "timestamp", "||", "concat",
-            "replace", "length", "upper", "lower", "hour", "json_type", "json_array_length");
+            "replace", "length", "upper", "lower", "hour", "json_type", "json_array_length", "array element",
+            "array literal", "array slice", "array_avg", "array_count", "array_cum_sum", "array_max", "array_min",
+            "array_position", "array_sum");
     private static final Set<String> ON_CONSTANT = Set.of("like", "ilike", "dateadd");
     private static final Set<String> CAN_FAIL = Set.of("=", "!=", "<", "<=", ">", ">=", "in", "not_in", "in_query",
             "each_query",
-            "between", "substring", "to_str", "json_extract", "json_extract_json", "json_exists", "json_any",
-            "json_all", "json_filter", "json_array", "json_object",
+            "between", "dim_length", "dot_product", "substring", "to_str", "json_extract", "json_extract_json",
+            "json_exists", "json_any", "json_all", "json_filter", "json_array", "json_object",
             "json_object absent on null", "json_member", "split_part",
             "json_contains", "json_remove", "json_scalar", "json_schema_errors",
             "json_set", "json_project", "->", "->>",
@@ -80,6 +82,16 @@ class FunctionsCannotFailTest {
         assertThat(Functions.cannotFail(call("dateadd", text, x, x))).isFalse();
     }
 
+    /// Arithmetic that cannot fail over numbers can over arrays, whose lengths may differ.
+    @Test
+    void arithmeticOverArraysCanFail() {
+        final Bound array = new Bound.Column(0, CdbType.LONG_ARRAY);
+        for (final String operator : new String[] {"+", "-", "*", "/"}) {
+            assertThat(Functions.cannotFail(new Bound.Call(operator, List.of(array, array), CdbType.LONG_ARRAY)))
+                    .as(operator).isFalse();
+        }
+    }
+
     /// A call that cannot fail is still one that can when it is typed JSON, as text that is no JSON fails there.
     @Test
     void callTypedJsonCanFail() {
@@ -115,7 +127,8 @@ class FunctionsCannotFailTest {
     // compile refuses only a name it does not know as unknown; any other refusal is of the arguments
     private static boolean unknown(final String name) {
         try {
-            Functions.compile(new Bound.Call(name, List.of(), CdbType.LONG), 0L);
+            final CdbType type = name.equals("array literal") ? CdbType.LONG_ARRAY : CdbType.LONG;
+            Functions.compile(new Bound.Call(name, List.of(), type), 0L);
             return false;
         } catch (final CdbException e) {
             return e.getMessage().startsWith("unknown function");

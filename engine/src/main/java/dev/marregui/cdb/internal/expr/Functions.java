@@ -86,9 +86,10 @@ public final class Functions {
      * function whose evaluation has no failing path (arithmetic gives NULL or NaN for a zero divisor; on overflow,
      * LONG and TIMESTAMP arithmetic wraps and TIMESTAMP_NS {@code +}, {@code -} and {@code dateadd} give NULL, ADR
      * 0020; a conversion gives NULL for a value it cannot read), a LIKE or ILIKE whose pattern is a row's or a constant
-     * that compiles, a {@code dateadd} of a constant unit it takes. A call typed JSON is not, as text that is no JSON
-     * fails there; nor is a comparison, a {@code between} or an {@code in}, whose operands meet through a conversion
-     * that can fail unless they are of one kind, which the caller decides from their types.
+     * that compiles, a {@code dateadd} of a constant unit it takes. Arithmetic over arrays fails on two of different
+     * lengths. A call typed JSON is not, as text that is no JSON fails there; nor is a comparison, a {@code between} or
+     * an {@code in}, whose operands meet through a conversion that can fail unless they are of one kind, which the
+     * caller decides from their types.
      */
     public static boolean cannotFail(final Bound.Call call) {
         final List<Bound> args = call.args();
@@ -100,6 +101,8 @@ public final class Functions {
                     && call.type() != CdbType.TIMESTAMP_NS
                     && args.getFirst() instanceof Bound.Constant(final Object value, final CdbType _)
                     && value instanceof final String unit && TimeFns.isUnit(unit, TimeFns.DATEADD_UNITS);
+            // two arrays of different lengths
+            case "+", "-", "*", "/" -> !call.type().isArray();
             case "cast" -> !(call.type() == CdbType.TIMESTAMP_NS && args.getFirst().type() == CdbType.TIMESTAMP);
             default -> {
                 final ScalarFunctions.Definition definition = ScalarFunctions.get(call.function());
@@ -226,6 +229,7 @@ public final class Functions {
                 final UUID uuid = (UUID) value;
                 v.setUuid(0, uuid.getMostSignificantBits(), uuid.getLeastSignificantBits());
             }
+            case DOUBLE_ARRAY, LONG_ARRAY -> throw Vector.arrayRefused("write the constant of", k.type(), -1);
         }
         // a copy within one vector shares the text's bytes: a text constant is encoded once, not once per row
         for (int i = 1; i < Page.CAPACITY; i++) {

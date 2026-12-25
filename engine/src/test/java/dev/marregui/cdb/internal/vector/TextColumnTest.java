@@ -76,9 +76,9 @@ class TextColumnTest {
             final int n = 1 + random.nextInt(SLOTS - from);
             final long most = target.mostCopyBytes(source, n);
             final long told = target.copyBytes(source, -1, from, n);
-            final long before = target.textBytes();
+            final long before = target.writtenBytes();
             target.copy(source, -1, from, 0, n);
-            assertThat(target.textBytes() - before).as("step %d", step).isEqualTo(told).isLessThanOrEqualTo(most);
+            assertThat(target.writtenBytes() - before).as("step %d", step).isEqualTo(told).isLessThanOrEqualTo(most);
         }
     }
 
@@ -90,7 +90,7 @@ class TextColumnTest {
         column.copy(column, -1, 0, 1, 1);
         final TextColumn copy = new TextColumn(SLOTS, false);
         copy.copy(column, -1, 0, 0, 2);
-        assertThat(copy.textBytes()).isEqualTo("shared".length());
+        assertThat(copy.writtenBytes()).isEqualTo("shared".length());
         assertThat(copy.textAt(1)).isEqualTo("shared");
     }
 
@@ -175,9 +175,9 @@ class TextColumnTest {
         copy.copy(column, -1, 0, 0, 99);
 
         for (final TextColumn each : List.of(column, copy)) {
-            assertThat(each.textBytes()).isEqualTo(300_000L);
+            assertThat(each.writtenBytes()).isEqualTo(300_000L);
             assertThat(each.heapBytes()).isLessThan(1_000_000L);
-            assertThat(each.longestText()).isEqualTo(200_000);
+            assertThat(each.longestValue()).isEqualTo(200_000);
             for (int i = 0; i < 98; i++) {
                 assertThat(each.textEquals(i, text)).as("value %d", i).isTrue();
             }
@@ -204,11 +204,11 @@ class TextColumnTest {
         copy.copy(column, -1, 0, 0, 40);
 
         for (final TextColumn each : List.of(column, copy)) {
-            assertThat(each.textBytes()).isEqualTo(2_000_000L);
+            assertThat(each.writtenBytes()).isEqualTo(2_000_000L);
             assertThat(each.heapBytes()).isLessThan(100_000L);
             assertThat(each.textAt(39)).isEqualTo(text);
             each.clear();
-            assertThat(each.textBytes()).isZero();
+            assertThat(each.writtenBytes()).isZero();
         }
     }
 
@@ -218,8 +218,8 @@ class TextColumnTest {
         final TextColumn column = new TextColumn(Page.CAPACITY, false);
         column.setText(0, "first");
         column.makeRoom(100 * 300);
-        assertThat(column.textBytes()).isEqualTo(5);
-        assertThat(column.longestText()).isEqualTo(5);
+        assertThat(column.writtenBytes()).isEqualTo(5);
+        assertThat(column.longestValue()).isEqualTo(5);
         column.setText(1, "x".repeat(300));
         final byte[] array = column.utf8(1);
         for (int i = 2; i <= 100; i++) {
@@ -234,7 +234,7 @@ class TextColumnTest {
     void aColumnFilledToAPagesBoundHasLittleSpareRoom() {
         for (final int length : new int[] {1_100, 2_000, 32_000, 500_000}) {
             final TextColumn column = new TextColumn(Page.CAPACITY, false);
-            for (int i = 0; column.textBytes() < Page.TEXT_BYTES; i++) {
+            for (int i = 0; column.writtenBytes() < Page.TEXT_BYTES; i++) {
                 column.setText(i, i + "x".repeat(length));
             }
             assertThat(column.heapBytes()).as("texts of %d bytes", length)
@@ -320,7 +320,7 @@ class TextColumnTest {
     void bytesAreCopiedOnSet() {
         final byte[] source = "héllo".getBytes(StandardCharsets.UTF_8);
         final TextColumn column = new TextColumn(1, false);
-        column.setText(0, MemorySegment.ofArray(source), 0, source.length);
+        column.setBytes(0, MemorySegment.ofArray(source), 0, source.length);
         source[0] = 'j';
 
         assertThat(column.textAt(0)).isEqualTo("héllo");
@@ -527,7 +527,7 @@ class TextColumnTest {
                     final int pad = random.nextInt(4);
                     final byte[] padded = new byte[pad + utf8.length + pad];
                     System.arraycopy(utf8, 0, padded, pad, utf8.length);
-                    column.setText(slot, MemorySegment.ofArray(padded), pad, utf8.length);
+                    column.setBytes(slot, MemorySegment.ofArray(padded), pad, utf8.length);
                 }
             }
             case 2 -> column.setSymbol(slot, first, first.key(value));

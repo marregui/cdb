@@ -24,6 +24,7 @@ import org.apache.parquet.io.LocalOutputFile;
 import org.apache.parquet.schema.MessageType;
 import org.apache.parquet.schema.MessageTypeParser;
 
+import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.CdbResult;
 
 /// Writes Parquet files with Parquet's own writer, as another program would, and reads results back as text.
@@ -97,6 +98,7 @@ final class FileFixture {
             case DOUBLE -> result.isNull(row, column) ? "null" : result.getDouble(row, column);
             case SYMBOL, VARCHAR, JSON -> result.getText(row, column);
             case UUID -> result.isNull(row, column) ? "null" : result.getUuid(row, column);
+            case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.at(result, row, column);
         };
     }
 

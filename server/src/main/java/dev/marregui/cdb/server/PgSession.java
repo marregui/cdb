@@ -448,8 +448,9 @@ final class PgSession {
         final Runnable ended = deadlines.start(cancel, deadlineMillis);
         final CdbResult result;
         try {
-            result = maxLagMillis == null ? cdb.run(sql, 0L, policy.maxRows(), cancel)
-                    : cdb.run(sql, policy.maxRows(), maxLagMillis, cancel);
+            result = ScopedValue.where(Parser.ARRAY_TEXT, PgTypes::arrayText)
+                    .call(() -> maxLagMillis == null ? cdb.run(sql, 0L, policy.maxRows(), cancel)
+                            : cdb.run(sql, policy.maxRows(), maxLagMillis, cancel));
         } catch (final CommitInDoubtException e) {
             throw new Refused(STATEMENT_COMPLETION_UNKNOWN, e.getMessage(), e);
         } catch (final CdbException e) {
@@ -500,7 +501,12 @@ final class PgSession {
                 body.get(value);
             }
             final int oid = i < statement.oids().length ? statement.oids()[i] : PgTypes.UNSPECIFIED;
-            literals[i] = PgTypes.literal(oid, format(formats, i), value);
+            try {
+                literals[i] = PgTypes.literal(oid, format(formats, i), value);
+            } catch (final CdbException e) {
+                throw new CdbException("could not read parameter [parameter=" + (i + 1) + ", error=" + e.getMessage()
+                        + ']', e);
+            }
         }
         final short[] results = shorts(body);
         final PgSql.Located sql = statement.local() == null ? PgSql.bound(statement.sql(), literals)
@@ -591,7 +597,8 @@ final class PgSession {
         final long deadlineMillis = Limits.deadlineMillis(sql, policy.deadlineMillis());
         final Runnable ended = deadlines.start(cancel, deadlineMillis);
         try {
-            return ScopedValue.where(Store.READ_CANCEL, cancel).call(() -> cdb.describe(sql));
+            return ScopedValue.where(Store.READ_CANCEL, cancel).where(Parser.ARRAY_TEXT, PgTypes::arrayText)
+                    .call(() -> cdb.describe(sql));
         } catch (final CdbException e) {
             throw refusal(e, startNanos, deadlineMillis);
         } finally {
@@ -763,8 +770,14 @@ final class PgSession {
         final int columns = result.columnCount();
         for (int row = from; row < to; row++) {
             out.begin('D').int16(columns);
-            for (int column = 0; column < columns; column++) {
-                PgTypes.value(out, result, row, column, format(formats, column));
+            try {
+                for (int column = 0; column < columns; column++) {
+                    PgTypes.value(out, result, row, column, format(formats, column));
+                }
+            } catch (final OutOfMemoryError e) {
+                // the message needs its length first, so a row is held whole; the error takes its place in the buffer
+                throw new Refused(PROGRAM_LIMIT_EXCEEDED, "cannot hold a row's message in memory [row=" + row
+                        + ", error=" + e + ']', null);
             }
             out.end();
         }

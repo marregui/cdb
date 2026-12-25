@@ -16,6 +16,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /// Generated columns against the query they stand for: after every way a row is written, moved or rewritten, each
 /// stored value is what `CAST(<lookup> AS <type>)` gives on the row's stored document.
@@ -116,6 +117,35 @@ class GeneratedColumnTest {
         try (final Cdb cdb = Cdb.open(root)) {
             GeneratedSamples.assertFilled(cdb, "apart", "doc", CONTEXT);
             GeneratedSamples.assertFilled(cdb, "together", "doc", CONTEXT);
+        }
+    }
+
+    /// A table holds arrays beside generated columns, in either order of coming, through a reopen and an UPDATE of
+    /// each; an array column itself cannot be generated, in a new table or an old one.
+    @Test
+    void arraysStandBesideGeneratedColumns() {
+        final String refused = "cannot generate an array column [column=g, type=DOUBLE[]]";
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE t (ts TIMESTAMP, doc JSON, v LONG GENERATED ALWAYS AS (doc ->> 'v') STORED) "
+                    + BY_DAY);
+            cdb.run("INSERT INTO t VALUES (1, '{\"v\":4}')");
+            cdb.run("ALTER TABLE t ADD COLUMN a DOUBLE[]");
+            cdb.run("INSERT INTO t (ts, doc, a) VALUES (2, '{\"v\":5}', ARRAY[1.5, NULL])");
+            assertThatThrownBy(() -> cdb.run("ALTER TABLE t ADD COLUMN g DOUBLE[]"
+                    + " GENERATED ALWAYS AS (doc ->> 'v') STORED")).isInstanceOf(CdbException.class)
+                    .hasMessage(refused);
+            assertThatThrownBy(() -> cdb.run("CREATE TABLE u (doc JSON, g DOUBLE[]"
+                    + " GENERATED ALWAYS AS (CAST(doc -> 'v' AS DOUBLE[])) STORED)")).isInstanceOf(CdbException.class)
+                    .hasMessage(refused);
+        }
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("INSERT INTO t (ts, doc, a) VALUES (3, '{\"v\":6}', ARRAY[2.5])");
+            cdb.run("UPDATE t SET a = ARRAY[3.5] WHERE v = 4");
+            cdb.run("UPDATE t SET doc = '{\"v\":7}' WHERE v = 6");
+            final CdbResult rows = cdb.run("SELECT v, a FROM t ORDER BY ts");
+            assertThat(List.of(rows.getLong(0, 0), rows.getLong(1, 0), rows.getLong(2, 0))).containsExactly(4L, 5L, 7L);
+            assertThat(List.of(ArraySamples.at(rows, 0, 1), ArraySamples.at(rows, 1, 1), ArraySamples.at(rows, 2, 1)))
+                    .containsExactly("[3.5]", "[1.5, NaN]", "[2.5]");
         }
     }
 
@@ -316,6 +346,8 @@ class GeneratedColumnTest {
                     case LONG, TIMESTAMP, TIMESTAMP_NS -> Long.toString(result.getLong(row, column));
                     case DOUBLE -> Double.toString(result.getDouble(row, column));
                     case SYMBOL, VARCHAR, JSON -> result.getText(row, column);
+                    case DOUBLE_ARRAY, LONG_ARRAY ->
+                            throw new IllegalArgumentException("no column of arrays is generated");
                     case UUID -> result.getUuid(row, column).toString();
                 });
             }

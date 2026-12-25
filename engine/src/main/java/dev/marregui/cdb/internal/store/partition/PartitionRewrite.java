@@ -98,8 +98,8 @@ public final class PartitionRewrite {
         final List<ColumnDef> columns = def.columns();
         for (int c = 0; c < columns.size(); c++) {
             final Path dataFile = dir.resolve(columns.get(c).name() + ".d");
-            if (rows.types[c].isVarchar()) {
-                rewrite.text(c, dataFile, dir.resolve(columns.get(c).name() + ".i"));
+            if (rows.types[c].isVariable()) {
+                rewrite.variable(c, dataFile, dir.resolve(columns.get(c).name() + ".i"));
             } else {
                 rewrite.fixed(c, dataFile);
             }
@@ -123,8 +123,8 @@ public final class PartitionRewrite {
         rewrite.plan();
         for (final int c : columns) {
             final String name = def.columns().get(c).name();
-            if (rows.types[c].isVarchar()) {
-                rewrite.text(c, dir.resolve(name + ".d"), dir.resolve(name + ".i"));
+            if (rows.types[c].isVariable()) {
+                rewrite.variable(c, dir.resolve(name + ".d"), dir.resolve(name + ".i"));
             } else {
                 rewrite.fixed(c, dir.resolve(name + ".d"));
             }
@@ -259,6 +259,7 @@ public final class PartitionRewrite {
                     case DOUBLE -> keyDoubles[kk] = new double[CHUNK_ROWS];
                     case BOOLEAN -> keyBooleans[kk] = new boolean[CHUNK_ROWS];
                     case SYMBOL, VARCHAR, JSON -> keyTexts[kk] = new String[CHUNK_ROWS];
+                    case DOUBLE_ARRAY, LONG_ARRAY -> throw Dedup.arrayKey(keys[kk]);
                 }
             }
         }
@@ -270,6 +271,7 @@ public final class PartitionRewrite {
                 case DOUBLE -> old.doubles(c, at, n, keyDoubles[kk]);
                 case BOOLEAN -> old.booleans(c, at, n, keyBooleans[kk]);
                 case SYMBOL, VARCHAR, JSON -> old.texts(c, at, n, keyTexts[kk]);
+                case DOUBLE_ARRAY, LONG_ARRAY -> throw Dedup.arrayKey(c);
             }
         }
     }
@@ -283,6 +285,7 @@ public final class PartitionRewrite {
                 case DOUBLE -> Double.doubleToLongBits(rows.getDouble(c, r));
                 case BOOLEAN -> rows.getBoolean(c, r) ? 1L : 0L;
                 case SYMBOL, VARCHAR, JSON -> Objects.hashCode(rows.textAt(c, r));
+                case DOUBLE_ARRAY, LONG_ARRAY -> throw Dedup.arrayKey(c);
             };
             h = h * 0x9E3779B97F4A7C15L + v;
         }
@@ -298,6 +301,7 @@ public final class PartitionRewrite {
                 case DOUBLE -> Double.doubleToLongBits(keyDoubles[kk][x]);
                 case BOOLEAN -> keyBooleans[kk][x] ? 1L : 0L;
                 case SYMBOL, VARCHAR, JSON -> Objects.hashCode(keyTexts[kk][x]);
+                case DOUBLE_ARRAY, LONG_ARRAY -> throw Dedup.arrayKey(keys[kk]);
             };
             h = h * 0x9E3779B97F4A7C15L + v;
         }
@@ -315,6 +319,7 @@ public final class PartitionRewrite {
                         == Double.doubleToLongBits(rows.getDouble(c, r));
                 case BOOLEAN -> keyBooleans[kk][x] == rows.getBoolean(c, r);
                 case SYMBOL, VARCHAR, JSON -> Objects.equals(keyTexts[kk][x], rows.textAt(c, r));
+                case DOUBLE_ARRAY, LONG_ARRAY -> throw Dedup.arrayKey(c);
             };
             if (!same) {
                 return false;
@@ -393,8 +398,8 @@ public final class PartitionRewrite {
                 case DOUBLE -> data.putLong(Double.doubleToRawLongBits(rows.getDouble(c, r)));
                 case BOOLEAN -> data.putByte(rows.getBoolean(c, r) ? (byte) 1 : (byte) 0);
                 case SYMBOL -> data.putInt(symbols.get(c).intern(rows.textAt(c, r)));
-                case VARCHAR, JSON -> throw new IllegalArgumentException("refuse text as fixed width [column=" + c
-                        + ']');
+                case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> throw new IllegalArgumentException(
+                        "refuse variable-length value as fixed width [column=" + c + ']');
             }
         }
     }
@@ -411,8 +416,8 @@ public final class PartitionRewrite {
                 case DOUBLE -> data.putLong(Double.doubleToRawLongBits(Double.NaN));
                 case BOOLEAN -> data.putByte((byte) 0);
                 case SYMBOL -> data.putInt(-1);
-                case VARCHAR, JSON -> throw new IllegalArgumentException("refuse text as fixed width [type=" + type
-                        + ']');
+                case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> throw new IllegalArgumentException(
+                        "refuse variable-length value as fixed width [type=" + type + ']');
             }
         }
     }
@@ -442,25 +447,25 @@ public final class PartitionRewrite {
     }
 
     /**
-     * Writes text column {@code c} as {@code dataFile} and {@code indexFile}, run by run; refused before a byte is
-     * written when its text passes 2 GB, the most an offset of its readers can reach.
+     * Writes variable-length column {@code c} as {@code dataFile} and {@code indexFile}, run by run; refused before a
+     * byte is written when its values pass 2 GB, the most an offset of its readers can reach.
      */
-    private void text(final int c, final Path dataFile, final Path indexFile) throws IOException {
+    private void variable(final int c, final Path dataFile, final Path indexFile) throws IOException {
         long total = 0L;
         for (int s = 0; s < runCount; s += 2) {
             final long a = runs[s];
             final long b = runs[s + 1];
             if (a < 0L) {
                 for (int pos = (int) ~a; pos < b; pos++) {
-                    total += Math.max(0, rows.textLength(c, order[pos]));
+                    total += Math.max(0, rows.valueLength(c, order[pos]));
                 }
             } else if (filed(c)) {
-                total += old.textEnd(c, b - 1L) - old.textEnd(c, a - 1L);
+                total += old.valueEnd(c, b - 1L) - old.valueEnd(c, a - 1L);
             }
         }
         if (total > Integer.MAX_VALUE) {
-            throw new CdbException("refuse text column over 2 GB in one partition [file=" + dataFile + ", bytes="
-                    + total + ']', -1);
+            throw new CdbException("refuse " + TableFiles.valueName(rows.types[c])
+                    + " column over 2 GB in one partition [file=" + dataFile + ", bytes=" + total + ']', -1);
         }
         index.open(indexFile, mergedRows * Long.BYTES);
         data.open(dataFile, total);
@@ -469,25 +474,26 @@ public final class PartitionRewrite {
             final long a = runs[s];
             final long b = runs[s + 1];
             if (a < 0L) {
-                out = newText(c, (int) ~a, (int) b, out);
+                out = newValues(c, (int) ~a, (int) b, out);
             } else if (!filed(c)) {
                 for (long i = a; i < b; i++) {
                     index.putLong(~out);
                 }
             } else {
-                out = oldText(c, a, b, out);
+                out = oldValues(c, a, b, out);
             }
         }
         index.finish();
         data.finish();
     }
 
-    // the new rows order[from, to) of text column c, the first starting at out; returns where the next starts
-    private long newText(final int c, final int from, final int to, final long out) throws IOException {
+    // the new rows order[from, to) of variable-length column c, the first starting at out; returns where the next
+    // starts
+    private long newValues(final int c, final int from, final int to, final long out) throws IOException {
         long end = out;
         for (int pos = from; pos < to; pos++) {
             final int r = order[pos];
-            final int length = rows.textLength(c, r);
+            final int length = rows.valueLength(c, r);
             if (length < 0) {
                 index.putLong(~end);
                 continue;
@@ -497,7 +503,7 @@ public final class PartitionRewrite {
             int done = 0;
             while (done < length) {
                 final int n = Math.min(length - done, data.room());
-                rows.copyText(c, r, done, data.bytes(), data.at(), n);
+                rows.copyValue(c, r, done, data.bytes(), data.at(), n);
                 data.advance(n);
                 done += n;
             }
@@ -505,9 +511,10 @@ public final class PartitionRewrite {
         return end;
     }
 
-    // the committed rows [from, to) of text column c, the first starting at out; returns where the next starts
-    private long oldText(final int c, final long from, final long to, final long out) throws IOException {
-        final long start = old.textEnd(c, from - 1L);
+    // the committed rows [from, to) of variable-length column c, the first starting at out; returns where the next
+    // starts
+    private long oldValues(final int c, final long from, final long to, final long out) throws IOException {
+        final long start = old.valueEnd(c, from - 1L);
         long end = start;
         long base = out;
         long at = from;

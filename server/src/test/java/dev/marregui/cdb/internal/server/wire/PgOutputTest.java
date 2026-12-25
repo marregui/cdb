@@ -86,6 +86,22 @@ class PgOutputTest {
         assertThat(out.capacity()).isGreaterThan(initial).isLessThanOrEqualTo(MIB);
     }
 
+    /// A message left unfinished, as by a value that failed, leaves no byte: the next one takes its place, also where
+    /// it had grown the buffer, and the messages before it are sent.
+    @Test
+    void dropsAMessageLeftUnfinished() throws IOException {
+        final ByteArrayOutputStream socket = new ByteArrayOutputStream();
+        final PgOutput out = new PgOutput(socket);
+        out.begin('D').int16(1).text("first").end();
+        out.begin('D').int16(2).text("x".repeat(2 * MIB)).beginValue();
+        out.begin('D').int16(1).text("second").end();
+        out.flush();
+        final ByteArrayOutputStream rows = new ByteArrayOutputStream();
+        rows.write(dataRow("first"));
+        rows.write(dataRow("second"));
+        assertThat(socket.toByteArray()).isEqualTo(rows.toByteArray());
+    }
+
     private static byte[] written(final String text) throws IOException {
         final ByteArrayOutputStream socket = new ByteArrayOutputStream();
         final PgOutput out = new PgOutput(socket);

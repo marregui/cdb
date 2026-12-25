@@ -108,6 +108,7 @@ final class SelectPlanner {
         final int[] partition = new int[latest.partitionBy().size()];
         for (int i = 0; i < partition.length; i++) {
             partition[i] = latestColumn(in, latest.partitionBy().get(i));
+            Binder.refuseArray("partition by", in.cols().get(partition[i]).type(), select.pos());
         }
         final Plan newest = ts == in.timestamp() && planner.scanShortcuts() ? newestFirst(in.plan()) : null;
         return in.with(new Plan.LatestOn(newest == null ? in.plan() : newest, ts, partition, newest != null));
@@ -212,6 +213,7 @@ final class SelectPlanner {
             if (keyTexts.contains(text)) {
                 continue;
             }
+            Binder.refuseArray("group by", b.type(), select.pos());
             keys.add(b);
             keyTexts.add(text);
             fields.add(new Field(Names.text(k, false), b.type()));
@@ -391,13 +393,16 @@ final class SelectPlanner {
             }
             final List<Bound> partition = new ArrayList<>();
             for (final Ast.Expr p : c.over().partitionBy()) {
-                partition.add(binder.bindValue(p));
+                final Bound key = binder.bindValue(p);
+                Binder.refuseArray("partition by", key.type(), c.pos());
+                partition.add(key);
             }
             final List<Plan.SortKey> order = new ArrayList<>();
             for (final Ast.OrderItem o : c.over().orderBy()) {
-                if (!(binder.bindValue(o.expr()) instanceof Bound.Column(final int index, final CdbType _))) {
+                if (!(binder.bindValue(o.expr()) instanceof Bound.Column(final int index, final CdbType key))) {
                     throw new CdbException("cannot order window by expression [function=" + c.name() + ']', c.pos());
                 }
+                Binder.refuseArray("order by", key, c.pos());
                 order.add(new Plan.SortKey(index, o.descending()));
             }
             final CdbType type;
@@ -452,6 +457,7 @@ final class SelectPlanner {
                     hidden.add("$order" + hidden.size());
                 }
             }
+            Binder.refuseArray("order by", exprs.get(at).type(), select.pos());
             sort.add(new Plan.SortKey(at, o.descending()));
         }
         if (select.distinct() && !hidden.isEmpty()) {
@@ -468,6 +474,9 @@ final class SelectPlanner {
                 ? projection(newest, exprs.subList(0, names.size()), fields.subList(0, names.size()))
                 : projection(stage.rel().plan(), exprs, fields);
         if (select.distinct()) {
+            for (final Bound expr : exprs) {
+                Binder.refuseArray("take distinct rows of", expr.type(), select.pos());
+            }
             plan = new Plan.Distinct(plan);
         }
         if (backward && newest == null) {

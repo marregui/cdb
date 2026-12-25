@@ -17,6 +17,7 @@ import dev.marregui.cdb.internal.json.JsonSchema;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.sql.Ast;
 import dev.marregui.cdb.internal.sql.Parser;
+import dev.marregui.cdb.internal.vector.Vector;
 
 /**
  * Binds an expression over a {@link Rel}: names to column indexes, types through {@link Signatures}, string literals
@@ -85,7 +86,7 @@ final class Binder {
                     call(op, List.of(bind(left), bind(right)), pos);
             case Ast.Call c -> function(c);
             case Ast.Cast(final Ast.Expr operand, final String type, final int pos) ->
-                    explicitCast(bind(operand), Ddl.type(type, pos), pos);
+                    cast(operand, Ddl.type(type, pos), pos);
             case Ast.Case(final Ast.Expr operand, final List<Ast.When> whens, final Ast.Expr otherwise,
                           final int pos) -> caseOf(operand, whens, otherwise, pos);
             case Ast.In in -> in(in);
@@ -109,11 +110,77 @@ final class Binder {
         return b;
     }
 
+    /**
+     * Refuses {@code operation} over {@code type} where that is an array: it has no order, and an engine that kept one
+     * as a key would hold every element of every distinct value.
+     */
+    static void refuseArray(final String operation, final CdbType type, final int pos) {
+        if (type.isArray()) {
+            throw Vector.arrayRefused(operation, type, pos);
+        }
+    }
+
+    /** Types the bare NULLs among {@code args} of an array function by their place in it. */
+    private static void arrayNulls(final String function, final List<Bound> args) {
+        switch (function) {
+            case Parser.ARRAY_LITERAL -> {
+                CdbType element = CdbType.DOUBLE;
+                for (final Bound a : args) {
+                    element = a.type() == null ? element : a.type();
+                }
+                final CdbType type = element;
+                args.replaceAll(a -> typed(a, type));
+            }
+            case Parser.ARRAY_ELEMENT, Parser.ARRAY_SLICE, "dim_length" -> {
+                for (int i = 0; i < args.size(); i++) {
+                    args.set(i, typed(args.get(i), i == 0 ? CdbType.DOUBLE_ARRAY : CdbType.LONG));
+                }
+            }
+            case "array_position" -> {
+                for (int i = 0; i < args.size(); i++) {
+                    args.set(i, typed(args.get(i), i == 0 ? CdbType.DOUBLE_ARRAY
+                            : Signatures.elementOf(args.getFirst().type())));
+                }
+            }
+            case "array_avg", "array_count", "array_cum_sum", "array_max", "array_min", "array_sum", "dot_product" -> {
+                CdbType array = null;
+                for (final Bound a : args) {
+                    array = array == null ? a.type() : array;
+                }
+                final CdbType type = array == null ? CdbType.DOUBLE_ARRAY : array;
+                args.replaceAll(a -> typed(a, type));
+            }
+            default -> {
+            }
+        }
+    }
+
+    private Bound cast(final Ast.Expr operand, final CdbType to, final int pos) {
+        // the only place an empty array has a type
+        if (to.isArray() && operand instanceof final Ast.Call c && c.name().equals(Parser.ARRAY_LITERAL)
+                && c.args().isEmpty()) {
+            return new Bound.Call(Parser.ARRAY_LITERAL, List.of(), to);
+        }
+        return explicitCast(bind(operand), to, pos);
+    }
+
     private static Bound explicitCast(final Bound b, final CdbType to, final int pos) {
         if (b.type() != null && !Signatures.castable(b.type(), to)) {
             throw new CdbException("cannot cast between types [type=" + b.type() + ", target=" + to + ']', pos);
         }
-        return cast(b, to, pos);
+        return cast(arrayText(b, to), to, pos);
+    }
+
+    /** {@code b}; where it is a text constant that {@link Parser#ARRAY_TEXT} reads as a {@code to}, that array. */
+    static Bound arrayText(final Bound b, final CdbType to) {
+        if (to.isArray() && Parser.ARRAY_TEXT.isBound()
+                && b instanceof Bound.Constant(final String text, final CdbType type) && Signatures.isSqlText(type)) {
+            final String array = Parser.ARRAY_TEXT.get().apply(text, to);
+            if (array != null) {
+                return new Bound.Call("cast", List.of(new Bound.Constant(array, CdbType.VARCHAR)), to);
+            }
+        }
+        return b;
     }
 
     /**
@@ -183,6 +250,9 @@ final class Binder {
             }
         }
         final boolean listed = "in".equals(function) || "not_in".equals(function);
+        if (Signatures.isComparison(function) || listed || "dot_product".equals(function)) {
+            textsAsArrays(out);
+        }
         if (timestamp == null && (Signatures.isComparison(function) || listed || "between".equals(function))) {
             jsonValues(out, pos);
             textsAsUuids(out, pos);
@@ -212,6 +282,9 @@ final class Binder {
         if (b.type() == CdbType.JSON || b.type() == null) {
             return b;
         }
+        if (b.type().isArray()) {
+            throw new CdbException("cannot compare an array with JSON; cast one of them [type=" + b.type() + ']', pos);
+        }
         if (b instanceof Bound.Constant(final Object value, final CdbType type)) {
             if (value == null) {
                 return new Bound.Constant(null, CdbType.JSON);
@@ -231,6 +304,16 @@ final class Binder {
             }
         }
         return new Bound.Call("json_scalar", List.of(b), CdbType.JSON);
+    }
+
+    /** The string constants of {@code args} read by {@link #arrayText} where one of {@code args} is an array. */
+    private static void textsAsArrays(final List<Bound> args) {
+        for (final Bound a : args) {
+            if (a.type() != null && a.type().isArray()) {
+                args.replaceAll(b -> arrayText(b, a.type()));
+                return;
+            }
+        }
     }
 
     /** The string constants of {@code args} replaced by numbers where the first number among {@code args} asks. */
@@ -449,6 +532,7 @@ final class Binder {
             args.set(1, mixedNanoDiff ? timestampNanosLiteral(args.get(1), c.pos())
                     : toTimestamp(args.get(1), c.pos()));
         }
+        arrayNulls(c.name(), args);
         return call(c.name(), args, c.pos());
     }
 

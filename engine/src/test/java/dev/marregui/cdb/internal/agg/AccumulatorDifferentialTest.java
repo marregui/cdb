@@ -11,6 +11,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 
+import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.UuidSamples;
@@ -240,6 +241,7 @@ class AccumulatorDifferentialTest {
             case BOOLEAN -> v.getBoolean(row);
             case SYMBOL, VARCHAR, JSON -> String.valueOf(v.textAt(row));
             case UUID -> Uuids.text(v.uuidHigh(row), v.uuidLow(row));
+            case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.at(v, row);
         };
     }
 
@@ -341,6 +343,7 @@ class AccumulatorDifferentialTest {
             case BOOLEAN -> v.setBoolean(i, random.nextBoolean());
             case SYMBOL, VARCHAR, JSON -> v.setText(i, pick < 10 ? null : "s" + random.nextInt(50));
             case UUID -> UuidSamples.set(v, i, UuidSamples.next(random));
+            case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.set(v, i, ArraySamples.next(random, v.type));
         }
     }
 

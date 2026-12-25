@@ -18,7 +18,8 @@ import dev.marregui.cdb.internal.server.wire.PgTypes;
  * A {@code POST /ingest/<table>} body: one JSON object per line, each a row of one table. A member is a column of its
  * name: a string a {@code VARCHAR}, a whole number a {@code LONG}, any other number a {@code DOUBLE}, {@code true} and
  * {@code false} a {@code BOOLEAN}, an object or array its text, which a {@code JSON} column checks; a {@code null}
- * leaves the column unset. The timestamp member (by default {@code ts}) is the row's designated timestamp: a text
+ * leaves the column unset. An array column takes an array of numbers and nulls, each number as a scalar column of its
+ * element's type takes it. The timestamp member (by default {@code ts}) is the row's designated timestamp: a text
  * such as {@code 2026-06-01T09:00:00Z}, or a whole number in the request's precision; without it the row is stamped
  * when the body arrived. With a document column, each line is stored whole in it, the timestamp still read from its
  * member. Empty lines are skipped. Any line that is not one object, or that repeats a member, refuses the whole body.
@@ -136,7 +137,9 @@ public final class JsonLines {
             case 'n' -> {
                 // null: the column stays unset, NULL in the row
             }
-            case '{', '[' -> out.stringColumn(name, new String(bytes, from, to - from, StandardCharsets.UTF_8));
+            case '{' -> out.stringColumn(name, new String(bytes, from, to - from, StandardCharsets.UTF_8));
+            case '[' -> IngestTimestampSink.jsonArrayColumn(out, name,
+                    new String(bytes, from, to - from, StandardCharsets.UTF_8));
             default -> number(out, name, new String(bytes, from, to - from, StandardCharsets.US_ASCII), line, offset);
         }
     }

@@ -54,6 +54,24 @@ class CommitQueueTest {
         assertThat(appenders.opened).allSatisfy(a -> assertThat(a.closes()).isEqualTo(1));
     }
 
+    /// Arrays reach the appender in the order they were written, each with its own elements, whatever the batch kept
+    /// in between.
+    @Test
+    void arraysAreReplayed() {
+        final Appenders appenders = new Appenders(() -> { });
+        final CommitQueue.Body body = new CommitQueue.Body();
+        body.table("t").doubleArrayColumn("d", new double[] {1.5, Double.NaN}).longArrayColumn("l", new long[] {7L})
+                .at(1L);
+        body.table("t").longArrayColumn("l", new long[0]).longColumn("v", 3L)
+                .doubleArrayColumn("d", new double[] {2.5}).at(2L);
+
+        assertThat(new CommitQueue(appenders).write(body)).isNull();
+
+        assertThat(appenders.opened).singleElement().satisfies(a -> assertThat(a.flushed).containsExactly(
+                "table(t)", "doubleArray(d=[1.5, NaN])", "longArray(l=[7])", "at(1)",
+                "table(t)", "longArray(l=[])", "long(v=3)", "doubleArray(d=[2.5])", "at(2)"));
+    }
+
     /// Two tables commit at once: each commit's flush waits for the other's at a barrier, which only meets when the
     /// two run in parallel; serialised, the first flush would time out.
     @Test
@@ -225,6 +243,18 @@ class CommitQueueTest {
         @Override
         public CdbAppender booleanColumn(final String column, final boolean value) {
             delegate.booleanColumn(column, value);
+            return this;
+        }
+
+        @Override
+        public CdbAppender doubleArrayColumn(final String column, final double[] values) {
+            delegate.doubleArrayColumn(column, values);
+            return this;
+        }
+
+        @Override
+        public CdbAppender longArrayColumn(final String column, final long[] values) {
+            delegate.longArrayColumn(column, values);
             return this;
         }
 

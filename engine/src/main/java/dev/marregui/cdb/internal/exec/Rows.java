@@ -26,21 +26,22 @@ final class Rows {
     private Rows() {
     }
 
-    /** The indexes of the {@code fields} whose type is a text one, or of the others, ascending. */
+    /** The indexes of the {@code fields} that hold texts or arrays, or of the others, ascending. */
     static int[] columns(final List<Field> fields, final boolean text) {
         final int[] found = new int[fields.size()];
         int count = 0;
         for (int c = 0; c < found.length; c++) {
-            if (fields.get(c).type().isText() == text) {
+            final CdbType type = fields.get(c).type();
+            if ((type.isText() || type.isArray()) == text) {
                 found[count++] = c;
             }
         }
         return Arrays.copyOf(found, count);
     }
 
-    /** True when a scan reads the type as text bytes; a SYMBOL is read as its key. */
+    /** True when a scan reads the type as bytes of any length, a text's or an array's; a SYMBOL is read as its key. */
     static boolean isLongText(final CdbType type) {
-        return type == CdbType.VARCHAR || type == CdbType.JSON;
+        return type.isVariable();
     }
 
     /** Copies {@code n} values of {@code src} from {@code from} to {@code dst} at {@code to}; same storage. */
@@ -75,6 +76,7 @@ final class Rows {
             case BOOLEAN -> v.getBoolean(i) ? 1231 : 1237;
             case SYMBOL, VARCHAR, JSON -> v.isNull(i) ? 0 : v.textHash(i);
             case UUID -> Uuids.hash(v.uuidHigh(i), v.uuidLow(i));
+            case DOUBLE_ARRAY, LONG_ARRAY -> throw Vector.arrayRefused("join on", v.type, -1);
         };
     }
 
@@ -109,6 +111,7 @@ final class Rows {
             case BOOLEAN -> a.getBoolean(ia) == b.getBoolean(ib);
             case SYMBOL, VARCHAR, JSON -> sameText(a, ia, b, ib);
             case UUID -> a.uuidHigh(ia) == b.uuidHigh(ib) && a.uuidLow(ia) == b.uuidLow(ib);
+            case DOUBLE_ARRAY, LONG_ARRAY -> throw Vector.arrayRefused("join on", a.type, -1);
         };
     }
 
@@ -144,6 +147,7 @@ final class Rows {
                 yield b.isNull(ib) ? 1
                         : Uuids.compare(a.uuidHigh(ia), a.uuidLow(ia), b.uuidHigh(ib), b.uuidLow(ib));
             }
+            case DOUBLE_ARRAY, LONG_ARRAY -> throw Vector.arrayRefused("order by", a.type, -1);
         };
     }
 
@@ -216,6 +220,8 @@ final class Rows {
             case BOOLEAN -> 2;
             case SYMBOL, VARCHAR, JSON -> 3;
             case UUID -> 4;
+            case DOUBLE_ARRAY -> 5;
+            case LONG_ARRAY -> 6;
         };
     }
 }

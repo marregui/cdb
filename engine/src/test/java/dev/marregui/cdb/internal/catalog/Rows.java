@@ -3,6 +3,7 @@ package dev.marregui.cdb.internal.catalog;
 import java.util.ArrayList;
 import java.util.List;
 
+import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.internal.vector.Cursor;
@@ -55,6 +56,7 @@ final class Rows {
             case BOOLEAN -> column.getBoolean(row);
             case SYMBOL, VARCHAR, JSON -> column.textAt(row);
             case UUID -> UuidSamples.at(column, row);
+            case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.at(column, row);
         };
     }
 

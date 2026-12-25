@@ -251,6 +251,7 @@ class CdbServeRestoreTest {
                     case LONG, TIMESTAMP, TIMESTAMP_NS -> String.valueOf(result.getLong(row, column));
                     case SYMBOL, VARCHAR, JSON -> result.getText(row, column);
                     case UUID -> String.valueOf(result.getUuid(row, column));
+                    case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.at(result, row, column);
                 });
             }
         }

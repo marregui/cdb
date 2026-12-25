@@ -348,6 +348,25 @@ public final class CommitQueue implements AutoCloseable {
             return this;
         }
 
+        /** Keeps {@code value} itself, not a copy: the parser makes one array per field and lets it go. */
+        @Override
+        public CdbAppender doubleArrayColumn(final String column, final double[] value) {
+            current.array(column, CdbType.DOUBLE_ARRAY, value);
+            return this;
+        }
+
+        /** Keeps {@code value} itself, as {@link #doubleArrayColumn} does. */
+        @Override
+        public CdbAppender longArrayColumn(final String column, final long[] value) {
+            current.array(column, CdbType.LONG_ARRAY, value);
+            return this;
+        }
+
+        @Override
+        public void jsonArrayColumn(final String column, final String text) {
+            current.field(column, CdbType.JSON, 0L, 0d, text);
+        }
+
         @Override
         public void atNanos(final long nanos) {
             endRow(Timestamps.microsFloor(nanos), nanos, true);
@@ -418,6 +437,8 @@ public final class CommitQueue implements AutoCloseable {
         private long[] longs = new long[INITIAL_FIELDS];
         private double[] doubles = new double[INITIAL_FIELDS];
         private String[] texts = new String[INITIAL_FIELDS];
+        // a double[] or a long[] where the field is an array; null until the batch's first one
+        private Object[] arrays;
         // the six below: guarded by the lock of the batch's table
         private boolean durable;
         private boolean taken;
@@ -452,6 +473,14 @@ public final class CommitQueue implements AutoCloseable {
             rowFields[rows] = fields;
         }
 
+        private void array(final String name, final CdbType type, final Object value) {
+            field(name, type, 0L, 0d, null);
+            if (arrays == null) {
+                arrays = new Object[names.length];
+            }
+            arrays[fields - 1] = value;
+        }
+
         private void field(final String name, final CdbType type, final long longValue, final double doubleValue,
                 final String text) {
             if (fields == names.length) {
@@ -461,6 +490,9 @@ public final class CommitQueue implements AutoCloseable {
                 longs = Arrays.copyOf(longs, grown);
                 doubles = Arrays.copyOf(doubles, grown);
                 texts = Arrays.copyOf(texts, grown);
+                if (arrays != null) {
+                    arrays = Arrays.copyOf(arrays, grown);
+                }
             }
             // rows of one table mostly repeat their fields: the previous row's name is kept, the parser's copy let go
             final int position = fields - rowFields[rows];
@@ -499,6 +531,12 @@ public final class CommitQueue implements AutoCloseable {
                             case BOOLEAN -> sink.booleanColumn(names[f], longs[f] != 0L);
                             case TIMESTAMP -> sink.timestampColumn(names[f], longs[f]);
                             case TIMESTAMP_NS -> sink.timestampNanosColumn(names[f], longs[f]);
+                            case DOUBLE_ARRAY -> sink.doubleArrayColumn(names[f], (double[]) arrays[f]);
+                            case LONG_ARRAY -> sink.longArrayColumn(names[f], (long[]) arrays[f]);
+                            // the text of a JSON array, which its column reads
+                            case JSON -> Store.ingestJsonArray(sink, names[f], texts[f]);
+                            case UUID -> throw new IllegalStateException("no reader makes a field of this type [type="
+                                    + types[f] + ']');
                         }
                     }
                     Store.appendIngestRow(sink, rowMicros[r], rowNanos[r], rowExplicitTimestamp[r], kind,

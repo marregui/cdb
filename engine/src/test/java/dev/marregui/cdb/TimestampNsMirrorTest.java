@@ -137,6 +137,7 @@ class TimestampNsMirrorTest {
             case DOUBLE -> result.getDouble(row, col);
             case BOOLEAN -> result.getBoolean(row, col);
             case UUID -> result.getUuid(row, col);
+            case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.at(result, row, col);
         };
     }
 }

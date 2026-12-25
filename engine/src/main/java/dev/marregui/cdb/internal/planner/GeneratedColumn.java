@@ -30,6 +30,10 @@ final class GeneratedColumn {
             final List<ColumnDef> columns,
             final int pos
     ) {
+        if (column.type().isArray()) {
+            throw new CdbException("cannot generate an array column [column=" + column.name() + ", type="
+                    + column.type() + ']', pos);
+        }
         Ast.Expr lookup = expr;
         if (expr instanceof Ast.Cast(final Ast.Expr operand, final String type, final int _)) {
             final CdbType to = Ddl.type(type, pos);

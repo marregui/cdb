@@ -56,7 +56,8 @@ final class LongCountDistinctAccumulator implements Accumulator {
                     insert(group, high, low);
                 }
             }
-            case SYMBOL, VARCHAR, JSON -> throw new IllegalStateException("cannot count text values as numbers");
+            case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY ->
+                    throw new IllegalStateException("cannot count values as numbers [type=" + value.type + ']');
         }
     }
 

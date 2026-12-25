@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.function.IntFunction;
 
+import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.internal.store.TableReader;
@@ -86,6 +87,7 @@ final class RowsFakes {
             case BOOLEAN -> v.setBoolean(i, (Boolean) value);
             case SYMBOL, VARCHAR, JSON -> v.setText(i, (String) value);
             case UUID -> UuidSamples.set(v, i, (UUID) value);
+            case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.set(v, i, value);
         }
     }
 
@@ -99,6 +101,7 @@ final class RowsFakes {
             case BOOLEAN -> v.getBoolean(i);
             case SYMBOL, VARCHAR, JSON -> v.textAt(i);
             case UUID -> UuidSamples.at(v, i);
+            case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.at(v, i);
         };
     }
 
@@ -501,6 +504,16 @@ final class RowsFakes {
 
         @Override
         public void putBoolean(final int column, final boolean value) {
+            row[column] = value;
+        }
+
+        @Override
+        public void putDoubleArray(final int column, final double[] value) {
+            row[column] = value;
+        }
+
+        @Override
+        public void putLongArray(final int column, final long[] value) {
             row[column] = value;
         }
 

@@ -18,6 +18,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
@@ -30,7 +31,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /// A process killed at any step of a commit or a checkpoint reopens at the last durable transaction: before the
 /// commit's record is in the log, the previous transaction; once the record is forced, the commit. The reopened store
-/// reads it exactly, UUIDs included, and keeps only the folders its `_txn` names.
+/// reads it exactly, UUIDs and arrays included, and keeps only the folders its `_txn` names.
 class StoreCrashTest {
 
     private static final List<String> ROWS = List.of(
@@ -109,7 +110,8 @@ class StoreCrashTest {
             assertThat(((DefaultReader) r).txn()).isEqualTo(kill.txn);
             final List<String> stored = new ArrayList<>();
             for (int i = 0; i < 2 * (int) kill.txn; i++) {
-                stored.add(expected.get(i) + '|' + UuidSamples.stored(StoreCrashChild.UUIDS.get(i)));
+                stored.add(expected.get(i) + '|' + UuidSamples.stored(StoreCrashChild.UUIDS.get(i)) + '|'
+                        + ArraySamples.text(StoreCrashChild.ARRAYS.get(i).orElse(null)));
             }
             assertThat(rows(r)).containsExactlyElementsOf(stored);
         }

@@ -11,7 +11,8 @@ import org.jetbrains.annotations.TestOnly;
  * The backend messages of one PostgreSQL connection, framed into one buffer: {@link #begin} writes a message's type
  * and room for its length, {@link #end} fills the length in. The buffer goes to the socket at {@link #flush}, and at
  * the end of a message once it holds {@link #SEND_BYTES}, so a large result streams rather than piling up. A DataRow's
- * values are written in place, each after its byte length, with no array per value. One connection's thread only.
+ * values are written in place, each after its byte length, with no array per value. A message left unfinished, as by a
+ * value that failed, is dropped by the next {@link #begin}. One connection's thread only.
  */
 public final class PgOutput {
 
@@ -39,8 +40,11 @@ public final class PgOutput {
         this.out = out;
     }
 
-    /** Starts a message of {@code type}. */
+    /** Starts a message of {@code type}, in the place of one that was begun and never ended. */
     public PgOutput begin(final char type) {
+        if (start >= 0) {
+            size = start - 1;
+        }
         int8(type);
         start = size;
         return int32(0);
@@ -114,7 +118,32 @@ public final class PgOutput {
         return this;
     }
 
-    /** An empty builder to format one value into before {@link #text}; this connection's, valid until the next call. */
+    /** Starts a value whose byte length is known at its {@link #endValue} only; returns what that takes. */
+    int beginValue() {
+        final int at = size;
+        int32(0);
+        return at;
+    }
+
+    PgOutput endValue(final int at) {
+        put32(at, size - at - Integer.BYTES);
+        return this;
+    }
+
+    /** {@code text}, which is ASCII, with no length: a part of a value between {@link #beginValue} and its end. */
+    PgOutput ascii(final CharSequence text) {
+        final int length = text.length();
+        ensure(length);
+        for (int i = 0; i < length; i++) {
+            buffer[size++] = (byte) text.charAt(i);
+        }
+        return this;
+    }
+
+    /**
+     * An empty builder to format one number into before {@link #text} or {@link #ascii}; this connection's, valid until
+     * the next call.
+     */
     StringBuilder scratch() {
         scratch.setLength(0);
         return scratch;

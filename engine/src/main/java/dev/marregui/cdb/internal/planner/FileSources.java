@@ -206,7 +206,8 @@ final class FileSources {
                 throw new CdbException("cannot read column list; write it as 'name TYPE, name TYPE' [list=" + list
                         + ']', pos);
             }
-            if (types.put(name.toString().toLowerCase(Locale.ROOT), Ddl.type(type, pos)) != null) {
+            final CdbType declared = Ddl.type(type, pos);
+            if (types.put(name.toString().toLowerCase(Locale.ROOT), declared) != null) {
                 throw new CdbException("cannot give column two types [column=" + name + ']', pos);
             }
             i = end + 1;
@@ -216,7 +217,7 @@ final class FileSources {
 
     private static Map<String, String> typesByName(final ExternalSchema schema) {
         final Map<String, String> types = new LinkedHashMap<>();
-        schema.fields().forEach(field -> types.put(field.name().toLowerCase(Locale.ROOT), field.type().name()));
+        schema.fields().forEach(field -> types.put(field.name().toLowerCase(Locale.ROOT), field.type().sqlName()));
         schema.unreadable().forEach((name, type) -> types.put(name.toLowerCase(Locale.ROOT), type));
         return types;
     }

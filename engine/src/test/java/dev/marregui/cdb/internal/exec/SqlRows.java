@@ -5,6 +5,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 
+import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.CdbResult;
 
 /// Test helper: a statement's result as one text line per row, its cells joined by `|`, a NULL cell empty and a
@@ -33,6 +34,7 @@ final class SqlRows {
                                 Instant.EPOCH.plus(result.getLong(row, column), ChronoUnit.NANOS).toString();
                         case SYMBOL, VARCHAR, JSON -> result.getText(row, column);
                         case UUID -> result.getUuid(row, column).toString();
+                        case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.at(result, row, column);
                     });
                 }
             }

@@ -3,6 +3,7 @@ package dev.marregui.cdb.internal.agg;
 import java.util.Arrays;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.expr.Folds;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /** {@code avg} of LONG, TIMESTAMP or DOUBLE, as a double sum over the non-NULL count; NULL for no value. */
@@ -101,6 +102,6 @@ final class AvgAccumulator implements Accumulator {
 
     @Override
     public void write(final int group, final Vector out, final int row) {
-        Aggregates.writeDouble(counts[group] == 0 ? Double.NaN : sums[group] / counts[group], out, row);
+        Aggregates.writeDouble(Folds.average(sums[group], counts[group]), out, row);
     }
 }

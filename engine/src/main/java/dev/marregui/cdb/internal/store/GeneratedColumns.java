@@ -61,12 +61,12 @@ final class GeneratedColumns {
         for (int g = 0; g < targets.length; g++) {
             if (sources[g] != loaded) {
                 loaded = sources[g];
-                length = rows.textLength(loaded, row);
+                length = rows.valueLength(loaded, row);
                 if (length > document.length) {
                     document = new byte[Math.max(length, (int) Math.min(Integer.MAX_VALUE - 8, 2L * document.length))];
                 }
                 if (length >= 0) {
-                    rows.copyText(loaded, row, document, 0);
+                    rows.copyValue(loaded, row, document, 0);
                 }
             }
             final JsonLookup lookup = lookups[g];
@@ -107,6 +107,8 @@ final class GeneratedColumns {
                     rows.setNull(c, row);
                 }
             }
+            case DOUBLE_ARRAY, LONG_ARRAY -> throw new IllegalStateException("no definition generates an array [type="
+                    + rows.types[c] + ']');
         }
     }
 

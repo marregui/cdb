@@ -1,20 +1,25 @@
 package dev.marregui.cdb.internal.exec;
 
 import java.nio.file.Path;
+import java.sql.Array;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
+import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbOptions;
 import dev.marregui.cdb.CdbResult;
@@ -29,6 +34,9 @@ final class SqlEngines implements AutoCloseable {
     // enough to reach a handful of rows from a few hundred, and bounded where each load costs milliseconds
     private static final int REDUCTIONS = 400;
     private static final int SHOWN_ROWS = 40;
+    // an hourly table of 40 rows is up to 40 partitions of 14 files, each forced to disk: 23 s at 40 ms a file
+    private static final long APPLY_SECONDS = 120L;
+    private static final long APPLY_POLL_MILLIS = 5L;
 
     private final Cdb cdb;
     private final Connection reference;
@@ -100,6 +108,7 @@ final class SqlEngines implements AutoCloseable {
                 if (before == null || !before.table(table.name()).equals(table)) {
                     cdb.run("DROP TABLE IF EXISTS " + table.name());
                     table.cdbStatements().forEach(cdb::run);
+                    awaitApplied(table.name());
                     execute("DROP TABLE IF EXISTS " + table.name());
                     table.referenceStatements().forEach(this::execute);
                 }
@@ -161,8 +170,22 @@ final class SqlEngines implements AutoCloseable {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> result.getLong(row, column);
             case DOUBLE -> result.getDouble(row, column);
             case UUID -> result.getUuid(row, column).toString();
+            case DOUBLE_ARRAY -> elements(result.getDoubleArray(row, column));
+            case LONG_ARRAY -> ArraySamples.text(result.getLongArray(row, column));
             default -> result.getText(row, column);
         };
+    }
+
+    // a read waits 10 s for the rows committed before it, too few for a table of many partitions on a busy disk
+    private void awaitApplied(final String table) {
+        final long startNanos = System.nanoTime();
+        while (cdb.run("SELECT name FROM wal_tables() WHERE name = '" + table + "' AND writerTxn < sequencerTxn")
+                .rowCount() > 0) {
+            if (System.nanoTime() - startNanos > TimeUnit.SECONDS.toNanos(APPLY_SECONDS)) {
+                throw new AssertionError("cannot see the rows applied [table=" + table + ']');
+            }
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(APPLY_POLL_MILLIS));
+        }
     }
 
     private static boolean close(final Object actual, final Object expected) {
@@ -191,6 +214,29 @@ final class SqlEngines implements AutoCloseable {
             case Long x when b instanceof Long y -> Long.compare(x, y);
             default -> a.toString().compareTo(b.toString());
         };
+    }
+
+    // "1 = 1.0": -0.0 and 0.0 are one number here, as they are to `=`
+    private static String elements(final double[] values) {
+        final double[] texts = values.clone();
+        for (int i = 0; i < texts.length; i++) {
+            texts[i] += 0.0;
+        }
+        return ArraySamples.text(texts);
+    }
+
+    // a list of the reference as cdb's array of `type`: "a NULL element is NaN in a DOUBLE[]" and the LONG that is NULL
+    private static String elements(final Array list, final CdbType type) throws SQLException {
+        if (list == null) {
+            return null;
+        }
+        final Object[] values = (Object[]) list.getArray();
+        if (type == CdbType.DOUBLE_ARRAY) {
+            return elements(Arrays.stream(values)
+                    .mapToDouble(value -> value == null ? Double.NaN : ((Number) value).doubleValue()).toArray());
+        }
+        return ArraySamples.text(Arrays.stream(values)
+                .mapToLong(value -> value == null ? Long.MIN_VALUE : ((Number) value).longValue()).toArray());
     }
 
     private static String listDifference(final List<List<Object>> actual, final List<List<Object>> expected) {
@@ -358,6 +404,7 @@ final class SqlEngines implements AutoCloseable {
                         case BOOLEAN -> result.getBoolean(c + 1);
                         case LONG, TIMESTAMP, TIMESTAMP_NS -> result.getLong(c + 1);
                         case DOUBLE -> result.getDouble(c + 1);
+                        case DOUBLE_ARRAY, LONG_ARRAY -> elements(result.getArray(c + 1), column.type());
                         default -> result.getString(c + 1);
                     };
                     final boolean missing = result.wasNull() && !(value instanceof Boolean);

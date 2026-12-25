@@ -23,12 +23,18 @@ record SqlTables(long baseMicros, List<Table> tables) {
             new Column("d", CdbType.DOUBLE),
             new Column("b", CdbType.BOOLEAN),
             new Column("j", CdbType.JSON),
-            new Column("u", CdbType.UUID));
+            new Column("u", CdbType.UUID),
+            new Column("da", CdbType.DOUBLE_ARRAY),
+            new Column("la", CdbType.LONG_ARRAY));
     static final int TS = 0;
     static final int LONG_BOUND = 1_000_000;
+    static final int ELEMENT_BOUND = 10;
+    static final int ELEMENTS = 6;
     // every DOUBLE is a multiple of an eighth
     static final int DOUBLE_BITS = 3;
     static final int MAX_ROWS = 250;
+    // nearly every row opens an hourly partition of 14 files, each forced to disk
+    private static final int MAX_HOURLY_ROWS = 40;
     static final long MINUTE_MICROS = 60_000_000L;
     static final long HOUR_MICROS = 60 * MINUTE_MICROS;
     static final long DAY_MICROS = 24 * HOUR_MICROS;
@@ -64,12 +70,23 @@ record SqlTables(long baseMicros, List<Table> tables) {
         return '\'' + text.replace("'", "''") + '\'';
     }
 
+    /// The text of an array of up to [#ELEMENTS] elements of `type`'s element type, some of them NULL, or none.
+    static String array(final TwoSeedRandom random, final CdbType type) {
+        final List<String> elements = new ArrayList<>();
+        for (int i = random.between(0, ELEMENTS); i > 0; i--) {
+            elements.add(random.percent(15) ? "null"
+                    : type == CdbType.LONG_ARRAY ? String.valueOf(random.between(-3, ELEMENT_BOUND))
+                            : String.valueOf(random.between(-20, 40) / 8.0));
+        }
+        return '[' + String.join(",", elements) + ']';
+    }
+
     /// Tables drawn from `random`.
     static SqlTables random(final TwoSeedRandom random) {
         final long base = micros(BASES.get(random.nextInt(BASES.size())));
         return new SqlTables(base, List.of(
                 table(random, base, "r", "DAY", random.percent(5) ? 0 : random.between(1, MAX_ROWS)),
-                table(random, base, "q", "HOUR", random.between(0, 80)),
+                table(random, base, "q", "HOUR", random.between(0, MAX_HOURLY_ROWS)),
                 table(random, base, "n", null, random.between(0, 40)),
                 table(random, base, "e", "DAY", 0)));
     }
@@ -127,6 +144,8 @@ record SqlTables(long baseMicros, List<Table> tables) {
             row.add(random.percent(10) ? null : random.nextBoolean());
             row.add(random.percent(10) ? null : document(random));
             row.add(random.percent(10) ? null : uuid(random));
+            row.add(random.percent(15) ? null : array(random, CdbType.DOUBLE_ARRAY));
+            row.add(random.percent(15) ? null : array(random, CdbType.LONG_ARRAY));
             rows.add(row);
         }
         return new Table(name, partitionBy, rows);
@@ -158,7 +177,7 @@ record SqlTables(long baseMicros, List<Table> tables) {
         List<String> referenceStatements() {
             final List<String> statements = new ArrayList<>();
             statements.add("CREATE TABLE " + name + " (rn BIGINT, ts BIGINT, s VARCHAR, v VARCHAR, l BIGINT, d DOUBLE,"
-                    + " b BOOLEAN, j JSON, u UUID)");
+                    + " b BOOLEAN, j JSON, u UUID, da DOUBLE[], la BIGINT[])");
             addInserts(statements, stored(), true);
             return statements;
         }
@@ -179,6 +198,8 @@ record SqlTables(long baseMicros, List<Table> tables) {
                 case UUID -> value == null || reference && value.equals(UuidSamples.NULL.toString()) ? "NULL"
                         : quoted((String) value);
                 case LONG, DOUBLE, TIMESTAMP_NS -> String.valueOf(value);
+                case DOUBLE_ARRAY, LONG_ARRAY -> value == null ? "NULL" : reference
+                        ? SqlDialects.array(type, (String) value).ref() : SqlDialects.array(type, (String) value).cdb();
             };
         }
 

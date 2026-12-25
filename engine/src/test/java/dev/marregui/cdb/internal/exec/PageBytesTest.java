@@ -28,8 +28,8 @@ import dev.marregui.cdb.internal.vector.QueryMemory;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// Texts of 32,000 characters through every operator that fills pages: a page ends at the first row that takes its
-/// texts to `Page.TEXT_BYTES`, and the answer is the one-thread answer, value for value.
+/// Texts and arrays of 32,000 bytes through every operator that fills pages: a page ends at the first row that takes
+/// their bytes to `Page.TEXT_BYTES`, and the answer is the one-thread answer, value for value.
 class PageBytesTest {
 
     private static final long DAY_MICROS = 86_400_000_000L;
@@ -55,8 +55,8 @@ class PageBytesTest {
     private static QueryPool many;
 
     /// Writes `t`, `few` with rows of the same shape, `docs`, whose arrays hold long texts, `mid`, whose arrays hold
-    /// short ones, `long`, of the same shape and longer than a page's bound, and `wide`, whose middle text is longer
-    /// than that bound.
+    /// short ones, `long`, of the same shape and longer than a page's bound, `wide`, whose middle text is longer than
+    /// that bound, and `arrays`, whose arrays take the bytes of the texts of `t`.
     @BeforeAll
     static void writeTables() {
         one = QueryPool.of(1);
@@ -64,6 +64,7 @@ class PageBytesTest {
         store = Store.open(root);
         write("t", ROWS);
         write("few", FEW_ROWS);
+        writeArrays();
         mid = docs("mid", 2, MID_ELEMENTS);
         longer = docs("long", 2, LONG_ELEMENTS);
         store.create(new TableDef("docs", List.of(
@@ -137,7 +138,20 @@ class PageBytesTest {
         "SELECT DISTINCT s FROM t",
         "SELECT s FROM t UNION ALL SELECT v FROM t",
         "SELECT s FROM t EXCEPT SELECT s FROM few",
-        "SELECT s, row_number() OVER (ORDER BY n DESC) r FROM t"
+        "SELECT s, row_number() OVER (ORDER BY n DESC) r FROM t",
+        "SELECT a FROM arrays",
+        "SELECT a, c FROM arrays WHERE n % 3 <> 0",
+        "SELECT a FROM arrays WHERE n % 100 < 99 AND a[1] >= 0",
+        "SELECT c FROM arrays LIMIT 10, 150",
+        "SELECT * FROM arrays ORDER BY n DESC",
+        "SELECT * FROM arrays ORDER BY n DESC LIMIT 150",
+        "SELECT ts, last(a) l FROM arrays SAMPLE BY 1m",
+        "SELECT * FROM arrays LATEST ON ts PARTITION BY n",
+        "SELECT x.n, y.a FROM few x JOIN arrays y ON x.k = y.k",
+        "SELECT x.n, y.a FROM few x JOIN arrays y ON x.n < y.n",
+        "SELECT x.a, y.n FROM arrays x ASOF JOIN few y ON (k)",
+        "SELECT a FROM arrays UNION ALL SELECT a FROM arrays",
+        "SELECT a + a b FROM arrays"
     })
     void aPageEndsAtItsBytes(final String sql) {
         final Bounded serial = new Bounded(cursor(sql, one));
@@ -369,6 +383,31 @@ class PageBytesTest {
         return String.format("%05d", i) + "x".repeat(TEXT_CHARS - 5);
     }
 
+    // rows as write's, with an array of each type whose first elements tell the row
+    private static void writeArrays() {
+        store.create(new TableDef("arrays", List.of(
+                new ColumnDef("ts", CdbType.TIMESTAMP),
+                new ColumnDef("n", CdbType.LONG),
+                new ColumnDef("k", CdbType.SYMBOL),
+                new ColumnDef("a", CdbType.DOUBLE_ARRAY),
+                new ColumnDef("c", CdbType.LONG_ARRAY)), 0, PartitionBy.DAY, List.of(), 0L), false);
+        try (TableWriter writer = store.writer("arrays", WAIT_MILLIS)) {
+            for (int r = 0; r < ROWS; r++) {
+                final double[] doubles = new double[TEXT_CHARS / Double.BYTES];
+                final long[] longs = new long[TEXT_CHARS / Long.BYTES];
+                doubles[0] = r;
+                longs[0] = -r;
+                writer.newRow(START_MICROS + r * (3 * DAY_MICROS / ROWS));
+                writer.putLong(1, r);
+                writer.putText(2, "k" + r % 2);
+                writer.putDoubleArray(3, doubles);
+                writer.putLongArray(4, longs);
+                writer.endRow();
+            }
+            writer.commit();
+        }
+    }
+
     private static void write(final String table, final int rows) {
         store.create(new TableDef(table, List.of(
                 new ColumnDef("ts", CdbType.TIMESTAMP),
@@ -389,7 +428,8 @@ class PageBytesTest {
         }
     }
 
-    /// The rows of a cursor, each page held to the bound as it passes: its texts without the last row's are under it.
+    /// The rows of a cursor, each page held to the bound as it passes: its texts and arrays without the last
+    /// row's are under it.
     private static final class Bounded implements Cursor {
 
         private final Cursor rows;
@@ -418,11 +458,13 @@ class PageBytesTest {
                 for (int r = 0; r < page.size - 1; r++) {
                     for (int c = 0; c < page.columns.length; c++) {
                         // every text here is one byte a character
-                        final String text = fields().get(c).type().isText() ? page.columns[c].textAt(r) : null;
+                        final CdbType type = fields().get(c).type();
+                        final String text = type.isText() ? page.columns[c].textAt(r) : null;
                         bytes += text == null ? 0 : text.length();
+                        bytes += type.isArray() ? 8L * Math.max(0, page.columns[c].arrayLength(r)) : 0L;
                     }
                 }
-                assertThat(bytes).as("bytes of text before the last row of page %d", pages).isLessThan(Page.TEXT_BYTES);
+                assertThat(bytes).as("bytes before the last row of page %d", pages).isLessThan(Page.TEXT_BYTES);
             }
             return page;
         }

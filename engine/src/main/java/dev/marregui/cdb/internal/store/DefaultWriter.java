@@ -385,6 +385,18 @@ final class DefaultWriter implements TableWriter {
     }
 
     @Override
+    public void putDoubleArray(final int column, final double[] value) {
+        check(column, CdbType.DOUBLE_ARRAY, CdbType.DOUBLE_ARRAY);
+        pending.setDoubleArray(column, pending.size, value);
+    }
+
+    @Override
+    public void putLongArray(final int column, final long[] value) {
+        check(column, CdbType.LONG_ARRAY, CdbType.LONG_ARRAY);
+        pending.setLongArray(column, pending.size, value);
+    }
+
+    @Override
     public void putText(final int column, final String value) {
         putText(column, value, false);
     }
@@ -1356,10 +1368,10 @@ final class DefaultWriter implements TableWriter {
     }
 
     /**
-     * Refuses, before it is logged and answered, a commit the applier could refuse: rows over an {@code int} or text
-     * over 2 GB in one partition. Conservative: the largest partition's committed rows and text, plus every queued
-     * commit's (text at 3 UTF-8 bytes a char, bounded by 1.5 times their heap estimate), plus this commit's, as if
-     * all fell in one partition.
+     * Refuses, before it is logged and answered, a commit the applier could refuse: rows over an {@code int}, or text
+     * or arrays over 2 GB in one partition. Conservative: the largest partition's committed rows and values, plus every
+     * queued commit's (text at 3 UTF-8 bytes a char, bounded by 1.5 times their heap estimate), plus this commit's, as
+     * if all fell in one partition.
      */
     private void checkApplicable() {
         // a close racing past this check is refused when the commit queues
@@ -1367,33 +1379,34 @@ final class DefaultWriter implements TableWriter {
         final List<ColumnDef> columns = def.columns();
         final int committedColumns = current.def().columns().size();
         long rows = 0L;
-        final long[] text = new long[columns.size()];
+        final long[] values = new long[columns.size()];
         for (final Version v : current.partitions()) {
             rows = Math.max(rows, v.rowCount());
             for (int c = 0; c < committedColumns; c++) {
-                if (columns.get(c).type().isVarchar()) {
-                    text[c] = Math.max(text[c], v.dataBytes(c));
+                if (columns.get(c).type().isVariable()) {
+                    values[c] = Math.max(values[c], v.dataBytes(c));
                 }
             }
         }
-        final long queuedText = state.queuedBytes() * 3L / 2L;
+        final long queuedValues = state.queuedBytes() * 3L / 2L;
         rows += state.queuedRows() + pending.size;
         if (rows > Integer.MAX_VALUE) {
             throw new CdbException("refuse commit over a partition's row capacity [table=" + def.name() + ", rows="
                     + rows + ", limit=" + Integer.MAX_VALUE + ']', -1);
         }
         for (int c = 0; c < columns.size(); c++) {
-            if (!columns.get(c).type().isVarchar()) {
+            final CdbType type = columns.get(c).type();
+            if (!type.isVariable()) {
                 continue;
             }
-            long bytes = text[c] + queuedText;
+            long bytes = values[c] + queuedValues;
             for (int r = 0; r < pending.size; r++) {
-                bytes += 3L * pending.textChars(c, r);
+                bytes += pending.valueBytesAtMost(c, r);
             }
             if (bytes >= store.textLimitBytes) {
-                throw new CdbException("refuse commit over a partition's text capacity [table=" + def.name()
-                        + ", column=" + columns.get(c).name() + ", bytes=" + bytes + ", limit=" + store.textLimitBytes
-                        + ']', -1);
+                throw new CdbException("refuse commit over a partition's " + TableFiles.valueName(type)
+                        + " capacity [table=" + def.name() + ", column=" + columns.get(c).name() + ", bytes=" + bytes
+                        + ", limit=" + store.textLimitBytes + ']', -1);
             }
         }
     }
@@ -1570,7 +1583,7 @@ final class DefaultWriter implements TableWriter {
     private static void linkColumn(final Path source, final ColumnDef from, final Path target, final ColumnDef to)
             throws IOException {
         StoreFiles.link(source.resolve(from.name() + ".d"), target.resolve(to.name() + ".d"));
-        if (from.type().isVarchar()) {
+        if (from.type().isVariable()) {
             StoreFiles.link(source.resolve(from.name() + ".i"), target.resolve(to.name() + ".i"));
         }
     }
@@ -1752,13 +1765,12 @@ final class DefaultWriter implements TableWriter {
         final int n = pending.size;
         long bytes = 0L;
         for (int c = 0; c < pending.types.length; c++) {
-            final CdbType type = pending.types[c];
-            if (type.isText()) {
+            if (pending.isVariable(c)) {
                 for (int r = 0; r < n; r++) {
-                    bytes += Integer.BYTES + 3L * pending.textChars(c, r);
+                    bytes += Integer.BYTES + pending.valueBytesAtMost(c, r);
                 }
             } else {
-                bytes += (long) n * TableFiles.width(type);
+                bytes += (long) n * TableFiles.width(pending.types[c]);
             }
             if (bytes >= limit) {
                 return true;
@@ -1871,9 +1883,9 @@ final class DefaultWriter implements TableWriter {
 
     /**
      * The disk the values of {@code columns} of {@code rows} take once written: a fixed value its width in the column
-     * file; a VARCHAR or JSON value its UTF-8 bytes plus its 8-byte end offset; a SYMBOL its 4-byte key, plus its UTF-8
-     * bytes and their 4-byte length, as a value new to the dictionary adds them there (an upper bound: a known value
-     * adds neither). {@code columns} null: every column.
+     * file; a VARCHAR, JSON or array value its bytes plus its 8-byte end offset; a SYMBOL its 4-byte key, plus its
+     * UTF-8 bytes and their 4-byte length, as a value new to the dictionary adds them there (an upper bound: a known
+     * value adds neither). {@code columns} null: every column.
      */
     private static long diskBytes(final RowBlock rows, final int[] columns) {
         final int n = rows.size;
@@ -1881,12 +1893,11 @@ final class DefaultWriter implements TableWriter {
         long bytes = 0L;
         for (int i = 0; i < count; i++) {
             final int c = columns == null ? i : columns[i];
-            final CdbType type = rows.types[c];
-            final int width = TableFiles.width(type);
-            if (type.isText()) {
+            final int width = TableFiles.width(rows.types[c]);
+            if (rows.isVariable(c)) {
                 final int fixed = width < 0 ? Long.BYTES : width + Integer.BYTES;
                 for (int r = 0; r < n; r++) {
-                    bytes += fixed + Math.max(0, rows.textLength(c, r));
+                    bytes += fixed + Math.max(0, rows.valueLength(c, r));
                 }
             } else {
                 bytes += (long) n * width;
@@ -1921,15 +1932,18 @@ final class DefaultWriter implements TableWriter {
         return writes;
     }
 
-    /** The heap the pending rows take, estimated: a fixed value's width in a file, 48 plus 2 a char a text. */
+    /** The heap the pending rows take, estimated: a fixed value's width in a file, 48 plus 2 a char a text, 48 plus its
+     * elements an array. */
     private long heapBytes() {
         final int n = pending.size;
         long bytes = 0L;
         for (int c = 0; c < pending.types.length; c++) {
             final CdbType type = pending.types[c];
-            if (type.isText()) {
+            if (pending.isVariable(c)) {
                 for (int r = 0; r < n; r++) {
-                    bytes += Integer.BYTES + (pending.textLength(c, r) < 0 ? 0L : 48L + 2L * pending.textChars(c, r));
+                    final int length = pending.valueLength(c, r);
+                    final long value = type.isArray() ? length : 2L * pending.textChars(c, r);
+                    bytes += Integer.BYTES + (length < 0 ? 0L : 48L + value);
                 }
             } else {
                 bytes += (long) n * TableFiles.width(type);
@@ -2132,7 +2146,7 @@ final class DefaultWriter implements TableWriter {
         for (int c = 0; c < columns.size(); c++) {
             final String name = columns.get(c).name();
             if (!Files.exists(old.dir.resolve(name + ".d"))
-                    || columns.get(c).type().isVarchar() && !Files.exists(old.dir.resolve(name + ".i"))) {
+                    || columns.get(c).type().isVariable() && !Files.exists(old.dir.resolve(name + ".i"))) {
                 return false;
             }
         }
@@ -2158,12 +2172,12 @@ final class DefaultWriter implements TableWriter {
         final List<ColumnDef> columns = def.columns();
         for (int c = 0; c < columns.size(); c++) {
             final Path data = old.dir.resolve(columns.get(c).name() + ".d");
-            if (rows.types[c].isVarchar()) {
+            if (rows.types[c].isVariable()) {
                 final Path indexFile = old.dir.resolve(columns.get(c).name() + ".i");
                 final long end = Version.decodeEnd(StoreFiles.readLong(indexFile, (committed - 1L) * Long.BYTES));
-                final Text text = varchar(data, rows, c, order, end);
-                StoreFiles.writeAt(data, end, text.bytes(), false);
-                StoreFiles.writeAt(indexFile, committed * Long.BYTES, text.ends(), false);
+                final Values values = variable(data, rows, c, order, end);
+                StoreFiles.writeAt(data, end, values.bytes(), false);
+                StoreFiles.writeAt(indexFile, committed * Long.BYTES, values.ends(), false);
             } else {
                 StoreFiles.writeAt(data, committed * TableFiles.width(rows.types[c]), fixed(rows, c, order), false);
             }
@@ -2202,7 +2216,8 @@ final class DefaultWriter implements TableWriter {
                     buffer.putInt(symbols.intern(block.textAt(c, r)));
                 }
             }
-            case VARCHAR, JSON -> throw new IllegalArgumentException("refuse text as fixed width [column=" + c + ']');
+            case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> throw new IllegalArgumentException(
+                    "refuse variable-length value as fixed width [column=" + c + ']');
         }
         return buffer.flip();
     }
@@ -2217,21 +2232,21 @@ final class DefaultWriter implements TableWriter {
         return (int) bytes;
     }
 
-    /** A VARCHAR column's rows as its files hold them: the {@code .i} end offsets and the {@code .d} UTF-8 bytes. */
-    private record Text(ByteBuffer ends, ByteBuffer bytes) {
+    /** A variable-length column's rows as its files hold them: the {@code .i} end offsets and the {@code .d} bytes. */
+    private record Values(ByteBuffer ends, ByteBuffer bytes) {
     }
 
     /**
-     * The rows {@code order} of text column {@code c} of {@code block}, their end offsets counted from {@code base},
-     * where they will start; the UTF-8 bytes copied as the block holds them.
+     * The rows {@code order} of variable-length column {@code c} of {@code block}, their end offsets counted from
+     * {@code base}, where they will start; the bytes copied as the block holds them.
      */
-    private static Text varchar(final Path dataFile, final RowBlock block, final int c, final int[] order,
+    private static Values variable(final Path dataFile, final RowBlock block, final int c, final int[] order,
             final long base) {
         final ByteBuffer ends = ByteBuffer.allocate(columnBytes(order.length, Long.BYTES))
                 .order(ByteOrder.LITTLE_ENDIAN);
         long end = base;
         for (final int r : order) {
-            final int length = block.textLength(c, r);
+            final int length = block.valueLength(c, r);
             if (length < 0) {
                 ends.putLong(~end);
             } else {
@@ -2240,19 +2255,19 @@ final class DefaultWriter implements TableWriter {
             }
         }
         if (end > Integer.MAX_VALUE) {
-            throw new CdbException("refuse text column over 2 GB in one partition [file=" + dataFile + ", bytes=" + end
-                    + ']', -1);
+            throw new CdbException("refuse " + TableFiles.valueName(block.types[c])
+                    + " column over 2 GB in one partition [file=" + dataFile + ", bytes=" + end + ']', -1);
         }
         final byte[] bytes = new byte[(int) (end - base)];
         int at = 0;
         for (final int r : order) {
-            final int length = block.textLength(c, r);
+            final int length = block.valueLength(c, r);
             if (length > 0) {
-                block.copyText(c, r, bytes, at);
+                block.copyValue(c, r, bytes, at);
                 at += length;
             }
         }
-        return new Text(ends.flip(), ByteBuffer.wrap(bytes));
+        return new Values(ends.flip(), ByteBuffer.wrap(bytes));
     }
 
     private int[] keyColumns() {

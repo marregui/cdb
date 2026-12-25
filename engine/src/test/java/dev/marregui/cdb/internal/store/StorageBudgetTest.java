@@ -422,6 +422,24 @@ class StorageBudgetTest {
         }
     }
 
+    /// A logged commit counts the elements of its arrays, 8 bytes each, twice as it counts a text: arrays that fit the
+    /// free space once, but not twice, are refused, and with room for both they go in.
+    @Test
+    void aLoggedCommitNeedsRoomForItsArraysTwice() {
+        try (final Store store = Store.open(root)) {
+            sql(store, "CREATE TABLE a (ts TIMESTAMP, l LONG[]) TIMESTAMP(ts) PARTITION BY DAY");
+            final StorageBudget budget = store.budget();
+            budget.reserveBytes = 1_024L;
+            // 20 rows of 1,000 elements: about 160,000 bytes written once, 320,000 twice
+            budget.usableBytes = () -> 1_024L + 240_000L;
+            assertThatThrownBy(() -> insertArrays(store, 20, 1_000)).isInstanceOf(CdbException.class)
+                    .hasMessageContaining("refuse write, the disk is nearly full");
+            budget.usableBytes = () -> 1_024L + 330_000L;
+            insertArrays(store, 20, 1_000);
+            assertThat(count(store, "a")).isEqualTo(20);
+        }
+    }
+
     /// An UPDATE of several partitions writes all their new columns at one commit, so it is checked by their sum: one
     /// whose partitions each fit the free space, but not together, is refused, and the values stay as they were.
     @Test
@@ -498,10 +516,47 @@ class StorageBudgetTest {
         }
     }
 
+    /// An ATTACH counts the elements of the arrays decoded, 8 bytes each: a partition of arrays of one number, small as
+    /// Parquet, is refused at a limit that its file and 8 bytes an array would fit.
+    @Test
+    void aParquetAttachCountsTheElementsOfItsArrays() {
+        final int arrays = 2_000;
+        final int elements = 63;
+        final long limit;
+        try (final Store store = Store.open(root)) {
+            sql(store, "CREATE TABLE p (ts TIMESTAMP, a DOUBLE[]) TIMESTAMP(ts) PARTITION BY DAY");
+            // This test owns the only writer. The timeout bounds fixture failures.
+            try (final TableWriter w = store.writer("p", 1_000L)) {
+                for (int i = 0; i < arrays; i++) {
+                    w.newRow(i);
+                    w.putDoubleArray(1, new double[elements]);
+                    w.endRow();
+                }
+                w.newRow(Retention.DAY_MICROS);
+                w.endRow();
+                w.commit();
+            }
+            store.checkpoint("p");
+            assertThat(sql(store, "ALTER TABLE p DETACH PARTITION LIST '1970-01-01' TO PARQUET")).isEqualTo(1);
+            limit = store.storageUsage().totalBytes() + 300_000L;
+            assertThat((long) arrays * elements * Double.BYTES).isGreaterThan(3 * 300_000L);
+        }
+        final String attach = "ALTER TABLE p ATTACH PARTITION LIST '1970-01-01'";
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
+            assertThatThrownBy(() -> sql(store, attach)).isInstanceOf(CdbException.class).hasMessageContaining(LIMIT);
+            assertThat(count(store, "p")).isEqualTo(1);
+        }
+        try (final Store store = Store.open(root)) {
+            assertThat(sql(store, attach)).isEqualTo(1);
+            assertThat(count(store, "p")).isEqualTo(arrays + 1);
+        }
+    }
+
     /// NULLs take next to nothing in Parquet and a whole slot in a column file, so an ATTACH counts each column's slot:
-    /// three NULL UUID columns, 16 bytes a value, are refused at a limit that three NULL LONG columns fit.
+    /// three NULL UUID columns, 16 bytes a value, are refused at a limit that three NULL LONG columns fit, as three
+    /// NULL array columns do, an end of 8 bytes a value.
     @ParameterizedTest
-    @CsvSource({"UUID, false", "LONG, true"})
+    @CsvSource({"UUID, false", "LONG, true", "LONG[], true"})
     void aParquetAttachCountsTheSlotsOfItsNulls(final String type, final boolean fits) {
         final int attached = 200_000;
         final long limit;
@@ -1367,6 +1422,18 @@ class StorageBudgetTest {
                 w.newRow(fromMicros + i * 1_000_000L);
                 w.putLong(0, i);
                 w.putText(1, "value " + i);
+                w.endRow();
+            }
+            w.commit();
+        }
+    }
+
+    // rows arrays of elements elements into table a, a second apart, in one commit
+    private static void insertArrays(final Store store, final int rows, final int elements) {
+        try (final TableWriter w = store.writer("a", WAIT_MILLIS)) {
+            for (int i = 0; i < rows; i++) {
+                w.newRow(DAY1 + i * 1_000_000L);
+                w.putLongArray(1, new long[elements]);
                 w.endRow();
             }
             w.commit();

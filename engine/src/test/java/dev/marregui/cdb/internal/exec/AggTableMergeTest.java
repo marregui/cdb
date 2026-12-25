@@ -9,6 +9,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 
+import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
@@ -221,6 +222,7 @@ class AggTableMergeTest {
             case BOOLEAN -> v.getBoolean(0);
             case SYMBOL, VARCHAR, JSON -> String.valueOf(v.textAt(0));
             case UUID -> UuidSamples.at(v, 0);
+            case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.at(v, 0);
         };
     }
 

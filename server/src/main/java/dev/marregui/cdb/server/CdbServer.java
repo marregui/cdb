@@ -1505,6 +1505,16 @@ public final class CdbServer implements AutoCloseable {
         }
 
         @Override
+        public double[] getDoubleArray(final int row, final int column) {
+            return result.getDoubleArray(row, column);
+        }
+
+        @Override
+        public long[] getLongArray(final int row, final int column) {
+            return result.getLongArray(row, column);
+        }
+
+        @Override
         public long getUuidHigh(final int row, final int column) {
             return result.getUuidHigh(row, column);
         }
@@ -1792,6 +1802,16 @@ public final class CdbServer implements AutoCloseable {
 
         @Override
         public CdbAppender timestampColumn(final String column, final long micros) {
+            return this;
+        }
+
+        @Override
+        public CdbAppender doubleArrayColumn(final String column, final double[] value) {
+            return this;
+        }
+
+        @Override
+        public CdbAppender longArrayColumn(final String column, final long[] value) {
             return this;
         }
 

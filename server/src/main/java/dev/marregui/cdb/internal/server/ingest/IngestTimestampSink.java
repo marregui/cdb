@@ -2,7 +2,7 @@ package dev.marregui.cdb.internal.server.ingest;
 
 import dev.marregui.cdb.CdbAppender;
 
-/** Carries both timestamp encodings and whether the client supplied the row time until replay. */
+/** Carries both timestamp encodings, whether the client supplied the row time, and JSON arrays until replay. */
 interface IngestTimestampSink extends CdbAppender {
 
     /** As below, for a row time the client supplied. */
@@ -27,6 +27,18 @@ interface IngestTimestampSink extends CdbAppender {
         }
     }
 
+    /** Adds the JSON array {@code text}; a sink that is not an {@code IngestTimestampSink} gets it as a text. */
+    static void jsonArrayColumn(final CdbAppender sink, final String column, final String text) {
+        if (sink instanceof final IngestTimestampSink ingest) {
+            ingest.jsonArrayColumn(column, text);
+        } else {
+            sink.stringColumn(column, text);
+        }
+    }
+
     /** An unrepresentable encoding is {@link Long#MIN_VALUE}. */
     void endRow(long micros, long nanos, boolean explicitTimestamp);
+
+    /** A field whose column decides what it is: the elements in an array column, the text in any other. */
+    void jsonArrayColumn(String column, String text);
 }

@@ -27,6 +27,7 @@ import org.apache.parquet.column.ParquetProperties;
 import org.apache.parquet.column.impl.ColumnReadStoreImpl;
 import org.apache.parquet.column.impl.ColumnWriteStoreV1;
 import org.apache.parquet.column.page.PageReadStore;
+import org.apache.parquet.column.statistics.SizeStatistics;
 import org.apache.parquet.compression.CompressionCodecFactory;
 import org.apache.parquet.compression.CompressionCodecFactory.BytesInputCompressor;
 import org.apache.parquet.conf.PlainParquetConfiguration;
@@ -50,6 +51,7 @@ import org.apache.parquet.schema.MessageType;
 import org.apache.parquet.schema.PrimitiveType;
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName;
 import org.apache.parquet.schema.Type;
+import org.apache.parquet.schema.Type.Repetition;
 import org.apache.parquet.schema.Types;
 import org.jetbrains.annotations.VisibleForTesting;
 
@@ -69,14 +71,20 @@ import dev.marregui.cdb.internal.vector.Vector;
 /** The {@link ParquetFormat} over Apache Parquet Java, found as a service. */
 public final class ParquetPartitionCodec implements ParquetFormat {
     static final String COLUMN_TYPE = "cdb.type.";
-    // The schemas read are flat. Values are read directly from the column cursors.
-    static final GroupConverter FLAT = new GroupConverter() {
-        private final PrimitiveConverter primitive = new PrimitiveConverter() {
+    static final String FORMAT = "cdb.partition.format";
+    static final String FORMAT_VERSION = "1";
+    // Values are read directly from the column cursors, so every field, a list's groups included, converts to nothing.
+    static final GroupConverter NO_RECORDS = new GroupConverter() {
+        private final Converter field = new PrimitiveConverter() {
+            @Override
+            public GroupConverter asGroupConverter() {
+                return NO_RECORDS;
+            }
         };
 
         @Override
         public Converter getConverter(final int fieldIndex) {
-            return primitive;
+            return field;
         }
 
         @Override
@@ -87,8 +95,6 @@ public final class ParquetPartitionCodec implements ParquetFormat {
         public void end() {
         }
     };
-    static final String FORMAT = "cdb.partition.format";
-    static final String FORMAT_VERSION = "1";
     static final String TIMESTAMP_INDEX = "cdb.timestamp.index";
 
     // Keep the logger referenced because JUL retains loggers weakly.
@@ -162,7 +168,8 @@ public final class ParquetPartitionCodec implements ParquetFormat {
 
     /**
      * The bytes {@code file}'s values take decoded. A column whose chunks are all plain pages, or are not text, counts
-     * their uncompressed sizes as the footer records them. A text column with another encoding in any chunk (a
+     * their uncompressed sizes as the footer records them. An array column counts 8 bytes for each element, a NULL
+     * one included, as it takes them in cdb and not in the file. A text column with another encoding in any chunk (a
      * dictionary, which this codec writes for SYMBOL alone, or delta strings) is read, and its values' UTF-8 bytes
      * summed: its footer records the encoded form, which can be far below them. A SYMBOL's dictionary is what its
      * table keeps, once, so a SYMBOL column of dictionary pages counts by its footer too.
@@ -189,7 +196,8 @@ public final class ParquetPartitionCodec implements ParquetFormat {
                 final List<ColumnChunkMetaData> chunks = block.getColumns();
                 for (int c = 0; c < read.length; c++) {
                     if (!read[c]) {
-                        bytes += chunks.get(c).getTotalUncompressedSize();
+                        bytes += schema.getType(c).isPrimitive() ? chunks.get(c).getTotalUncompressedSize()
+                                : Long.BYTES * elements(chunks.get(c), schema.getColumns().get(c));
                     }
                 }
             }
@@ -217,6 +225,22 @@ public final class ParquetPartitionCodec implements ParquetFormat {
         return true;
     }
 
+    // the elements of an array column's chunk, from the footer's count of its entries at each definition level: a NULL
+    // or empty array is an entry below the repeated group's level; every entry, where the footer has no such counts
+    private static long elements(final ColumnChunkMetaData chunk, final ColumnDescriptor column) {
+        final SizeStatistics sizes = chunk.getSizeStatistics();
+        final int max = column.getMaxDefinitionLevel();
+        if (sizes == null || !sizes.isValid() || sizes.getDefinitionLevelHistogram().size() != max + 1) {
+            return chunk.getValueCount();
+        }
+        final int repeated = column.getPrimitiveType().isRepetition(Repetition.OPTIONAL) ? max - 1 : max;
+        long absent = 0L;
+        for (int level = 0; level < repeated; level++) {
+            absent += sizes.getDefinitionLevelHistogram().get(level);
+        }
+        return chunk.getValueCount() - absent;
+    }
+
     // the UTF-8 bytes of the values of the columns read marks, every row group read for them alone
     private static long valueBytes(final ParquetFileReader reader, final MessageType schema, final boolean[] read)
             throws IOException {
@@ -236,7 +260,7 @@ public final class ParquetPartitionCodec implements ParquetFormat {
         PageReadStore next;
         while ((next = reader.readNextRowGroup()) != null) {
             try (PageReadStore pages = next) {
-                final ColumnReadStoreImpl store = new ColumnReadStoreImpl(pages, FLAT, projection, createdBy);
+                final ColumnReadStoreImpl store = new ColumnReadStoreImpl(pages, NO_RECORDS, projection, createdBy);
                 for (final ColumnDescriptor descriptor : projection.getColumns()) {
                     final ColumnReader column = store.getColumnReader(descriptor);
                     final int defined = descriptor.getMaxDefinitionLevel();
@@ -296,7 +320,7 @@ public final class ParquetPartitionCodec implements ParquetFormat {
             long nextGroup = 0;
             while (actual.next()) {
                 if (row == nextGroup) {
-                    input.resetText();
+                    input.resetValues();
                     nextGroup = row + actual.groupRemaining + 1L;
                 }
                 for (int c = 0; c < columns; c++) {
@@ -343,7 +367,7 @@ public final class ParquetPartitionCodec implements ParquetFormat {
                     }
                     final long start = row;
                     long bytes = 0L;
-                    input.resetText();
+                    input.resetValues();
                     do {
                         for (int c = 0; c < columns.length; c++) {
                             bytes += input.append(columns[c], c, row, descriptors.get(c).getMaxDefinitionLevel());
@@ -384,12 +408,20 @@ public final class ParquetPartitionCodec implements ParquetFormat {
             final ColumnDef column = def.columns().get(c);
             final Type.Repetition repetition = c == def.timestampIndex() || column.type() == CdbType.BOOLEAN
                     ? Type.Repetition.REQUIRED : Type.Repetition.OPTIONAL;
+            if (column.type().isArray()) {
+                fields.add(Types.optionalList()
+                        .optionalElement(column.type() == CdbType.DOUBLE_ARRAY ? PrimitiveTypeName.DOUBLE
+                                : PrimitiveTypeName.INT64)
+                        .named(column.name()));
+                continue;
+            }
             final PrimitiveTypeName physical = switch (column.type()) {
                 case BOOLEAN -> PrimitiveTypeName.BOOLEAN;
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> PrimitiveTypeName.INT64;
                 case DOUBLE -> PrimitiveTypeName.DOUBLE;
                 case SYMBOL, VARCHAR, JSON -> PrimitiveTypeName.BINARY;
                 case UUID -> PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY;
+                case DOUBLE_ARRAY, LONG_ARRAY -> throw new IllegalStateException("an array is a list");
             };
             final Types.PrimitiveBuilder<PrimitiveType> field = Types.primitive(physical, repetition);
             switch (column.type()) {
@@ -400,7 +432,7 @@ public final class ParquetPartitionCodec implements ParquetFormat {
                 case SYMBOL, VARCHAR -> field.as(LogicalTypeAnnotation.stringType());
                 case JSON -> field.as(LogicalTypeAnnotation.jsonType());
                 case UUID -> field.length(Uuids.BYTES).as(LogicalTypeAnnotation.uuidType());
-                case BOOLEAN, LONG, DOUBLE -> {
+                case BOOLEAN, LONG, DOUBLE, DOUBLE_ARRAY, LONG_ARRAY -> {
                 }
             }
             fields.add(field.named(column.name()));
@@ -483,11 +515,15 @@ public final class ParquetPartitionCodec implements ParquetFormat {
     }
 
     private static final class FileRows implements Rows {
+        // per array column the value of the current row, once read
+        private final Vector[] arrays;
         private final ColumnReader[] columns;
         private final Path file;
         private final List<ColumnDef> definitions;
         private final int[] jsonColumns;
         private final Json json = new Json();
+        // per array column its lists in the row group
+        private final ListValues[] lists;
         private final long maxTimestamp;
         private final long minTimestamp;
         private final ParquetFileReader reader;
@@ -515,6 +551,12 @@ public final class ParquetPartitionCodec implements ParquetFormat {
             this.schema = schema;
             this.columns = new ColumnReader[schema.getFieldCount()];
             this.definitions = def.columns();
+            this.arrays = new Vector[columns.length];
+            this.lists = new ListValues[columns.length];
+            for (int c = 0; c < columns.length; c++) {
+                final CdbType type = definitions.get(c).type();
+                arrays[c] = type.isArray() ? Vector.of(type, 1) : null;
+            }
             this.jsonColumns = origin == ParquetPartition.Origin.IMPORTED
                     ? jsonColumns(definitions, columns.length)
                     : new int[0];
@@ -532,6 +574,11 @@ public final class ParquetPartitionCodec implements ParquetFormat {
                     releasePages();
                 }
             }
+        }
+
+        @Override
+        public byte[] arrayValue(final int column) {
+            return column < columns.length ? array(column).arrayBytes(0) : null;
         }
 
         @Override
@@ -581,6 +628,16 @@ public final class ParquetPartitionCodec implements ParquetFormat {
         @Override
         public long uuidLow(final int column) {
             return uuidHalf(column, Long.BYTES);
+        }
+
+        // the array of the current row, its first value
+        private Vector array(final int column) {
+            final Vector value = arrays[column];
+            if (!lists[column].isPassed()) {
+                value.clear();
+                lists[column].read(value, 0, Long.MAX_VALUE);
+            }
+            return value;
         }
 
         private Binary binaryValue(final int column) {
@@ -636,7 +693,14 @@ public final class ParquetPartitionCodec implements ParquetFormat {
 
         private boolean advance() throws IOException {
             if (pages != null) {
-                for (final ColumnReader column : columns) {
+                for (int c = 0; c < columns.length; c++) {
+                    if (lists[c] != null) {
+                        if (groupRemaining > 0L) {
+                            lists[c].next();
+                        }
+                        continue;
+                    }
+                    final ColumnReader column = columns[c];
                     if (column.getCurrentDefinitionLevel() == column.getDescriptor().getMaxDefinitionLevel()) {
                         // The caller can skip columns, for example when it verifies an archive during backup.
                         column.skip();
@@ -660,17 +724,19 @@ public final class ParquetPartitionCodec implements ParquetFormat {
                     throw new IOException("invalid detached Parquet row group [file=" + file + ", row=" + seen
                             + ", groupRows=" + groupRemaining + ", remainingRows=" + (rows - seen) + ']');
                 }
-                final ColumnReadStoreImpl store = new ColumnReadStoreImpl(pages, FLAT, schema,
+                final ColumnReadStoreImpl store = new ColumnReadStoreImpl(pages, NO_RECORDS, schema,
                         reader.getFileMetaData().getCreatedBy());
                 final List<ColumnDescriptor> descriptors = schema.getColumns();
                 for (int c = 0; c < columns.length; c++) {
                     final ColumnDescriptor descriptor = descriptors.get(c);
                     final long values = pages.getPageReader(descriptor).getTotalValueCount();
-                    if (values != groupRemaining) {
+                    if (arrays[c] == null && values != groupRemaining) {
                         throw new IOException("invalid detached Parquet column length [file=" + file + ", column="
                                 + schema.getFieldName(c) + ", values=" + values + ", expected=" + groupRemaining + ']');
                     }
                     columns[c] = store.getColumnReader(descriptor);
+                    lists[c] = arrays[c] == null ? null
+                            : new ListValues(schema, columns[c], values, groupRemaining);
                 }
             }
             final long rowTimestamp = longValue(timestamp);
@@ -702,6 +768,7 @@ public final class ParquetPartitionCodec implements ParquetFormat {
 
         private void releasePages() {
             Arrays.fill(columns, null);
+            Arrays.fill(lists, null);
             final PageReadStore current = pages;
             pages = null;
             if (current != null) {
@@ -725,20 +792,21 @@ public final class ParquetPartitionCodec implements ParquetFormat {
         private final byte[] uuid = new byte[Uuids.BYTES];
         private final ByteBuffer uuidBytes = ByteBuffer.wrap(uuid);
         private final long[] uuidHalves = new long[2];
-        private final Vector[] utf8;
+        // per variable-length column a vector of one value
+        private final Vector[] values;
 
         private SourceRows(final TableDef def, final PartitionReader source) {
             this.columns = def.columns();
             this.source = source;
-            this.utf8 = new Vector[columns.size()];
+            this.values = new Vector[columns.size()];
         }
 
-        // A vector appends UTF-8 bytes when written again. Its retained bytes belong to one row group.
-        private void resetText() {
+        // A vector appends a value's bytes when written again. Its retained bytes belong to one row group.
+        private void resetValues() {
             for (int c = 0; c < columns.size(); c++) {
                 final CdbType type = columns.get(c).type();
-                if (type.isVarchar()) {
-                    utf8[c] = Vector.of(type, 1);
+                if (type.isVariable()) {
+                    values[c] = Vector.of(type, 1);
                 }
             }
         }
@@ -784,7 +852,36 @@ public final class ParquetPartitionCodec implements ParquetFormat {
                     }
                     yield Uuids.BYTES;
                 }
+                case DOUBLE_ARRAY, LONG_ARRAY -> appendList(column, values[c], defined);
             };
+        }
+
+        // the levels of an optional list of optional elements: 0 a NULL list, 1 an empty one, 2 a NULL element, 3 one
+        private static int appendList(final ColumnWriter column, final Vector array, final int defined) {
+            final int length = array.arrayLength(0);
+            if (length <= 0) {
+                column.writeNull(0, length < 0 ? 0 : defined - 2);
+                return Integer.BYTES;
+            }
+            for (int k = 0; k < length; k++) {
+                final int repetition = k == 0 ? 0 : 1;
+                if (array.type == CdbType.DOUBLE_ARRAY) {
+                    final double value = array.arrayDouble(0, k);
+                    if (Double.isNaN(value)) {
+                        column.writeNull(repetition, defined - 1);
+                    } else {
+                        column.write(value, repetition, defined);
+                    }
+                } else {
+                    final long value = array.arrayLong(0, k);
+                    if (value == Vector.NULL_LONG) {
+                        column.writeNull(repetition, defined - 1);
+                    } else {
+                        column.write(value, repetition, defined);
+                    }
+                }
+            }
+            return length * Long.BYTES + Integer.BYTES;
         }
 
         private boolean matches(final FileRows actual, final int c, final long row) {
@@ -799,13 +896,17 @@ public final class ParquetPartitionCodec implements ParquetFormat {
                     yield expected == null ? archived == null : archived != null && expected.equals(archived);
                 }
                 case UUID -> uuidHalves[0] == actual.uuidHigh(c) && uuidHalves[1] == actual.uuidLow(c);
+                case DOUBLE_ARRAY, LONG_ARRAY -> {
+                    final Vector archived = actual.array(c);
+                    yield values[c].isNull(0) ? archived.isNull(0)
+                            : !archived.isNull(0) && values[c].arrayEquals(0, archived, 0);
+                }
             };
         }
 
         private Binary binary(final int c, final long row) {
-            final Vector vector = utf8[c];
+            final Vector vector = values[c];
             if (vector != null) {
-                source.read(c, row, 1, vector, 0);
                 return vector.isNull(0) ? null : Binary.fromReusedByteArray(vector.utf8(0), vector.utf8Start(0),
                         vector.utf8Length(0));
             }
@@ -831,7 +932,8 @@ public final class ParquetPartitionCodec implements ParquetFormat {
                 case DOUBLE -> source.doubles(c, row, 1, doubles);
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> source.longs(c, row, 1, longs);
                 case UUID -> source.uuids(c, row, 1, uuidHalves);
-                case SYMBOL, VARCHAR, JSON -> {
+                case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> source.read(c, row, 1, values[c], 0);
+                case SYMBOL -> {
                 }
             }
         }

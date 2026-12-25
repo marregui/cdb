@@ -38,7 +38,7 @@ class MappingsTest {
     private static final String STORE = "/data/cdb";
     private static final int ROWS = 40;
     // the mappings of one version with every column read
-    private static final int WHOLE = 8;
+    private static final int WHOLE = 10;
 
     @TempDir
     Path dir;

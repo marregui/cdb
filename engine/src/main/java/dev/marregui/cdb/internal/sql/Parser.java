@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiFunction;
 import java.util.function.IntFunction;
 import java.util.function.IntUnaryOperator;
 
@@ -35,6 +36,9 @@ import dev.marregui.cdb.internal.store.schema.PartitionAction;
  *   <li>{@code x IN 'text'} without parentheses is the interval form: an {@link Ast.In} with that one value.</li>
  *   <li>A minus sign directly before a number is part of the literal ({@code -5} is {@code Literal(-5)}), unless a
  *   {@code ::} follows the number, which binds tighter.</li>
+ *   <li>{@code ARRAY[…]}, an element {@code a[i]} and a slice {@code a[low:high]} or {@code a[low:]} are calls of
+ *   {@link #ARRAY_LITERAL}, {@link #ARRAY_ELEMENT} and {@link #ARRAY_SLICE}. A subscript binds as {@code ::} does,
+ *   from left to right.</li>
  *   <li>A single-quoted from item, {@code FROM 'trades'}, is a table name.</li>
  *   <li>A from item's designated-timestamp clause, {@code (SELECT …) timestamp(ts)}, is kept for ASOF inputs.</li>
  * </ul>
@@ -47,11 +51,27 @@ import dev.marregui.cdb.internal.store.schema.PartitionAction;
  */
 public final class Parser {
 
+    /** The function of {@code a[i]}: the array and the index. Its space keeps a statement from calling it by name. */
+    public static final String ARRAY_ELEMENT = "array element";
+
+    /** The function of {@code ARRAY[…]}, whose arguments are the elements; as {@link #ARRAY_ELEMENT}. */
+    public static final String ARRAY_LITERAL = "array literal";
+
+    /** The function of {@code a[low:high]}: the array and one or two bounds; as {@link #ARRAY_ELEMENT}. */
+    public static final String ARRAY_SLICE = "array slice";
+
     /**
      * The name the parser gives {@code json_object(… ABSENT ON NULL)}; its spaces keep a statement from calling it by
      * that name.
      */
     public static final String JSON_OBJECT_ABSENT = "json_object absent on null";
+
+    /**
+     * How a wire's own array text reads, for a client that sends an array as a bare text: the function gives a text
+     * constant that meets an array of a type as the text a cast to that type reads, null where it is none. Unbound, a
+     * bare text is no array.
+     */
+    public static final ScopedValue<BiFunction<String, CdbType, String>> ARRAY_TEXT = ScopedValue.newInstance();
 
     /**
      * Wire parameters represented by SQL literals. The function gives the type of a parameter to bind as NULL,
@@ -62,6 +82,8 @@ public final class Parser {
     /** During Describe, the end of the substituted parameter at a token offset, or -1. */
     public static final ScopedValue<IntUnaryOperator> DESCRIBE_PARAMETER_END = ScopedValue.newInstance();
 
+    // what follows the element's type in the name of an array type
+    private static final String ARRAY = "[]";
     private static final Set<String> COMPARISONS = Set.of("=", "!=", "<>", "<", "<=", ">", ">=");
     private static final Set<String> JSON_COMPARISONS = Set.of("=", "===", "!=", "!==", "<>", "<", "<=", ">", ">=");
     private static final Set<String> JSON_TEST_SYMBOLS =
@@ -92,6 +114,11 @@ public final class Parser {
     private Parser(final String sql) {
         this.sql = sql;
         this.tokens = Lexer.tokenize(sql);
+    }
+
+    /** True when {@code word}, in any case of letters, is a keyword that names no column or table unquoted. */
+    static boolean isReserved(final String word) {
+        return RESERVED.contains(lower(word));
     }
 
     /**
@@ -1044,12 +1071,36 @@ public final class Parser {
     private Ast.Expr cast() {
         final int outer = depth;
         Ast.Expr expr = primary();
-        while (acceptSymbol("::")) {
+        while (isSymbol("::") || isSymbol("[")) {
             deeper();
-            expr = cast(expr, typeName(), expr.pos());
+            expr = acceptSymbol("::") ? cast(expr, typeName(), expr.pos()) : subscript(expr);
         }
         depth = outer;
         return expr;
+    }
+
+    private Ast.Expr subscript(final Ast.Expr array) {
+        expectSymbol("[");
+        final Ast.Expr first = expression();
+        if (acceptSymbol("]")) {
+            return call(ARRAY_ELEMENT, List.of(array, first), array.pos());
+        }
+        expectSymbol(":");
+        final List<Ast.Expr> args = isSymbol("]") ? List.of(array, first) : List.of(array, first, expression());
+        expectSymbol("]");
+        return call(ARRAY_SLICE, args, array.pos());
+    }
+
+    private Ast.Expr arrayLiteral() {
+        final int pos = next().start();
+        expectSymbol("[");
+        final List<Ast.Expr> elements = isSymbol("]") ? List.of() : expressions();
+        expectSymbol("]");
+        return call(ARRAY_LITERAL, elements, pos);
+    }
+
+    private static Ast.Call call(final String function, final List<Ast.Expr> args, final int pos) {
+        return new Ast.Call(function, args, false, false, null, pos);
     }
 
     private Ast.Expr primary() {
@@ -1111,6 +1162,9 @@ public final class Parser {
                 case "json_any", "json_all", "json_filter" -> jsonArrayCall(word);
                 default -> call();
             };
+        }
+        if (word.equals("array") && isSymbolAt(1, "[")) {
+            return arrayLiteral();
         }
         if (RESERVED.contains(word)) {
             throw unexpected("expression");
@@ -1585,6 +1639,10 @@ public final class Parser {
                 && (acceptWord("with") || acceptWord("without"))) {
             expectWord("time");
             expectWord("zone");
+        }
+        if (acceptSymbol("[")) {
+            expectSymbol("]");
+            return type + ARRAY;
         }
         return type;
     }

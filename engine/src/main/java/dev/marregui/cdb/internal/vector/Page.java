@@ -8,7 +8,8 @@ import dev.marregui.cdb.CdbType;
  * A batch of up to {@link #CAPACITY} rows, by column. A page {@link Cursor#next} returns belongs to the caller: the
  * cursor never writes it again, so a result can keep it without a copy. A page {@link Cursor#borrow} lends is the
  * cursor's own, {@link #clear}ed and refilled on the next call. An operator fills a page until it {@link #isFull}, by
- * its rows or by its text bytes, so any page of a cursor may hold fewer than {@link #CAPACITY} rows.
+ * its rows or by its text bytes, so any page of a cursor may hold fewer than {@link #CAPACITY} rows. Text here is what
+ * the values of no fixed size take: the elements of an array count as the bytes of a text do.
  */
 public final class Page {
 
@@ -226,7 +227,7 @@ public final class Page {
     private long copyBytes(final Page source, final int last, final int from, final int n) {
         long bytes = 0L;
         for (int c = 0; c < columns.length; c++) {
-            if (columns[c].type.isText()) {
+            if (columns[c].type.isText() || columns[c].type.isArray()) {
                 bytes += columns[c].copyBytes(source.columns[c], last, from, n);
             }
         }
@@ -238,7 +239,7 @@ public final class Page {
     private boolean fits(final Page source, final int n, final long room) {
         long left = room;
         for (int c = 0; c < columns.length && left > 0L; c++) {
-            if (columns[c].type.isText()) {
+            if (columns[c].type.isText() || columns[c].type.isArray()) {
                 left -= columns[c].mostCopyBytes(source.columns[c], n);
             }
         }
@@ -248,12 +249,12 @@ public final class Page {
     private static Vector[] texts(final Vector[] columns) {
         int count = 0;
         for (final Vector column : columns) {
-            count += column.type.isText() ? 1 : 0;
+            count += column.type.isText() || column.type.isArray() ? 1 : 0;
         }
         final Vector[] texts = new Vector[count];
         int i = 0;
         for (final Vector column : columns) {
-            if (column.type.isText()) {
+            if (column.type.isText() || column.type.isArray()) {
                 texts[i++] = column;
             }
         }

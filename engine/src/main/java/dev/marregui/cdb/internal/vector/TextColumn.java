@@ -8,48 +8,22 @@ import java.util.Arrays;
 
 /**
  * The text values of one {@link Vector}, SYMBOL or VARCHAR: UTF-8 bytes (an unpaired surrogate as the 3 bytes of its
- * code unit) appended to one growable array, each value a start and a length into it (NULL a length of -1), and for
- * SYMBOL a dictionary key per value. The first
- * {@link #setSymbol} binds the column's one {@link SymbolDictionary}; a value of another dictionary, or one set as
- * text, is held as bytes with {@link Vector#NO_KEY}. A rewritten value leaves its old bytes behind, let go when the
- * array is full and the live values are copied out. A copy within the column shares its source's bytes, and values
- * next to each other that share stay so through that copy and through one to another column.
+ * code unit) held as {@link VariableColumn} holds them, and for SYMBOL a dictionary key per value, with no bytes. The
+ * first {@link #setSymbol} binds the column's one {@link SymbolDictionary}; a value of another dictionary, or one set
+ * as text, is held as bytes with {@link Vector#NO_KEY}.
  * Order and hash are {@link String#compareTo}'s and {@link String#hashCode}'s: UTF-8 byte order is code point order,
  * which differs from UTF-16 order only between a char of U+E000 to U+FFFF and a supplementary char.
  */
-final class TextColumn {
+final class TextColumn extends VariableColumn {
 
-    private static final int MIN_BYTES = 64; // sizing hint for the first allocation
-    private static final int MAX_ARRAY_SIZE = Integer.MAX_VALUE - 8; // the largest array size every JVM allocates
-    private static final byte[] NO_BYTES = {};
-    // a smaller array is made without asking the query's memory: 1 MiB, what a query holds free of its budget
-    private static final long LONG_BYTES = QueryMemory.FREE_BYTES;
-    private static final int NULL_LENGTH = -1;
     // a text set at this length or over is compared with the one before it and shares its bytes when they are equal, so
     // a function of a document that json_each repeats writes its answer once. A page of shorter ones takes at most
     // 4 MiB.
     private static final int REPEAT_BYTES = 4096;
     private static final ValueLayout.OfInt INT_LE = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
 
-    // a page is allocated for its full capacity and often holds a few rows: the per-value arrays start small and grow
-    // to the capacity as values are written; an index past them reads NULL
-    private static final int FIRST_VALUES = 16;
-
-    private final int capacity;
-    // true when the operator that owns the column counts its bytes; else it is a page's, on its way through a thread
-    private final boolean kept;
-    private int[] keys; // null for VARCHAR
-    private int[] lengths;
-    private int[] starts;
-    private byte[] bytes = NO_BYTES;
     private SymbolDictionary dictionary;
-    // the bytes of the longest text written since the last clear
-    private int longest;
-    // the bytes the texts that repeat the one before them would take on their own, since the last clear
-    private long repeated;
-    // whether a value was copied within the column since the last clear: without one no two values share bytes
-    private boolean sharing;
-    private int used;
+    private int[] keys; // null for VARCHAR
 
     TextColumn(final int capacity, final boolean symbol) {
         this(capacity, symbol, false, false);
@@ -57,56 +31,32 @@ final class TextColumn {
 
     /** {@code full}: the per-value arrays sized for every value at once, for a column that is filled. */
     TextColumn(final int capacity, final boolean symbol, final boolean full, final boolean kept) {
-        this.capacity = capacity;
-        this.kept = kept;
-        final int first = full ? capacity : Math.min(capacity, FIRST_VALUES);
-        lengths = new int[first];
-        starts = new int[first];
-        Arrays.fill(lengths, NULL_LENGTH);
+        super(capacity, full, kept);
         if (symbol) {
-            keys = new int[first];
+            keys = new int[lengths.length];
             Arrays.fill(keys, Vector.NO_KEY);
         } else {
             keys = null;
         }
     }
 
-    int capacity() {
-        return capacity;
-    }
-
-    /** The heap the column's arrays take, their headers aside. */
-    long heapBytes() {
-        final int perValue = keys == null ? 2 : 3;
-        return bytes.length + (long) Integer.BYTES * perValue * lengths.length;
-    }
-
-    /** The heap of the first {@code n} values: their places in the arrays and every text byte written. */
-    long usedBytes(final int n) {
-        return used + (long) Integer.BYTES * (keys == null ? 2 : 3) * Math.min(n, lengths.length);
+    /** Empties the column for a refill: the bytes let go, the dictionary unbound, every value NULL, the arrays kept. */
+    @Override
+    void clear() {
+        super.clear();
+        dictionary = null;
+        if (keys != null) {
+            Arrays.fill(keys, Vector.NO_KEY);
+        }
     }
 
     /**
-     * The text bytes written, those of an overwritten value until a compaction. Values that a copy within the
-     * column made share count once; a text set that repeats the one before it counts each time, as a function of
-     * the page's rows may write a longer one for each.
-     */
-    long textBytes() {
-        return used + repeated;
-    }
-
-    /** No value set as text since the last {@link #clear} takes more bytes; a dictionary's value does not count. */
-    int longestText() {
-        return longest;
-    }
-
-    /**
-     * What {@link #copy} of {@code n} values of {@code source}, another column, adds to {@link #textBytes}, when value
-     * {@code last} of {@code source} was copied just before them; {@code last} is negative when none was.
+     * What {@link #copy} of {@code n} values of {@code source}, another column, adds to {@link #writtenBytes}, when
+     * value {@code last} of {@code source} was copied just before them; {@code last} is negative when none was.
      */
     long copyBytes(final TextColumn source, final int last, final int from, final int n) {
         final boolean keeps = keys != null && (dictionary == null || dictionary == source.dictionary);
-        if (keeps && source.used == 0) {
+        if (keeps && source.writtenBytes() == 0L) {
             return 0L;
         }
         long total = 0L;
@@ -114,8 +64,7 @@ final class TextColumn {
         for (int i = from, end = Math.min(from + n, source.lengths.length); i < end; i++) {
             final int key = source.keyAt(i);
             if (key == Vector.NO_KEY) {
-                total += before >= 0 && source.repeated == 0L && source.shares(before, i)
-                        ? 0 : Math.max(0, source.lengths[i]);
+                total += copyBytes(source, before, i);
             } else if (!keeps) {
                 total += utf8Length(source.dictionary.valueOf(key));
             }
@@ -125,12 +74,12 @@ final class TextColumn {
     }
 
     /**
-     * No copy of {@code n} values of {@code source}, another column, adds more to {@link #textBytes}: known without a
-     * look at them. {@link Long#MAX_VALUE} when they may be keys of a dictionary this column does not take.
+     * No copy of {@code n} values of {@code source}, another column, adds more to {@link #writtenBytes}: known without
+     * a look at them. {@link Long#MAX_VALUE} when they may be keys of a dictionary this column does not take.
      */
     long mostCopyBytes(final TextColumn source, final int n) {
         return source.dictionary == null || keys != null && (dictionary == null || dictionary == source.dictionary)
-                ? (long) n * source.longest : Long.MAX_VALUE;
+                ? (long) n * source.longestValue() : Long.MAX_VALUE;
     }
 
     /** The most bytes a copy of value {@code i} adds to another column: a dictionary's value counts, copied or not. */
@@ -143,106 +92,69 @@ final class TextColumn {
         return key == Vector.NO_KEY ? lengths[i] : 3L * dictionary.valueOf(key).length();
     }
 
-    /** Copies value {@code from} of {@code source}, which may be this column, to index {@code to}. */
-    void copy(final TextColumn source, final int from, final int to) {
-        if (source == this) {
-            ensure(Math.max(from, to));
-            sharing = true;
-            starts[to] = starts[from];
-            lengths[to] = lengths[from];
+    @Override
+    void copy(final VariableColumn source, final int from, final int to) {
+        final TextColumn texts = (TextColumn) source;
+        final int key = texts.keyAt(from);
+        if (texts == this) {
+            super.copy(texts, from, to);
             if (keys != null) {
-                keys[to] = keys[from];
+                keys[to] = key;
             }
-            return;
-        }
-        if (source.isNull(from)) {
-            setNull(to);
-            return;
-        }
-        final int length = source.lengths[from];
-        final int key = source.keyAt(from);
-        if (key != Vector.NO_KEY) {
-            setSymbol(to, source.dictionary, key);
-            return;
-        }
-        setNull(to);
-        final int at = reserve(length);
-        System.arraycopy(source.bytes, source.starts[from], bytes, at, length);
-        starts[to] = at;
-        lengths[to] = length;
-    }
-
-    /**
-     * Copies {@code n} values of {@code source} from {@code from} to {@code to}; ranges in one column may overlap.
-     * {@code last} is the value of {@code source}, another column, that {@code to - 1} is a copy of, whose bytes the
-     * first value shares here if it does there; negative when there is none.
-     */
-    void copy(final TextColumn source, final int last, final int from, final int to, final int n) {
-        if (n <= 0) {
-            // System.arraycopy checks the positions even for no values, and the per-value arrays grow only on write
-            return;
-        }
-        if (source == this) {
-            ensure(Math.max(from, to) + n - 1);
-            sharing = true;
-            System.arraycopy(starts, from, starts, to, n);
-            System.arraycopy(lengths, from, lengths, to, n);
-            if (keys != null) {
-                System.arraycopy(keys, from, keys, to, n);
-            }
-            return;
-        }
-        if (!source.sharing) {
-            for (int k = 0; k < n; k++) {
-                copy(source, from + k, to + k);
-            }
-            return;
-        }
-        if (last < 0 || !source.shares(last, from)) {
-            copy(source, from, to);
+        } else if (key != Vector.NO_KEY) {
+            setSymbol(to, texts.dictionary, key);
         } else {
-            repeat(source, to);
-        }
-        for (int k = 1; k < n; k++) {
-            if (source.shares(from + k - 1, from + k)) {
-                repeat(source, to + k);
-            } else {
-                copy(source, from + k, to + k);
-            }
+            super.copy(texts, from, to);
         }
     }
 
-    // sets value i, a copy of one of source's that shares the bytes of the one before it, to value i - 1
-    private void repeat(final TextColumn source, final int i) {
-        copy(this, i - 1, i);
-        repeated += source.repeated == 0L ? 0 : lengths[i];
+    @Override
+    void copyWithin(final int from, final int to, final int n) {
+        super.copyWithin(from, to, n);
+        if (keys != null) {
+            System.arraycopy(keys, from, keys, to, n);
+        }
     }
 
-    /** Exchanges values {@code i} and {@code j}; their bytes stay where they are. */
+    @Override
+    void ensure(final int i) {
+        super.ensure(i);
+        if (keys != null && keys.length < lengths.length) {
+            final int had = keys.length;
+            keys = Arrays.copyOf(keys, lengths.length);
+            Arrays.fill(keys, had, keys.length, Vector.NO_KEY);
+        }
+    }
+
+    @Override
+    int intsPerValue() {
+        return keys == null ? 2 : 3;
+    }
+
+    /** Overwrites values {@code 0} to {@code n - 1} with a SYMBOL key past any dictionary, or a VARCHAR of no bytes. */
+    @Override
+    void poison(final int n) {
+        super.poison(n);
+        if (keys != null) {
+            Arrays.fill(keys, 0, n, Integer.MAX_VALUE);
+        }
+    }
+
+    @Override
+    void setNull(final int i) {
+        super.setNull(i);
+        if (keys != null) {
+            keys[i] = Vector.NO_KEY;
+        }
+    }
+
+    @Override
     void swap(final int i, final int j) {
-        ensure(Math.max(i, j));
-        final int start = starts[i];
-        starts[i] = starts[j];
-        starts[j] = start;
-        final int length = lengths[i];
-        lengths[i] = lengths[j];
-        lengths[j] = length;
+        super.swap(i, j);
         if (keys != null) {
             final int key = keys[i];
             keys[i] = keys[j];
             keys[j] = key;
-        }
-    }
-
-    boolean isNull(final int i) {
-        return i >= lengths.length || lengths[i] == NULL_LENGTH;
-    }
-
-    void setNull(final int i) {
-        ensure(i);
-        lengths[i] = NULL_LENGTH;
-        if (keys != null) {
-            keys[i] = Vector.NO_KEY;
         }
     }
 
@@ -277,15 +189,6 @@ final class TextColumn {
         }
         final int at = reserve(length);
         encode(value, bytes, at);
-        starts[i] = at;
-        lengths[i] = length;
-    }
-
-    /** Sets value {@code i} to a copy of the {@code length} UTF-8 bytes of {@code data} at {@code start}. */
-    void setText(final int i, final MemorySegment data, final long start, final int length) {
-        setNull(i);
-        final int at = reserve(length);
-        MemorySegment.copy(data, ValueLayout.JAVA_BYTE, start, bytes, at, length);
         starts[i] = at;
         lengths[i] = length;
     }
@@ -325,42 +228,6 @@ final class TextColumn {
         }
     }
 
-    /** Empties the column for a refill: the bytes let go, the dictionary unbound, every value NULL, the arrays kept. */
-    void clear() {
-        used = 0;
-        longest = 0;
-        repeated = 0L;
-        sharing = false;
-        dictionary = null;
-        Arrays.fill(lengths, NULL_LENGTH);
-        if (keys != null) {
-            Arrays.fill(keys, Vector.NO_KEY);
-        }
-    }
-
-    /** Room for {@code more} text bytes at once, so that setting them grows no array. */
-    void makeRoom(final int more) {
-        if (more > bytes.length - used) {
-            final int before = longest;
-            used = reserve(more);
-            longest = before;
-        }
-    }
-
-    /** Overwrites values {@code 0} to {@code n - 1} with a SYMBOL key past any dictionary, or a VARCHAR of no bytes. */
-    void poison(final int n) {
-        if (n > 0) {
-            ensure(n - 1);
-        }
-        for (int i = 0; i < n; i++) {
-            if (keys != null) {
-                keys[i] = Integer.MAX_VALUE;
-            }
-            starts[i] = 0;
-            lengths[i] = 0;
-        }
-    }
-
     /** The dictionary of {@link #symbolKey}'s keys, null until the first keyed {@link #setSymbol}. */
     SymbolDictionary symbolDictionary() {
         return dictionary;
@@ -394,11 +261,7 @@ final class TextColumn {
             repeated += length;
             return;
         }
-        final int at = reserve(length);
-        // data may be this column's own array: a compaction in reserve fills a new array and leaves data as it was
-        System.arraycopy(data, start, bytes, at, length);
-        starts[i] = at;
-        lengths[i] = length;
+        setBytes(i, data, start, length);
     }
 
     /** Value {@code i} as a String, null when NULL; decodes, so call it at output. */
@@ -712,97 +575,5 @@ final class TextColumn {
 
     private int keyAt(final int i) {
         return keys == null || i >= keys.length ? Vector.NO_KEY : keys[i];
-    }
-
-    // true when value i is text held in the very bytes of value before, which is below i
-    private boolean shares(final int before, final int i) {
-        return i < lengths.length && lengths[i] > 0 && lengths[i] == lengths[before] && starts[i] == starts[before];
-    }
-
-    // room in the per-value arrays for index i, which is below the capacity; new slots are NULL
-    private void ensure(final int i) {
-        final int had = lengths.length;
-        if (i < had) {
-            return;
-        }
-        if (i >= capacity) {
-            throw new ArrayIndexOutOfBoundsException("text index past the capacity [index=" + i + ", capacity="
-                    + capacity + ']');
-        }
-        final int size = (int) Math.min(capacity, Math.max(i + 1L, 2L * had));
-        lengths = Arrays.copyOf(lengths, size);
-        Arrays.fill(lengths, had, size, NULL_LENGTH);
-        starts = Arrays.copyOf(starts, size);
-        if (keys != null) {
-            keys = Arrays.copyOf(keys, size);
-            Arrays.fill(keys, had, size, Vector.NO_KEY);
-        }
-    }
-
-    /** Room for {@code needed} more bytes at the returned offset; a full array gives way to one of the live values. */
-    private int reserve(final int needed) {
-        if (needed < 0) {
-            throw new IllegalArgumentException("text length is negative [length=" + needed + "]");
-        }
-        if (needed > bytes.length - used) {
-            long live = 0;
-            for (int s = 0; s < lengths.length; s++) {
-                if (lengths[s] > 0 && !(s > 0 && shares(s - 1, s))) {
-                    live += lengths[s];
-                }
-            }
-            final long target = live + needed;
-            if (target > MAX_ARRAY_SIZE) {
-                throw new IllegalStateException(
-                    "text column is full [needed=" + needed + ", live=" + live + ", max=" + MAX_ARRAY_SIZE + "]");
-            }
-            // the first array holds what is asked, at least MIN_BYTES: a page of a few rows keeps a small one
-            long doubled = Math.max((long) bytes.length << 1, MIN_BYTES);
-            if (!kept && bytes.length <= Page.TEXT_BYTES) {
-                // a page takes no row past TEXT_BYTES: the array that reaches it has room for one more text like this
-                // one, as twice the bytes would stay spare in every page read ahead
-                doubled = Math.min(doubled, (long) Page.TEXT_BYTES + needed);
-            }
-            final long size = target <= bytes.length >> 1 ? bytes.length : Math.max(doubled, target);
-            // one long text repeated in every row outgrows the heap within a page, before any operator measures it. A
-            // column of one value is a cell the store reads row after row, not a page's. A kept column counts the
-            // whole array; a page passed on asks for its values alone, as its spare half is let go with it
-            if (size > LONG_BYTES && capacity > 1) {
-                if (kept) {
-                    QueryMemory.current().require(size);
-                } else {
-                    QueryMemory.current().requirePassing(target);
-                }
-            }
-            compact((int) Math.min(size, MAX_ARRAY_SIZE));
-        }
-        final int at = used;
-        used += needed;
-        longest = Math.max(longest, needed);
-        return at;
-    }
-
-    /** Moves the live values' bytes to the start of a new array of {@code size} bytes. */
-    private void compact(final int size) {
-        final byte[] next = new byte[size];
-        int at = 0;
-        // where the value before was, and its length
-        int start = 0;
-        int before = NULL_LENGTH;
-        for (int s = 0; s < lengths.length; s++) {
-            final int length = lengths[s];
-            if (length > 0) {
-                // a key's length is 0; a value that shared the bytes of the one before it still does
-                if (length != before || starts[s] != start) {
-                    System.arraycopy(bytes, starts[s], next, at, length);
-                    at += length;
-                }
-                start = starts[s];
-                starts[s] = at - length;
-            }
-            before = length;
-        }
-        bytes = next;
-        used = at;
     }
 }

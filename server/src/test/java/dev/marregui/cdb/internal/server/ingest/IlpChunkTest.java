@@ -24,8 +24,8 @@ class IlpChunkTest {
     private static final String[] TAGS = {",k=h1", ",k=x\\ y", ",host=é", ",a\\=b=c"};
     private static final String[] VALUES = {"1i", "-7i", "2.5", "1.7976931348623157e308", "0.30000000000000004",
             "12345678901234567", "t", "FALSE", "\"s\"", "\"a\nb\"", "\"q\\\"x\"", "\"back\\\\\"", "\"é\r\n\"", "5t",
-            "\"日\\\n本\""};
-    private static final byte[] NOISE = ascii("\"\\ ,=\r\nx");
+            "\"日\\\n本\"", "[1.5,null,-2e3]", "[1i,-20i,null]", "[]", "[null]"};
+    private static final byte[] NOISE = ascii("\"\\ ,=\r\nx[]");
 
     /// Every buffer size from 1 byte to the body's length, over a body of every case a cut can split: each parses
     /// as the body in one array.
@@ -35,6 +35,7 @@ class IlpChunkTest {
                 + "\n"
                 + "日本,k=é b=t,q=\"\\\"\\\\\" 1700000000000001\n"
                 + "cpu v=12345678901234567,w=0.30000000000000004 1700000000000002\r\n"
+                + "m a=[1.5,null,12345678901234567],c=[-1i,20i],e=[] 1700000000000003\n"
                 + "m f=\"tail\"").getBytes(StandardCharsets.UTF_8);
         for (int size = 1; size <= body.length; size++) {
             assertThat(chunked(body, size, 0, new SplittableRandom(size))).as("size %d", size)

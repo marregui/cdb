@@ -2,6 +2,7 @@ package dev.marregui.cdb.internal.agg;
 
 import java.util.Arrays;
 
+import dev.marregui.cdb.internal.expr.Folds;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /** {@code min} or {@code max} of DOUBLE; NaN skipped. */
@@ -31,10 +32,7 @@ final class DoubleMinMaxAccumulator implements Accumulator {
     public void addRange(final int group, final Vector value, final int from, final int to) {
         double current = best[group];
         for (int i = from; i < to; i++) {
-            final double v = value.getDouble(i);
-            if (!Double.isNaN(v) && (Double.isNaN(current) || (max ? v > current : v < current))) {
-                current = v;
-            }
+            current = Folds.best(current, value.getDouble(i), max);
         }
         best[group] = current;
     }
@@ -71,11 +69,6 @@ final class DoubleMinMaxAccumulator implements Accumulator {
     }
 
     private void accept(final int group, final double v) {
-        if (!Double.isNaN(v)) {
-            final double current = best[group];
-            if (Double.isNaN(current) || (max ? v > current : v < current)) {
-                best[group] = v;
-            }
-        }
+        best[group] = Folds.best(best[group], v, max);
     }
 }

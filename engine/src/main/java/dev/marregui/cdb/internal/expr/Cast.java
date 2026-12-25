@@ -19,7 +19,8 @@ import dev.marregui.cdb.internal.vector.Vector;
  * range; text is read as {@link TextValues} says; numbers to BOOLEAN are true when nonzero and not NULL; text to UUID
  * reads {@link Uuids#isText} and anything else is NULL, and a UUID converts to nothing but text
  * ({@link Signatures#castable}). Unlike QuestDB, which prints a NULL LONG or a NaN as {@code null} or {@code NaN},
- * NULL stays NULL.
+ * NULL stays NULL. An array converts element by element; its text is {@code [1.0,null,2.0]}, and a text that is none is
+ * NULL ({@link ArrayFns#read}).
  */
 public final class Cast {
 
@@ -162,6 +163,21 @@ public final class Cast {
                         setUuid(out, i, text != null && Uuids.isText(text) ? text : null);
                     }
                 }
+                case DOUBLE_ARRAY, LONG_ARRAY -> {
+                    out.clear();
+                    if (from.isArray()) {
+                        ArrayFns.convert(in, out, n);
+                        break;
+                    }
+                    for (int i = 0; i < n; i++) {
+                        final String text = in.textAt(i);
+                        if (text == null) {
+                            out.setNull(i);
+                        } else {
+                            ArrayFns.read(text, out, i, from == CdbType.JSON);
+                        }
+                    }
+                }
             }
             return out;
         };
@@ -186,9 +202,9 @@ public final class Cast {
     }
 
     /**
-     * The type two operands meet in: equal types keep theirs, two texts meet in VARCHAR, text meets any other type in
-     * that type (a text compared with a TIMESTAMP is read as a TIMESTAMP), then DOUBLE wins over TIMESTAMP, and
-     * TIMESTAMP over LONG and BOOLEAN.
+     * The type two operands meet in: equal types keep theirs, two texts meet in VARCHAR, two arrays in DOUBLE_ARRAY,
+     * text meets any other type in that type (a text compared with a TIMESTAMP is read as a TIMESTAMP), then DOUBLE
+     * wins over TIMESTAMP, and TIMESTAMP over LONG and BOOLEAN.
      */
     static CdbType common(final CdbType a, final CdbType b) {
         if (a == b) {
@@ -202,6 +218,9 @@ public final class Cast {
         }
         if (b.isText()) {
             return a;
+        }
+        if (a.isArray() && b.isArray()) {
+            return CdbType.DOUBLE_ARRAY;
         }
         if (a == CdbType.DOUBLE || b == CdbType.DOUBLE) {
             return CdbType.DOUBLE;
@@ -236,12 +255,13 @@ public final class Cast {
                 yield TextValues.toLong(text, timestamp ? CdbType.TIMESTAMP : CdbType.LONG);
             }
             case UUID -> throw uuidRead(CdbType.LONG);
+            case DOUBLE_ARRAY, LONG_ARRAY -> throw Vector.arrayRefused("convert", in.type, -1);
         };
     }
 
     static double asDouble(final Vector in, final int i) {
         return switch (in.type) {
-            case LONG, TIMESTAMP, TIMESTAMP_NS -> in.getLong(i) == Vector.NULL_LONG ? Double.NaN : in.getLong(i);
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> longToDouble(in.getLong(i));
             case DOUBLE -> in.getDouble(i);
             case BOOLEAN -> in.getBoolean(i) ? 1 : 0;
             case SYMBOL, VARCHAR, JSON -> {
@@ -249,6 +269,7 @@ public final class Cast {
                 yield text == null ? Double.NaN : TextValues.toDouble(text);
             }
             case UUID -> throw uuidRead(CdbType.DOUBLE);
+            case DOUBLE_ARRAY, LONG_ARRAY -> throw Vector.arrayRefused("convert", in.type, -1);
         };
     }
 
@@ -262,10 +283,11 @@ public final class Cast {
                 yield text != null && TextValues.toBoolean(text);
             }
             case UUID -> throw uuidRead(CdbType.BOOLEAN);
+            case DOUBLE_ARRAY, LONG_ARRAY -> throw Vector.arrayRefused("convert", in.type, -1);
         };
     }
 
-    /** Value {@code i} as text, NULL as null; {@code sink} is scratch space for timestamps. */
+    /** Value {@code i} as text, NULL as null; {@code sink} is scratch space for timestamps and arrays. */
     static String asText(final Vector in, final int i, final StringBuilder sink) {
         return switch (in.type) {
             case LONG -> in.getLong(i) == Vector.NULL_LONG ? null : Long.toString(in.getLong(i));
@@ -281,6 +303,14 @@ public final class Cast {
             case BOOLEAN -> in.getBoolean(i) ? "true" : "false";
             case SYMBOL, VARCHAR, JSON -> in.textAt(i);
             case UUID -> in.isNull(i) ? null : Uuids.text(in.uuidHigh(i), in.uuidLow(i));
+            case DOUBLE_ARRAY, LONG_ARRAY -> {
+                if (in.isNull(i)) {
+                    yield null;
+                }
+                sink.setLength(0);
+                ArrayFns.append(sink, in, i, false);
+                yield sink.toString();
+            }
         };
     }
 
@@ -313,6 +343,11 @@ public final class Cast {
                     Uuids.append(sink, in.uuidHigh(i), in.uuidLow(i));
                 }
             }
+            case DOUBLE_ARRAY, LONG_ARRAY -> {
+                if (!in.isNull(i)) {
+                    ArrayFns.append(sink, in, i, false);
+                }
+            }
         }
     }
 
@@ -338,10 +373,15 @@ public final class Cast {
         return (long) value;
     }
 
+    /** The nearest DOUBLE, NaN for NULL. */
+    static double longToDouble(final long value) {
+        return value == Vector.NULL_LONG ? Double.NaN : value;
+    }
+
     /**
      * Writes {@code text} to value {@code i} of {@code out} as {@code CAST} converts it to that vector's type; false,
-     * with nothing written, where {@code CAST} gives NULL for a text that is none, and for a BOOLEAN other than
-     * {@code true} and {@code false}, which {@code CAST} reads as false. JSON text is not checked.
+     * with nothing written, or NULL for an array, where {@code CAST} gives NULL for a text that is none, and for a
+     * BOOLEAN other than {@code true} and {@code false}, which {@code CAST} reads as false. JSON text is not checked.
      */
     public static boolean read(final String text, final Vector out, final int i) {
         switch (out.type) {
@@ -374,6 +414,9 @@ public final class Cast {
                 out.setUuid(i, value.getMostSignificantBits(), value.getLeastSignificantBits());
             }
             case SYMBOL, VARCHAR, JSON -> out.setText(i, text);
+            case DOUBLE_ARRAY, LONG_ARRAY -> {
+                return ArrayFns.read(text, out, i, false);
+            }
         }
         return true;
     }
