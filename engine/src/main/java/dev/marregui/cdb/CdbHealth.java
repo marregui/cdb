@@ -19,6 +19,8 @@ package dev.marregui.cdb;
  * @param acceptsRows       false when a commit that adds rows would be refused for want of space, however small
  * @param diskRefusals      commits refused since the store opened because the disk was nearly full
  * @param limitRefusals     commits refused since the store opened by the storage limit
+ * @param mappedFiles       the partition files mapped into memory now
+ * @param mappedFilesLimit  the count past which the store releases the ones no read is using
  */
 public record CdbHealth(
         int tables,
@@ -32,7 +34,9 @@ public record CdbHealth(
         long storageLimitBytes,
         boolean acceptsRows,
         long diskRefusals,
-        long limitRefusals
+        long limitRefusals,
+        long mappedFiles,
+        long mappedFilesLimit
 ) {
 
     /** True when some writes are refused until an operator acts: a table is suspended, or there is no space. */
