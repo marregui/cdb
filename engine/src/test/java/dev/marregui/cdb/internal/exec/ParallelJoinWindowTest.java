@@ -14,6 +14,7 @@ import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.internal.exec.pool.QueryContext;
 import dev.marregui.cdb.internal.exec.pool.QueryPool;
 import dev.marregui.cdb.internal.plan.Plan;
@@ -396,6 +397,7 @@ class ParallelJoinWindowTest {
                 case DOUBLE -> Double.doubleToRawLongBits(v.getDouble(r));
                 case BOOLEAN -> v.getBoolean(r);
                 case SYMBOL, VARCHAR, JSON -> String.valueOf(v.textAt(r));
+                case UUID -> UuidSamples.at(v, r);
             });
         }
         return row;

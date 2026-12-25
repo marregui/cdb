@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -18,6 +19,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.files.TableFiles;
 import dev.marregui.cdb.internal.store.partition.Retention;
@@ -28,7 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /// A process killed at any step of a commit or a checkpoint reopens at the last durable transaction: before the
 /// commit's record is in the log, the previous transaction; once the record is forced, the commit. The reopened store
-/// reads it exactly, and keeps only the folders its `_txn` names.
+/// reads it exactly, UUIDs included, and keeps only the folders its `_txn` names.
 class StoreCrashTest {
 
     private static final List<String> ROWS = List.of(
@@ -105,7 +107,11 @@ class StoreCrashTest {
 
         try (final Store store = Store.open(root); final TableReader r = store.reader("m")) {
             assertThat(((DefaultReader) r).txn()).isEqualTo(kill.txn);
-            assertThat(rows(r)).containsExactlyElementsOf(expected.subList(0, (int) (2L * kill.txn)));
+            final List<String> stored = new ArrayList<>();
+            for (int i = 0; i < 2 * (int) kill.txn; i++) {
+                stored.add(expected.get(i) + '|' + UuidSamples.stored(StoreCrashChild.UUIDS.get(i)));
+            }
+            assertThat(rows(r)).containsExactlyElementsOf(stored);
         }
         final TableFiles.Txn txn = TableFiles.decodeTxn(
                 StoreFiles.readText(table.resolve(TableFiles.TXN)), table.toString());

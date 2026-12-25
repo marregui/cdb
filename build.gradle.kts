@@ -91,6 +91,11 @@ allprojects {
         // ParallelEquivalenceTest: CDB_PARALLEL_SEED0/1 replay a printed seed pair, CDB_PARALLEL_QUERIES runs more queries
         System.getenv("CDB_PARALLEL_SEED0")?.let { systemProperty("cdb.parallel.seed0", it) }
         System.getenv("CDB_PARALLEL_SEED1")?.let { systemProperty("cdb.parallel.seed1", it) }
+        // SqlDifferentialTest, SqlTimeLoopsTest: CDB_SQL_SEED0/1 replay a printed seed pair
+        System.getenv("CDB_SQL_SEED0")?.let { systemProperty("cdb.sql.seed0", it) }
+        System.getenv("CDB_SQL_SEED1")?.let { systemProperty("cdb.sql.seed1", it) }
+        // SqlDifferentialTest alone: CDB_SQL_STATEMENTS runs more statements
+        System.getenv("CDB_SQL_STATEMENTS")?.let { systemProperty("cdb.sql.statements", it) }
         // BackupRunnerTest: CDB_BACKUP_SEED0/1 replay a printed seed pair
         System.getenv("CDB_BACKUP_SEED0")?.let { systemProperty("cdb.backup.seed0", it) }
         System.getenv("CDB_BACKUP_SEED1")?.let { systemProperty("cdb.backup.seed1", it) }
@@ -125,6 +130,7 @@ tasks.shadowJar {
     // Keep the archive libraries and logging provider private to CDB when the jar is embedded.
     relocate("org.apache.parquet", "dev.marregui.cdb.internal.shaded.parquet")
     relocate("org.apache.hadoop", "dev.marregui.cdb.internal.shaded.hadoop")
+    relocate("io.airlift.compress", "dev.marregui.cdb.internal.shaded.aircompressor")
     relocate("org.slf4j", "dev.marregui.cdb.internal.shaded.slf4j")
     // Archive dependencies must not replace the embedding application's JVM-wide providers.
     exclude("META-INF/services/javax.xml.stream.*", "META-INF/services/sun.net.spi.*")

@@ -167,7 +167,7 @@ ts                    city    temp
 | a `BOOLEAN` column alone | true where the column is true | `WHERE NOT sunny`: 6 rows |
 | `IN (a, b, …)` | equal to one of a list | `city IN ('Lima', 'Oslo')`: 7 rows |
 | `BETWEEN a AND b` | from a to b, both included | `temp BETWEEN 18 AND 19.5`: 4 rows |
-| `LIKE` | text pattern: `%` any run, `_` one character, `\` escapes | `note LIKE 'dr%'`: the two drizzles |
+| `LIKE` | text pattern: `%` any run, `_` one character, `\` escapes; an empty pattern matches nothing | `note LIKE 'dr%'`: the two drizzles |
 | `ILIKE` | `LIKE` that ignores upper and lower case | `note ILIKE 'CLEAR'`: 3 rows |
 | `IS NULL`, `IS NOT NULL` | the value is missing, or present | `temp IS NULL`: the Oslo fault |
 
@@ -680,7 +680,7 @@ CREATE TABLE weather (
 ) TIMESTAMP(ts) PARTITION BY DAY;
 ```
 
-A column is a name and a type. cdb has eight types:
+A column is a name and a type. cdb has nine types:
 
 | Type | Holds | Write a value as |
 |---|---|---|
@@ -692,9 +692,10 @@ A column is a name and a type. cdb has eight types:
 | `SYMBOL` | a text that repeats: a city, a status | `'Oslo'` |
 | `VARCHAR` | any text | `'It''s fine'` |
 | `JSON` | one JSON text: an object, an array, a string, a number, `true`, `false` or `null` | `'{"status":"ok","busy":true}'` |
+| `UUID` | a 128-bit identifier | `'0193a1c2-7b1e-7c44-9f10-3d5e8a6b2c01'` |
 
 Choose `SYMBOL` for a column with few different values and `VARCHAR` for free text. cdb stores each symbol's text
-once; [cdb §5.2](cdb.md#52-column-types) shows how each type is stored. Other type names map onto these eight
+once; [cdb §5.2](cdb.md#52-column-types) shows how each type is stored. Other type names map onto these nine
 ([section 14.4](#144-types-and-casts)).
 
 #### JSON columns with a schema
@@ -703,6 +704,43 @@ Declare a schema with `payload JSON SCHEMA ({…})`. A timestamp column can be m
 `ts TIMESTAMP DESIGNATED PARTITION BY DAY` or `ts TIMESTAMP_NS DESIGNATED PARTITION BY DAY`.
 Follow the [JSON guide](json.md#1-create-a-column-and-write-a-document)
 to create and write a table.
+
+#### UUID columns
+
+A `UUID` takes 16 bytes a row, where the same value as text takes 36 bytes and an offset. It is written as text of
+the form `8-4-4-4-12`, in upper or lower case, and answered in lower case.
+
+```sql
+CREATE TABLE requests (ts TIMESTAMP, id UUID, status LONG) TIMESTAMP(ts) PARTITION BY DAY;
+INSERT INTO requests VALUES ('2026-06-01T06:00:00Z', '0193A1C2-7B1E-7C44-9F10-3D5E8A6B2C01', 200);
+SELECT id, status FROM requests WHERE id = '0193a1c2-7b1e-7c44-9f10-3d5e8a6b2c01';
+```
+
+```text
+id                                    status
+0193a1c2-7b1e-7c44-9f10-3d5e8a6b2c01  200
+```
+
+| Question | Answer |
+|---|---|
+| Text beside a `UUID` | a text compared with a `UUID`, or written to a `UUID` column, is read as a `UUID`; in `coalesce`, `CASE` and the default of `lag` and `lead`, cast it: `'…'::UUID`. `NULL` needs no cast |
+| Text that is no `UUID` | an `INSERT`, an `UPDATE` or a comparison fails and names the text; a cast gives `NULL`, as `'abc'::LONG` does |
+| `NULL` | cdb reserves `80000000-0000-0000-8000-000000000000` for it, as QuestDB does. That value reads back as `NULL`. The nil UUID (all `0`) and the max UUID (all `f`) are ordinary values |
+| Order | the order of the text, for `<`, `BETWEEN`, `ORDER BY`, `min` and `max`; `NULL` comes first |
+| Works as | a key of `GROUP BY`, `DISTINCT`, a join, `ASOF JOIN`, `LATEST ON`, `PARTITION BY` in a window, a set operator and `DEDUP UPSERT KEYS`; an argument of `count`, `min`, `max`, `first`, `last`, `lag`, `lead`, `first_value` and `last_value` |
+| Refused | arithmetic, `LIKE`, `sum`, `avg`, a cast to or from a type other than text, and a `UUID` as the designated timestamp |
+| `rnd_uuid4()` | a random `UUID` of version 4, a new one each row. It is practice data, not a secret: the generator can be predicted |
+
+`SAMPLE BY` fills a `UUID` with `PREV` or `NULL`. `LINEAR` or a constant leaves it `NULL`.
+
+QuestDB differs in four ways. The last two are as read from its source.
+
+| | QuestDB | cdb |
+|---|---|---|
+| A `UUID` written into a `VARCHAR` column | converts it | wants `id::VARCHAR` |
+| `to_uuid(lo, hi)` | has it | does not |
+| Text beside a `UUID` in `CASE` and `coalesce` | reads it as a `UUID` | wants `'…'::UUID` |
+| A comparison with text that is no `UUID` | answers "not equal" | fails the statement and names the text |
 
 The clauses after the columns:
 
@@ -781,6 +819,7 @@ for `DETACH`, attached or detached in column files for `DETACH … TO PARQUET`, 
 and `DROP DETACHED`. A partition that does not exist is skipped the same way, and the statement does not fail.
 `TO PARQUET` follows `DETACH` only. What a detached partition means for writes, backups, open queries, TTL, row changes and
 column changes is in [cdb §7.2](cdb.md#72-remove-data-yourself).
+To query an archived file without attaching it, use [`read_parquet`](#134-read-files-read_parquet-and-read_csv).
 
 cdb has no `CREATE TABLE … AS SELECT`. Create the table, then fill it with `INSERT INTO … SELECT`.
 
@@ -889,6 +928,7 @@ weather     ts                   DAY
 | `storage()` | the rows of `SHOW STORAGE` |
 | `long_sequence(n)` | the numbers 1 to `n` in a column `x` |
 | `json_each(doc)`, `json_each(doc COLUMNS(name TYPE, …))` | one row per element or member of a JSON value, its members as typed columns with `COLUMNS`, its argument a column of a table to the left, or of the row around a [subquery over one row's array](json.md#24-compute-over-the-array-of-each-row) ([JSON guide](json.md#23-turn-arrays-into-rows-and-rows-into-arrays)) |
+| `read_parquet('path')`, `read_csv('path')`, `read_csv('path', 'name TYPE, …')` | the rows of files in the server's files folder ([section 13.4](#134-read-files-read_parquet-and-read_csv)) |
 
 The WAL listings include tables whose recovery failed at startup. These rows have `suspended` set and report the
 cause in `errorMessage` or `last_error`, with NULL for unavailable runtime statistics.
@@ -896,7 +936,8 @@ cause in `errorMessage` or `last_error`, with NULL for unavailable runtime stati
 A PostgreSQL client learns a schema from `information_schema.columns`, and cdb answers it: one row per column of
 every table, with `table_catalog` (`cdb`), `table_schema` (`public`), `table_name`, `column_name`, `ordinal_position`
 (from 1), `column_default` (NULL), `is_nullable` (`YES`) and `data_type`, PostgreSQL's name for the type the wire sends
-the column as (`bigint`, `double precision`, `boolean`, `timestamp without time zone`, `character varying`, `json`).
+the column as (`bigint`, `double precision`, `boolean`, `timestamp without time zone`, `character varying`, `json`,
+`uuid`).
 It is the only schema-qualified name a `FROM` reads:
 
 ```sql
@@ -904,7 +945,7 @@ SELECT table_name, column_name, data_type FROM information_schema.columns
 WHERE table_schema NOT IN ('pg_catalog', 'information_schema') ORDER BY table_name, ordinal_position;
 ```
 
-`long_sequence` makes practice data together with three generators:
+`long_sequence` makes practice data together with four generators:
 
 ```sql
 SELECT timestamp_sequence('2026-06-01', 3600000000) AS ts, rnd_symbol('a', 'b') AS tag, rnd_double() AS v
@@ -912,7 +953,8 @@ FROM long_sequence(1000);
 ```
 
 `timestamp_sequence(start, step)` counts up in microseconds, here one hour a row. `rnd_symbol` picks one of its
-texts and `rnd_double` a number between 0 and 1.
+texts and `rnd_double` a number between 0 and 1. The fourth, `rnd_uuid4()`, makes a
+[`UUID`](#uuid-columns).
 
 ### 13.2 EXPLAIN: see the plan
 
@@ -957,6 +999,110 @@ proof that the time filter skips the other partitions. A change explains itself 
 `BACKUP TO '/absolute/folder'` copies every table into a new folder and answers the number of tables copied. The
 folder must not exist yet. Restoring is a server task, in [cdb](cdb.md). What a backup keeps of detached partitions
 is in [cdb §7.4](cdb.md#74-backup).
+
+### 13.4 Read files: read_parquet and read_csv
+
+Two table functions read files instead of tables. A query can use them wherever a table can stand: in `FROM`, in any
+join, in a subquery, in `WITH`, and as the source of `INSERT INTO … SELECT`. They only read.
+
+| Call | Reads |
+|---|---|
+| `read_parquet('path')` | Parquet files, uncompressed or compressed with GZIP, Snappy or Zstandard |
+| `read_csv('path')` | CSV files with a header line; every column is `VARCHAR` |
+| `read_csv('path', 'name TYPE, …')` | the same, with a type for each column listed; the others stay `VARCHAR` |
+
+Every argument is a text constant. The path is relative to the server's files folder, which the server's owner names
+with `--files-dir`. Without that option both functions are refused. A path that leaves the folder is refused too:
+[cdb §4.2](cdb.md#42-the-files-folder) has the rules.
+
+**Join an archived day to live rows.** Archive June 1 from `weather` as Parquet. Its file is
+`weather/2026-06-01.<number>/data.parquet` in the data root. Copy it into the files folder as
+`weather/2026-06-01.parquet`.
+
+```sql
+ALTER TABLE weather DETACH PARTITION LIST '2026-06-01' TO PARQUET;
+```
+
+`weather` now answers June 2 only. This query compares each of its readings with the one a day earlier, from the file:
+
+```sql
+SELECT w.city, w.ts, w.temp, d.temp AS day_before, w.temp - d.temp AS change
+FROM weather w JOIN read_parquet('weather/2026-06-01.parquet') d
+    ON w.city = d.city AND w.ts = dateadd('d', 1, d.ts)
+ORDER BY w.ts, w.city;
+```
+
+```text
+city    ts                    temp  day_before  change
+Madrid  2026-06-02T06:00:00Z  19.5  18.0        1.5
+Oslo    2026-06-02T06:00:00Z  8.0   9.5         -1.5
+Madrid  2026-06-02T12:00:00Z  31.0  29.5        1.5
+Oslo    2026-06-02T12:00:00Z  NULL  14.0        NULL
+```
+
+To follow the rest of this page, bring the day back with
+`ALTER TABLE weather ATTACH PARTITION LIST '2026-06-01'`.
+
+**Several files.** A `*` in the last part of the path stands for any characters, so
+`read_parquet('weather/*.parquet')` reads every day in that folder as one table, in the order of the names. All files
+must have the same column names and types; otherwise the error names the file and the column. A pattern that matches
+no file is refused. As in a shell, `*` skips names that start with a dot. No other pattern character exists.
+
+**A Parquet column** gets the type that holds its values:
+
+| In the file | In cdb |
+|---|---|
+| `BOOLEAN` | `BOOLEAN`; an absent value is `false`, as cdb's `BOOLEAN` has no `NULL` |
+| `INT32`, `INT64` and the integer types on them, except unsigned 64-bit | `LONG` |
+| `FLOAT`, `DOUBLE`, `DECIMAL` | `DOUBLE` |
+| `STRING`, `BINARY` without a type | `VARCHAR`, which must be UTF-8 |
+| `JSON` | `JSON` |
+| `TIMESTAMP` in milliseconds or microseconds, `DATE` | `TIMESTAMP`; a date is its midnight |
+| `TIMESTAMP` in nanoseconds | `TIMESTAMP_NS` |
+| `UUID` | `UUID` |
+
+A time without a zone is read as UTC. An absent value is `NULL`. cdb cannot read any other column: a nested one, a
+`LIST`, a `MAP` or an `INT96`, for example. A query that does not name such a column runs; one that names it, or says
+`SELECT *`, is refused with the column's name. A file that cdb archived keeps cdb's own column types.
+
+**A CSV file** follows RFC 4180. A comma ends a field and a line break ends a record. A field in double quotes can hold
+both, and a doubled quote for one quote. The text is UTF-8; a byte order mark at the start is skipped. An empty field
+is `NULL`, and `""` is an empty text. A listed type converts its field as `CAST` does, except that text that does not
+convert ends the statement. The error gives the file, the line and the column:
+
+```sql
+SELECT city, population FROM read_csv('cities.csv', 'population LONG');
+```
+
+```text
+cannot convert CSV value [file=cities.csv, line=2, column=population, type=LONG, value=many]
+```
+
+The same holds for a quote in the wrong place and for a record with too few or too many fields. In the list of types, a
+name that holds a space or a comma goes in double quotes.
+
+**Time.** The rows of a Parquet file that cdb archived keep their designated timestamp, so `SAMPLE BY` and `ASOF JOIN`
+work on them directly. So do the rows of a pattern when each file starts where the one before it ended. For any other
+file, sort in a subquery first: `ASOF JOIN (SELECT * FROM read_csv('cal.csv', 'ts TIMESTAMP, bias DOUBLE') ORDER BY ts) c`.
+
+**What it costs.** cdb reads only the columns the query uses, a part at a time, so a file can be larger than the
+memory. A Parquet file also stores the smallest and largest value of each part, called a row group, and cdb skips the
+groups that a `WHERE` on a column and a constant rules out (on a `UUID` column, only with `=`). A CSV file is always
+read whole, on one thread.
+[`EXPLAIN`](#132-explain-see-the-plan) shows the files, the test and the columns:
+
+```text
+FileScan read_parquet[weather/2026-06-01.parquet] terms [$0 >= 1780315200000000] -- reads [ts, city, temp], serial
+```
+
+A row that the `WHERE` skips is not always converted, so an error in it can go unreported. A file that is changed,
+replaced or removed while a statement reads it ends the statement with an error that names the file.
+
+**Compared with QuestDB.** `read_parquet` has QuestDB's name and also reads from one folder that the server's
+configuration names. `read_csv` is cdb's own: QuestDB imports a CSV file with `COPY`, which cdb does not have. To
+import one here, write `INSERT INTO cities SELECT city, country, population FROM read_csv('cities.csv', 'population LONG')`.
+
+Why files are read this way: [ADR 0024](adr/0024-cdb-external-files.md).
 
 ## 14. Reference
 
@@ -1024,6 +1170,8 @@ asof_keys      ::= name | "(" name { "," name } ")" | expr      -- expr: "=" bet
 tolerance      ::= "TOLERANCE" integer ( "n" | "U" | "T" | "s" | "m" | "h" | "d" | "w" )
 from_item      ::= ( "(" query ")" | string | name "(" [ expr { "," expr } ] ")" | name "." name | name ) from_suffix
                    -- name "." name: only information_schema.columns
+                   -- name "(" … ")": a table function; read_parquet "(" string ")"
+                   -- and read_csv "(" string [ "," string ] ")" read files
 from_suffix    ::= [ "TIMESTAMP" "(" name ")" ] [ alias ] [ "TIMESTAMP" "(" name ")" ]
                    -- names an ASOF input's timestamp; read and ignored elsewhere
 alias          ::= "AS" any_name | name
@@ -1125,13 +1273,13 @@ A statement that parses can still be refused later: for an unknown table, column
 
 | You write | cdb stores |
 |---|---|
-| `BOOLEAN`, `LONG`, `DOUBLE`, `TIMESTAMP`, `TIMESTAMP_NS`, `SYMBOL`, `VARCHAR`, `JSON` | the type itself |
+| `BOOLEAN`, `LONG`, `DOUBLE`, `TIMESTAMP`, `TIMESTAMP_NS`, `SYMBOL`, `VARCHAR`, `JSON`, `UUID` | the type itself |
 | `INT`, `INTEGER`, `SHORT`, `BYTE`, `INT8`, `INT4`, `INT2` | `LONG` |
 | `FLOAT`, `FLOAT8`, `FLOAT4`, `REAL`, `DOUBLE PRECISION` | `DOUBLE` |
 | `BOOL` | `BOOLEAN` |
 | `DATE`, `TIMESTAMPTZ` | `TIMESTAMP` |
 | `STRING`, `CHAR` | `VARCHAR` |
-| any other type, such as `UUID` | refused: `cannot map unsupported type [type=UUID]` |
+| any other type, such as `IPV4` | refused: `cannot map unsupported type [type=IPV4]` |
 
 A cast changes a value's type. Write `x::TYPE` or `CAST(x AS TYPE)`. The aliases above work in column declarations
 and casts.
@@ -1149,6 +1297,8 @@ and casts.
 | `payload::VARCHAR` | the JSON text as a `VARCHAR` |
 | `'2026-06-01'::TIMESTAMP` | the instant |
 | `'2026-06-01T06:00:00.123456789Z'::TIMESTAMP_NS` | the instant with all nine fractional digits |
+| `'0193A1C2-7B1E-7C44-9F10-3D5E8A6B2C01'::UUID` | the `UUID`; `NULL` for a text that is none |
+| `id::VARCHAR` | the 36 characters of a `UUID`, in lower case |
 | `ts::LONG` | microseconds since 1970: `1780293600000000` |
 | `sum(rain)::DOUBLE / count(*)` | a division with a fraction: `0.9166666666666666` |
 
@@ -1161,7 +1311,7 @@ For `TIMESTAMP_NS`, `::LONG` returns the raw nanoseconds and `::VARCHAR` returns
 digits.
 
 In pgjdbc simple query mode, a timestamp binding uses cdb's `TIMESTAMP` type. If pgjdbc emits a `NUMERIC`,
-`UUID`, `TIME` or `INTERVAL` cast, cdb refuses it and names a supported setter. For example, use `setDouble` or
+`TIME` or `INTERVAL` cast, cdb refuses it and names a supported setter. For example, use `setDouble` or
 `setLong` for a `NUMERIC` binding that fits the chosen type.
 
 ### 14.5 Operators
@@ -1175,7 +1325,7 @@ From tightest to loosest. Brackets override the order.
 | `*` `/` `%` | `LONG` with `LONG` stays `LONG`: `7 / 2` is `3`; `%` is the remainder, signed like its left side |
 | `+` `-` | a `DOUBLE` on either side makes the answer a `DOUBLE` |
 | `||`, `->`, `->>` | `||` joins texts; `->` and `->>` read inside JSON, left to right: `p -> 'a' ->> 'b'` |
-| `=` `!=` `<>` `<` `<=` `>` `>=`, `IS [NOT] NULL`, `[NOT] IN`, `[NOT] BETWEEN`, `[NOT] LIKE`, `[NOT] ILIKE` | `1 = 1.0` is true; `BETWEEN` accepts its bounds in either order |
+| `=` `!=` `<>` `<` `<=` `>` `>=`, `IS [NOT] NULL`, `[NOT] IN`, `[NOT] BETWEEN`, `[NOT] LIKE`, `[NOT] ILIKE` | `1 = 1.0` is true, and so is `0.0 = -0.0`, though `DISTINCT`, `count(DISTINCT)`, `GROUP BY`, `PARTITION BY` and the set operators keep those two apart; `BETWEEN` accepts its bounds in either order |
 | `NOT` | |
 | `AND` | |
 | `OR` | |
@@ -1188,7 +1338,7 @@ See [write a document in SQL](json.md#11-sql) for scalar literals and examples.
 | Function | Answers | Example |
 |---|---|---|
 | `abs(x)` | the distance from zero, in the type of `x` | `abs(-2.5)`: `2.5` |
-| `round(x)`, `round(x, n)` | a `DOUBLE` rounded to `n` decimals; negative `n` rounds tens | `round(3.14159, 2)`: `3.14`; `round(1234.5, -2)`: `1200.0` |
+| `round(x)`, `round(x, n)` | a `DOUBLE` rounded to `n` decimals; negative `n` rounds tens. Halfway, `round(x)` goes up and `round(x, n)` away from zero: `round(-2.5)` is `-2.0`, `round(-2.5, 0)` is `-3.0` | `round(3.14159, 2)`: `3.14`; `round(1234.5, -2)`: `1200.0` |
 | `floor(x)`, `ceil(x)` | the nearest whole number down, or up, as a `DOUBLE`; `ceiling` is `ceil` | `floor(-2.5)`: `-3.0`; `ceil(2.1)`: `3.0` |
 | `coalesce(a, b, …)` | the first argument that is not `NULL`; two arguments or more | `coalesce(NULL, NULL, 3)`: `3` |
 | `length(s)` | the number of characters; `-1` for `NULL` | `length('Madrid')`: `6` |
@@ -1213,7 +1363,7 @@ See [write a document in SQL](json.md#11-sql) for scalar literals and examples.
 | `json_set(j, path, value)`, `json_remove(j, path)` | `j` with the value at `path` set, the missing objects on the way made, or taken out | `json_set({"a":1}, '.b', 2)`: `{"a":1,"b":2}` |
 | `json_project(j, from, to)`, `json_project(j, mappings)` | a new object with the value at `from` placed at `to`, or built by a JSON array of `{"from": path, "to": path}` mappings in order; a missing `from` is left out, the last mapping to a member wins; `NULL` for a `NULL` or non-object `j` ([details](json.md#25-change-a-document)) | `json_project({"a":{"b":1}}, '$.a.b', '$.x.y')`: `{"x":{"y":1}}` |
 | `now()`, `hour`, `date_trunc`, `timestamp_floor`, `dateadd`, `datediff`, `to_str` | time: [section 10.3](#103-time-functions) | |
-| `rnd_double()`, `rnd_symbol(a, b, …)`, `timestamp_sequence(start, step)` | practice data: [section 13.1](#131-show-and-the-catalogue-functions) | |
+| `rnd_double()`, `rnd_symbol(a, b, …)`, `rnd_uuid4()`, `timestamp_sequence(start, step)` | practice data: [section 13.1](#131-show-and-the-catalogue-functions) | |
 
 For JSON paths, lambda operators, optional steps and how the functions handle missing values, see
 [Read fields and test arrays](json.md#2-read-fields-and-test-arrays).
@@ -1227,7 +1377,7 @@ For JSON paths, lambda operators, optional steps and how the functions handle mi
 | `count_if(condition)` | the rows where the boolean condition is true, or zero when none match |
 | `count(DISTINCT x)`, `count_distinct(x)` | the different values of `x` |
 | `sum(x)`, `avg(x)` | the total (in the type of `x`) and the mean (a `DOUBLE`) |
-| `min(x)`, `max(x)` | the smallest and largest: numbers, texts and timestamps |
+| `min(x)`, `max(x)` | the smallest and largest: numbers, texts, timestamps and UUIDs |
 | `first(x)`, `last(x)` | `x` of the first and of the last row in time |
 | `json_array_agg(x)` | every `x` of the group as one JSON array, in time order, `NULL` as JSON `null` |
 | `json_object_agg(name, x)` | the group as one JSON object, a member per row in time order; a `NULL` name fails |
@@ -1254,7 +1404,8 @@ An aggregate also answers for the JSON array of a single row, in a subquery over
 `count`, `min`, `max`, `first`, `last` with `OVER` ([section 9](#9-window-functions-compute-without-folding)).
 
 **Table functions**: `tables`, `show_tables`, `table_columns`, `show_columns`, `show_create_table`,
-`table_partitions`, `wal_tables`, `show_wal`, `wal_apply_stats`, `storage`, `long_sequence`, `json_each` ([section 13.1](#131-show-and-the-catalogue-functions)). Their arguments are constants, but `json_each`'s.
+`table_partitions`, `wal_tables`, `show_wal`, `wal_apply_stats`, `storage`, `long_sequence`, `json_each` ([section 13.1](#131-show-and-the-catalogue-functions)), `read_parquet`,
+`read_csv` ([section 13.4](#134-read-files-read_parquet-and-read_csv)). Their arguments are constants, but `json_each`'s.
 PostgreSQL's `information_schema.columns` is read as a table (same section).
 
 ### 14.7 What cdb does not run
@@ -1273,8 +1424,9 @@ cdb refuses these with a clear error. Each has a way round.
 | `sum(DISTINCT x)` and other `DISTINCT` aggregates | `count(DISTINCT x)`, or `SELECT DISTINCT` in a subquery |
 | `SAMPLE BY 1w`, `ALIGN TO FIRST OBSERVATION` | `GROUP BY timestamp_floor('w', ts)`; buckets align to the calendar |
 | `CREATE TABLE … AS SELECT` | `CREATE TABLE`, then `INSERT INTO … SELECT` |
+| `COPY` | `INSERT INTO … SELECT … FROM read_csv(…)` ([section 13.4](#134-read-files-read_parquet-and-read_csv)) |
 | several statements in one `/exec` request | one request each, or the PostgreSQL wire |
-| types beyond the eight and their aliases | the nearest supported type |
+| types beyond the nine and their aliases | the nearest supported type |
 | nanosecond timestamp sequences, nanosecond precision in `ASOF JOIN TOLERANCE`, or changing a column's timestamp type | `TIMESTAMP_NS` columns, whole-microsecond tolerances and explicit casts when writing to a new column |
 
 ### 14.8 Limits and access

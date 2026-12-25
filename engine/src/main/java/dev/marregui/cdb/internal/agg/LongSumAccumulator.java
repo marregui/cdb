@@ -55,6 +55,11 @@ final class LongSumAccumulator implements Accumulator {
     }
 
     @Override
+    public long heapBytes() {
+        return (long) (Long.BYTES + 1) * sums.length;
+    }
+
+    @Override
     public void merge(final int group, final Accumulator from, final int fromGroup) {
         final LongSumAccumulator other = (LongSumAccumulator) from;
         // wraps as the per-row additions do: addition modulo 2^64 is associative, so the sum is the serial one

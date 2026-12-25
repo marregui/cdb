@@ -15,6 +15,8 @@ final class JsonAccumulator implements Accumulator {
     private final boolean object;
     // per group: the container without its closing bracket, null before its first value
     private StringBuilder[] containers = new StringBuilder[16];
+    // the characters every container has room for, a byte each
+    private long textBytes;
 
     /** Gathers members into an object when {@code object}, else values into an array. */
     JsonAccumulator(final boolean object) {
@@ -30,11 +32,13 @@ final class JsonAccumulator implements Accumulator {
 
     @Override
     public void add(final int group, final Vector value, final int row) {
+        final long before = room(group);
         if (object) {
             next(group).append(value.textAt(row));
         } else {
             Functions.appendJson(next(group), value, row);
         }
+        textBytes += room(group) - before;
     }
 
     @Override
@@ -45,10 +49,17 @@ final class JsonAccumulator implements Accumulator {
     }
 
     @Override
+    public long heapBytes() {
+        return textBytes + (long) Values.REFERENCE_BYTES * containers.length;
+    }
+
+    @Override
     public void merge(final int group, final Accumulator from, final int fromGroup) {
         final StringBuilder later = ((JsonAccumulator) from).containers[fromGroup];
         if (later != null) {
+            final long before = room(group);
             next(group).append(later, 1, later.length());
+            textBytes += room(group) - before;
         }
     }
 
@@ -60,6 +71,10 @@ final class JsonAccumulator implements Accumulator {
         } else {
             out.setText(row, container + (object ? "}" : "]"));
         }
+    }
+
+    private long room(final int group) {
+        return containers[group] == null ? 0L : containers[group].capacity();
     }
 
     // the group's text, ready for a value after it

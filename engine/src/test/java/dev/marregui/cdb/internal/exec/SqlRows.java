@@ -32,6 +32,7 @@ final class SqlRows {
                         case TIMESTAMP_NS ->
                                 Instant.EPOCH.plus(result.getLong(row, column), ChronoUnit.NANOS).toString();
                         case SYMBOL, VARCHAR, JSON -> result.getText(row, column);
+                        case UUID -> result.getUuid(row, column).toString();
                     });
                 }
             }

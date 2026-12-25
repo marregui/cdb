@@ -25,14 +25,15 @@ sub-folder. Rows sit in timestamp order, so "the last hour" is a short walk, not
 | `_txn` | The last checkpoint: each partition's folder, row count and membership. Replaced by a rename, never edited. |
 | `_wal` | The write-ahead log: every commit since that checkpoint. |
 | `<column>.sym` | The dictionary of a `SYMBOL` column: each distinct text once. |
-| `<partition>.<txn>/<column>.d` | The values: 8 bytes for `LONG`, `TIMESTAMP`, `TIMESTAMP_NS`, `DOUBLE`; 1 for `BOOLEAN`; a 4-byte key for `SYMBOL`. |
+| `<partition>.<txn>/<column>.d` | The values: 8 bytes for `LONG`, `TIMESTAMP`, `TIMESTAMP_NS`, `DOUBLE`; 16 for `UUID`, the high half first; 1 for `BOOLEAN`; a 4-byte key for `SYMBOL`. |
 | `<partition>.<txn>/<column>.i` | For `VARCHAR` and `JSON`: 8-byte end offsets into the `.d` file, which holds the UTF-8 text. |
 | `<partition>.<txn>/data.parquet` | A detached partition kept as Parquet: the folder's only file, GZIP pages with checksums, cdb's column types in the file's key-value metadata. |
 
 A detached partition keeps its version folder, and `_txn` names it in an `@detached=` entry. A detached partition
 kept as Parquet is named in an `@parquet=` entry instead, with its row count, its column count and its smallest and
 largest timestamps in the designated column's unit. A Parquet `TIMESTAMP_NS` column is `INT64` with logical type
-`TIMESTAMP(NANOS)`. Partition boundaries and folder names use microseconds. Cdb reads the earlier partition
+`TIMESTAMP(NANOS)`, and a `UUID` column is `FIXED_LEN_BYTE_ARRAY(16)` with logical type `UUID`, its bytes in the order
+of the text. Partition boundaries and folder names use microseconds. Cdb reads the earlier partition
 records. A cdb release from before Parquet partitions refuses an `@parquet=` entry before
 cleaning up that table's files. For opening a store on an older release, see [cdb §5.5](../cdb.md#55-data-roots-from-earlier-releases).
 
@@ -54,7 +55,7 @@ holds at most 1,000 tables, a table at most 1,024 columns, a name at most 127 ch
 
 `Cdb` is the entry point of a program that runs cdb in its own process. The root package `dev.marregui.cdb` holds
 its other public types: `CdbOptions`, `CdbResult`, `CdbAppender`, `CdbType`, `CdbCancel`, `CdbException`,
-`CommitInDoubtException` and `Timestamps`.
+`CommitInDoubtException`, `Timestamps` and `Uuids`.
 
 | Call | Does |
 |---|---|
@@ -90,32 +91,39 @@ table, and `CdbLayersTest` checks it.
 | `internal.json` | Checks and predicates over UTF-8 JSON | `Json`, `JsonPath`, `JsonSchema`, `JsonPredicate`, `JsonOperand`, `JsonEvaluator`, `JsonValue`, `JsonNumber`, `JsonEquality`, `JsonContainment`, `JsonEdit`, `JsonChildren`, `TextPattern` |
 | `internal.vector` | A page of rows, by column | `Vector`, `Page`, `Field`, `Cursor`, `TextColumn`, `SymbolDictionary` |
 | `internal.store.schema` | A table's definition | `TableDef`, `ColumnDef`, `PartitionBy` |
-| `internal.store.files` | The files' formats, writes and forces | `TableFiles`, `StoreFiles`, `StoreDiagnostics` |
+| `internal.store.files` | The files' formats, writes and forces | `TableFiles`, `StoreFiles`, `StoreDiagnostics`, `ExternalFiles` (the files folder), `ExternalFile` |
 | `internal.store.wal` | The log and the rows it holds until they are applied | `Wal`, `RowBlock`, `BlockArenas` |
-| `internal.store.partition` | One partition: reading it, rewriting it, keeping it as Parquet | `Version`, `PartitionReader`, `PartitionRewrite`, `Dedup`, `Mappings`, `SymbolTable`, `ZoneMap`, `Retention`, `ParquetFormat`, `ParquetInflate` |
-| `internal.parquet` | The Parquet file of a detached partition (module `parquet`) | `ParquetPartitionCodec` |
+| `internal.store.partition` | One partition: reading it, rewriting it, keeping it as Parquet | `Version`, `PartitionReader`, `PartitionRewrite`, `Dedup`, `Mappings`, `SymbolTable`, `ZoneMap`, `Retention`, `ParquetFormat`, `ParquetInflate`, `ExternalParquet`, `ExternalRows`, `ExternalSchema` |
+| `internal.parquet` | The Parquet file of a detached partition, and the Parquet files of `read_parquet` (module `parquet`) | `ParquetPartitionCodec`, `ExternalParquetReader`, `FileColumn`, `PageCodecs` |
 | `internal.store` | Snapshots, commits and the threads behind them, which share the locks of section 5 | `Store`, `TableState`, `DefaultWriter`, `Applier`, `ApplySchedule`, `Checkpoint`, `LogForcer`, `IlpAppender`, `StorageBudget` |
 | `internal.sql` | Text to a syntax tree | `Lexer`, `Parser`, `Ast` |
 | `internal.plan` | The plan tree | `Plan`, `Bound`, `ColumnUse`, `PlanText` |
 | `internal.expr` | Expressions and functions, with their type rules | `Functions`, `ScalarFunctions`, `Signatures`, `Arithmetic`, `Comparison`, `Logic`, `Cast`, `InSet`, `Like`, `TimeFns`, `DateFormat`, `TextFns`, `JsonFns`, `GeneratorFns` |
 | `internal.agg` | Aggregate functions | `Accumulator`, `Aggregates`, `VarianceAccumulator` and other implementations |
 | `internal.exec.pool` | The threads of parallel queries | `QueryPool`, `QueryContext` |
-| `internal.catalog` | Table, column, partition, write-ahead log and storage listings | `Catalog`, `Listings` (`tables()`, `SHOW COLUMNS`, `show_wal()`, `SHOW STORAGE`) |
-| `internal.planner` | A syntax tree to a plan: names, types and the shape of the work | `Planner`, `SelectPlanner`, `Binder`, `EachQueryBinder`, `Ddl`, `Pruning`, `ScanTerms`, `Pushdown`, `Times` |
+| `internal.catalog` | Table, column, partition, write-ahead log and storage listings; the rows of files | `Catalog`, `Listings` (`tables()`, `SHOW COLUMNS`, `show_wal()`, `SHOW STORAGE`), `FileCursor`, `FileTerms`, `CsvRows`, `CsvRecords` |
+| `internal.planner` | A syntax tree to a plan: names, types and the shape of the work | `Planner`, `SelectPlanner`, `Binder`, `EachQueryBinder`, `Ddl`, `Pruning`, `ScanTerms`, `Pushdown`, `FileSources`, `Times` |
 | `internal.exec` | Operators over pages of rows, and the runners of statements that change data | `Executor`, `ScanCursor`, `FilterCursor`, `GroupByCursor`, `SampleByCursor`, `LatestOnCursor`, `SortCursor`, `LateReadCursor`, `JoinCursor`, `AsOfJoinCursor`, `JsonEachCursor`, `EachRows`, `WindowCursor`, `ExchangeCursor`, `Frames`; `InsertRunner`, `UpdateRunner`, `DeleteRunner`, `AlterRunner`, `ColumnRunner`, `DropRunner`, `BackupRunner` |
 | `dev.marregui.cdb` | Public. The API's entry points | `Cdb`, `CdbResult` |
-| `internal.server.wire` | What both listeners share: SQL text with parameters, values as text and binary, limits, access | `PgSql`, `PgTypes`, `PgOutput`, `JsonWriter`, `QueryBody`, `Limits`, `Access`, `Role` |
+| `internal.server.wire` | What both listeners share: SQL text with parameters, values as text and binary, limits, access | `PgSql`, `PgTypes`, `PgOutput`, `JsonWriter`, `QueryBody`, `Limits`, `Access`, `Role`, `Metrics` |
 | `internal.server.ingest` | Rows from a request to a commit | `IlpParser`, `JsonLines`, `CommitQueue` |
 | `dev.marregui.cdb.server` | Public. The listeners (module `server`) | `CdbServer`, `PgServer`, `Secrets`, `Tls` |
 | `dev.marregui.cdb` | The server's `main` (module `server`); its name is the one every start command uses | `CdbServe` |
 
-`CdbType` has eight types: `BOOLEAN`, `LONG`, `DOUBLE`, `TIMESTAMP`, `SYMBOL`, `VARCHAR`, `JSON` and
-`TIMESTAMP_NS`. Each type has a reserved NULL value. Both timestamp types reserve the smallest signed long.
+`CdbType` has nine types: `BOOLEAN`, `LONG`, `DOUBLE`, `TIMESTAMP`, `SYMBOL`, `VARCHAR`, `JSON`,
+`TIMESTAMP_NS` and `UUID`. Each type but `BOOLEAN` has a reserved NULL value. Both timestamp types reserve the
+smallest signed long.
 A table with a `TIMESTAMP_NS` column uses `_meta` format 4. The column layout and WAL still hold one long for a
 timestamp, in the unit declared by its type.
 
+A `UUID` is two longs, the high half first, in column files, the log, row blocks and vectors. NULL is the smallest
+signed long in both halves, so one half alone never decides it. `Uuids` holds the type's text form, its order (both
+halves unsigned, which is the order of the text), its hash and its NULL test, and every layer calls it. A table with
+a `UUID` column uses `_meta` format 5. `ZoneMap` keeps the high halves of a `UUID` column and serves `=` alone: a block
+whose range excludes the constant's high half is skipped. The other comparisons read every block.
+
 `JSON` is stored, read and compared as `VARCHAR` (`CdbType.isVarchar()`). The schema lives once per column in
-`_meta` formats 3 and 4, with a marker for pending history validation. cdb still reads definitions in formats 1
+`_meta` formats 3 to 5, with a marker for pending history validation. cdb still reads definitions in formats 1
 and 2. Schema rules compile when a definition is created or
 loaded. The row writer checks JSON grammar and, for new values, the compiled rules before copying the bytes into
 the pending row block. WAL replay restores values admitted under the definition in force at the time.
@@ -182,6 +190,12 @@ order. Pool size leaves the frame boundaries and merge order fixed. Floating-poi
 from an unframed calculation
 ([ADR 0005](../adr/0005-cdb-parallel-queries.md)). By default the pool has one thread fewer than the machine has cores.
 
+**Query memory.** Every structure that keeps rows restates its size to the query's account, `QueryMemory`, after each
+page: `RowsBuffer`, `AggTable`, the frames read ahead, `CdbResult`. An operator finds the account with
+`QueryMemory.current()` when it is built. `Cdb.run` opens the account, and each pool worker binds it while it runs one of
+the query's frames. A new operator that keeps rows must hold them the same way, and `QueryMemoryLimitTest` gets a
+statement for it ([cdb §9.1](../cdb.md#91-query-memory), [ADR 0023](../adr/0023-cdb-query-memory.md)).
+
 > **Learn: a snapshot.** Imagine photographing a whiteboard before someone keeps writing on it. You read your photo;
 > they write on the board; neither waits. cdb gives each query such a photo: the list of partition folders and row
 > counts at that moment. A writer never changes rows a photo shows. It appends past the counted rows, or builds a new
@@ -208,10 +222,10 @@ the columns it writes in all its partitions (by its new values when the table ha
 truncates or drops partitions and appends rows passes it by those rows, unless it is a `DELETE`
 (`TableWriter.markDelete`); an `ATTACH` of a Parquet partition passes it once, in the writer, by its values decoded
 (`ParquetPartitionCodec.decodedBytes`: the footer's uncompressed sizes for plain pages, the values read for a text
-column of dictionary or delta pages); an import of a Parquet partition (`importDetachedParquet`, a restore) passes it
-by the file's size. What a direct commit, an `ATTACH` or an import writes counts as applying until it is
-written, then as admitted (`StorageBudget.landed`), so a measure under way when it lands does not take it off.
-A refusal writes nothing. The `Applier` is never checked, so commits answered from the log are always applied. With a
+column of dictionary or delta pages) plus the slot of each value, at least 8 bytes; an import of a Parquet partition
+(`importDetachedParquet`, a restore) passes it by the file's size. What a direct commit, an `ATTACH` or an import writes
+counts as applying until it is written, then as admitted (`StorageBudget.landed`), so a measure under way when it lands
+does not take it off. A refusal writes nothing. The `Applier` is never checked, so commits answered from the log are always applied. With a
 limit, a `cdb-storage-<root>` thread measures the root every 10 s and after each refusal
 ([ADR 0018](../adr/0018-cdb-storage-budget.md)).
 
@@ -327,7 +341,7 @@ doors:
 | Listener | Speaks |
 |---|---|
 | `CdbServer` | `GET /exec?query=…` answers JSON; `POST /query` takes the statement and its parameters in the body (`QueryBody`) and answers JSON or JSON lines; `POST /write` takes line protocol; `POST /ingest/<table>` takes JSON lines (`JsonLines`); `GET /ready` and `GET /metrics` (`Metrics`) tell the server's state from `Cdb.health()` |
-| `PgServer` | A subset of the PostgreSQL wire protocol 3.0, with `--pg-port` |
+| `PgServer` | A subset of the PostgreSQL wire protocol 3.0, with `--pg-port`; counts its connections and statements in the `Metrics` of the `CdbServer` it is started with |
 
 `Limits`, `CdbServer` and `PgServer` hold the bounds a request meets; their values are in
 [cdb §9](../cdb.md#9-limits). `PgServer` gives a new connection 10 s to finish its startup. At capacity, up to four
@@ -343,18 +357,18 @@ layout are in [cdb](../cdb.md). The reasons are in [ADR 0012](../adr/0012-cdb-de
 
 - At run time cdb needs JDK 25 and the libraries that write and read Parquet partitions: Apache Parquet Java
   (`parquet-hadoop`), the Hadoop client API and runtime, and `slf4j-jdk14`, which sends their logging to the JDK's
-  logger. Parquet's native Snappy and Zstandard codecs are left out; cdb writes GZIP, which runs in Java. The
-  versions are in `gradle/libs.versions.toml` and the reasons in
+  logger. Parquet's native Snappy and Zstandard codecs are left out; cdb writes GZIP, which runs in Java.
+  `read_parquet` decodes Snappy and Zstandard with aircompressor, which is Java alone. The versions are in `gradle/libs.versions.toml` and the reasons in
   [ADR 0015](../adr/0015-cdb-detached-parquet.md).
-- The published `cdb-<version>.jar` carries these libraries inside it, with the Parquet, Hadoop and SLF4J packages
+- The published `cdb-<version>.jar` carries these libraries inside it, with the Parquet, Hadoop, aircompressor and SLF4J packages
   moved under `dev.marregui.cdb.internal.shaded`, so they do not meet an embedder's own copies. The jar is about 61 MB,
   42 MB of it Hadoop, against about 1 MB for cdb's own classes. Some libraries they bring keep their package names: Commons
-  Logging, Commons Pool, aircompressor, JTS, `javax.annotation`, and the copies of Jackson, fastutil, Thrift and
+  Logging, Commons Pool, JTS, `javax.annotation`, and the copies of Jackson, fastutil, Thrift and
   OpenHFT that Parquet itself ships under `shaded.parquet`. The jar registers no JVM-wide service providers (StAX,
   name service) for them.
   A program that takes the module jars instead brings `parquet`'s libraries itself, or leaves `parquet` out.
 - At compile time it adds JetBrains `annotations` (`compileOnly`), which never reach the jar.
-- The tests add JUnit 6, AssertJ, ArchUnit, Lincheck and the PostgreSQL JDBC driver, the client the wire tests
+- The tests add JUnit 6, AssertJ, ArchUnit, Lincheck, DuckDB and the PostgreSQL JDBC driver, the client the wire tests
   connect with. The versions are in `gradle/libs.versions.toml`.
 - A program that embeds cdb depends on the runnable jar, or on `cdb-engine` alone, and calls `Cdb`; anything else
   reaches cdb over a door of the server.
@@ -381,8 +395,12 @@ lists every one, `CDB_<NAME>_SEED` for most.
 | `ColumnShareTest` | `UPDATE`, `DELETE`, `DROP COLUMN` and `RENAME COLUMN` rewrite only the partitions and columns they change; the rest keep their files (same inode), the rows match a table written directly, and a held reader keeps its rows. | |
 | `ColumnChangePowerCutTest` | Column changes, an `UPDATE` in place, an append after it and a `DELETE` survive a power cut at every point of a simulated disk that models hard links. | `CDB_POWERCUT_SEED` |
 | `CompatTest` | Every data root written by an earlier release, kept under `engine/src/test/resources/compat/`, opens, reads back, takes writes and reopens ([cdb §5.5](../cdb.md#55-data-roots-from-earlier-releases)). | |
+| `ReadParquetTest`, `ReadCsvTest` | Every Parquet type and codec and every CSV form reads back value by value; an archived partition equals its attached rows; what cannot be read is refused by name. | |
+| `FileAccessTest`, `FilesFolderAccessTest` | No path, link or pattern leaves the files folder, with either secret; no file stays open; a file that changes ends the statement. | |
+| `LargeFilesTest` | A process with a 64 MiB heap aggregates a Parquet and a CSV file larger than it. | |
 | `StoreLincheckTest` | Appends, `DELETE`, `TRUNCATE`, `DROP PARTITION`, `DROP TABLE`, `DROP COLUMN`, `RENAME COLUMN` and `count()` are linearizable (Lincheck). | |
 | `ParallelEquivalenceTest` | Pools of 0, 1, 3 and 11 workers give the same answers. | `CDB_PARALLEL_SEED0`, `CDB_PARALLEL_SEED1` |
+| `SqlDifferentialTest` | Generated statements of every query kind answer as DuckDB does; `CDB_SQL_STATEMENTS` raises their number, 4,000 by default. `SqlTimeLoopsTest` checks `SAMPLE BY`, `LATEST ON` and `NULL` against plain loops, `SqlQuestDbRulesTest` keeps the answers cdb shares with QuestDB and not with DuckDB. | `CDB_SQL_SEED0`, `CDB_SQL_SEED1` |
 | `AnswerDigestTest` | Answers pinned by SHA-256 on pools of 1, 2 and 11 workers. | |
 | `PageBorrowTest`, task `testPageReuse` | A page kept past its loan reads poison; the task runs again with the lender refilling one page. | |
 | `PgProtocolTest` | Malformed and oversized PostgreSQL messages are refused, and the session stays usable. | |

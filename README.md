@@ -150,6 +150,16 @@ PGPASSWORD="$SECRET" psql -h 127.0.0.1 -p 8813 -U admin -d cdb -c 'SELECT * FROM
 On its first start cdb made two secrets in `cdb-data/auth`: `secret` for the owner and `secret.readonly` for clients
 that may only read. Before you accept clients from other machines, turn on [TLS](docs/cdb.md#41-tls).
 
+### With Homebrew
+
+On macOS or Linux, this installs the latest release, with Java 25, as the command `cdb-server`:
+
+```sh
+brew tap marregui/cdb https://github.com/marregui/cdb
+brew install marregui/cdb/cdb-server
+cdb-server cdb-data/db 9100 --pg-port 8813 --auth-dir cdb-data/auth
+```
+
 ### With Docker
 
 The image runs on Intel and ARM machines. It holds a cut-down Java runtime and no shell, and does not run as root:

@@ -35,4 +35,8 @@ public interface Rows {
     boolean getBoolean(int row, int column);
 
     String getText(int row, int column);
+
+    long getUuidHigh(int row, int column);
+
+    long getUuidLow(int row, int column);
 }

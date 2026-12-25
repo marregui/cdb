@@ -10,6 +10,7 @@ import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 import dev.marregui.cdb.internal.vector.SymbolDictionary;
 import dev.marregui.cdb.internal.vector.Vector;
 
@@ -45,6 +46,7 @@ final class LatestOnCursor implements Cursor {
     private final boolean newestFirst;
     // newest first: 1 when a NULL key may be read, so the read stops at the dictionary's size plus this; -1 never stops
     private final int nullGroups;
+    private final QueryMemory.Holding holding = QueryMemory.hold();
     private final AggKeys partitions;
     private final int[] partitionColumns;
     private final Values[] rows;
@@ -166,6 +168,7 @@ final class LatestOnCursor implements Cursor {
     public void close() {
         if (!closed) {
             closed = true;
+            holding.release();
             child.close();
         }
     }
@@ -206,6 +209,7 @@ final class LatestOnCursor implements Cursor {
                 }
             }
             touchedCount = 0;
+            holding.set(heapBytes());
         }
         order = AggSort.sorted(partitions.size(), (a, b) -> {
             final int byTime = Long.compare(bestMicros[a], bestMicros[b]);
@@ -260,12 +264,22 @@ final class LatestOnCursor implements Cursor {
                     }
                 }
             }
+            holding.set(heapBytes());
         }
         final int n = partitions.size();
         order = new int[n];
         for (int i = 0; i < n; i++) {
             order[i] = firstSeenOrder ? i : n - 1 - i;
         }
+    }
+
+    private long heapBytes() {
+        long bytes = partitions.heapBytes()
+                + (2L * Long.BYTES + 3L * Integer.BYTES) * bestMicros.length;
+        for (final Values column : rows) {
+            bytes += column.heapBytes();
+        }
+        return bytes;
     }
 
     // AggKeys refuses a key table past 2^30 slots, so groups stay below 2^29 and doubling cannot overflow

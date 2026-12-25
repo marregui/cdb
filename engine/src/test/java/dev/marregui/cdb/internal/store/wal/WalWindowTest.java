@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -226,6 +227,7 @@ class WalWindowTest {
                     case LONG, TIMESTAMP, TIMESTAMP_NS -> rows.setLong(c, r, v);
                     case DOUBLE -> rows.setDouble(c, r, v / 4.0);
                     case BOOLEAN -> rows.setBoolean(c, r, v % 2L == 0L);
+                    case UUID -> rows.setUuid(c, r, v, -v);
                     case SYMBOL, VARCHAR, JSON -> rows.setText(c, r, r % 3 == 1 ? null
                             : "t" + v + (r % 5 == 0 ? "-".repeat(40) : ""));
                 }
@@ -260,6 +262,7 @@ class WalWindowTest {
                         case LONG, TIMESTAMP, TIMESTAMP_NS -> rows.getLong(c, r);
                         case DOUBLE -> Double.doubleToRawLongBits(rows.getDouble(c, r));
                         case BOOLEAN -> rows.getBoolean(c, r);
+                        case UUID -> new UUID(rows.uuidHigh(c, r), rows.uuidLow(c, r));
                         case SYMBOL, VARCHAR, JSON -> rows.textAt(c, r);
                     });
                 }

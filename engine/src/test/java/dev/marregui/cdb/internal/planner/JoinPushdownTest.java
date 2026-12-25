@@ -15,6 +15,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.internal.catalog.Catalog;
 import dev.marregui.cdb.internal.exec.Executor;
 import dev.marregui.cdb.internal.plan.Bound;
@@ -422,6 +423,7 @@ class JoinPushdownTest {
                             case DOUBLE -> v.getDouble(r);
                             case BOOLEAN -> v.getBoolean(r);
                             case SYMBOL, VARCHAR, JSON -> String.valueOf(v.textAt(r));
+                            case UUID -> UuidSamples.at(v, r);
                         });
                     }
                     out.add(row);
@@ -549,7 +551,8 @@ class JoinPushdownTest {
             case Plan.Join(final Plan left, final Plan right, final String _, final Bound _, final List<?> _) ->
                     narrowed(left) || narrowed(right) || moved(left) || moved(right);
             case Plan.Scan _, Plan.Source _, Plan.SampleBy _, Plan.LatestOn _, Plan.Distinct _, Plan.Limit _,
-                 Plan.SetOp _, Plan.JsonEach _, Plan.Window _, Plan.Explain _, Plan.AsOfJoin _, Plan.Change _ -> false;
+                 Plan.SetOp _, Plan.JsonEach _, Plan.Window _, Plan.Explain _, Plan.AsOfJoin _, Plan.Change _,
+                 Plan.FileScan _ -> false;
         };
     }
 

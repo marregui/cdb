@@ -21,6 +21,7 @@ import org.jetbrains.annotations.TestOnly;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.files.TableFiles;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
@@ -458,6 +459,20 @@ public final class Version implements PartitionReader {
     }
 
     @Override
+    public void uuids(final int column, final long from, final int n, final long[] dst) {
+        final Mapped m = acquire(column, CdbType.UUID);
+        try {
+            if (m == null) {
+                Arrays.fill(dst, 0, 2 * n, Uuids.NULL_HALF);
+                return;
+            }
+            MemorySegment.copy(m.data(), LONG_LE, from * Uuids.BYTES, dst, 0, 2 * n);
+        } finally {
+            release();
+        }
+    }
+
+    @Override
     public void doubles(final int column, final long from, final int n, final double[] dst) {
         final Mapped m = acquire(column, CdbType.DOUBLE, CdbType.DOUBLE);
         try {
@@ -568,6 +583,7 @@ public final class Version implements PartitionReader {
             final MemorySegment segment = m.data();
             switch (types[column]) {
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> dst.readLongs(at, segment, from * Long.BYTES, n);
+                case UUID -> dst.readUuids(at, segment, from * Uuids.BYTES, n);
                 case DOUBLE -> dst.readDoubles(at, segment, from * Double.BYTES, n);
                 case BOOLEAN -> {
                     for (int i = 0; i < n; i++) {
@@ -608,6 +624,12 @@ public final class Version implements PartitionReader {
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> {
                     for (int k = 0; k < n; k++) {
                         dst.setLong(at + k, segment.get(LONG_LE, rows[from + k] * Long.BYTES));
+                    }
+                }
+                case UUID -> {
+                    for (int k = 0; k < n; k++) {
+                        final long offset = rows[from + k] * Uuids.BYTES;
+                        dst.setUuid(at + k, segment.get(LONG_LE, offset), segment.get(LONG_LE, offset + Long.BYTES));
                     }
                 }
                 case DOUBLE -> {
@@ -683,7 +705,7 @@ public final class Version implements PartitionReader {
                 // every row NULL, kept
                 return PartitionReader.keepAll(sel, n, count);
             }
-            return refine(m.data(), zoneMap(column, false), false, from, n, sel, count, op, constant);
+            return refine(m.data(), zoneMap(column, ZoneMap.Keys.LONG), false, from, n, sel, count, op, constant);
         } finally {
             release();
         }
@@ -708,7 +730,46 @@ public final class Version implements PartitionReader {
             final long key = Double.isNaN(constant)
                     ? Long.MAX_VALUE
                     : ZoneMap.doubleKey(Double.doubleToRawLongBits(constant));
-            return refine(m.data(), zoneMap(column, true), true, from, n, sel, count, op, key);
+            return refine(m.data(), zoneMap(column, ZoneMap.Keys.DOUBLE), true, from, n, sel, count, op, key);
+        } finally {
+            release();
+        }
+    }
+
+    /** The zone map's keys are the high halves: enough to rule a block out, never to keep one unread. */
+    @Override
+    public int refineUuid(
+            final int column,
+            final long from,
+            final int n,
+            final int[] sel,
+            final int count,
+            final long high,
+            final long low
+    ) {
+        final Mapped m = acquire(column, CdbType.UUID);
+        try {
+            if (m == null) {
+                return 0;
+            }
+            final MemorySegment segment = m.data();
+            final ZoneMap zoneMap = zoneMap(column, ZoneMap.Keys.UUID_HIGH);
+            PartitionReader.keepAll(sel, n, count);
+            int kept = 0;
+            int i = 0;
+            while (i < count) {
+                final int block = (int) ((from + sel[i]) >>> ZoneMap.BLOCK_SHIFT);
+                final long blockEnd = (long) (block + 1) << ZoneMap.BLOCK_SHIFT;
+                int end = i + 1;
+                while (end < count && from + sel[end] < blockEnd) {
+                    end++;
+                }
+                if (zoneMap.verdict(segment, block, high, high, false) != ZoneMap.Verdict.NONE) {
+                    kept = refineUuids(segment, from, sel, i, end, high, low, kept);
+                }
+                i = end;
+            }
+            return kept;
         } finally {
             release();
         }
@@ -1121,6 +1182,19 @@ public final class Version implements PartitionReader {
         return out;
     }
 
+    // refineLongs of a UUID column, keeping the rows equal to the constant
+    private static int refineUuids(final MemorySegment segment, final long from, final int[] sel, final int start,
+            final int end, final long high, final long low, final int kept) {
+        int out = kept;
+        for (int k = start; k < end; k++) {
+            final int offset = sel[k];
+            final long at = (from + offset) * Uuids.BYTES;
+            sel[out] = offset;
+            out += segment.get(LONG_LE, at) == high && segment.get(LONG_LE, at + Long.BYTES) == low ? 1 : 0;
+        }
+        return out;
+    }
+
     // refineLongs over the keys of a DOUBLE column
     private static int refineDoubles(final MemorySegment segment, final long from, final int[] sel, final int start,
             final int end, final long lo, final long hi, final boolean outside, final int kept) {
@@ -1180,12 +1254,12 @@ public final class Version implements PartitionReader {
     }
 
     // one map per column for every reader thread: it is empty until a scan meets a block, so a race costs no read
-    private ZoneMap zoneMap(final int column, final boolean doubles) {
+    private ZoneMap zoneMap(final int column, final ZoneMap.Keys keys) {
         final ZoneMap zoneMap = zones.get(column);
         if (zoneMap != null) {
             return zoneMap;
         }
-        final ZoneMap empty = ZoneMap.of(rowCount, doubles);
+        final ZoneMap empty = ZoneMap.of(rowCount, keys);
         return zones.compareAndSet(column, null, empty) ? empty : zones.get(column);
     }
 
@@ -1267,7 +1341,7 @@ public final class Version implements PartitionReader {
     private Mapped acquire(final int column, final CdbType type) {
         return switch (type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> acquire(column, CdbType.LONG, CdbType.TIMESTAMP);
-            case DOUBLE, BOOLEAN -> acquire(column, type, type);
+            case DOUBLE, BOOLEAN, UUID -> acquire(column, type, type);
             case SYMBOL, VARCHAR, JSON -> acquire(column, CdbType.SYMBOL, CdbType.VARCHAR);
         };
     }
@@ -1293,9 +1367,17 @@ public final class Version implements PartitionReader {
         if (column >= types.length || dataFiles[column] == null) {
             return null;
         }
+        final Mapped m = columns.get(column);
+        if (m != null) {
+            return m;
+        }
+        // room is made without the pin: a reader that waits for others keeps nothing they may need
+        release();
+        final int needed = types[column].isVarchar() ? 2 : 1;
+        mappings.reserve(needed);
+        pin();
         try {
-            final Mapped m = columns.get(column);
-            return m != null ? m : map(column);
+            return map(column, needed);
         } catch (final RuntimeException | Error e) {
             release();
             throw e;
@@ -1324,40 +1406,56 @@ public final class Version implements PartitionReader {
         pins.decrementAndGet();
     }
 
-    /** Maps {@code column}'s files into the arena, under the lock; a column another reader mapped first is returned. */
-    private Mapped map(final int column) {
-        synchronized (lock) {
-            final Mapped mapped = columns.get(column);
-            if (mapped != null) {
-                return mapped;
+    /**
+     * Maps {@code column}'s files into the arena, giving back what it does not use of the {@code reserved} mappings; a
+     * column another reader mapped first is returned.
+     */
+    private Mapped map(final int column, final int reserved) {
+        int made = 0;
+        try {
+            synchronized (lock) {
+                final int before = mappedSegments;
+                try {
+                    return mapLocked(column);
+                } finally {
+                    made = mappedSegments - before;
+                }
             }
-            if (dropped) {
-                throw new IllegalStateException("refuse read of an unmapped version [dir=" + dir + ']');
-            }
-            if (arena == null) {
-                arena = Arena.ofShared();
-            }
-            try {
-                final MemorySegment index = types[column].isVarchar()
-                        ? committed(indexFiles[column], mapFile(indexFiles[column]), rowCount * Long.BYTES)
-                        : null;
-                final MemorySegment data = committed(dataFiles[column], mapFile(dataFiles[column]),
-                        dataLength[column]);
-                final Mapped fresh = new Mapped(data, index);
-                columns.set(column, fresh);
-                return fresh;
-            } catch (final IOException e) {
-                throw new CdbException("cannot map partition [dir=" + dir + ", column=" + column + ']', e);
-            }
+        } finally {
+            mappings.unmapped(reserved - made);
         }
     }
 
-    /** Maps {@code file} into the arena, counting the mapping; an empty file maps nothing. Under the lock. */
+    private Mapped mapLocked(final int column) {
+        final Mapped mapped = columns.get(column);
+        if (mapped != null) {
+            return mapped;
+        }
+        if (dropped) {
+            throw new IllegalStateException("refuse read of an unmapped version [dir=" + dir + ']');
+        }
+        if (arena == null) {
+            arena = Arena.ofShared();
+            mappings.opened(this);
+        }
+        try {
+            final MemorySegment index = types[column].isVarchar()
+                    ? committed(indexFiles[column], mapFile(indexFiles[column]), rowCount * Long.BYTES)
+                    : null;
+            final MemorySegment data = committed(dataFiles[column], mapFile(dataFiles[column]), dataLength[column]);
+            final Mapped fresh = new Mapped(data, index);
+            columns.set(column, fresh);
+            return fresh;
+        } catch (final IOException e) {
+            throw new CdbException("cannot map partition [dir=" + dir + ", column=" + column + ']', e);
+        }
+    }
+
+    /** Maps {@code file}, reserved by the caller, into the arena; an empty file maps nothing. Under the lock. */
     private MemorySegment mapFile(final Path file) throws IOException {
         final MemorySegment segment = StoreFiles.map(file, arena);
         if (segment.byteSize() > 0L) {
             mappedSegments++;
-            mappings.mapped(1);
         }
         return segment;
     }
@@ -1372,6 +1470,7 @@ public final class Version implements PartitionReader {
             columns.set(c, null);
         }
         arena = null;
+        mappings.closed(this);
         final int released = mappedSegments;
         mappedSegments = 0;
         try {

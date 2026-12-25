@@ -13,6 +13,8 @@ import org.junit.jupiter.api.TestInfo;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.UuidSamples;
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.Vector;
 
@@ -84,10 +86,13 @@ class AccumulatorDifferentialTest {
         }
     }
 
-    /// The accumulators that keep the default range loop: `count_distinct` and text `min`, `max`.
+    /// The accumulators that keep the default range loop: `count_distinct` and `min`, `max` of text and of UUID.
     @Test
     void defaultRangesMatchRowByRow() {
-        same(LongCountDistinctAccumulator::new, CdbType.LONG, CdbType.LONG);
+        same(() -> new LongCountDistinctAccumulator(false), CdbType.LONG, CdbType.LONG);
+        same(() -> new LongCountDistinctAccumulator(true), CdbType.UUID, CdbType.LONG);
+        same(() -> new UuidMinMaxAccumulator(false), CdbType.UUID, CdbType.UUID);
+        same(() -> new UuidMinMaxAccumulator(true), CdbType.UUID, CdbType.UUID);
         same(TextCountDistinctAccumulator::new, CdbType.VARCHAR, CdbType.LONG);
         same(() -> new TextMinMaxAccumulator(false), CdbType.VARCHAR, CdbType.VARCHAR);
         same(() -> new TextMinMaxAccumulator(true), CdbType.VARCHAR, CdbType.VARCHAR);
@@ -234,6 +239,7 @@ class AccumulatorDifferentialTest {
             case DOUBLE -> Double.doubleToRawLongBits(v.getDouble(row));
             case BOOLEAN -> v.getBoolean(row);
             case SYMBOL, VARCHAR, JSON -> String.valueOf(v.textAt(row));
+            case UUID -> Uuids.text(v.uuidHigh(row), v.uuidLow(row));
         };
     }
 
@@ -334,6 +340,7 @@ class AccumulatorDifferentialTest {
             });
             case BOOLEAN -> v.setBoolean(i, random.nextBoolean());
             case SYMBOL, VARCHAR, JSON -> v.setText(i, pick < 10 ? null : "s" + random.nextInt(50));
+            case UUID -> UuidSamples.set(v, i, UuidSamples.next(random));
         }
     }
 
@@ -413,6 +420,11 @@ class AccumulatorDifferentialTest {
             while (values.size() < groups) {
                 values.add(new ArrayList<>());
             }
+        }
+
+        @Override
+        public long heapBytes() {
+            throw new UnsupportedOperationException();
         }
 
         @Override

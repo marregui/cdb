@@ -1,0 +1,38 @@
+# 23. All queries share one memory budget
+
+| Date | Status | Decided by |
+|---|---|---|
+| 2026-12-24 | accepted | Miguel |
+
+## 1. Context
+
+A query was bounded by its rows, its groups and its time, not by the memory they take. On a heap of 256 MiB, eight
+sorts, groupings or joins of 400,000 rows of 250 characters ran the heap out: each client saw its connection drop with
+no error, and the `OutOfMemoryError` could as well have struck a thread that was writing.
+
+## 2. Decision
+
+| Question | Decision |
+|---|---|
+| What is bounded | The estimated heap that queries keep: sorted, joined and grouped rows, sets, window inputs, frames read ahead, the rows of an `INSERT`, and answers until they are sent. A page an operator reads and lets go is not counted. |
+| A long text in passing | A join can repeat one long text in every row of a page. A column of a page that would by itself pass the whole budget is refused; below that, texts a query only passes on are not counted. |
+| One budget or one per query | One for the process, as there is one heap. A bound per query would refuse a query that has the machine to itself, or fail to protect the heap from many. |
+| What a small query gets | Its first 1 MiB is free of the budget, so it runs while a heavy one holds all of it. |
+| Over the budget | The query that asks is refused, at once, unless it is the oldest of those that draw on the budget and have not ended. That one waits up to 5 s for the others to give theirs back. If all were refused at once, several heavy queries sent together would all fail; if all waited, they would wait for each other. |
+| Two refusals | One says the query is too large for the budget, the other that the budget is in use, as only the second is worth a retry. |
+| Reading ahead | Pages the pool reads before the query comes to them are in the budget, but never the cause of a refusal: at a quarter of the budget per query, or with no room left, the pool stops and the query reads those frames itself. A query's own pages read ahead do not stand in its way, so they can carry the total past the budget by that quarter for a moment. |
+| Spilling to disk | Not done. A refusal with its reason is enough to protect the writers, and a spill needs its own disk budget, cleanup and recovery. |
+| Size | Half the heap. The rest is for the commits waiting to be applied and the request bodies, 64 MiB each, and for the pages in passing. |
+| How it is counted | Each operator restates what it keeps after each page of 1,024 rows. The account is a `ScopedValue` of the query's thread, bound again on each pool worker while it runs a frame of the query. |
+
+## 3. Consequences
+
+- A query that fitted the heap only by using more than half of it is refused. A larger heap or `--query-memory` lets it
+  run.
+- The count is an estimate: an array being doubled is briefly held twice, and text beyond Latin-1 in `json_array_agg`
+  takes more than is counted.
+- The pages queries pass on are not bounded together. They are 1,024 rows at most, so they are small unless the texts are
+  long: on a heap of 512 MiB, eleven threads with texts of 32,000 characters each can still run it out. Counting them
+  was tried and dropped, as an estimate of what is alive for a moment refused queries that fitted. A bound on a page's
+  bytes, beside its rows, would close it.
+- The rows an `UPDATE` or `DELETE` rewrites are bounded by the store, not by this budget.

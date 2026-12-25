@@ -5,6 +5,7 @@ import java.util.Arrays;
 import java.util.List;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
@@ -59,6 +60,7 @@ public final class AggRows {
             case DOUBLE -> v.getDouble(i);
             case BOOLEAN -> v.getBoolean(i);
             case SYMBOL, VARCHAR, JSON -> v.textAt(i);
+            case UUID -> UuidSamples.at(v, i);
         };
     }
 

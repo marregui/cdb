@@ -3,6 +3,7 @@ package dev.marregui.cdb.internal.planner;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.expr.Signatures;
@@ -70,6 +71,42 @@ final class ScanTerms {
         }
     }
 
+    /**
+     * The terms of {@code conjuncts} that bound a SYMBOL or VARCHAR column by a text constant, for a scan that tests
+     * them against the smallest and largest value of a part. ASCII constants only: the parts order text by its UTF-8
+     * bytes, the filter by UTF-16 units, and against ASCII the two agree.
+     */
+    static List<Plan.ScanTerm> textRanges(final List<Bound> conjuncts, final List<Field> fields) {
+        final List<Plan.ScanTerm> terms = new ArrayList<>();
+        for (final Bound conjunct : conjuncts) {
+            if (conjunct instanceof Bound.Call(final String function, final List<Bound> args, final CdbType _)
+                    && Signatures.isComparison(function) && !"=".equals(function) && !"!=".equals(function)) {
+                if (args.getFirst() instanceof Bound.Column(final int column, final CdbType _)) {
+                    textRange(column, function, args.getLast(), fields, terms);
+                } else if (args.getLast() instanceof Bound.Column(final int column, final CdbType _)) {
+                    textRange(column, Pruning.flip(function), args.getFirst(), fields, terms);
+                }
+            }
+        }
+        return terms;
+    }
+
+    private static void textRange(
+            final int column,
+            final String function,
+            final Bound value,
+            final List<Field> fields,
+            final List<Plan.ScanTerm> out
+    ) {
+        final CdbType type = fields.get(column).type();
+        if ((type == CdbType.SYMBOL || type == CdbType.VARCHAR)
+                && value instanceof Bound.Constant(final String text, final CdbType constant)
+                && (constant == CdbType.SYMBOL || constant == CdbType.VARCHAR)
+                && text.chars().allMatch(c -> c < 0x80)) {
+            out.add(new Plan.ScanTerm(column, op(function), Long.MIN_VALUE, Double.NaN, text));
+        }
+    }
+
     private static void compare(
             final int column,
             final String function,
@@ -100,6 +137,12 @@ final class ScanTerms {
                 final String text = exactText(fields.get(column).type(), value);
                 if ((op == Compare.EQ || op == Compare.NE) && text != null) {
                     out.add(new Plan.ScanTerm(column, op, Long.MIN_VALUE, Double.NaN, text));
+                }
+            }
+            case UUID -> {
+                if (op == Compare.EQ && value instanceof Bound.Constant(final UUID uuid, final CdbType _)) {
+                    out.add(new Plan.ScanTerm(column, op, uuid.getMostSignificantBits(), Double.NaN, null,
+                            uuid.getLeastSignificantBits()));
                 }
             }
             case BOOLEAN -> {
@@ -172,7 +215,7 @@ final class ScanTerms {
                     out.add(new Plan.ScanTerm(column, Compare.LE, Long.MIN_VALUE, Math.max(a, b), null));
                 }
             }
-            case BOOLEAN, SYMBOL, VARCHAR, JSON -> {
+            case BOOLEAN, SYMBOL, VARCHAR, JSON, UUID -> {
             }
         }
     }

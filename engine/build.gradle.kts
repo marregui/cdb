@@ -16,9 +16,13 @@ dependencies {
     testImplementation(libs.hadoop.client.api) {
         exclude(group = "org.xerial.snappy", module = "snappy-java")
     }
+    // the tests of read_parquet write Snappy and Zstandard files with its compressors
+    testImplementation(libs.aircompressor)
     // StoreApplyTest cancels waits over the PostgreSQL wire
     testImplementation(libs.postgresql.cosa)
     testImplementation(libs.lincheck)
+    // SqlDifferentialTest's reference engine, in the test JVM only
+    testImplementation(libs.duckdb.jdbc)
 }
 
 tasks.withType<Test>().configureEach {

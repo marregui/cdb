@@ -700,7 +700,7 @@ Use SQL expressions and predicates to query the stored documents.
 | A raw unpaired surrogate or malformed UTF-8 | Refused on every write path: SQL, HTTP, line protocol and PostgreSQL wire | Send well-formed UTF-8 |
 | An escaped unpaired surrogate such as `\ud83d` | Refused in a schema and in a column with a schema; kept as written in a column without one ([3.4](#34-unpaired-surrogate-escapes)) | Escape both halves of the pair |
 | Text cast to `BOOLEAN` | Only `true`, in any case, gives true; `yes`, `on`, `1` and `t` give false, as in QuestDB | Compare the text yourself for other spellings |
-| PostgreSQL casts in simple-mode queries | `INT2`/`INT4`/`INT8`, `FLOAT4`/`FLOAT8`, `REAL`, `DOUBLE PRECISION`, `BOOL` and `TIMESTAMP`/`TIMESTAMPTZ` map to cdb types. `NUMERIC`, `UUID`, `TIME` and `INTERVAL` are refused with `cannot map unsupported type` | Cast to a supported type |
+| PostgreSQL casts in simple-mode queries | `INT2`/`INT4`/`INT8`, `FLOAT4`/`FLOAT8`, `REAL`, `DOUBLE PRECISION`, `BOOL`, `UUID` and `TIMESTAMP`/`TIMESTAMPTZ` map to cdb types. `NUMERIC`, `TIME` and `INTERVAL` are refused with `cannot map unsupported type` | Cast to a supported type |
 | Schema changes on an existing column with a detached partition | Refused; adding a new JSON column is allowed ([5](#5-archive-and-back-up-json)) | Attach or drop the partition first |
 | A schema change while writes continue | The change holds the table's writer; a write that waits 30 seconds fails ([4](#4-change-a-schema-on-an-existing-column)) | Run large checks when the table is quiet |
 

@@ -50,6 +50,11 @@ final class FirstLastAccumulator implements Accumulator {
     }
 
     @Override
+    public long heapBytes() {
+        return seen.length + values.heapBytes();
+    }
+
+    @Override
     public void merge(final int group, final Accumulator from, final int fromGroup) {
         final FirstLastAccumulator other = (FirstLastAccumulator) from;
         if (other.seen[fromGroup] && (last || !seen[group])) {

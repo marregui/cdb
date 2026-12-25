@@ -43,6 +43,21 @@ To build the jar yourself, run `./gradlew shadowJar` in the repository. It lands
 This guide describes the `main` branch. A release is cut from it now and then, so a feature described here can be
 missing from the latest release until the next one; build from `main` to have all of them.
 
+With [Homebrew](https://brew.sh), on macOS or Linux, the repository is a tap. The formula installs the latest
+release's jar, Java 25 and a command, `cdb-server`, which takes the arguments of
+[`CdbServe`](#22-a-server-of-your-own):
+
+```sh
+brew tap marregui/cdb https://github.com/marregui/cdb
+brew install marregui/cdb/cdb-server
+cdb-server ~/data/lab 9000 --pg-port 8812 --auth-dir ~/data/lab-secrets
+```
+
+Or let Homebrew keep it running, from login to logout, with `brew services start cdb-server`. The service listens
+on `127.0.0.1`, ports `9000` and `8812`. Its data is in `$(brew --prefix)/var/cdb/db`, its secrets in
+`$(brew --prefix)/var/cdb/auth` and its log in `$(brew --prefix)/var/log/cdb-server.log`. Java options go in the
+variable `JDK_JAVA_OPTIONS`, such as `JDK_JAVA_OPTIONS=-Xmx2g`. Homebrew's own formula `cdb` is another program.
+
 Each release is also a container image for Intel and ARM machines, `ghcr.io/marregui/cdb:<version>`; the tag `latest`
 is the newest release. The image runs `CdbServe` on `/data/db`, HTTP on port `9000` and the PostgreSQL wire on
 `8812`, bound to all addresses inside the container, with the secrets in `/data/auth`
@@ -95,9 +110,11 @@ comando's machine cdb ([§10](#10-cdb-inside-comando)), choose free ports and us
 | `--auth-dir DIR` | the folder that holds the two secrets ([§4](#4-access-two-secrets)) | none: every client is the owner |
 | `--tls-dir DIR` | the folder of the TLS identity; with a keystore in it, both doors require TLS ([§4.1](#41-tls)) | none: plain |
 | `--storage-limit SIZE` | the most disk the data root may take, in bytes or with `K`, `M`, `G` or `T` (powers of 1024) ([§7.6](#76-disk-space)) | none |
+| `--files-dir DIR` | the folder `read_parquet` and `read_csv` read files from ([§4.2](#42-the-files-folder)) | none: both are refused |
 | `--log-force-ms N` | how long an answered write may wait for the disk ([§6](#6-how-a-write-becomes-durable)) | `0`: never |
 | `--read-max-lag-ms N` | how stale a read may be ([§6](#6-how-a-write-becomes-durable)) | `0`: never |
 | `--query-threads N` | workers that run parts of a query in parallel; `0` runs each query on its caller's thread | cores − 1 |
+| `--query-memory SIZE` | the memory all running queries may hold together, written as `--storage-limit` is ([§9.1](#91-query-memory)) | half the Java heap |
 | `--restore <backup> <root>` | restores a backup and exits ([§7.5](#75-restore)) | |
 
 A negative `--log-force-ms`, `--read-max-lag-ms` or `--query-threads` is refused before anything opens.
@@ -133,12 +150,13 @@ no server and no port: your code calls the engine directly. A program may use th
 `dev.marregui.cdb.server`; `dev.marregui.cdb.internal` can change in any release.
 
 A program that keeps no Parquet partition can take `cdb-engine-<version>.jar` instead, about 1 MB with no library to
-bring: `DETACH PARTITION … TO PARQUET` is then refused, and so are attaching a Parquet partition and backing up a
-store that holds one. The runnable jar carries the libraries cdb reads and writes
+bring: `DETACH PARTITION … TO PARQUET` is then refused, and so are `read_parquet`, attaching a Parquet partition and
+backing up a store that holds one. The runnable jar carries the libraries cdb reads and writes
 Parquet with; which of them keep their own package names is in
 [cdb internals §7](modules/cdb.md#7-dependencies-allowed). Start the JVM with `--enable-native-access=ALL-UNNAMED`:
 without it, JDK 25 prints a warning the first time a statement reads or writes Parquet, because the bundled Hadoop
-code tries to load its native library.
+code tries to load its native library. JDK 25 also warns about `sun.misc.Unsafe` the first time `read_parquet` reads a
+Snappy or Zstandard file; `--sun-misc-unsafe-memory-access=allow` silences it.
 
 ```java
 try (Cdb cdb = Cdb.open(Path.of("/Users/you/data/lab"))) {
@@ -154,6 +172,7 @@ try (Cdb cdb = Cdb.open(Path.of("/Users/you/data/lab"))) {
 | `Cdb` method | Does |
 |---|---|
 | `open(root)`, `open(root, new CdbOptions(logForceMillis))` | opens the data root, creating the folder when it is missing; the second form is `--log-force-ms` |
+| `open(root, new CdbOptions(logForceMillis, storageLimitBytes, filesDir))` | the same with a storage limit (`0` for none) and the files folder (`null` for none), as `--storage-limit` and `--files-dir` |
 | `run(sql)`, `run(sql, maxRows)` | runs one statement; a query keeps at most `maxRows` rows when it is positive |
 | `run(sql, offset, maxRows, cancel)` | skips the first `offset` query rows and checks `CdbCancel` during query execution, including a change's source queries |
 | `run(sql, maxRows, maxLagMillis)` | lets this query's reads lag by up to `maxLagMillis` ms |
@@ -169,6 +188,9 @@ Use `timestampNanosColumn(name, nanos)` for a nanosecond field and `atNanos(nano
 timestamp. If the table is missing, `atNanos` creates it with a nanosecond designated timestamp. On an existing
 nanosecond table, `at(micros)` scales the supplied microseconds exactly.
 
+Use `uuidColumn(name, uuid)` for a `java.util.UUID`, or `uuidColumn(name, high, low)` to give its two 64-bit halves
+without making an object. Both add a `UUID` column when the table lacks one.
+
 A SQL change waiting for a table's writer lease checks for cancellation before taking the lease. An INSERT checks
 while reading its sources and immediately before starting its commit.
 If a check stops it, all staged rows are discarded. UPDATE and DELETE check cancellation while running their
@@ -176,8 +198,9 @@ IN subqueries, before rewriting the target table. A commit already in progress r
 If a committed INSERT is waiting for its durable write, it reports the outcome of that wait even if a cancel arrives.
 
 A `CdbResult` gives `columnCount()`, `columnName(c)`, `type(c)`, `rowCount()`, `updateCount()` (the statement's
-change count or `-1` for a query), `truncated()`, and the values through `isNull`, `getLong`, `getDouble`, `getBoolean` and
-`getText`. A statement cdb refuses throws `CdbException`; its `position()` is the offset in the SQL text, or `-1`.
+change count or `-1` for a query), `truncated()`, and the values through `isNull`, `getLong`, `getDouble`, `getBoolean`,
+`getText` and `getUuid`. `getUuidHigh` and `getUuidLow` answer a UUID's halves without making an object.
+A statement cdb refuses throws `CdbException`; its `position()` is the offset in the SQL text, or `-1`.
 `Cdb` is safe to share between threads: any number of queries run at once, and one writer at a time changes a table.
 
 Embedded, nothing bounds a query's time or its rows unless you do: the deadline and the result limit of
@@ -269,10 +292,10 @@ rooms,room=kitchen temperature=22 1795122400'
 | Part of a line | Example | Becomes |
 |---|---|---|
 | table | `rooms` | the table; cdb creates it when it is missing |
-| tag | `room=kitchen` | a `SYMBOL` column |
+| tag | `room=kitchen` | a `SYMBOL` column; into an existing `UUID` column, as for a text field |
 | field, whole number | `count=3i` | `LONG` |
 | field, number | `temperature=21.5` | `DOUBLE` |
-| field, text | `note="door open"` | `VARCHAR`; into an existing `JSON` column, the text must be JSON or the line is refused |
+| field, text | `note="door open"` | `VARCHAR`; into an existing `JSON` or `UUID` column, the text must be JSON or a UUID, or the line is refused. cdb never makes a `UUID` column from a line |
 | field, true or false | `ok=t` | `BOOLEAN` |
 | field, time | `seen=1795036000000000t` | `TIMESTAMP`, in microseconds |
 | field, time | `seen=1795036000000000123n` | `TIMESTAMP_NS`, in nanoseconds |
@@ -347,6 +370,7 @@ transactions: each statement applies when it runs, and `BEGIN`, `COMMIT` and `RO
 column is described as PostgreSQL's `json` (type OID 114), so a client shows it as JSON; its values are their text.
 A `TIMESTAMP_NS` column uses PostgreSQL's `timestamp` (type OID 1114). Text results carry nine fractional digits.
 Binary results floor to whole microseconds, and a bound PostgreSQL timestamp on insert scales from microseconds.
+A `UUID` column is PostgreSQL's `uuid` (type OID 2950), in results and as a parameter, as text or as 16 bytes.
 For a server-prepared query, Describe reports the result type of a cast, including with pgjdbc's
 `prepareThreshold=-1`. Execution applies the cast to the bound value.
 A parameterized `EXPLAIN` reports its text column during Describe and plans its body on Execute.
@@ -422,7 +446,7 @@ curl -X POST http://127.0.0.1:9000/ingest/rooms -H "Authorization: Bearer $SECRE
 
 | Member | Becomes |
 |---|---|
-| a string | `VARCHAR`; into an existing `JSON` column, the text must be JSON or the line is refused |
+| a string | `VARCHAR`; into an existing `JSON` or `UUID` column, the text must be JSON or a UUID, or the line is refused |
 | a whole number | `LONG` |
 | any other number | `DOUBLE` |
 | `true`, `false` | `BOOLEAN` |
@@ -445,7 +469,7 @@ before the body was read stay made.
 For an existing `TIMESTAMP_NS` column, `/ingest` accepts time text with up to nine fractional digits or a whole
 number of nanoseconds since 1970. This includes the designated column, for which the numeric unit comes from the
 column type. SQL parameters cast to `TIMESTAMP_NS` accept the same forms. HTTP query results name the column type
-as `TIMESTAMP_NS` and return ISO text with nine fractional digits.
+as `TIMESTAMP_NS` and return ISO text with nine fractional digits. They answer a `UUID` as its lower-case text.
 
 ```json
 {"code":"invalid","message":"invalid timestamp [member=ts] [line=2, offset=7]","line":2}
@@ -518,6 +542,25 @@ Give the clients `cdb.pem` to trust: `curl --cacert cdb.pem https://…`, and pg
 `?sslmode=verify-full&sslrootcert=cdb.pem`. The Docker image reads its identity from `/data/tls`
 ([§2.1](#21-get-cdb)): put the two files there and restart the container.
 
+### 4.2 The files folder
+
+`read_parquet` and `read_csv` ([cdb SQL §13.4](cdb-sql.md#134-read-files-read_parquet-and-read_csv)) read files from
+one folder, and only when you name it: `--files-dir DIR`, or `CdbOptions.filesDir` in a program. **Every client may
+read every file in that folder**, the reader's secret included, so put nothing in it that a reader must not see.
+
+- A path is relative to the folder. An absolute path, a `..` and a symbolic link that leads out of the folder are
+  refused with `refuse path outside the files folder [path=…]`. The answer is the same whether or not the file outside
+  exists.
+- A link to a file inside the folder works. If a pattern matches one link that leads out, the whole statement is
+  refused.
+- The folder must exist when cdb starts. It may not be, hold or sit in the data root, the `--auth-dir` folder or the
+  `--tls-dir` folder: cdb then refuses to start.
+- cdb only reads the folder. Another program may add files at any time. To replace a file, write the new one under
+  another name and rename it.
+
+cdb checks each path before it opens the file, once it is open, and after every read. A program that can write to the
+folder is trusted: a hard link in it reaches the file it names.
+
 ## 5. How data is stored
 
 A database in cdb is a folder, the data root. Each table is a folder inside it. Each partition has its own folder
@@ -544,6 +587,7 @@ resolution. Rows within a nanosecond table keep their full precision for sorting
 | `SYMBOL` | a text that repeats: a room, a device, a status | a 4-byte key into the column's dictionary |
 | `VARCHAR` | any text | its UTF-8 bytes, plus an 8-byte offset |
 | `JSON` | one JSON text, optionally checked against a column schema | as `VARCHAR` |
+| `UUID` | a 128-bit identifier ([in SQL](cdb-sql.md#uuid-columns)) | 16 bytes |
 
 A `SYMBOL` column stores each distinct text once, in `<column>.sym`, and a small number per row. Ten million rows
 that say `kitchen` or `attic` cost four bytes each, and comparing them is comparing numbers.
@@ -587,7 +631,8 @@ A table without partitions (`PARTITION BY NONE`, or no designated timestamp) is 
 see every row once, in table order, so it writes every partition. A file system without hard links gets copies instead of links, with the same result.
 
 A partition detached `TO PARQUET` holds one file, `data.parquet`, inside the data root. cdb needs that file to
-open the data root. To keep a copy elsewhere, take a backup ([§7.4](#74-backup)).
+open the data root. To keep a copy elsewhere, take a backup ([§7.4](#74-backup)). To query a copy, put it in the
+files folder and read it with `read_parquet` ([§4.2](#42-the-files-folder)).
 
 Days are UTC days.
 
@@ -633,9 +678,9 @@ with a Parquet partition needs cdb 1.3.0 or later. To open it with an older rele
 partition, found with `SELECT name FROM table_partitions('rooms') WHERE format = 'parquet'`, keeping the disk space
 described in [§7.2](#72-remove-data-yourself) free, and take a fresh backup if the backup must open there too.
 
-Tables with a `TIMESTAMP_NS` column use definition format 4 and require a release that understands it.
-Adding a `TIMESTAMP_NS` column also upgrades the table's definition. Tables without that type retain their
-existing storage format.
+Tables with a `TIMESTAMP_NS` column use definition format 4, and tables with a `UUID` column format 5. Each requires
+a release that understands it. Adding a column of either type also upgrades the table's definition. Tables without
+these types retain their existing storage format.
 
 ## 6. How a write becomes durable
 
@@ -694,6 +739,12 @@ By default cdb is as safe and as fresh as it can be. You can trade a little of e
 |---|---|---|---|
 | Safety of a write | every commit reaches the disk before its answer | answer first, reach the disk within `N` ms | `--log-force-ms N`; embedded, `new CdbOptions(N)` |
 | Freshness of a read | a read sees every write answered before it began | a read may miss writes younger than `N` ms | `--read-max-lag-ms N`, `max_lag_ms=N`, `SET cdb.max_lag_ms`; embedded, `readMaxLagMillis(N)` |
+
+A read waits up to 10 s for the writes answered before it. When a slow disk or a backup keeps them from the column
+files for longer, the read is refused with `its logged commits are not applied yet`: HTTP `503`, or SQLSTATE `55P03` on
+the PostgreSQL wire. Nothing is lost, and the same read works once cdb has caught up. A read that allows a lag need not
+wait. When the message says `suspended=true`, cdb gave up on the table and waiting does not help:
+[§8.2](#82-metrics-get-metrics) says what to do.
 
 With `--log-force-ms N`, a crash of the cdb process still loses nothing. A power cut can lose the answered writes
 of about the last `N` ms. One write can insist on the disk anyway: `durable=true` on `/write`, or
@@ -936,18 +987,19 @@ How the limit counts:
 - Space freed by a `DROP` counts after the next measure. A refused statement can be retried: the refusal starts that
   measure. `SHOW STORAGE` measures at once.
 - Files cdb may not read, such as a mount point's `lost+found`, are not counted.
-- A statement's size is the size of the values it writes, as they take the disk: 8 bytes a number, 1 a boolean,
-  a text's UTF-8 bytes plus 8, a symbol's too (counted as if new to the table). Rows that go through the log count
-  twice: once when logged, once more, with any partition their apply writes anew, until the applier writes them.
+- A statement's size is the size of the values it writes, as they take the disk: 8 bytes a number, 16 a `UUID`,
+  1 a boolean, a text's UTF-8 bytes plus 8, a symbol's too (counted as if new to the table). Rows that go through the
+  log count twice: once when logged, once more, with any partition their apply writes anew, until the applier writes
+  them.
 - An `UPDATE` is checked once, at its commit, by the new column files of every partition it rewrites together,
   columns added since a partition was written included (they are written NULL). On a
   table without partitions it writes the whole table anew, and is checked by the size of the table's new values. A
   `DELETE` writes fewer rows than it frees, and is not checked. A program that truncates a table or drops partitions
   through the embedded writer, and appends rows in the same commit, is checked by the rows it appends.
 - An `ATTACH` of a Parquet partition is checked by the uncompressed size the Parquet file's footer records, plus 8
-  bytes per value. A compressed file can be much smaller than the columns it becomes. A text column that another
-  program wrote with a dictionary or with delta strings is read first and counted by its values, as its footer then
-  records only the encoded form.
+  bytes per value, or 16 for a `UUID`. A compressed file can be much smaller than the columns it becomes, and a `NULL`
+  takes room in a column alone. A text column that another program wrote with a dictionary or with delta strings is
+  read first and counted by its values, as its footer then records only the encoded form.
 - Statements checked at the same moment are each checked against the same measure, so together they can pass the
   limit by their own sizes. The limit bounds the data root to within the statements running at once.
 - A commit already answered is always applied, whatever the limit and the free space.
@@ -1033,11 +1085,30 @@ scrape_configs:
 | `cdb_storage_limit_bytes`, `cdb_storage_used_bytes` | the storage limit and what the data root takes; only with `--storage-limit` |
 | `cdb_storage_accepts_rows` | `1`, or `0` once every statement that adds rows is refused |
 | `cdb_storage_refusals_total{reason}` | commits refused because the `disk` was nearly full or by the `limit`, from every door; `/write` requests that arrive together can share one commit |
+| `cdb_mapped_files`, `cdb_mapped_files_limit` | the partition files mapped into memory, and the number past which cdb releases the ones no read is using ([§9.2](#92-mapped-files)) |
+| `cdb_query_memory_limit_bytes`, `cdb_query_memory_used_bytes` | the memory queries may hold together, and what they hold of it now, estimated ([§9.1](#91-query-memory)) |
+| `cdb_query_memory_refusals_total` | queries refused for want of memory, from every door |
 | `cdb_http_requests_total{path,status}` | HTTP requests; status `cut` is a connection dropped before its answer was whole |
 | `cdb_http_request_duration_seconds{path}` | a histogram of how long they took |
 | `cdb_http_overload_total` | connections closed because 64 requests were in flight |
+| `cdb_pg_connections` | open PostgreSQL wire connections, those sending a cancel request included |
+| `cdb_pg_connections_refused_total` | PostgreSQL wire connections refused because 64 were open, those closed then for a slow startup included |
+| `cdb_pg_statements_total{status}` | PostgreSQL wire statements; status is `ok`, the SQLSTATE of the error answered, or `cut` for a connection dropped before its answer was whole |
+| `cdb_pg_statement_duration_seconds` | a histogram of how long they took |
 
-The counters start at zero with the process. Statements over the PostgreSQL wire are not in the `cdb_http_` metrics.
+The counters start at zero with the process. Statements over the PostgreSQL wire are in the `cdb_pg_` metrics, not in
+the `cdb_http_` ones. The `cdb_pg_` metrics show only when that wire is served: with `--pg-port`, or, embedded, when
+`PgServer.start` is given the `CdbServer` that shows them.
+
+Each statement of a simple query counts. A prepared statement counts when its first `Execute` is answered: fetching its
+later rows does not count again, nor does an error or a lost connection during those fetches. `SET`, `SHOW`, `BEGIN`
+and the like count each time they are executed. A prepared statement refused before it is executed, as one with a
+syntax error usually is, counts once with its SQLSTATE, and so does a query text or an `Execute` that cannot be read.
+One prepared and never executed does not count, nor does an empty statement.
+
+When a connection drops, a statement whose answer was already sent whole keeps its own status; only the others are
+`cut`. A statement's time ends when its answer is written to the output. The send that follows is added when it carries
+that answer alone; when it carries the answers of several statements, it is in none of their times.
 
 These alerts cover what an operator must act on:
 
@@ -1048,9 +1119,11 @@ These alerts cover what an operator must act on:
 | `cdb_storage_accepts_rows == 0` for a minute | every new row is refused; reads go on | free space on the disk, or make room with `DROP PARTITION`, `DELETE` or a shorter TTL; `SHOW STORAGE` names the largest tables; with a limit, raise it |
 | `increase(cdb_storage_refusals_total[5m]) > 0` | some writes no longer fit | the same, before all of them are refused |
 | `cdb_wal_lag_seconds > 60` | the column files fall behind the log | read `wal_apply_stats()` for the table; send fewer, larger batches |
-| `increase(cdb_http_requests_total{status="503"}[5m]) > 0` | large bodies waited more than 5 s for memory | send smaller bodies, or fewer at once |
+| `increase(cdb_query_memory_refusals_total[5m]) > 0` | queries need more memory than they may hold | narrow or stagger the heavy ones, or raise `--query-memory` and the heap |
+| `increase(cdb_http_requests_total{status="503"}[5m]) > 0` | large bodies waited more than 5 s for memory, a query found it in use, or a read waited more than 10 s for the writes before it | send smaller bodies, or fewer at once; for `/exec` and `/query`, see the alerts above on the log and the query memory |
 | `increase(cdb_http_requests_total{status="408"}[5m]) > 0` | queries ran past 60 s | narrow their time range |
 | `increase(cdb_http_overload_total[5m]) > 0` | too many requests at once | fewer clients, or reuse connections |
+| `increase(cdb_pg_statements_total{status=~"57014\|54000\|53200\|55P03"}[5m]) > 0` | PostgreSQL wire statements were cancelled or ran past 60 s (`57014`), had too many rows or needed too much memory (`54000`), found the memory in use (`53200`), or waited more than 10 s for the writes before them (`55P03`) | narrow their time range, or aggregate; for `53200`, stagger the heavy ones; for `55P03`, see `cdb_wal_lag_seconds` |
 
 The 99th percentile of write latency is
 `histogram_quantile(0.99, rate(cdb_http_request_duration_seconds_bucket{path="/write"}[5m]))`.
@@ -1061,12 +1134,15 @@ Why they are shaped this way: [readiness and metrics](adr/0022-cdb-readiness-and
 
 ## 9. Limits
 
-Every limit refuses loudly. cdb never cuts a result short in silence.
+Every limit refuses loudly, except the one on mapped files, which refuses nothing. cdb never cuts a result short in
+silence.
 
 | What | Limit | When you reach it |
 |---|---|---|
 | Time for one statement other than `BACKUP`, on a network door | 60 s | HTTP `408`; PostgreSQL wire SQLSTATE `57014` |
 | Rows in one result, on a network door | 1,000,000 | HTTP `400`; PostgreSQL wire SQLSTATE `54000` |
+| Memory all running queries hold together | half the Java heap, or `--query-memory` | HTTP `400` or `503`; PostgreSQL wire SQLSTATE `54000` or `53200` ([§9.1](#91-query-memory)) |
+| Partition files mapped into memory | 65,530, or on Linux half of `vm.max_map_count` | cdb releases the files no read is using ([§9.2](#92-mapped-files)) |
 | Groups in memory (`GROUP BY`, `SAMPLE BY`, `LATEST ON`) | 1,000,000 | `cannot hold more groups in memory [limit=1000000]` |
 | Distinct rows in memory (`DISTINCT`) | 1,000,000 | `cannot hold more distinct rows in memory [limit=1000000]` |
 | Rows an `IN` subquery returns | 1,000,000 | `cannot run an IN subquery past its rows [limit=1000000]` |
@@ -1084,6 +1160,9 @@ Every limit refuses loudly. cdb never cuts a result short in silence.
 | Tables in one data root | 1,000 | `CREATE TABLE` is refused |
 | Columns in one table | 1,024 | the statement is refused |
 | Columns in one statement: those of every `SELECT` in it, with their group keys, sort expressions, aggregates and window functions, and those each join adds | 16,384 | the statement is refused |
+| Files one `read_parquet` or `read_csv` pattern matches | 10,000 | the statement is refused |
+| One CSV record, its quoted line breaks included | 1 MiB | the statement ends, naming the file and line |
+| Memory one Parquet row group needs: the pages of the columns the query reads | half the heap, and what is left of the query memory ([§9.1](#91-query-memory)) | the statement ends, naming the file; when the query memory is short, it is refused as any query is |
 | A table or column name | 127 characters | the statement is refused |
 | `TIMESTAMP_NS` instant (UTC) | `1677-09-21T00:12:43.145224193Z` through `2262-04-11T23:47:16.854775807Z` | timestamp literals and exact conversions from `TIMESTAMP` refuse values outside the range |
 | Processes on one data root | 1 | `refuse to open store another store holds [root=…]` |
@@ -1092,6 +1171,50 @@ Every limit refuses loudly. cdb never cuts a result short in silence.
 
 A network deadline can cancel a write while it waits for a writer lease or runs a source query. Once the
 commit starts, it runs to its normal outcome.
+
+### 9.1 Query memory
+
+A query that sorts, groups, joins or removes duplicates keeps rows in memory, and so does its answer until it is sent.
+cdb estimates what each query keeps and holds all of them to one budget, so that a heavy report is refused before it
+takes the memory that writes and other queries need. The budget is half the Java heap; `--query-memory 2G` sets another.
+Give Java a larger heap with `-Xmx` when you raise it.
+
+| Refusal | Means | HTTP | PostgreSQL wire |
+|---|---|---|---|
+| `cannot hold the query's rows in memory [...]` | the query needs more than the whole budget | `400` | `54000` |
+| `cannot hold the query's rows in memory while other queries use it [...]` | it would fit if it ran alone; try it again later | `503` | `53200` |
+
+When several heavy queries fill the budget together, the one that started first waits up to 5 s for the others, which
+are refused, so the first goes on if it fits the budget by itself.
+
+The first 1 MiB of each query is free of the budget, so a small query runs however much the others hold. Rows that a
+query only reads or passes on are not counted. With texts of ten thousand characters and more, each thread needs tens
+of megabytes for a moment: give Java a larger heap, or lower `--query-threads`. To make a query keep less, read a
+shorter time range, select fewer columns, or add a `LIMIT` to an `ORDER BY`: cdb then keeps only the rows it will
+answer.
+
+The budget covers the rows an `INSERT` keeps until its commit, and the row group a `read_parquet` is reading. It does
+not cover the rows an `UPDATE` or a `DELETE` rewrites, or an answer a PostgreSQL client fetches in parts, once the first
+part is sent. An embedded program gets the default budget, shared by every data root it opens.
+
+Why it works this way: [one memory budget for all queries](adr/0023-cdb-query-memory.md).
+
+### 9.2 Mapped files
+
+cdb reads a partition by mapping its files into memory: one file for each column a query reads, two for a `VARCHAR` or
+`JSON` column. It releases them 60 s after their last read. The operating system limits how many files can be mapped.
+On Linux the limit is for each process, `vm.max_map_count`. On macOS mapped files count among the open files of the
+whole machine, so a program that maps too many leaves none for the others.
+
+For each data root, cdb keeps to half of `vm.max_map_count` on Linux, and to 65,530 files where it cannot read a
+limit, as on macOS. A query that needs more still runs: cdb first releases files that no read is using, and maps them
+again when they are needed, which takes some tens of microseconds a file. When the reads in progress use all of them,
+the count passes the limit by what they are reading: no query is refused for it. At the limit, cdb logs `store at its
+limit of mappings`, at most every 10 minutes. A program that opens several data roots has this limit for each of them,
+so on Linux raise `vm.max_map_count` when it opens more than one with many partitions.
+
+When `cdb_mapped_files` stays near `cdb_mapped_files_limit`, queries read many small partitions. Partition by a longer
+unit, such as `MONTH` in place of `DAY`, or on Linux raise `vm.max_map_count` and restart cdb.
 
 ## 10. cdb inside comando
 

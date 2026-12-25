@@ -38,13 +38,20 @@ public interface PartitionReader {
     /** BOOLEAN columns. */
     void booleans(int column, long from, int n, boolean[] dst);
 
+    /**
+     * UUID columns: the value of row {@code from + i} has its high half at {@code dst[2 * i]}, its low half after it.
+     */
+    default void uuids(final int column, final long from, final int n, final long[] dst) {
+        throw new UnsupportedOperationException("UUID columns are unsupported");
+    }
+
     /** SYMBOL (resolved through the table's dictionary) and VARCHAR columns; NULL as a null reference. */
     void texts(int column, long from, int n, String[] dst);
 
     /**
      * Copies {@code n} values of {@code column} from row {@code from} into {@code dst} from index {@code at};
-     * {@code dst} is of the column's type. The vector form of {@link #longs}, {@link #doubles}, {@link #booleans} and
-     * {@link #texts}.
+     * {@code dst} is of the column's type. The vector form of {@link #longs}, {@link #uuids}, {@link #doubles},
+     * {@link #booleans} and {@link #texts}.
      */
     default void read(final int column, final long from, final int n, final Vector dst, final int at) {
         switch (dst.type) {
@@ -53,6 +60,13 @@ public interface PartitionReader {
                 longs(column, from, n, values);
                 for (int i = 0; i < n; i++) {
                     dst.setLong(at + i, values[i]);
+                }
+            }
+            case UUID -> {
+                final long[] values = new long[2 * n];
+                uuids(column, from, n, values);
+                for (int i = 0; i < n; i++) {
+                    dst.setUuid(at + i, values[2 * i], values[2 * i + 1]);
                 }
             }
             case DOUBLE -> {
@@ -157,6 +171,28 @@ public interface PartitionReader {
         for (int i = 0; i < count; i++) {
             final double v = values[i];
             if (Double.isNaN(v) || op.holds(Double.compare(v, constant))) {
+                sel[kept++] = sel[i];
+            }
+        }
+        return kept;
+    }
+
+    /** {@link #refineLong} for a UUID column and equality with a constant that is not NULL; NULL rows are dropped. */
+    default int refineUuid(
+            final int column,
+            final long from,
+            final int n,
+            final int[] sel,
+            final int count,
+            final long high,
+            final long low
+    ) {
+        keepAll(sel, n, count);
+        final long[] one = new long[2];
+        int kept = 0;
+        for (int i = 0; i < count; i++) {
+            uuids(column, from + sel[i], 1, one);
+            if (one[0] == high && one[1] == low) {
                 sel[kept++] = sel[i];
             }
         }

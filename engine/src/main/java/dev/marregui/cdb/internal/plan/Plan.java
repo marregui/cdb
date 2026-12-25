@@ -5,6 +5,7 @@ import java.util.List;
 import org.jetbrains.annotations.TestOnly;
 
 import dev.marregui.cdb.internal.json.JsonSchema;
+import dev.marregui.cdb.internal.store.files.ExternalFile;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.Compare;
 import dev.marregui.cdb.internal.store.schema.PartitionAction;
@@ -61,9 +62,21 @@ public sealed interface Plan {
     /**
      * A top-level AND term of a scan's filter: output column {@code column} (an index into the scan's fields) compared
      * by {@code op} with a constant of its type: {@code longValue} for LONG and TIMESTAMP, {@code doubleValue} for
-     * DOUBLE, {@code textValue} for SYMBOL and VARCHAR ({@link Compare#EQ} and {@link Compare#NE} only).
+     * DOUBLE, {@code textValue} for SYMBOL and VARCHAR ({@link Compare#EQ} and {@link Compare#NE} only), and the high
+     * half {@code longValue} with the low half {@code lowValue} for UUID ({@link Compare#EQ} only).
      */
-    record ScanTerm(int column, Compare op, long longValue, double doubleValue, String textValue) {
+    record ScanTerm(int column, Compare op, long longValue, double doubleValue, String textValue, long lowValue) {
+
+        /** A term of a type of one value. */
+        public ScanTerm(
+                final int column,
+                final Compare op,
+                final long longValue,
+                final double doubleValue,
+                final String textValue
+        ) {
+            this(column, op, longValue, doubleValue, textValue, 0L);
+        }
     }
 
     /**
@@ -72,6 +85,22 @@ public sealed interface Plan {
      * {@code one_row} (a single row with no column, for a SELECT without FROM).
      */
     record Source(String function, List<String> args, List<Field> fields) implements Plan {
+    }
+
+    /**
+     * The rows of {@code files} one after the other, read by {@code function}, {@code read_parquet} or
+     * {@code read_csv}. {@code fields} are every column cdb can read; the executor
+     * decodes those the plan above reads. The rows are in
+     * ascending order of the field {@code timestamp}, -1 when no such order is known. {@code terms} only let the reader
+     * leave out a part of a file no row of which can match: the {@link Filter} above still decides each row.
+     */
+    record FileScan(
+            String function,
+            List<ExternalFile> files,
+            int timestamp,
+            List<ScanTerm> terms,
+            List<Field> fields
+    ) implements Plan {
     }
 
     record Filter(Plan child, Bound predicate) implements Plan {

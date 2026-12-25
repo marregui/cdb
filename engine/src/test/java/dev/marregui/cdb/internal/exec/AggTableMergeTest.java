@@ -12,6 +12,7 @@ import org.junit.jupiter.api.TestInfo;
 import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.internal.exec.pool.QueryContext;
 import dev.marregui.cdb.internal.exec.pool.QueryPool;
 import dev.marregui.cdb.internal.plan.Bound;
@@ -219,6 +220,7 @@ class AggTableMergeTest {
             case DOUBLE -> Double.doubleToRawLongBits(v.getDouble(0));
             case BOOLEAN -> v.getBoolean(0);
             case SYMBOL, VARCHAR, JSON -> String.valueOf(v.textAt(0));
+            case UUID -> UuidSamples.at(v, 0);
         };
     }
 

@@ -5,6 +5,8 @@ dependencies {
         exclude(group = "org.xerial.snappy", module = "snappy-java")
         exclude(group = "com.github.luben", module = "zstd-jni")
     }
+    // decodes the Snappy and Zstandard pages of read_parquet, in place of the native codecs left out here
+    implementation(libs.aircompressor)
     implementation(libs.hadoop.client.api) {
         exclude(group = "org.xerial.snappy", module = "snappy-java")
     }

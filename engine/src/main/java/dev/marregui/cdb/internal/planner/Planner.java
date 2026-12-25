@@ -13,6 +13,7 @@ import java.util.function.Function;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.catalog.Catalog;
 import dev.marregui.cdb.internal.expr.Signatures;
 import dev.marregui.cdb.internal.plan.Bound;
@@ -234,6 +235,8 @@ public final class Planner {
             case Ast.TableFunction each when JSON_EACH.equals(each.name()) ->
                     jsonEach(new Rel(new Plan.Source("one_row", List.of(), List.of()), List.of(), -1), each, "cross",
                             null, each.pos());
+            case Ast.TableFunction file when FileSources.isReader(file.name()) -> FileSources.from(file,
+                    tables instanceof Store.PlannedDefs defs ? defs.store().externalFiles() : null);
             case Ast.TableFunction(final String name, final List<Ast.Expr> args, final List<Ast.EachColumn> _,
                                    final String alias, final int pos) -> {
                 final List<String> texts = new ArrayList<>(args.size());
@@ -317,7 +320,7 @@ public final class Planner {
         final Plan plan = new Plan.JsonEach(left.plan(), array, outer, joinedFields(cols, pos));
         final List<Rel.Typed> typed = new ArrayList<>(left.typed());
         typed.addAll(eachTyped(left.width(), each));
-        final Rel rel = new Rel(plan, cols, left.timestamp(), typed);
+        final Rel rel = new Rel(plan, cols, left.timestamp(), typed, left.unreadable());
         if (on == null || outer) {
             return rel;
         }
@@ -439,13 +442,14 @@ public final class Planner {
         cols.addAll(right.cols());
         final List<Field> fields = joinedFields(cols, pos);
         // only the left side has typed columns, over its own: a json_each on the right is a step of its own
-        final Rel both = new Rel(left.plan(), cols, -1, left.typed());
+        final List<Rel.Unreadable> unreadable = left.unreadableWith(right);
+        final Rel both = new Rel(left.plan(), cols, -1, left.typed(), unreadable);
         final Bound predicate = on == null ? null : new Binder(both, null).bindValue(on);
         if (predicate != null && predicate.type() != CdbType.BOOLEAN) {
             throw new CdbException("cannot join on non-boolean condition [kind=" + kind + ']', pos);
         }
         final Plan.Join join = new Plan.Join(left.plan(), right.plan(), kind, predicate, fields);
-        return new Rel(join, cols, left.timestamp(), left.typed());
+        return new Rel(join, cols, left.timestamp(), left.typed(), unreadable);
     }
 
     private Rel asOfJoin(final Ast.AsOfJoin join, final Rel left, final Rel right) {
@@ -460,11 +464,12 @@ public final class Planner {
             keys.add(asOfKey(left, right, l, r, name, join.pos()));
         }
         if (join.on() != null) {
-            asOfKeys(join.on(), left, right, new Rel(left.plan(), cols, -1, left.typed()), keys);
+            asOfKeys(join.on(), left, right,
+                    new Rel(left.plan(), cols, -1, left.typed(), left.unreadableWith(right)), keys);
         }
         final Plan plan = new Plan.AsOfJoin(left.plan(), right.plan(), left.timestamp(), right.timestamp(),
                 List.copyOf(keys), join.toleranceMicros(), joinedFields(cols, join.pos()));
-        return new Rel(plan, cols, left.timestamp(), left.typed());
+        return new Rel(plan, cols, left.timestamp(), left.typed(), left.unreadableWith(right));
     }
 
     private static void asOfKeys(
@@ -526,7 +531,8 @@ public final class Planner {
                 || !ascending(side.plan(), ts)) {
             throw new CdbException("ASOF input requires an ascending designated timestamp [side=" + name + ']', pos);
         }
-        return ts == side.timestamp() ? side : new Rel(side.plan(), side.cols(), ts, side.typed());
+        return ts == side.timestamp() ? side
+                : new Rel(side.plan(), side.cols(), ts, side.typed(), side.unreadable());
     }
 
     private boolean ascending(final Plan plan, final int column) {
@@ -541,6 +547,7 @@ public final class Planner {
             case Plan.AsOfJoin asof -> asof.leftTimestamp() == column;
             case Plan.Join join -> column < join.left().fields().size() && ascending(join.left(), column);
             case Plan.JsonEach each -> column < each.child().fields().size() && ascending(each.child(), column);
+            case Plan.FileScan scan -> scan.timestamp() == column;
             case Plan.Source _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _, Plan.Distinct _, Plan.SetOp _,
                  Plan.Window _, Plan.Explain _, Plan.Change _ -> false;
         };
@@ -706,10 +713,8 @@ public final class Planner {
             }
             final CdbType to = def.columns().get(c).type();
             final Bound bound = binder.bind(a.value());
-            // a text assigned to a JSON column is checked by the writer, on the rows the condition hits only: a cast
-            // here would check every row the rewrite reads
-            final boolean checkedByWriter = to == CdbType.JSON && bound.type() != null && bound.type().isText();
-            final Bound value = checkedByWriter ? bound : Binder.cast(bound, to, update.pos());
+            // a cast here would check every row the rewrite reads, the writer only those the condition hits
+            final Bound value = checkedByWriter(bound, to) ? bound : stored(bound, a.column(), to, update.pos());
             if (implicitCast(bound, value) && !castable(bound.type(), to)) {
                 throw new CdbException("cannot assign value of other type [column=" + a.column() + ", type="
                         + bound.type() + ", target=" + to + ']', update.pos());
@@ -827,9 +832,8 @@ public final class Planner {
             final ColumnDef column = def.columns().get(columns[i]);
             final CdbType to = column.type();
             final CdbType from = values.get(i).type();
-            // a text inserted into a JSON column is checked once, by the writer, which names the table and column
-            final Bound value = to == CdbType.JSON && from != null && from.isText() ? values.get(i)
-                    : Binder.cast(values.get(i), to, pos);
+            final boolean checkedByWriter = checkedByWriter(values.get(i), to);
+            final Bound value = checkedByWriter ? values.get(i) : stored(values.get(i), column.name(), to, pos);
             if (implicitCast(values.get(i), value) && !insertable(values.get(i).type(), to)) {
                 throw new CdbException("cannot insert value of other type [column=" + column.name() + ", type="
                         + values.get(i).type() + ", target=" + to + ']', pos);
@@ -839,9 +843,31 @@ public final class Planner {
                 throw new CdbException("cannot insert NULL designated timestamp [column=" + column.name() + ']', pos);
             }
             cast.add(value);
-            fields.add(new Field(column.name(), to));
+            // a projection keeps text as text: a UUID column's is read by the writer
+            fields.add(new Field(column.name(), checkedByWriter && to == CdbType.UUID ? from : to));
         }
         return new Plan.Project(input, List.copyOf(cast), List.copyOf(fields));
+    }
+
+    /**
+     * Whether {@code value} is a text the writer of a {@code to} column checks, once, naming the table and the column:
+     * any for a JSON column, one that is no constant for a UUID column.
+     */
+    private static boolean checkedByWriter(final Bound value, final CdbType to) {
+        if (value.type() == null || !value.type().isText()) {
+            return false;
+        }
+        return to == CdbType.JSON || to == CdbType.UUID && value.type() != CdbType.JSON
+                && !(value instanceof Bound.Constant);
+    }
+
+    /** {@code value} as a value of {@code column}; a text constant that is no UUID is refused by a UUID column. */
+    private static Bound stored(final Bound value, final String column, final CdbType to, final int pos) {
+        if (to == CdbType.UUID && value instanceof Bound.Constant(final String text, final CdbType _)
+                && !Uuids.isText(text)) {
+            throw new CdbException("cannot read text as UUID [column=" + column + ", text=" + text + ']', pos);
+        }
+        return Binder.cast(value, to, pos);
     }
 
     /**

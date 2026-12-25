@@ -20,6 +20,7 @@ public final class ColumnUse {
 
     private final Map<Plan.Scan, boolean[]> scans = new IdentityHashMap<>();
     private final Map<Plan.AsOfJoin, boolean[]> asOfOutputs = new IdentityHashMap<>();
+    private final Map<Plan.FileScan, boolean[]> fileScans = new IdentityHashMap<>();
 
     private ColumnUse() {
     }
@@ -34,6 +35,11 @@ public final class ColumnUse {
         final ColumnUse use = new ColumnUse();
         use.visit(plan, all(plan.fields().size()));
         return use;
+    }
+
+    /** Per scan of files (by identity), its columns read, {@code true} where read. */
+    public Map<Plan.FileScan, boolean[]> fileScans() {
+        return fileScans;
     }
 
     public Map<Plan.Scan, boolean[]> scans() {
@@ -51,6 +57,7 @@ public final class ColumnUse {
     private void visit(final Plan plan, final boolean[] used) {
         switch (plan) {
             case Plan.Scan s -> merge(scans, s, used);
+            case Plan.FileScan s -> merge(fileScans, s, used);
             case Plan.Filter(final Plan child, final Bound predicate) -> {
                 final boolean[] need = used.clone();
                 mark(predicate, need);

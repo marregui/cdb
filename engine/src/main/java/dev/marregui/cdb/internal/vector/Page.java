@@ -34,6 +34,40 @@ public final class Page {
         size = kept;
     }
 
+    /**
+     * This page, or a copy with room for its rows alone when more than half of what it takes is room for others: what
+     * an operator keeps, so that a few rows of a wide table take, and count as, a few rows.
+     */
+    public Page trimmed() {
+        if (size == CAPACITY || heapBytes() <= 2L * usedBytes()) {
+            return this;
+        }
+        final Vector[] copies = new Vector[columns.length];
+        for (int c = 0; c < copies.length; c++) {
+            copies[c] = Vector.of(columns[c].type, size);
+            copies[c].copy(columns[c], 0, 0, size);
+        }
+        return new Page(copies, size);
+    }
+
+    /** The heap its rows take, the room for more rows aside. */
+    public long usedBytes() {
+        long bytes = 0L;
+        for (final Vector column : columns) {
+            bytes += column.usedBytes(size);
+        }
+        return bytes;
+    }
+
+    /** The heap its columns take. */
+    public long heapBytes() {
+        long bytes = 0L;
+        for (final Vector column : columns) {
+            bytes += column.heapBytes();
+        }
+        return bytes;
+    }
+
     /** Empties the page for a refill, keeping its vectors and their grown arrays. */
     public void clear() {
         size = 0;

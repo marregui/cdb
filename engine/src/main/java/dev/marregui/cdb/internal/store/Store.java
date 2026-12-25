@@ -32,6 +32,7 @@ import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbHealth;
 import dev.marregui.cdb.CdbOptions;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.store.files.ExternalFiles;
 import dev.marregui.cdb.internal.store.files.StoreDiagnostics;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.files.TableFiles;
@@ -65,7 +66,7 @@ public final class Store implements AutoCloseable {
     private static final long DROP_APPLY_WAIT_MILLIS = CLOSE_WAIT_MILLIS;
     // the root's lock file; a store holds it from open to close, so two never write one root
     private static final String LOCK = "_lock";
-    // the process's limit on memory mappings, on Linux; absent elsewhere, so no limit is watched
+    // the process's limit on memory mappings, on Linux; absent elsewhere, where Mappings has a limit of its own
     private static final Path MAX_MAP_COUNT = Path.of("/proc/sys/vm/max_map_count");
     // a partition version no read used this long has its mappings released, the next read maps it again: 60 s, set
     // with the lazy mapping and not measured, long enough that a dashboard refreshing each minute keeps its maps
@@ -176,7 +177,10 @@ public final class Store implements AutoCloseable {
      */
     public static final ScopedValue<Long> READ_MAX_LAG_MILLIS = ScopedValue.newInstance();
 
-    /** The statement's cancellation token, checked during snapshot and writer acquisition. */
+    /**
+     * The statement's cancellation token, checked while the files it reads are found and during snapshot and writer
+     * acquisition.
+     */
     public static final ScopedValue<CdbCancel> READ_CANCEL = ScopedValue.newInstance();
 
     /**
@@ -220,7 +224,7 @@ public final class Store implements AutoCloseable {
     // written by the closing thread, read by every caller and the applier's sweep: once set, no table opens a reader
     // or writer, and a sweep in progress stops
     private volatile boolean closed;
-    // the mappings of every table's versions, counted against the process's limit
+    // the mappings of every table's versions, bounded below the system's limit
     private final Mappings mappings;
     // the channel holding the root's exclusive lock: one store per root, across processes; null until open has it
     private FileChannel lock;
@@ -230,11 +234,13 @@ public final class Store implements AutoCloseable {
     private LogForcer forcer;
     // the disk the root takes and the check of statements that grow it; set by open before any table loads
     private StorageBudget budget;
+    // the folder SQL reads files from; set by open before the store is published, null when it has none
+    private ExternalFiles externalFiles;
 
-    private Store(final Path root, final CdbOptions options) {
+    private Store(final Path root, final CdbOptions options, final Path mapLimitFile) {
         this.root = root;
         this.options = options;
-        this.mappings = new Mappings(MAX_MAP_COUNT, root.toString());
+        this.mappings = new Mappings(mapLimitFile, root.toString());
     }
 
     /** Opens the store at {@code root}, creating the folder when it is missing, forcing each commit. */
@@ -247,12 +253,20 @@ public final class Store implements AutoCloseable {
      * timed, a {@link LogForcer} thread forces each table's log within the interval, started after the applier.
      */
     public static Store open(final Path root, final CdbOptions options) {
-        final Store store = new Store(root, options);
+        return open(root, options, MAX_MAP_COUNT);
+    }
+
+    /** {@link #open(Path, CdbOptions)} reading the system's limit on mappings from {@code mapLimitFile}. */
+    static Store open(final Path root, final CdbOptions options, final Path mapLimitFile) {
+        final Store store = new Store(root, options, mapLimitFile);
         try {
             Files.createDirectories(root);
             store.lock = StoreFiles.lockExclusively(root.resolve(LOCK));
             if (store.lock == null) {
                 throw new CdbException("refuse to open store another store holds [root=" + root + ']', -1);
+            }
+            if (options.filesDir() != null) {
+                store.externalFiles = ExternalFiles.of(options.filesDir(), root);
             }
             store.budget = new StorageBudget(root, options.storageLimitBytes(), store.tables.values(),
                     store.degraded.values(),
@@ -288,6 +302,11 @@ public final class Store implements AutoCloseable {
             }
             throw new CdbException("cannot open store [root=" + root + ']', e);
         }
+    }
+
+    /** The folder SQL reads files from; null when the store was opened without one. */
+    public ExternalFiles externalFiles() {
+        return externalFiles;
     }
 
     /** The folder this store keeps its tables in, as {@link #open(Path)} was given it. */
@@ -719,14 +738,19 @@ public final class Store implements AutoCloseable {
 
     /**
      * The disk an {@code ATTACH} of {@code partitions} of a table of {@code def} adds, estimated: for each one detached
-     * as Parquet, its values decoded ({@link ParquetFormat#decodedBytes}), plus 8 bytes a row per column for
-     * offsets; 0 when none is Parquet, as a native attach writes no files.
+     * as Parquet, its values decoded ({@link ParquetFormat#decodedBytes}), plus for each row the slot of every column,
+     * at least 8 bytes: a text's offset, or the value a NULL takes in a column file and not in Parquet. 0 when none is
+     * Parquet, as a native attach writes no files.
      */
     static long attachBytes(final TableDef def, final List<Version> partitions) {
+        long slots = 0L;
+        for (final ColumnDef column : def.columns()) {
+            slots += Math.max(Long.BYTES, TableFiles.width(column.type()));
+        }
         long bytes = 0L;
         for (final Version v : partitions) {
             if (v.isParquet()) {
-                bytes += decodedBytes(v) + v.rowCount() * def.columns().size() * Long.BYTES;
+                bytes += decodedBytes(v) + v.rowCount() * slots;
             }
         }
         return bytes;
@@ -776,7 +800,7 @@ public final class Store implements AutoCloseable {
         }
         return new CdbHealth(logs.size(), suspended, commits, rows, bytes, lagMillis, budget.freeBytes(),
                 budget.usedBytes(), budget.limitBytes(), budget.acceptsRows(this::queuedDiskBytes),
-                budget.diskRefusals(), budget.limitRefusals());
+                budget.diskRefusals(), budget.limitRefusals(), mappings.count(), mappings.limit());
     }
 
     /** The store's disk check. */
@@ -790,7 +814,8 @@ public final class Store implements AutoCloseable {
         return READ_MAX_LAG_MILLIS.isBound() ? READ_MAX_LAG_MILLIS.get() : readMaxLagMillis;
     }
 
-    private static CdbCancel statementCancel() {
+    /** What {@link #READ_CANCEL} is bound to, null when it is not. */
+    public static CdbCancel statementCancel() {
         return READ_CANCEL.isBound() ? READ_CANCEL.get() : null;
     }
 
@@ -1896,6 +1921,7 @@ public final class Store implements AutoCloseable {
                     case DOUBLE -> writer.putDouble(c, rows.getDouble(c, r));
                     case BOOLEAN -> writer.putBoolean(c, rows.getBoolean(c, r));
                     case SYMBOL, VARCHAR, JSON -> writer.putText(c, rows.textAt(c, r));
+                    case UUID -> writer.putUuid(c, rows.uuidHigh(c, r), rows.uuidLow(c, r));
                 }
             }
             writer.endRow();

@@ -93,7 +93,7 @@ public final class Aggregates {
         final CdbType in = args.isEmpty() ? null : args.getFirst().type();
         final boolean numberOut = switch (agg.type()) {
             case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE -> true;
-            case BOOLEAN, SYMBOL, VARCHAR, JSON -> false;
+            case BOOLEAN, SYMBOL, VARCHAR, JSON, UUID -> false;
         };
         return switch (agg.function()) {
             case "count" -> numberOut;
@@ -129,7 +129,7 @@ public final class Aggregates {
     }
 
     private static Accumulator countDistinct(final CdbType in) {
-        return in.isText() ? new TextCountDistinctAccumulator() : new LongCountDistinctAccumulator();
+        return in.isText() ? new TextCountDistinctAccumulator() : new LongCountDistinctAccumulator(in == CdbType.UUID);
     }
 
     private static double fraction(final String function, final List<Bound> args, final int index) {
@@ -157,6 +157,7 @@ public final class Aggregates {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> new LongMinMaxAccumulator(max);
             case DOUBLE -> new DoubleMinMaxAccumulator(max);
             case SYMBOL, VARCHAR, JSON -> new TextMinMaxAccumulator(max);
+            case UUID -> new UuidMinMaxAccumulator(max);
             case BOOLEAN -> throw unsupported(function, in);
         };
     }

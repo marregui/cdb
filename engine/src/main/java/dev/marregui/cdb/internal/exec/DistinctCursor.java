@@ -10,12 +10,14 @@ import dev.marregui.cdb.internal.exec.pool.Job;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 
 /** SELECT DISTINCT: each distinct row once, in first-seen order; streams, emitting the new rows of each input page. */
 final class DistinctCursor implements Cursor {
 
     private final Cursor child;
     private final List<Field> fields;
+    private final QueryMemory.Holding holding = QueryMemory.hold();
     private final AggKeys seen;
     private boolean closed;
 
@@ -72,6 +74,7 @@ final class DistinctCursor implements Cursor {
                     out.size++;
                 }
             }
+            holding.set(seen.heapBytes());
             if (out != null) {
                 return out;
             }
@@ -83,6 +86,7 @@ final class DistinctCursor implements Cursor {
     public void close() {
         if (!closed) {
             closed = true;
+            holding.release();
             child.close();
         }
     }
@@ -96,6 +100,7 @@ final class DistinctCursor implements Cursor {
     static final class FramePartials implements Cursor {
 
         private final List<Field> fields;
+        private final QueryMemory memory = QueryMemory.current();
         private final Runnable release;
         private final Supplier<Job<List<Page>>> start;
         private boolean closed;
@@ -117,13 +122,16 @@ final class DistinctCursor implements Cursor {
                     source::close);
         }
 
-        /** Every page of {@code cursor}, then closes it. */
+        /** Every page of {@code cursor}, counted as held by the query, then closes it. */
         static List<Page> drain(final Cursor cursor) {
+            final QueryMemory memory = QueryMemory.current();
             final List<Page> out = new ArrayList<>();
             try (cursor) {
                 Page page;
                 while ((page = cursor.next()) != null) {
-                    out.add(page);
+                    final Page own = page.trimmed();
+                    memory.add(own.heapBytes());
+                    out.add(own);
                 }
             }
             return out;
@@ -138,7 +146,10 @@ final class DistinctCursor implements Cursor {
         public Page next() {
             while (!closed) {
                 if (pages != null && pos < pages.size()) {
-                    return pages.get(pos++);
+                    // the list lets go of a page handed out, so the partial is freed as it is read
+                    final Page out = pages.set(pos++, null);
+                    memory.remove(out.heapBytes());
+                    return out;
                 }
                 pages = null;
                 if (job == null) {

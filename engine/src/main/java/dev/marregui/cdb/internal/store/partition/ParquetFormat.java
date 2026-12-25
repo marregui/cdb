@@ -30,6 +30,9 @@ public interface ParquetFormat {
     /** The bytes {@code file}'s values take decoded. */
     long decodedBytes(Path file) throws IOException;
 
+    /** The reader of Parquet files that are no partition of a table. */
+    ExternalParquet external();
+
     /** Writes a candidate and compares every decoded row to the pinned source before it may be published. */
     void write(Path file, TableDef def, PartitionReader source) throws IOException;
 
@@ -55,5 +58,11 @@ public interface ParquetFormat {
 
         /** Null for NULL. */
         String textValue(int column);
+
+        /** The high half of a UUID, {@link Long#MIN_VALUE} in it and in the low one for NULL. */
+        long uuidHigh(int column);
+
+        /** See {@link #uuidHigh}. */
+        long uuidLow(int column);
     }
 }

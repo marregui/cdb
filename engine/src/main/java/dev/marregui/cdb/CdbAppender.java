@@ -1,10 +1,13 @@
 package dev.marregui.cdb;
 
+import java.util.UUID;
+
 /**
  * Writes a row as a table name, its symbols and fields by name, and a timestamp.
  * A missing table or column is created (a new table has a designated timestamp
  * {@code timestamp}, partitioned by DAY; a symbol column SYMBOL, a string field VARCHAR, an integer LONG, a float
- * DOUBLE, a boolean BOOLEAN). The embedded writer creates a TIMESTAMP_NS designated column for
+ * DOUBLE, a boolean BOOLEAN, a UUID UUID). A string field of a UUID column is read as a UUID, and the row refused when
+ * it is none. The embedded writer creates a TIMESTAMP_NS designated column for
  * {@link #atNanos(long)}. Rows are visible to readers after {@link #flush()}, which commits every table touched.
  * One appender per thread; not thread-safe.
  */
@@ -36,6 +39,21 @@ public interface CdbAppender extends AutoCloseable {
      */
     default CdbAppender timestampNanosColumn(final String column, final long nanos) {
         return timestampColumn(column, Timestamps.microsFloor(nanos));
+    }
+
+    /** Sets a UUID column of the current row, null for NULL. */
+    default CdbAppender uuidColumn(final String column, final UUID value) {
+        return value == null
+                ? uuidColumn(column, Uuids.NULL_HALF, Uuids.NULL_HALF)
+                : uuidColumn(column, value.getMostSignificantBits(), value.getLeastSignificantBits());
+    }
+
+    /**
+     * Sets a UUID column of the current row from its halves, {@link Long#MIN_VALUE} in both for NULL. An appender
+     * without the type sets the UUID's text, nothing for NULL.
+     */
+    default CdbAppender uuidColumn(final String column, final long high, final long low) {
+        return Uuids.isNull(high, low) ? this : stringColumn(column, Uuids.text(high, low));
     }
 
     /** Ends the current row at {@code micros}, its designated timestamp. */

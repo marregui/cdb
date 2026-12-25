@@ -9,6 +9,7 @@ import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
@@ -20,6 +21,9 @@ import dev.marregui.cdb.internal.vector.Vector;
  */
 public final class InSet {
 
+    // a text in the set: its String and bytes, the hash table's entry and slot, on a 64-bit JVM
+    private static final int ENTRY_BYTES = 80;
+
     private final CdbType domain;
     // DOUBLE values, sorted, -0.0 read as 0.0
     private final double[] doubles;
@@ -29,6 +33,8 @@ public final class InSet {
     // the rows read, NULLs and repeats included
     private final long size;
     private final Set<String> texts;
+    // UUID values
+    private final UuidSet uuids;
 
     private InSet(
             final CdbType domain,
@@ -36,7 +42,8 @@ public final class InSet {
             final long[] longs,
             final boolean nullListed,
             final long size,
-            final Set<String> texts
+            final Set<String> texts,
+            final UuidSet uuids
     ) {
         this.domain = domain;
         this.doubles = doubles;
@@ -44,6 +51,7 @@ public final class InSet {
         this.nullListed = nullListed;
         this.size = size;
         this.texts = texts;
+        this.uuids = uuids;
     }
 
     /**
@@ -67,11 +75,15 @@ public final class InSet {
         final boolean text = domain.isText();
         final Set<String> texts = new HashSet<>();
         final JsonKeys keys = domain == CdbType.JSON ? new JsonKeys() : null;
-        long[] longs = new long[text || domain == CdbType.DOUBLE ? 0 : Page.CAPACITY];
+        final UuidSet uuids = new UuidSet();
+        final boolean asLongs = !text && domain != CdbType.DOUBLE && domain != CdbType.UUID;
+        long[] longs = new long[asLongs ? Page.CAPACITY : 0];
         double[] doubles = new double[domain == CdbType.DOUBLE ? Page.CAPACITY : 0];
         boolean nullListed = false;
         int count = 0;
         long size = 0;
+        final QueryMemory.Holding holding = QueryMemory.hold();
+        long textBytes = 0L;
         for (Page page = rows.next(); page != null; page = rows.next()) {
             size += page.size;
             if (size > maxRows) {
@@ -82,14 +94,16 @@ public final class InSet {
                 if (v.isNull(i)) {
                     nullListed = true;
                 } else if (keys != null) {
-                    texts.add(keys.of(v, i));
+                    textBytes += added(texts, keys.of(v, i));
                 } else if (text) {
-                    texts.add(v.textAt(i));
+                    textBytes += added(texts, v.textAt(i));
                 } else if (domain == CdbType.DOUBLE) {
                     if (count == doubles.length) {
                         doubles = Arrays.copyOf(doubles, 2 * count);
                     }
                     doubles[count++] = byValue(v.getDouble(i));
+                } else if (domain == CdbType.UUID) {
+                    uuids.add(v.uuidHigh(i), v.uuidLow(i));
                 } else {
                     if (count == longs.length) {
                         longs = Arrays.copyOf(longs, 2 * count);
@@ -97,12 +111,13 @@ public final class InSet {
                     longs[count++] = asLong(v, i);
                 }
             }
+            holding.set(textBytes + uuids.heapBytes() + (long) Long.BYTES * (longs.length + doubles.length));
         }
-        final long[] keptLongs = Arrays.copyOf(longs, domain == CdbType.DOUBLE || text ? 0 : count);
+        final long[] keptLongs = Arrays.copyOf(longs, asLongs ? count : 0);
         final double[] keptDoubles = Arrays.copyOf(doubles, domain == CdbType.DOUBLE ? count : 0);
         Arrays.sort(keptLongs);
         Arrays.sort(keptDoubles);
-        return new InSet(domain, keptDoubles, keptLongs, nullListed, size, texts);
+        return new InSet(domain, keptDoubles, keptLongs, nullListed, size, texts, uuids);
     }
 
     /**
@@ -128,6 +143,11 @@ public final class InSet {
         return "InSet[domain=" + domain + ", size=" + size + ']';
     }
 
+    // the bytes text takes in the set, 0 when it was in: a hash table's entry and slot, the String and its bytes
+    private static long added(final Set<String> texts, final String text) {
+        return texts.add(text) ? ENTRY_BYTES + text.length() : 0L;
+    }
+
     private static long asLong(final Vector v, final int i) {
         return v.type == CdbType.BOOLEAN ? v.getBoolean(i) ? 1 : 0 : v.getLong(i);
     }
@@ -146,6 +166,9 @@ public final class InSet {
         }
         if (domain == CdbType.DOUBLE) {
             return Arrays.binarySearch(doubles, byValue(v.getDouble(i))) >= 0;
+        }
+        if (domain == CdbType.UUID) {
+            return uuids.contains(v.uuidHigh(i), v.uuidLow(i));
         }
         return Arrays.binarySearch(longs, asLong(v, i)) >= 0;
     }

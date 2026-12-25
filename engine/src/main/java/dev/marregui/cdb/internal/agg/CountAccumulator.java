@@ -59,7 +59,7 @@ final class CountAccumulator implements Accumulator {
                 }
             }
             case BOOLEAN -> n = to - from;
-            case SYMBOL, VARCHAR, JSON -> {
+            case SYMBOL, VARCHAR, JSON, UUID -> {
                 for (int i = from; i < to; i++) {
                     if (!value.isNull(i)) {
                         n++;
@@ -75,6 +75,11 @@ final class CountAccumulator implements Accumulator {
         if (groups > counts.length) {
             counts = Arrays.copyOf(counts, Values.grownCapacity(counts.length, groups));
         }
+    }
+
+    @Override
+    public long heapBytes() {
+        return (long) Long.BYTES * counts.length;
     }
 
     @Override

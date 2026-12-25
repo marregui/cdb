@@ -4,6 +4,7 @@ import java.util.Arrays;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
@@ -12,6 +13,11 @@ import dev.marregui.cdb.internal.vector.Vector;
  */
 public final class Values {
 
+    /** The bytes of a reference in an array, with the compressed references every heap under 32 GiB has. */
+    static final int REFERENCE_BYTES = 4;
+    // a String and its array of bytes: their headers and fields, padded, on a 64-bit JVM with compressed references
+    private static final int TEXT_BYTES = 40;
+    private static final int LIST_BYTES = 16; // an array's header
     private static final int INITIAL_CAPACITY = 16;
     // a percentile group's first value list; a sizing hint
     private static final int INITIAL_LIST = 8;
@@ -22,7 +28,11 @@ public final class Values {
     private boolean[] booleanValues;
     private int capacity;
     private double[] doubleValues;
+    // the high halves of a UUID column, whose low halves are lowValues
     private long[] longValues;
+    private long[] lowValues;
+    // the bytes of the texts in textValues; 0 for a SYMBOL, whose texts are its dictionary's
+    private long textBytes;
     private String[] textValues;
 
     /** An empty column of {@code type}. */
@@ -38,6 +48,7 @@ public final class Values {
             case DOUBLE -> compareDoubles(v.getDouble(a), v.getDouble(b));
             case BOOLEAN -> Boolean.compare(v.getBoolean(a), v.getBoolean(b));
             case SYMBOL, VARCHAR, JSON -> compareTexts(v, a, b);
+            case UUID -> compareUuids(v, a, b);
         };
     }
 
@@ -69,6 +80,25 @@ public final class Values {
         return v.textCompare(a, v, b);
     }
 
+    private static int compareUuids(final Vector v, final int a, final int b) {
+        final boolean nullA = v.isNull(a);
+        final boolean nullB = v.isNull(b);
+        if (nullA || nullB) {
+            return Boolean.compare(nullB, nullA);
+        }
+        return Uuids.compare(v.uuidHigh(a), v.uuidLow(a), v.uuidHigh(b), v.uuidLow(b));
+    }
+
+    /** The heap an array of {@code length} LONG or DOUBLE values takes. */
+    static long listBytes(final int length) {
+        return LIST_BYTES + (long) Long.BYTES * length;
+    }
+
+    /** The heap {@code text} takes, estimated at a byte a character; 0 for null. */
+    public static long textBytes(final String text) {
+        return text == null ? 0L : TEXT_BYTES + text.length();
+    }
+
     /** True when values {@code a} and {@code b} of {@code v} are equal as {@link #sameAs} decides it. */
     public static boolean equal(final Vector v, final int a, final int b) {
         return switch (v.type) {
@@ -76,6 +106,7 @@ public final class Values {
             case DOUBLE -> sameDouble(v.getDouble(a), v.getDouble(b));
             case BOOLEAN -> v.getBoolean(a) == v.getBoolean(b);
             case SYMBOL, VARCHAR, JSON -> sameText(v, a, v, b);
+            case UUID -> v.uuidHigh(a) == v.uuidHigh(b) && v.uuidLow(a) == v.uuidLow(b);
         };
     }
 
@@ -123,6 +154,17 @@ public final class Values {
             case DOUBLE -> Double.hashCode(v.getDouble(row));
             case BOOLEAN -> Boolean.hashCode(v.getBoolean(row));
             case SYMBOL, VARCHAR, JSON -> v.isNull(row) ? 0 : v.textHash(row);
+            case UUID -> Uuids.hash(v.uuidHigh(row), v.uuidLow(row));
+        };
+    }
+
+    /** The heap the column takes, estimated. */
+    public long heapBytes() {
+        return switch (type) {
+            case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE -> (long) Long.BYTES * capacity;
+            case UUID -> (long) Uuids.BYTES * capacity;
+            case BOOLEAN -> capacity;
+            case SYMBOL, VARCHAR, JSON -> textBytes + (long) REFERENCE_BYTES * capacity;
         };
     }
 
@@ -140,6 +182,7 @@ public final class Values {
             case DOUBLE -> sameDouble(doubleValues[index], source.getDouble(row));
             case BOOLEAN -> booleanValues[index] == source.getBoolean(row);
             case SYMBOL, VARCHAR, JSON -> sameText(textValues[index], source, row);
+            case UUID -> longValues[index] == source.uuidHigh(row) && lowValues[index] == source.uuidLow(row);
         };
     }
 
@@ -153,6 +196,8 @@ public final class Values {
             case DOUBLE -> sameDouble(doubleValues[index], source.doubleValues[sourceIndex]);
             case BOOLEAN -> booleanValues[index] == source.booleanValues[sourceIndex];
             case SYMBOL, VARCHAR, JSON -> sameText(textValues[index], source.textValues[sourceIndex]);
+            case UUID -> longValues[index] == source.longValues[sourceIndex]
+                    && lowValues[index] == source.lowValues[sourceIndex];
         };
     }
 
@@ -163,7 +208,11 @@ public final class Values {
             case DOUBLE -> doubleValues[index] = source.getDouble(row);
             case BOOLEAN -> booleanValues[index] = source.getBoolean(row);
             // a String of its own, as the page's backing may be bytes it does not keep
-            case SYMBOL, VARCHAR, JSON -> textValues[index] = source.textAt(row);
+            case SYMBOL, VARCHAR, JSON -> setText(index, source.textAt(row));
+            case UUID -> {
+                longValues[index] = source.uuidHigh(row);
+                lowValues[index] = source.uuidLow(row);
+            }
         }
     }
 
@@ -176,7 +225,11 @@ public final class Values {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> longValues[index] = source.longValues[sourceIndex];
             case DOUBLE -> doubleValues[index] = source.doubleValues[sourceIndex];
             case BOOLEAN -> booleanValues[index] = source.booleanValues[sourceIndex];
-            case SYMBOL, VARCHAR, JSON -> textValues[index] = source.textValues[sourceIndex];
+            case SYMBOL, VARCHAR, JSON -> setText(index, source.textValues[sourceIndex]);
+            case UUID -> {
+                longValues[index] = source.longValues[sourceIndex];
+                lowValues[index] = source.lowValues[sourceIndex];
+            }
         }
     }
 
@@ -191,6 +244,7 @@ public final class Values {
             case DOUBLE -> out.setDouble(row, doubleValues[index]);
             case BOOLEAN -> out.setBoolean(row, booleanValues[index]);
             case SYMBOL, VARCHAR, JSON -> out.setText(row, textValues[index]);
+            case UUID -> out.setUuid(row, longValues[index], lowValues[index]);
         }
     }
 
@@ -217,7 +271,18 @@ public final class Values {
             case SYMBOL, VARCHAR, JSON -> textValues = textValues == null
                     ? new String[newCapacity]
                     : Arrays.copyOf(textValues, newCapacity);
+            case UUID -> {
+                longValues = longValues == null ? new long[newCapacity] : Arrays.copyOf(longValues, newCapacity);
+                lowValues = lowValues == null ? new long[newCapacity] : Arrays.copyOf(lowValues, newCapacity);
+            }
         }
         capacity = newCapacity;
+    }
+
+    private void setText(final int index, final String text) {
+        if (type != CdbType.SYMBOL) {
+            textBytes += textBytes(text) - textBytes(textValues[index]);
+        }
+        textValues[index] = text;
     }
 }

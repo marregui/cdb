@@ -11,6 +11,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.UuidSamples;
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.Vector;
 
@@ -150,10 +152,14 @@ class AccumulatorMergeTest {
             for (final CdbType type : new CdbType[] {CdbType.SYMBOL, CdbType.VARCHAR}) {
                 cases.add(new Case(name, () -> new TextMinMaxAccumulator(max), type, type, Kind.EXACT));
             }
+            cases.add(new Case(name, () -> new UuidMinMaxAccumulator(max), CdbType.UUID, CdbType.UUID, Kind.EXACT));
         }
         for (final CdbType type : new CdbType[] {CdbType.LONG, CdbType.TIMESTAMP, CdbType.DOUBLE, CdbType.BOOLEAN}) {
-            cases.add(new Case("count_distinct", LongCountDistinctAccumulator::new, type, CdbType.LONG, Kind.EXACT));
+            cases.add(new Case("count_distinct", () -> new LongCountDistinctAccumulator(false), type, CdbType.LONG,
+                    Kind.EXACT));
         }
+        cases.add(new Case("count_distinct", () -> new LongCountDistinctAccumulator(true), CdbType.UUID, CdbType.LONG,
+                Kind.EXACT));
         for (final CdbType type : new CdbType[] {CdbType.SYMBOL, CdbType.VARCHAR}) {
             cases.add(new Case("count_distinct", TextCountDistinctAccumulator::new, type, CdbType.LONG, Kind.EXACT));
         }
@@ -313,6 +319,7 @@ class AccumulatorMergeTest {
             case DOUBLE -> Double.doubleToRawLongBits(v.getDouble(row));
             case BOOLEAN -> v.getBoolean(row);
             case SYMBOL, VARCHAR, JSON -> String.valueOf(v.textAt(row));
+            case UUID -> Uuids.text(v.uuidHigh(row), v.uuidLow(row));
         };
     }
 
@@ -373,6 +380,7 @@ class AccumulatorMergeTest {
             });
             case BOOLEAN -> v.setBoolean(i, random.nextBoolean());
             case SYMBOL, VARCHAR, JSON -> v.setText(i, pick < 10 ? null : "s" + random.nextInt(12));
+            case UUID -> UuidSamples.set(v, i, UuidSamples.next(random));
         }
     }
 

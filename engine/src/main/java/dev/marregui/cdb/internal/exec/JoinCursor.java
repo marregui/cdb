@@ -16,6 +16,7 @@ import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
@@ -41,6 +42,8 @@ final class JoinCursor implements Cursor {
     private final RowsPacker packer;
     /** The right built by the caller, shared with other cursors; null when this cursor builds its own. */
     private final Table shared;
+    /** The right this cursor built, null until then and when it is shared. */
+    private Table own;
     private RowsBuffer rows;
     /** Hash join: bucket heads and the chain to the next row, both as row index + 1, 0 at the end. */
     private int[] heads;
@@ -163,7 +166,10 @@ final class JoinCursor implements Cursor {
             return null;
         }
         if (rows == null) {
-            adopt(shared != null ? shared : build(right, rightKey));
+            if (shared == null) {
+                own = build(right, rightKey);
+            }
+            adopt(shared != null ? shared : own);
             if (rows.rowCount() == 0 && kind != Kind.LEFT) {
                 return finish();
             }
@@ -261,13 +267,15 @@ final class JoinCursor implements Cursor {
         }
         right.close();
         if (rightKey < 0) {
-            return new Table(buffer, null, null, 0);
+            return new Table(buffer, null, null, 0, QueryMemory.hold());
         }
         final int n = buffer.rowCount();
         int capacity = 2;
         while (capacity < 2L * n && capacity < 1 << 30) {
             capacity <<= 1;
         }
+        final QueryMemory.Holding index = QueryMemory.hold();
+        index.set((long) Integer.BYTES * ((long) capacity + n));
         final int[] heads = new int[capacity];
         final int[] chain = new int[n];
         final int mask = capacity - 1;
@@ -277,7 +285,7 @@ final class JoinCursor implements Cursor {
             chain[r] = heads[bucket];
             heads[bucket] = r + 1;
         }
-        return new Table(buffer, heads, chain, mask);
+        return new Table(buffer, heads, chain, mask, index);
     }
 
     private void adopt(final Table table) {
@@ -296,6 +304,10 @@ final class JoinCursor implements Cursor {
     }
 
     private void closeInputs() {
+        if (own != null) {
+            own.release();
+            own = null;
+        }
         if (right == null) {
             left.close();
         } else {
@@ -405,7 +417,13 @@ final class JoinCursor implements Cursor {
      * The right's rows and, for a hash join, their buckets ({@code heads} and {@code chain} null for a nested loop).
      * Written once by the thread that builds it, then only read, by any number of frame cursors.
      */
-    private record Table(RowsBuffer rows, int[] heads, int[] chain, int mask) {
+    private record Table(RowsBuffer rows, int[] heads, int[] chain, int mask, QueryMemory.Holding index) {
+
+        /** Stops counting the table: it is let go by the cursor that built it. */
+        void release() {
+            rows.release();
+            index.release();
+        }
     }
 
     /**
@@ -433,6 +451,8 @@ final class JoinCursor implements Cursor {
          */
         static final int FRAME_PAGES = 64;
 
+        // the pages of the frames joined ahead are counted from when a worker joins them until they are handed out
+        private final AheadPages aheadPages = new AheadPages();
         private final FrameSource source;
         private final Cursor right;
         private final String kind;
@@ -542,6 +562,7 @@ final class JoinCursor implements Cursor {
                     source.context().check();
                     final Page out = pages.get(emitted);
                     pages.set(emitted++, null);
+                    aheadPages.remove(out.heapBytes());
                     return out;
                 } else {
                     final Job<Output> job = jobs.peekFirst();
@@ -575,14 +596,21 @@ final class JoinCursor implements Cursor {
             closed = true;
             done = true;
             // every frame stopped before the source: a frame reads the source's snapshot
-            Job<Output> job;
-            while ((job = jobs.pollFirst()) != null) {
-                job.close();
+            try {
+                Job<Output> job;
+                while ((job = jobs.pollFirst()) != null) {
+                    job.close();
+                }
+            } finally {
+                aheadPages.release();
             }
             final Cursor frame = streaming;
             streaming = null;
             pages = null;
-            table = null;
+            if (table != null) {
+                table.release();
+                table = null;
+            }
             close(frame, right, source);
         }
 
@@ -614,14 +642,18 @@ final class JoinCursor implements Cursor {
         private Output join(final Table built, final int frame) {
             final QueryContext ctx = source.context();
             final List<Page> out = new ArrayList<>();
+            long bytes = 0L;
             try (Cursor cursor = frame(built, frame)) {
                 Page page;
                 while ((page = cursor.next()) != null) {
                     ctx.check();
-                    if (out.size() == FRAME_PAGES) {
-                        // the page past the bound: dropped with the rest, the consumer joins the frame again
-                        return new Output(frame, null, FRAME_PAGES + 1);
+                    final long pageBytes = page.heapBytes();
+                    if (out.size() == FRAME_PAGES || !aheadPages.add(pageBytes)) {
+                        // the page past a bound: dropped with the rest, the consumer joins the frame again
+                        aheadPages.remove(bytes);
+                        return new Output(frame, null, out.size() + 1);
                     }
+                    bytes += pageBytes;
                     out.add(page);
                 }
             }

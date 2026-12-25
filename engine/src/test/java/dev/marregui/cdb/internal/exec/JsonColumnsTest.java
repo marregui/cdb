@@ -389,8 +389,8 @@ class JsonColumnsTest {
                 "A json");
         refused("select * from json_each([1] columns(\"\u03a3\" long, x long, \"\u03c2\" long))",
                 "cannot repeat column name [name=\u03c2]", "\"\u03c2\" long");
-        refused("select * from json_each([1] columns(a long, b uuid))", "unsupported type [type=UUID, use=VARCHAR]",
-                "b uuid");
+        refused("select * from json_each([1] columns(a long, b interval))",
+                "unsupported type [type=INTERVAL, use=VARCHAR]", "b interval");
         refused("select * from json_each([1] columns(a nope))", "unsupported type", "a nope");
         refused("select (select count() from json_each(doc columns(a long, a long))) from o", "cannot repeat column",
                 "a long))");

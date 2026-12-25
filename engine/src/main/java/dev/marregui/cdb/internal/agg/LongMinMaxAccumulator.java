@@ -49,6 +49,11 @@ final class LongMinMaxAccumulator implements Accumulator {
     }
 
     @Override
+    public long heapBytes() {
+        return (long) Long.BYTES * best.length;
+    }
+
+    @Override
     public void merge(final int group, final Accumulator from, final int fromGroup) {
         accept(group, ((LongMinMaxAccumulator) from).best[fromGroup]);
     }

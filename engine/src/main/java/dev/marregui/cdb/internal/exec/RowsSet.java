@@ -7,6 +7,7 @@ import java.util.List;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 
 /**
  * Distinct whole rows, NULL equal to NULL: an open-addressing table of row indexes into a {@link RowsBuffer}, a
@@ -14,6 +15,7 @@ import dev.marregui.cdb.internal.vector.Page;
  */
 final class RowsSet {
 
+    private final QueryMemory.Holding index = QueryMemory.hold();
     private final RowsBuffer rows;
     private int[] hashes = new int[16];
     private int[] slots = new int[16];
@@ -65,14 +67,28 @@ final class RowsSet {
 
     /**
      * The rows in, in the order they were added, as packed pages: every page full but the last. The pages become the
-     * caller's, so the set must not be added to afterwards.
+     * caller's, still counted as held by the query, so the set must not be added to afterwards.
      */
     List<Page> rows() {
+        final QueryMemory memory = QueryMemory.current();
         final List<Page> out = new ArrayList<>(rows.pageCount());
+        long bytes = 0L;
         for (int i = 0; i < rows.pageCount(); i++) {
-            out.add(rows.page(i));
+            final Page own = rows.page(i).trimmed();
+            bytes += own.heapBytes();
+            out.add(own);
         }
+        release();
+        memory.add(bytes);
         return out;
+    }
+
+    /** Stops counting the rows: they are let go. */
+    void release() {
+        rows.release();
+        index.release();
+        hashes = null;
+        slots = null;
     }
 
     private boolean matches(final int index, final int hash, final Page page, final int row) {
@@ -84,6 +100,7 @@ final class RowsSet {
         if (capacity < 0) {
             throw new CdbException("cannot hold more distinct rows in memory [rows=" + rows.rowCount() + "]", -1);
         }
+        index.set((long) Integer.BYTES * (hashes.length + capacity));
         final int[] grown = new int[capacity];
         final int m = capacity - 1;
         for (int i = 0, n = rows.rowCount(); i < n; i++) {

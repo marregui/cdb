@@ -6,10 +6,12 @@ import java.nio.ByteOrder;
 import java.util.Arrays;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Uuids;
 
 /**
  * One column of a {@link Page}, read and written through its accessors: {@link #getLong} for LONG and TIMESTAMP,
- * {@link #getDouble} for DOUBLE, {@link #getBoolean} for BOOLEAN, the text accessors for SYMBOL, VARCHAR and JSON.
+ * {@link #getDouble} for DOUBLE, {@link #getBoolean} for BOOLEAN, the text accessors for SYMBOL, VARCHAR and JSON,
+ * {@link #uuidHigh} and {@link #uuidLow} for UUID.
  * NULL is the type's sentinel ({@link CdbType}): {@link #NULL_LONG}, NaN, a null text. Values past the page's size are
  * unspecified. Text is held as UTF-8 bytes, and a SYMBOL value set by key as the key of the vector's one
  * {@link SymbolDictionary} ({@link TextColumn}); it compares and hashes as {@link String} does (the sign of
@@ -32,20 +34,30 @@ public final class Vector {
     public final CdbType type;
     private final boolean[] booleans;
     private final double[] doubles;
+    // a UUID takes two: value i's high half at 2i, its low half at 2i + 1
     private final long[] longs;
     private final TextColumn texts;
 
-    private Vector(final CdbType type, final int capacity, final boolean full) {
+    private Vector(final CdbType type, final int capacity, final boolean full, final boolean kept) {
         this.type = type;
-        longs = type == CdbType.LONG || type.isTimestamp() ? new long[capacity] : null;
+        longs = switch (type) {
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> new long[capacity];
+            case UUID -> new long[2 * capacity];
+            case BOOLEAN, DOUBLE, SYMBOL, VARCHAR, JSON -> null;
+        };
         doubles = type == CdbType.DOUBLE ? new double[capacity] : null;
         booleans = type == CdbType.BOOLEAN ? new boolean[capacity] : null;
-        texts = type.isText() ? new TextColumn(capacity, type == CdbType.SYMBOL, full) : null;
+        texts = type.isText() ? new TextColumn(capacity, type == CdbType.SYMBOL, full, kept) : null;
     }
 
     /** A vector of {@code type} for up to {@code capacity} values. */
     public static Vector of(final CdbType type, final int capacity) {
-        return new Vector(type, capacity, false);
+        return new Vector(type, capacity, false, false);
+    }
+
+    /** {@link #of}, for a vector whose owner keeps it and counts its {@link #heapBytes} in the query's memory. */
+    public static Vector ofKept(final CdbType type, final int capacity) {
+        return new Vector(type, capacity, false, true);
     }
 
     /**
@@ -53,16 +65,37 @@ public final class Vector {
      * vector that is filled, as a page a scan lends.
      */
     static Vector ofFull(final CdbType type, final int capacity) {
-        return new Vector(type, capacity, true);
+        return new Vector(type, capacity, true, false);
     }
 
     /** The number of values the vector has room for. */
     public int capacity() {
         return switch (type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> longs.length;
+            case UUID -> longs.length / 2;
             case DOUBLE -> doubles.length;
             case BOOLEAN -> booleans.length;
             case SYMBOL, VARCHAR, JSON -> texts.capacity();
+        };
+    }
+
+    /** The heap the first {@code n} values take; the rest of the arrays is room not used. */
+    long usedBytes(final int n) {
+        return switch (type) {
+            case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE -> (long) Long.BYTES * n;
+            case UUID -> (long) Uuids.BYTES * n;
+            case BOOLEAN -> n;
+            case SYMBOL, VARCHAR, JSON -> texts.usedBytes(n);
+        };
+    }
+
+    /** The heap the vector's values take, a SYMBOL's dictionary aside: the store keeps it for every query. */
+    public long heapBytes() {
+        return switch (type) {
+            case LONG, TIMESTAMP, TIMESTAMP_NS, UUID -> (long) Long.BYTES * longs.length;
+            case DOUBLE -> (long) Double.BYTES * doubles.length;
+            case BOOLEAN -> booleans.length;
+            case SYMBOL, VARCHAR, JSON -> texts.heapBytes();
         };
     }
 
@@ -72,6 +105,11 @@ public final class Vector {
      */
     public void readLongs(final int at, final MemorySegment src, final long offset, final int n) {
         MemorySegment.copy(src, LONG_LE, offset, longs, at, n);
+    }
+
+    /** {@link #readLongs} for UUID: the store keeps a value's halves in the order they have here. */
+    public void readUuids(final int at, final MemorySegment src, final long offset, final int n) {
+        MemorySegment.copy(src, LONG_LE, offset, longs, 2 * at, 2 * n);
     }
 
     /** {@link #readLongs} for DOUBLE: NaN is NULL in both. */
@@ -105,6 +143,7 @@ public final class Vector {
     void poison(final int n) {
         switch (type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> Arrays.fill(longs, 0, n, POISON_LONG);
+            case UUID -> Arrays.fill(longs, 0, 2 * n, POISON_LONG);
             case DOUBLE -> Arrays.fill(doubles, 0, n, POISON_DOUBLE);
             case BOOLEAN -> Arrays.fill(booleans, 0, n, true);
             case SYMBOL, VARCHAR, JSON -> texts.poison(n);
@@ -133,6 +172,21 @@ public final class Vector {
 
     public void setBoolean(final int i, final boolean value) {
         booleans[i] = value;
+    }
+
+    /** The high half of UUID value {@code i}. */
+    public long uuidHigh(final int i) {
+        return longs[2 * i];
+    }
+
+    /** The low half of UUID value {@code i}. */
+    public long uuidLow(final int i) {
+        return longs[2 * i + 1];
+    }
+
+    public void setUuid(final int i, final long high, final long low) {
+        longs[2 * i] = high;
+        longs[2 * i + 1] = low;
     }
 
     /** Text value {@code i} as a String, null when NULL; it decodes the value's bytes, so call it at output. */
@@ -223,6 +277,7 @@ public final class Vector {
     public boolean isNull(final int i) {
         return switch (type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> longs[i] == NULL_LONG;
+            case UUID -> Uuids.isNull(longs[2 * i], longs[2 * i + 1]);
             case DOUBLE -> Double.isNaN(doubles[i]);
             case BOOLEAN -> false;
             case SYMBOL, VARCHAR, JSON -> texts.isNull(i);
@@ -237,6 +292,12 @@ public final class Vector {
                     final long t = longs[i];
                     longs[i] = longs[j];
                     longs[j] = t;
+                }
+                case UUID -> {
+                    final long high = uuidHigh(i);
+                    final long low = uuidLow(i);
+                    setUuid(i, uuidHigh(j), uuidLow(j));
+                    setUuid(j, high, low);
                 }
                 case DOUBLE -> {
                     final double t = doubles[i];
@@ -257,6 +318,7 @@ public final class Vector {
     public void copy(final Vector source, final int from, final int to) {
         switch (type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> longs[to] = source.longs[from];
+            case UUID -> setUuid(to, source.uuidHigh(from), source.uuidLow(from));
             case DOUBLE -> doubles[to] = source.doubles[from];
             case BOOLEAN -> booleans[to] = source.booleans[from];
             case SYMBOL, VARCHAR, JSON -> texts.copy(source.texts, from, to);
@@ -270,6 +332,7 @@ public final class Vector {
     public void copy(final Vector source, final int from, final int to, final int n) {
         switch (type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> System.arraycopy(source.longs, from, longs, to, n);
+            case UUID -> System.arraycopy(source.longs, 2 * from, longs, 2 * to, 2 * n);
             case DOUBLE -> System.arraycopy(source.doubles, from, doubles, to, n);
             case BOOLEAN -> System.arraycopy(source.booleans, from, booleans, to, n);
             case SYMBOL, VARCHAR, JSON -> texts.copy(source.texts, from, to, n);
@@ -280,6 +343,7 @@ public final class Vector {
     public void setNull(final int i) {
         switch (type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> longs[i] = NULL_LONG;
+            case UUID -> setUuid(i, Uuids.NULL_HALF, Uuids.NULL_HALF);
             case DOUBLE -> doubles[i] = Double.NaN;
             case BOOLEAN -> booleans[i] = false;
             case SYMBOL, VARCHAR, JSON -> texts.setNull(i);

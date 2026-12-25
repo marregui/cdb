@@ -13,6 +13,7 @@ import java.util.Locale;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.json.JsonSchema;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
@@ -56,6 +57,7 @@ public final class TableFiles {
     static final int FORMAT = 2;
     private static final int JSON_SCHEMA_FORMAT = 3;
     private static final int TIMESTAMP_NS_FORMAT = 4;
+    private static final int UUID_FORMAT = 5;
 
     /** The format before {@link #FORMAT}, still read: its columns carry no options. */
     static final int PREVIOUS_FORMAT = 1;
@@ -117,13 +119,7 @@ public final class TableFiles {
         final StringBuilder sb = new StringBuilder(128);
         int format = FORMAT;
         for (final ColumnDef column : def.columns()) {
-            if (column.type() == CdbType.TIMESTAMP_NS) {
-                format = TIMESTAMP_NS_FORMAT;
-                break;
-            }
-            if (column.schema() != null) {
-                format = JSON_SCHEMA_FORMAT;
-            }
+            format = Math.max(format, column.schema() != null ? JSON_SCHEMA_FORMAT : leastFormat(column.type()));
         }
         sb.append("format=").append(format).append('\n');
         sb.append("name=").append(def.name()).append('\n');
@@ -173,9 +169,9 @@ public final class TableFiles {
                 switch (key) {
                     case "format" -> {
                         format = Integer.parseInt(value);
-                        if (format < PREVIOUS_FORMAT || format > TIMESTAMP_NS_FORMAT) {
+                        if (format < PREVIOUS_FORMAT || format > UUID_FORMAT) {
                             throw new CdbException("refuse table of unknown format [file=" + source + ", format="
-                                    + value + ", supported=" + PREVIOUS_FORMAT + ".." + TIMESTAMP_NS_FORMAT + ']', -1);
+                                    + value + ", supported=" + PREVIOUS_FORMAT + ".." + UUID_FORMAT + ']', -1);
                         }
                     }
                     case "name" -> name = value;
@@ -354,10 +350,20 @@ public final class TableFiles {
         }
     }
 
+    // the first format whose readers know type: a table is written in the lowest, from FORMAT on, its columns allow
+    private static int leastFormat(final CdbType type) {
+        return switch (type) {
+            case TIMESTAMP_NS -> TIMESTAMP_NS_FORMAT;
+            case UUID -> UUID_FORMAT;
+            case BOOLEAN, DOUBLE, JSON, LONG, SYMBOL, TIMESTAMP, VARCHAR -> PREVIOUS_FORMAT;
+        };
+    }
+
     /** The bytes a row takes in a column's {@code .d} file of {@code type}; -1 for VARCHAR, whose rows vary. */
     public static int width(final CdbType type) {
         return switch (type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE -> Long.BYTES;
+            case UUID -> Uuids.BYTES;
             case BOOLEAN -> 1;
             case SYMBOL -> Integer.BYTES;
             case VARCHAR, JSON -> -1;
@@ -423,7 +429,7 @@ public final class TableFiles {
             throw corrupt(source, line);
         }
         final CdbType type = CdbType.valueOf(parts[1]);
-        if (type == CdbType.TIMESTAMP_NS && format < TIMESTAMP_NS_FORMAT) {
+        if (format < leastFormat(type)) {
             throw corrupt(source, line);
         }
         if (parts.length == 2) {

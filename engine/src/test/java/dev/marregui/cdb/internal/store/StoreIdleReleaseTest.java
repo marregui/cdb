@@ -1,5 +1,6 @@
 package dev.marregui.cdb.internal.store;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -7,6 +8,8 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import dev.marregui.cdb.CdbHealth;
+import dev.marregui.cdb.CdbOptions;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
@@ -20,6 +23,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 ///
 /// - a sweep past the idle time with no reader open unmaps every version; the next read maps it again
 /// - every table, created or loaded, counts its mappings in the store's one `Mappings`
+/// - a store whose table has more files than it may map answers every read
 /// - a sweep driven by a clock past the idle time, with a reader open, changes no answer, and the store closes clean
 class StoreIdleReleaseTest {
 
@@ -56,6 +60,33 @@ class StoreIdleReleaseTest {
                 assertThat(rows(reader)).isEqualTo(before);
             }
             assertThat(store.mappings().count()).isPositive();
+        }
+    }
+
+    /// Forty daily partitions of two columns under a limit of eight mappings: two readers give every row, the count
+    /// stays within the limit, and `health()` shows both.
+    @Test
+    void aTableOfMoreFilesThanTheLimitIsRead(@TempDir final Path root) throws Exception {
+        final Path limitFile = Files.writeString(root.resolve("max_map_count"), "16\n");
+        try (final Store store = Store.open(root.resolve("db"), CdbOptions.DEFAULT, limitFile)) {
+            store.create(T, false);
+            try (final TableWriter w = store.writer("t", 0L)) {
+                for (long n = 0L; n < 40L; n++) {
+                    w.newRow(TS + TimeUnit.DAYS.toMicros(n));
+                    w.putLong(0, n);
+                    w.endRow();
+                }
+                w.commit();
+            }
+            try (final TableReader one = store.reader("t"); final TableReader two = store.reader("t")) {
+                final List<String> read = rows(one);
+                assertThat(read).hasSize(40);
+                assertThat(rows(two)).isEqualTo(read);
+                assertThat(rows(one)).isEqualTo(read);
+            }
+            final CdbHealth health = store.health();
+            assertThat(health.mappedFilesLimit()).isEqualTo(8L);
+            assertThat(health.mappedFiles()).isBetween(1L, 8L);
         }
     }
 

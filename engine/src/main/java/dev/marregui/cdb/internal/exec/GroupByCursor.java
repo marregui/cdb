@@ -109,6 +109,7 @@ final class GroupByCursor implements Cursor {
     public void close() {
         if (!closed) {
             closed = true;
+            table.release();
             closeInput();
         }
     }

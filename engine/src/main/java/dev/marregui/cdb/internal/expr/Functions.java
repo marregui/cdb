@@ -2,6 +2,7 @@ package dev.marregui.cdb.internal.expr;
 
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
@@ -43,9 +44,9 @@ public final class Functions {
     /**
      * True when {@code expr}'s value at a row depends only on that row and the statement ({@code now()} is the
      * statement's), so the rows may be computed in any split and order with the same result. Every scalar function
-     * {@link #compile} knows is, but {@code rnd_symbol}, {@code rnd_double} and {@code timestamp_sequence}; an
-     * aggregate or a window call reads other rows. A function that reads other rows, or is not deterministic (a random
-     * value, a row number, state kept across pages), returns false here.
+     * {@link #compile} knows is, but {@code rnd_symbol}, {@code rnd_double}, {@code rnd_uuid4} and
+     * {@code timestamp_sequence}; an aggregate or a window call reads other rows. A function that reads other rows, or
+     * is not deterministic (a random value, a row number, state kept across pages), returns false here.
      */
     public static boolean rowLocal(final Bound expr) {
         return switch (expr) {
@@ -57,9 +58,9 @@ public final class Functions {
 
     /**
      * True when an operator may evaluate {@code expr} once per frame, on several threads: no {@code rnd_symbol},
-     * {@code rnd_double} or {@code timestamp_sequence} anywhere in it, an aggregate's or window call's arguments and
-     * partition keys included. Unlike {@link #rowLocal(Bound)}, an aggregate or a window call itself is splittable,
-     * because its operator merges the frames' partial answers.
+     * {@code rnd_double}, {@code rnd_uuid4} or {@code timestamp_sequence} anywhere in it, an aggregate's or window
+     * call's arguments and partition keys included. Unlike {@link #rowLocal(Bound)}, an aggregate or a window call
+     * itself is splittable, because its operator merges the frames' partial answers.
      */
     public static boolean splittable(final Bound expr) {
         return switch (expr) {
@@ -221,6 +222,10 @@ public final class Functions {
             case DOUBLE -> v.setDouble(0, (Double) value);
             case BOOLEAN -> v.setBoolean(0, (Boolean) value);
             case SYMBOL, VARCHAR, JSON -> v.setText(0, (String) value);
+            case UUID -> {
+                final UUID uuid = (UUID) value;
+                v.setUuid(0, uuid.getMostSignificantBits(), uuid.getLeastSignificantBits());
+            }
         }
         // a copy within one vector shares the text's bytes: a text constant is encoded once, not once per row
         for (int i = 1; i < Page.CAPACITY; i++) {

@@ -13,6 +13,8 @@ final class DoublePercentileAccumulator implements Accumulator {
 
 
     private final double fraction;
+    // the bytes of every group's list
+    private long listBytes;
     private int[] sizes = new int[16];
     private double[][] values = new double[16][];
 
@@ -61,6 +63,11 @@ final class DoublePercentileAccumulator implements Accumulator {
     }
 
     @Override
+    public long heapBytes() {
+        return listBytes + (long) (Integer.BYTES + Values.REFERENCE_BYTES) * sizes.length;
+    }
+
+    @Override
     public void merge(final int group, final Accumulator from, final int fromGroup) {
         final DoublePercentileAccumulator other = (DoublePercentileAccumulator) from;
         final int n = other.sizes[fromGroup];
@@ -88,7 +95,11 @@ final class DoublePercentileAccumulator implements Accumulator {
     /** The list of {@code group}, with room for {@code extra} more values. */
     private double[] reserve(final int group, final int extra) {
         final double[] list = Values.room(values[group], (long) sizes[group] + extra);
-        values[group] = list;
+        if (list != values[group]) {
+            listBytes += Values.listBytes(list.length) - (values[group] == null ? 0L
+                    : Values.listBytes(values[group].length));
+            values[group] = list;
+        }
         return list;
     }
 }
