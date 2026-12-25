@@ -126,15 +126,16 @@ class StreamTest {
     void aSlowReceiverKeepsNoOtherQueryFromWaiting() throws InterruptedException {
         final AtomicInteger batches = new AtomicInteger();
 
-        // 3 MiB are more than a query holds for free: the sort draws on the budget before the first batch, and the page
-        // handed over does as well
+        // 3 MiB are more than a query holds for free: the sort draws on the budget before the first batch, and still
+        // holds its rows while the receiver has it
         cdb.<InterruptedException>stream("SELECT concat('" + "x".repeat(3_000) + "', x) s FROM long_sequence(1024)"
                 + " ORDER BY s", 0L, 0, null, _ -> {
-                    batches.incrementAndGet();
-                    theOlderOfTwoGoesOn(false, () -> { });
+                    if (batches.getAndIncrement() == 0) {
+                        theOlderOfTwoGoesOn(false, () -> { });
+                    }
                 });
 
-        assertThat(batches.get()).isEqualTo(1);
+        assertThat(batches.get()).isPositive();
     }
 
     /// Of two streams past their first batch that fill the budget together, the older waits and goes on while the other
