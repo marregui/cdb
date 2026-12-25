@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: tools/backup/rollback.sh [<candidate-jar>]
 # Rehearses going back to an earlier release from a copy taken before the upgrade. cdb 1.9.0 fills two related tables
-# and backs them up with their writers paused; the newer cdb (1.11.0, or the candidate) opens the root and changes a
+# and backs them up with their writers paused; the newer cdb (1.12.0, or the candidate) opens the root and changes a
 # table's format, which 1.9.0 then refuses; 1.9.0 restores the copy into a new root and answers the rows it held.
 # Prints how long the restore took and which rows the rollback lost.
 # Needs Java 25, curl, jq, signed-in gh and shasum. Leaves each run under build/backup-smoke for inspection.
@@ -9,7 +9,7 @@ set -euo pipefail
 set -m
 
 old_version=1.9.0
-new_version=1.11.0
+new_version=1.12.0
 if [[ "$#" -gt 1 || ( "$#" == 1 && ! -r "$1" ) ]]; then
     echo "Usage: $0 [<readable candidate jar>]" >&2
     exit 2

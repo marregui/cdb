@@ -2,8 +2,8 @@
 class CdbServer < Formula
   desc "Columnar SQL database for measurements and events"
   homepage "https://github.com/marregui/cdb"
-  url "https://github.com/marregui/cdb/releases/download/v1.11.0/cdb-1.11.0.jar"
-  sha256 "ebd6bbbfd557177fe82cedc9133c17d3f05854130edf849e37e181108d933562"
+  url "https://github.com/marregui/cdb/releases/download/v1.12.0/cdb-1.12.0.jar"
+  sha256 "7be68966efb2cb6592cf5ead2635969a5cd0d7c7b62c93a37f963cfd8dcfe568"
   license "Apache-2.0"
 
   depends_on "openjdk@25"
