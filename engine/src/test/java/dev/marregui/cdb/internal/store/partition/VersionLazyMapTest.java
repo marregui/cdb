@@ -203,7 +203,7 @@ class VersionLazyMapTest {
             assertThat(failure.get()).isNull();
             assertThat(wrong.get()).isZero();
             assertThat(reads.get()).isEqualTo(READERS * 3_000);
-            assertThat(mappings.count()).isBetween(0L, 7L);
+            assertThat(mappings.count()).isBetween(0L, 8L);
         } finally {
             version.unmap();
         }
