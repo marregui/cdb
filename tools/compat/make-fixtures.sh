@@ -8,11 +8,11 @@
 # (default build/compat-fixtures); the test run itself needs none of this, only the committed fixtures.
 set -euo pipefail
 
-RELEASES="1.0.0 1.1.0 1.2.0 1.3.0 1.4.0 1.5.0 1.5.1 1.5.2 1.5.3 1.6.0 1.7.0 1.8.0 1.9.0 1.10.0 1.10.1 1.10.2 1.11.0 1.12.0"
+RELEASES="1.0.0 1.1.0 1.2.0 1.3.0 1.4.0 1.5.0 1.5.1 1.5.2 1.5.3 1.6.0 1.7.0 1.8.0 1.9.0 1.10.0 1.10.1 1.10.2 1.11.0 1.12.0 1.13.0"
 # DETACH ... TO PARQUET exists from this release on; a fixture from it or later must hold a Parquet partition
 PARQUET_SINCE="1.3.0"
 # the whole compat resource folder stays small enough to keep in the repository
-MAX_KB=2048
+MAX_KB=3072
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 scratch="${CDB_COMPAT_SCRATCH:-$repo/build/compat-fixtures}"
