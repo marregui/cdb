@@ -17,7 +17,7 @@ read a result set, so a suspended table or a full disk was found by the client w
 | What `/ready` answers | `200` while the store is open, with the word `ready` or `degraded`; `503` once the store closes. Degraded is not `503`: a probe that fails takes the whole server out of service, and one suspended table does not stop the reads or the other tables. |
 | While the logs replay | The port is not open yet, so the connection is refused, which every probe reads as not ready. |
 | Who may ask | `/ready` needs no secret and says one word. `/metrics` needs one, and the read-only secret is enough. Both keep the checks of `Host` and `Origin`. |
-| The format | The Prometheus text format, written by hand: one class, fewer than twenty families. |
+| The format | The Prometheus text format, written by hand: one class. |
 | Labels | The endpoint and the status, whose values the code bounds. No table name is a label, as a data root holds up to a thousand tables; `wal_apply_stats()` names the table. |
 | Latency | A histogram per endpoint, and one for the PostgreSQL wire's statements, not an average. |
 | What a scrape costs | Counters in memory and one read of the free space. It never measures the data root, so `cdb_storage_used_bytes` shows only with a storage limit, which measures it anyway. |

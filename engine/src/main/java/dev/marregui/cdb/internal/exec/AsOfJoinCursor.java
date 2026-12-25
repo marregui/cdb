@@ -121,6 +121,7 @@ final class AsOfJoinCursor implements Cursor {
             closed = true;
             leftPage = null;
             rightPage = null;
+            latest.release();
             latest = null;
             slots = null;
             Rows.close(left, right);

@@ -7,6 +7,7 @@ import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 
 /**
  * Rows [lo, hi) of the input; negative bounds count from the end, as QuestDB's {@code LIMIT} does: {@code LIMIT n} is
@@ -24,6 +25,8 @@ final class LimitCursor implements Cursor {
     /** The rows to keep from the end while reading, for a negative {@code lo}; 0 otherwise. */
     private final long tail;
     private final ArrayDeque<Page> held = new ArrayDeque<>();
+    // the bytes of the pages in held
+    private final QueryMemory.Holding holding = QueryMemory.hold();
     private long lo;
     private long hi;
     private boolean resolved;
@@ -116,6 +119,7 @@ final class LimitCursor implements Cursor {
     @Override
     public void close() {
         held.clear();
+        holding.release();
         slicing = null;
         child.close();
     }
@@ -123,7 +127,11 @@ final class LimitCursor implements Cursor {
     /** The next page to slice, or null once no later page can reach the window. */
     private Page source() {
         if (fromEnd) {
-            return held.poll();
+            final Page in = held.poll();
+            if (in != null) {
+                holding.add(-in.heapBytes());
+            }
+            return in;
         }
         if (drained || base >= hi) {
             finishInput();
@@ -142,7 +150,9 @@ final class LimitCursor implements Cursor {
         long total = 0;
         Page in;
         while ((in = child.next()) != null) {
-            held.add(in);
+            final Page own = in.trimmed();
+            holding.add(own.heapBytes());
+            held.add(own);
             total += in.size;
             while (!held.isEmpty()) {
                 final int first = held.peek().size;
@@ -151,7 +161,7 @@ final class LimitCursor implements Cursor {
                 if (!beforeTail && !beforeLo) {
                     break;
                 }
-                held.poll();
+                holding.add(-held.poll().heapBytes());
                 dropped += first;
             }
         }

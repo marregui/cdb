@@ -7,6 +7,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 
 import dev.marregui.cdb.CdbHealth;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 
 /**
  * The counts and durations of the HTTP server's requests and of the PostgreSQL wire's statements, and the text
@@ -29,7 +30,8 @@ public final class Metrics {
     // the open connections to the PostgreSQL wire, and those refused over the bound on them
     private final AtomicLong pgConnections = new AtomicLong();
     private final LongAdder pgRefused = new LongAdder();
-    // the SQLSTATEs an alert can watch from the start: a cancel or the deadline, the result limit, a memory shortage
+    // the SQLSTATEs an alert can watch from the start: a cancel or the deadline, too many rows or too much memory,
+    // memory in use by other queries
     private final Tally pgStatements = new Tally("57014", "54000", "53200");
     private final Tally[] requests = new Tally[Endpoint.values().length];
     // whether a PostgreSQL wire counts here: written by the thread that starts it, read by each scrape's
@@ -83,7 +85,7 @@ public final class Metrics {
     }
 
     /** The metrics now, one family after another. */
-    public String text(final CdbHealth health) {
+    public String text(final CdbHealth health, final QueryMemory.Budget memory) {
         final StringBuilder out = new StringBuilder(4_096);
         gauge(out, "cdb_tables", "Tables in the data root.", health.tables());
         gauge(out, "cdb_tables_suspended", "Tables that refuse commits until cdb restarts.",
@@ -107,6 +109,11 @@ public final class Metrics {
         family(out, "cdb_storage_refusals_total", "counter", "Commits refused for want of space.");
         out.append("cdb_storage_refusals_total{reason=\"disk\"} ").append(health.diskRefusals()).append('\n');
         out.append("cdb_storage_refusals_total{reason=\"limit\"} ").append(health.limitRefusals()).append('\n');
+        gauge(out, "cdb_query_memory_limit_bytes", "The memory every query may hold together.", memory.limitBytes());
+        gauge(out, "cdb_query_memory_used_bytes", "Estimated memory the running queries hold of the limit.",
+                memory.usedBytes());
+        family(out, "cdb_query_memory_refusals_total", "counter", "Queries refused for want of memory.");
+        out.append("cdb_query_memory_refusals_total ").append(memory.refused()).append('\n');
         family(out, "cdb_http_overload_total", "counter",
                 "Connections closed unanswered over the limit of requests in flight.");
         out.append("cdb_http_overload_total ").append(overload.sum()).append('\n');

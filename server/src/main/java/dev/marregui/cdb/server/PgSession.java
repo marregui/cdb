@@ -30,6 +30,7 @@ import dev.marregui.cdb.internal.server.wire.PgSql;
 import dev.marregui.cdb.internal.server.wire.PgTypes;
 import dev.marregui.cdb.internal.server.wire.Role;
 import dev.marregui.cdb.internal.sql.Parser;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 
 /**
  * One PostgreSQL wire (protocol 3.0) connection to a cdb, as QuestDB's port 8812 serves one: any user name, the
@@ -38,8 +39,9 @@ import dev.marregui.cdb.internal.sql.Parser;
  * them the password is asked in clear text and must be one of them: a wrong one is refused with {@code 28P01} and
  * the connection closed, and a session opened with the read-only secret refuses every
  * statement but a query, SHOW or EXPLAIN with {@code 42501}. A query past the {@link Policy}'s deadline is
- * cancelled ({@code 57014}; a change takes no cancel and runs to its end) and a result past its rows refused
- * ({@code 54000}); statement text never reaches the log. Simple queries run each {@code
+ * cancelled ({@code 57014}; a change takes no cancel and runs to its end), and a result past its rows or a query too
+ * large for the memory all queries share is refused ({@code 54000}), or one that finds that memory in use
+ * ({@code 53200}); statement text never reaches the log. Simple queries run each {@code
  * ;}-separated statement; the extended protocol keeps named and unnamed statements and portals, binds {@code $n}
  * parameters as SQL literals ({@link PgTypes#literal}), and after an error skips to the next Sync; any other message
  * that fails, an unknown one included, is answered with an error and ReadyForQuery. Every count and length read from
@@ -92,8 +94,10 @@ final class PgSession {
     private static final String INVALID_AUTHORIZATION = "28000";
     /** PostgreSQL's {@code insufficient_privilege}: a change asked with the read-only secret. */
     private static final String INSUFFICIENT_PRIVILEGE = "42501";
-    /** PostgreSQL's {@code program_limit_exceeded}: a result over the row limit. */
+    /** PostgreSQL's {@code program_limit_exceeded}: over the row limit, or more memory than queries may hold. */
     private static final String PROGRAM_LIMIT_EXCEEDED = "54000";
+    /** PostgreSQL's {@code out_of_memory}: other queries hold the memory the statement needs, so a retry may work. */
+    private static final String OUT_OF_MEMORY = "53200";
     private static final String PROTOCOL_VIOLATION = "08P01";
     private static final String INTERNAL_ERROR = "XX000";
     private static final short[] TEXT = {};
@@ -374,7 +378,11 @@ final class PgSession {
         for (final PgSql.Located part : parts) {
             begun();
             try {
-                simple(part.sql());
+                // the statement's memory is held until its rows are sent
+                QueryMemory.<Void, IOException>scoped(() -> {
+                    simple(part.sql());
+                    return null;
+                });
                 ended(OK);
             } catch (final Refused e) {
                 error(e.code, e.getMessage(), -1);
@@ -447,6 +455,9 @@ final class PgSession {
                         ? new Refused(QUERY_CANCELED, "cancel statement past its deadline [deadlineMillis="
                                 + deadlineMillis + ", ranMillis=" + ranMillis + ']', e)
                         : new Refused(QUERY_CANCELED, e.getMessage(), e);
+            }
+            if (e.isMemoryBusy() || e.isOverMemory()) {
+                throw new Refused(e.isMemoryBusy() ? OUT_OF_MEMORY : PROGRAM_LIMIT_EXCEEDED, e.getMessage(), e);
             }
             throw e;
         } finally {
@@ -595,7 +606,15 @@ final class PgSession {
         return describe && sql.parameterAt(pos) >= 0 && sql.sql().charAt(pos) == '\'' ? CdbType.VARCHAR : null;
     }
 
+    // the statement's memory is held until this call's rows are sent; rows kept for a later fetch are not counted
     private void execute(final ByteBuffer body) throws IOException {
+        QueryMemory.<Void, IOException>scoped(() -> {
+            executeCounted(body);
+            return null;
+        });
+    }
+
+    private void executeCounted(final ByteBuffer body) throws IOException {
         // one that is malformed, or names no portal, is a statement that failed
         begun();
         final String name = cstring(body);
@@ -942,7 +961,7 @@ final class PgSession {
 
     /**
      * A statement refused or stopped with a SQLSTATE of its own: a cancel request or the deadline, the read-only
-     * secret, the row limit.
+     * secret, the row limit, the memory of queries, a change whose durability is unknown.
      */
     private static final class Refused extends RuntimeException {
 

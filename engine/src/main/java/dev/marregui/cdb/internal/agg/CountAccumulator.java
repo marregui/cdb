@@ -78,6 +78,11 @@ final class CountAccumulator implements Accumulator {
     }
 
     @Override
+    public long heapBytes() {
+        return (long) Long.BYTES * counts.length;
+    }
+
+    @Override
     public void merge(final int group, final Accumulator from, final int fromGroup) {
         counts[group] += ((CountAccumulator) from).counts[fromGroup];
     }

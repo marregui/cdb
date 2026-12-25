@@ -49,6 +49,11 @@ final class DoubleMinMaxAccumulator implements Accumulator {
     }
 
     @Override
+    public long heapBytes() {
+        return (long) Double.BYTES * best.length;
+    }
+
+    @Override
     public void merge(final int group, final Accumulator from, final int fromGroup) {
         // a tie keeps this group's value, the one seen first, as accept does per row
         accept(group, ((DoubleMinMaxAccumulator) from).best[fromGroup]);

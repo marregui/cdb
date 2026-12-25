@@ -17,6 +17,7 @@ import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
@@ -60,6 +61,7 @@ final class SampleByCursor implements Cursor {
     private final List<CdbType> tableTypes;
     private final int timestampColumn;
     private final String unit;
+    private final QueryMemory.Holding layout = QueryMemory.hold();
     private long[] bucketStarts;
     private int[] cells;
     private boolean closed;
@@ -154,6 +156,8 @@ final class SampleByCursor implements Cursor {
     public void close() {
         if (!closed) {
             closed = true;
+            table.release();
+            layout.release();
             closeInput();
         }
     }
@@ -296,6 +300,8 @@ final class SampleByCursor implements Cursor {
                 break;
             }
         }
+        // a start a bucket; a group, the filled cell before and the one after, an int each, a cell
+        layout.set((long) Long.BYTES * bucketCount + 3L * Integer.BYTES * bucketCount * keys);
         bucketStarts = new long[bucketCount];
         long start = first;
         for (int j = 0; j < bucketCount; j++) {

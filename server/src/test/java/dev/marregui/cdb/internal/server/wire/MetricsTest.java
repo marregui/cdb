@@ -9,6 +9,7 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 
 import dev.marregui.cdb.CdbHealth;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -16,6 +17,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// the buckets cumulative, and the storage limit's families only when there is a limit.
 class MetricsTest {
 
+    private static final QueryMemory.Budget MEMORY = new QueryMemory.Budget(1L << 20);
     private static final CdbHealth NO_LIMIT = new CdbHealth(3, 1, 4L, 500L, 6_000L, 1_500L, 1L << 40, -1L, 0L, true,
             7L, 0L);
     private static final Pattern SAMPLE = Pattern.compile(
@@ -24,13 +26,14 @@ class MetricsTest {
     /// The store's state, one gauge each, in the units the names say; no limit, no limit families.
     @Test
     void theStoresStateIsGauges() {
-        final List<String> lines = new Metrics().text(NO_LIMIT).lines().toList();
+        final List<String> lines = new Metrics().text(NO_LIMIT, MEMORY).lines().toList();
 
         assertThat(lines).contains("cdb_tables 3", "cdb_tables_suspended 1", "cdb_wal_pending_commits 4",
                 "cdb_wal_pending_rows 500", "cdb_wal_pending_bytes 6000", "cdb_wal_lag_seconds 1.5",
                 "cdb_storage_free_bytes " + (1L << 40), "cdb_storage_accepts_rows 1",
                 "cdb_storage_refusals_total{reason=\"disk\"} 7", "cdb_storage_refusals_total{reason=\"limit\"} 0",
-                "cdb_http_overload_total 0");
+                "cdb_query_memory_limit_bytes 1048576", "cdb_query_memory_used_bytes 0",
+                "cdb_query_memory_refusals_total 0", "cdb_http_overload_total 0");
         assertThat(lines).noneMatch(line -> line.contains("cdb_storage_limit_bytes")
                 || line.contains("cdb_storage_used_bytes"));
     }
@@ -41,10 +44,10 @@ class MetricsTest {
         final CdbHealth known = new CdbHealth(1, 0, 0L, 0L, 0L, 0L, 10L, 900L, 1_000L, false, 0L, 2L);
         final CdbHealth unknown = new CdbHealth(1, 0, 0L, 0L, 0L, 0L, 10L, -1L, 1_000L, false, 0L, 2L);
 
-        assertThat(new Metrics().text(known).lines()).contains("cdb_storage_limit_bytes 1000",
+        assertThat(new Metrics().text(known, MEMORY).lines()).contains("cdb_storage_limit_bytes 1000",
                 "cdb_storage_used_bytes 900", "cdb_storage_accepts_rows 0",
                 "cdb_storage_refusals_total{reason=\"limit\"} 2");
-        assertThat(new Metrics().text(unknown)).contains("cdb_storage_limit_bytes 1000\n")
+        assertThat(new Metrics().text(unknown, MEMORY)).contains("cdb_storage_limit_bytes 1000\n")
                 .doesNotContain("cdb_storage_used_bytes");
     }
 
@@ -60,7 +63,7 @@ class MetricsTest {
         metrics.countOverload();
 
         final String write = "cdb_http_request_duration_seconds_bucket{path=\"/write\",le=";
-        assertThat(metrics.text(NO_LIMIT).lines()).contains(
+        assertThat(metrics.text(NO_LIMIT, MEMORY).lines()).contains(
                 "cdb_http_requests_total{path=\"/write\",status=\"204\"} 2",
                 "cdb_http_requests_total{path=\"/write\",status=\"400\"} 1",
                 "cdb_http_requests_total{path=\"/write\",status=\"cut\"} 1",
@@ -77,9 +80,9 @@ class MetricsTest {
     @Test
     void thePgWireShowsOnceServed() {
         final Metrics metrics = new Metrics();
-        assertThat(metrics.text(NO_LIMIT)).doesNotContain("cdb_pg_");
+        assertThat(metrics.text(NO_LIMIT, MEMORY)).doesNotContain("cdb_pg_");
         metrics.servePg();
-        assertThat(metrics.text(NO_LIMIT).lines()).contains("cdb_pg_connections 0",
+        assertThat(metrics.text(NO_LIMIT, MEMORY).lines()).contains("cdb_pg_connections 0",
                 "cdb_pg_connections_refused_total 0", "cdb_pg_statements_total{status=\"53200\"} 0",
                 "cdb_pg_statements_total{status=\"54000\"} 0", "cdb_pg_statements_total{status=\"57014\"} 0",
                 "cdb_pg_statement_duration_seconds_count 0");
@@ -93,7 +96,7 @@ class MetricsTest {
         metrics.countPgStatement("ok", false, TimeUnit.MILLISECONDS.toNanos(20));
 
         final String bucket = "cdb_pg_statement_duration_seconds_bucket{le=";
-        assertThat(metrics.text(NO_LIMIT).lines()).contains("cdb_pg_connections 1",
+        assertThat(metrics.text(NO_LIMIT, MEMORY).lines()).contains("cdb_pg_connections 1",
                 "cdb_pg_connections_refused_total 1", "cdb_pg_statements_total{status=\"ok\"} 1",
                 "cdb_pg_statements_total{status=\"57014\"} 1", "cdb_pg_statements_total{status=\"cut\"} 1",
                 bucket + "\"0.001\"} 1", bucket + "\"0.05\"} 2", bucket + "\"60\"} 2", bucket + "\"+Inf\"} 3",
@@ -104,7 +107,7 @@ class MetricsTest {
     /// series that first appears at 1.
     @Test
     void theAlertedStatusesStartAtZero() {
-        final List<String> lines = new Metrics().text(NO_LIMIT).lines().toList();
+        final List<String> lines = new Metrics().text(NO_LIMIT, MEMORY).lines().toList();
 
         for (final String path : List.of("/exec", "/write", "/query", "/ingest")) {
             for (final String status : List.of("408", "503")) {
@@ -123,7 +126,7 @@ class MetricsTest {
         metrics.servePg();
 
         final Set<String> typed = new HashSet<>();
-        for (final String line : metrics.text(NO_LIMIT).split("\n")) {
+        for (final String line : metrics.text(NO_LIMIT, MEMORY).split("\n")) {
             if (line.startsWith("# TYPE ")) {
                 assertThat(typed.add(line.split(" ")[2])).as(line).isTrue();
             } else if (!line.startsWith("# HELP ")) {
@@ -132,6 +135,6 @@ class MetricsTest {
                 assertThat(typed).as(line).containsAnyOf(name, name.replaceFirst("_(bucket|sum|count)$", ""));
             }
         }
-        assertThat(metrics.text(NO_LIMIT)).endsWith("\n");
+        assertThat(metrics.text(NO_LIMIT, MEMORY)).endsWith("\n");
     }
 }
