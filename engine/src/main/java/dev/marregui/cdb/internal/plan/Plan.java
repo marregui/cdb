@@ -1,5 +1,6 @@
 package dev.marregui.cdb.internal.plan;
 
+import java.util.Arrays;
 import java.util.List;
 
 import org.jetbrains.annotations.TestOnly;
@@ -236,8 +237,25 @@ public sealed interface Plan {
     /**
      * {@code INSERT}: every row of each source, in order, its field {@code i} written to column {@code columns[i]};
      * each field already has its column's type. A VALUES list is one source per row, over {@code one_row}.
+     * {@code replaced} not null is {@code REPLACE WHERE}: the table's rows in those ranges leave in the same commit,
+     * and every row inserted lies in them.
      */
-    record Insert(String table, int[] columns, List<Plan> sources) implements Change {
+    record Insert(String table, int[] columns, TimeRanges replaced, List<Plan> sources) implements Change {
+    }
+
+    /**
+     * The ranges of a designated timestamp from {@code from[k]} to {@code to[k]}, both in them, in its column's unit
+     * (nanoseconds when {@code nanos}): in time order, apart from each other, none empty. {@link Long#MIN_VALUE} is
+     * the open start; the open end is {@link Long#MAX_VALUE}, an instant a table can hold.
+     */
+    record TimeRanges(long[] from, long[] to, boolean nanos) {
+
+        /** Whether {@code timestamp}, not NULL, lies in one of the ranges. */
+        public boolean holds(final long timestamp) {
+            final int found = Arrays.binarySearch(from, timestamp);
+            final int at = found >= 0 ? found : -found - 2;
+            return at >= 0 && timestamp <= to[at];
+        }
     }
 
     /** {@code ALTER TABLE ADD COLUMN}: the columns the table lacks, added last in order. */

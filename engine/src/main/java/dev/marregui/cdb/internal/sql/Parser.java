@@ -718,8 +718,9 @@ public final class Parser {
             columns = names();
             expectSymbol(")");
         }
+        final Ast.Expr replaced = acceptWord("replace") ? replaced() : null;
         if (!acceptWord("values")) {
-            return new Ast.Insert(table, columns, List.of(), query(), pos);
+            return new Ast.Insert(table, columns, replaced, List.of(), query(), pos);
         }
         final List<List<Ast.Expr>> rows = new ArrayList<>();
         do {
@@ -727,7 +728,12 @@ public final class Parser {
             rows.add(expressions());
             expectSymbol(")");
         } while (acceptSymbol(","));
-        return new Ast.Insert(table, columns, List.copyOf(rows), null, pos);
+        return new Ast.Insert(table, columns, replaced, List.copyOf(rows), null, pos);
+    }
+
+    private Ast.Expr replaced() {
+        expectWord("where");
+        return expression();
     }
 
     private Ast.DropPartition partitionNames(final String table, final int pos, final PartitionAction action) {

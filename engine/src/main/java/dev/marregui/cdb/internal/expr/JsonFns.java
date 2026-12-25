@@ -14,6 +14,8 @@ import dev.marregui.cdb.internal.json.JsonLookup;
 import dev.marregui.cdb.internal.json.JsonPath;
 import dev.marregui.cdb.internal.json.JsonPredicate;
 import dev.marregui.cdb.internal.json.JsonProjection;
+import dev.marregui.cdb.internal.json.JsonSchema;
+import dev.marregui.cdb.internal.json.JsonSchemaErrors;
 import dev.marregui.cdb.internal.json.JsonValue;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.vector.Page;
@@ -236,6 +238,33 @@ final class JsonFns {
                         && (checked || json.invalidAt(document.bytes, document.from, document.to) == Json.VALID)
                         && containment.contains(document.bytes, document.from, document.to, wanted.bytes, wanted.from,
                                 wanted.to));
+            }
+            return out;
+        };
+    }
+
+    /** {@code json_schema_errors(doc, schema)}: the rules the document breaks, none for a document a write takes. */
+    static VectorFn schemaErrors(final List<Bound> args, final long nowMicros) {
+        final VectorFn source = Functions.compile(args.getFirst(), nowMicros);
+        final JsonSchema schema = JsonSchema.compile(Functions.constantText(args.getLast(), "json_schema_errors"));
+        final boolean checked = args.getFirst().type() == CdbType.JSON;
+        final Json json = new Json();
+        final JsonSchemaErrors errors = new JsonSchemaErrors();
+        final Utf8Span document = new Utf8Span();
+        final Vector out = Vector.of(CdbType.JSON, Page.CAPACITY);
+        return page -> {
+            final Vector in = source.eval(page);
+            out.clear();
+            for (int i = 0, n = page.size; i < n; i++) {
+                if (!document.of(in, i)) {
+                    out.setNull(i);
+                    continue;
+                }
+                if (!checked && json.invalidAt(document.bytes, document.from, document.to) != Json.VALID) {
+                    throw new CdbException("cannot check malformed JSON [function=json_schema_errors]", -1);
+                }
+                schema.errors(json, document.bytes, document.from, document.to, errors);
+                out.setText(i, errors.text().toString());
             }
             return out;
         };

@@ -628,6 +628,7 @@ must:
 | `UPDATE` | the assigned columns, and the generated columns that read one of them, of each partition that holds a matching row; other partitions keep their folders |
 | `ADD COLUMN` of a generated column | that column, in every partition |
 | `DELETE` | each partition that holds a matching row, whole; other partitions keep their folders |
+| `INSERT … REPLACE WHERE` | the partitions the new rows go to, and those the range cuts, whole; a partition wholly in the range is dropped, one outside it keeps its folder |
 | `DROP COLUMN`, `RENAME COLUMN` | no rows: each partition gets a new folder of links to the files it keeps |
 
 A table without partitions (`PARTITION BY NONE`, or no designated timestamp) is one folder, so `UPDATE` and
@@ -702,8 +703,8 @@ does the heavy work later.
 6. A checkpoint forces the column files, replaces `_txn`, and cuts the log short.
 
 Changes that skip the log include commits of 100,000 rows or more, commits whose estimated log record reaches
-16 MiB, definition changes, `TRUNCATE`, `DELETE`, `UPDATE` and `DROP PARTITION`. Each first applies the commits
-still in the log, then writes the table's files and checkpoints.
+16 MiB, definition changes, `TRUNCATE`, `DELETE`, `UPDATE`, `DROP PARTITION` and an `INSERT … REPLACE WHERE` that
+removes rows. Each first applies the commits still in the log, then writes the table's files and checkpoints.
 `DETACH PARTITION`, `ATTACH PARTITION` and `DROP DETACHED PARTITION` skip the log too: each applies the commits
 still in the log, then checkpoints the table's new lists of attached and detached partitions. See
 [§7.2](#72-remove-data-yourself) for the work each statement does.
@@ -855,6 +856,9 @@ Why Parquet: [a detached partition as one Parquet file](adr/0015-cdb-detached-pa
 `DEDUP UPSERT KEYS(ts, room)` makes a pair of time and room unique. A second row with the same pair replaces the
 first one, whole. The keys must include the designated timestamp. A client can then send a batch twice without
 creating duplicates.
+
+To replace every row of a time range in one step, whatever its keys, use
+[`INSERT … REPLACE WHERE`](cdb-sql.md#121-replace-the-rows-of-a-time-range).
 
 ### 7.4 Backup
 
@@ -1198,7 +1202,8 @@ of megabytes for a moment: give Java a larger heap, or lower `--query-threads`. 
 shorter time range, select fewer columns, or add a `LIMIT` to an `ORDER BY`: cdb then keeps only the rows it will
 answer.
 
-The budget covers the rows an `INSERT` keeps until its commit, and the row group a `read_parquet` is reading. It does
+The budget covers the rows an `INSERT` keeps until its commit, with `REPLACE WHERE` also the rows that stay in the
+partitions its range cuts, and the row group a `read_parquet` is reading. It does
 not cover the rows an `UPDATE` or a `DELETE` rewrites, or an answer a PostgreSQL client fetches in parts, once the first
 part is sent. An embedded program gets the default budget, shared by every data root it opens.
 

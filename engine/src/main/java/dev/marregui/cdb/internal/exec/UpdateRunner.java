@@ -378,7 +378,8 @@ final class UpdateRunner {
         return packer.flush();
     }
 
-    private static Plan.Scan scanOf(final String table, final TableDef def) {
+    /** Every column and row of the table {@code def} defines. */
+    static Plan.Scan scanOf(final String table, final TableDef def) {
         final List<ColumnDef> columns = def.columns();
         final int[] indexes = new int[columns.size()];
         final List<Field> fields = new ArrayList<>(columns.size());
@@ -430,7 +431,7 @@ final class UpdateRunner {
         return assigned;
     }
 
-    private static boolean isPartitioned(final TableDef def) {
+    static boolean isPartitioned(final TableDef def) {
         return def.timestampIndex() >= 0 && def.partitionBy() != null && def.partitionBy() != PartitionBy.NONE;
     }
 

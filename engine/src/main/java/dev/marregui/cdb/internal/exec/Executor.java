@@ -439,7 +439,7 @@ public final class Executor {
     private static void noteStatement(final Plan plan, final Map<Plan, String> notes) {
         switch (plan) {
             case Plan.Explain(final Plan inner, final List<Field> _) -> noteStatement(inner, notes);
-            case Plan.Insert(final String _, final int[] _, final List<Plan> sources) -> {
+            case Plan.Insert(final String _, final int[] _, final Plan.TimeRanges _, final List<Plan> sources) -> {
                 for (final Plan source : sources) {
                     noteStatement(source, notes);
                 }

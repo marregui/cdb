@@ -33,3 +33,4 @@ record takes the next number.
 | [0024](0024-cdb-external-files.md) | 2026-12-24 | cdb reads Parquet and CSV files as tables, from one folder the server's owner names |
 | [0025](0025-cdb-uuid.md) | 2026-12-24 | cdb stores a UUID as two longs in a 16-byte slot, with QuestDB's reserved pattern for NULL |
 | [0027](0027-cdb-generated-columns.md) | 2026-12-25 | cdb stores a JSON lookup as a generated column, computed once as the row is written |
+| [0029](0029-cdb-replace-where.md) | 2026-12-25 | cdb replaces the rows of a time range by a query's rows in one commit: `INSERT … REPLACE WHERE` |

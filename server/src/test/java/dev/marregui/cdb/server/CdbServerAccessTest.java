@@ -139,7 +139,8 @@ class CdbServerAccessTest {
             assertThat(Raw.exec(server.port(), host(), sql, bearer(readOnly)).status()).as(sql).isEqualTo(200);
         }
         for (final String sql : List.of("update t set x = 1", "create table u (x long)", "drop table t",
-                "truncate table t", "delete from t", "insert into t values (1)")) {
+                "truncate table t", "delete from t", "insert into t values (1)",
+                "insert into t replace where ts > 0 select * from t")) {
             final Answer refused = Raw.exec(server.port(), host(), sql, bearer(readOnly));
             assertThat(refused.status()).as(sql).isEqualTo(403);
             assertThat(refused.body()).isEqualTo("{\"query\":\"" + sql + "\",\"error\":\"refuse a statement that"
