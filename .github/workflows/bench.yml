@@ -1,4 +1,4 @@
-# The benchmark of docs/benchmark.md on GitHub's Linux machine, started by hand. The tables go to the run's summary, the
+# The benchmark of tools/bench on GitHub's Linux machine, started by hand. The tables go to the run's summary, the
 # raw measurements and the logs to its artifact.
 name: bench
 on:
