@@ -50,8 +50,8 @@
 <g font-size="13" font-weight="300" fill="#9AA0A6" text-anchor="middle">
 <text x="136" y="398">server</text><text x="301" y="398">server</text><text x="466" y="398">library</text><text x="632" y="398">server</text><text x="797" y="398">server</text><text x="962" y="398">library</text>
 </g>
-<text x="550" y="448" font-size="15" fill="#E8E8E8" text-anchor="middle">Every one says “saved” only after the row is on the disk.</text>
-<text x="550" y="472" font-size="13" font-weight="300" fill="#9AA0A6" text-anchor="middle">Without this rule, a database that promises less would look faster.</text>
+<text x="550" y="448" font-size="15" fill="#E8E8E8" text-anchor="middle">Saving is compared only where “saved” means the row is on the disk.</text>
+<text x="550" y="472" font-size="13" font-weight="300" fill="#9AA0A6" text-anchor="middle">So InfluxDB sits out that test, and QuestDB runs with sync turned on.</text>
 
 <line x1="550" y1="494" x2="550" y2="534" stroke="#9AA0A6" stroke-width="1.1" marker-end="url(#a)"/>
 
@@ -83,7 +83,7 @@
 <!-- trust -->
 <text x="40" y="732" font-size="13" fill="#9AA0A6" letter-spacing="2">4 · WHAT MAKES A NUMBER COUNT</text>
 <g font-size="14" fill="#E8E8E8">
-<circle cx="46" cy="757" r="4" fill="#E7C55A"/><text x="60" y="762">all databases give the same answer, or the run stops</text>
+<circle cx="46" cy="757" r="4" fill="#E7C55A"/><text x="60" y="762">every database asked gives the same answer, or the run stops</text>
 <circle cx="46" cy="783" r="4" fill="#E7C55A"/><text x="60" y="788">asked until warm, then five times: the middle one counts</text>
 <circle cx="576" cy="757" r="4" fill="#E7C55A"/><text x="590" y="762">repeated in rounds, on two machines</text>
 <circle cx="576" cy="783" r="4" fill="#E7C55A"/><text x="590" y="788">the code and every raw number are public</text>
