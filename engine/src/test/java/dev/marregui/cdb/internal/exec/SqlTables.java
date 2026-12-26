@@ -200,6 +200,7 @@ record SqlTables(long baseMicros, List<Table> tables) {
                 case LONG, DOUBLE, TIMESTAMP_NS -> String.valueOf(value);
                 case DOUBLE_ARRAY, LONG_ARRAY -> value == null ? "NULL" : reference
                         ? SqlDialects.array(type, (String) value).ref() : SqlDialects.array(type, (String) value).cdb();
+                case BINARY -> throw new IllegalArgumentException("no generated table has a BINARY column");
             };
         }
 

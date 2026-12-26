@@ -82,8 +82,8 @@ public final class Aggregates {
      * True when {@code agg} is created, adds any row and writes its value without failing, its argument aside. That
      * holds for these, none DISTINCT and with one argument at most: a {@code count} typed as a number or a TIMESTAMP;
      * a {@code sum} or {@code avg} of a number or a TIMESTAMP, typed as one ({@link #writeLong} and
-     * {@link #writeDouble} refuse any other type); a {@code min} or {@code max} of anything but a BOOLEAN or an
-     * array, and a {@code first} or {@code last}, typed as its argument, or as text of a text argument, as
+     * {@link #writeDouble} refuse any other type); a {@code min} or {@code max} of anything but a BOOLEAN, a BINARY
+     * value or an array, and a {@code first} or {@code last}, typed as its argument, or as text of a text argument, as
      * {@code Signatures} types them. Every other aggregate may fail: on its constants, its distinct values or its type.
      */
     public static boolean cannotFail(final Bound.Agg agg) {
@@ -94,13 +94,13 @@ public final class Aggregates {
         final CdbType in = args.isEmpty() ? null : args.getFirst().type();
         final boolean numberOut = switch (agg.type()) {
             case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE -> true;
-            case BOOLEAN, SYMBOL, VARCHAR, JSON, UUID, DOUBLE_ARRAY, LONG_ARRAY -> false;
+            case BOOLEAN, SYMBOL, VARCHAR, JSON, UUID, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> false;
         };
         return switch (agg.function()) {
             case "count" -> numberOut;
             case "sum", "avg" -> numberOut && in != null
                     && (in == CdbType.LONG || in.isTimestamp() || in == CdbType.DOUBLE);
-            case "min", "max" -> in != null && in != CdbType.BOOLEAN && !in.isArray() && keeps(in, agg.type());
+            case "min", "max" -> in != null && in != CdbType.BOOLEAN && Vector.isKeyType(in) && keeps(in, agg.type());
             case "first", "last" -> in != null && keeps(in, agg.type());
             default -> false;
         };
@@ -146,7 +146,7 @@ public final class Aggregates {
     }
 
     private static Accumulator countDistinct(final CdbType in) {
-        if (in.isArray()) {
+        if (!Vector.isKeyType(in)) {
             throw unsupported("count_distinct", in);
         }
         return in.isText() ? new TextCountDistinctAccumulator() : new LongCountDistinctAccumulator(in == CdbType.UUID);
@@ -178,7 +178,7 @@ public final class Aggregates {
             case DOUBLE -> new DoubleMinMaxAccumulator(max);
             case SYMBOL, VARCHAR, JSON -> new TextMinMaxAccumulator(max);
             case UUID -> new UuidMinMaxAccumulator(max);
-            case BOOLEAN, DOUBLE_ARRAY, LONG_ARRAY -> throw unsupported(function, in);
+            case BOOLEAN, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw unsupported(function, in);
         };
     }
 

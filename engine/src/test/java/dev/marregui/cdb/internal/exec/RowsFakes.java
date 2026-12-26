@@ -87,7 +87,7 @@ final class RowsFakes {
             case BOOLEAN -> v.setBoolean(i, (Boolean) value);
             case SYMBOL, VARCHAR, JSON -> v.setText(i, (String) value);
             case UUID -> UuidSamples.set(v, i, (UUID) value);
-            case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.set(v, i, value);
+            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> ArraySamples.set(v, i, value);
         }
     }
 
@@ -101,7 +101,7 @@ final class RowsFakes {
             case BOOLEAN -> v.getBoolean(i);
             case SYMBOL, VARCHAR, JSON -> v.textAt(i);
             case UUID -> UuidSamples.at(v, i);
-            case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.at(v, i);
+            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> ArraySamples.at(v, i);
         };
     }
 
@@ -504,6 +504,11 @@ final class RowsFakes {
 
         @Override
         public void putBoolean(final int column, final boolean value) {
+            row[column] = value;
+        }
+
+        @Override
+        public void putBinary(final int column, final byte[] value) {
             row[column] = value;
         }
 

@@ -288,7 +288,7 @@ class ColumnShareTest {
                 case BOOLEAN -> w.putBoolean(c, (Boolean) values[c]);
                 case SYMBOL, VARCHAR, JSON -> w.putText(c, (String) values[c]);
                 case UUID -> UuidSamples.put(w, c, (UUID) values[c]);
-                case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.put(w, c, values[c]);
+                case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> ArraySamples.put(w, c, values[c]);
             }
         }
         w.endRow();

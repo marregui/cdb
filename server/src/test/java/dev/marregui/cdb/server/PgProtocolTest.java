@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -24,9 +25,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.Cdb;
+import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.internal.server.wire.Limits;
 import dev.marregui.cdb.internal.server.wire.PgTypes;
 
@@ -564,6 +567,453 @@ class PgProtocolTest {
         }
     }
 
+    /// A parameter in the binary format whose type the client leaves open is bytes where the statement takes a
+    /// BINARY, whatever they are.
+    @ParameterizedTest
+    @ValueSource(strings = {"$1", "$1::BYTEA"})
+    void anUntypedBinaryParameterIsBytesWhereOneGoes(final String parameter) throws IOException {
+        cdb.run("CREATE TABLE raw (ts TIMESTAMP, b BINARY, s VARCHAR) TIMESTAMP(ts) PARTITION BY DAY");
+        final List<byte[]> values = List.of(new byte[] {65, 66}, new byte[0], new byte[] {(byte) 0xde, 0, -1},
+                "\\xde00ad".getBytes(StandardCharsets.UTF_8));
+        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             Client client = new Client(server.port())) {
+            client.startup();
+            client.parse("INSERT INTO raw (ts, b) VALUES (now(), " + parameter + ')', 0);
+            for (final byte[] value : values) {
+                client.bindBinary(value);
+                client.execute();
+            }
+            client.sync();
+            final List<Character> answer = client.untilReady();
+            assertThat(answer).as(() -> client.error.toString())
+                    .containsExactly('1', '2', 'C', '2', 'C', '2', 'C', '2', 'C', 'Z');
+        }
+        final CdbResult rows = cdb.run("SELECT b FROM raw ORDER BY ts");
+        for (int i = 0; i < values.size(); i++) {
+            assertThat(rows.getBinary(i, 0)).containsExactly(values.get(i));
+        }
+    }
+
+    /// A statement kept across changes of its table reads each value by the column's type at that Bind.
+    @Test
+    void anUntypedBinaryParameterFollowsItsColumn() throws IOException {
+        final byte[] value = "\\x41".getBytes(StandardCharsets.UTF_8);
+        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             Client client = new Client(server.port())) {
+            client.startup();
+            client.parse("INSERT INTO raw (ts, b) VALUES (now(), $1)", 0);
+            client.bindBinary(value);
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).as("no table yet").contains('E');
+
+            for (final String type : List.of("BINARY", "VARCHAR", "BINARY")) {
+                cdb.run("DROP TABLE IF EXISTS raw");
+                cdb.run("CREATE TABLE raw (ts TIMESTAMP, b " + type + ") TIMESTAMP(ts) PARTITION BY DAY");
+                client.bindBinary(value);
+                client.execute();
+                client.sync();
+                assertThat(client.untilReady()).as(type).containsExactly('2', 'C', 'Z');
+                final CdbResult rows = cdb.run("SELECT b FROM raw");
+                assertThat(type.equals("BINARY") ? rows.getBinary(0, 0)
+                        : rows.getText(0, 0).getBytes(StandardCharsets.UTF_8)).as(type).containsExactly(value);
+            }
+        }
+    }
+
+    /// Each of several parameters without a type is read by its own place, whatever the others are, and a value that
+    /// looks like the hex form keeps its own bytes.
+    @ParameterizedTest
+    @ValueSource(strings = {"$2", "$2::BYTEA"})
+    void untypedParametersAreReadEachByItsPlace(final String parameter) throws IOException {
+        cdb.run("CREATE TABLE raw (ts TIMESTAMP, b BINARY, s VARCHAR) TIMESTAMP(ts) PARTITION BY DAY");
+        final byte[] ts = "2026-01-01T00:00:00Z".getBytes(StandardCharsets.UTF_8);
+        final List<byte[]> values = List.of(new byte[] {(byte) 0xde, -83, -1}, new byte[] {65, 66}, new byte[0],
+                new byte[] {0}, "it's $1".getBytes(StandardCharsets.UTF_8),
+                "\\x4142".getBytes(StandardCharsets.UTF_8), ts);
+        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             Client client = new Client(server.port())) {
+            client.startup();
+            for (final byte[] value : values) {
+                client.query("DELETE FROM raw");
+                client.untilReady();
+                client.parse("INSERT INTO raw (ts, b, s) VALUES ($1, " + parameter + ", $3)", 0);
+                client.bindBinary(ts, value, ts);
+                client.execute();
+                client.sync();
+                assertThat(client.untilReady()).as(() -> client.error.toString()).containsExactly('1', '2', 'C', 'Z');
+                final CdbResult row = cdb.run("SELECT b, s FROM raw");
+                assertThat(row.getBinary(0, 0)).containsExactly(value);
+                assertThat(row.getText(0, 1)).isEqualTo("2026-01-01T00:00:00Z");
+
+                client.parse("SELECT count() FROM raw WHERE b = $1 AND s = $2 LIMIT 5", 0);
+                client.bindBinary(value, ts);
+                client.describe('P', "");
+                client.execute();
+                client.sync();
+                assertThat(client.untilReady()).as(() -> client.error.toString())
+                        .containsExactly('1', '2', 'T', 'D', 'C', 'Z');
+                assertThat(client.rows).last().isEqualTo("1");
+            }
+        }
+    }
+
+    /// Wherever an expression takes a BINARY, a parameter without a type is its own bytes.
+    @ParameterizedTest
+    @ValueSource(strings = {"b || $1", "coalesce(NULL::BINARY, $1)", "CASE WHEN ts IS NULL THEN b ELSE $1 END",
+            "concat($1, b)", "CASE ts WHEN NULL THEN b ELSE $1 END",
+            "lag(b, 1, $1) OVER (ORDER BY ts)", "CAST($1 AS BINARY)"})
+    void anUntypedParameterIsBytesInAnExpression(final String expression) throws IOException {
+        cdb.run("CREATE TABLE raw (ts TIMESTAMP, b BINARY) TIMESTAMP(ts) PARTITION BY DAY");
+        cdb.run("INSERT INTO raw VALUES ('2026-01-01T00:00:00Z', ''::VARCHAR::BINARY), "
+                + "('2026-01-01T00:00:01Z', decode('', 'hex'))");
+        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             Client client = new Client(server.port())) {
+            client.startup();
+            for (final String value : List.of("AB", "\\x4142")) {
+                client.parse("SELECT encode(" + expression + ", 'hex') FROM raw ORDER BY ts LIMIT 1", 0);
+                client.bindBinary(value.getBytes(StandardCharsets.UTF_8));
+                client.execute();
+                client.sync();
+                assertThat(client.untilReady()).as(() -> client.error.toString())
+                        .containsExactly('1', '2', 'D', 'C', 'Z');
+                assertThat(client.rows).last()
+                        .isEqualTo(HexFormat.of().formatHex(value.getBytes(StandardCharsets.UTF_8)));
+            }
+        }
+    }
+
+    /// Bytes that spell the hex form of another value are told from it by their position, whether that value is a
+    /// constant, a typed parameter or no text at all.
+    @Test
+    void anUntypedParameterIsKnownByItsPosition() throws IOException {
+        cdb.run("CREATE TABLE raw (ts TIMESTAMP, b BINARY) TIMESTAMP(ts) PARTITION BY DAY");
+        final byte[] spelled = "\\xff".getBytes(StandardCharsets.UTF_8);
+        final byte[] one = {-1};
+        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             Client client = new Client(server.port())) {
+            client.startup();
+            client.parse("INSERT INTO raw VALUES (0, $1), (1, '\\xff'), (2, $2), (3, '\\xff'::BYTEA), (4, $1),"
+                    + " (5, $3)", 0);
+            client.bindBinary(spelled, one, new byte[0]);
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).as(() -> client.error.toString()).containsExactly('1', '2', 'C', 'Z');
+
+            // no other text is taken for a parameter that says the same
+            client.parse("INSERT INTO raw VALUES (6, $1), (7, 'on')", 0);
+            client.bindBinary("on".getBytes(StandardCharsets.UTF_8));
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', '2', 'E', 'Z');
+            assertThat(client.error.get('M')).contains("without the \\x");
+        }
+        final CdbResult rows = cdb.run("SELECT b FROM raw ORDER BY ts");
+        final List<byte[]> expected = List.of(spelled, one, one, one, spelled, new byte[0]);
+        assertThat(rows.rowCount()).isEqualTo(expected.size());
+        for (int i = 0; i < expected.size(); i++) {
+            assertThat(rows.getBinary(i, 0)).as("row %d", i).containsExactly(expected.get(i));
+        }
+    }
+
+    /// A text the statement makes of the parameter is that text from there on, so a cast of it reads the hex form.
+    @ParameterizedTest
+    @ValueSource(strings = {"$1::VARCHAR", "$1::SYMBOL", "lower($1)", "coalesce($1, '')", "($1 || '')",
+            "concat($1, '')", "CASE WHEN true THEN $1 ELSE '' END"})
+    void aTextMadeOfAParameterIsNoLongerItsBytes(final String made) throws IOException {
+        cdb.run("CREATE TABLE raw (ts TIMESTAMP, b BINARY) TIMESTAMP(ts) PARTITION BY DAY");
+        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             Client client = new Client(server.port())) {
+            client.startup();
+            client.parse("INSERT INTO raw VALUES (now(), " + made + "::BYTEA)", 0);
+            client.bindBinary("\\x4142".getBytes(StandardCharsets.UTF_8));
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).as(() -> client.error.toString()).containsExactly('1', '2', 'C', 'Z');
+        }
+        assertThat(cdb.run("SELECT b FROM raw").getBinary(0, 0)).containsExactly(65, 66);
+    }
+
+    /// In a JSON lambda, a table's name, a partition's and a generated column's path, a parameter without a type is
+    /// its text, and bytes that are no text are refused before anything changes.
+    @Test
+    void aParameterOutsideTheExpressionsIsItsText() throws IOException {
+        cdb.run("CREATE TABLE raw (ts TIMESTAMP, j JSON) TIMESTAMP(ts) PARTITION BY DAY");
+        cdb.run("INSERT INTO raw VALUES (0, '[\"keep\"]'), (1, '[\"other\"]')");
+        final byte[] noText = {'c', 'a', 'f', (byte) 0xe9};
+        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             Client client = new Client(server.port())) {
+            client.startup();
+            for (final String sql : List.of("DELETE FROM raw WHERE json_all(j, x => x != $1)",
+                    "CREATE TABLE g (ts TIMESTAMP, j JSON, k VARCHAR GENERATED ALWAYS AS (j ->> $1) STORED)"
+                            + " TIMESTAMP(ts) PARTITION BY DAY",
+                    "SELECT count() FROM $1", "CREATE TABLE $1 (ts TIMESTAMP) TIMESTAMP(ts) PARTITION BY DAY")) {
+                client.parse(sql, 0);
+                client.bindBinary(noText);
+                client.execute();
+                client.sync();
+                assertThat(client.untilReady()).as(sql).containsExactly('1', '2', 'E', 'Z');
+            }
+            assertThat(cdb.tables()).containsExactly("raw");
+            assertThat(cdb.run("SELECT * FROM raw").rowCount()).isEqualTo(2);
+
+            client.parse("DELETE FROM raw WHERE json_all(j, x => x != $1)", 0);
+            client.bindBinary("keep".getBytes(StandardCharsets.UTF_8));
+            client.execute();
+            client.parse("CREATE TABLE $1 (ts TIMESTAMP) TIMESTAMP(ts) PARTITION BY DAY", 0);
+            client.bindBinary("made".getBytes(StandardCharsets.UTF_8));
+            client.execute();
+            client.parse("SELECT count() FROM $1", 0);
+            client.bindBinary("raw".getBytes(StandardCharsets.UTF_8));
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).as(() -> client.error.toString())
+                    .containsExactly('1', '2', 'C', '1', '2', 'C', '1', '2', 'D', 'C', 'Z');
+            assertThat(client.rows).containsExactly("1");
+        }
+        assertThat(cdb.run("SELECT j FROM raw").getText(0, 0)).contains("keep");
+        assertThat(cdb.tables()).containsExactly("made", "raw");
+    }
+
+    /// Two calls that differ only in a parameter and a constant that says the same are two calls.
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "SELECT encode(first(coalesce(b, $1)), 'hex') || encode(first(coalesce(b, '\\x4142')), 'hex') FROM raw",
+            "SELECT encode(x, 'hex') || encode(y, 'hex') FROM (SELECT lag(b, 1, $1) OVER (ORDER BY ts) AS x,"
+                    + " lag(b, 1, '\\x4142') OVER (ORDER BY ts) AS y FROM raw)"})
+    void aParameterAndAConstantThatSaysTheSameStayApart(final String sql) throws IOException {
+        cdb.run("CREATE TABLE raw (ts TIMESTAMP, b BINARY) TIMESTAMP(ts) PARTITION BY DAY");
+        cdb.run("INSERT INTO raw VALUES (0, NULL)");
+        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             Client client = new Client(server.port())) {
+            client.startup();
+            client.parse(sql, 0);
+            client.bindBinary("\\x4142".getBytes(StandardCharsets.UTF_8));
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).as(() -> client.error.toString()).containsExactly('1', '2', 'D', 'C', 'Z');
+            assertThat(client.rows).last().isEqualTo("5c7834313432" + "4142");
+        }
+    }
+
+    /// Two expressions of different parameters stay two, whatever the values hold.
+    @Test
+    void aParametersValueDoesNotRunIntoTheExpression() throws IOException {
+        cdb.run("CREATE TABLE raw (ts TIMESTAMP, s VARCHAR, n LONG) TIMESTAMP(ts) PARTITION BY DAY");
+        cdb.run("INSERT INTO raw VALUES (0, 'x', 1), (1, 'x', 2)");
+        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             Client client = new Client(server.port())) {
+            client.startup();
+            client.parse("SELECT max(concat($1)) || '|' || max(concat($2, s)) FROM raw", 0);
+            client.bindBinary("a, s".getBytes(StandardCharsets.UTF_8), "a".getBytes(StandardCharsets.UTF_8));
+            client.execute();
+            client.parse("SELECT count_if(s = $1) || '|' || count_if(s = $2 OR n > 0) FROM raw", 0);
+            client.bindBinary("a or n > 0".getBytes(StandardCharsets.UTF_8), "a".getBytes(StandardCharsets.UTF_8));
+            client.execute();
+            client.parse("SELECT max(concat($1)) || '|' || max(concat($2, s)) FROM raw", 0);
+            client.bindBinary("a', s, '".getBytes(StandardCharsets.UTF_8), "a".getBytes(StandardCharsets.UTF_8));
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).as(() -> client.error.toString())
+                    .containsExactly('1', '2', 'D', 'C', '1', '2', 'D', 'C', '1', '2', 'D', 'C', 'Z');
+            assertThat(client.rows).containsExactly("a, s|ax", "0|2", "a', s, '|ax");
+        }
+    }
+
+    /// An expression of a parameter and the same one of a constant that says the same are one, as they are for a
+    /// parameter in the text format; a text that only starts as a hex form does is such a text.
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "SELECT concat(s, '%s') FROM raw GROUP BY concat(s, $1)",
+            "SELECT concat(s, $1) FROM raw GROUP BY concat(s, '%s')",
+            "SELECT concat(s, $1) FROM raw GROUP BY concat(s, $1) ORDER BY concat(s, '%s')",
+            "SELECT concat(s, $1) FROM raw GROUP BY 1 HAVING concat(s, '%s') != 'q'",
+            "SELECT DISTINCT concat(s, $1) FROM raw ORDER BY concat(s, '%s')",
+            "SELECT concat(s, (SELECT max(concat('%s')) FROM json_each('[1]'::JSON) e)) FROM raw"
+                    + " GROUP BY concat(s, (SELECT max(concat($1)) FROM json_each('[1]'::JSON) e))"})
+    void aParameterIsTheConstantThatSaysTheSame(final String sql) throws IOException {
+        cdb.run("CREATE TABLE raw (ts TIMESTAMP, s VARCHAR) TIMESTAMP(ts) PARTITION BY DAY");
+        cdb.run("INSERT INTO raw VALUES (0, 'a'), (1, 'a')");
+        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             Client client = new Client(server.port())) {
+            client.startup();
+            for (final String value : List.of("x", "\\xyz", "\\x414")) {
+                client.rows.clear();
+                client.parse(sql.formatted(value), 0);
+                client.bindBinary(value.getBytes(StandardCharsets.UTF_8));
+                // Describe is what refused two texts for one expression
+                client.describe('P', "");
+                client.execute();
+                client.sync();
+                assertThat(client.untilReady()).as(() -> client.error.toString())
+                        .containsExactly('1', '2', 'T', 'D', 'C', 'Z');
+                assertThat(client.rows).containsExactly('a' + value);
+            }
+        }
+    }
+
+    /// The operand of a CASE is a text or bytes for each WHEN on its own, so bytes that are no text are refused
+    /// beside a text also where another WHEN took them.
+    @Test
+    void aCaseOperandIsReadForEachWhen() throws IOException {
+        cdb.run("CREATE TABLE raw (ts TIMESTAMP, b BINARY, s VARCHAR) TIMESTAMP(ts) PARTITION BY DAY");
+        cdb.run("INSERT INTO raw VALUES (0, NULL, '\\x636166e9'), (1, NULL, 'AB'), (2, decode('4142', 'hex'), 'q')");
+        final String sql = "DELETE FROM raw WHERE CASE $1 WHEN b THEN false WHEN s THEN true ELSE false END";
+        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             Client client = new Client(server.port())) {
+            client.startup();
+            client.parse(sql, 0);
+            client.bindBinary(new byte[] {'c', 'a', 'f', (byte) 0xe9});
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', '2', 'E', 'Z');
+            assertThat(client.error.get('M')).contains("could not read parameter [parameter=1");
+            assertThat(cdb.run("SELECT * FROM raw").rowCount()).isEqualTo(3);
+
+            client.parse(sql, 0);
+            client.bindBinary("AB".getBytes(StandardCharsets.UTF_8));
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).as(() -> client.error.toString()).containsExactly('1', '2', 'C', 'Z');
+        }
+        final CdbResult left = cdb.run("SELECT s FROM raw ORDER BY ts");
+        assertThat(left.rowCount()).isEqualTo(2);
+        assertThat(left.getText(1, 0)).isEqualTo("q");
+    }
+
+    /// A parameter used twice is one expression, in a group key and in the select list, and a plan made again
+    /// after a refused one is not refused for it.
+    @Test
+    void aParameterUsedTwiceIsOneExpression() throws IOException {
+        cdb.run("CREATE TABLE raw (ts TIMESTAMP, b BINARY) TIMESTAMP(ts) PARTITION BY DAY");
+        cdb.run("INSERT INTO raw VALUES (0, NULL), (1, NULL)");
+        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             Client client = new Client(server.port())) {
+            client.startup();
+            for (final byte[] value : List.of("AB".getBytes(StandardCharsets.UTF_8), new byte[] {-1, 1})) {
+                client.parse("SELECT encode(coalesce(b, $1), 'hex') || '=' || count()::VARCHAR FROM raw"
+                        + " GROUP BY encode(coalesce(b, $1), 'hex')", 0);
+                client.bindBinary(value);
+                client.describe('P', "");
+                client.execute();
+                client.sync();
+                assertThat(client.untilReady()).as(() -> client.error.toString())
+                        .containsExactly('1', '2', 'T', 'D', 'C', 'Z');
+                assertThat(client.rows).last().isEqualTo(HexFormat.of().formatHex(value) + "=2");
+            }
+        }
+    }
+
+    /// A JSON or a text that starts as an array's text does is not read as one where it is cast on to a text.
+    @ParameterizedTest
+    @ValueSource(strings = {"'{\"a\":1}'::JSON::VARCHAR", "'{\"a\":1}'::VARCHAR::SYMBOL"})
+    void aTextCastTwiceIsNoArray(final String value) throws IOException {
+        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             Client client = new Client(server.port())) {
+            client.startup();
+            client.query("SELECT " + value);
+            assertThat(client.untilReady()).as(() -> client.error.toString()).containsExactly('T', 'D', 'C', 'Z');
+            assertThat(client.rows).last().isEqualTo("{\"a\":1}");
+        }
+    }
+
+    /// A zero byte in a parameter, whose text names the column, does not cut the name: the type after it is right.
+    @Test
+    void aZeroByteDoesNotCutAColumnsName() throws IOException {
+        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             Client client = new Client(server.port())) {
+            client.startup();
+            client.parse("SELECT $1::BYTEA", 0);
+            client.bindBinary(new byte[] {8, 0, 1});
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).as(() -> client.error.toString()).containsExactly('1', '2', 'D', 'C', 'Z');
+            assertThat(client.rows).last().isEqualTo("\\x080001");
+
+            client.bindBinary(new byte[] {8, 0, 1});
+            client.describe('P', "");
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('2', 'T', 'Z');
+            assertThat(client.columnOids()).containsExactly(PgTypes.BYTEA);
+        }
+    }
+
+    /// A failure that is not a parameter's says nothing of one that is no text.
+    @Test
+    void anotherFailureDoesNotBlameTheParameter() throws IOException {
+        cdb.run("CREATE TABLE raw (ts TIMESTAMP, b BINARY) TIMESTAMP(ts) PARTITION BY DAY");
+        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             Client client = new Client(server.port())) {
+            client.startup();
+            client.parse("INSERT INTO raw (ts, b, nosuch) VALUES (0, $1, 1)", 0);
+            client.bindBinary(new byte[] {-1});
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', '2', 'E', 'Z');
+            assertThat(client.error.get('M')).contains("nosuch").doesNotContain("parameter");
+        }
+    }
+
+    /// Bytes that are no UTF-8 are refused where a text goes, by the parameter's number, and nothing is stored.
+    @ParameterizedTest
+    @ValueSource(strings = {"$1", "$1::VARCHAR", "CAST($1 AS SYMBOL)", "coalesce($1, 'x')", "($1 || $1)::VARCHAR",
+            "concat($1, 'x')", "(CASE WHEN true THEN $1 END)::VARCHAR", "lower($1)", "$1::VARCHAR::VARCHAR"})
+    void bytesThatAreNoTextAreRefusedAsOne(final String value) throws IOException {
+        cdb.run("CREATE TABLE raw (ts TIMESTAMP, s VARCHAR) TIMESTAMP(ts) PARTITION BY DAY");
+        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             Client client = new Client(server.port())) {
+            client.startup();
+            client.parse("INSERT INTO raw VALUES (now(), " + value + ')', 0);
+            client.bindBinary(new byte[] {'c', 'a', 'f', (byte) 0xe9});
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', '2', 'E', 'Z');
+            assertThat(client.error.get('M'))
+                    .contains("could not read parameter [parameter=1, error=refuse invalid UTF-8");
+        }
+        assertThat(cdb.run("SELECT * FROM raw").rowCount()).isZero();
+    }
+
+    /// The statement is planned once however many parameters it has: 40,000 of them pass well inside the read timeout,
+    /// where a plan for each took over 20 s, and so do values that spell a hex form.
+    @ParameterizedTest
+    @CsvSource({"BINARY,value ", "BINARY,\\x", "VARCHAR,value "})
+    void manyUntypedParametersArePlannedOnce(final String type, final String start) throws IOException {
+        cdb.run("CREATE TABLE raw (ts TIMESTAMP, b " + type + ") TIMESTAMP(ts) PARTITION BY DAY");
+        final byte[][] values = new byte[40_000][];
+        final StringBuilder sql = new StringBuilder("INSERT INTO raw VALUES ");
+        for (int i = 0; i < values.length; i++) {
+            values[i] = (start + i).getBytes(StandardCharsets.UTF_8);
+            sql.append(i == 0 ? "" : ", ").append("(now(), $").append(i + 1).append(')');
+        }
+        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             Client client = new Client(server.port())) {
+            client.startup();
+            client.parse(sql.toString(), 0);
+            client.bindBinary(values);
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).as(() -> client.error.toString()).containsExactly('1', '2', 'C', 'Z');
+        }
+        assertThat(cdb.run("SELECT * FROM raw", values.length + 1).rowCount()).isEqualTo(values.length);
+    }
+
+    /// The same parameter in a VARCHAR's place stays a text.
+    @Test
+    void anUntypedBinaryParameterIsTextElsewhere() throws IOException {
+        cdb.run("CREATE TABLE raw (ts TIMESTAMP, b BINARY, s VARCHAR) TIMESTAMP(ts) PARTITION BY DAY");
+        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             Client client = new Client(server.port())) {
+            client.startup();
+            client.parse("INSERT INTO raw (ts, s) VALUES (now(), $1)", 0);
+            client.bindBinary(new byte[] {65, 66});
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', '2', 'C', 'Z');
+        }
+        assertThat(cdb.run("SELECT s FROM raw").getText(0, 0)).isEqualTo("AB");
+    }
+
     /// A Bind whose parameter claims 1e9 bytes, or whose count claims 65535 parameters, in a message that holds a
     /// few is refused as malformed before anything is allocated for it; the connection is usable after its Sync.
     @Test
@@ -777,6 +1227,22 @@ class PgProtocolTest {
                     body.writeInt(-1);
                 } else {
                     final byte[] value = text.getBytes(StandardCharsets.UTF_8);
+                    body.writeInt(value.length);
+                    body.write(value);
+                }
+                body.writeShort(0);
+            }));
+        }
+
+        // every parameter in the binary format
+        void bindBinary(final byte[]... values) throws IOException {
+            send('B', body(body -> {
+                cstring(body, "");
+                cstring(body, "prepared");
+                body.writeShort(1);
+                body.writeShort(1);
+                body.writeShort(values.length);
+                for (final byte[] value : values) {
                     body.writeInt(value.length);
                     body.write(value);
                 }

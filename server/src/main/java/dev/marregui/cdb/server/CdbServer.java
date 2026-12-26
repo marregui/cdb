@@ -1518,6 +1518,11 @@ public final class CdbServer implements AutoCloseable {
         }
 
         @Override
+        public byte[] getBinary(final int row, final int column) {
+            return result.getBinary(row, column);
+        }
+
+        @Override
         public long getUuidHigh(final int row, final int column) {
             return result.getUuidHigh(row, column);
         }

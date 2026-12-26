@@ -50,8 +50,8 @@ at the answer. `Checkpoint` calls the two halves apart, because it must note bet
 
 **`_meta`** says what the table *is*: its columns, time column, partitioning, TTL and dedup keys. Its first line is a
 format number. `encodeMeta` picks the lowest number, from 2 up, that has every type the columns use: JSON with a schema
-needs 3, `TIMESTAMP_NS` 4, `UUID` 5, arrays 6 and generated columns 7. So an older cdb can still open a table that uses
-nothing new, and refuses one it would misread.
+needs 3, `TIMESTAMP_NS` 4, `UUID` 5, arrays 6, generated columns 7 and `BINARY` 8. So an older cdb can still open a
+table that uses nothing new, and refuses one it would misread.
 
 **`_txn`** says what the last checkpoint *reached*: the number of the last commit in the column files, and one line per
 partition with its folder, its rows and how many of its columns have files. The lines that begin with `@` came later:
@@ -76,10 +76,10 @@ characters, and `/`, `\`, `:` and `,`. A name cannot lead out of the table's fol
 
 ### 2.4 Growing, cutting and mapping
 
-A column file has a *committed end*: the row count times the width of a value or, for the `.d` file of a text, JSON or
-array column, the end offset of the last row. A commit may add bytes past that end with `writeAt`, unforced. If the
-commit does not finish, the bytes stay there. They do no harm, because readers count rows and never look at the file's
-size.
+A column file has a *committed end*: the row count times the width of a value or, for the `.d` file of a text, JSON,
+array or `BINARY` column, the end offset of the last row. A commit may add bytes past that end with `writeAt`, unforced.
+If the commit does not finish, the bytes stay there. They do no harm, because readers count rows and never look at the
+file's size.
 
 `StoreFiles.map` maps a whole file for reading and closes its channel at once. That gives a hard rule: **a file that is
 mapped is never cut.** Touching a mapped page that is past the end of its file kills the JVM. So column files are cut

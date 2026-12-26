@@ -20,7 +20,8 @@ import dev.marregui.cdb.internal.vector.Vector;
  * reads {@link Uuids#isText} and anything else is NULL, and a UUID converts to nothing but text
  * ({@link Signatures#castable}). Unlike QuestDB, which prints a NULL LONG or a NaN as {@code null} or {@code NaN},
  * NULL stays NULL. An array converts element by element; its text is {@code [1.0,null,2.0]}, and a text that is none is
- * NULL ({@link ArrayFns#read}).
+ * NULL ({@link ArrayFns#read}). A BINARY value converts to and from text only, {@code \xdead}, and a text that is none
+ * is NULL ({@link BinaryFns#read}).
  */
 public final class Cast {
 
@@ -154,7 +155,11 @@ public final class Cast {
                     // JSON returned above
                     out.clear();
                     for (int i = 0; i < n; i++) {
-                        out.setText(i, asText(in, i, sink));
+                        if (from == CdbType.BINARY) {
+                            BinaryFns.write(in, out, i);
+                        } else {
+                            out.setText(i, asText(in, i, sink));
+                        }
                     }
                 }
                 case UUID -> {
@@ -175,6 +180,17 @@ public final class Cast {
                             out.setNull(i);
                         } else {
                             ArrayFns.read(text, out, i, from == CdbType.JSON);
+                        }
+                    }
+                }
+                case BINARY -> {
+                    out.clear();
+                    for (int i = 0; i < n; i++) {
+                        final String text = in.textAt(i);
+                        if (text == null) {
+                            out.setNull(i);
+                        } else {
+                            BinaryFns.read(text, out, i);
                         }
                     }
                 }
@@ -255,7 +271,7 @@ public final class Cast {
                 yield TextValues.toLong(text, timestamp ? CdbType.TIMESTAMP : CdbType.LONG);
             }
             case UUID -> throw uuidRead(CdbType.LONG);
-            case DOUBLE_ARRAY, LONG_ARRAY -> throw Vector.arrayRefused("convert", in.type, -1);
+            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Vector.arrayRefused("convert", in.type, -1);
         };
     }
 
@@ -269,7 +285,7 @@ public final class Cast {
                 yield text == null ? Double.NaN : TextValues.toDouble(text);
             }
             case UUID -> throw uuidRead(CdbType.DOUBLE);
-            case DOUBLE_ARRAY, LONG_ARRAY -> throw Vector.arrayRefused("convert", in.type, -1);
+            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Vector.arrayRefused("convert", in.type, -1);
         };
     }
 
@@ -283,7 +299,7 @@ public final class Cast {
                 yield text != null && TextValues.toBoolean(text);
             }
             case UUID -> throw uuidRead(CdbType.BOOLEAN);
-            case DOUBLE_ARRAY, LONG_ARRAY -> throw Vector.arrayRefused("convert", in.type, -1);
+            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Vector.arrayRefused("convert", in.type, -1);
         };
     }
 
@@ -311,6 +327,7 @@ public final class Cast {
                 ArrayFns.append(sink, in, i, false);
                 yield sink.toString();
             }
+            case BINARY -> in.isNull(i) ? null : BinaryFns.text(in, i);
         };
     }
 
@@ -348,6 +365,11 @@ public final class Cast {
                     ArrayFns.append(sink, in, i, false);
                 }
             }
+            case BINARY -> {
+                if (!in.isNull(i)) {
+                    sink.append(BinaryFns.text(in, i));
+                }
+            }
         }
     }
 
@@ -380,8 +402,9 @@ public final class Cast {
 
     /**
      * Writes {@code text} to value {@code i} of {@code out} as {@code CAST} converts it to that vector's type; false,
-     * with nothing written, or NULL for an array, where {@code CAST} gives NULL for a text that is none, and for a
-     * BOOLEAN other than {@code true} and {@code false}, which {@code CAST} reads as false. JSON text is not checked.
+     * with nothing written, or NULL for an array or a BINARY value, where {@code CAST} gives NULL for a text that is
+     * none, and for a BOOLEAN other than {@code true} and {@code false}, which {@code CAST} reads as false. JSON text
+     * is not checked.
      */
     public static boolean read(final String text, final Vector out, final int i) {
         switch (out.type) {
@@ -416,6 +439,9 @@ public final class Cast {
             case SYMBOL, VARCHAR, JSON -> out.setText(i, text);
             case DOUBLE_ARRAY, LONG_ARRAY -> {
                 return ArrayFns.read(text, out, i, false);
+            }
+            case BINARY -> {
+                return BinaryFns.read(text, out, i);
             }
         }
         return true;

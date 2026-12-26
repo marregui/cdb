@@ -44,7 +44,7 @@ record FileTerms(List<Plan.ScanTerm> terms) implements ExternalParquet.GroupFilt
             case DOUBLE -> Double.compare(range.getDouble(i) + 0.0, term.doubleValue() + 0.0);
             case BOOLEAN -> 0;
             case UUID -> Uuids.compare(range.uuidHigh(i), range.uuidLow(i), term.longValue(), term.lowValue());
-            case DOUBLE_ARRAY, LONG_ARRAY -> throw Vector.arrayRefused("order by", range.type, -1);
+            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Vector.arrayRefused("order by", range.type, -1);
             case SYMBOL, VARCHAR, JSON -> Arrays.compareUnsigned(
                     range.textAt(i).getBytes(StandardCharsets.UTF_8),
                     term.textValue().getBytes(StandardCharsets.UTF_8));

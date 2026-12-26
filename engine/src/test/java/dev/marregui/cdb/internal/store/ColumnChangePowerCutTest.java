@@ -65,7 +65,8 @@ class ColumnChangePowerCutTest {
             new ColumnDef("d", CdbType.DOUBLE),
             new ColumnDef("ts", CdbType.TIMESTAMP),
             new ColumnDef("u", CdbType.UUID),
-            new ColumnDef("a", CdbType.DOUBLE_ARRAY)), 4, PartitionBy.DAY, List.of(), 0L);
+            new ColumnDef("a", CdbType.DOUBLE_ARRAY),
+            new ColumnDef("bin", CdbType.BINARY)), 4, PartitionBy.DAY, List.of(), 0L);
     // a table whose upsert keys include a column the workload renames
     private static final TableDef G = new TableDef("g", List.of(
             new ColumnDef("k", CdbType.SYMBOL),
@@ -130,13 +131,13 @@ class ColumnChangePowerCutTest {
     @Test
     void theWorkloadDropsAndRenamesColumns() {
         assertThat(ANSWERED).anySatisfy(state -> assertThat(header(state, "m"))
-                .startsWith("k:SYMBOL n:LONG v:VARCHAR d:DOUBLE ts:TIMESTAMP u:UUID a:DOUBLE[] "));
+                .startsWith("k:SYMBOL n:LONG v:VARCHAR d:DOUBLE ts:TIMESTAMP u:UUID a:DOUBLE[] bin:BINARY "));
         assertThat(ANSWERED).anySatisfy(state -> assertThat(header(state, "m"))
-                .startsWith("n:LONG v:VARCHAR d:DOUBLE ts:TIMESTAMP u:UUID a:DOUBLE[] "));
+                .startsWith("n:LONG v:VARCHAR d:DOUBLE ts:TIMESTAMP u:UUID a:DOUBLE[] bin:BINARY "));
         assertThat(ANSWERED).anySatisfy(state -> assertThat(header(state, "m"))
-                .startsWith("n:LONG v:VARCHAR d:DOUBLE ts:TIMESTAMP u:UUID a:DOUBLE[] k:SYMBOL "));
+                .startsWith("n:LONG v:VARCHAR d:DOUBLE ts:TIMESTAMP u:UUID a:DOUBLE[] bin:BINARY k:SYMBOL "));
         assertThat(header(ANSWERED.getLast(), "m"))
-                .startsWith("n:LONG d:DOUBLE ts:TIMESTAMP u:UUID a:DOUBLE[] k:SYMBOL ");
+                .startsWith("n:LONG d:DOUBLE ts:TIMESTAMP u:UUID a:DOUBLE[] bin:BINARY k:SYMBOL ");
         assertThat(ANSWERED).anySatisfy(state -> assertThat(header(state, "g")).contains("keys=[ts, key]"));
     }
 
@@ -377,7 +378,7 @@ class ColumnChangePowerCutTest {
                 answer(store);
             }
             final long replaced = change(store, "INSERT INTO m REPLACE WHERE ts >= '2026-11-02T23:59:59' AND ts <"
-                    + " '2026-11-04' SELECT n, d + 1, ts, u, a, 'r' FROM m WHERE ts >= '2026-11-02T23:59:59'");
+                    + " '2026-11-04' SELECT n, d + 1, ts, u, a, bin, 'r' FROM m WHERE ts >= '2026-11-02T23:59:59'");
             assertThat(replaced).isGreaterThan(1L);
             answer(store);
             assertThat(change(store, "INSERT INTO m (ts, n) REPLACE WHERE ts IN '2026-11-04'"
@@ -405,6 +406,7 @@ class ColumnChangePowerCutTest {
         }
         UuidSamples.put(m, m.def().columnIndex("u"), UuidSamples.next(random));
         ArraySamples.put(m, m.def().columnIndex("a"), ArraySamples.next(random, CdbType.DOUBLE_ARRAY));
+        ArraySamples.put(m, m.def().columnIndex("bin"), ArraySamples.next(random, CdbType.BINARY));
         m.endRow();
     }
 

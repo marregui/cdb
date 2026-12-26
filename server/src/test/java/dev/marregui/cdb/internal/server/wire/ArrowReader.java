@@ -135,6 +135,7 @@ public final class ArrowReader {
                 assertThat(type.int16(0)).as("double precision").isEqualTo(2);
                 yield CdbType.DOUBLE;
             }
+            case 4 -> CdbType.BINARY;
             case 5 -> CdbType.VARCHAR;
             case 6 -> CdbType.BOOLEAN;
             case 10 -> {
@@ -169,7 +170,7 @@ public final class ArrowReader {
             final ByteBuffer validity = slices.next();
             validityBytes.add(validity.limit());
             assertThat(validity.limit()).as("validity of column %d", c).isIn(nulls == 0 ? 0 : -1, (count + 7) / 8);
-            final ByteBuffer offsets = type.isText() || type.isArray() ? slices.next() : null;
+            final ByteBuffer offsets = type.isVariable() ? slices.next() : null;
             final ByteBuffer elements;
             if (type.isArray()) {
                 final int length = Math.toIntExact(bytes.getLong(node));
@@ -192,7 +193,7 @@ public final class ArrowReader {
                 case LONG, DOUBLE, TIMESTAMP, TIMESTAMP_NS -> 8L * count;
                 case UUID -> 16L * count;
                 case BOOLEAN -> (count + 7) / 8;
-                case SYMBOL, VARCHAR, JSON -> {
+                case SYMBOL, VARCHAR, JSON, BINARY -> {
                     assertThat(offsets.limit()).isEqualTo(4 * (count + 1));
                     assertThat(offsets.getInt(0)).isZero();
                     yield offsets.getInt(4 * count);
@@ -245,6 +246,12 @@ public final class ArrowReader {
                     throw new AssertionError("a text that is not UTF-8", e);
                 }
             }
+            case BINARY -> {
+                final int start = offsets.getInt(4 * row);
+                final byte[] value = new byte[offsets.getInt(4 * row + 4) - start];
+                data.get(start, value);
+                yield value;
+            }
         };
     }
 
@@ -258,7 +265,7 @@ public final class ArrowReader {
 
     /// A stream as read: its columns, a `SYMBOL` as the `VARCHAR` it is sent as; the rows of each batch; the length of
     /// each validity buffer, batch by batch and column by column; and the cells, null for NULL, a timestamp the number
-    /// sent, an array the list of its elements.
+    /// sent, an array the list of its elements, a `BINARY` its `byte[]`.
     public record Stream(List<Column> columns, List<Integer> batchRows, List<Integer> validityBytes,
             List<List<Object>> rows) {
     }

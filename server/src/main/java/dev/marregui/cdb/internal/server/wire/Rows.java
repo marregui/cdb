@@ -46,6 +46,9 @@ public interface Rows {
     /** The elements of a {@code LONG[]}, a NULL one as {@link Long#MIN_VALUE}; null for a NULL array. */
     long[] getLongArray(int row, int column);
 
+    /** The bytes of a {@code BINARY} value; null for a NULL one. */
+    byte[] getBinary(int row, int column);
+
     long getUuidHigh(int row, int column);
 
     long getUuidLow(int row, int column);

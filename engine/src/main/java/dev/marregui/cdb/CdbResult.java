@@ -245,6 +245,12 @@ public final class CdbResult {
         return pages.get(p).columns[column].uuidLow(row - starts[p]);
     }
 
+    /** BINARY: a copy of the bytes, null for NULL. */
+    public byte[] getBinary(final int row, final int column) {
+        final int p = pageOf(row);
+        return pages.get(p).columns[column].arrayBytes(row - starts[p]);
+    }
+
     /** DOUBLE[]: a copy of the elements, NaN for a NULL one; null for a NULL array. */
     public double[] getDoubleArray(final int row, final int column) {
         final int p = pageOf(row);

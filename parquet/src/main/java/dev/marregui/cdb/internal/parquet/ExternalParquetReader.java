@@ -384,9 +384,14 @@ final class ExternalParquetReader implements ExternalParquet {
             return values.getCurrentDefinitionLevel() < values.getDescriptor().getMaxDefinitionLevel();
         }
 
+        // true for a column whose value says how many bytes it is before it is read
+        private static boolean isBytes(final FileColumn column) {
+            return column.type().isText() || column.type() == CdbType.BINARY;
+        }
+
         // true for a column whose values take what they hold, not a fixed size
         private static boolean isSized(final FileColumn column) {
-            return column.type().isText() || column.type().isArray();
+            return isBytes(column) || column.type().isArray();
         }
 
         private void decode(final int field, final Vector out, final int row) {
@@ -502,19 +507,19 @@ final class ExternalParquetReader implements ExternalParquet {
             codecs.startGroup(0L);
         }
 
-        // the bytes of the texts the readers are at
+        // the bytes of the texts and binaries the readers are at
         private long rowBytes() {
             long bytes = 0L;
             for (int i = 0; i < columns.length; i++) {
-                if (columns[i] != null && columns[i].type().isText() && !isNull(readers[i])) {
+                if (columns[i] != null && isBytes(columns[i]) && !isNull(readers[i])) {
                     bytes += readers[i].getBinary().length();
                 }
             }
             return bytes;
         }
 
-        // the texts and lists row by row, as only their values say how many of the next max rows the page takes. A
-        // dictionary repeats a long text in every row at no cost to the file, so the page alone bounds them
+        // the texts, binaries and lists row by row, as only their values say how many of the next max rows the page
+        // takes. A dictionary repeats a long value in every row at no cost to the file, so the page alone bounds them
         private void sized(final Page page, final int max) {
             int sizedColumns = 0;
             for (final FileColumn column : columns) {
@@ -545,7 +550,7 @@ final class ExternalParquetReader implements ExternalParquet {
                     }
                 }
                 for (int i = 0; i < columns.length; i++) {
-                    if (columns[i] != null && columns[i].type().isText()) {
+                    if (columns[i] != null && isBytes(columns[i])) {
                         decode(i, page.columns[i], page.size);
                     }
                 }

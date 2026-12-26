@@ -75,8 +75,8 @@ public final class ParquetInflate {
                     case DOUBLE -> data[c].putLong(Double.doubleToRawLongBits(rows.doubleValue(c)));
                     case BOOLEAN -> data[c].putByte(rows.booleanValue(c) ? (byte) 1 : (byte) 0);
                     case SYMBOL -> data[c].putInt(symbols.get(c).intern(rows.textValue(c)));
-                    case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> {
-                        final byte[] value = types[c].isArray() ? rows.arrayValue(c) : utf8(rows.textValue(c));
+                    case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> {
+                        final byte[] value = types[c].isText() ? utf8(rows.textValue(c)) : rows.arrayValue(c);
                         if (value == null) {
                             index[c].putLong(~ends[c]);
                         } else {

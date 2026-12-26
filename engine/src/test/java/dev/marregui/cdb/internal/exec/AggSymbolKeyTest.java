@@ -281,7 +281,7 @@ class AggSymbolKeyTest {
                             case BOOLEAN -> v.getBoolean(r);
                             case SYMBOL, VARCHAR, JSON -> v.textAt(r);
                             case UUID -> UuidSamples.at(v, r);
-                            case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.at(v, r);
+                            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> ArraySamples.at(v, r);
                         });
                     }
                     out.add(row);

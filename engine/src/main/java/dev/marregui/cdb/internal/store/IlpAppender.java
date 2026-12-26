@@ -3,6 +3,7 @@ package dev.marregui.cdb.internal.store;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -72,6 +73,8 @@ final class IlpAppender implements CdbAppender {
     private Object[] arrays = new Object[INITIAL_FIELDS];
     // a VARCHAR field whose text is a JSON array: an array column reads its elements, any other takes the text
     private boolean[] jsonArrays = new boolean[INITIAL_FIELDS];
+    // a VARCHAR field from a wire, which has no bytes: a BINARY column reads its base64, any other takes the text
+    private boolean[] wireTexts = new boolean[INITIAL_FIELDS];
     private boolean closed;
 
     IlpAppender(final Store store) {
@@ -158,6 +161,13 @@ final class IlpAppender implements CdbAppender {
     }
 
     @Override
+    public CdbAppender binaryColumn(final String column, final byte[] value) {
+        add(column, CdbType.BINARY);
+        arrays[fields - 1] = value == null ? null : value.clone();
+        return this;
+    }
+
+    @Override
     public CdbAppender doubleArrayColumn(final String column, final double[] value) {
         add(column, CdbType.DOUBLE_ARRAY);
         arrays[fields - 1] = value == null ? null : value.clone();
@@ -176,6 +186,13 @@ final class IlpAppender implements CdbAppender {
         add(column, CdbType.VARCHAR);
         texts[fields - 1] = text;
         jsonArrays[fields - 1] = true;
+    }
+
+    /** A text field as a wire sends one: the bytes its base64 says in a BINARY column, its text in any other. */
+    void wireTextColumn(final String column, final String text) {
+        add(column, CdbType.VARCHAR);
+        texts[fields - 1] = text;
+        wireTexts[fields - 1] = true;
     }
 
     @Override
@@ -251,6 +268,8 @@ final class IlpAppender implements CdbAppender {
                 longs[f] = Timestamps.microsFloor(longs[f]);
             } else if (type.isArray() && jsonArrays[f]) {
                 arrays[f] = jsonArray(writer.def().name(), f, type);
+            } else if (type == CdbType.BINARY && wireTexts[f]) {
+                arrays[f] = base64(writer.def().name(), f);
             } else if (type == CdbType.DOUBLE_ARRAY && types[f] == CdbType.LONG_ARRAY) {
                 arrays[f] = doubles((long[]) arrays[f]);
             } else if (type == CdbType.LONG_ARRAY && types[f] == CdbType.DOUBLE_ARRAY) {
@@ -277,9 +296,27 @@ final class IlpAppender implements CdbAppender {
                 case SYMBOL, VARCHAR, JSON -> writer.putText(c, texts[f]);
                 case DOUBLE_ARRAY -> writer.putDoubleArray(c, (double[]) arrays[f]);
                 case LONG_ARRAY -> writer.putLongArray(c, (long[]) arrays[f]);
+                case BINARY -> writer.putBinary(c, (byte[]) arrays[f]);
             }
         }
         writer.endRow();
+    }
+
+    private byte[] base64(final String tableName, final int f) {
+        final String text = texts[f];
+        if (text == null) {
+            return null;
+        }
+        try {
+            // the decoder takes text without its padding
+            if (text.length() % 4 == 0) {
+                return Base64.getDecoder().decode(text);
+            }
+        } catch (final IllegalArgumentException _) {
+            // refused below: its message quotes a character, which may be anything
+        }
+        throw new CdbException("refuse text that is not padded base64 for BINARY column [table=" + tableName
+                + ", column=" + names[f] + ", chars=" + text.length() + ']', -1);
     }
 
     private static double[] doubles(final long[] values) {
@@ -481,10 +518,12 @@ final class IlpAppender implements CdbAppender {
             texts = Arrays.copyOf(texts, grown);
             arrays = Arrays.copyOf(arrays, grown);
             jsonArrays = Arrays.copyOf(jsonArrays, grown);
+            wireTexts = Arrays.copyOf(wireTexts, grown);
         }
         names[fields] = column;
         types[fields] = type;
         jsonArrays[fields] = false;
+        wireTexts[fields] = false;
         fields++;
     }
 
@@ -624,6 +663,7 @@ final class IlpAppender implements CdbAppender {
                 || (column == CdbType.JSON || column == CdbType.UUID)
                         && (field == CdbType.VARCHAR || field == CdbType.SYMBOL)
                 || column.isArray() && jsonArrays[f]
+                || column == CdbType.BINARY && wireTexts[f]
                 || column == CdbType.DOUBLE_ARRAY && field == CdbType.LONG_ARRAY
                 || column == CdbType.LONG_ARRAY && field == CdbType.DOUBLE_ARRAY && isAllNull((double[]) arrays[f]);
         if (!fits) {

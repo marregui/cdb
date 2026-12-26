@@ -227,7 +227,7 @@ public final class Page {
     private long copyBytes(final Page source, final int last, final int from, final int n) {
         long bytes = 0L;
         for (int c = 0; c < columns.length; c++) {
-            if (columns[c].type.isText() || columns[c].type.isArray()) {
+            if (columns[c].type.isText() || columns[c].type.isVariable()) {
                 bytes += columns[c].copyBytes(source.columns[c], last, from, n);
             }
         }
@@ -239,7 +239,7 @@ public final class Page {
     private boolean fits(final Page source, final int n, final long room) {
         long left = room;
         for (int c = 0; c < columns.length && left > 0L; c++) {
-            if (columns[c].type.isText() || columns[c].type.isArray()) {
+            if (columns[c].type.isText() || columns[c].type.isVariable()) {
                 left -= columns[c].mostCopyBytes(source.columns[c], n);
             }
         }
@@ -249,12 +249,12 @@ public final class Page {
     private static Vector[] texts(final Vector[] columns) {
         int count = 0;
         for (final Vector column : columns) {
-            count += column.type.isText() || column.type.isArray() ? 1 : 0;
+            count += column.type.isText() || column.type.isVariable() ? 1 : 0;
         }
         final Vector[] texts = new Vector[count];
         int i = 0;
         for (final Vector column : columns) {
-            if (column.type.isText() || column.type.isArray()) {
+            if (column.type.isText() || column.type.isVariable()) {
                 texts[i++] = column;
             }
         }

@@ -61,7 +61,8 @@ class StorePowerCutTest {
             new ColumnDef("v", CdbType.VARCHAR),
             new ColumnDef("s", CdbType.SYMBOL),
             new ColumnDef("u", CdbType.UUID),
-            new ColumnDef("a", CdbType.LONG_ARRAY)), -1, PartitionBy.NONE, List.of(), 0L);
+            new ColumnDef("a", CdbType.LONG_ARRAY),
+            new ColumnDef("bin", CdbType.BINARY)), -1, PartitionBy.NONE, List.of(), 0L);
     private static final String[] KEYS = {"a", "b", "c", null};
     private static final TableDef M = new TableDef("m", List.of(
             new ColumnDef("k", CdbType.SYMBOL),
@@ -72,7 +73,8 @@ class StorePowerCutTest {
             new ColumnDef("at", CdbType.TIMESTAMP),
             new ColumnDef("ts", CdbType.TIMESTAMP),
             new ColumnDef("u", CdbType.UUID),
-            new ColumnDef("a", CdbType.DOUBLE_ARRAY)), 6, PartitionBy.DAY, List.of("ts", "k"), 0L);
+            new ColumnDef("a", CdbType.DOUBLE_ARRAY),
+            new ColumnDef("bin", CdbType.BINARY)), 6, PartitionBy.DAY, List.of("ts", "k"), 0L);
     private static final long SECOND = 1_000_000L;
     private static final long SEED = Long.getLong("cdb.powercut.seed", System.nanoTime());
     // the full run: adversarial images and recovery cuts at every third point, three mixes per cut, and the check of
@@ -495,6 +497,7 @@ class StorePowerCutTest {
         }
         UuidSamples.put(m, 7, UuidSamples.next(random));
         ArraySamples.put(m, 8, ArraySamples.next(random, CdbType.DOUBLE_ARRAY));
+        ArraySamples.put(m, 9, ArraySamples.next(random, CdbType.BINARY));
         m.endRow();
     }
 
@@ -508,6 +511,7 @@ class StorePowerCutTest {
         e.putText(2, KEYS[random.nextInt(KEYS.length)]);
         UuidSamples.put(e, 3, UuidSamples.next(random));
         ArraySamples.put(e, 4, ArraySamples.next(random, CdbType.LONG_ARRAY));
+        ArraySamples.put(e, 5, ArraySamples.next(random, CdbType.BINARY));
         e.endRow();
     }
 

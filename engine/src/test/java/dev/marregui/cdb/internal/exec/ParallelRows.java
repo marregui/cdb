@@ -62,7 +62,7 @@ final class ParallelRows {
                             case BOOLEAN -> bits[c][at + i] = v.getBoolean(i) ? 1L : 0L;
                             case SYMBOL, VARCHAR, JSON -> texts[c][at + i] = v.textAt(i);
                             case UUID -> texts[c][at + i] = Uuids.text(v.uuidHigh(i), v.uuidLow(i));
-                            case DOUBLE_ARRAY, LONG_ARRAY -> texts[c][at + i] = ArraySamples.at(v, i);
+                            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> texts[c][at + i] = ArraySamples.at(v, i);
                         }
                     }
                 }
@@ -119,7 +119,8 @@ final class ParallelRows {
             return switch (answer.fields.get(c).type()) {
                 case DOUBLE -> Double.longBitsToDouble(answer.bits[c][r]) + " (bits "
                         + Long.toHexString(answer.bits[c][r]) + ')';
-                case SYMBOL, VARCHAR, JSON, UUID, DOUBLE_ARRAY, LONG_ARRAY -> String.valueOf(answer.texts[c][r]);
+                case SYMBOL, VARCHAR, JSON, UUID, DOUBLE_ARRAY, LONG_ARRAY, BINARY ->
+                        String.valueOf(answer.texts[c][r]);
                 case LONG, TIMESTAMP, TIMESTAMP_NS, BOOLEAN -> String.valueOf(answer.bits[c][r]);
             };
         }

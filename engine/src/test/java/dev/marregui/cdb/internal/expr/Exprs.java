@@ -83,7 +83,7 @@ final class Exprs {
             case BOOLEAN -> Boolean.toString(v.getBoolean(i));
             case SYMBOL, VARCHAR, JSON -> v.textAt(i);
             case UUID -> Uuids.text(v.uuidHigh(i), v.uuidLow(i));
-            case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.at(v, i);
+            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> ArraySamples.at(v, i);
         };
     }
 }

@@ -43,19 +43,21 @@ A `Vector` has a type and, for that type, one kind of storage:
 | UUID | `long[]`, two per value | the two halves that `Uuids.isNull` knows |
 | SYMBOL, VARCHAR, JSON | a `TextColumn` | length −1 |
 | DOUBLE_ARRAY, LONG_ARRAY | an `ArrayColumn` | length −1 |
+| BINARY | a `BinaryColumn` | length −1 |
 
 No extra bitmap says which values are NULL. That keeps every loop to one array, and it has a price: the smallest LONG
 cannot be stored as a number, and a DOUBLE that is not a number reads as NULL.
 
 The store copies numbers, times, UUIDs and symbol keys in bulk: `Version.read` calls `readLongs`, `readDoubles`,
-`readUuids` or `readSymbols`, which copy a run of values out of a mapped file into the array. It sets BOOLEANs, texts
-and arrays one by one.
+`readUuids` or `readSymbols`, which copy a run of values out of a mapped file into the array. It sets BOOLEANs, texts,
+arrays and bytes one by one.
 
-### 2.2 Texts and arrays: one byte array for all
+### 2.2 Texts, arrays and bytes: one byte array for all
 
-A `TextColumn` and an `ArrayColumn` keep their bytes in a `VariableColumn`: one growing `byte[]`, and per value a start
-and a length. A page of a thousand notes is three arrays, not a thousand `String`s. Text is UTF-8. An array's elements
-take 8 bytes each, in the order the store's files have them, so a read copies bytes and converts nothing.
+A `TextColumn`, an `ArrayColumn` and a `BinaryColumn` keep their bytes in a `VariableColumn`: one growing `byte[]`, and
+per value a start and a length. A page of a thousand notes is three arrays, not a thousand `String`s. Text is UTF-8. An
+array's elements take 8 bytes each, in the order the store's files have them, so a read copies bytes and converts
+nothing.
 
 Three rules keep that array small:
 
@@ -83,7 +85,7 @@ values it holds as strings.
 An operator fills a page until `isFull()`. There are two bounds:
 
 - 1,024 rows (`Page.CAPACITY`), or
-- 960 KiB of text and array bytes (`Page.TEXT_BYTES`). The last row may pass it, so a longer value still has a page.
+- 960 KiB of texts, arrays and bytes (`Page.TEXT_BYTES`). The last row may pass it, so a longer value still has a page.
   The first document that `json_each` repeats in a page does not count.
 
 The second bound exists because some rows are wide. Without it, a thousand rows with a 1 MB document each would make one
@@ -108,8 +110,8 @@ million rows can so run in one page.
 A kept loan is a nasty bug: the answer is wrong, and only sometimes. Two things guard against it. `CdbArchitectureTest`
 names the operators that may call `borrow`, nine classes of `internal.exec`. And when Java runs with assertions (`-ea`),
 as in the tests, `relend` does not reuse the page. It fills it with *poison* and hands out a fresh one. A number, a time
-or a SYMBOL gets a value no real page gives; a BOOLEAN becomes true, a text or an array empty. An operator that kept
-the page then reads wrong values every time, not only sometimes.
+or a SYMBOL gets a value no real page gives; a BOOLEAN becomes true, a text, an array or a `BINARY` empty. An operator
+that kept the page then reads wrong values every time, not only sometimes.
 
 A page that an operator does keep goes through `trimmed()`: when more than half of its memory is room for rows it does
 not have, a copy without the spare room takes its place.
@@ -196,6 +198,7 @@ A query that waits for memory holds no lock of its account while it sleeps. A ca
 | `VariableColumn` | The bytes of a column whose values differ in length: sharing, growing, compacting. |
 | `TextColumn` | The texts of a SYMBOL, VARCHAR or JSON vector: keys or UTF-8, equality, order, hash. |
 | `ArrayColumn` | The arrays of a DOUBLE_ARRAY or LONG_ARRAY vector: 8 bytes per element. |
+| `BinaryColumn` | The values of a BINARY vector: bytes, never read as text. |
 | `SymbolDictionary` | What a SYMBOL column's key means: key to text and back. The store implements it. |
 | `QueryMemory` | One query's account on the process's budget. Its nested `Holding` is one structure's share of the account. |
 | `Civil` | Calendar arithmetic in UTC, and times as ISO text. |

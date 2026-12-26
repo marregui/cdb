@@ -25,10 +25,10 @@ import dev.marregui.cdb.internal.store.schema.ColumnDef;
  * which first points every column at a one-byte segment of a closed arena, so a read or write after the close throws
  * ({@link IllegalStateException}, or {@link IndexOutOfBoundsException} for an offset past that byte) rather than reach
  * bytes given back, which the epoch hands to its next block. Fixed-width columns are one segment each; a column whose
- * values vary in length (SYMBOL, VARCHAR, JSON and the array types) holds their bytes, UTF-8 or little-endian elements,
- * in one segment that grows by doubling, the outgrown one given back, and per row their start and byte length
- * ({@code -1} for NULL), and for text their UTF-16 length. Not safe for concurrent use: one thread uses a block at a
- * time, and none while another closes it.
+ * values vary in length (SYMBOL, VARCHAR, JSON, BINARY and the array types) holds their bytes, UTF-8, as given or
+ * little-endian elements, in one segment that grows by doubling, the outgrown one given back, and per row their start
+ * and byte length ({@code -1} for NULL), and for text their UTF-16 length. Not safe for concurrent use: one thread uses
+ * a block at a time, and none while another closes it.
  * <p>
  * A segment the epoch reuses is not zeroed: a row not yet set reads NULL in a variable-length column, and in a
  * fixed-width column whatever bytes the segment's last block left, so its writer sets every column of each row before
@@ -180,9 +180,9 @@ public final class RowBlock implements AutoCloseable {
         return new String(utf8, StandardCharsets.UTF_8);
     }
 
-    /** True for a column whose values vary in length: text, SYMBOL included, or arrays. */
+    /** True for a column whose values vary in length: text, SYMBOL included, arrays or BINARY. */
     public boolean isVariable(final int column) {
-        return types[column].isText() || types[column].isArray();
+        return types[column].isText() || types[column].isVariable();
     }
 
     /** The byte length of value {@code row} of the variable-length {@code column}, {@code -1} when NULL. */
@@ -192,7 +192,7 @@ public final class RowBlock implements AutoCloseable {
 
     /**
      * The most bytes value {@code row} of the variable-length {@code column} takes in a file, 0 for NULL: an array's
-     * own; for text 3 per UTF-16 char, the most one encodes to.
+     * or a BINARY value's own; for text 3 per UTF-16 char, the most one encodes to.
      */
     public long valueBytesAtMost(final int column, final int row) {
         return types[column].isText() ? 3L * textChars(column, row) : Math.max(0, valueLength(column, row));
@@ -317,7 +317,7 @@ public final class RowBlock implements AutoCloseable {
             case DOUBLE -> setDouble(column, row, Double.NaN);
             case BOOLEAN -> setBoolean(column, row, false);
             case SYMBOL, VARCHAR, JSON -> setText(column, row, null);
-            case DOUBLE_ARRAY, LONG_ARRAY -> setArray(column, row, null);
+            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> setArray(column, row, null);
         }
     }
 
@@ -343,12 +343,15 @@ public final class RowBlock implements AutoCloseable {
         MemorySegment.copy(value, from, values[column], ValueLayout.JAVA_BYTE, start, length);
     }
 
-    /** Sets an array from its elements as 8 little-endian bytes each; null for NULL. */
-    public void setArray(final int column, final int row, final byte[] elements) {
-        if (elements == null) {
+    /**
+     * Sets an array or BINARY value to a copy of the bytes the store keeps: an array's elements as 8 little-endian
+     * bytes each, a BINARY value's own; null for NULL.
+     */
+    public void setArray(final int column, final int row, final byte[] stored) {
+        if (stored == null) {
             lengths[column].setAtIndex(ValueLayout.JAVA_INT, row, NULL_LENGTH);
         } else {
-            setBytes(column, row, elements, 0, elements.length);
+            setBytes(column, row, stored, 0, stored.length);
         }
     }
 
@@ -370,6 +373,16 @@ public final class RowBlock implements AutoCloseable {
         }
         final long start = reserve(column, row, arrayBytes(value.length));
         MemorySegment.copy(value, 0, values[column], LONG_LE, start, value.length);
+    }
+
+    /** BINARY value {@code row} as a new array, null when NULL. */
+    public byte[] binaryAt(final int column, final int row) {
+        final int length = valueLength(column, row);
+        if (length == NULL_LENGTH) {
+            return null;
+        }
+        return values[column].asSlice(starts[column].getAtIndex(ValueLayout.JAVA_LONG, row), length)
+                .toArray(ValueLayout.JAVA_BYTE);
     }
 
     /** The elements of array {@code row} of a DOUBLE_ARRAY column, null when NULL. */
@@ -471,7 +484,7 @@ public final class RowBlock implements AutoCloseable {
             case UUID -> MemorySegment.copy(source.values[c], (long) from * Uuids.BYTES,
                     values[c], (long) to * Uuids.BYTES, (long) n * Uuids.BYTES);
             case BOOLEAN -> MemorySegment.copy(source.values[c], from, values[c], to, n);
-            case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> {
+            case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> {
                 if (n > 0) {
                     copyValues(source, c, from, to, n);
                 }
@@ -564,7 +577,7 @@ public final class RowBlock implements AutoCloseable {
                     values[c] = allocate((long) capacity * Long.BYTES, Long.BYTES);
             case UUID -> values[c] = allocate((long) capacity * Uuids.BYTES, Long.BYTES);
             case BOOLEAN -> values[c] = allocate(capacity, 1L);
-            case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> {
+            case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> {
                 values[c] = allocate(valueBytes, 1L);
                 starts[c] = allocate((long) capacity * Long.BYTES, Long.BYTES);
                 lengths[c] = allocate((long) capacity * Integer.BYTES, Integer.BYTES);

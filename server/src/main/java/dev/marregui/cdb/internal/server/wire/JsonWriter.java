@@ -4,6 +4,9 @@ import java.io.IOException;
 import java.io.StringWriter;
 import java.io.UncheckedIOException;
 import java.io.Writer;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Base64;
 
 import org.jetbrains.annotations.TestOnly;
 
@@ -14,15 +17,19 @@ import dev.marregui.cdb.internal.json.Json;
 /**
  * QuestDB's HTTP JSON, written by hand into a buffer: no value becomes a {@code String} of its own, and a result goes
  * to its {@link Writer} a chunk at a time, inside an array too, so neither an answer nor the JSON of a row or an array
- * is held whole; a text is, and so are the elements of the one array being written. Doubles print as
+ * is held whole; a text is, and so are the elements of the one array and the bytes of the one binary being
+ * written, though not their base64. Doubles print as
  * {@link Double#toString(double)} prints them, which QuestDB's answers match, and a non-finite one as {@code null};
  * an array as a JSON array of its elements, each printed as a scalar is, a NULL one as {@code null}; timestamps as
- * {@code yyyy-MM-ddTHH:mm:ss.ffffffZ}, always six fraction digits; text as JSON strings, non-ASCII kept as it is.
+ * {@code yyyy-MM-ddTHH:mm:ss.ffffffZ}, always six fraction digits; text as JSON strings, non-ASCII kept as it is;
+ * a binary as a string of its base64, in the alphabet of RFC 4648 section 4 and padded.
  */
 public final class JsonWriter {
 
     /** A sizing hint: the characters buffered before a result's next chunk goes out, and its longest write. */
     public static final int CHUNK_CHARS = 8_192;
+    // the bytes whose base64 fills one write: a multiple of three, so that only the last ones are padded
+    private static final int BASE64_STEP = CHUNK_CHARS / 4 * 3;
     private static final long MICROS_PER_DAY = 86_400_000_000L;
     private static final long MICROS_PER_HOUR = 3_600_000_000L;
     private static final long MICROS_PER_MINUTE = 60_000_000L;
@@ -247,6 +254,21 @@ public final class JsonWriter {
         json.append(']');
     }
 
+    private static void base64(final StringBuilder json, final byte[] value, final Writer out, final char[] chunk)
+            throws IOException {
+        final Base64.Encoder encoder = Base64.getEncoder();
+        json.append('"');
+        for (int from = 0; from < value.length; from += BASE64_STEP) {
+            final int to = from + Math.min(BASE64_STEP, value.length - from);
+            final byte[] digits = encoder.encode(Arrays.copyOfRange(value, from, to));
+            json.append(new String(digits, StandardCharsets.ISO_8859_1));
+            if (json.length() >= CHUNK_CHARS) {
+                drain(json, out, chunk);
+            }
+        }
+        json.append('"');
+    }
+
     // hands the buffered characters to out through chunk, which a caller reuses, and empties the buffer; a surrogate
     // pair split between two writes is joined by out's encoder
     private static void drain(final StringBuilder json, final Writer out, final char[] chunk) throws IOException {
@@ -292,6 +314,7 @@ public final class JsonWriter {
                     Json.appendQuoted(json, rows.getText(row, column));
                 }
             }
+            case BINARY -> base64(json, rows.getBinary(row, column), out, chunk);
         }
     }
 

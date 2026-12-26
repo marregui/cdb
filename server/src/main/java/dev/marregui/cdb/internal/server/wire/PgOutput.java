@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.HexFormat;
 
 import org.jetbrains.annotations.TestOnly;
 
@@ -18,6 +19,7 @@ public final class PgOutput {
 
     /** A sizing choice, not measured: a result is sent in pieces of about this size between flushes. */
     private static final int SEND_BYTES = 64 << 10;
+    private static final HexFormat HEX = HexFormat.of();
     private static final int INITIAL_BYTES = 8 << 10;
     /**
      * A sizing choice, not measured: a buffer grown past this by one large message goes back to {@link #INITIAL_BYTES}
@@ -118,6 +120,22 @@ public final class PgOutput {
         return this;
     }
 
+    /**
+     * A value of {@code bytes} in PostgreSQL's text form, {@code \x} and two lowercase hex digits a byte, after its
+     * length.
+     */
+    PgOutput hex(final byte[] bytes) {
+        final long length = 2L + 2L * bytes.length;
+        ensure(Integer.BYTES + length);
+        // what ensure let through is an int
+        int32(Math.toIntExact(length)).int8('\\').int8('x');
+        for (final byte value : bytes) {
+            buffer[size++] = (byte) HEX.toHighHexDigit(value);
+            buffer[size++] = (byte) HEX.toLowHexDigit(value);
+        }
+        return this;
+    }
+
     /** Starts a value whose byte length is known at its {@link #endValue} only; returns what that takes. */
     int beginValue() {
         final int at = size;
@@ -149,9 +167,9 @@ public final class PgOutput {
         return scratch;
     }
 
-    /** {@code text} in UTF-8, then a zero byte. */
+    /** {@code text} in UTF-8, then a zero byte; one inside it would end it early and is sent as U+FFFD. */
     public PgOutput cstring(final String text) {
-        bytes(text.getBytes(StandardCharsets.UTF_8));
+        bytes(text.replace('\0', '\uFFFD').getBytes(StandardCharsets.UTF_8));
         return int8(0);
     }
 

@@ -111,7 +111,8 @@ class StoreCrashTest {
             final List<String> stored = new ArrayList<>();
             for (int i = 0; i < 2 * (int) kill.txn; i++) {
                 stored.add(expected.get(i) + '|' + UuidSamples.stored(StoreCrashChild.UUIDS.get(i)) + '|'
-                        + ArraySamples.text(StoreCrashChild.ARRAYS.get(i).orElse(null)));
+                        + ArraySamples.text(StoreCrashChild.ARRAYS.get(i).orElse(null)) + '|'
+                        + ArraySamples.text(StoreCrashChild.BINARIES.get(i).orElse(null)));
             }
             assertThat(rows(r)).containsExactlyElementsOf(stored);
         }

@@ -26,6 +26,7 @@ import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.Generated;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 import dev.marregui.cdb.internal.vector.Field;
+import dev.marregui.cdb.internal.vector.Vector;
 
 /**
  * Turns a parsed statement into a {@link Plan}: names resolved against the store's tables (without regard to case),
@@ -126,7 +127,7 @@ public final class Planner {
             final Mode mode
     ) {
         final Planner planner = new Planner(tables, nowMicros, sourceFields, mode);
-        return switch (statement) {
+        final Plan plan = switch (statement) {
             case Ast.Query(final Ast.QueryBody body) -> planner.query(body, Map.of()).plan();
             case Ast.CreateTable create -> Ddl.createTable(create, tables);
             case Ast.Update update -> planner.update(update);
@@ -146,6 +147,14 @@ public final class Planner {
             case Ast.Explain(final Ast.Statement inner, final int _) -> new Plan.Explain(
                     plan(inner, tables, nowMicros, sourceFields, mode), EXPLAIN_FIELDS);
         };
+        wirePlanned();
+        return plan;
+    }
+
+    private static void wirePlanned() {
+        if (Parser.WIRE_TEXTS.isBound()) {
+            Parser.WIRE_TEXTS.get().planned();
+        }
     }
 
     /**
@@ -164,6 +173,7 @@ public final class Planner {
     ) {
         if (statement instanceof Ast.Query(final Ast.QueryBody body)) {
             final Rel rel = new Planner(tables, nowMicros, Catalog::fields, Mode.EXECUTE).query(body, Map.of());
+            wirePlanned();
             return new Planned(rel.plan(), rel.timestamp());
         }
         return new Planned(plan(statement, tables, nowMicros), -1);
@@ -384,6 +394,10 @@ public final class Planner {
                 }
             }
             final CdbType type = Ddl.type(c.type(), c.pos());
+            if (type == CdbType.BINARY) {
+                throw new CdbException("cannot read a BINARY value from JSON; name the column VARCHAR and decode it"
+                        + " [column=" + c.name() + ']', c.pos());
+            }
             typed.add(new Rel.Typed(new Rel.Col(eachQualifier(each), c.name(), type),
                     eachValue(element, c, type, alone), at));
         }
@@ -438,13 +452,13 @@ public final class Planner {
         return List.copyOf(fields);
     }
 
-    /** Refuses a term {@code =} of {@code on} between an array of the left side and one of the right. */
+    /** Refuses a term {@code =} of {@code on} between an array or BINARY of the left side and one of the right. */
     private static void refuseArrayKeys(final Bound on, final int leftWidth, final int pos) {
         final List<Bound> terms = new ArrayList<>();
         Pushdown.conjuncts(on, terms);
         for (final Bound term : terms) {
             if (term instanceof Bound.Call(final String function, final List<Bound> args, final CdbType _)
-                    && "=".equals(function) && args.getFirst().type().isArray()
+                    && "=".equals(function) && !Vector.isKeyType(args.getFirst().type())
                     && side(args.getFirst(), leftWidth) * side(args.getLast(), leftWidth) < 0) {
                 Binder.refuseArray("join on", args.getFirst().type(), pos);
             }
@@ -546,7 +560,11 @@ public final class Planner {
     ) {
         final CdbType a = left.cols().get(l).type();
         final CdbType b = right.cols().get(r).type();
-        if (a == CdbType.JSON || b == CdbType.JSON || a.isArray() || a != b && !(a.isText() && b.isText())) {
+        if (a == b) {
+            Binder.refuseArray("join on", a, pos);
+        }
+        if (a == CdbType.JSON || b == CdbType.JSON || !Vector.isKeyType(a)
+                || a != b && !(a.isText() && b.isText())) {
             throw new CdbException("incompatible ASOF key [key=" + key + ", left=" + a + ", right=" + b + ']', pos);
         }
         return new Plan.AsOfKey(l, r);

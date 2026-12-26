@@ -253,7 +253,7 @@ class ArrayDifferentialTest {
             case BOOLEAN -> String.valueOf(answer.bits()[c][r] == 1);
             case DOUBLE -> text(Double.longBitsToDouble(answer.bits()[c][r]));
             case LONG, TIMESTAMP, TIMESTAMP_NS -> text(answer.bits()[c][r]);
-            case SYMBOL, VARCHAR, JSON, UUID, DOUBLE_ARRAY, LONG_ARRAY -> String.valueOf(answer.texts()[c][r]);
+            case SYMBOL, VARCHAR, JSON, UUID, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> String.valueOf(answer.texts()[c][r]);
         };
     }
 

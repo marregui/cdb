@@ -887,8 +887,8 @@ public final class IlpParser {
                     case TIMESTAMP_NS -> target.timestampNanosColumn(names[f], longs[f]);
                     case DOUBLE_ARRAY -> target.doubleArrayColumn(names[f], (double[]) arrays[f]);
                     case LONG_ARRAY -> target.longArrayColumn(names[f], (long[]) arrays[f]);
-                    case JSON, UUID -> throw new IllegalStateException("the line protocol has no field of this type"
-                            + " [type=" + types[f] + ']');
+                    case JSON, UUID, BINARY -> throw new IllegalStateException(
+                            "the line protocol has no field of this type [type=" + types[f] + ']');
                 }
             }
             fields = 0;

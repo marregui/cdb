@@ -47,7 +47,7 @@ final class AsOfProbeCursor implements Cursor {
         final int width = left.fields().size();
         boolean texts = false;
         for (final int column : rightColumns) {
-            texts |= fields.get(width + column).type().isText() || fields.get(width + column).type().isArray();
+            texts |= fields.get(width + column).type().isText() || fields.get(width + column).type().isVariable();
         }
         packer = texts ? new RowsPacker(fields) : null;
         packed = texts ? new Page[table.pageCount()] : null;

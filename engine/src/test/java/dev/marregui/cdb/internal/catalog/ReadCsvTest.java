@@ -194,12 +194,25 @@ class ReadCsvTest {
     @ParameterizedTest
     @CsvSource(delimiter = ';', value = {
             "x LONG; column=x", "n; cannot read column list", "n LONG, n DOUBLE; two types", "n LONG,; column list",
-            "n BLOB; BLOB",
+            "n ENUM; ENUM",
     })
     void aWrongColumnListIsRefused(final String list, final String reason) throws IOException {
         write("n.csv", "n\n1\n");
         assertThatThrownBy(() -> cdb.run("SELECT * FROM read_csv('n.csv', '" + list + "')"))
                 .isInstanceOf(CdbException.class).hasMessageContaining(reason);
+    }
+
+    /// A BINARY column reads the text form of its values; a text in another form is refused by its line.
+    @Test
+    void binaryReadsItsTextForm() throws IOException {
+        write("b.csv", "n,b\n1,\\xdeAD\n2,\\x\n3,\n");
+        final CdbResult rows = cdb.run("SELECT b FROM read_csv('b.csv', 'n LONG, b BINARY') ORDER BY n");
+        assertThat(rows.getBinary(0, 0)).containsExactly(0xde, 0xad);
+        assertThat(rows.getBinary(1, 0)).isEmpty();
+        assertThat(rows.getBinary(2, 0)).isNull();
+        write("c.csv", "b\ndead\n");
+        assertThatThrownBy(() -> cdb.run("SELECT * FROM read_csv('c.csv', 'b BINARY')"))
+                .isInstanceOf(CdbException.class).hasMessageContaining("line=2, column=b, type=BINARY, value=dead");
     }
 
     /// More rows than a page holds come back once each and in order, and filters, joins and INSERT see them all.

@@ -525,7 +525,7 @@ public final class CommitQueue implements AutoCloseable {
                     for (int f = rowFields[r]; f < rowFields[r + 1]; f++) {
                         switch (types[f]) {
                             case SYMBOL -> sink.symbol(names[f], texts[f]);
-                            case VARCHAR -> sink.stringColumn(names[f], texts[f]);
+                            case VARCHAR -> Store.ingestText(sink, names[f], texts[f]);
                             case LONG -> sink.longColumn(names[f], longs[f]);
                             case DOUBLE -> sink.doubleColumn(names[f], doubles[f]);
                             case BOOLEAN -> sink.booleanColumn(names[f], longs[f] != 0L);
@@ -535,8 +535,8 @@ public final class CommitQueue implements AutoCloseable {
                             case LONG_ARRAY -> sink.longArrayColumn(names[f], (long[]) arrays[f]);
                             // the text of a JSON array, which its column reads
                             case JSON -> Store.ingestJsonArray(sink, names[f], texts[f]);
-                            case UUID -> throw new IllegalStateException("no reader makes a field of this type [type="
-                                    + types[f] + ']');
+                            case UUID, BINARY -> throw new IllegalStateException("no reader makes a field of this type"
+                                    + " [type=" + types[f] + ']');
                         }
                     }
                     Store.appendIngestRow(sink, rowMicros[r], rowNanos[r], rowExplicitTimestamp[r], kind,

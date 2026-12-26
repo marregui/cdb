@@ -26,7 +26,7 @@ class ScalarFunctionsFlagsTest {
             "json_scalar", "json_schema_errors", "json_set", "json_project", "now", "dateadd",
             "datediff", "timestamp_floor", "date_trunc", "hour", "array element", "array literal", "array slice",
             "array_avg", "array_count", "array_cum_sum", "array_max", "array_min", "array_position", "array_sum",
-            "dim_length", "dot_product");
+            "dim_length", "dot_product", "convert_from", "convert_to", "decode", "encode");
 
     /// The two lists are disjoint and together are exactly the registry's names.
     @Test

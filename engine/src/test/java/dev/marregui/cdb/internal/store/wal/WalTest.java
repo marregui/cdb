@@ -45,7 +45,8 @@ class WalTest {
             new ColumnDef("v", CdbType.VARCHAR),
             new ColumnDef("u", CdbType.UUID),
             new ColumnDef("da", CdbType.DOUBLE_ARRAY),
-            new ColumnDef("la", CdbType.LONG_ARRAY)
+            new ColumnDef("la", CdbType.LONG_ARRAY),
+            new ColumnDef("bin", CdbType.BINARY)
     ), 0, PartitionBy.DAY, List.of(), 0L);
     private static final TableDef WIDER = DEF.withColumn(new ColumnDef("extra", CdbType.LONG));
 
@@ -232,7 +233,7 @@ class WalTest {
         assertThatThrownBy(() -> blocks.scan(Wal.open(dir), 0L, DEF))
                 .isInstanceOf(CdbException.class)
                 .hasMessage("refuse log record of another definition [file=" + file + ", offset=" + Wal.HEADER
-                        + ", txn=1, columns=10, expected=9]");
+                        + ", txn=1, columns=11, expected=10]");
         assertThat(Files.size(file)).isEqualTo(size);
     }
 
@@ -500,6 +501,11 @@ class WalTest {
                         case 1 -> null;
                         default -> new long[] {Long.MIN_VALUE, Long.MAX_VALUE, r};
                     });
+                    case BINARY -> rows.setArray(c, r, switch (r) {
+                        case 0 -> new byte[0];
+                        case 1 -> null;
+                        default -> new byte[] {0, -1, (byte) 0xC3, (byte) r};
+                    });
                     case SYMBOL, VARCHAR, JSON -> rows.setText(c, r, switch (r) {
                         case 0 -> "";
                         case 1 -> null;
@@ -525,6 +531,7 @@ class WalTest {
                 case UUID -> assertThat(uuids(actual, c, n)).containsExactly(uuids(expected, c, n));
                 case DOUBLE_ARRAY -> assertThat(doubleArrays(actual, c, n)).isEqualTo(doubleArrays(expected, c, n));
                 case LONG_ARRAY -> assertThat(longArrays(actual, c, n)).isEqualTo(longArrays(expected, c, n));
+                case BINARY -> assertThat(binaries(actual, c, n)).isEqualTo(binaries(expected, c, n));
                 case SYMBOL, VARCHAR, JSON -> assertThat(texts(actual, c, n)).containsExactly(texts(expected, c, n));
             }
         }
@@ -542,6 +549,14 @@ class WalTest {
         final boolean[] values = new boolean[n];
         for (int r = 0; r < n; r++) {
             values[r] = rows.getBoolean(column, r);
+        }
+        return values;
+    }
+
+    private static byte[][] binaries(final RowBlock rows, final int column, final int n) {
+        final byte[][] values = new byte[n][];
+        for (int r = 0; r < n; r++) {
+            values[r] = rows.binaryAt(column, r);
         }
         return values;
     }

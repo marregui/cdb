@@ -99,6 +99,7 @@ class AggregatesCannotFailTest {
             case SYMBOL, VARCHAR, JSON -> v.setText(0, "{}");
             case UUID -> v.setUuid(0, 1L, 2L);
             case DOUBLE_ARRAY, LONG_ARRAY -> v.startArray(0);
+            case BINARY -> v.setBinary(0, new byte[] {-1, 0});
         }
         v.setNull(1);
         return v;

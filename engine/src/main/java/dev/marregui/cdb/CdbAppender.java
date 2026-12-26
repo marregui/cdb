@@ -6,9 +6,9 @@ import java.util.UUID;
  * Writes a row as a table name, its symbols and fields by name, and a timestamp.
  * A missing table or column is created (a new table has a designated timestamp
  * {@code timestamp}, partitioned by DAY; a symbol column SYMBOL, a string field VARCHAR, an integer LONG, a float
- * DOUBLE, a boolean BOOLEAN, a UUID UUID, an array DOUBLE[] or LONG[]). A string field of a UUID column is read as a
- * UUID, and the row refused when it is none. The embedded writer creates a TIMESTAMP_NS designated column for
- * {@link #atNanos(long)}. Rows are visible to readers after {@link #flush()}, which commits every table touched.
+ * DOUBLE, a boolean BOOLEAN, a UUID UUID, an array DOUBLE[] or LONG[], bytes BINARY). A string field of a UUID column
+ * is read as a UUID, and the row refused when it is none. The embedded writer creates a TIMESTAMP_NS designated column
+ * for {@link #atNanos(long)}. Rows are visible to readers after {@link #flush()}, which commits every table touched.
  * One appender per thread; not thread-safe.
  */
 public interface CdbAppender extends AutoCloseable {
@@ -70,6 +70,14 @@ public interface CdbAppender extends AutoCloseable {
      */
     default CdbAppender longArrayColumn(final String column, final long[] value) {
         throw new CdbException("refuse LONG[] column, unsupported by this appender [column=" + column + ']', -1);
+    }
+
+    /**
+     * Sets a BINARY column of the current row to a copy of {@code value}: null for NULL, which an empty value is not.
+     * An appender without the type refuses it.
+     */
+    default CdbAppender binaryColumn(final String column, final byte[] value) {
+        throw new CdbException("refuse BINARY column, unsupported by this appender [column=" + column + ']', -1);
     }
 
     /** Ends the current row at {@code micros}, its designated timestamp. */

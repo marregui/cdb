@@ -254,7 +254,7 @@ final class JoinCursor implements Cursor {
     }
 
     private static boolean hashable(final CdbType left, final CdbType right) {
-        return Rows.sameStorage(left, right) && left != CdbType.JSON && !left.isArray()
+        return Rows.sameStorage(left, right) && left != CdbType.JSON && Vector.isKeyType(left)
                 && !(left.isTimestamp() && right.isTimestamp() && left != right);
     }
 

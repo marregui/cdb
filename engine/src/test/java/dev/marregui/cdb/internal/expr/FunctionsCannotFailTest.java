@@ -37,7 +37,7 @@ class FunctionsCannotFailTest {
             "json_exists", "json_any", "json_all", "json_filter", "json_array", "json_object",
             "json_object absent on null", "json_member", "split_part",
             "json_contains", "json_remove", "json_scalar", "json_schema_errors",
-            "json_set", "json_project", "->", "->>",
+            "json_set", "json_project", "->", "->>", "convert_from", "convert_to", "decode", "encode",
             "datediff", "timestamp_floor", "date_trunc", "rnd_symbol", "rnd_double", "rnd_uuid4",
             "timestamp_sequence");
 

@@ -327,7 +327,7 @@ class SampleBySymbolCacheTest {
                     case BOOLEAN -> out.getBoolean(0);
                     case SYMBOL, VARCHAR, JSON -> String.valueOf(out.textAt(0));
                     case UUID -> UuidSamples.at(out, 0);
-                    case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.at(out, 0);
+                    case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> ArraySamples.at(out, 0);
                 });
             }
             cells.add(row);

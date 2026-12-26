@@ -192,6 +192,7 @@ without making an object. Both add a `UUID` column when the table lacks one.
 
 Use `doubleArrayColumn(name, values)` for a `double[]` and `longArrayColumn(name, values)` for a `long[]`. Both add the
 column, `DOUBLE[]` or `LONG[]`, when the table lacks it, and copy the values before they return.
+`binaryColumn(name, bytes)` does the same for a `byte[]` and a `BINARY` column.
 
 A SQL change waiting for a table's writer lease checks for cancellation before taking the lease. An INSERT checks
 while reading its sources and immediately before starting its commit.
@@ -202,7 +203,7 @@ If a committed INSERT is waiting for its durable write, it reports the outcome o
 A `CdbResult` gives `columnCount()`, `columnName(c)`, `type(c)`, `rowCount()`, `updateCount()` (the statement's
 change count or `-1` for a query), `truncated()`, and the values through `isNull`, `getLong`, `getDouble`, `getBoolean`,
 `getText` and `getUuid`. `getUuidHigh` and `getUuidLow` answer a UUID's halves without making an object.
-`getDoubleArray` and `getLongArray` answer a new array, or `null` for a `NULL`.
+`getDoubleArray`, `getLongArray` and `getBinary` answer a new array, or `null` for a `NULL`.
 A statement cdb refuses throws `CdbException`; its `position()` is the offset in the SQL text, or `-1`.
 `Cdb` is safe to share between threads: any number of queries run at once, and one writer at a time changes a table.
 
@@ -312,7 +313,7 @@ rooms,room=kitchen temperature=22 1795122400'
 | tag | `room=kitchen` | a `SYMBOL` column; into an existing `UUID` column, as for a text field |
 | field, whole number | `count=3i` | `LONG` |
 | field, number | `temperature=21.5` | `DOUBLE` |
-| field, text | `note="door open"` | `VARCHAR`; into an existing `JSON` or `UUID` column, the text must be JSON or a UUID, or the line is refused. cdb never makes a `UUID` column from a line |
+| field, text | `note="door open"` | `VARCHAR`; into an existing `JSON` or `UUID` column, the text must be JSON or a UUID, and into an existing `BINARY` column the bytes as base64 with its padding, or the line is refused. cdb never makes a `UUID` or `BINARY` column from a line |
 | field, true or false | `ok=t` | `BOOLEAN` |
 | field, time | `seen=1795036000000000t` | `TIMESTAMP`, in microseconds |
 | field, time | `seen=1795036000000000123n` | `TIMESTAMP_NS`, in nanoseconds |
@@ -405,6 +406,11 @@ column is described as PostgreSQL's `json` (type OID 114), so a client shows it 
 A `TIMESTAMP_NS` column uses PostgreSQL's `timestamp` (type OID 1114). Text results carry nine fractional digits.
 Binary results floor to whole microseconds, and a bound PostgreSQL timestamp on insert scales from microseconds.
 A `UUID` column is PostgreSQL's `uuid` (type OID 2950), in results and as a parameter, as text or as 16 bytes.
+A `BINARY` column is its `bytea` (type OID 17), as the text `\x01ff` or as the bytes themselves. pgjdbc's `setBytes`
+and `getBytes` use it. A parameter sent as text needs no cast where a `BINARY` goes, and one that is not in the `\x`
+form is refused. A parameter in the binary format without a type is its own bytes where a `BINARY` goes: a column's
+value in `VALUES` or `SET`, or beside a `BINARY` in a comparison, `||`, `concat`, `coalesce`, `CASE` or the default of `lag` and `lead`. Elsewhere, as in the list
+of a `SELECT`, write `$1::BYTEA`.
 A `DOUBLE[]` column is PostgreSQL's `float8[]` (type OID 1022) and a `LONG[]` column its `int8[]` (type OID 1016), in
 results and as a parameter, as PostgreSQL's text `{0.5,NULL,2.5}` or its binary form. A parameter of more than one
 dimension, or whose first element is not at position 1, is refused. In `VALUES` and in `SET` it needs no cast; elsewhere
@@ -459,7 +465,7 @@ Parameter `n` takes the place of `$n` as a literal of its JSON kind:
 
 | Parameter | Becomes |
 |---|---|
-| a string | quoted text; a quote inside it is text, and a date-like string stays text |
+| a string | quoted text; a quote inside it is text, and a date-like string stays text. `decode($1, 'base64')` makes bytes of it; the body's limit of 1 MiB counts the base64, so one holds about 780 kB of them |
 | a whole number | `LONG` |
 | any other number | `DOUBLE` |
 | `true`, `false` | `BOOLEAN` |
@@ -503,7 +509,7 @@ curl -X POST http://127.0.0.1:9000/ingest/rooms -H "Authorization: Bearer $SECRE
 
 | Member | Becomes |
 |---|---|
-| a string | `VARCHAR`; into an existing `JSON` or `UUID` column, the text must be JSON or a UUID, or the line is refused |
+| a string | `VARCHAR`; into an existing `JSON` or `UUID` column, the text must be JSON or a UUID, and into an existing `BINARY` column the bytes as base64 with its padding, or the line is refused |
 | a whole number | `LONG`; into an existing `DOUBLE` column it becomes a `DOUBLE`, and `-0` becomes `0.0`: write `-0.0` to keep the sign |
 | any other number | `DOUBLE` |
 | `true`, `false` | `BOOLEAN` |
@@ -536,7 +542,8 @@ before the body was read stay made.
 For an existing `TIMESTAMP_NS` column, `/ingest` accepts time text with up to nine fractional digits or a whole
 number of nanoseconds since 1970. This includes the designated column, for which the numeric unit comes from the
 column type. SQL parameters cast to `TIMESTAMP_NS` accept the same forms. HTTP query results name the column type
-as `TIMESTAMP_NS` and return ISO text with nine fractional digits. They answer a `UUID` as its lower-case text.
+as `TIMESTAMP_NS` and return ISO text with nine fractional digits. They answer a `UUID` as its lower-case text
+and a `BINARY` as base64.
 
 A body whose second line starts with `{"ts": "yesterday"` gets:
 
@@ -588,7 +595,7 @@ Together that is some 3 MiB for each stream, and 50 MiB for all 16. These querie
 | `GROUP BY`, `SAMPLE BY`, `DISTINCT`, `LATEST ON`, `UNION`, `EXCEPT`, `INTERSECT` | its groups or distinct rows |
 | a join, an `IN` subquery | the rows of one side, or the subquery's values |
 | `read_parquet` | the row group it is reading, not all of them |
-| a single text or array longer than 1 MiB | the whole value, in its page and in its batch; shorter texts and arrays end a page once it holds 960 KiB of them |
+| a single text, array or `BINARY` longer than 1 MiB | the whole value, in its page and in its batch; shorter ones end a page once it holds 960 KiB of them |
 
 When a client does not take a batch in time, cdb drops the connection and ends the query. A client that leaves is
 noticed when cdb next sends it a batch: a query that searches long for its next row runs on, and keeps its place among
@@ -723,6 +730,7 @@ resolution. Rows within a nanosecond table keep their full precision for sorting
 | `JSON` | one JSON text, optionally checked against a column schema | as `VARCHAR` |
 | `UUID` | a 128-bit identifier ([in SQL](cdb-sql.md#uuid-columns)) | 16 bytes |
 | `DOUBLE[]`, `LONG[]` | an array of numbers ([in SQL](cdb-sql.md#array-columns)) | 8 bytes per element, plus an 8-byte offset |
+| `BINARY` | any bytes ([in SQL](cdb-sql.md#binary-columns)) | its bytes, plus an 8-byte offset |
 
 A `SYMBOL` column stores each distinct text once, in `<column>.sym`, and a small number per row. Ten million rows
 that say `kitchen` or `attic` cost four bytes each, and comparing them is comparing numbers.
@@ -818,9 +826,11 @@ described in [§7.2](#72-remove-data-yourself) free, and take a fresh backup if 
 
 Tables with a `TIMESTAMP_NS` column use definition format 4, tables with a `UUID` column format 5, tables with a
 `DOUBLE[]` or `LONG[]` column format 6, and tables with a [generated
-column](json.md#3-keep-a-value-of-a-document-in-its-own-column) format 7, with array columns too. Each requires a
-release that understands it. Adding such a column also upgrades the table's definition. Tables without one retain their
-existing storage format.
+column](json.md#3-keep-a-value-of-a-document-in-its-own-column) format 7, with array columns too. A `BINARY` column
+makes it format 8, whatever else the table has. Each requires a
+release that understands it: an older one refuses to open the whole data root, not only that table. Drop such tables, or
+such columns, before you go back to it. Adding such a column also upgrades the table's definition. Tables without one
+retain their existing storage format.
 
 ## 6. How a write becomes durable
 
@@ -1132,8 +1142,8 @@ How the limit counts:
 - Files cdb may not read, such as a mount point's `lost+found`, are not counted.
 - A statement's size is the size of the values it writes, as they take the disk: 8 bytes a number, 16 a `UUID`, 1 a
   boolean, a text's UTF-8 bytes plus 8, a symbol's too (counted as if new to the table), 8 an array's element plus 8 the
-  array. Rows that go through the log count twice: once when logged, once more, with any partition their apply writes
-  anew, until the applier writes them.
+  array, a `BINARY`'s bytes plus 8. Rows that go through the log count twice: once when logged, once more, with any
+  partition their apply writes anew, until the applier writes them.
 - An `UPDATE` is checked once, at its commit, by the new column files of every partition it rewrites together, columns
   added since a partition was written included (they are written NULL). On a table without partitions it writes the
   whole table anew, and is checked by the size of the table's new values. A `DELETE` writes fewer rows than it frees,
@@ -1345,10 +1355,10 @@ while it waits for more memory itself, so of several such streams one goes on.
 
 The first 1 MiB of each query is free of the budget, so a small query runs however much the others hold. Rows that a
 query only reads or passes on are not counted, except those a stream of `/arrow` holds for its client. They move in
-pages of at most 1,024 rows, and a page takes no further row once it holds 960 KiB of text and arrays, so each thread
-needs a few megabytes for them however many long values the query reads. Three cases take more:
+pages of at most 1,024 rows, and a page takes no further row once it holds 960 KiB of text, arrays and bytes, so each
+thread needs a few megabytes for them however many long values the query reads. Three cases take more:
 
-- a single text or array of many megabytes;
+- a single text, array or `BINARY` of many megabytes;
 - a window function that brings a text from another row, as `lag(s)` does: it adds up to 1,024 texts to a page that
   its own texts already filled;
 - an expression that writes a long text of its own for each element of a document, as `d.doc || e.value` over
@@ -1369,10 +1379,9 @@ Why it works this way: [one memory budget for all queries](adr/0023-cdb-query-me
 ### 9.2 Mapped files
 
 cdb reads a partition by mapping its files into memory: one file for each column a query reads, two for a `VARCHAR`,
-`JSON` or array column. It releases them 60 s after their last read. The operating system limits how many files can be
-mapped.
-On Linux the limit is for each process, `vm.max_map_count`. On macOS mapped files count among the open files of the
-whole machine, so a program that maps too many leaves none for the others.
+`JSON`, array or `BINARY` column. It releases them 60 s after their last read. The operating system limits how many
+files can be mapped. On Linux the limit is for each process, `vm.max_map_count`. On macOS mapped files count among the
+open files of the whole machine, so a program that maps too many leaves none for the others.
 
 For each data root, cdb keeps to half of `vm.max_map_count` on Linux, and to 65,530 files where it cannot read a
 limit, as on macOS. A query that needs more still runs: cdb first releases files that no read is using, and maps them

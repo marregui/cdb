@@ -9,6 +9,7 @@ import dev.marregui.cdb.internal.json.JsonPath;
 import dev.marregui.cdb.internal.sql.Ast;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.Generated;
+import dev.marregui.cdb.internal.vector.Vector;
 
 /**
  * Reads the expression of {@code GENERATED ALWAYS AS (…) STORED}: one lookup with constant steps in a JSON column of
@@ -30,9 +31,9 @@ final class GeneratedColumn {
             final List<ColumnDef> columns,
             final int pos
     ) {
-        if (column.type().isArray()) {
-            throw new CdbException("cannot generate an array column [column=" + column.name() + ", type="
-                    + column.type() + ']', pos);
+        if (!Vector.isKeyType(column.type())) {
+            throw new CdbException("cannot generate " + (column.type().isArray() ? "an array" : "a BINARY")
+                    + " column [column=" + column.name() + ", type=" + column.type() + ']', pos);
         }
         Ast.Expr lookup = expr;
         if (expr instanceof Ast.Cast(final Ast.Expr operand, final String type, final int _)) {

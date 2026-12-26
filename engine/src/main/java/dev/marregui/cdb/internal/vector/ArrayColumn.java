@@ -75,11 +75,6 @@ final class ArrayColumn extends VariableColumn {
         return true;
     }
 
-    /** The stored bytes of array {@code i} as a new array, null when NULL. */
-    byte[] arrayBytes(final int i) {
-        return isNull(i) ? null : Arrays.copyOfRange(bytes, starts[i], starts[i] + lengths[i]);
-    }
-
     /** The number of elements of array {@code i}, -1 when it is NULL. */
     int arrayLength(final int i) {
         return isNull(i) ? NULL_LENGTH : lengths[i] / Long.BYTES;
@@ -93,20 +88,6 @@ final class ArrayColumn extends VariableColumn {
         final double[] values = new double[lengths[i] / Long.BYTES];
         MemorySegment.copy(MemorySegment.ofArray(bytes), DOUBLE_LE, starts[i], values, 0, values.length);
         return values;
-    }
-
-    /**
-     * What {@link #copy} of {@code n} values of {@code source}, another column, adds to {@link #writtenBytes}, when
-     * value {@code last} of {@code source} was copied just before them; {@code last} is negative when none was.
-     */
-    long copyBytes(final ArrayColumn source, final int last, final int from, final int n) {
-        long total = 0L;
-        int before = last;
-        for (int i = from, end = Math.min(from + n, source.lengths.length); i < end; i++) {
-            total += copyBytes(source, before, i);
-            before = i;
-        }
-        return total;
     }
 
     /** The 8 bytes of element {@code k}, from 0, of the non-NULL array {@code i}. */

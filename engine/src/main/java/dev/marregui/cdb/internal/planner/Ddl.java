@@ -23,6 +23,7 @@ import dev.marregui.cdb.internal.sql.Ast;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
+import dev.marregui.cdb.internal.vector.Vector;
 
 /**
  * Maps SQL type names and table definitions to the store's types, and plans schema changes and backups.
@@ -66,6 +67,7 @@ final class Ddl {
             case "VARCHAR", "STRING", "CHAR" -> CdbType.VARCHAR;
             case "JSON" -> CdbType.JSON;
             case "UUID" -> CdbType.UUID;
+            case "BINARY", "BYTEA", "BLOB", "VARBINARY" -> CdbType.BINARY;
             case "DOUBLE[]", "FLOAT8[]" -> CdbType.DOUBLE_ARRAY;
             case "LONG[]", "INT8[]" -> CdbType.LONG_ARRAY;
             case "NUMERIC", "DECIMAL" -> throw unsupportedType(name, "DOUBLE or LONG", pos);
@@ -128,9 +130,10 @@ final class Ddl {
             if (i < 0) {
                 throw new CdbException("cannot find dedup key [column=" + k + ']', pos);
             }
-            if (columns.get(i).type().isArray()) {
-                throw new CdbException("cannot dedup by array column [column=" + k + ", type="
-                        + columns.get(i).type().sqlName() + ']', pos);
+            final CdbType type = columns.get(i).type();
+            if (!Vector.isKeyType(type)) {
+                throw new CdbException("cannot dedup by " + (type.isArray() ? "array" : "BINARY") + " column [column="
+                        + k + ", type=" + type.sqlName() + ']', pos);
             }
             if (keys.contains(columns.get(i).name())) {
                 throw new CdbException("cannot repeat dedup key [column=" + k + ']', pos);

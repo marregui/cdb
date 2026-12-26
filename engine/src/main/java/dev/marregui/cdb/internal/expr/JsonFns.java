@@ -327,6 +327,7 @@ final class JsonFns {
             }
             case TIMESTAMP, TIMESTAMP_NS -> throw new CdbException(
                     "cannot compare a timestamp with JSON [type=" + in.type + ']', -1);
+            case BINARY -> throw noJson(in.type);
         }
     }
 
@@ -465,7 +466,13 @@ final class JsonFns {
             }
             case JSON, LONG, DOUBLE, BOOLEAN -> Cast.appendText(document, input, row);
             case DOUBLE_ARRAY, LONG_ARRAY -> ArrayFns.append(document, input, row, true);
+            case BINARY -> throw noJson(input.type);
         }
+    }
+
+    // the planner refuses BINARY where JSON is made of a value, so a call that gets here is a planner defect
+    private static IllegalStateException noJson(final CdbType type) {
+        return new IllegalStateException("cannot write a value as JSON [type=" + type + ']');
     }
 
     private static JsonPath path(final Bound arg, final String function) {

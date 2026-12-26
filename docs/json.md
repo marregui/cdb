@@ -263,7 +263,8 @@ If a key repeats, the constructor keeps both members. A schema-bound column refu
 
 A JSON value goes into the result as JSON. SQL text and timestamps become JSON strings, numbers and booleans
 keep their kinds, and SQL `NULL` becomes JSON `null`. JSON has no infinity, so an infinite floating-point value
-also becomes JSON `null`, as NaN does.
+also becomes JSON `null`, as NaN does. JSON has no bytes either: every function that builds JSON refuses a `BINARY`, so
+give it `encode(payload, 'base64')`.
 `ABSENT ON NULL` after the last pair of `json_object` leaves out every member whose value is SQL `NULL`. A field the
 document lacks reads as SQL `NULL`, so its member goes; a field that holds JSON `null` keeps its member.
 A value already converted to cdb's `BOOLEAN` follows that type's two-valued rules, so `NULL::BOOLEAN` is `false`.
@@ -319,7 +320,7 @@ ORDER BY e.ts, s.pos;
 | Part | Rule |
 |---|---|
 | a name | the member's key, matched with its case: `qty` does not read `Qty`. As a column's name its case does not count, so `n` and `N` in one list are one name twice. In double quotes it may hold any character: `"ship.to"` is the member `ship.to`, not a path |
-| a type | any type of a table's column. `JSON` is `value -> 'name'`, `VARCHAR` is `value ->> 'name'`, another type is `(value ->> 'name')::TYPE`. The query gives what it gives with these written out |
+| a type | any type of a table's column but `BINARY`. `JSON` is `value -> 'name'`, `VARCHAR` is `value ->> 'name'`, another type is `(value ->> 'name')::TYPE`. The query gives what it gives with these written out |
 | a missing member, a JSON `null`, a value that does not convert | `NULL`, for `BOOLEAN` `false`: `1.5` and `"x"` as `LONG` are `NULL`, `"4"` is 4. As `JSON`, a `null` stays a JSON `null`, which `IS NULL` does not match |
 | one column only | an element that is no object is taken itself: `json_each([1, 2, 3] COLUMNS(n LONG))` gives three numbers |
 | `*` and `s.*` | the named columns, in the order written |
@@ -538,7 +539,7 @@ member you read now and then: the column takes disk space and time on each write
 | What may stand in the parentheses | one lookup in a JSON column of the same table: `->`, `->>`, `json_extract` or `json_extract_json`, with constant names, indexes and path. A chain such as `doc -> 'samples' -> 0 ->> 'rpm'` is one lookup. It may stand in a `CAST` to the column's own type |
 | Which value the column gets | what `CAST(lookup AS type)` gives in a query on the same document |
 | When the value is `NULL` | a missing path, JSON `null`, a document that is `NULL`, and a value that is no value of the column's type, such as `"fast"` for a `DOUBLE`. The row is stored. A `BOOLEAN` has no `NULL` and reads `false` |
-| Which types | every column type except the arrays, `DOUBLE[]` and `LONG[]`. The designated timestamp cannot be generated; a `DEDUP` key can |
+| Which types | every column type except the arrays, `DOUBLE[]` and `LONG[]`, and `BINARY`. The designated timestamp cannot be generated; a `DEDUP` key can |
 | Can you write one | no: `INSERT` with its name in the column list, `UPDATE … SET`, HTTP, line protocol and the embedded appender refuse it by name. An `INSERT` without a column list takes the other columns |
 | What an `UPDATE` of the document does | computes the columns again. A document that a `DEDUP` key is generated from cannot be updated |
 | What a lookup in a query does | reads the document. Name the column to use it |

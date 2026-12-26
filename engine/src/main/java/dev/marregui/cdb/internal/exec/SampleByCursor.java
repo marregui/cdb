@@ -424,7 +424,7 @@ final class SampleByCursor implements Cursor {
     }
 
     private void writeLinear(final int cell, final int aggregate, final Vector column, final int row) {
-        if (column.type.isText() || column.type.isArray() || column.type == CdbType.BOOLEAN
+        if (column.type.isText() || column.type.isVariable() || column.type == CdbType.BOOLEAN
                 || column.type == CdbType.UUID) {
             column.setNull(row);
             return;

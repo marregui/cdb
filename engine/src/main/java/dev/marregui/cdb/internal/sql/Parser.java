@@ -6,7 +6,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.BiFunction;
 import java.util.function.IntFunction;
 import java.util.function.IntUnaryOperator;
 
@@ -66,12 +65,8 @@ public final class Parser {
      */
     public static final String JSON_OBJECT_ABSENT = "json_object absent on null";
 
-    /**
-     * How a wire's own array text reads, for a client that sends an array as a bare text: the function gives a text
-     * constant that meets an array of a type as the text a cast to that type reads, null where it is none. Unbound, a
-     * bare text is no array.
-     */
-    public static final ScopedValue<BiFunction<String, CdbType, String>> ARRAY_TEXT = ScopedValue.newInstance();
+    /** What the wire that runs a statement knows about its texts. Unbound, a text constant is a text. */
+    public static final ScopedValue<WireTexts> WIRE_TEXTS = ScopedValue.newInstance();
 
     /**
      * Wire parameters represented by SQL literals. The function gives the type of a parameter to bind as NULL,
@@ -1714,7 +1709,7 @@ public final class Parser {
 
     /**
      * Canonical subquery text for identifying equal expressions. Include a NULL parameter's type where binding uses
-     * it, omitting it for direct casts and null predicates.
+     * it, omitting it for direct casts and null predicates, and the key of a parameter without a type.
      */
     private String text(final int from) {
         final StringBuilder text = new StringBuilder();
@@ -1723,6 +1718,11 @@ public final class Parser {
             final CdbType type = parameterNulls == null ? null : parameterNulls.get(token.start());
             if (type != null) {
                 text.append("NULL::").append(type.sqlName());
+                continue;
+            }
+            final String parameter = WIRE_TEXTS.isBound() ? WIRE_TEXTS.get().key(token.start()) : null;
+            if (parameter != null) {
+                text.append(parameter);
                 continue;
             }
             switch (token.kind()) {

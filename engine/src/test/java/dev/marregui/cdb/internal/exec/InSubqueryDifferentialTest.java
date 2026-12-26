@@ -171,7 +171,7 @@ class InSubqueryDifferentialTest {
                     case TIMESTAMP_NS -> "(" + result.getLong(row, 0) + ")::TIMESTAMP_NS";
                     case SYMBOL, VARCHAR, JSON -> "'" + result.getText(row, 0) + "'";
                     case UUID -> "'" + result.getUuid(row, 0) + "'";
-                    case DOUBLE_ARRAY, LONG_ARRAY -> throw new IllegalArgumentException(
+                    case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw new IllegalArgumentException(
                             "no literal of the type [type=" + result.type(0) + ']');
                 });
             }

@@ -26,7 +26,7 @@ import dev.marregui.cdb.internal.vector.QueryMemory;
  *
  * <p>One batch at a time is held, in buffers kept for the next and counted in the query's {@link QueryMemory}; rows
  * that take much more than {@link #SPLIT_BYTES} go out in several batches of about that. The elements of the one array
- * being written are held as well, and not counted. Used by one thread.
+ * and the bytes of the one binary being written are held as well, and not counted. Used by one thread.
  */
 public final class ArrowWriter {
 
@@ -48,6 +48,7 @@ public final class ArrowWriter {
     private static final int KEPT_BYTES = 2 * SPLIT_BYTES;
     private static final byte[] PADDING = new byte[Long.BYTES];
     private static final int PRECISION_DOUBLE = 2;
+    private static final int TYPE_BINARY = 4;
     private static final int TYPE_BOOL = 6;
     private static final int TYPE_FIXED_SIZE_BINARY = 15;
     private static final int TYPE_FLOATING_POINT = 3;
@@ -68,7 +69,7 @@ public final class ArrowWriter {
     private Column[] columns;
     // each column's rows and NULLs, after an array column's those of its elements: two numbers apiece
     private long[] nodes;
-    // what a row takes in the buffers beside its texts and arrays
+    // what a row takes in the buffers beside its texts, binaries and arrays
     private int rowBits;
 
     /** Writes to {@code out}, which it neither flushes nor closes. */
@@ -157,13 +158,13 @@ public final class ArrowWriter {
         final int children = switch (type) {
             case DOUBLE_ARRAY -> message.offsets(new int[] {field(ELEMENT_NAME, CdbType.DOUBLE)}, 1);
             case LONG_ARRAY -> message.offsets(new int[] {field(ELEMENT_NAME, CdbType.LONG)}, 1);
-            case LONG, DOUBLE, BOOLEAN, TIMESTAMP, TIMESTAMP_NS, SYMBOL, VARCHAR, JSON, UUID ->
+            case LONG, DOUBLE, BOOLEAN, TIMESTAMP, TIMESTAMP_NS, SYMBOL, VARCHAR, JSON, UUID, BINARY ->
                     message.offsets(new int[0], 0);
         };
         final int metadata = switch (type) {
             case JSON -> extension("arrow.json");
             case UUID -> extension("arrow.uuid");
-            case LONG, DOUBLE, BOOLEAN, TIMESTAMP, TIMESTAMP_NS, SYMBOL, VARCHAR, DOUBLE_ARRAY, LONG_ARRAY -> 0;
+            case LONG, DOUBLE, BOOLEAN, TIMESTAMP, TIMESTAMP_NS, SYMBOL, VARCHAR, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> 0;
         };
         final int tag = switch (type) {
             case LONG -> TYPE_INT;
@@ -173,6 +174,7 @@ public final class ArrowWriter {
             case SYMBOL, VARCHAR, JSON -> TYPE_UTF8;
             case UUID -> TYPE_FIXED_SIZE_BINARY;
             case DOUBLE_ARRAY, LONG_ARRAY -> TYPE_LIST;
+            case BINARY -> TYPE_BINARY;
         };
         final int typeAt = type(type);
         // Field: 0 name, 1 nullable, 2 the type's tag, 3 type, 4 dictionary, 5 children, 6 custom_metadata
@@ -241,8 +243,8 @@ public final class ArrowWriter {
         header(HEADER_SCHEMA, message.endTable(), 0L);
     }
 
-    // writes the texts and arrays of the rows from `from` on, a row at a time, until the batch's buffers are full;
-    // answers the row after the last, at least one after `from`
+    // writes the texts, binaries and arrays of the rows from `from` on, a row at a time, until the batch's buffers are
+    // full; answers the row after the last, at least one after `from`
     private int variable(final Rows rows, final int from, final int count) throws IOException {
         long kept = 0L;
         for (final Column column : columns) {
@@ -258,10 +260,10 @@ public final class ArrowWriter {
         long bits = 0L;
         do {
             for (int c = 0; c < columns.length; c++) {
-                if (columns[c].type.isText()) {
-                    bits += (long) Byte.SIZE * columns[c].text(rows, c, row);
-                } else if (columns[c].type.isArray()) {
+                if (columns[c].type.isArray()) {
                     bits += columns[c].array(rows, c, row);
+                } else if (columns[c].isVariable()) {
+                    bits += (long) Byte.SIZE * columns[c].bytes(rows, c, row);
                 }
             }
             bits += rowBits;
@@ -286,7 +288,7 @@ public final class ArrowWriter {
                 message.addShort(0, type == CdbType.TIMESTAMP ? UNIT_MICROSECOND : UNIT_NANOSECOND);
             }
             case UUID -> message.addInt(0, Uuids.BYTES);
-            case BOOLEAN, SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> {
+            case BOOLEAN, SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> {
                 // the tag says all there is
             }
         }
@@ -377,8 +379,8 @@ public final class ArrowWriter {
         private final Buffer data = new Buffer();
         // of an array column: the validity of the elements in data
         private final Buffer elements = new Buffer();
-        // of a text column: where each text starts in data, and where the last one ends; of an array column the same,
-        // as a count of elements
+        // of a text or binary column: where each value starts in data, and where the last one ends; of an array column
+        // the same, as a count of elements
         private final Buffer offsets = new Buffer();
         private final CdbType type;
         private final Buffer validity = new Buffer();
@@ -419,6 +421,19 @@ public final class ArrowWriter {
             }
         }
 
+        // adds the row's text or binary to those of the batch; answers its bytes
+        private int bytes(final Rows rows, final int column, final int row) throws IOException {
+            final int before = data.length;
+            if (type.isText()) {
+                rows.writeText(row, column, data);
+            } else if (!rows.isNull(row, column)) {
+                final byte[] value = rows.getBinary(row, column);
+                data.write(value, 0, value.length);
+            }
+            offsets.putInt(data.length);
+            return data.length - before;
+        }
+
         private long capacity() {
             return (long) data.bytes.length + elements.bytes.length + offsets.bytes.length + validity.bytes.length;
         }
@@ -457,7 +472,7 @@ public final class ArrowWriter {
 
         // whether a value's length varies, so that the column has offsets
         private boolean isVariable() {
-            return type.isText() || type.isArray();
+            return type.isText() || type.isArray() || type == CdbType.BINARY;
         }
 
         private void release() {
@@ -465,14 +480,6 @@ public final class ArrowWriter {
             elements.release();
             offsets.release();
             validity.release();
-        }
-
-        // adds the row's text to those of the batch; answers its bytes
-        private int text(final Rows rows, final int column, final int row) throws IOException {
-            final int before = data.length;
-            rows.writeText(row, column, data);
-            offsets.putInt(data.length);
-            return data.length - before;
         }
 
         // the bits of rows [from, to), 1 for a value, kept only when there is a NULL; answers the count of NULLs
@@ -498,18 +505,18 @@ public final class ArrowWriter {
             return nulls;
         }
 
-        // what one row takes in the column's own buffers, a text's bytes and an array's elements aside
+        // what one row takes in the column's own buffers, a text's or binary's bytes and an array's elements aside
         private int valueBits() {
             return switch (type) {
                 case LONG, DOUBLE, TIMESTAMP, TIMESTAMP_NS -> Long.SIZE;
                 case UUID -> 2 * Long.SIZE;
                 case BOOLEAN -> 1;
-                case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> Integer.SIZE;
+                case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> Integer.SIZE;
             };
         }
 
-        // the values of rows [from, to) of any type but a text or an array; what is under a NULL means nothing to a
-        // reader
+        // the values of rows [from, to) of any type but a text, a binary or an array; what is under a NULL means
+        // nothing to a reader
         private void values(final Rows rows, final int column, final int from, final int to) {
             switch (type) {
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> {
@@ -529,7 +536,7 @@ public final class ArrowWriter {
                     }
                 }
                 case BOOLEAN -> bits(rows, column, from, to);
-                case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY ->
+                case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY ->
                         throw new IllegalStateException("cannot write a value of any length as one of a fixed length"
                                 + " [type=" + type + ']');
             }

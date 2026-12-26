@@ -34,7 +34,8 @@ class WalWindowTest {
             new ColumnDef("b", CdbType.BOOLEAN),
             new ColumnDef("s", CdbType.SYMBOL),
             new ColumnDef("v", CdbType.VARCHAR),
-            new ColumnDef("a", CdbType.LONG_ARRAY)
+            new ColumnDef("a", CdbType.LONG_ARRAY),
+            new ColumnDef("bin", CdbType.BINARY)
     ), 0, PartitionBy.DAY, List.of(), 0L);
     private static final TableDef WIDER = DEF.withColumn(new ColumnDef("extra", CdbType.LONG));
     // commits of the log: every seventh one large, about 13 kB, longer than every window below but the default
@@ -234,6 +235,8 @@ class WalWindowTest {
                     case DOUBLE_ARRAY -> rows.setDoubleArray(c, r, r % 3 == 1 ? null : new double[r % 5 == 0 ? 6 : 1]);
                     case LONG_ARRAY -> rows.setLongArray(c, r, r % 3 == 1 ? null
                             : LongStream.range(v, v + (r % 5 == 0 ? 6L : 1L)).toArray());
+                    case BINARY -> rows.setArray(c, r, r % 3 == 1 ? null
+                            : ByteBuffer.allocate(r % 5 == 0 ? 40 : 8).putLong(-v).array());
                     case SYMBOL, VARCHAR, JSON -> rows.setText(c, r, r % 3 == 1 ? null
                             : "t" + v + (r % 5 == 0 ? "-".repeat(40) : ""));
                 }
@@ -271,6 +274,7 @@ class WalWindowTest {
                         case UUID -> new UUID(rows.uuidHigh(c, r), rows.uuidLow(c, r));
                         case DOUBLE_ARRAY -> ArraySamples.text(rows.doubleArrayAt(c, r));
                         case LONG_ARRAY -> ArraySamples.text(rows.longArrayAt(c, r));
+                        case BINARY -> ArraySamples.text(rows.binaryAt(c, r));
                         case SYMBOL, VARCHAR, JSON -> rows.textAt(c, r);
                     });
                 }

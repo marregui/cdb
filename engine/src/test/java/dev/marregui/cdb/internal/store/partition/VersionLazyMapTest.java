@@ -81,7 +81,7 @@ class VersionLazyMapTest {
         try {
             final List<Vector> before = readAll(version, ROWS);
             final long mapped = mappings.count();
-            assertThat(mapped).isEqualTo(10L);
+            assertThat(mapped).isEqualTo(12L);
             assertThat(version.releaseIfIdle(System.nanoTime(), TimeUnit.HOURS.toNanos(1))).isFalse();
             assertThat(mappings.count()).isEqualTo(mapped);
             assertThat(version.releaseIfIdle(System.nanoTime(), 0L)).isTrue();
@@ -308,7 +308,7 @@ class VersionLazyMapTest {
             case BOOLEAN -> a.getBoolean(i) == b.getBoolean(j);
             case SYMBOL, VARCHAR, JSON -> a.isNull(i) ? b.isNull(j) : !b.isNull(j) && a.textEquals(i, b, j);
             case UUID -> a.uuidHigh(i) == b.uuidHigh(j) && a.uuidLow(i) == b.uuidLow(j);
-            case DOUBLE_ARRAY, LONG_ARRAY -> Objects.equals(ArraySamples.at(a, i), ArraySamples.at(b, j));
+            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> Objects.equals(ArraySamples.at(a, i), ArraySamples.at(b, j));
         };
     }
 }

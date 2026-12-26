@@ -57,7 +57,8 @@ class PartitionRewriteModelTest {
             new ColumnDef("j", CdbType.JSON),
             new ColumnDef("note", CdbType.VARCHAR),
             new ColumnDef("u", CdbType.UUID),
-            new ColumnDef("a", CdbType.DOUBLE_ARRAY));
+            new ColumnDef("a", CdbType.DOUBLE_ARRAY),
+            new ColumnDef("bin", CdbType.BINARY));
     private static final List<ColumnDef> LATE = List.of(
             new ColumnDef("lateL", CdbType.LONG),
             new ColumnDef("lateV", CdbType.VARCHAR),
@@ -66,7 +67,8 @@ class PartitionRewriteModelTest {
             new ColumnDef("lateD", CdbType.DOUBLE),
             new ColumnDef("lateJ", CdbType.JSON),
             new ColumnDef("lateU", CdbType.UUID),
-            new ColumnDef("lateA", CdbType.LONG_ARRAY));
+            new ColumnDef("lateA", CdbType.LONG_ARRAY),
+            new ColumnDef("lateBin", CdbType.BINARY));
     private static final String[] TEXTS = {"a", "b", "é", "", null, "ünï-€"};
     private static final String[] SYMBOLS = {"s0", "s1", "s2", null};
     private static final Double[] DOUBLES = {0.5, -1.0, 2.25, null};
@@ -146,6 +148,7 @@ class PartitionRewriteModelTest {
             row[7] = commit == HUGE_AT && i == 0 ? "N".repeat(HUGE_CHARS) + 'é' : note(random);
             row[8] = uuid(random);
             row[9] = ArraySamples.next(random, CdbType.DOUBLE_ARRAY);
+            row[10] = ArraySamples.next(random, CdbType.BINARY);
             late(random, row);
             rows.add(row);
         }
@@ -166,6 +169,7 @@ class PartitionRewriteModelTest {
         row[c + 5] = JSONS[random.nextInt(JSONS.length)];
         row[c + 6] = uuid(random);
         row[c + 7] = ArraySamples.next(random, CdbType.LONG_ARRAY);
+        row[c + 8] = ArraySamples.next(random, CdbType.BINARY);
     }
 
     private static String note(final Random random) {
@@ -200,7 +204,7 @@ class PartitionRewriteModelTest {
                 case BOOLEAN -> w.putBoolean(c, (Boolean) row[c]);
                 case SYMBOL, VARCHAR, JSON -> w.putText(c, (String) row[c]);
                 case UUID -> UuidSamples.put(w, c, (UUID) row[c]);
-                case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.put(w, c, row[c]);
+                case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> ArraySamples.put(w, c, row[c]);
             }
         }
         w.endRow();
@@ -312,7 +316,7 @@ class PartitionRewriteModelTest {
                         line.append("null");
                     } else if (value instanceof final String text) {
                         line.append('"').append(text).append('"');
-                    } else if (types.get(c).isArray()) {
+                    } else if (types.get(c).isArray() || types.get(c) == CdbType.BINARY) {
                         line.append(ArraySamples.text(value));
                     } else {
                         line.append(value);

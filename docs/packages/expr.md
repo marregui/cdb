@@ -67,7 +67,7 @@ expression again for each frame.
 ### 2.3 NULL goes through
 
 A NULL argument gives a NULL answer. The main exceptions are `coalesce`, `is null`, `length` (which answers −1), `like`,
-`between`, the comparisons, and `concat`, which reads NULL as an empty text.
+`between`, the comparisons, and `concat`, which reads NULL as an empty text or as no bytes.
 
 Arithmetic on numbers and times does not fail on a row. A division by zero gives NULL. A LONG that grows past its range
 wraps around, as in Java. Adding to a TIMESTAMP_NS past its range gives NULL.
@@ -125,6 +125,8 @@ One class per family holds the loops. A few rules are worth knowing before you r
 - **Arrays** (`ArrayFns`): positions start at 1, and one outside the array gives NULL. `a + b` needs two arrays of one
   length and fails otherwise. `Folds` holds the rules for sums, averages and extremes. [agg](agg.md) uses it for
   averages and extremes, so `array_max` and `max` agree on what counts as a value and which one is larger.
+- **Bytes** (`BinaryFns`): `encode` and `decode` take `'hex'` or `'base64'`. A text that is not in that form decodes to
+  NULL. `concat` over BINARY joins bytes, and mixed with another type it is refused.
 - **JSON** (`JsonFns`): a lookup such as `doc ->> 'name'` finds the value in the row's bytes without building a tree.
   `Utf8Span` points at those bytes. A text that is not of type JSON is checked whole first, as it may be no JSON.
 - **Generators** (`GeneratorFns`): `rnd_double` and its relatives give a new value per row, and `timestamp_sequence`
@@ -188,6 +190,7 @@ There is no lock in this package.
 | `DateFormat` | A `to_str` format, prepared once. |
 | `TimeFns` | `now`, `dateadd`, `datediff`, `date_trunc`, `timestamp_floor`, `hour`. |
 | `ArrayFns` | Functions and arithmetic over arrays. |
+| `BinaryFns` | `encode`, `decode`, `convert_from`, `convert_to`, the `\x` form, and `concat` over BINARY. |
 | `Folds` | The rules for sums, averages and extremes of array functions. Aggregates share the last two. |
 | `GeneratorFns` | Random values and `timestamp_sequence`. |
 | `JsonFns` | The JSON operators and functions, over the readers and writers of `internal.json`. |

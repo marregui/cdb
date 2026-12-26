@@ -146,12 +146,31 @@ final class WindowCursor implements Cursor {
         }
     }
 
+    /** True when {@code b} reads no column and answers the same for every row. */
+    private static boolean isConstant(final Bound b) {
+        return switch (b) {
+            case Bound.Constant(final Object value, final CdbType _) -> !(value instanceof Bound.Subquery);
+            case final Bound.Call call -> Functions.rowLocal(call)
+                    && call.args().stream().allMatch(WindowCursor::isConstant);
+            default -> false;
+        };
+    }
+
     private static boolean isLong(final CdbType type) {
         return type == CdbType.LONG || type.isTimestamp();
     }
 
-    private static Vector constant(final Bound arg, final CdbType type) {
+    private Vector constant(final Bound arg, final CdbType type) {
         final Vector v = Vector.of(type, 1);
+        // an array or BINARY has no literal: its constants are calls over constants, the same for every row
+        if (!Vector.isKeyType(type) && arg.type() == type && arg instanceof Bound.Call && isConstant(arg)) {
+            if (pages.isEmpty()) {
+                v.setNull(0);
+            } else {
+                v.copy(Functions.compile(arg, nowMicros).eval(pages.getFirst()), 0, 0);
+            }
+            return v;
+        }
         if (!(arg instanceof Bound.Constant(Object value, CdbType _))) {
             throw new CdbException("cannot take a non-constant window argument [type=" + type + ']', -1);
         }
@@ -178,9 +197,9 @@ final class WindowCursor implements Cursor {
         return v;
     }
 
-    /** True for a type whose values a vector appends to one byte buffer: text, a SYMBOL's included, and arrays. */
+    /** True for a type whose values a vector appends to one byte buffer: text, a SYMBOL's included, arrays, BINARY. */
     private static boolean sharesBuffer(final CdbType type) {
-        return type.isText() || type.isArray();
+        return type.isText() || type.isVariable();
     }
 
     private void compute() {
