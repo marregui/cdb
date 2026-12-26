@@ -29,9 +29,9 @@ class SymbolHeapTest {
     // the heap the child runs in: about 95 bytes a symbol make some 45 MB
     private static final String HEAP = "-Xmx32m";
     private static final int SYMBOLS = 500_000;
-    // a heap that holds the symbols of the store to back up twice, and whose quarter is under those of one of the
-    // backup's commits, 262,144 rows
-    private static final String BACKUP_HEAP = "-Xmx90m";
+    // a heap that holds the symbols of the store to back up twice, some 65 MB, and what a commit takes beside them,
+    // and whose quarter is under those of one of the backup's commits, 262,144 rows and some 31 MB
+    private static final String BACKUP_HEAP = "-Xmx112m";
     private static final int BACKUP_SYMBOLS = 270_000;
     private static final int BATCH = 50_000;
     // the child takes a second or two on a laptop, bounded well above

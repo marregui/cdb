@@ -43,6 +43,8 @@ public final class PgOutput {
     // the bytes the socket took, in all
     private long sent;
     private int size;
+    // how much of the buffer the socket took: more than 0 only while it is sent, and after a send that failed
+    private int taken;
     private int start = -1;
     // whether a piece is with the socket and since when: written by the connection's thread, the time before the flag,
     // and read by the server's deadline thread, the flag first; both stay as they were after a write that failed
@@ -197,9 +199,12 @@ public final class PgOutput {
         out.flush();
     }
 
-    /** How many bytes the socket took so far; a send that failed adds none, whatever part of it went out. */
+    /**
+     * How many bytes the socket took so far. A send that failed adds the pieces taken before the one that failed, and
+     * none of that one, whatever part of it went out.
+     */
     public long sent() {
-        return sent;
+        return sent + taken;
     }
 
     /**
@@ -229,14 +234,17 @@ public final class PgOutput {
 
     // between whole messages only (end sends after closing its message), so nothing buffered is lost to the shrink
     private void send() throws IOException {
-        for (int at = 0; at < size; at += WRITE_BYTES) {
+        while (taken < size) {
+            final int piece = Math.min(WRITE_BYTES, size - taken);
             writingSinceNanos = System.nanoTime();
             writing = true;
-            out.write(buffer, at, Math.min(WRITE_BYTES, size - at));
+            out.write(buffer, taken, piece);
+            taken += piece;
         }
         writing = false;
         sent += size;
         size = 0;
+        taken = 0;
         if (buffer.length > SHRINK_BYTES) {
             buffer = new byte[INITIAL_BYTES];
         }
