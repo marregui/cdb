@@ -1,4 +1,4 @@
-"""The three databases under one interface: start, ask, load, stop, and the memory and disk they take.
+"""Databases under one interface: start, ask, load, stop, and the memory and disk they take. rivals.py holds more.
 
 cdb and QuestDB are servers asked over HTTP. DuckDB is a library, so it runs in a child process that answers one JSON
 line for each JSON line it is sent (`python engines.py <database file> <memory in MB> <threads>`). A server's time ends
@@ -20,8 +20,8 @@ import threading
 import time
 import urllib.parse
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Mapping, Sequence
-from contextlib import suppress
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -92,19 +92,19 @@ def blocks_mb(folders: Iterable[Path]) -> float:
 
 
 class Sampler:
-    """Reads a process's memory every `SAMPLE_SECONDS` from start to stop and keeps the peaks."""
+    """Reads an engine's memory every `SAMPLE_SECONDS` from start to stop and keeps the peaks."""
 
-    def __init__(self, pid: int) -> None:
+    def __init__(self, resident: Callable[[], tuple[float, float]]) -> None:
         self.peak_mb = 0.0
         self.peak_unmapped_mb = 0.0
-        self._pid = pid
+        self._resident = resident
         self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, name=f"memory-{pid}", daemon=True)
+        self._thread = threading.Thread(target=self._run, name="memory", daemon=True)
         self._thread.start()
 
     def _run(self) -> None:
         while not self._stop.wait(SAMPLE_SECONDS):
-            total, mapped = resident_mb(self._pid)
+            total, mapped = self._resident()
             self.peak_mb = max(self.peak_mb, total)
             self.peak_unmapped_mb = max(self.peak_unmapped_mb, total - mapped)
 
@@ -124,12 +124,16 @@ class Engine(ABC):
     connection: http.client.HTTPConnection | None = field(default=None, init=False)
     answered: float = field(default=0.0, init=False)
 
+    # which of workload.sql's dialects it speaks
+    dialect = ""
     symbol = "SYMBOL"
     json = "VARCHAR"
     long = "LONG"
     suffix = " TIMESTAMP(ts) PARTITION BY DAY"
     # whether a client can send it rows over the network
     serves = True
+    # whether it answers a write only once the row is on the disk; without that, its writes are not compared
+    synced = True
     # its exit codes after a stop it was asked for: Java ends a SIGTERM with 143
     clean = (0, 143)
 
@@ -155,7 +159,7 @@ class Engine(ABC):
         return {}
 
     def start(self) -> float:
-        """Start the engine and return the seconds until it answers `SELECT 1`."""
+        """Start the engine and return the seconds until it is ready."""
         with socket.socket() as probe:
             if self.serves and probe.connect_ex(("127.0.0.1", self.setup.port)) == 0:
                 raise EngineError(f"port {self.setup.port} is taken, so another server would be measured")
@@ -165,12 +169,16 @@ class Engine(ABC):
             self.process = self._spawn(log)
         while True:
             try:
-                self.ask("SELECT 1")
+                self.ready()
                 return time.perf_counter() - began
             except (EngineError, OSError, http.client.HTTPException):
                 if self.process.poll() is not None or time.perf_counter() - began > START_SECONDS:
                     raise EngineError(f"{self.name} did not start; see {self.setup.home / self.name}.log") from None
                 time.sleep(0.005)
+
+    def ready(self) -> None:
+        """Return once the engine answers; raise an error while it does not."""
+        self.ask("SELECT 1")
 
     def _spawn(self, log: IO[str]) -> subprocess.Popen[str]:
         return subprocess.Popen(
@@ -224,6 +232,28 @@ class Engine(ABC):
         typed = columns.format(symbol=self.symbol, long=self.long, json=self.json)
         self.ask(f"CREATE TABLE {table} ({typed}){self.suffix}")
 
+    def drop(self, table: str) -> None:
+        """Delete `table` and its rows."""
+        self.ask(f"DROP TABLE {table}")
+
+    @property
+    def target(self) -> str:
+        """Where writes.py sends its rows: a protocol, a port and, for HTTP, a path."""
+        raise NotImplementedError
+
+    @contextmanager
+    def sender(self) -> Iterator[Callable[[bytes], None]]:
+        """A connection of its own, as a function that sends rows of `live` and returns once they are accepted."""
+        raise NotImplementedError
+
+    def encode(self, numbers: range, step: int) -> bytes:
+        """The rows numbered `numbers`, `step` microseconds apart, as `sender` takes them."""
+        raise NotImplementedError
+
+    def resident_mb(self) -> tuple[float, float]:
+        """The engine's resident memory and the part of it that maps files, in MB; the second is 0 where unknown."""
+        return resident_mb(self.pid)
+
     def source(self, file: str) -> str:
         """How this engine names a Parquet file of the shared folder."""
         return f"read_parquet('{file}')"
@@ -253,11 +283,49 @@ class Engine(ABC):
         return blocks_mb([self.root])
 
 
-class _Server(Engine):
-    """A database asked over HTTP with `GET /exec?query=`, on one connection that stays open."""
+class HttpServer(Engine):
+    """A database asked over HTTP, on one connection that stays open: by default with `GET /exec?query=`."""
+
+    @property
+    def path(self) -> str:
+        """Where it takes rows in line protocol."""
+        return "/write"
+
+    @property
+    def target(self) -> str:
+        """See Engine.target."""
+        return f"http {self.setup.port} {self.path}"
+
+    @contextmanager
+    def sender(self) -> Iterator[Callable[[bytes], None]]:
+        """See Engine.sender."""
+        connection = http.client.HTTPConnection("127.0.0.1", self.setup.port, timeout=ASK_SECONDS)
+
+        def send(body: bytes) -> None:
+            connection.request("POST", self.path, body, {"Content-Type": "text/plain"})
+            response = connection.getresponse()
+            text = response.read()
+            if response.status != 204:
+                raise EngineError(f"{self.name} answered a write with {response.status}: {text[:300]!r}")
+
+        try:
+            yield send
+        finally:
+            connection.close()
+
+    def encode(self, numbers: range, step: int) -> bytes:
+        """See Engine.encode."""
+        return "\n".join(workload.line(n, workload.START_MICROS + n * step) for n in numbers).encode()
 
     def timed(self, sql: str) -> tuple[list[list[object]], float]:
         """See Engine.timed."""
+        body, took = self.exchange("GET", f"/exec?{urllib.parse.urlencode({'query': sql})}")
+        return json.loads(body).get("dataset", []), took
+
+    def exchange(
+        self, method: str, path: str, body: bytes = b"", headers: Mapping[str, str] | None = None
+    ) -> tuple[bytes, float]:
+        """Send one request; return the answer's body and its milliseconds. Raise EngineError when it is refused."""
         if time.monotonic() - self.answered > IDLE_SECONDS:
             self.disconnect()
         try:
@@ -265,26 +333,27 @@ class _Server(Engine):
                 self.connection = http.client.HTTPConnection("127.0.0.1", self.setup.port, timeout=ASK_SECONDS)
                 self.connection.connect()
             began = time.perf_counter()
-            self.connection.request("GET", f"/exec?{urllib.parse.urlencode({'query': sql})}")
+            self.connection.request(method, path, body or None, dict(headers or {}))
             response = self.connection.getresponse()
-            body = response.read()
+            answer = response.read()
             took = (time.perf_counter() - began) * 1000
         except (OSError, http.client.HTTPException):
             self.disconnect()
             raise
         self.answered = time.monotonic()
         if response.status != 200:
-            raise EngineError(f"{self.name} refused {sql!r}: {body[:500]!r}")
-        return json.loads(body).get("dataset", []), took
+            raise EngineError(f"{self.name} refused {body.decode() or path!r}: {answer[:500]!r}")
+        return answer, took
 
 
 @dataclass(slots=True)
-class Cdb(_Server):
+class Cdb(HttpServer):
     """cdb with its defaults: every commit is on the disk before it is answered."""
 
     java: str
     jar: Path
 
+    dialect = "cdb"
     json = "JSON"
 
     def command(self) -> list[str]:
@@ -298,15 +367,17 @@ class Cdb(_Server):
 
 
 @dataclass(slots=True)
-class QuestDb(_Server):
+class QuestDb(HttpServer):
     """QuestDB from its unpacked distribution, started as its own script starts it.
 
-    A distribution with a Java runtime uses it, else `java`. `sync` makes a commit reach the disk before it is answered.
+    A distribution with a Java runtime uses it, else `java`. Its default answers a commit before it is on the disk; the
+    commit mode `sync` makes it wait, as the other databases here do.
     """
 
     java: str
     distribution: Path
-    sync: bool = False
+
+    dialect = "questdb"
 
     def command(self) -> list[str]:
         """See Engine.command."""
@@ -330,7 +401,7 @@ class QuestDb(_Server):
             "QDB_TELEMETRY_ENABLED": "false",
             "QDB_CAIRO_SQL_COPY_ROOT": str(self.setup.files),
             "QDB_RAM_USAGE_LIMIT_BYTES": str(self.setup.memory_mb * 3 // 4 * MEGABYTE),
-            "QDB_CAIRO_COMMIT_MODE": "sync" if self.sync else "nosync",
+            "QDB_CAIRO_COMMIT_MODE": "sync",
             **({"LD_PRELOAD": str(jemalloc)} if jemalloc.exists() else {}),
         }
 
@@ -351,6 +422,7 @@ class QuestDb(_Server):
 class DuckDb(Engine):
     """DuckDB in a child process, one database file."""
 
+    dialect = "duckdb"
     symbol = "VARCHAR"
     json = "JSON"
     long = "BIGINT"
@@ -377,12 +449,12 @@ class DuckDb(Engine):
         """See Engine.timed."""
         process = self.process
         if process is None or process.stdin is None or process.stdout is None:
-            raise EngineError("duckdb is not running")
+            raise EngineError(f"{self.name} is not running")
         process.stdin.write(json.dumps(sql) + "\n")
         process.stdin.flush()
         answer = json.loads(self._line(process, sql))
         if "error" in answer:
-            raise EngineError(f"duckdb refused {sql!r}: {answer['error']}")
+            raise EngineError(f"{self.name} refused {sql!r}: {answer['error']}")
         return answer["rows"], answer["ms"]
 
     def _line(self, process: subprocess.Popen[str], sql: str) -> bytes:
@@ -392,15 +464,22 @@ class DuckDb(Engine):
         while not parts[-1].endswith(b"\n"):
             if not select.select([process.stdout], [], [], max(0.0, deadline - time.monotonic()))[0]:
                 process.kill()
-                raise EngineError(f"duckdb did not answer {sql!r} within {ASK_SECONDS} s and was killed")
+                raise EngineError(f"{self.name} did not answer {sql!r} within {ASK_SECONDS} s and was killed")
             parts.append(os.read(process.stdout.fileno(), MEGABYTE))
             if not parts[-1]:
-                raise EngineError(f"duckdb ended at {sql!r}")
+                raise EngineError(f"{self.name} ended at {sql!r}")
         return b"".join(parts)
 
     def source(self, file: str) -> str:
         """See Engine.source."""
         return f"read_parquet('{self.setup.files / file}')"
+
+    def insert_of(self, number: int) -> str:
+        """The INSERT of the written row numbered `number`."""
+        sensor, gateway, *numbers = workload.reading(number)
+        at = workload.START_MICROS + number * 1000
+        values = ", ".join(map(str, numbers))
+        return f"INSERT INTO live VALUES (make_timestamp({at}), '{sensor}', '{gateway}', {values})"
 
     def _end(self, process: subprocess.Popen[str]) -> None:
         # the end of its input closes the database, which writes its log into the file
@@ -408,10 +487,23 @@ class DuckDb(Engine):
             process.stdin.close()
 
 
-def _shown(value: object) -> object:
+def shown(value: object) -> object:
+    """The value as the answers are compared: a time as text in UTC, the rest unchanged."""
     if isinstance(value, datetime):
         return value.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     return value
+
+
+def answer_requests(ask: Callable[[str], tuple[list[list[object]], float]], refusal: type[Exception]) -> None:
+    """Answer each statement of standard input with one JSON line, until the input ends; `refusal` is an answer too."""
+    for request in sys.stdin:
+        try:
+            rows, took = ask(json.loads(request))
+            answer: dict[str, object] = {"rows": rows, "ms": took}
+        except refusal as error:
+            answer = {"error": str(error)}
+        sys.stdout.write(json.dumps(answer) + "\n")
+        sys.stdout.flush()
 
 
 def serve_duckdb(argv: Sequence[str]) -> int:
@@ -422,17 +514,14 @@ def serve_duckdb(argv: Sequence[str]) -> int:
         db.execute("SET TimeZone = 'UTC'")
         db.execute(f"SET memory_limit = '{argv[1]}MiB'")
         db.execute(f"SET threads = {argv[2]}")
-        for request in sys.stdin:
-            try:
-                sql = json.loads(request)
-                began = time.perf_counter()
-                rows = db.execute(sql).fetchall()
-                took = (time.perf_counter() - began) * 1000
-                answer: dict[str, object] = {"rows": [[_shown(value) for value in row] for row in rows], "ms": took}
-            except duckdb.Error as error:
-                answer = {"error": str(error)}
-            sys.stdout.write(json.dumps(answer) + "\n")
-            sys.stdout.flush()
+
+        def ask(sql: str) -> tuple[list[list[object]], float]:
+            began = time.perf_counter()
+            rows = db.execute(sql).fetchall()
+            took = (time.perf_counter() - began) * 1000
+            return [[shown(value) for value in row] for row in rows], took
+
+        answer_requests(ask, duckdb.Error)
     return 0
 
 
