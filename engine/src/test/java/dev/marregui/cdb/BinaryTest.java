@@ -324,11 +324,11 @@ class BinaryTest {
             '\\xDEAD'::BINARY ~ \\xdead
             '\\x'::BINARY ~ \\x
             s::BINARY ~ \\xdead
-            CAST('dead' AS BYTEA) ~ NULL
-            CAST('' AS BYTEA) ~ NULL
-            CAST('\\xabc' AS BYTEA) ~ NULL
-            CAST('\\xag' AS BYTEA) ~ NULL
-            CAST('\\XDEAD' AS BYTEA) ~ NULL
+            CAST(lower('dead') AS BYTEA) ~ NULL
+            CAST(lower('') AS BYTEA) ~ NULL
+            CAST(lower('\\xabc') AS BYTEA) ~ NULL
+            CAST(lower('\\xag') AS BYTEA) ~ NULL
+            CAST(upper('\\xdead') AS BYTEA) ~ NULL
             NULL::BINARY ~ NULL
             length(b) ~ 2
             length('\\x'::BINARY) ~ 0

@@ -372,6 +372,26 @@ class ArrayWireTest {
         }
     }
 
+    /// A parameter of `/query` that is no array of numbers fails the cast, so a DELETE does not take it for NULL and
+    /// remove the rows without a value.
+    @Test
+    void aQueryParameterThatIsNoArrayDeletesNothing() throws Exception {
+        try (final Cdb cdb = probe();
+             final CdbServer server = CdbServer.start(cdb, BIND);
+             final Http http = new Http()) {
+            cdb.run("INSERT INTO probe (ts, a, c) VALUES (1, NULL, NULL)");
+            for (final String value : List.of("[1,\"2\"]", "{\"a\":1}", "[[1,2]]", "\"typo\"")) {
+                for (final String test : List.of("a = $1::DOUBLE[]", "c = $1::LONG[]")) {
+                    final HttpResponse<String> answer = http.post(server.port(), "/query",
+                            "{\"sql\":\"DELETE FROM probe WHERE " + test + "\",\"params\":[" + value + "]}");
+                    assertStatus(400, answer);
+                    assertThat(answer.body()).contains("cannot read text as");
+                }
+            }
+            assertThat(cdb.run("SELECT * FROM probe").rowCount()).isEqualTo(1);
+        }
+    }
+
     // the edges, one of LONG_ARRAY elements, then random ones
     private static List<double[]> doubles() {
         final Random random = new Random(SEED);

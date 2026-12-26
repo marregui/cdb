@@ -16,7 +16,7 @@ A payload that is no text, such as a Protobuf message, had no column in cdb: a `
 | Name | `BINARY`; `BYTEA`, `BLOB` and `VARBINARY` are aliases |
 | Storage | that of a text: the bytes in `<column>.d`, an 8-byte end offset per row in `<column>.i`. No UTF-8 check. `_meta` format 8 identifies tables with such a column; other tables keep their format |
 | NULL | a NULL value and an empty one are different values |
-| Text form | `\x` and hex digits, PostgreSQL's, in SQL casts and in text answers of the PostgreSQL wire |
+| Text form | `\x` and hex digits, PostgreSQL's, in SQL casts and in text answers of the PostgreSQL wire. A cast of any other text gives NULL, and is refused for a constant, as for a `UUID` ([0025](0025-cdb-uuid.md)) |
 | JSON form | base64 with padding (RFC 4648, section 4), in HTTP answers, `/ingest` and `/write` |
 | Comparison | `=` and `!=`. Order, grouping, distinct rows and keys of any kind refuse it, as they refuse an array |
 | Joining | `\|\|` and `concat` join the bytes of `BINARY` values and refuse any other beside one: the text forms of two values, joined, are the text form of none |

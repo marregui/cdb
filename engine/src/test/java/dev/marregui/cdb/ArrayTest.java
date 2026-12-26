@@ -220,9 +220,10 @@ class ArrayTest {
             CASE WHEN n = 1 THEN d ELSE l END[2] ~ 2.5
             CAST(ARRAY[1.9, -1.9, 1e300, NULL] AS LONG[]) ~ [1,-1,null,null]
             CAST('[1.0, 2, null]' AS DOUBLE[]) ~ [1.0,2.0,null]
-            CAST('[1.0, x]' AS DOUBLE[]) ~ NULL
+            CAST(lower('[1.0, x]') AS DOUBLE[]) ~ NULL
             CAST(JSON: [1, 2.5, null] AS DOUBLE[]) ~ [1.0,2.5,null]
-            CAST(JSON: {"a": 1} AS DOUBLE[]) ~ NULL
+            CAST(json_object('a', 1) AS DOUBLE[]) ~ NULL
+            CAST(JSON: null AS DOUBLE[]) ~ NULL
             ARRAY[1.5, NULL]::JSON ~ [1.5,null]
             d || 'x' ~ [1.5,2.5]x
             dim_length(d, 1) ~ 2

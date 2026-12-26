@@ -10,6 +10,7 @@ import java.util.function.Function;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Uuids;
+import dev.marregui.cdb.internal.expr.Cast;
 import dev.marregui.cdb.internal.expr.Signatures;
 import dev.marregui.cdb.internal.json.Json;
 import dev.marregui.cdb.internal.json.JsonPredicate;
@@ -29,6 +30,8 @@ import dev.marregui.cdb.internal.vector.Vector;
 final class Binder {
 
     private static final Set<String> LAMBDA_FUNCTIONS = Set.of("json_any", "json_all", "json_filter");
+    // a refused constant may be megabytes; this much of it, a UUID's 36 characters and more, finds it in a statement
+    private static final int MAX_MESSAGE_CHARS = 64;
     /**
      * The inputs of the binders whose IN subqueries are being planned, the innermost last: a name inside a subquery
      * that its own input lacks and one of these has makes the subquery correlated.
@@ -164,6 +167,10 @@ final class Binder {
         return explicitCast(bind(operand), to, pos);
     }
 
+    /**
+     * The cast a statement writes. A constant that is no UUID, array or BINARY is refused, where a value of a row
+     * becomes NULL: NULL equals NULL, so a mistyped constant would match every row without a value.
+     */
     private static Bound explicitCast(final Bound b, final CdbType to, final int pos) {
         if (b.type() != null && !Signatures.castable(b.type(), to)) {
             throw new CdbException("cannot cast between types [type=" + b.type() + ", target=" + to + ']', pos);
@@ -172,7 +179,27 @@ final class Binder {
             // a text by its cast: a copy, which no wire knows as its parameter
             return new Bound.Constant(new String(text), to);
         }
-        return cast(arrayText(b, to), to, pos);
+        final Bound value = arrayText(b, to);
+        if (to == CdbType.UUID || to == CdbType.BINARY || to.isArray()) {
+            final String text = constantText(value);
+            if (text != null && !Cast.reads(text, value.type(), to)) {
+                throw new CdbException("cannot read text as " + to.sqlName() + " [text="
+                        + (text.length() > MAX_MESSAGE_CHARS ? text.substring(0, MAX_MESSAGE_CHARS) + "..." : text)
+                        + ']', pos);
+            }
+        }
+        return cast(value, to, pos);
+    }
+
+    // the text of a constant, also through casts to text types, as an HTTP array parameter is cast to JSON; else null
+    private static String constantText(final Bound b) {
+        Bound inner = b;
+        while (inner instanceof Bound.Call(final String function, final List<Bound> args, final CdbType type)
+                && "cast".equals(function) && type.isText()) {
+            inner = args.getFirst();
+        }
+        return inner instanceof Bound.Constant(final Object value, final CdbType _) && value != null
+                ? value.toString() : null;
     }
 
     /**
@@ -196,7 +223,7 @@ final class Binder {
 
     /**
      * {@code b} as a value of {@code to}: the same, a typed NULL, a parsed timestamp, a UUID, NULL when the text is
-     * none, or a cast.
+     * none (which {@link #explicitCast} refuses first), or a cast.
      */
     static Bound cast(final Bound b, final CdbType to, final int pos) {
         if (b instanceof Bound.Constant(final Object value, final CdbType _)) {
