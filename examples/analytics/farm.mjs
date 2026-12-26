@@ -177,9 +177,10 @@ if (known === null) {
 await writeFile('/tmp/farm-ready', '');
 
 let last = TURBINES.map((_, i) => reading(Date.now(), i));
-for (;;) {
-    await pause(1000 - Date.now() % 1000);
-    const t = Math.floor(Date.now() / 1000) * 1000;
+for (let t = 0; ;) {
+    // the next second not written yet; a timer can fire a millisecond early, so the clock is not asked again after it
+    t = Math.max(t, Math.floor(Date.now() / 1000) * 1000) + 1000;
+    await pause(t - Date.now());
     const now = TURBINES.map((_, i) => reading(t, i));
     try {
         await ingest('readings', now);
