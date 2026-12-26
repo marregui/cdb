@@ -12,7 +12,8 @@ import dev.marregui.cdb.internal.vector.Vector;
  * The text functions, with QuestDB's results: {@code concat} and {@code ||} read NULL as empty; {@code substring} is
  * 1-based over {@code [start, start + length)} clipped to the text, a negative length an error; {@code replace} with an
  * empty target returns the text; {@code split_part} counts from 1, or from the end below 0; {@code length} of NULL is
- * -1; {@code upper} and {@code lower} map each character on its own, so {@code ß} stays {@code ß}.
+ * -1, and of a BINARY value the count of its bytes; {@code upper} and {@code lower} map each character on its own, so
+ * {@code ß} stays {@code ß}.
  */
 final class TextFns {
 
@@ -127,8 +128,18 @@ final class TextFns {
     }
 
     static VectorFn length(final Bound arg, final CdbType type, final long nowMicros) {
-        final VectorFn text = Cast.arg(arg, CdbType.VARCHAR, nowMicros);
         final Vector out = Vector.of(CdbType.LONG, Page.CAPACITY);
+        if (arg.type() == CdbType.BINARY) {
+            final VectorFn binary = Functions.compile(arg, nowMicros);
+            return Cast.exact(page -> {
+                final Vector values = binary.eval(page);
+                for (int i = 0, n = page.size; i < n; i++) {
+                    out.setLong(i, values.binaryLength(i));
+                }
+                return out;
+            }, CdbType.LONG, type);
+        }
+        final VectorFn text = Cast.arg(arg, CdbType.VARCHAR, nowMicros);
         return Cast.exact(page -> {
             final Vector texts = text.eval(page);
             for (int i = 0, n = page.size; i < n; i++) {

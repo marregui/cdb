@@ -25,6 +25,9 @@ final class StoreCrashChild {
     /// The array of each row; the first is NULL, the second empty.
     static final List<Optional<double[]>> ARRAYS = List.of(Optional.empty(), Optional.of(new double[0]),
             Optional.of(new double[] {Double.NaN, -0.0}), Optional.of(new double[] {1.5, 2.5, 3.5}));
+    /// The BINARY value of each row; the first is NULL, the second empty.
+    static final List<Optional<byte[]>> BINARIES = List.of(Optional.empty(), Optional.of(new byte[0]),
+            Optional.of(new byte[] {0, -1, (byte) 0xC3}), Optional.of(new byte[] {4}));
     static final long DAY1 = 1_793_520_000_000_000L;
     static final long DAY2 = DAY1 + Retention.DAY_MICROS;
     /// The UUID of each row; the first is the one that reads NULL.
@@ -56,7 +59,8 @@ final class StoreCrashChild {
                 new ColumnDef("s", CdbType.SYMBOL),
                 new ColumnDef("ts", type),
                 new ColumnDef("u", CdbType.UUID),
-                new ColumnDef("a", CdbType.DOUBLE_ARRAY)), 2, PartitionBy.DAY, List.of(), 0L), false);
+                new ColumnDef("a", CdbType.DOUBLE_ARRAY),
+                new ColumnDef("bin", CdbType.BINARY)), 2, PartitionBy.DAY, List.of(), 0L), false);
         try (final TableWriter w = store.writer("m", 1_000L)) {
             row(w, firstTs, 1L, "one");
             row(w, firstTs + 1L, 2L, "two");
@@ -87,6 +91,7 @@ final class StoreCrashChild {
         w.putText(1, s);
         UuidSamples.put(w, 3, UUIDS.get((int) n - 1));
         ArraySamples.put(w, 4, ARRAYS.get((int) n - 1).orElse(null));
+        w.putBinary(5, BINARIES.get((int) n - 1).orElse(null));
         w.endRow();
     }
 

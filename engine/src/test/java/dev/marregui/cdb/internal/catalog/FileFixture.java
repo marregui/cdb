@@ -98,7 +98,7 @@ final class FileFixture {
             case DOUBLE -> result.isNull(row, column) ? "null" : result.getDouble(row, column);
             case SYMBOL, VARCHAR, JSON -> result.getText(row, column);
             case UUID -> result.isNull(row, column) ? "null" : result.getUuid(row, column);
-            case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.at(result, row, column);
+            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> ArraySamples.at(result, row, column);
         };
     }
 

@@ -85,6 +85,9 @@ final class Names {
                 final CdbType type = canonical && value == null ? Binder.parameterNullType(value, pos) : null;
                 if (type != null) {
                     sink.append("NULL::").append(type.sqlName());
+                } else if (canonical && value instanceof String && wireKey(pos) != null) {
+                    sink.append(wireKey(pos));
+                    Parser.WIRE_TEXTS.get().compared(pos);
                 } else if (value instanceof final Ast.JsonLiteral json) {
                     sink.append(json.sql());
                 } else {
@@ -189,6 +192,11 @@ final class Names {
             case Ast.ScalarQuery(final Ast.QueryBody _, final String text, final int _) ->
                     sink.append('(').append(canonical ? text : "select").append(')');
         }
+    }
+
+    /** What tells a wire's parameter at {@code pos} from a constant that says the same; null where nothing has to. */
+    private static String wireKey(final int pos) {
+        return Parser.WIRE_TEXTS.isBound() ? Parser.WIRE_TEXTS.get().key(pos) : null;
     }
 
     /** A cast or null predicate has the same result for a NULL literal of any source type. */

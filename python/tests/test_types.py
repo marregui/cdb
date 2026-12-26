@@ -1,6 +1,7 @@
 """Every type of cdb read through `cdb_client`: random tables whose Arrow answer equals the JSON one of `/exec`, value
 by value. The seed is printed; the environment variable CDB_PYTHON_SEED replays it."""
 
+import base64
 import json
 import os
 import random
@@ -19,7 +20,8 @@ ROWS_PER_INSERT = 250
 START = datetime(2024, 1, 1, tzinfo=UTC)
 TYPES = {"ts": pa.timestamp("us", "UTC"), "n": pa.int64(), "d": pa.float64(), "b": pa.bool_(),
          "t": pa.timestamp("us", "UTC"), "ns": pa.timestamp("ns", "UTC"), "v": pa.string(), "s": pa.string(),
-         "j": pa.json_(), "u": pa.uuid(), "da": pa.list_(pa.float64()), "la": pa.list_(pa.int64())}
+         "j": pa.json_(), "u": pa.uuid(), "bin": pa.binary(),
+         "da": pa.list_(pa.float64()), "la": pa.list_(pa.int64())}
 TIME = re.compile(r"(.{19})\.(\d+)Z")
 TEXTS = ("", "a", "plain", "it''s", "\"quoted\"", "back\\slash", "tab\there", "line\nend", "grüß", "日本語",
          "\N{EARTH GLOBE EUROPE-AFRICA}", "x" * 300)
@@ -50,6 +52,7 @@ def random_row(chance: random.Random, number: int) -> str:
         literal(f"symbol {chance.randrange(20)}"),
         literal(document),
         literal(str(uuid.UUID(int=chance.getrandbits(128)))),
+        literal("\\x" + chance.randbytes(chance.choice((0, 1, 2, 3, 300))).hex()) + "::BINARY",
         array(chance, ("null", "0.0", "-1.5", repr(1 / 3), repr(chance.uniform(-1e6, 1e6))), "DOUBLE[]"),
         array(chance, ("null", "0", "-1", str(2**63 - 1), str(chance.randrange(2**62))), "LONG[]"),
     )
@@ -68,6 +71,8 @@ def expected(value: object, kind: pa.DataType) -> object:
         return whole * 10**len(fraction) + int(fraction)
     if kind == pa.uuid():
         return uuid.UUID(str(value))
+    if kind == pa.binary():
+        return base64.b64decode(str(value), validate=True)
     return float(value) if kind == pa.float64() else value
 
 
@@ -94,7 +99,8 @@ def test_random_tables_equal_the_json_answer(server: Server) -> None:
     chance = random.Random(seed)
     name = f"random_{chance.randrange(10**9)}"
     server.execute(f"CREATE TABLE {name} (ts TIMESTAMP, n LONG, d DOUBLE, b BOOLEAN, t TIMESTAMP, ns TIMESTAMP_NS,"
-                   " v VARCHAR, s SYMBOL, j JSON, u UUID, da DOUBLE[], la LONG[]) TIMESTAMP(ts) PARTITION BY DAY")
+                   " v VARCHAR, s SYMBOL, j JSON, u UUID, bin BINARY, da DOUBLE[], la LONG[])"
+                   " TIMESTAMP(ts) PARTITION BY DAY")
     for first in range(0, ROWS, ROWS_PER_INSERT):
         rows = ", ".join(random_row(chance, number) for number in range(first, first + ROWS_PER_INSERT))
         server.execute(f"INSERT INTO {name} VALUES {rows}")
@@ -109,7 +115,7 @@ def test_random_tables_equal_the_json_answer(server: Server) -> None:
     groups = len({value for value in table.column("s").to_pylist()})
     assert_same(server, f"SELECT s, count() c, avg(d) a, min(v) v, max(ns) ns FROM {name} ORDER BY s", groups)
     assert_same(server, f"SELECT * FROM {name} WHERE n = 5 AND n = 6", 0)
-    assert_same(server, f"SELECT u, da, j, la, v FROM {name} ORDER BY ts DESC LIMIT 7", 7)
+    assert_same(server, f"SELECT u, bin, da, j, la, v FROM {name} ORDER BY ts DESC LIMIT 7", 7)
 
 
 def test_a_double_that_is_no_number_is_null(server: Server) -> None:

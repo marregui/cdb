@@ -113,8 +113,8 @@ mapping ends the JVM.
 ![Three rows in a RowBlock: one segment for the timestamps, four for the texts](../images/pkg-store-wal-block.svg)
 
 A `RowBlock` keeps its rows by column, each column in pieces of native memory called *segments*. A type of fixed width
-needs one: 8 bytes a row, 16 for a UUID, 1 for a boolean. A text, a JSON value or an array needs a start and a length
-for each row beside the bytes, and a length of −1 is NULL. When a segment is full, the block takes one twice as
+needs one: 8 bytes a row, 16 for a UUID, 1 for a boolean. A text, a JSON value, an array or a `BINARY` needs a start and
+a length for each row beside the bytes, and a length of −1 is NULL. When a segment is full, the block takes one twice as
 large, copies, and gives the old one back. `copyRows` copies texts that lie one after another in one piece.
 
 The rows of a commit wait here until they are merged into the column files, and many commits can wait at once. On the

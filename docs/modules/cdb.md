@@ -26,17 +26,17 @@ sub-folder. Rows sit in timestamp order, so "the last hour" is a short walk, not
 | `_wal` | The write-ahead log: every commit since that checkpoint. |
 | `<column>.sym` | The dictionary of a `SYMBOL` column: each distinct text once. |
 | `<partition>.<txn>/<column>.d` | The values: 8 bytes for `LONG`, `TIMESTAMP`, `TIMESTAMP_NS`, `DOUBLE`; 16 for `UUID`, the high half first; 1 for `BOOLEAN`; a 4-byte key for `SYMBOL`. |
-| `<partition>.<txn>/<column>.i` | For `VARCHAR` and `JSON`: 8-byte end offsets into the `.d` file, which holds the UTF-8 text. For `DOUBLE[]` and `LONG[]`: the same offsets, in bytes, into a `.d` file of 8-byte elements. |
+| `<partition>.<txn>/<column>.i` | For `VARCHAR` and `JSON`: 8-byte end offsets into the `.d` file, which holds the UTF-8 text. For `DOUBLE[]` and `LONG[]`: the same offsets, in bytes, into a `.d` file of 8-byte elements. For `BINARY`: the same offsets into the bytes. |
 | `<partition>.<txn>/data.parquet` | A detached partition kept as Parquet: the folder's only file, GZIP pages with checksums, cdb's column types in the file's key-value metadata. |
 
 A detached partition keeps its version folder, and `_txn` names it in an `@detached=` entry. A detached partition kept
 as Parquet is named in an `@parquet=` entry instead, with its row count, its column count and its smallest and largest
 timestamps in the designated column's unit. A Parquet `TIMESTAMP_NS` column is `INT64` with logical type
 `TIMESTAMP(NANOS)`, a `UUID` column is `FIXED_LEN_BYTE_ARRAY(16)` with logical type `UUID`, its bytes in the order of
-the text, and an array column is a three-level `LIST` of `DOUBLE` or `INT64`. Partition boundaries and folder names use
-microseconds. Cdb reads the earlier partition records. A cdb release from before Parquet partitions refuses an
-`@parquet=` entry before cleaning up that table's files. For opening a store on an older release, see [cdb
-§5.5](../cdb.md#55-data-roots-from-earlier-releases).
+the text, an array column is a three-level `LIST` of `DOUBLE` or `INT64`, and a `BINARY` column is `BINARY` without a
+logical type. Partition boundaries and folder names use microseconds. Cdb reads the earlier partition records. A cdb
+release from before Parquet partitions refuses an `@parquet=` entry before cleaning up that table's files. For opening a
+store on an older release, see [cdb §5.5](../cdb.md#55-data-roots-from-earlier-releases).
 
 Numbers in the native column files are little-endian. `PartitionBy` offers `NONE`, `HOUR`, `DAY`, `WEEK`, `MONTH` and
 `YEAR`. A store holds at most 1,000 tables, a table at most 1,024 columns, a name at most 127 characters.
@@ -91,7 +91,7 @@ table, and `CdbLayersTest` checks it. How each works inside is on a page of its 
 |---|---|---|
 | `dev.marregui.cdb` | Public. The API's values, which every package uses, and `Timestamps` | `CdbType`, `CdbException`, `CommitInDoubtException`, `CdbCancel`, `CdbAppender`, `CdbOptions` |
 | `internal.json` | Checks and predicates over UTF-8 JSON | `Json`, `JsonPath`, `JsonSchema`, `JsonSchemaErrors`, `JsonLookup`, `JsonPredicate`, `JsonOperand`, `JsonEvaluator`, `JsonValue`, `JsonNumber`, `JsonEquality`, `JsonContainment`, `JsonEdit`, `JsonChildren`, `TextPattern` |
-| `internal.vector` | A page of rows, by column | `Vector`, `Page`, `Field`, `Cursor`, `VariableColumn`, `TextColumn`, `ArrayColumn`, `SymbolDictionary`, `Civil` (calendar dates), `TextValues` (text to a number or a boolean) |
+| `internal.vector` | A page of rows, by column | `Vector`, `Page`, `Field`, `Cursor`, `VariableColumn`, `TextColumn`, `ArrayColumn`, `BinaryColumn`, `SymbolDictionary`, `Civil` (calendar dates), `TextValues` (text to a number or a boolean) |
 | `internal.store.schema` | A table's definition | `TableDef`, `ColumnDef`, `Generated`, `PartitionBy` |
 | `internal.store.files` | The files' formats, writes and forces | `TableFiles`, `StoreFiles`, `StoreDiagnostics`, `ExternalFiles` (the files folder), `ExternalFile` |
 | `internal.store.wal` | The log and the rows it holds until they are applied | `Wal`, `RowBlock`, `BlockArenas` |
@@ -100,7 +100,7 @@ table, and `CdbLayersTest` checks it. How each works inside is on a page of its 
 | `internal.store` | Snapshots, commits and the threads behind them, which share the locks of section 5 | `Store`, `TableState`, `DefaultWriter`, `GeneratedColumns`, `Applier`, `ApplySchedule`, `Checkpointer`, `Checkpoint`, `LogForcer`, `IlpAppender`, `StorageBudget` |
 | `internal.sql` | Text to a syntax tree | `Lexer`, `Parser`, `Ast`, `SqlJson` (where a JSON value starts in a statement) |
 | `internal.plan` | The plan tree | `Plan`, `Bound`, `ColumnUse`, `PlanText` |
-| `internal.expr` | Expressions and functions, with their type rules | `Functions`, `ScalarFunctions`, `Signatures`, `Arithmetic`, `Comparison`, `Logic`, `Cast`, `InSet`, `Like`, `TimeFns`, `DateFormat`, `TextFns`, `JsonFns`, `GeneratorFns` |
+| `internal.expr` | Expressions and functions, with their type rules | `Functions`, `ScalarFunctions`, `Signatures`, `Arithmetic`, `Comparison`, `Logic`, `Cast`, `InSet`, `Like`, `TimeFns`, `DateFormat`, `TextFns`, `BinaryFns`, `JsonFns`, `GeneratorFns` |
 | `internal.agg` | Aggregate functions | `Accumulator`, `Aggregates`, `VarianceAccumulator` and other implementations |
 | `internal.exec.pool` | The threads of parallel queries | `QueryPool`, `QueryContext` |
 | `internal.catalog` | Table, column, partition, write-ahead log and storage listings; the rows of files | `Catalog`, `Listings` (`tables()`, `SHOW COLUMNS`, `show_wal()`, `SHOW STORAGE`), `FileCursor`, `FileTerms`, `CsvRows`, `CsvRecords` |
@@ -112,16 +112,16 @@ table, and `CdbLayersTest` checks it. How each works inside is on a page of its 
 | `dev.marregui.cdb.server` | Public. The listeners (module `server`) | `CdbServer`, `PgServer`, `Secrets`, `Tls` |
 | `dev.marregui.cdb` | The server's `main` (module `server`); its name is the one every start command uses | `CdbServe` |
 
-`CdbType` has eleven types: `BOOLEAN`, `LONG`, `DOUBLE`, `TIMESTAMP`, `SYMBOL`, `VARCHAR`, `JSON`, `TIMESTAMP_NS`,
-`UUID`, `DOUBLE_ARRAY` and `LONG_ARRAY`. Each type but `BOOLEAN` has a reserved NULL value. Both timestamp types reserve
-the smallest signed long. A table with a `TIMESTAMP_NS` column uses `_meta` format 4. The column layout and WAL still
-hold one long for a timestamp, in the unit declared by its type.
+`CdbType` has twelve types: `BOOLEAN`, `LONG`, `DOUBLE`, `TIMESTAMP`, `SYMBOL`, `VARCHAR`, `JSON`, `TIMESTAMP_NS`,
+`UUID`, `DOUBLE_ARRAY`, `LONG_ARRAY` and `BINARY`. Each type but `BOOLEAN` has a reserved NULL value. Both timestamp
+types reserve the smallest signed long. A `TIMESTAMP_NS` column needs `_meta` format 4 or later. The column layout
+and WAL still hold one long for a timestamp, in the unit declared by its type.
 
 A `UUID` is two longs, the high half first, in column files, the log, row blocks and vectors. NULL is the smallest
 signed long in both halves, so one half alone never decides it. `Uuids` holds the type's text form, its order (both
-halves unsigned, which is the order of the text), its hash and its NULL test, and every layer calls it. A table with
-a `UUID` column uses `_meta` format 5. `ZoneMap` keeps the high halves of a `UUID` column and serves `=` alone: a block
-whose range excludes the constant's high half is skipped. The other comparisons read every block.
+halves unsigned, which is the order of the text), its hash and its NULL test, and every layer calls it. A `UUID` column
+needs `_meta` format 5 or later. `ZoneMap` keeps the high halves of a `UUID` column and serves `=` alone: a block whose
+range excludes the constant's high half is skipped. The other comparisons read every block.
 
 An array is stored as a text is: bytes in `.d` and an end offset in `.i`. Code that only moves such a value asks
 `CdbType.isVariable()` and serves both. `TableFiles.unit` gives the size of an element, 1 byte or 8, and
@@ -129,18 +129,23 @@ An array is stored as a text is: bytes in `.d` and an end offset in `.i`. Code t
 growth and the memory count, `TextColumn` adds the characters and `ArrayColumn` the elements. Code that would
 order or hash a value refuses an array through `Vector.arrayRefused`. `ArrayFns` holds the functions, element access
 and element-wise arithmetic; it calls `Arithmetic` and `Folds` per element, as the functions over numbers do.
-`ArrayElementAccumulator` keeps one accumulator of numbers per position. A table with an array column uses `_meta`
-format 6, or 7 when it has a generated column too.
+`ArrayElementAccumulator` keeps one accumulator of numbers per position. An array column needs `_meta`
+format 6 or later.
+
+A `BINARY` is stored as a text is, with a unit of 1 byte and no UTF-8 check. It is neither `isText()` nor `isArray()`,
+so code that asks only those two passes it by: ask `isVariable()` to move a value, and `Vector.isKeyType` before
+ordering or hashing one. `BinaryColumn` holds the values of a vector and `BinaryFns` the functions. A
+`BINARY` column needs `_meta` format 8. A table is written in the lowest format that has all its columns.
 
 `JSON` is stored, read and compared as `VARCHAR` (`CdbType.isVarchar()`). The schema lives once per column in `_meta`
-formats 3 to 7, with a marker for pending history validation. cdb still reads definitions in formats 1 and 2. Schema
+formats 3 to 8, with a marker for pending history validation. cdb still reads definitions in formats 1 and 2. Schema
 rules compile when a definition is created or loaded. The row writer checks JSON grammar and, for new values, the
 compiled rules before copying the bytes into the pending row block. WAL replay restores values admitted under the
 definition in force at the time.
 
 A [generated column](../json.md#3-keep-a-value-of-a-document-in-its-own-column) is an ordinary column whose `ColumnDef`
-has a `Generated`: the JSON column it reads, the path, and whether the value is text or JSON. A table with one uses
-`_meta` format 7. `GeneratedColumn` accepts the declared expression. Every write path ends a row in
+has a `Generated`: the JSON column it reads, the path, and whether the value is text or JSON. It needs
+`_meta` format 7 or later. `GeneratedColumn` accepts the declared expression. Every write path ends a row in
 `DefaultWriter.endRow`, and there `GeneratedColumns` copies the document out of the pending row block once, searches it
 once for each column and fills the columns in. `JsonLookup` finds the value and `TextValues`, `Timestamps` and `Uuids`
 convert it; the lookups and casts of `internal.expr` call the same classes, so a stored value and a query agree. The
@@ -171,8 +176,8 @@ For the SQL forms and schema lifecycle from a user's perspective, see [JSON in c
 3. **Prune.** `ColumnUse` keeps only the columns the plan names, on each side of a join too. An ASOF join keeps of
    each right row only the columns read above it, its keys and its timestamp.
 4. **Execute.** `Executor` builds one `Cursor` per plan node. Each cursor pulls a `Page` of up to 1,024 rows from
-   the one below. A page is also full once it holds 960 KiB of text and arrays (`Page.isFull`), so any page may be
-   short, not only the last. The document whose elements `json_each` lists first in a page does not count
+   the one below. A page is also full once it holds 960 KiB of text, arrays and bytes (`Page.isFull`), so any page may
+   be short, not only the last. The document whose elements `json_each` lists first in a page does not count
    (`Page.leaveOutTexts`). A `Vector` holds one column of the page as a primitive array.
    A [subquery over the JSON of one row](../json.md#24-compute-over-the-array-of-each-row) is an expression:
    `EachQueryBinder` binds it with the row's columns it reads as arguments, and `EachRows` computes a page of rows
@@ -429,6 +434,9 @@ lists every one, `CDB_<NAME>_SEED` for most.
 | `ArrayStoreTest` | Random arrays, NULL, empty and up to 100,000 elements, equal a plain list after a crash, a rewrite, a Parquet round trip, a restore and a reopen. | `CDB_DESTRUCTIVE_SEED0`, `CDB_DESTRUCTIVE_SEED1` |
 | `ArrayDifferentialTest` | Every array function, operator, slice, cast and aggregate equals a plain loop over random arrays, NULL, empty and up to 100,000 elements, serial and parallel. | `-Dcdb.exec.seed` |
 | `PgRowMemoryTest` | A row too large for the heap is an error on the PostgreSQL wire, and the connection goes on. | |
+| `BinaryStoreTest` | Every byte value, NULL, empty and more than 1 MiB come back equal after a crash, a rewrite, a Parquet round trip and a reopen. | `CDB_DESTRUCTIVE_SEED0`, `CDB_DESTRUCTIVE_SEED1` |
+| `BinaryDifferentialTest` | `length`, `=`, `encode`, `decode`, `convert_from` and `convert_to` equal plain Java over random bytes. | `CDB_EXEC_SEED` |
+| `BinaryWireTest` | The same values written through each door read back equal through each door. | `CDB_BINARY_WIRE_SEED` |
 | `CorruptArrayTest` | An array offset that cuts an element, passes its file or goes backwards is refused by name. | |
 | `ArrayWireTest` | Random arrays written through each door and by SQL read back equal through each door, up to 100,000 elements; a malformed one is refused or read right, and nothing of a refused request is stored. | `CDB_ARRAY_WIRE_SEED` |
 | `StoreApplyEquivalenceTest` | Applying in batches equals applying one commit at a time. | `CDB_APPLY_SEED` |

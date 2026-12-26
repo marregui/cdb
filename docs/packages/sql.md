@@ -127,7 +127,7 @@ call:
 
 | Scoped value of `Parser` | What it tells |
 |---|---|
-| `ARRAY_TEXT` | how a plain text that meets an array is to be read as one |
+| `WIRE_TEXTS` | how a plain text that meets an array or a `BINARY` is to be read as one, and which texts are parameters without a type, whose own bytes a `BINARY` takes |
 | `PARAMETER_NULL_TYPES` | at this position stands a parameter that is NULL, and its type |
 | `DESCRIBE_PARAMETER_END` | the client asks only for the columns; here a parameter was put in, and its value is not known |
 
@@ -153,6 +153,7 @@ statements are parsed at once without a lock. The tree is never changed after it
 | `Parser` | The grammar: one method per rule, from `statement()` to `primary()`. `parse(sql)` is the entrance, `nameText(name)` the way back for names. |
 | `Lexer` | Cuts the text into tokens. Used by `Parser` only. |
 | `Ast` | The tree: 15 kinds of statement, query bodies, what stands in `FROM`, and 13 kinds of expression. |
+| `WireTexts` | What a wire knows about a statement's texts, asked by the parser and the planner. |
 | `SqlJson` | Finds where a piece of JSON starts and ends inside SQL, and tells an array's bracket from a JSON one. Shared with the PostgreSQL port. |
 
 ## 4. Where to change what

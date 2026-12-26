@@ -590,7 +590,7 @@ public final class Version implements PartitionReader {
                     }
                 }
                 case SYMBOL -> dst.readSymbols(at, segment, from * Integer.BYTES, n, symbols[column]);
-                case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> {
+                case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> {
                     final int unit = TableFiles.unit(types[column]);
                     final MemorySegment ends = m.index();
                     long start = from == 0L ? 0L : decodeEnd(ends.get(LONG_LE, (from - 1L) * Long.BYTES));
@@ -670,7 +670,7 @@ public final class Version implements PartitionReader {
                         setSymbol(dst, at + k, dictionary, segment.get(INT_LE, rows[from + k] * Integer.BYTES));
                     }
                 }
-                case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> {
+                case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> {
                     final int unit = TableFiles.unit(types[column]);
                     final MemorySegment ends = m.index();
                     for (int k = 0; k < n; k++) {
@@ -1368,7 +1368,7 @@ public final class Version implements PartitionReader {
     private Mapped acquire(final int column, final CdbType type) {
         return switch (type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> acquire(column, CdbType.LONG, CdbType.TIMESTAMP);
-            case DOUBLE, BOOLEAN, UUID, DOUBLE_ARRAY, LONG_ARRAY -> acquire(column, type, type);
+            case DOUBLE, BOOLEAN, UUID, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> acquire(column, type, type);
             case SYMBOL, VARCHAR, JSON -> acquire(column, CdbType.SYMBOL, CdbType.VARCHAR);
         };
     }

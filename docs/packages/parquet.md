@@ -46,7 +46,8 @@ hands out an `ExternalParquetReader`, for the files of others.
    `NULL`. All others are optional. An array is an optional list of optional elements.
 2. `metadata` makes the notes for the footer: the version of cdb's layout, the partition's start, which column is the
    designated timestamp, and each column's cdb type. Parquet marks a `JSON` text, but it has one type for `SYMBOL` and
-   `VARCHAR`, so without the note a `SYMBOL` would come back as a `VARCHAR`.
+   `VARCHAR`, so without the note a `SYMBOL` would come back as a `VARCHAR`. A
+   `BINARY` is a Parquet `BINARY` without a logical type.
 3. `writeColumns` takes the rows in order. A row group ends once it has 384 KiB of values or 65,536 rows. Pages are
    compressed with GZIP and carry a checksum.
 4. `write` then opens the finished file with `open`, reads it from the first row to the last, and compares every value
@@ -112,9 +113,9 @@ A query that needs no column, such as `count(*)`, takes the number of rows from 
 After a skipped group `read` returns `true` with an empty page. The caller checks its cancel between two calls, and a
 file with thousands of skipped groups would otherwise keep it waiting.
 
-**Texts and arrays go row by row.** `sized` adds a row to the page until the page is full. It cannot plan by the file's
-size: a dictionary can repeat one long text in every row at no cost to the file. One row's texts and arrays may take an
-eighth of the heap.
+**Texts, arrays and bytes go row by row.** `sized` adds a row to the page until the page is full. It cannot plan by the
+file's size: a dictionary can repeat one long text in every row at no cost to the file. One row's texts, arrays and
+bytes may take an eighth of the heap.
 
 `ListValues` cuts the stream of elements of an array column into rows. Parquet stores two small numbers with each
 element, the *levels*. They say whether an element begins a new list, and whether the list or the element is `NULL`. It

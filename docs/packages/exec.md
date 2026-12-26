@@ -83,8 +83,8 @@ reads that frame itself when its turn comes. A query short of memory gets slower
 
 ![next gives a page away and borrow lends one that the next call refills; a caller that keeps rows needs next or a copy](../images/pkg-exec-page.svg)
 
-A page holds at most 1,024 rows, and takes no further row once it holds 960 KiB of text and arrays. A long document
-that `json_each` repeats does not count to that. A cursor gives a page out in one of two ways.
+A page holds at most 1,024 rows, and takes no further row once it holds 960 KiB of text, arrays and bytes. A long
+document that `json_each` repeats does not count to that. A cursor gives a page out in one of two ways.
 
 - `next()`: the page is the caller's. The cursor never writes to it again.
 - `borrow()`: the page is lent until the next call. A scan of millions of rows can then fill the same page over and

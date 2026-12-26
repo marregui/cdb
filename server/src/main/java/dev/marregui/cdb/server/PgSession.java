@@ -25,6 +25,7 @@ import dev.marregui.cdb.internal.exec.InsertRunner;
 import dev.marregui.cdb.internal.server.wire.Access;
 import dev.marregui.cdb.internal.server.wire.Limits;
 import dev.marregui.cdb.internal.server.wire.Metrics;
+import dev.marregui.cdb.internal.server.wire.ParameterTexts;
 import dev.marregui.cdb.internal.server.wire.PgOutput;
 import dev.marregui.cdb.internal.server.wire.PgSql;
 import dev.marregui.cdb.internal.server.wire.PgTypes;
@@ -415,7 +416,7 @@ final class PgSession {
             return;
         }
         allow(sql);
-        final CdbResult result = runQuery(sql);
+        final CdbResult result = runQuery(sql, new ParameterTexts());
         if (isQuery(result)) {
             description(result, TEXT);
             rows(result, 0, result.rowCount(), TEXT);
@@ -426,8 +427,9 @@ final class PgSession {
     }
 
     // a durable session binds its setting for the statement, which runs on this thread, for its INSERT to read
-    private CdbResult runQuery(final String sql) {
-        return durable ? ScopedValue.where(InsertRunner.DURABLE, Boolean.TRUE).call(() -> run(sql)) : run(sql);
+    private CdbResult runQuery(final String sql, final ParameterTexts texts) {
+        return durable ? ScopedValue.where(InsertRunner.DURABLE, Boolean.TRUE).call(() -> run(sql, texts))
+                : run(sql, texts);
     }
 
     // a session opened with the read-only secret runs queries, SHOW and EXPLAIN only
@@ -440,7 +442,7 @@ final class PgSession {
 
     // the statement runs under its deadline, which cancels it as a cancel request would; a result with more rows than
     // the limit is refused rather than cut short, so a client never takes a partial answer for the whole one
-    private CdbResult run(final String sql) {
+    private CdbResult run(final String sql, final ParameterTexts texts) {
         final CdbCancel cancel = new CdbCancel();
         running = cancel;
         final long startNanos = System.nanoTime();
@@ -448,7 +450,7 @@ final class PgSession {
         final Runnable ended = deadlines.start(cancel, deadlineMillis);
         final CdbResult result;
         try {
-            result = ScopedValue.where(Parser.ARRAY_TEXT, PgTypes::arrayText)
+            result = ScopedValue.where(Parser.WIRE_TEXTS, texts)
                     .call(() -> maxLagMillis == null ? cdb.run(sql, 0L, policy.maxRows(), cancel)
                             : cdb.run(sql, policy.maxRows(), maxLagMillis, cancel));
         } catch (final CommitInDoubtException e) {
@@ -489,6 +491,7 @@ final class PgSession {
         final short[] formats = shorts(body);
         final int count = body.getShort() & 0xFFFF;
         need(body, (long) count * Integer.BYTES);
+        final ParameterTexts texts = new ParameterTexts();
         final String[] literals = new String[count];
         for (int i = 0; i < count; i++) {
             final int length = body.getInt();
@@ -502,7 +505,7 @@ final class PgSession {
             }
             final int oid = i < statement.oids().length ? statement.oids()[i] : PgTypes.UNSPECIFIED;
             try {
-                literals[i] = PgTypes.literal(oid, format(formats, i), value);
+                literals[i] = texts.literal(i, oid, format(formats, i), value);
             } catch (final CdbException e) {
                 throw new CdbException("could not read parameter [parameter=" + (i + 1) + ", error=" + e.getMessage()
                         + ']', e);
@@ -512,7 +515,7 @@ final class PgSession {
         final PgSql.Located sql = statement.local() == null ? PgSql.bound(statement.sql(), literals)
                 : PgSql.Located.of(statement.sql());
         admit(portals, portal, "portal");
-        portals.put(portal, new Portal(statement, sql, results));
+        portals.put(portal, new Portal(statement, sql, results, texts));
         out.begin('2').end();
     }
 
@@ -547,19 +550,24 @@ final class PgSession {
         } else if (portal.statement.local() != null) {
             localDescription(portal.statement.local(), portal.formats);
         } else {
-            description(portal.result != null ? portal.result : describe(portal.sql, portal.statement.oids()),
-                    portal.formats);
+            description(portal.result != null ? portal.result
+                    : describe(portal.sql, portal.statement.oids(), portal.texts), portal.formats);
         }
     }
 
-    private CdbResult describe(final PgSql.Located sql, final int[] oids) {
+    private CdbResult describe(
+            final PgSql.Located sql,
+            final int[] oids,
+            final ParameterTexts texts
+    ) {
+        texts.start(sql, false);
         try {
             if (oids.length == 0) {
-                return planned(sql.sql());
+                return planned(sql.sql(), texts);
             }
             return ScopedValue.where(Parser.PARAMETER_NULL_TYPES,
                     pos -> parameterNullType(sql, oids, pos, true))
-                    .where(Parser.DESCRIBE_PARAMETER_END, sql::parameterEnd).call(() -> planned(sql.sql()));
+                    .where(Parser.DESCRIBE_PARAMETER_END, sql::parameterEnd).call(() -> planned(sql.sql(), texts));
         } catch (final CdbException e) {
             throw located(e, sql);
         }
@@ -590,14 +598,14 @@ final class PgSession {
     }
 
     // describing plans the statement, which may open thousands of files: it ends as the statement itself would
-    private CdbResult planned(final String sql) {
+    private CdbResult planned(final String sql, final ParameterTexts texts) {
         final CdbCancel cancel = new CdbCancel();
         running = cancel;
         final long startNanos = System.nanoTime();
         final long deadlineMillis = Limits.deadlineMillis(sql, policy.deadlineMillis());
         final Runnable ended = deadlines.start(cancel, deadlineMillis);
         try {
-            return ScopedValue.where(Store.READ_CANCEL, cancel).where(Parser.ARRAY_TEXT, PgTypes::arrayText)
+            return ScopedValue.where(Store.READ_CANCEL, cancel).where(Parser.WIRE_TEXTS, texts)
                     .call(() -> cdb.describe(sql));
         } catch (final CdbException e) {
             throw refusal(e, startNanos, deadlineMillis);
@@ -615,7 +623,7 @@ final class PgSession {
         }
         final PgSql.Located sql = PgSql.bound(statement.sql(), typed);
         try {
-            return describe(sql, oids);
+            return describe(sql, oids, new ParameterTexts());
         } catch (final CdbException e) {
             boolean other = false;
             for (int i = 0; i < oids.length; i++) {
@@ -628,7 +636,7 @@ final class PgSession {
                 throw e;
             }
             try {
-                return describe(PgSql.bound(statement.sql(), typed), oids);
+                return describe(PgSql.bound(statement.sql(), typed), oids, new ParameterTexts());
             } catch (final CdbException _) {
                 throw e;
             }
@@ -682,10 +690,11 @@ final class PgSession {
             allow(portal.sql.sql());
             try {
                 final int[] oids = portal.statement.oids();
-                portal.result = oids.length == 0 ? runQuery(portal.sql.sql())
+                portal.texts.start(portal.sql, true);
+                portal.result = oids.length == 0 ? runQuery(portal.sql.sql(), portal.texts)
                         : ScopedValue.where(Parser.PARAMETER_NULL_TYPES,
                                 pos -> parameterNullType(portal.sql, oids, pos, false))
-                                .call(() -> runQuery(portal.sql.sql()));
+                                .call(() -> runQuery(portal.sql.sql(), portal.texts));
             } catch (final CdbException e) {
                 throw located(e, portal.sql);
             }
@@ -1023,21 +1032,28 @@ final class PgSession {
     }
 
     /**
-     * A bound statement: the SQL cdb runs, located in the parsed one, the result formats asked, and, once run, its
-     * rows and the next to send.
+     * A bound statement: the SQL cdb runs, located in the parsed one, the result formats asked, how its text
+     * constants read where an array or a BINARY goes, and, once run, its rows and the next to send.
      */
     private static final class Portal {
 
         private final short[] formats;
         private final PgSql.Located sql;
         private final Prepared statement;
+        private final ParameterTexts texts;
         private int next;
         private CdbResult result;
 
-        Portal(final Prepared statement, final PgSql.Located sql, final short[] formats) {
+        Portal(
+                final Prepared statement,
+                final PgSql.Located sql,
+                final short[] formats,
+                final ParameterTexts texts
+        ) {
             this.statement = statement;
             this.sql = sql;
             this.formats = formats;
+            this.texts = texts;
         }
     }
 }

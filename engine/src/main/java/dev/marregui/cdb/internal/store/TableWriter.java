@@ -67,6 +67,9 @@ public interface TableWriter extends AutoCloseable {
 
     void putBoolean(int column, boolean value);
 
+    /** BINARY columns: copies {@code value}, null for NULL. */
+    void putBinary(int column, byte[] value);
+
     /** DOUBLE_ARRAY columns: copies {@code value}, null for NULL. */
     void putDoubleArray(int column, double[] value);
 

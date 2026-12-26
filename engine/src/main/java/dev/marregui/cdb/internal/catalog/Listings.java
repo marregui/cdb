@@ -504,6 +504,7 @@ final class Listings {
             case JSON -> "json";
             case UUID -> "uuid";
             case DOUBLE_ARRAY, LONG_ARRAY -> "ARRAY";
+            case BINARY -> "bytea";
         };
     }
 

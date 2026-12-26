@@ -11,6 +11,7 @@ import java.time.LocalTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.function.IntPredicate;
@@ -32,6 +33,8 @@ import dev.marregui.cdb.Uuids;
  * port 8812 describes them (TIMESTAMP as {@code timestamp}, OID 1114, so a JDBC client reads a {@code LocalDateTime}
  * in UTC), and a bound parameter of a client's type turned into the SQL literal cdb parses in its place. An array has
  * one dimension and the lower bound 1 both ways; another shape is refused. Its elements are written as the scalars are.
+ * A BINARY is a {@code bytea}, whose text form is {@code \x} and hex digits both ways; a parameter in
+ * PostgreSQL's older escape form is refused.
  */
 public final class PgTypes {
 
@@ -39,6 +42,7 @@ public final class PgTypes {
     // three integers: the number of dimensions, whether an element is NULL, the elements' OID
     private static final int ARRAY_HEADER_BYTES = 3 * Integer.BYTES;
     public static final int BOOL = 16;
+    public static final int BYTEA = 17;
     static final int NAME = 19;
     public static final int INT8 = 20;
     static final int INT2 = 21;
@@ -87,6 +91,7 @@ public final class PgTypes {
             case UUID -> UUID_OID;
             case DOUBLE_ARRAY -> FLOAT8_ARRAY;
             case LONG_ARRAY -> INT8_ARRAY;
+            case BINARY -> BYTEA;
         };
     }
 
@@ -96,7 +101,7 @@ public final class PgTypes {
             case BOOLEAN -> 1;
             case LONG, DOUBLE, TIMESTAMP, TIMESTAMP_NS -> 8;
             case UUID -> Uuids.BYTES;
-            case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> -1;
+            case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> -1;
         };
     }
 
@@ -128,6 +133,7 @@ public final class PgTypes {
                         result.getUuidLow(row, column)));
                 case DOUBLE_ARRAY -> arrayText(out, result.getDoubleArray(row, column));
                 case LONG_ARRAY -> arrayText(out, result.getLongArray(row, column));
+                case BINARY -> out.hex(result.getBinary(row, column));
             };
         }
         return switch (result.type(column)) {
@@ -142,6 +148,10 @@ public final class PgTypes {
                     .int64(result.getUuidLow(row, column));
             case DOUBLE_ARRAY -> arrayBinary(out, result.getDoubleArray(row, column));
             case LONG_ARRAY -> arrayBinary(out, result.getLongArray(row, column));
+            case BINARY -> {
+                final byte[] bytes = result.getBinary(row, column);
+                yield out.int32(bytes.length).bytes(bytes);
+            }
         };
     }
 
@@ -235,6 +245,7 @@ public final class PgTypes {
             case LONG_ARRAY -> Arrays.stream(result.getLongArray(row, column))
                     .mapToObj(value -> value == Long.MIN_VALUE ? "NULL" : Long.toString(value))
                     .collect(Collectors.joining(",", "{", "}"));
+            case BINARY -> "\\x" + HexFormat.of().formatHex(result.getBinary(row, column));
         };
         return text.getBytes(StandardCharsets.UTF_8);
     }
@@ -266,6 +277,7 @@ public final class PgTypes {
                 final long[] values = result.getLongArray(row, column);
                 yield binaryArray(INT8, values, i -> values[i] == Long.MIN_VALUE);
             }
+            case BINARY -> result.getBinary(row, column);
         };
     }
 
@@ -313,7 +325,8 @@ public final class PgTypes {
      * distinguishes from JSON {@code null}. Typed timestamps keep their type and microsecond value. Negative numbers
      * are grouped so a preceding minus cannot start a comment. Text is quoted and embedded quotes are doubled.
      * An unspecified text parameter that matches the timestamp pattern is read as a timestamp, to the nanosecond. An
-     * array becomes a text cast to its type, which holds the infinities a number literal cannot.
+     * array becomes a text cast to its type, which holds the infinities a number literal cannot, and a binary its hex
+     * digits cast to {@code BINARY}.
      */
     public static String literal(final int oid, final int format, final byte[] value) {
         if (value == null) {
@@ -335,8 +348,9 @@ public final class PgTypes {
                     if (array == null) {
                         throw invalidArray(type, 0);
                     }
-                    yield typedArray(array, type);
+                    yield typed(array, type);
                 }
+                case BYTEA -> typed(hexText(text), CdbType.BINARY);
                 case UNSPECIFIED -> untypedTimestamp(text);
                 default -> quoted(text);
             };
@@ -353,6 +367,7 @@ public final class PgTypes {
             case TIMESTAMP, TIMESTAMPTZ, DATE -> CdbType.TIMESTAMP;
             case FLOAT8_ARRAY -> CdbType.DOUBLE_ARRAY;
             case INT8_ARRAY -> CdbType.LONG_ARRAY;
+            case BYTEA -> CdbType.BINARY;
             default -> null;
         };
     }
@@ -360,9 +375,13 @@ public final class PgTypes {
     /**
      * PostgreSQL's array text, {@code {1.5,NULL}}, as the text a cast to {@code type} reads, {@code [1.5,null]}; null
      * where {@code text} starts as no array does. An element may stand in double quotes. An array of more than one
-     * dimension, one whose lower bound is not 1 and one with an element {@code type} cannot hold are refused.
+     * dimension, one whose lower bound is not 1 and one with an element {@code type} cannot hold are refused. For
+     * BINARY {@code text} as it is, refused where it is not the hex form.
      */
     public static String arrayText(final String text, final CdbType type) {
+        if (type == CdbType.BINARY) {
+            return hexText(text);
+        }
         final Matcher bounds = ARRAY_BOUNDS.matcher(text);
         int i = spaces(text, 0);
         // the upper bound in front of the elements, which is their number; none written is no number an array has
@@ -423,7 +442,8 @@ public final class PgTypes {
             case BOOL -> "false";
             case TIMESTAMP, TIMESTAMPTZ, DATE -> typedTimestamp(0);
             case TEXT, VARCHAR, BPCHAR, NAME, UUID_OID, JSON -> "''";
-            case FLOAT8_ARRAY, INT8_ARRAY -> typedArray("[]", boundNullType(oid));
+            case FLOAT8_ARRAY, INT8_ARRAY -> typed("[]", boundNullType(oid));
+            case BYTEA -> typed("\\x", CdbType.BINARY);
             default -> "null";
         };
     }
@@ -555,7 +575,32 @@ public final class PgTypes {
         }
     }
 
-    private static String typedArray(final String text, final CdbType type) {
+    // a bytea's text as it came, checked here: a cast to BINARY makes a text it cannot read NULL
+    private static String hexText(final String text) {
+        if (isHexText(text)) {
+            return text;
+        }
+        if (!text.startsWith("\\x")) {
+            throw new CdbException("refuse bytea text without the \\x of its hex form [chars=" + text.length() + ']',
+                    -1);
+        }
+        for (int i = 2; i < text.length(); i++) {
+            if (!HexFormat.isHexDigit(text.charAt(i))) {
+                throw new CdbException("invalid hex digit in bytea text [offset=" + i + ']', -1);
+            }
+        }
+        throw new CdbException("refuse bytea text of an odd number of hex digits [digits=" + (text.length() - 2) + ']',
+                -1);
+    }
+
+    /** Whether {@code text} is a bytea's hex form, which {@link #arrayText} reads. */
+    static boolean isHexText(final String text) {
+        return text.startsWith("\\x") && text.length() % 2 == 0
+                && text.chars().skip(2).allMatch(HexFormat::isHexDigit);
+    }
+
+    // `text`, which has no quote, as a literal cast to `type`
+    private static String typed(final String text, final CdbType type) {
         return "('" + text + "'::" + type.sqlName() + ')';
     }
 
@@ -618,7 +663,7 @@ public final class PgTypes {
         if (length < 0 || value.hasRemaining()) {
             throw invalidArray(type, value.position());
         }
-        return typedArray(out.append(']').toString(), type);
+        return typed(out.append(']').toString(), type);
     }
 
     private static String binaryLiteral(final int oid, final byte[] value) {
@@ -638,6 +683,7 @@ public final class PgTypes {
                 yield quoted(new UUID(uuid.getLong(), uuid.getLong()).toString());
             }
             case FLOAT8_ARRAY, INT8_ARRAY -> binaryArray(oid, buffer);
+            case BYTEA -> typed("\\x" + HexFormat.of().formatHex(value), CdbType.BINARY);
             case TEXT, VARCHAR, BPCHAR, NAME, UNSPECIFIED, JSON -> quoted(decodeText(value, 0, value.length));
             default -> throw new CdbException("unsupported binary parameter [oid=" + oid + ']', -1);
         };
@@ -691,7 +737,7 @@ public final class PgTypes {
         };
     }
 
-    private static String quoted(final String text) {
+    static String quoted(final String text) {
         return '\'' + text.replace("'", "''") + '\'';
     }
 

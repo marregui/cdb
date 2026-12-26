@@ -40,7 +40,7 @@ import dev.marregui.cdb.internal.store.schema.TableDef;
  * length and the UTF-8 of the definition as {@code _meta} holds it], u32 rows, u16 columns, then each column's
  * values: LONG, TIMESTAMP and TIMESTAMP_NS i64, UUID its high and its low half as i64, DOUBLE its raw bits as i64,
  * BOOLEAN u8, SYMBOL, VARCHAR and JSON an i32 length (-1 for NULL) and the UTF-8 bytes, DOUBLE_ARRAY and LONG_ARRAY an
- * i32 length in bytes (-1 for NULL) and the elements, 8 bytes each.
+ * i32 length in bytes (-1 for NULL) and the elements, 8 bytes each, BINARY an i32 length (-1 for NULL) and the bytes.
  * <p>
  * The salt is drawn anew when the log is created and at every cut, and forced with the header before a frame follows
  * it: after a power cut, bytes of an earlier generation that a new frame did not overwrite fail their CRC, so the scan
@@ -750,7 +750,7 @@ public final class Wal {
                         frame.put((byte) (rows.getBoolean(c, r) ? 1 : 0));
                     }
                 }
-                case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> {
+                case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> {
                     for (int r = 0; r < n; r++) {
                         final int bytes = rows.valueLength(c, r);
                         frame.putInt(bytes);
@@ -800,7 +800,7 @@ public final class Wal {
         long least = 0L;
         for (final ColumnDef column : inForce.columns()) {
             final CdbType type = column.type();
-            least += (type.isText() || type.isArray() ? Integer.BYTES : TableFiles.width(type)) * n;
+            least += (type.isText() || type.isVariable() ? Integer.BYTES : TableFiles.width(type)) * n;
         }
         if (n > Integer.MAX_VALUE || least > body.remaining()) {
             throw undecodable("rows past the record", offset, txn, n);
@@ -854,6 +854,11 @@ public final class Wal {
                         if (utf8 != null) {
                             rows.setText(c, r, new String(utf8, StandardCharsets.UTF_8));
                         }
+                    }
+                }
+                case BINARY -> {
+                    for (int r = 0; r < size; r++) {
+                        rows.setArray(c, r, value(body, "binary", offset, txn));
                     }
                 }
                 case DOUBLE_ARRAY, LONG_ARRAY -> {

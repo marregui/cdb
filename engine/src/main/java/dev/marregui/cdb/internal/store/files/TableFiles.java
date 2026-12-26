@@ -63,6 +63,7 @@ public final class TableFiles {
     private static final int UUID_FORMAT = 5;
     private static final int ARRAY_FORMAT = 6;
     private static final int GENERATED_FORMAT = 7;
+    private static final int BINARY_FORMAT = 8;
     // the last option of a generated column, then how its lookup gives the value
     private static final String GENERATED = "generated=";
     private static final String AS_TEXT = "text";
@@ -185,9 +186,9 @@ public final class TableFiles {
                 switch (key) {
                     case "format" -> {
                         format = Integer.parseInt(value);
-                        if (format < PREVIOUS_FORMAT || format > GENERATED_FORMAT) {
+                        if (format < PREVIOUS_FORMAT || format > BINARY_FORMAT) {
                             throw new CdbException("refuse table of unknown format [file=" + source + ", format="
-                                    + value + ", supported=" + PREVIOUS_FORMAT + ".." + GENERATED_FORMAT + ']', -1);
+                                    + value + ", supported=" + PREVIOUS_FORMAT + ".." + BINARY_FORMAT + ']', -1);
                         }
                     }
                     case "name" -> name = value;
@@ -386,6 +387,7 @@ public final class TableFiles {
             case TIMESTAMP_NS -> TIMESTAMP_NS_FORMAT;
             case UUID -> UUID_FORMAT;
             case DOUBLE_ARRAY, LONG_ARRAY -> ARRAY_FORMAT;
+            case BINARY -> BINARY_FORMAT;
             case BOOLEAN, DOUBLE, JSON, LONG, SYMBOL, TIMESTAMP, VARCHAR -> PREVIOUS_FORMAT;
         };
     }
@@ -397,7 +399,7 @@ public final class TableFiles {
             case UUID -> Uuids.BYTES;
             case BOOLEAN -> 1;
             case SYMBOL -> Integer.BYTES;
-            case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> -1;
+            case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> -1;
         };
     }
 
@@ -408,7 +410,7 @@ public final class TableFiles {
 
     /** What a message calls the values of a variable-length {@code type}. */
     public static String valueName(final CdbType type) {
-        return type.isArray() ? "array" : "text";
+        return type.isArray() ? "array" : type == CdbType.BINARY ? "binary" : "text";
     }
 
     /** The fixed byte count in a native column's data file or, for variable-width data, its index file. */

@@ -385,7 +385,7 @@ final class SelectPlanner {
                 for (final Ast.Expr a : c.args()) {
                     // the third argument is the default of lag and lead: a bare NULL there has the type of the first
                     final Bound b = args.size() == 2
-                            ? Binder.typed(binder.bind(a), types.getFirst())
+                            ? Binder.arrayText(Binder.typed(binder.bind(a), types.getFirst()), types.getFirst())
                             : binder.bindValue(a);
                     args.add(b);
                     types.add(b.type());

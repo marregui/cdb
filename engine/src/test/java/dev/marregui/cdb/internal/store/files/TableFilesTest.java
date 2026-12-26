@@ -89,15 +89,32 @@ class TableFilesTest {
         assertThat(TableFiles.encodeMeta(TableFiles.decodeMeta(formatSix, "_meta"))).isEqualTo(formatSix);
     }
 
+    /// A BINARY column needs its own format number, with a generated column and an array beside it too, and leaves the
+    /// lines of the other columns as they were.
+    @Test
+    void binaryFormatKeepsTheOtherLines() {
+        final String path = Base64.getEncoder().encodeToString("$.a".getBytes(StandardCharsets.UTF_8));
+        final String formatSeven = "format=7\nname=t\npartitionBy=DAY\ntimestamp=0\nttl=0\ndedup=\n"
+                + "col=ts:TIMESTAMP\ncol=da:DOUBLE_ARRAY\ncol=doc:JSON\ncol=s:VARCHAR:generated=text,doc," + path
+                + '\n';
+        final String binary = "col=payload:BINARY";
+        assertCorrupt(formatSeven + binary + '\n', binary);
+        final String formatEight = formatSeven.replace("format=7", "format=8") + binary + '\n';
+        assertThat(TableFiles.encodeMeta(TableFiles.decodeMeta(formatEight, "_meta"))).isEqualTo(formatEight);
+        final String without = formatSeven.replace("format=7", "format=8");
+        assertThat(TableFiles.encodeMeta(TableFiles.decodeMeta(without, "_meta"))).as("without the column")
+                .isEqualTo(formatSeven);
+    }
+
     /// A format newer than this build is refused, naming the formats it reads.
     @Test
     void unknownFormatIsRefused() {
-        for (final int format : List.of(0, 8)) {
+        for (final int format : List.of(0, 9)) {
             assertThatThrownBy(() -> TableFiles.decodeMeta(FORMAT_ONE.replace("format=1", "format=" + format),
                     "_meta"))
                     .isInstanceOf(CdbException.class)
                     .hasMessage("refuse table of unknown format [file=_meta, format=" + format
-                            + ", supported=1..7]");
+                            + ", supported=1..8]");
         }
     }
 

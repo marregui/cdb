@@ -18,7 +18,7 @@ accumulators through `Aggregates.create`, and the planner asks `Aggregates.canno
 | merges the states two threads computed | which thread computes what, and in which order parts are merged: [exec.pool](exec-pool.md) and `AggTable` |
 | writes a group's result into a vector | sorting, filtering and cutting the result: `internal.exec` |
 | says how many bytes its state takes | counting them: `QueryMemory` in [vector](vector.md) |
-| hashes, compares and keeps values of any type but arrays as keys (`Values`) | the hash table over them: `AggKeys` |
+| hashes, compares and keeps values of any type but arrays and `BINARY` as keys (`Values`) | the hash table over them: `AggKeys` |
 
 > **Learn: state per group.** Count cars by colour as they pass. You do not write down every car. You keep one number
 > per colour and add one to it. That number is the *state*. For an average you need two, the sum and the count. cdb does
@@ -57,7 +57,8 @@ Some requests are refused:
 
 - `DISTINCT` in any aggregate but `count`,
 - a fraction outside 0 to 1, a precision outside 0 to 5, or one that is not a constant,
-- `min` and `max` of a BOOLEAN or an array, and distinct counts of arrays, which have no order or no key.
+- `min` and `max` of a BOOLEAN, an array or a BINARY, and distinct counts of the last two, which have no order or no
+  key.
 
 NULLs are left out of every sum, count, extreme and percentile. `first` and `last` take them as they come, and
 `json_array_agg` writes `null`. `count(*)` has no argument and counts rows. A group without any value gives NULL, or 0

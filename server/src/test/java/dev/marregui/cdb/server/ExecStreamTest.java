@@ -309,6 +309,11 @@ class ExecStreamTest {
         }
 
         @Override
+        public byte[] getBinary(final int row, final int column) {
+            return rows.getBinary(row, column);
+        }
+
+        @Override
         public String getText(final int row, final int column) {
             if (row == failAt && error) {
                 throw new AssertionError("fail row [row=" + row + ']');

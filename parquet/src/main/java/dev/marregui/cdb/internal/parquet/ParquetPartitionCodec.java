@@ -308,8 +308,8 @@ public final class ParquetPartitionCodec implements ParquetFormat {
             if (column.type() == CdbType.SYMBOL) {
                 builder.withDictionaryEncoding(column.name(), true);
             }
-            if (column.type().isVarchar() || column.type() == CdbType.SYMBOL) {
-                // Parquet can retain full text bounds from every page, even when their compressed pages are small.
+            if (column.type().isText() || column.type() == CdbType.BINARY) {
+                // Parquet can retain full bounds of these from every page, even when their compressed pages are small.
                 builder.withStatisticsEnabled(column.name(), false);
             }
         }
@@ -419,7 +419,7 @@ public final class ParquetPartitionCodec implements ParquetFormat {
                 case BOOLEAN -> PrimitiveTypeName.BOOLEAN;
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> PrimitiveTypeName.INT64;
                 case DOUBLE -> PrimitiveTypeName.DOUBLE;
-                case SYMBOL, VARCHAR, JSON -> PrimitiveTypeName.BINARY;
+                case SYMBOL, VARCHAR, JSON, BINARY -> PrimitiveTypeName.BINARY;
                 case UUID -> PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY;
                 case DOUBLE_ARRAY, LONG_ARRAY -> throw new IllegalStateException("an array is a list");
             };
@@ -432,7 +432,8 @@ public final class ParquetPartitionCodec implements ParquetFormat {
                 case SYMBOL, VARCHAR -> field.as(LogicalTypeAnnotation.stringType());
                 case JSON -> field.as(LogicalTypeAnnotation.jsonType());
                 case UUID -> field.length(Uuids.BYTES).as(LogicalTypeAnnotation.uuidType());
-                case BOOLEAN, LONG, DOUBLE, DOUBLE_ARRAY, LONG_ARRAY -> {
+                // bytes with no annotation are bytes
+                case BOOLEAN, LONG, DOUBLE, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> {
                 }
             }
             fields.add(field.named(column.name()));
@@ -578,6 +579,10 @@ public final class ParquetPartitionCodec implements ParquetFormat {
 
         @Override
         public byte[] arrayValue(final int column) {
+            if (column < columns.length && definitions.get(column).type() == CdbType.BINARY) {
+                final Binary value = binaryValue(column);
+                return value == null ? null : value.getBytes();
+            }
             return column < columns.length ? array(column).arrayBytes(0) : null;
         }
 
@@ -834,7 +839,7 @@ public final class ParquetPartitionCodec implements ParquetFormat {
                     }
                     yield Long.BYTES;
                 }
-                case SYMBOL, VARCHAR, JSON -> {
+                case SYMBOL, VARCHAR, JSON, BINARY -> {
                     final Binary binary = binary(c, row);
                     if (binary == null) {
                         column.writeNull(0, 0);
@@ -890,7 +895,7 @@ public final class ParquetPartitionCodec implements ParquetFormat {
                 case BOOLEAN -> booleans[0] == actual.booleanValue(c);
                 case DOUBLE -> Double.doubleToLongBits(doubles[0]) == Double.doubleToLongBits(actual.doubleValue(c));
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> longs[0] == actual.longValue(c);
-                case SYMBOL, VARCHAR, JSON -> {
+                case SYMBOL, VARCHAR, JSON, BINARY -> {
                     final Binary expected = binary(c, row);
                     final Binary archived = actual.binaryValue(c);
                     yield expected == null ? archived == null : archived != null && expected.equals(archived);
@@ -906,6 +911,9 @@ public final class ParquetPartitionCodec implements ParquetFormat {
 
         private Binary binary(final int c, final long row) {
             final Vector vector = values[c];
+            if (vector != null && vector.type == CdbType.BINARY) {
+                return vector.isNull(0) ? null : Binary.fromReusedByteArray(vector.arrayBytes(0));
+            }
             if (vector != null) {
                 return vector.isNull(0) ? null : Binary.fromReusedByteArray(vector.utf8(0), vector.utf8Start(0),
                         vector.utf8Length(0));
@@ -932,7 +940,8 @@ public final class ParquetPartitionCodec implements ParquetFormat {
                 case DOUBLE -> source.doubles(c, row, 1, doubles);
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> source.longs(c, row, 1, longs);
                 case UUID -> source.uuids(c, row, 1, uuidHalves);
-                case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> source.read(c, row, 1, values[c], 0);
+                case VARCHAR, JSON, BINARY, DOUBLE_ARRAY, LONG_ARRAY ->
+                        source.read(c, row, 1, values[c], 0);
                 case SYMBOL -> {
                 }
             }

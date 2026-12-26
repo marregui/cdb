@@ -388,7 +388,7 @@ class ParallelGroupByTest {
                             case BOOLEAN -> v.getBoolean(r);
                             case SYMBOL, VARCHAR, JSON -> v.textAt(r) == null ? null : v.textAt(r).toString();
                             case UUID -> UuidSamples.at(v, r);
-                            case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.at(v, r);
+                            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> ArraySamples.at(v, r);
                         });
                     }
                     out.add(row);

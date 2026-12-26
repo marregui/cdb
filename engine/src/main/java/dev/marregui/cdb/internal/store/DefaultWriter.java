@@ -386,6 +386,12 @@ final class DefaultWriter implements TableWriter {
     }
 
     @Override
+    public void putBinary(final int column, final byte[] value) {
+        check(column, CdbType.BINARY, CdbType.BINARY);
+        pending.setArray(column, pending.size, value);
+    }
+
+    @Override
     public void putDoubleArray(final int column, final double[] value) {
         check(column, CdbType.DOUBLE_ARRAY, CdbType.DOUBLE_ARRAY);
         pending.setDoubleArray(column, pending.size, value);
@@ -1386,10 +1392,10 @@ final class DefaultWriter implements TableWriter {
     }
 
     /**
-     * Refuses, before it is logged and answered, a commit the applier could refuse: rows over an {@code int}, or text
-     * or arrays over 2 GB in one partition. Conservative: the largest partition's committed rows and values, plus every
-     * queued commit's (text at 3 UTF-8 bytes a char, bounded by 1.5 times their heap estimate), plus this commit's, as
-     * if all fell in one partition.
+     * Refuses, before it is logged and answered, a commit the applier could refuse: rows over an {@code int}, or text,
+     * arrays or BINARY values over 2 GB in one partition. Conservative: the largest partition's committed rows and
+     * values, plus every queued commit's (text at 3 UTF-8 bytes a char, bounded by 1.5 times their heap estimate), plus
+     * this commit's, as if all fell in one partition.
      */
     private void checkApplicable() {
         // a close racing past this check is refused when the commit queues
@@ -1901,9 +1907,9 @@ final class DefaultWriter implements TableWriter {
 
     /**
      * The disk the values of {@code columns} of {@code rows} take once written: a fixed value its width in the column
-     * file; a VARCHAR, JSON or array value its bytes plus its 8-byte end offset; a SYMBOL its 4-byte key, plus its
-     * UTF-8 bytes and their 4-byte length, as a value new to the dictionary adds them there (an upper bound: a known
-     * value adds neither). {@code columns} null: every column.
+     * file; a VARCHAR, JSON, BINARY or array value its bytes plus its 8-byte end offset; a SYMBOL its 4-byte key, plus
+     * its UTF-8 bytes and their 4-byte length, as a value new to the dictionary adds them there (an upper bound: a
+     * known value adds neither). {@code columns} null: every column.
      */
     private static long diskBytes(final RowBlock rows, final int[] columns) {
         final int n = rows.size;
@@ -1951,7 +1957,7 @@ final class DefaultWriter implements TableWriter {
     }
 
     /** The heap the pending rows take, estimated: a fixed value's width in a file, 48 plus 2 a char a text, 48 plus its
-     * elements an array. */
+     * bytes an array or BINARY value. */
     private long heapBytes() {
         final int n = pending.size;
         long bytes = 0L;
@@ -1960,7 +1966,7 @@ final class DefaultWriter implements TableWriter {
             if (pending.isVariable(c)) {
                 for (int r = 0; r < n; r++) {
                     final int length = pending.valueLength(c, r);
-                    final long value = type.isArray() ? length : 2L * pending.textChars(c, r);
+                    final long value = type.isText() ? 2L * pending.textChars(c, r) : length;
                     bytes += Integer.BYTES + (length < 0 ? 0L : 48L + value);
                 }
             } else {
@@ -2240,7 +2246,7 @@ final class DefaultWriter implements TableWriter {
                     buffer.putInt(keys.key(r));
                 }
             }
-            case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> throw new IllegalArgumentException(
+            case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw new IllegalArgumentException(
                     "refuse variable-length value as fixed width [column=" + c + ']');
         }
         return buffer.flip();

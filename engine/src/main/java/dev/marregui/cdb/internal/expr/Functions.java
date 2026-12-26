@@ -103,7 +103,9 @@ public final class Functions {
                     && value instanceof final String unit && TimeFns.isUnit(unit, TimeFns.DATEADD_UNITS);
             // two arrays of different lengths
             case "+", "-", "*", "/" -> !call.type().isArray();
-            case "cast" -> !(call.type() == CdbType.TIMESTAMP_NS && args.getFirst().type() == CdbType.TIMESTAMP);
+            // an instant out of range, and bytes whose digits no text can hold
+            case "cast" -> !(call.type() == CdbType.TIMESTAMP_NS && args.getFirst().type() == CdbType.TIMESTAMP)
+                    && args.getFirst().type() != CdbType.BINARY;
             default -> {
                 final ScalarFunctions.Definition definition = ScalarFunctions.get(call.function());
                 yield definition == null ? CANNOT_FAIL.contains(call.function()) : definition.cannotFail();
@@ -281,7 +283,7 @@ public final class Functions {
                 final UUID uuid = (UUID) value;
                 v.setUuid(0, uuid.getMostSignificantBits(), uuid.getLeastSignificantBits());
             }
-            case DOUBLE_ARRAY, LONG_ARRAY -> throw Vector.arrayRefused("write the constant of", k.type(), -1);
+            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Vector.arrayRefused("write the constant of", k.type(), -1);
         }
         // a copy within one vector shares the text's bytes: a text constant is encoded once, not once per row
         for (int i = 1; i < Page.CAPACITY; i++) {

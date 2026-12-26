@@ -56,7 +56,7 @@ final class Rows {
             case BOOLEAN -> column.getBoolean(row);
             case SYMBOL, VARCHAR, JSON -> column.textAt(row);
             case UUID -> UuidSamples.at(column, row);
-            case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.at(column, row);
+            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> ArraySamples.at(column, row);
         };
     }
 

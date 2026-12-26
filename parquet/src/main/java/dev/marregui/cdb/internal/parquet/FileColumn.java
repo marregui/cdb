@@ -112,6 +112,7 @@ record FileColumn(String name, CdbType type, Form form, int scale) {
                 }
                 out.setText(i, utf8, 0, utf8.length);
             }
+            case BINARY -> out.setBinary(i, reader.getBinary().getBytesUnsafe());
             case LIST -> throw new IllegalStateException("a list is not one value");
         }
     }
@@ -148,7 +149,10 @@ record FileColumn(String name, CdbType type, Form form, int scale) {
         if (logical instanceof LogicalTypeAnnotation.JsonLogicalTypeAnnotation) {
             return new FileColumn(name, CdbType.JSON, Form.JSON, 0);
         }
-        return logical == null || logical instanceof LogicalTypeAnnotation.StringLogicalTypeAnnotation
+        if (logical == null) {
+            return new FileColumn(name, CdbType.BINARY, Form.BINARY, 0);
+        }
+        return logical instanceof LogicalTypeAnnotation.StringLogicalTypeAnnotation
                 || logical instanceof LogicalTypeAnnotation.EnumLogicalTypeAnnotation
                 ? new FileColumn(name, CdbType.VARCHAR, Form.TEXT, 0) : null;
     }
@@ -248,7 +252,7 @@ record FileColumn(String name, CdbType type, Form form, int scale) {
                 uuid((Binary) value, out, i);
             }
             // their files order values in ways cdb's do not, or are not worth a filter
-            case BOOLEAN, UNSIGNED_INT, DECIMAL_INT, DECIMAL_LONG, DECIMAL_BYTES, LIST -> {
+            case BOOLEAN, UNSIGNED_INT, DECIMAL_INT, DECIMAL_LONG, DECIMAL_BYTES, BINARY, LIST -> {
                 return false;
             }
         }
@@ -258,6 +262,6 @@ record FileColumn(String name, CdbType type, Form form, int scale) {
     /** How a stored value is read. */
     enum Form {
         BOOLEAN, INT, UNSIGNED_INT, DATE, LONG, MILLIS, FLOAT, DOUBLE, DECIMAL_INT, DECIMAL_LONG, DECIMAL_BYTES, TEXT,
-        JSON, UUID, LIST
+        JSON, BINARY, UUID, LIST
     }
 }

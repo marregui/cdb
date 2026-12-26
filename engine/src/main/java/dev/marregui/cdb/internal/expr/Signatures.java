@@ -5,6 +5,7 @@ import java.util.Set;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.vector.Vector;
 
 /**
  * The result types of scalar functions, operators and aggregates. For example, {@code count} and {@code sum} of
@@ -64,7 +65,7 @@ public final class Signatures {
             case "approx_percentile" -> approxPercentile(function, args);
             case "percentile_disc" -> percentileDisc(function, args);
             case "percentile_cont" -> percentileCont(function, args);
-            case "json_array_agg" -> unary(function, args, CdbType.JSON);
+            case "json_array_agg" -> jsonArrayAgg(function, args);
             case "json_object_agg" -> jsonObjectAgg(function, args);
             case "->>" -> json(function, args, CdbType.VARCHAR);
             case "->" -> json(function, args, CdbType.JSON);
@@ -109,9 +110,12 @@ public final class Signatures {
     /**
      * Whether a cast written in a statement may turn {@code from} into {@code to}: a UUID and the texts convert into
      * each other, a UUID and any other type do not; an array converts to and from the other array type and the texts,
-     * JSON among them, and nothing else.
+     * JSON among them, and nothing else; BINARY to and from a text that is not JSON.
      */
     public static boolean castable(final CdbType from, final CdbType to) {
+        if (from == CdbType.BINARY || to == CdbType.BINARY) {
+            return from == to || isSqlText(from) || isSqlText(to);
+        }
         if (from.isArray() || to.isArray()) {
             return (from.isArray() || from.isText()) && (to.isArray() || to.isText());
         }
@@ -268,7 +272,7 @@ public final class Signatures {
         for (final CdbType other : args) {
             if (timestamp ? !timestampOperand(other)
                     : uuid ? other != CdbType.UUID && !isSqlText(other)
-                    : !comparable(first, other) && !(equality && first.isArray() && other.isArray())) {
+                    : !comparable(first, other) && !(equality && equatable(first, other))) {
                 throw mismatch(function, args);
             }
         }
@@ -309,16 +313,16 @@ public final class Signatures {
     private static CdbType minMax(final String function, final List<CdbType> args) {
         expect(function, args, 1);
         final CdbType t = args.getFirst();
-        if (t == CdbType.BOOLEAN || t.isArray()) {
+        if (t == CdbType.BOOLEAN || !Vector.isKeyType(t)) {
             throw mismatch(function, args);
         }
         return t.isText() ? CdbType.VARCHAR : t;
     }
 
-    /** A window function that keeps one value of its argument for a frame, which it does not do for an array. */
+    /** A window function that keeps one value of its argument for a frame, but no array and no BINARY value. */
     private static CdbType kept(final String function, final List<CdbType> args) {
         final CdbType type = unary(function, args, null);
-        if (type.isArray()) {
+        if (!Vector.isKeyType(type)) {
             throw mismatch(function, args);
         }
         return type;
@@ -357,10 +361,18 @@ public final class Signatures {
         return out;
     }
 
-    /** A member's name, a text as {@code json_object} takes it, and its value. */
+    /** Any value JSON has a form for, which BINARY has none of: {@code encode} chooses one. */
+    private static CdbType jsonArrayAgg(final String function, final List<CdbType> args) {
+        if (unary(function, args, null) == CdbType.BINARY) {
+            throw mismatch(function, args);
+        }
+        return CdbType.JSON;
+    }
+
+    /** A member's name, a text as {@code json_object} takes it, and its value, as {@link #jsonArrayAgg} takes it. */
     private static CdbType jsonObjectAgg(final String function, final List<CdbType> args) {
         expect(function, args, 2);
-        if (!args.getFirst().isText() || args.getFirst() == CdbType.JSON) {
+        if (!args.getFirst().isText() || args.getFirst() == CdbType.JSON || args.getLast() == CdbType.BINARY) {
             throw mismatch(function, args);
         }
         return CdbType.JSON;
@@ -375,8 +387,8 @@ public final class Signatures {
         if (args.size() == 3) {
             final CdbType fallback = args.getLast();
             if (value.isTimestamp() && fallback == CdbType.JSON || fallback.isTimestamp() && value == CdbType.JSON
-                    || value != fallback && (value == CdbType.UUID || value.isArray() || fallback == CdbType.UUID
-                    || fallback.isArray())) {
+                    || value != fallback && (value == CdbType.UUID || !Vector.isKeyType(value)
+                    || fallback == CdbType.UUID || !Vector.isKeyType(fallback))) {
                 throw mismatch(function, args);
             }
         }
@@ -395,11 +407,16 @@ public final class Signatures {
     }
 
     /**
-     * Without a timestamp, equal types, two numbers or two texts share a comparison domain; arrays, which have no
-     * order, share none.
+     * Without a timestamp, equal types, two numbers or two texts share a comparison domain; arrays and BINARY, which
+     * have no order, share none.
      */
     private static boolean comparable(final CdbType a, final CdbType b) {
-        return a == b && !a.isArray() || isNumeric(a) && isNumeric(b) || a.isText() && b.isText();
+        return a == b && Vector.isKeyType(a) || isNumeric(a) && isNumeric(b) || a.isText() && b.isText();
+    }
+
+    /** Values without an order that are equal or not: two arrays, or two BINARY values. */
+    private static boolean equatable(final CdbType a, final CdbType b) {
+        return a.isArray() && b.isArray() || a == CdbType.BINARY && b == CdbType.BINARY;
     }
 
     private static boolean timestampOperand(final CdbType type) {

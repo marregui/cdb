@@ -7,11 +7,11 @@ import java.util.Arrays;
 /**
  * The variable-length values of one {@link Vector}: bytes appended to one growable array, each value a start and a
  * length into it (NULL a length of -1). What the bytes mean is the subclass's: text in {@link TextColumn}, array
- * elements in {@link ArrayColumn}. A rewritten value leaves its old bytes behind, let go when the array is full and the
- * live values are copied out. A copy within the column shares its source's bytes, and values next to each other that
- * share stay so through that copy and through one to another column.
+ * elements in {@link ArrayColumn}, nothing in {@link BinaryColumn}. A rewritten value leaves its old bytes behind, let
+ * go when the array is full and the live values are copied out. A copy within the column shares its source's bytes, and
+ * values next to each other that share stay so through that copy and through one to another column.
  */
-abstract sealed class VariableColumn permits ArrayColumn, TextColumn {
+abstract sealed class VariableColumn permits ArrayColumn, BinaryColumn, TextColumn {
 
     static final int NULL_LENGTH = -1;
     // a page is allocated for its full capacity and often holds a few rows: the per-value arrays start small and grow
@@ -122,6 +122,26 @@ abstract sealed class VariableColumn permits ArrayColumn, TextColumn {
      */
     static int copyBytes(final VariableColumn source, final int before, final int i) {
         return before >= 0 && source.repeated == 0L && source.shares(before, i) ? 0 : Math.max(0, source.lengths[i]);
+    }
+
+    /**
+     * What {@link #copy} of {@code n} values of {@code source}, another column that holds each value as its bytes, adds
+     * to {@link #writtenBytes}, when value {@code last} of {@code source} was copied just before them; {@code last} is
+     * negative when none was.
+     */
+    static long copyBytes(final VariableColumn source, final int last, final int from, final int n) {
+        long total = 0L;
+        int before = last;
+        for (int i = from, end = Math.min(from + n, source.lengths.length); i < end; i++) {
+            total += copyBytes(source, before, i);
+            before = i;
+        }
+        return total;
+    }
+
+    /** The bytes of value {@code i}, held as bytes, as a new array; null when NULL. */
+    final byte[] bytesAt(final int i) {
+        return isNull(i) ? null : Arrays.copyOfRange(bytes, starts[i], starts[i] + lengths[i]);
     }
 
     /** Room in the per-value arrays for index {@code i}, which is below the capacity; new slots are NULL. */

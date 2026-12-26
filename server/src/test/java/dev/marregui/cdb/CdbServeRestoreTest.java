@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -252,6 +253,7 @@ class CdbServeRestoreTest {
                     case SYMBOL, VARCHAR, JSON -> result.getText(row, column);
                     case UUID -> String.valueOf(result.getUuid(row, column));
                     case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.at(result, row, column);
+                    case BINARY -> HexFormat.of().formatHex(result.getBinary(row, column));
                 });
             }
         }

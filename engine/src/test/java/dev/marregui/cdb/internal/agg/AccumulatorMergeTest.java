@@ -367,7 +367,7 @@ class AccumulatorMergeTest {
             case BOOLEAN -> v.getBoolean(row);
             case SYMBOL, VARCHAR, JSON -> String.valueOf(v.textAt(row));
             case UUID -> Uuids.text(v.uuidHigh(row), v.uuidLow(row));
-            case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.at(v, row);
+            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> ArraySamples.at(v, row);
         };
     }
 
@@ -429,7 +429,7 @@ class AccumulatorMergeTest {
             case BOOLEAN -> v.setBoolean(i, random.nextBoolean());
             case SYMBOL, VARCHAR, JSON -> v.setText(i, pick < 10 ? null : "s" + random.nextInt(12));
             case UUID -> UuidSamples.set(v, i, UuidSamples.next(random));
-            case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.set(v, i, ArraySamples.next(random, v.type));
+            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> ArraySamples.set(v, i, ArraySamples.next(random, v.type));
         }
     }
 

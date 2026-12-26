@@ -19,17 +19,18 @@ class PgTypesInformationSchemaTest {
 
     /// PostgreSQL's `information_schema` name of each OID the wire can send (PostgreSQL's `pg_type` and
     /// `format_type`); an array's is `ARRAY`, whatever its elements.
-    private static final Map<Integer, String> POSTGRES_NAMES = Map.of(
-            PgTypes.BOOL, "boolean",
-            PgTypes.INT8, "bigint",
-            PgTypes.FLOAT8, "double precision",
-            PgTypes.TIMESTAMP, "timestamp without time zone",
-            PgTypes.VARCHAR, "character varying",
-            PgTypes.TEXT, "text",
-            PgTypes.JSON, "json",
-            PgTypes.UUID_OID, "uuid",
-            PgTypes.INT8_ARRAY, "ARRAY",
-            PgTypes.FLOAT8_ARRAY, "ARRAY");
+    private static final Map<Integer, String> POSTGRES_NAMES = Map.ofEntries(
+            Map.entry(PgTypes.BOOL, "boolean"),
+            Map.entry(PgTypes.INT8, "bigint"),
+            Map.entry(PgTypes.FLOAT8, "double precision"),
+            Map.entry(PgTypes.TIMESTAMP, "timestamp without time zone"),
+            Map.entry(PgTypes.VARCHAR, "character varying"),
+            Map.entry(PgTypes.TEXT, "text"),
+            Map.entry(PgTypes.JSON, "json"),
+            Map.entry(PgTypes.UUID_OID, "uuid"),
+            Map.entry(PgTypes.BYTEA, "bytea"),
+            Map.entry(PgTypes.INT8_ARRAY, "ARRAY"),
+            Map.entry(PgTypes.FLOAT8_ARRAY, "ARRAY"));
 
     @TempDir
     private Path root;

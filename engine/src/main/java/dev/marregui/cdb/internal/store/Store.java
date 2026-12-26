@@ -919,6 +919,19 @@ public final class Store implements AutoCloseable {
         }
     }
 
+    /**
+     * Adds a text field that came over a wire without a form for bytes to {@code appender}'s row: a BINARY column
+     * takes the bytes its base64 says, padded (RFC 4648, section 4), and refuses any other text; any other column
+     * takes it as {@link CdbAppender#stringColumn} does. An appender other than the store's gets the text.
+     */
+    public static void ingestText(final CdbAppender appender, final String column, final String text) {
+        if (appender instanceof final IlpAppender ilp) {
+            ilp.wireTextColumn(column, text);
+        } else {
+            appender.stringColumn(column, text);
+        }
+    }
+
     /** A line-protocol appender over this store (tables and columns created on first write). */
     public CdbAppender appender() {
         checkOpen();
@@ -1943,6 +1956,7 @@ public final class Store implements AutoCloseable {
                     case UUID -> writer.putUuid(c, rows.uuidHigh(c, r), rows.uuidLow(c, r));
                     case DOUBLE_ARRAY -> writer.putDoubleArray(c, rows.doubleArrayAt(c, r));
                     case LONG_ARRAY -> writer.putLongArray(c, rows.longArrayAt(c, r));
+                    case BINARY -> writer.putBinary(c, rows.binaryAt(c, r));
                 }
             }
             writer.endRow();

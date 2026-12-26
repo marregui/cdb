@@ -34,7 +34,7 @@ final class SqlRows {
                                 Instant.EPOCH.plus(result.getLong(row, column), ChronoUnit.NANOS).toString();
                         case SYMBOL, VARCHAR, JSON -> result.getText(row, column);
                         case UUID -> result.getUuid(row, column).toString();
-                        case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.at(result, row, column);
+                        case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> ArraySamples.at(result, row, column);
                     });
                 }
             }

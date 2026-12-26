@@ -259,7 +259,7 @@ public final class PartitionRewrite {
                     case DOUBLE -> keyDoubles[kk] = new double[CHUNK_ROWS];
                     case BOOLEAN -> keyBooleans[kk] = new boolean[CHUNK_ROWS];
                     case SYMBOL, VARCHAR, JSON -> keyTexts[kk] = new String[CHUNK_ROWS];
-                    case DOUBLE_ARRAY, LONG_ARRAY -> throw Dedup.arrayKey(keys[kk]);
+                    case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Dedup.arrayKey(keys[kk]);
                 }
             }
         }
@@ -271,7 +271,7 @@ public final class PartitionRewrite {
                 case DOUBLE -> old.doubles(c, at, n, keyDoubles[kk]);
                 case BOOLEAN -> old.booleans(c, at, n, keyBooleans[kk]);
                 case SYMBOL, VARCHAR, JSON -> old.texts(c, at, n, keyTexts[kk]);
-                case DOUBLE_ARRAY, LONG_ARRAY -> throw Dedup.arrayKey(c);
+                case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Dedup.arrayKey(c);
             }
         }
     }
@@ -285,7 +285,7 @@ public final class PartitionRewrite {
                 case DOUBLE -> Double.doubleToLongBits(rows.getDouble(c, r));
                 case BOOLEAN -> rows.getBoolean(c, r) ? 1L : 0L;
                 case SYMBOL, VARCHAR, JSON -> Objects.hashCode(rows.textAt(c, r));
-                case DOUBLE_ARRAY, LONG_ARRAY -> throw Dedup.arrayKey(c);
+                case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Dedup.arrayKey(c);
             };
             h = h * 0x9E3779B97F4A7C15L + v;
         }
@@ -301,7 +301,7 @@ public final class PartitionRewrite {
                 case DOUBLE -> Double.doubleToLongBits(keyDoubles[kk][x]);
                 case BOOLEAN -> keyBooleans[kk][x] ? 1L : 0L;
                 case SYMBOL, VARCHAR, JSON -> Objects.hashCode(keyTexts[kk][x]);
-                case DOUBLE_ARRAY, LONG_ARRAY -> throw Dedup.arrayKey(keys[kk]);
+                case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Dedup.arrayKey(keys[kk]);
             };
             h = h * 0x9E3779B97F4A7C15L + v;
         }
@@ -319,7 +319,7 @@ public final class PartitionRewrite {
                         == Double.doubleToLongBits(rows.getDouble(c, r));
                 case BOOLEAN -> keyBooleans[kk][x] == rows.getBoolean(c, r);
                 case SYMBOL, VARCHAR, JSON -> Objects.equals(keyTexts[kk][x], rows.textAt(c, r));
-                case DOUBLE_ARRAY, LONG_ARRAY -> throw Dedup.arrayKey(c);
+                case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Dedup.arrayKey(c);
             };
             if (!same) {
                 return false;
@@ -405,7 +405,7 @@ public final class PartitionRewrite {
                 case DOUBLE -> data.putLong(Double.doubleToRawLongBits(rows.getDouble(c, r)));
                 case BOOLEAN -> data.putByte(rows.getBoolean(c, r) ? (byte) 1 : (byte) 0);
                 case SYMBOL -> data.putInt(symbolKeys.key(r));
-                case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> throw new IllegalArgumentException(
+                case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw new IllegalArgumentException(
                         "refuse variable-length value as fixed width [column=" + c + ']');
             }
         }
@@ -423,7 +423,7 @@ public final class PartitionRewrite {
                 case DOUBLE -> data.putLong(Double.doubleToRawLongBits(Double.NaN));
                 case BOOLEAN -> data.putByte((byte) 0);
                 case SYMBOL -> data.putInt(-1);
-                case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY -> throw new IllegalArgumentException(
+                case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw new IllegalArgumentException(
                         "refuse variable-length value as fixed width [type=" + type + ']');
             }
         }

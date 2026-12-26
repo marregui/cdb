@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -59,6 +60,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class ReadParquetTest {
 
     private static final long DAY_MICROS = 86_400_000_000L;
+    /// The column `raw` of [#EVERY_TYPE].
+    private static final int RAW = 6;
     private static final long START_MICROS = 1_780_272_000_000_000L;
     private static final int NULL_EVERY = 7;
     private static final String EVERY_TYPE = """
@@ -91,7 +94,8 @@ class ReadParquetTest {
             }
             """;
 
-    /// Every type, in every codec and both page versions, comes back value by value, an absent value as NULL.
+    /// Every type, in every codec and both page versions, comes back value by value, an absent value as NULL; a binary
+    /// column without an annotation is BINARY and keeps its bytes.
     @ParameterizedTest
     @CsvSource({
             "UNCOMPRESSED,PARQUET_1_0", "GZIP,PARQUET_1_0", "SNAPPY,PARQUET_1_0", "ZSTD,PARQUET_1_0",
@@ -106,11 +110,12 @@ class ReadParquetTest {
         assertThat(result.rowCount()).isEqualTo(rows);
         assertThat(Stream.iterate(0, c -> c + 1).limit(result.columnCount()).map(result::type)).containsExactly(
                 CdbType.BOOLEAN, CdbType.LONG, CdbType.LONG, CdbType.DOUBLE, CdbType.DOUBLE, CdbType.VARCHAR,
-                CdbType.VARCHAR, CdbType.JSON, CdbType.TIMESTAMP, CdbType.TIMESTAMP, CdbType.TIMESTAMP_NS,
+                CdbType.BINARY, CdbType.JSON, CdbType.TIMESTAMP, CdbType.TIMESTAMP, CdbType.TIMESTAMP_NS,
                 CdbType.TIMESTAMP, CdbType.DOUBLE, CdbType.DOUBLE, CdbType.DOUBLE, CdbType.DOUBLE, CdbType.LONG);
         final List<String> found = FileFixture.rows(result);
         for (int i = 0; i < rows; i++) {
             assertThat(found.get(i)).as("row %d", i).isEqualTo(expected(i));
+            assertThat(result.getBinary(i, RAW)).as("row %d", i).isEqualTo(i % NULL_EVERY == 0 ? null : raw(i));
         }
     }
     /// A column of a shape cdb has no type for is left out of a statement that does not name it; naming it, or taking
@@ -669,7 +674,8 @@ class ReadParquetTest {
         }
         final long sign = i % 2 == 0 ? 1L : -1L;
         return (i % 3 == 0) + "|" + sign * i + '|' + sign * i * 10_000_000_000L + '|' + (double) (i * 0.1f) + '|'
-                + i / 3.0 + "|text " + i + "|raw\u00e9" + i + "|{\"i\": " + i + "}|" + i * 1_000L + '|'
+                + i / 3.0 + "|text " + i + "|\\x" + HexFormat.of().formatHex(raw(i)) + "|{\"i\": " + i + "}|"
+                + i * 1_000L + '|'
                 + (START_MICROS + i) + '|' + (START_MICROS * 1_000L + i) + '|'
                 + LocalDate.of(2026, 1, 1).plusDays(i).toEpochDay() * DAY_MICROS + '|'
                 + new BigDecimal(BigInteger.valueOf(sign * i), 2).doubleValue() + '|'
@@ -694,7 +700,7 @@ class ReadParquetTest {
                 .append("f", i * 0.1f)
                 .append("d", i / 3.0)
                 .append("s", "text " + i)
-                .append("raw", Binary.fromConstantByteArray(("raw\u00e9" + i).getBytes(StandardCharsets.UTF_8)))
+                .append("raw", Binary.fromConstantByteArray(raw(i)))
                 .append("j", "{\"i\": " + i + "}")
                 .append("ms", (long) i)
                 .append("us", START_MICROS + i)
@@ -729,6 +735,10 @@ class ReadParquetTest {
         try (Stream<Path> found = Files.walk(folder)) {
             return found.filter(path -> path.toString().endsWith(".parquet")).sorted().toList();
         }
+    }
+
+    private static byte[] raw(final int i) {
+        return ("raw\u00e9" + i).getBytes(StandardCharsets.UTF_8);
     }
 
     private static void spoilAllButTheLastRowGroup(final Path file) throws IOException {

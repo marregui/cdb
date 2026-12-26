@@ -346,8 +346,8 @@ class GeneratedColumnTest {
                     case LONG, TIMESTAMP, TIMESTAMP_NS -> Long.toString(result.getLong(row, column));
                     case DOUBLE -> Double.toString(result.getDouble(row, column));
                     case SYMBOL, VARCHAR, JSON -> result.getText(row, column);
-                    case DOUBLE_ARRAY, LONG_ARRAY ->
-                            throw new IllegalArgumentException("no column of arrays is generated");
+                    case DOUBLE_ARRAY, LONG_ARRAY, BINARY ->
+                            throw new IllegalArgumentException("no column of arrays or of BINARY is generated");
                     case UUID -> result.getUuid(row, column).toString();
                 });
             }

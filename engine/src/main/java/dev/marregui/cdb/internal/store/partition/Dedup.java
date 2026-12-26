@@ -171,7 +171,7 @@ public final class Dedup {
                 case DOUBLE -> Double.doubleToLongBits(block.getDouble(c, row));
                 case BOOLEAN -> block.getBoolean(c, row) ? 1L : 0L;
                 case SYMBOL, VARCHAR, JSON -> block.textHash(c, row);
-                case DOUBLE_ARRAY, LONG_ARRAY -> throw arrayKey(c);
+                case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw arrayKey(c);
             };
             h = h * 0x9E3779B97F4A7C15L + v;
         }
@@ -189,7 +189,7 @@ public final class Dedup {
                         == Double.doubleToLongBits(block.getDouble(c, b));
                 case BOOLEAN -> block.getBoolean(c, a) == block.getBoolean(c, b);
                 case SYMBOL, VARCHAR, JSON -> block.textEquals(c, a, b);
-                case DOUBLE_ARRAY, LONG_ARRAY -> throw arrayKey(c);
+                case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw arrayKey(c);
             };
             if (!same) {
                 return false;

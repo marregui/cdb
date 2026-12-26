@@ -72,6 +72,8 @@ timestamp member and the unit of a numeric one.
   nested object becomes its text, and `null` leaves the value out.
 - An array becomes its text too, handed over as `jsonArrayColumn`, since only the table knows whether that column holds
   `DOUBLE[]`, `LONG[]` or JSON. `Store.ingestJsonArray` decides at the commit.
+- A text of either door goes to the table through `Store.ingestText` at the commit, for the same reason: a `BINARY`
+  column reads it as base64, any other column takes it as it is.
 - A line that is not valid UTF-8 or not a JSON object, and a member that appears twice, are refused.
 - With a document column, the whole line goes into that `JSON` column, and only the timestamp is read out of it.
 

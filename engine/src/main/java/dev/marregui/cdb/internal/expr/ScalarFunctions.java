@@ -11,6 +11,7 @@ import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.sql.Parser;
 
+import static dev.marregui.cdb.CdbType.BINARY;
 import static dev.marregui.cdb.CdbType.BOOLEAN;
 import static dev.marregui.cdb.CdbType.DOUBLE;
 import static dev.marregui.cdb.CdbType.DOUBLE_ARRAY;
@@ -26,16 +27,20 @@ import static java.util.Map.entry;
 /** Built-in scalar calls, with the type rules the binder uses and the factories the executor uses. */
 public final class ScalarFunctions {
 
-    private static final Definition CONCAT = new Definition(1, Integer.MAX_VALUE, (_, _) -> VARCHAR,
-            (call, now) -> TextFns.concat(call.args(), call.type(), now), true, true);
+    private static final Definition CONCAT = new Definition(1, Integer.MAX_VALUE, ScalarFunctions::concat,
+            (call, now) -> call.type() == BINARY ? BinaryFns.concat(call.args(), now)
+                    : TextFns.concat(call.args(), call.type(), now), true, true);
     private static final Definition CEIL = new Definition(1, 1, ScalarFunctions::toDouble,
             (call, now) -> Arithmetic.floorOrCeil(call.args().getFirst(), true, call.type(), now), true, true);
-    private static final Argument ANY = _ -> true;
     private static final Argument ARRAY = CdbType::isArray;
+    private static final Argument BYTES = type -> type == BINARY;
     private static final Argument DOCUMENT = type -> type == JSON;
     private static final Argument INTEGER = type -> type == LONG;
+    // what has a JSON form
+    private static final Argument JSON_VALUE = type -> type != BINARY;
     private static final Argument NUMBER = Signatures::isNumeric;
     private static final Argument TEXT = CdbType::isText;
+    private static final Argument TEXT_OR_BYTES = type -> type.isText() || type == BINARY;
     private static final Argument TIME = CdbType::isTimestamp;
     private static final Map<String, Definition> DEFINITIONS = Map.ofEntries(
             entry("abs", new Definition(1, 1, ScalarFunctions::numeric,
@@ -59,7 +64,16 @@ public final class ScalarFunctions {
             entry("split_part", fixedRowLocal(VARCHAR,
                     (call, now) -> TextFns.splitPart(call.args(), call.type(), now), false, TEXT, TEXT, INTEGER)),
             entry("length", fixedRowLocal(LONG,
-                    (call, now) -> TextFns.length(call.args().getFirst(), call.type(), now), true, TEXT)),
+                    (call, now) -> TextFns.length(call.args().getFirst(), call.type(), now), true, TEXT_OR_BYTES)),
+            // the four fail for an encoding they do not know
+            entry("encode", fixedRowLocal(VARCHAR,
+                    (call, now) -> BinaryFns.encode(call.args(), call.type(), now), false, BYTES, TEXT)),
+            entry("decode", fixedRowLocal(BINARY,
+                    (call, now) -> BinaryFns.decode(call.args(), now), false, TEXT, TEXT)),
+            entry("convert_from", fixedRowLocal(VARCHAR,
+                    (call, now) -> BinaryFns.convertFrom(call.args(), call.type(), now), false, BYTES, TEXT)),
+            entry("convert_to", fixedRowLocal(BINARY,
+                    (call, now) -> BinaryFns.convertTo(call.args(), now), false, TEXT, TEXT)),
             entry("upper", fixedRowLocal(VARCHAR,
                     (call, now) -> TextFns.changeCase(call.args().getFirst(), true, call.type(), now), true, TEXT)),
             entry("lower", fixedRowLocal(VARCHAR,
@@ -70,7 +84,7 @@ public final class ScalarFunctions {
             entry("json_extract_json", fixedRowLocal(JSON, ScalarFunctions::extract, false, TEXT, TEXT)),
             entry("json_type", fixedRowLocal(VARCHAR, ScalarFunctions::inspect, true, TEXT)),
             entry("json_array_length", fixedRowLocal(LONG, ScalarFunctions::inspect, true, TEXT)),
-            entry("json_array", new Definition(0, Integer.MAX_VALUE, (_, _) -> JSON,
+            entry("json_array", new Definition(0, Integer.MAX_VALUE, ScalarFunctions::jsonArray,
                     (call, now) -> JsonFns.construct(call.args(), false, false, now), true, false)),
             entry("json_object", new Definition(0, Integer.MAX_VALUE, ScalarFunctions::jsonObject,
                     (call, now) -> JsonFns.construct(call.args(), true, false, now), true, false)),
@@ -87,9 +101,9 @@ public final class ScalarFunctions {
                     (call, now) -> JsonFns.schemaErrors(call.args(), now), false, TEXT, TEXT)),
             // What the binder wraps a SQL value in where it meets JSON.
             entry("json_scalar", fixedRowLocal(JSON,
-                    (call, now) -> JsonFns.scalar(call.args().getFirst(), now), false, ANY)),
+                    (call, now) -> JsonFns.scalar(call.args().getFirst(), now), false, JSON_VALUE)),
             entry("json_set", fixedRowLocal(JSON,
-                    (call, now) -> JsonFns.edit(call.args(), call.function(), now), false, TEXT, TEXT, ANY)),
+                    (call, now) -> JsonFns.edit(call.args(), call.function(), now), false, TEXT, TEXT, JSON_VALUE)),
             entry("json_project", new Definition(2, 3, ScalarFunctions::jsonProject,
                     (call, now) -> JsonFns.project(call.args(), now), true, false)),
             // SQL requires zero arguments. The vector factory reads the statement time independently of its arguments.
@@ -208,6 +222,17 @@ public final class ScalarFunctions {
         return args.getFirst();
     }
 
+    /** BINARY values join as bytes, and with nothing else: their text form joined to a text is no text form. */
+    private static CdbType concat(final String name, final List<CdbType> args) {
+        if (!args.contains(BINARY)) {
+            return VARCHAR;
+        }
+        if (args.stream().anyMatch(type -> type != BINARY)) {
+            throw Signatures.mismatch(name, args);
+        }
+        return BINARY;
+    }
+
     private static CdbType dotProduct(final String name, final List<CdbType> args) {
         if (!args.getFirst().isArray() || !args.getLast().isArray()) {
             throw Signatures.mismatch(name, args);
@@ -250,8 +275,15 @@ public final class ScalarFunctions {
         return JsonFns.inspect(call.args().getFirst(), call.type(), nowMicros);
     }
 
+    private static CdbType jsonArray(final String name, final List<CdbType> args) {
+        if (args.contains(BINARY)) {
+            throw Signatures.mismatch(name, args);
+        }
+        return JSON;
+    }
+
     private static CdbType jsonObject(final String name, final List<CdbType> args) {
-        if ((args.size() & 1) != 0) {
+        if ((args.size() & 1) != 0 || args.contains(BINARY)) {
             throw Signatures.mismatch(name, args);
         }
         for (int i = 0; i < args.size(); i += 2) {

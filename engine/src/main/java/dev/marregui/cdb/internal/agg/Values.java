@@ -25,8 +25,9 @@ public final class Values {
     private static final int MAX_CAPACITY = Integer.MAX_VALUE - 8;
 
     private final CdbType type;
-    // the heap of the arrays in doubleArrays or longArrays
+    // the heap of the arrays in binaryValues, doubleArrays or longArrays
     private long arrayBytes;
+    private byte[][] binaryValues;
     private boolean[] booleanValues;
     private int capacity;
     private double[][] doubleArrays;
@@ -56,7 +57,7 @@ public final class Values {
             case BOOLEAN -> Boolean.compare(v.getBoolean(a), v.getBoolean(b));
             case SYMBOL, VARCHAR, JSON -> compareTexts(v, a, b);
             case UUID -> compareUuids(v, a, b);
-            case DOUBLE_ARRAY, LONG_ARRAY -> throw Vector.arrayRefused("order by", v.type, -1);
+            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Vector.arrayRefused("order by", v.type, -1);
         };
     }
 
@@ -115,7 +116,7 @@ public final class Values {
             case BOOLEAN -> v.getBoolean(a) == v.getBoolean(b);
             case SYMBOL, VARCHAR, JSON -> sameText(v, a, v, b);
             case UUID -> v.uuidHigh(a) == v.uuidHigh(b) && v.uuidLow(a) == v.uuidLow(b);
-            case DOUBLE_ARRAY, LONG_ARRAY -> throw Vector.arrayRefused("group by", v.type, -1);
+            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Vector.arrayRefused("group by", v.type, -1);
         };
     }
 
@@ -164,7 +165,7 @@ public final class Values {
             case BOOLEAN -> Boolean.hashCode(v.getBoolean(row));
             case SYMBOL, VARCHAR, JSON -> v.isNull(row) ? 0 : v.textHash(row);
             case UUID -> Uuids.hash(v.uuidHigh(row), v.uuidLow(row));
-            case DOUBLE_ARRAY, LONG_ARRAY -> throw Vector.arrayRefused("group by", v.type, -1);
+            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Vector.arrayRefused("group by", v.type, -1);
         };
     }
 
@@ -175,7 +176,7 @@ public final class Values {
             case UUID -> (long) Uuids.BYTES * capacity;
             case BOOLEAN -> capacity;
             case SYMBOL, VARCHAR, JSON -> textBytes + (long) REFERENCE_BYTES * capacity;
-            case DOUBLE_ARRAY, LONG_ARRAY -> arrayBytes + (long) REFERENCE_BYTES * capacity;
+            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> arrayBytes + (long) REFERENCE_BYTES * capacity;
         };
     }
 
@@ -194,7 +195,7 @@ public final class Values {
             case BOOLEAN -> booleanValues[index] == source.getBoolean(row);
             case SYMBOL, VARCHAR, JSON -> sameText(textValues[index], source, row);
             case UUID -> longValues[index] == source.uuidHigh(row) && lowValues[index] == source.uuidLow(row);
-            case DOUBLE_ARRAY, LONG_ARRAY -> throw Vector.arrayRefused("keep in a group", type, -1);
+            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Vector.arrayRefused("keep in a group", type, -1);
         };
     }
 
@@ -210,7 +211,7 @@ public final class Values {
             case SYMBOL, VARCHAR, JSON -> sameText(textValues[index], source.textValues[sourceIndex]);
             case UUID -> longValues[index] == source.longValues[sourceIndex]
                     && lowValues[index] == source.lowValues[sourceIndex];
-            case DOUBLE_ARRAY, LONG_ARRAY -> throw Vector.arrayRefused("keep in a group", type, -1);
+            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Vector.arrayRefused("keep in a group", type, -1);
         };
     }
 
@@ -230,6 +231,7 @@ public final class Values {
             }
             case DOUBLE_ARRAY -> setArray(index, source.doubleArrayAt(row));
             case LONG_ARRAY -> setArray(index, source.longArrayAt(row));
+            case BINARY -> setBinary(index, source.arrayBytes(row));
         }
     }
 
@@ -250,6 +252,7 @@ public final class Values {
             // the array itself, which nothing changes once it is kept
             case DOUBLE_ARRAY -> setArray(index, source.doubleArrays[sourceIndex]);
             case LONG_ARRAY -> setArray(index, source.longArrays[sourceIndex]);
+            case BINARY -> setBinary(index, source.binaryValues[sourceIndex]);
         }
     }
 
@@ -267,6 +270,7 @@ public final class Values {
             case UUID -> out.setUuid(row, longValues[index], lowValues[index]);
             case DOUBLE_ARRAY -> out.setDoubleArray(row, doubleArrays[index]);
             case LONG_ARRAY -> out.setLongArray(row, longArrays[index]);
+            case BINARY -> out.setBinary(row, binaryValues[index]);
         }
     }
 
@@ -299,6 +303,9 @@ public final class Values {
             case LONG_ARRAY -> longArrays = longArrays == null
                     ? new long[newCapacity][]
                     : Arrays.copyOf(longArrays, newCapacity);
+            case BINARY -> binaryValues = binaryValues == null
+                    ? new byte[newCapacity][]
+                    : Arrays.copyOf(binaryValues, newCapacity);
             case UUID -> {
                 longValues = longValues == null ? new long[newCapacity] : Arrays.copyOf(longValues, newCapacity);
                 lowValues = lowValues == null ? new long[newCapacity] : Arrays.copyOf(lowValues, newCapacity);
@@ -319,6 +326,13 @@ public final class Values {
         arrayBytes += values == null ? 0 : listBytes(values.length);
         arrayBytes -= longArrays[index] == null ? 0 : listBytes(longArrays[index].length);
         longArrays[index] = values;
+    }
+
+    // value is null for NULL
+    private void setBinary(final int index, final byte[] value) {
+        arrayBytes += value == null ? 0 : LIST_BYTES + (long) value.length;
+        arrayBytes -= binaryValues[index] == null ? 0 : LIST_BYTES + (long) binaryValues[index].length;
+        binaryValues[index] = value;
     }
 
     // copied: text is not a dictionary's own. From the first such text on, every text counts, the dictionary's too

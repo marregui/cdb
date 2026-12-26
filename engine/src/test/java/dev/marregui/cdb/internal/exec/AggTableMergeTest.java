@@ -222,7 +222,7 @@ class AggTableMergeTest {
             case BOOLEAN -> v.getBoolean(0);
             case SYMBOL, VARCHAR, JSON -> String.valueOf(v.textAt(0));
             case UUID -> UuidSamples.at(v, 0);
-            case DOUBLE_ARRAY, LONG_ARRAY -> ArraySamples.at(v, 0);
+            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> ArraySamples.at(v, 0);
         };
     }
 

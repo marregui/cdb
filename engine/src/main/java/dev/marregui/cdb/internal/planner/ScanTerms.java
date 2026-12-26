@@ -145,7 +145,7 @@ final class ScanTerms {
                             uuid.getLeastSignificantBits()));
                 }
             }
-            case BOOLEAN, DOUBLE_ARRAY, LONG_ARRAY -> {
+            case BOOLEAN, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> {
             }
         }
     }
@@ -215,7 +215,7 @@ final class ScanTerms {
                     out.add(new Plan.ScanTerm(column, Compare.LE, Long.MIN_VALUE, Math.max(a, b), null));
                 }
             }
-            case BOOLEAN, SYMBOL, VARCHAR, JSON, UUID, DOUBLE_ARRAY, LONG_ARRAY -> {
+            case BOOLEAN, SYMBOL, VARCHAR, JSON, UUID, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> {
             }
         }
     }

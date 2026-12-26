@@ -276,7 +276,7 @@ final class Comparison {
 
     /**
      * -1, 0 or 1 for value {@code i} of {@code a} against that of {@code b}, of one storage; else a NULL code. Arrays
-     * have no order: 1 stands for unequal.
+     * and BINARY values have no order: 1 stands for unequal.
      */
     private static int order(final Vector a, final Vector b, final int i) {
         final boolean aNull = a.isNull(i);
@@ -291,6 +291,7 @@ final class Comparison {
             case SYMBOL, VARCHAR, JSON -> Integer.signum(a.textCompare(i, b, i));
             case UUID -> Uuids.compare(a.uuidHigh(i), a.uuidLow(i), b.uuidHigh(i), b.uuidLow(i));
             case DOUBLE_ARRAY, LONG_ARRAY -> a.arrayEquals(i, b, i) ? 0 : 1;
+            case BINARY -> a.binaryEquals(i, b, i) ? 0 : 1;
         };
     }
 

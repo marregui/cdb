@@ -683,7 +683,7 @@ CREATE TABLE weather (
 ) TIMESTAMP(ts) PARTITION BY DAY;
 ```
 
-A column is a name and a type. cdb has eleven types:
+A column is a name and a type. cdb has twelve types:
 
 | Type | Holds | Write a value as |
 |---|---|---|
@@ -698,9 +698,10 @@ A column is a name and a type. cdb has eleven types:
 | `UUID` | a 128-bit identifier | `'0193a1c2-7b1e-7c44-9f10-3d5e8a6b2c01'` |
 | `DOUBLE[]` | many numbers with a fraction in one value: a waveform, a spectrum | `ARRAY[1.5, 2.5]` |
 | `LONG[]` | many whole numbers in one value | `ARRAY[1, 2]` |
+| `BINARY` | any bytes: a payload, an image | `'\x01ff'::BINARY` |
 
 Choose `SYMBOL` for a column with few different values and `VARCHAR` for free text. cdb stores each symbol's text
-once; [cdb §5.2](cdb.md#52-column-types) shows how each type is stored. Other type names map onto these eleven
+once; [cdb §5.2](cdb.md#52-column-types) shows how each type is stored. Other type names map onto these twelve
 ([section 14.4](#144-types-and-casts)).
 
 #### JSON columns with a schema
@@ -860,6 +861,55 @@ parameter of a PostgreSQL client needs no cast in `VALUES` and in `SET`
 
 QuestDB has `DOUBLE[]` and most of these functions.
 [ADR 0026](adr/0026-cdb-arrays.md) lists where cdb differs, and why.
+
+#### Binary columns
+
+A `BINARY` column holds bytes as they are: a message's payload, an image, a certificate. cdb never reads them as text,
+so any byte may stand anywhere. A value takes its own bytes plus an 8-byte offset. `BYTEA`, `BLOB` and `VARBINARY` are
+other names of the type.
+
+```sql
+CREATE TABLE frames (ts TIMESTAMP, device SYMBOL, payload BINARY) TIMESTAMP(ts) PARTITION BY DAY;
+INSERT INTO frames VALUES
+    ('2026-06-02T06:00:00Z', 'plc-1', '\x01ff00'::BINARY),
+    ('2026-06-02T06:00:01Z', 'plc-1', decode('SGVsbG8=', 'base64'));
+
+SELECT ts, length(payload) AS bytes, encode(payload, 'hex') AS hex FROM frames;
+```
+
+```text
+ts                           bytes  hex
+2026-06-02T06:00:00.000000Z  3      01ff00
+2026-06-02T06:00:01.000000Z  5      48656c6c6f
+```
+
+| Expression | Answer |
+|---|---|
+| `'\x01ff'::BINARY` | the bytes the hex digits write, as in PostgreSQL. The `\x` is needed, and a text in any other form gives `NULL` |
+| `payload::VARCHAR` | the same form back: `\x01ff` |
+| `length(payload)` | the number of bytes; `-1` for `NULL` |
+| `encode(payload, 'hex')`, `encode(payload, 'base64')` | the bytes as text, without a prefix |
+| `decode(text, 'hex')`, `decode(text, 'base64')` | the bytes a text writes; `NULL` for a text that is not in that form. Base64 needs its padding |
+| `convert_from(payload, 'UTF8')` | the text the bytes hold; `NULL` when they are not UTF-8 |
+| `convert_to(text, 'UTF8')` | the bytes of a text |
+| `a = b`, `a <> b` | whether the bytes are the same |
+| `a \|\| b`, `concat(a, b, …)` | the bytes of one after the other; a `NULL` adds none. Every value must be a `BINARY` |
+
+A text is no `BINARY` by itself: write the cast or `decode` in an `INSERT`, an `UPDATE` or a comparison. On the
+[PostgreSQL wire](cdb.md#33-the-postgresql-wire) the `\x` form needs no cast there, and any other text is refused. JSON
+has no bytes either, so a cast between `JSON` and `BINARY` is refused, and so is a `BINARY` column of `json_each`:
+`encode` and `decode` say which text form you want.
+
+| Question | Answer |
+|---|---|
+| Written by | `INSERT` and `UPDATE`, `read_csv` (the `\x` form, up to about 512 KiB of bytes, as a record holds 1 MiB) and `read_parquet`, [`/write`](cdb.md#32-post-write-rows-in-as-line-protocol) and [`/ingest`](cdb.md#35-post-ingesttable-json-lines-in) as base64 into a declared column, a `bytea` parameter of a [PostgreSQL client](cdb.md#33-the-postgresql-wire), and the [embedded API](cdb.md#23-inside-your-program)'s `binaryColumn` |
+| Read by | a query through [each door](cdb.md#3-the-three-doors) and the embedded API's `getBinary` |
+| `NULL` | a `NULL` value and an empty one are different values |
+| Works with | `WHERE`, `IS NULL`, `CASE`, `coalesce`, `count`, `first`, `last`, `UPDATE`, `DELETE`, backups and archived partitions, and a join, `ORDER BY`, `LATEST ON` or `UNION ALL` by other columns |
+| Refused | `<`, `<=`, `>`, `>=`, `BETWEEN`, `IN`, `ORDER BY`, `GROUP BY`, `DISTINCT`, `count(DISTINCT …)`, `UNION`, `EXCEPT`, `INTERSECT`, `min`, `max`, the functions that build JSON, a key of `SAMPLE BY`, `PARTITION BY` in `LATEST ON` and in a window, a key of `DEDUP UPSERT KEYS`, and the designated timestamp. A `BINARY` is no join key. The message names the type |
+
+To find equal payloads, group by their text: `GROUP BY encode(payload, 'hex')`.
+[ADR 0031](adr/0031-cdb-binary.md) says why the type is as it is.
 
 #### Generated columns
 
@@ -1106,7 +1156,7 @@ A PostgreSQL client learns a schema from `information_schema.columns`, and cdb a
 every table, with `table_catalog` (`cdb`), `table_schema` (`public`), `table_name`, `column_name`, `ordinal_position`
 (from 1), `column_default` (NULL), `is_nullable` (`YES`) and `data_type`, PostgreSQL's name for the type the wire sends
 the column as (`bigint`, `double precision`, `boolean`, `timestamp without time zone`, `character varying`, `json`,
-`uuid`; an array is `ARRAY`).
+`uuid`, `bytea`; an array is `ARRAY`).
 It is the only schema-qualified name a `FROM` reads:
 
 ```sql
@@ -1224,7 +1274,8 @@ no file is refused. As in a shell, `*` skips names that start with a dot. No oth
 | `BOOLEAN` | `BOOLEAN`; an absent value is `false`, as cdb's `BOOLEAN` has no `NULL` |
 | `INT32`, `INT64` and the integer types on them, except unsigned 64-bit | `LONG` |
 | `FLOAT`, `DOUBLE`, `DECIMAL` | `DOUBLE` |
-| `STRING`, `BINARY` without a type | `VARCHAR`, which must be UTF-8 |
+| `STRING` | `VARCHAR`, which must be UTF-8 |
+| `BINARY` without a type | `BINARY`; where it holds text, `convert_from(column, 'UTF8')` reads it |
 | `JSON` | `JSON` |
 | `TIMESTAMP` in milliseconds or microseconds, `DATE` | `TIMESTAMP`; a date is its midnight |
 | `TIMESTAMP` in nanoseconds | `TIMESTAMP_NS` |
@@ -1452,12 +1503,13 @@ A statement that parses can still be refused later: for an unknown table, column
 
 | You write | cdb stores |
 |---|---|
-| `BOOLEAN`, `LONG`, `DOUBLE`, `TIMESTAMP`, `TIMESTAMP_NS`, `SYMBOL`, `VARCHAR`, `JSON`, `UUID`, `DOUBLE[]`, `LONG[]` | the type itself |
+| `BOOLEAN`, `LONG`, `DOUBLE`, `TIMESTAMP`, `TIMESTAMP_NS`, `SYMBOL`, `VARCHAR`, `JSON`, `UUID`, `DOUBLE[]`, `LONG[]`, `BINARY` | the type itself |
 | `INT`, `INTEGER`, `SHORT`, `BYTE`, `INT8`, `INT4`, `INT2` | `LONG` |
 | `FLOAT`, `FLOAT8`, `FLOAT4`, `REAL`, `DOUBLE PRECISION` | `DOUBLE` |
 | `BOOL` | `BOOLEAN` |
 | `DATE`, `TIMESTAMPTZ` | `TIMESTAMP` |
 | `STRING`, `CHAR` | `VARCHAR` |
+| `BYTEA`, `BLOB`, `VARBINARY` | `BINARY` |
 | any other type, such as `IPV4` | refused: `cannot map unsupported type [type=IPV4]` |
 
 A cast changes a value's type. Write `x::TYPE` or `CAST(x AS TYPE)`. The aliases above work in column declarations
@@ -1481,7 +1533,7 @@ and casts.
 | `ts::LONG` | microseconds since 1970: `1780293600000000` |
 | `sum(rain)::DOUBLE / count(*)` | a division with a fraction: `0.9166666666666666` |
 
-The casts of arrays are in [section 11.1](#array-columns).
+The casts of [arrays](#array-columns) and of [bytes](#binary-columns) are in section 11.1.
 
 Casts from text to `BOOLEAN` or `BOOL` return true for `true` in any case. They accept every other text value
 and return false.
@@ -1498,7 +1550,7 @@ In pgjdbc simple query mode, a timestamp binding uses cdb's `TIMESTAMP` type. If
 ### 14.5 Operators
 
 From tightest to loosest. Brackets override the order. `+`, `-`, `*`, `/`, `=` and `<>` also take
-[arrays](#array-columns).
+[arrays](#array-columns), and `=` and `<>` take [`BINARY`](#binary-columns).
 
 | Operators | Notes |
 |---|---|
@@ -1506,7 +1558,7 @@ From tightest to loosest. Brackets override the order. `+`, `-`, `*`, `/`, `=` a
 | `-x` | negation |
 | `*` `/` `%` | `LONG` with `LONG` stays `LONG`: `7 / 2` is `3`; `%` is the remainder, signed like its left side |
 | `+` `-` | a `DOUBLE` on either side makes the answer a `DOUBLE` |
-| `||`, `->`, `->>` | `||` joins texts; `->` and `->>` read inside JSON, left to right: `p -> 'a' ->> 'b'` |
+| `||`, `->`, `->>` | `||` joins texts, or `BINARY` values; `->` and `->>` read inside JSON, left to right: `p -> 'a' ->> 'b'` |
 | `=` `!=` `<>` `<` `<=` `>` `>=`, `IS [NOT] NULL`, `[NOT] IN`, `[NOT] BETWEEN`, `[NOT] LIKE`, `[NOT] ILIKE` | `1 = 1.0` is true, and so is `0.0 = -0.0`, though `DISTINCT`, `count(DISTINCT)`, `GROUP BY`, `PARTITION BY` and the set operators keep those two apart; `BETWEEN` accepts its bounds in either order |
 | `NOT` | |
 | `AND` | |
@@ -1523,12 +1575,12 @@ See [write a document in SQL](json.md#11-sql) for scalar literals and examples.
 | `round(x)`, `round(x, n)` | a `DOUBLE` rounded to `n` decimals; negative `n` rounds tens. Halfway, `round(x)` goes up and `round(x, n)` away from zero: `round(-2.5)` is `-2.0`, `round(-2.5, 0)` is `-3.0` | `round(3.14159, 2)`: `3.14`; `round(1234.5, -2)`: `1200.0` |
 | `floor(x)`, `ceil(x)` | the nearest whole number down, or up, as a `DOUBLE`; `ceiling` is `ceil` | `floor(-2.5)`: `-3.0`; `ceil(2.1)`: `3.0` |
 | `coalesce(a, b, …)` | the first argument that is not `NULL`; two arguments or more | `coalesce(NULL, NULL, 3)`: `3` |
-| `length(s)` | the number of characters; `-1` for `NULL` | `length('Madrid')`: `6` |
+| `length(s)` | the number of characters, or of bytes for a `BINARY`; `-1` for `NULL` | `length('Madrid')`: `6` |
 | `upper(s)`, `lower(s)` | the text in capitals, or in small letters | `upper('Oslo')`: `OSLO` |
 | `substring(s, start, n)` | `n` characters from position `start`, counted from 1 | `substring('weather', 2, 3)`: `eat` |
 | `replace(s, old, new)` | every `old` swapped for `new` | `replace('aaa', 'a', 'bb')`: `bbbbbb` |
 | `split_part(s, sep, n)` | part `n` of `s` cut at every `sep`, counted from 1, or from the end with `-1`, `-2`, …; an empty text past either end; `0` fails | `split_part('plant/line4/rpm', '/', -1)`: `rpm` |
-| `concat(a, b, …)` | all arguments as one text, of any type | `concat('x', 1, 2.5, true)`: `x12.5true` |
+| `concat(a, b, …)` | all arguments as one text, of any type; `BINARY` values alone give a `BINARY`, and mixed with another type they are refused | `concat('x', 1, 2.5, true)`: `x12.5true` |
 | `json_extract(j, path)` | the value at `path` as `VARCHAR`, decoded for strings and as JSON text for other values. Returns SQL `NULL` for JSON `null`, a missing path, or input text that is not one complete valid JSON document | `json_extract('{"a":{"b":[1,"x"]}}', '.a.b[1]')`: `x` |
 | `json_scalar(x)` | converts a SQL value to JSON, quoting SQL text and preserving SQL `NULL` | `json_scalar('true')`: the JSON string `"true"` |
 | `json_extract_json(j, path)` | the value at `path` as JSON | `json_extract_json({"a":[1,2]}, '.a')`: `[1,2]` |
@@ -1546,6 +1598,7 @@ See [write a document in SQL](json.md#11-sql) for scalar literals and examples.
 | `json_set(j, path, value)`, `json_remove(j, path)` | `j` with the value at `path` set, the missing objects on the way made, or taken out | `json_set({"a":1}, '.b', 2)`: `{"a":1,"b":2}` |
 | `json_project(j, from, to)`, `json_project(j, mappings)` | a new object with the value at `from` placed at `to`, or built by a JSON array of `{"from": path, "to": path}` mappings in order; a missing `from` is left out, the last mapping to a member wins; `NULL` for a `NULL` or non-object `j` ([details](json.md#25-change-a-document)) | `json_project({"a":{"b":1}}, '$.a.b', '$.x.y')`: `{"x":{"y":1}}` |
 | `dim_length`, `array_count`, `array_sum`, `array_avg`, `array_min`, `array_max`, `dot_product`, `array_cum_sum`, `array_position` | arrays: [section 11.1](#array-columns) | |
+| `encode`, `decode`, `convert_from`, `convert_to` | bytes: [section 11.1](#binary-columns) | |
 | `now()`, `hour`, `date_trunc`, `timestamp_floor`, `dateadd`, `datediff`, `to_str` | time: [section 10.3](#103-time-functions) | |
 | `rnd_double()`, `rnd_symbol(a, b, …)`, `rnd_uuid4()`, `timestamp_sequence(start, step)` | practice data: [section 13.1](#131-show-and-the-catalogue-functions) | |
 
@@ -1613,7 +1666,7 @@ cdb refuses these with a clear error. Each has a way round.
 | `CREATE TABLE … AS SELECT` | `CREATE TABLE`, then `INSERT INTO … SELECT` |
 | `COPY` | `INSERT INTO … SELECT … FROM read_csv(…)` ([section 13.4](#134-read-files-read_parquet-and-read_csv)) |
 | several statements in one `/exec` request | one request each, or the PostgreSQL wire |
-| types beyond the eleven and their aliases | the nearest supported type |
+| types beyond the twelve and their aliases | the nearest supported type |
 | nanosecond timestamp sequences, nanosecond precision in `ASOF JOIN TOLERANCE`, or changing a column's timestamp type | `TIMESTAMP_NS` columns, whole-microsecond tolerances and explicit casts when writing to a new column |
 
 ### 14.8 Limits and access

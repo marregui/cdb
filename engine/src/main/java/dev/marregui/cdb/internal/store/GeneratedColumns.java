@@ -107,8 +107,8 @@ final class GeneratedColumns {
                     rows.setNull(c, row);
                 }
             }
-            case DOUBLE_ARRAY, LONG_ARRAY -> throw new IllegalStateException("no definition generates an array [type="
-                    + rows.types[c] + ']');
+            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw new IllegalStateException(
+                    "no definition generates an array or a BINARY value [type=" + rows.types[c] + ']');
         }
     }
 

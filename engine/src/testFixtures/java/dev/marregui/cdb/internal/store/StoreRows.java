@@ -102,7 +102,7 @@ public final class StoreRows {
                             : new UUID(halves[2 * r], halves[2 * r + 1]).toString();
                 }
             }
-            case DOUBLE_ARRAY, LONG_ARRAY -> {
+            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> {
                 final Vector arrays = Vector.of(column.type(), n);
                 partition.read(c, 0L, n, arrays, 0);
                 for (int r = 0; r < n; r++) {

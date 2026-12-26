@@ -111,7 +111,7 @@ allprojects {
         // TimestampNsMirrorTest: CDB_TIMESTAMP_NS_SEED replays a printed seed
         System.getenv("CDB_TIMESTAMP_NS_SEED")?.let { systemProperty("cdb.timestampNs.seed", it) }
         // the other tests' one printed seed: CDB_<NAME>_SEED replays it as cdb.<name>.seed
-        for (name in listOf("agg", "arena", "array_wire", "block", "exchange", "exec", "generated", "ingest", "join_pushdown", "parallel", "parquet", "pg", "pool", "refine", "sample_symbol", "scan", "scan_term_error", "serve", "store", "symbolkey")) {
+        for (name in listOf("agg", "arena", "array_wire", "binary_wire", "block", "exchange", "exec", "generated", "ingest", "join_pushdown", "parallel", "parquet", "parquet_binary", "pg", "pool", "refine", "sample_symbol", "scan", "scan_term_error", "serve", "store", "symbolkey")) {
             System.getenv("CDB_${name.uppercase()}_SEED")?.let { systemProperty("cdb.$name.seed", it) }
         }
     }

@@ -92,7 +92,7 @@ that goes out as one large piece, so the server's buffers stay small too. They a
 A column is up to four buffers, one after the other:
 
 - *validity*: one bit a row, 1 for a value. It is empty when the batch has no `NULL` in the column.
-- *offsets*: for a text or an array, where each row's part begins, one number more than there are rows.
+- *offsets*: for a text, an array or a `BINARY`, where each row's part begins, one number more than there are rows.
 - *validity of elements*: for an array only.
 - *data*: the values themselves, little-endian, as most processors keep them. The bytes of a UUID are in reading order.
 
@@ -158,6 +158,7 @@ here belongs to one thread, and most of the classes have only static methods.
 | `PgSql.Located` | A statement to run and the way back from its positions to the client's text. |
 | `PgSql.Local` | The answer to a statement that never reaches the engine. |
 | `PgTypes` | PostgreSQL's view of cdb's types: OIDs, values as text or binary, parameters as literals. |
+| `ParameterTexts` | The parameters of one Bind, and which text constants are a `BINARY`'s own bytes: a parameter without a type is decided by its place. |
 | `PgOutput` | The buffer of PostgreSQL messages, with their lengths and their sending. |
 | `Rows` | One page of an answer, as `JsonWriter` and `ArrowWriter` read it. |
 | `JsonWriter` | Answers and errors of the HTTP endpoints as JSON or JSON lines. |

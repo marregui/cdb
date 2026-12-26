@@ -111,11 +111,11 @@ final class Binder {
     }
 
     /**
-     * Refuses {@code operation} over {@code type} where that is an array: it has no order, and an engine that kept one
-     * as a key would hold every element of every distinct value.
+     * Refuses {@code operation} over {@code type} where that is an array or BINARY: it has no order, and an engine that
+     * kept one as a key would hold every byte of every distinct value.
      */
     static void refuseArray(final String operation, final CdbType type, final int pos) {
-        if (type.isArray()) {
+        if (!Vector.isKeyType(type)) {
             throw Vector.arrayRefused(operation, type, pos);
         }
     }
@@ -168,14 +168,25 @@ final class Binder {
         if (b.type() != null && !Signatures.castable(b.type(), to)) {
             throw new CdbException("cannot cast between types [type=" + b.type() + ", target=" + to + ']', pos);
         }
+        if (b.type() == to && b instanceof Bound.Constant(final String text, final CdbType _)) {
+            // a text by its cast: a copy, which no wire knows as its parameter
+            return new Bound.Constant(new String(text), to);
+        }
         return cast(arrayText(b, to), to, pos);
     }
 
-    /** {@code b}; where it is a text constant that {@link Parser#ARRAY_TEXT} reads as a {@code to}, that array. */
+    /**
+     * {@code b}; where it is a text constant that {@link Parser#WIRE_TEXTS} reads as a {@code to}, an array type or
+     * BINARY, that value, and NULL where the constant is.
+     */
     static Bound arrayText(final Bound b, final CdbType to) {
-        if (to.isArray() && Parser.ARRAY_TEXT.isBound()
-                && b instanceof Bound.Constant(final String text, final CdbType type) && Signatures.isSqlText(type)) {
-            final String array = Parser.ARRAY_TEXT.get().apply(text, to);
+        if ((to.isArray() || to == CdbType.BINARY) && Parser.WIRE_TEXTS.isBound()
+                && b instanceof Bound.Constant(final Object value, final CdbType type) && Signatures.isSqlText(type)) {
+            if (value == null) {
+                // what Describe makes of a text parameter
+                return new Bound.Constant(null, to);
+            }
+            final String array = Parser.WIRE_TEXTS.get().read((String) value, to);
             if (array != null) {
                 return new Bound.Call("cast", List.of(new Bound.Constant(array, CdbType.VARCHAR)), to);
             }
@@ -252,6 +263,8 @@ final class Binder {
         final boolean listed = "in".equals(function) || "not_in".equals(function);
         if (Signatures.isComparison(function) || listed || "dot_product".equals(function)) {
             textsAsArrays(out);
+        } else if ("||".equals(function) || "concat".equals(function) || "coalesce".equals(function)) {
+            textsAsBytes(out);
         }
         if (timestamp == null && (Signatures.isComparison(function) || listed || "between".equals(function))) {
             jsonValues(out, pos);
@@ -285,6 +298,10 @@ final class Binder {
         if (b.type().isArray()) {
             throw new CdbException("cannot compare an array with JSON; cast one of them [type=" + b.type() + ']', pos);
         }
+        if (b.type() == CdbType.BINARY) {
+            throw new CdbException("cannot compare a BINARY value with JSON; encode it as text [type=" + b.type() + ']',
+                    pos);
+        }
         if (b instanceof Bound.Constant(final Object value, final CdbType type)) {
             if (value == null) {
                 return new Bound.Constant(null, CdbType.JSON);
@@ -306,11 +323,21 @@ final class Binder {
         return new Bound.Call("json_scalar", List.of(b), CdbType.JSON);
     }
 
-    /** The string constants of {@code args} read by {@link #arrayText} where one of {@code args} is an array. */
+    /** The string constants of {@code args} read by {@link #arrayText} where one of them is an array or BINARY. */
     private static void textsAsArrays(final List<Bound> args) {
         for (final Bound a : args) {
-            if (a.type() != null && a.type().isArray()) {
+            if (a.type() != null && (a.type().isArray() || a.type() == CdbType.BINARY)) {
                 args.replaceAll(b -> arrayText(b, a.type()));
+                return;
+            }
+        }
+    }
+
+    /** The string constants of {@code args} read by {@link #arrayText} where one of them is BINARY. */
+    private static void textsAsBytes(final List<Bound> args) {
+        for (final Bound a : args) {
+            if (a.type() == CdbType.BINARY) {
+                args.replaceAll(b -> arrayText(b, CdbType.BINARY));
                 return;
             }
         }
@@ -469,7 +496,10 @@ final class Binder {
             case Long _ -> new Bound.Constant(value, CdbType.LONG);
             case Double _ -> new Bound.Constant(value, CdbType.DOUBLE);
             case Boolean _ -> new Bound.Constant(value, CdbType.BOOLEAN);
-            case String _ -> new Bound.Constant(value, CdbType.VARCHAR);
+            case String _ -> {
+                final String parameter = Parser.WIRE_TEXTS.isBound() ? Parser.WIRE_TEXTS.get().bound(pos) : null;
+                yield new Bound.Constant(parameter == null ? value : parameter, CdbType.VARCHAR);
+            }
             case Ast.JsonLiteral(final String text) -> new Bound.Constant(text, CdbType.JSON);
             default -> throw new CdbException("cannot bind literal [value=" + value + ']', -1);
         };
@@ -569,6 +599,9 @@ final class Binder {
             if (column.type().isTimestamp()) {
                 throw new CdbException("cannot use a TIMESTAMP column in a JSON lambda", given.get(i).pos());
             }
+            if (column.type() == CdbType.BINARY) {
+                throw new CdbException("cannot use a BINARY column in a JSON lambda", given.get(i).pos());
+            }
             args.add(column);
         }
         return new Bound.Call(c.name(), List.copyOf(args),
@@ -618,9 +651,12 @@ final class Binder {
     /** A CASE with an operand compares it with each WHEN; NULL branches take the first typed branch's type. */
     private Bound caseOf(final Ast.Expr operand, final List<Ast.When> whens, final Ast.Expr otherwise, final int pos) {
         final List<Bound> args = new ArrayList<>();
-        final Bound subject = operand == null ? null : bind(operand);
+        final Bound subject = operand == null || operand instanceof Ast.Literal ? null : bind(operand);
         for (final Ast.When w : whens) {
-            args.add(subject == null ? bind(w.condition()) : call("=", List.of(subject, bind(w.condition())), pos));
+            // a wire's parameter may be bytes for one WHEN and a text for the next: a constant of its own for each
+            final Bound compared = operand instanceof Ast.Literal ? bind(operand) : subject;
+            args.add(compared == null ? bind(w.condition())
+                    : call("=", List.of(compared, bind(w.condition())), pos));
             args.add(bind(w.value()));
         }
         if (otherwise != null) {
@@ -635,6 +671,7 @@ final class Binder {
         }
         final CdbType valueType = t == null ? CdbType.VARCHAR : t;
         args.replaceAll(b -> typed(b, valueType));
+        textsAsBytes(args);
         return new Bound.Call("case", List.copyOf(args), type("case", args, pos));
     }
 

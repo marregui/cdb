@@ -4,7 +4,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.StringJoiner;
-import java.util.function.BiFunction;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,6 +14,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.internal.sql.Parser;
+import dev.marregui.cdb.internal.sql.WireTexts;
 import dev.marregui.cdb.internal.store.Store;
 import dev.marregui.cdb.internal.vector.QueryMemory;
 
@@ -332,10 +332,10 @@ class ArrayTest {
     /// `INSERT`, an `UPDATE` and a comparison. A text column keeps the text.
     @Test
     void aClientsTextIsAnArrayWhereOneIsWanted() {
-        final BiFunction<String, CdbType, String> reader = (text, type) -> text.startsWith("{")
+        final WireTexts reader = (text, type) -> text.startsWith("{")
                 ? '[' + text.substring(1, text.length() - 1) + ']' : null;
         cdb.run("ALTER TABLE t ADD COLUMN s VARCHAR");
-        ScopedValue.where(Parser.ARRAY_TEXT, reader).run(() -> {
+        ScopedValue.where(Parser.WIRE_TEXTS, reader).run(() -> {
             cdb.run("INSERT INTO t (ts, n, d, l, s) VALUES (3, 4, '{4.5}', '{7}', '{4.5}')");
             cdb.run("UPDATE t SET d = '{2.5,3.5}' WHERE n = 1");
             assertThat(cdb.run("SELECT n FROM t WHERE d = '{2.5,3.5}'").getLong(0, 0)).isEqualTo(1L);
