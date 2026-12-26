@@ -13,6 +13,7 @@ lives on one page; the others link to it. Start with the path that matches what 
 | Page | It answers |
 |---|---|
 | [cdb](cdb.md) | Running the server, connecting clients, access, storage, durability, retention, backup and restore, monitoring, limits and embedding |
+| [Upgrading cdb](upgrading.md) | Moving to another release: what to replace, what cdb checks and logs on start, which feature needs which release, and how to go back |
 | [cdb SQL](cdb-sql.md) | The SQL cdb runs, taught on one example from the first query on: filters, aggregates, joins and `ASOF JOIN`, windows, `SAMPLE BY`, `LATEST ON`, making and changing tables; then the reference of statements, grammar, types, operators and functions |
 | [JSON in cdb](json.md) | Write and read JSON, check documents with schemas and filter arrays |
 | [cdb from Python](python.md) | Query results in a notebook or a script: installing the client, reading batch by batch, pandas, Polars and DuckDB, types and errors |
@@ -34,9 +35,10 @@ You want a database to run and send data to.
 1. The [quick start](../README.md#quick-start): run the jar, write a row, read it back.
 2. [cdb](cdb.md), from "When to use it" through the three doors.
 3. The same page's sections on access, durability, retention and backup, before you keep data you care about.
-4. [cdb from Python](python.md), if you analyse data in notebooks.
-5. The [wind farm example](../examples/analytics/README.md) for a live dashboard over cdb, end to end.
-6. [The soak](soak.md), to choose a heap and a disk.
+4. [Upgrading cdb](upgrading.md), before you move to another release.
+5. [cdb from Python](python.md), if you analyse data in notebooks.
+6. The [wind farm example](../examples/analytics/README.md) for a live dashboard over cdb, end to end.
+7. [The soak](soak.md), to choose a heap and a disk.
 
 ### 2.2 Write SQL
 

@@ -14,15 +14,19 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IntSummaryStatistics;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.ListIterator;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.ToLongFunction;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import org.jetbrains.annotations.TestOnly;
 
@@ -220,6 +224,8 @@ public final class Store implements AutoCloseable {
     private final Set<Path> dying = ConcurrentHashMap.newKeySet();
     // serialises close: a close that kept the lock is finished by a later one
     private final Object closeLock = new Object();
+    // set once by logOpened, before the store is handed to the threads that create tables
+    private volatile boolean logsNewFormats;
     // Admission and completion of retired folder deletions, with filesystem work outside the monitor.
     private final Object deletionLock = new Object();
     private final Map<TableState, FolderDeletions> folderDeletions = new HashMap<>();
@@ -353,6 +359,21 @@ public final class Store implements AutoCloseable {
                 || current.timestampIndex() != def.timestampIndex();
     }
 
+    /**
+     * Logs what an open found: this build's version, the tables, those of them recovery could not open, and the
+     * lowest and highest format their definitions need, which says the releases that can open the root. From then on
+     * {@link #create} logs a table of a higher format; a copy's store, which is no data root yet, never calls this.
+     */
+    public void logOpened() {
+        logsNewFormats = true;
+        final IntSummaryStatistics formats = formats().summaryStatistics();
+        StoreDiagnostics.log(LOG, System.Logger.Level.INFO, "opened data root [root="
+                + StoreDiagnostics.printable(root.toString())
+                + ", version=" + Objects.requireNonNullElse(Store.class.getPackage().getImplementationVersion(), "dev")
+                + ", tables=" + formats.getCount() + ", unavailable=" + degraded.size() + ", formats="
+                + (formats.getCount() == 0L ? "none" : formats.getMin() + ".." + formats.getMax()) + ']');
+    }
+
     /** The tables' names, sorted. */
     public List<String> tables() {
         checkOpen();
@@ -422,6 +443,7 @@ public final class Store implements AutoCloseable {
                 throw new CdbException("cannot create table: too many tables [table=" + def.name() + ", limit="
                         + MAX_TABLES + ']', -1);
             }
+            final int highest = formats().max().orElse(TableFiles.FORMAT);
             final Path dir = freeFolder(def.name());
             Wal wal = null;
             try {
@@ -459,6 +481,12 @@ public final class Store implements AutoCloseable {
                 throw refused;
             }
             LOG.log(System.Logger.Level.DEBUG, "created table [table=" + def.name() + ", dir=" + dir + ']');
+            final int format = TableFiles.format(def);
+            if (logsNewFormats && format > highest) {
+                StoreDiagnostics.log(LOG, System.Logger.Level.INFO, "created table in a format new to "
+                        + "the data root, cdb releases without it refuse the data root [table="
+                        + def.name() + ", format=" + format + ']');
+            }
             return true;
         }
     }
@@ -1312,6 +1340,14 @@ public final class Store implements AutoCloseable {
         }
     }
 
+    // the format each table's definition needs, the unavailable ones' included
+    private IntStream formats() {
+        return Stream.concat(
+                tables.values().stream().map(TableState::current).filter(Objects::nonNull)
+                        .map(TableState.Snapshot::def),
+                degraded.values().stream().map(DegradedTable::def)).mapToInt(TableFiles::format);
+    }
+
     private TableState availableTable(final String key) {
         final TableState state = tables.get(key);
         if (state != null) {
@@ -1416,8 +1452,9 @@ public final class Store implements AutoCloseable {
     }
 
     // When the checkpoint cannot be read, def identifies the table from its visible _meta.
-    private record PersistedTable(Path dir, TableFiles.Txn txn, TableDef def, TableFiles.Prev previous,
-            Exception recoveryFailure) {
+    // trimmed is true when the checkpoint is older than the stored definition, so def is not what the file holds.
+    private record PersistedTable(Path dir, TableFiles.Txn txn, TableDef def, boolean trimmed,
+            TableFiles.Prev previous, Exception recoveryFailure) {
     }
 
     // checkpointed is null when recovery could not determine which partition folders the checkpoint names.
@@ -1508,7 +1545,7 @@ public final class Store implements AutoCloseable {
             if (def != stored) {
                 check(def);
             }
-            return new PersistedTable(dir, txn, def, previous, null);
+            return new PersistedTable(dir, txn, def, !def.equals(stored), previous, null);
         } catch (final IOException | CdbException e) {
             return identifyFailedTable(dir, e);
         }
@@ -1519,7 +1556,7 @@ public final class Store implements AutoCloseable {
         final Path meta = dir.resolve(TableFiles.META);
         try {
             final TableDef visible = checkpointDefinition(StoreFiles.readText(meta), meta);
-            return new PersistedTable(dir, null, visible, null, failure);
+            return new PersistedTable(dir, null, visible, false, null, failure);
         } catch (final IOException | CdbException identityFailure) {
             identityFailure.addSuppressed(failure);
             throw identityFailure;
@@ -1711,6 +1748,9 @@ public final class Store implements AutoCloseable {
     private static void prepareRecovery(final PersistedTable persisted, final Set<String> named) throws IOException {
         final Path dir = persisted.dir();
         restoreMeta(dir, persisted.txn(), persisted.previous());
+        if (persisted.trimmed()) {
+            rewriteMeta(dir, persisted);
+        }
         // the dictionaries of the definition's SYMBOL columns, in lower case: on a file system that ignores case a
         // file keeps the name it was created with, which a column may have had in another case before
         final Set<String> symbolFiles = new HashSet<>();
@@ -1834,6 +1874,26 @@ public final class Store implements AutoCloseable {
         }
         // forced with the folder after the cleanup that follows, before anything is replayed
         StoreFiles.delete(dir.resolve(TableFiles.META_PREV));
+    }
+
+    // an unfinished change may have left a definition in a format older releases refuse, for columns no checkpoint
+    // names; the table opens without this, so a failure, as on a full disk, leaves it to the next open
+    private static void rewriteMeta(final Path dir, final PersistedTable persisted) {
+        IOException failure;
+        try {
+            failure = StoreFiles.replaceText(dir.resolve(TableFiles.META), TableFiles.encodeMeta(persisted.def()));
+        } catch (final IOException e) {
+            failure = e;
+        }
+        if (failure != null) {
+            StoreDiagnostics.log(LOG, System.Logger.Level.WARNING, "cannot rewrite definition of an "
+                    + "unfinished change, the next open tries again [dir="
+                    + StoreDiagnostics.printable(dir.toString()) + ", cause="
+                    + StoreDiagnostics.cause(failure) + ']');
+            return;
+        }
+        StoreDiagnostics.log(LOG, System.Logger.Level.INFO, "rewrote definition as its checkpoint names it [dir="
+                + StoreDiagnostics.printable(dir.toString()) + ", txn=" + persisted.txn().number() + ']');
     }
 
     /** {@code stored} as of the checkpoint {@code txn} names: its first columns and its TTL. */

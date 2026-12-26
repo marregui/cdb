@@ -93,6 +93,12 @@ final class Checkpoint {
             if (failedForce != null) {
                 throw failedForce;
             }
+            final int from = TableFiles.format(state.checkpointed().def());
+            final int to = TableFiles.format(def);
+            if (to > from) {
+                StoreDiagnostics.log(LOG, System.Logger.Level.INFO, "raised table format, cdb releases without it "
+                        + "refuse the data root [table=" + def.name() + ", from=" + from + ", to=" + to + ']');
+            }
             // that folder force made the new entries durable with _meta
             entries = false;
         }

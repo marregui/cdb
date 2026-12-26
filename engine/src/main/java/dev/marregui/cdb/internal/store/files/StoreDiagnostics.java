@@ -11,6 +11,15 @@ public final class StoreDiagnostics {
     private StoreDiagnostics() {
     }
 
+    /** Logs an event of an operation that goes on: a log handler that throws does not fail it. */
+    public static void log(final Logger logger, final Level level, final String message) {
+        try {
+            logger.log(level, message);
+        } catch (final RuntimeException _) {
+            // the handler is the embedding program's, and there is no failure to add its own to
+        }
+    }
+
     public static void log(final Logger logger, final Level level, final String message, final Throwable failure) {
         try {
             // Logger formats throwable messages separately, so printable context alone does not escape their paths.
