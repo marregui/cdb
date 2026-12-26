@@ -813,24 +813,9 @@ that a query touches as little as you expect.
 
 ### 5.5 Data roots from earlier releases
 
-A build of `main` opens every data root written by any earlier release of cdb, from 1.0.0 on, and keeps writing to
-it. The test suite holds one small data root per release, written by that release's own jar, with every column type
-it supports and, from 1.3.0 on, a partition detached as Parquet. On every CI run, `CompatTest` opens each of them,
-reads every value back, attaches the Parquet partition, inserts rows, updates a column, drops a column, reopens and
-reads again.
-
-The promise runs one way: a data root written by `main` may not open on an older release. A data root or backup
-with a Parquet partition needs cdb 1.3.0 or later. To open it with an older release, first attach every Parquet
-partition, found with `SELECT name FROM table_partitions('rooms') WHERE format = 'parquet'`, keeping the disk space
-described in [§7.2](#72-remove-data-yourself) free, and take a fresh backup if the backup must open there too.
-
-Tables with a `TIMESTAMP_NS` column use definition format 4, tables with a `UUID` column format 5, tables with a
-`DOUBLE[]` or `LONG[]` column format 6, and tables with a [generated
-column](json.md#3-keep-a-value-of-a-document-in-its-own-column) format 7, with array columns too. A `BINARY` column
-makes it format 8, whatever else the table has. Each requires a
-release that understands it: an older one refuses to open the whole data root, not only that table. Drop such tables, or
-such columns, before you go back to it. Adding such a column also upgrades the table's definition. Tables without one
-retain their existing storage format.
+cdb opens every data root written by an earlier release, from 1.0.0 on, with no migration. An older release may refuse
+a root, or a backup, that a newer one wrote. [Upgrading cdb](upgrading.md) says what cdb checks on start, which feature
+needs which release, and how to go back.
 
 ## 6. How a write becomes durable
 
@@ -1026,7 +1011,7 @@ cdb copies every table into that folder while reads and writes go on. The answer
   server's stop, unless the backup finishes within the second that requests in flight get to answer.
 - If the client loses its connection, look at the folder. While the backup runs it is empty. A finished backup fills
   it, and a failed one removes it. A crash can leave it empty, with a `.tmp-` folder beside it; delete both.
-- Which releases open a backup: [§5.5](#55-data-roots-from-earlier-releases).
+- Which releases open a backup: [Upgrading cdb §3](upgrading.md#3-table-formats).
 
 **Tables that belong together.** Rows written to two tables while the backup runs can end up with one table's row in
 the copy and the other's missing. To copy related tables at the same moment, pause their writers for the whole
@@ -1068,18 +1053,9 @@ holds anything: `refuse to restore into a data root that is not empty`. Restore 
 new root after.
 
 A restore reads every row of each Parquet file back. A damaged one fails the restore, and an absent target root stays
-absent. An older release may refuse a backup written by `main` ([§5.5](#55-data-roots-from-earlier-releases)).
+absent. An older release may refuse a backup of a newer one ([Upgrading cdb §4](upgrading.md#4-go-back-to-an-older-release)).
 
-**Go back to an earlier release.** Do not rely on the older release opening the upgraded data root. A table written
-in a newer format stops it from starting: `refuse table of unknown format`. Take a backup with the old release before
-you upgrade, and keep the old jar. To go back:
-
-1. Stop the server.
-2. Restore the backup into a new folder with the old jar.
-3. Start the old jar on that folder.
-
-Rows written after the backup are not in it. Keep the upgraded root, as the newer release still opens it and you can
-export those rows. [`tools/backup/rollback.sh`](../tools/backup/rollback.sh) rehearses this from 1.9.0.
+To go back to an earlier release, see [Upgrading cdb §4](upgrading.md#4-go-back-to-an-older-release).
 
 The reasons: [column changes, backup and IN subqueries](adr/0013-cdb-column-changes-backup-and-in-subqueries.md).
 

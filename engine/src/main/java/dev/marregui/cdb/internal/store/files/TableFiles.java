@@ -57,7 +57,8 @@ public final class TableFiles {
     private static final String PARQUET = "@parquet=";
     /** The one file of a detached partition kept as Parquet. */
     public static final String PARQUET_FILE = "data.parquet";
-    static final int FORMAT = 2;
+    /** The lowest format written: one every release opens. */
+    public static final int FORMAT = 2;
     private static final int JSON_SCHEMA_FORMAT = 3;
     private static final int TIMESTAMP_NS_FORMAT = 4;
     private static final int UUID_FORMAT = 5;
@@ -127,12 +128,7 @@ public final class TableFiles {
 
     public static String encodeMeta(final TableDef def) {
         final StringBuilder sb = new StringBuilder(128);
-        int format = FORMAT;
-        for (final ColumnDef column : def.columns()) {
-            format = Math.max(format, column.generated() != null ? GENERATED_FORMAT
-                    : column.schema() != null ? JSON_SCHEMA_FORMAT : leastFormat(column.type()));
-        }
-        sb.append("format=").append(format).append('\n');
+        sb.append("format=").append(format(def)).append('\n');
         sb.append("name=").append(def.name()).append('\n');
         sb.append("partitionBy=").append(def.partitionBy().name()).append('\n');
         sb.append("timestamp=").append(def.timestampIndex()).append('\n');
@@ -222,6 +218,16 @@ public final class TableFiles {
             throw new CdbException("cannot read generated column without its JSON column [file=" + file + ", column="
                     + column.name() + ", source=" + column.generated().source() + ']', -1);
         }
+    }
+
+    /** The format {@code _meta} is written in for {@code def}: the lowest that has all its columns. */
+    public static int format(final TableDef def) {
+        int format = FORMAT;
+        for (final ColumnDef column : def.columns()) {
+            format = Math.max(format, column.generated() != null ? GENERATED_FORMAT
+                    : column.schema() != null ? JSON_SCHEMA_FORMAT : leastFormat(column.type()));
+        }
+        return format;
     }
 
     public static String encodeTxn(final long number, final List<Entry> partitions) {

@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Handler;
+import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 
@@ -504,8 +505,11 @@ class StoreTxnFolderForceTest {
 
         @Override
         public void publish(final LogRecord record) {
-            diagnostic.set(record);
-            recorded.countDown();
+            // an open also logs what it found, which says nothing of a failure
+            if (record.getLevel().intValue() >= Level.WARNING.intValue()) {
+                diagnostic.set(record);
+                recorded.countDown();
+            }
             if (logFails) {
                 throw new IllegalStateException("injected logging failure");
             }

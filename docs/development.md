@@ -76,7 +76,7 @@ is its own tap, so users get the new version from `main` with their next `brew u
 Then add the release's data root to the compatibility fixtures: append the version to `RELEASES` in
 `tools/compat/make-fixtures.sh` and run `tools/compat/make-fixtures.sh <version>` (it needs `gh` signed in). It writes
 `engine/src/test/resources/compat/<version>/`, which `CompatTest` then opens on every run
-([cdb §5.5](cdb.md#55-data-roots-from-earlier-releases)). Set `previous_version` in `tools/release/rehearse.sh` to it
+([Upgrading cdb §5](upgrading.md#5-how-the-promise-is-kept)). Set `previous_version` in `tools/release/rehearse.sh` to it
 too.
 
 [`tools/release/rehearse.sh`](../tools/release/rehearse.sh) puts the runnable jar, and an image when you name one,
@@ -191,6 +191,7 @@ every overlap and every clipped text.
 | Prefix | Page |
 |---|---|
 | `cdb-` | [cdb](cdb.md) |
+| `upgrading-` | [Upgrading cdb](upgrading.md) |
 | `sql-` | [cdb SQL](cdb-sql.md) |
 | `json-` | [JSON in cdb](json.md) |
 | `python-` | [cdb from Python](python.md) |
@@ -210,6 +211,7 @@ becomes a link.
 | what cdb is, when it fits, the quick start | [README](../README.md) |
 | the map of the pages and the reading paths | [docs/README.md](README.md) |
 | cdb for its user: running it, the three doors, access, storage, durability, retention, backup, limits and embedding | [cdb](cdb.md) |
+| moving to another release and back, what a start checks and logs, table formats and the releases that open them | [Upgrading cdb](upgrading.md) |
 | cdb's SQL: statements, grammar, types and functions | [cdb SQL](cdb-sql.md) |
 | JSON examples, schema validation and changes, JSON path and array predicate behaviour | [JSON in cdb](json.md) |
 | the Python client: installing it, reading results, DataFrame tools, Arrow types, errors | [cdb from Python](python.md) |

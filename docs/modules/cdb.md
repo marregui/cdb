@@ -36,7 +36,7 @@ timestamps in the designated column's unit. A Parquet `TIMESTAMP_NS` column is `
 the text, an array column is a three-level `LIST` of `DOUBLE` or `INT64`, and a `BINARY` column is `BINARY` without a
 logical type. Partition boundaries and folder names use microseconds. Cdb reads the earlier partition records. A cdb
 release from before Parquet partitions refuses an `@parquet=` entry before cleaning up that table's files. For opening a
-store on an older release, see [cdb §5.5](../cdb.md#55-data-roots-from-earlier-releases).
+store on an older release, see [Upgrading cdb](../upgrading.md).
 
 Numbers in the native column files are little-endian. `PartitionBy` offers `NONE`, `HOUR`, `DAY`, `WEEK`, `MONTH` and
 `YEAR`. A store holds at most 1,000 tables, a table at most 1,024 columns, a name at most 127 characters.
@@ -446,7 +446,7 @@ lists every one, `CDB_<NAME>_SEED` for most.
 | `ColumnChangePowerCutTest` | Column changes, an `UPDATE` in place, an append after it, a `DELETE` and an `INSERT … REPLACE WHERE` survive a power cut at every point of a simulated disk that models hard links. | `CDB_POWERCUT_SEED` |
 | `ReplaceWhereTest`, `ReplaceWhereWireTest` | For random tables, ranges and queries, `INSERT … REPLACE WHERE` leaves the rows a `DELETE` and an `INSERT` leave, twice the same, and the files outside the range stay the same files; what it refuses changes nothing; over HTTP and the PostgreSQL wire too. | `CDB_REPLACE_SEED0`, `CDB_REPLACE_SEED1` |
 | `JsonSchemaErrorsTest` | For random schemas and documents, the first entry of `json_schema_errors` is the violation a write reports, and no entry means the write is accepted. | `CDB_JSON_SCHEMA_SEED` |
-| `CompatTest` | Every data root written by an earlier release, kept under `engine/src/test/resources/compat/`, opens, reads back, takes writes and reopens ([cdb §5.5](../cdb.md#55-data-roots-from-earlier-releases)). | |
+| `CompatTest` | Every data root written by an earlier release, kept under `engine/src/test/resources/compat/`, opens, reads back, takes writes and reopens ([Upgrading cdb](../upgrading.md)). | |
 | `ReadParquetTest`, `ReadCsvTest` | Every Parquet type and codec and every CSV form reads back value by value; an archived partition equals its attached rows; what cannot be read is refused by name. | |
 | `FileAccessTest`, `FilesFolderAccessTest` | No path, link or pattern leaves the files folder, with either secret; no file stays open; a file that changes ends the statement. | |
 | `LargeFilesTest` | A process with a 64 MiB heap aggregates a Parquet and a CSV file larger than it. | |

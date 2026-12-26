@@ -45,7 +45,7 @@ public final class Cdb implements AutoCloseable {
 
     /** The database under {@code root}, created when the folder is missing. */
     public static Cdb open(final Path root) {
-        return new Cdb(Store.open(root));
+        return open(root, CdbOptions.DEFAULT);
     }
 
     /**
@@ -53,7 +53,9 @@ public final class Cdb implements AutoCloseable {
      * says.
      */
     public static Cdb open(final Path root, final CdbOptions options) {
-        return new Cdb(Store.open(root, options));
+        final Store store = Store.open(root, options);
+        store.logOpened();
+        return new Cdb(store);
     }
 
     /** Runs {@code sql}, every row of a query. */

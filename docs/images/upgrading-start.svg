@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="430" viewBox="0 0 1100 430" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>On start cdb reads every table's definition. If it knows all the formats it replays the log, writes one log line and serves. If not, it does not start and every file stays as it was.</title>
+<defs>
+<radialGradient id="bg" cx="50%" cy="45%" r="75%"><stop offset="0" stop-color="#1B1B1B"/><stop offset="1" stop-color="#121212"/></radialGradient>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#9AA0A6"/></marker>
+</defs>
+<rect width="1100" height="430" fill="url(#bg)"/>
+<text x="40" y="46" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">CDB · UPGRADING</text>
+<text x="40" y="78" font-size="24" font-weight="300" fill="#E8E8E8">Starting the new release is the upgrade. It checks first, then opens.</text>
+
+<rect x="40" y="172" width="230" height="92" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="56" y="199" font-size="15" fill="#E8E8E8">your data root</text>
+<text x="56" y="223" font-size="13" font-weight="300" fill="#C9CDD2">written by this release</text>
+<text x="56" y="242" font-size="13" font-weight="300" fill="#C9CDD2">or by any other</text>
+
+<rect x="340" y="172" width="270" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.5"/>
+<text x="356" y="199" font-size="15" fill="#E7C55A">check every table</text>
+<text x="356" y="223" font-size="13" font-weight="300" fill="#C9CDD2">reads each definition's format,</text>
+<text x="356" y="242" font-size="13" font-weight="300" fill="#C9CDD2">changes no table</text>
+
+<rect x="740" y="112" width="320" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.5"/>
+<text x="756" y="139" font-size="15" fill="#E7C55A">open and serve</text>
+<text x="756" y="163" font-size="13" font-weight="300" fill="#C9CDD2">replays the log, then writes the line</text>
+<text x="756" y="182" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">opened data root [… formats=2..5]</text>
+
+<rect x="740" y="236" width="320" height="92" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="756" y="263" font-size="15" fill="#E7C55A">refuse to start</text>
+<text x="756" y="287" font-size="13" font-weight="300" fill="#C9CDD2">every table's files stay as they were:</text>
+<text x="756" y="306" font-size="13" font-weight="300" fill="#C9CDD2">the newer release still opens them</text>
+
+<line x1="270" y1="218" x2="338" y2="218" stroke="#9AA0A6" stroke-width="1.1" marker-end="url(#a)"/>
+<path d="M610,204 L672,204 L672,158 L738,158" fill="none" stroke="#9AA0A6" stroke-width="1.1" marker-end="url(#a)"/>
+<path d="M610,232 L672,232 L672,282 L738,282" fill="none" stroke="#9AA0A6" stroke-width="1.1" marker-end="url(#a)"/>
+<text x="664" y="148" text-anchor="end" font-size="13" fill="#9AA0A6">all formats known</text>
+<text x="664" y="304" text-anchor="end" font-size="13" fill="#9AA0A6">one is too new</text>
+
+<rect x="40" y="390" width="14" height="14" rx="3" fill="#E7C55A"/><text x="60" y="402" font-size="13" fill="#9AA0A6">cdb</text>
+<rect x="110" y="390" width="14" height="14" rx="3" fill="#AEB6C1"/><text x="130" y="402" font-size="13" fill="#9AA0A6">your files</text>
+<text x="1060" y="402" text-anchor="end" font-size="13" fill="#9AA0A6" letter-spacing="1">cdb · docs/upgrading.md</text>
+</svg>
