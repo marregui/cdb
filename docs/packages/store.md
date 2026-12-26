@@ -186,7 +186,9 @@ A statement is planned before it reads. When a column was dropped or renamed in 
 checkpoint of every table before it changes any file. Then, for each table, it deletes folders no checkpoint names, cuts
 files back to their committed ends, and replays the log in batches of up to 100,000 rows, followed by one checkpoint.
 The applier starts after that. A table that cannot be recovered is *degraded*: it is listed, its use is refused, and the
-other tables open. The whole open fails when a `_meta` cannot be read either, as nobody can tell the table's name, when
+other tables open. `loadOrDegrade` treats an `OutOfMemoryError` the same way, as the table's symbols may be larger than
+the heap; what was loaded of it is dropped before the next table. Any other `Error` ends the open. `cutLogs` counts the
+logs whose scan cut bytes that may have been records. The whole open fails when a `_meta` cannot be read either, as nobody can tell the table's name, when
 two folders hold the same table name, and when the folder of a dropped table cannot be deleted.
 
 **Drop.** `Store.dropTable` takes the lease, then `applyLock`, waiting at most 10 s for it. It writes a forced marker
@@ -198,7 +200,23 @@ queue, checkpoints and closes it. The tables share a limit of 10 s. If a table i
 `close` throws and keeps the lock on the root, so no other process opens files still being written. A second `close`
 finishes the work.
 
-### 2.9 Room on the disk
+### 2.9 Room for symbols
+
+A `SymbolTable` keeps every text of its column in the heap, and the next open must load it whole. So a store that takes
+too many texts would stop opening. `SymbolBudget` counts what all the dictionaries hold, by an estimate per text, and is
+full at a quarter of the maximum heap.
+
+`DefaultWriter.newRow` asks it once, at the first row of a transaction. When it is full, `endRow` looks up each symbol of
+each row and refuses the row that brings a new one, before anything is logged. A text that is missing may belong to a
+commit that is answered and not applied yet, so the writer waits for the applier and looks again. Only the row is
+refused: a group of `/write` requests is committed again without the request that sent it. `ParquetInflate` checks the
+values of a Parquet partition that is attached.
+
+Transactions that began below the limit can pass it. A replay and an open add texts whatever the budget says, as those
+rows were answered. A dictionary gives its bytes back in `close`: when its table or column is dropped, or when a column
+change that made it fails.
+
+### 2.10 Room on the disk
 
 `StorageBudget.admit` answers before a commit writes anything. Free space must hold what is being applied, what is
 queued, this commit with the partitions it rewrites, and a reserve of 64 MiB. With a storage limit, the size of the root
@@ -206,7 +224,7 @@ counts too. A thread measures it every 10 s and after a refusal by that limit. B
 the bytes it has admitted. The applier is never refused. Neither is a commit that only drops, nor the rewrite of a
 `DELETE`, as both free space. For the user's side see [cdb, section 7.6](../cdb.md#76-disk-space).
 
-### 2.10 Threads and locks
+### 2.11 Threads and locks
 
 A thread that needs several locks takes them in this order. It never waits for one further up while it holds one further
 down.
@@ -234,7 +252,7 @@ log in `LogForcer` is taken last, and no force runs under it.
 > will also get the spoon. Programs have the same trouble with locks, and the same cure. All code takes them in one
 > fixed order.
 
-### 2.11 What must stay true
+### 2.12 What must stay true
 
 - `_txn` names only what is already forced. That is why the forces in `Checkpoint` come in that order.
 - No committed byte is changed. Appends go past the end, and all else goes to a new folder.
@@ -282,6 +300,7 @@ log in `LogForcer` is taken last, and no force runs under it.
 | change a column operation | `DefaultWriter.writeColumnChange`, `relink` | `StoreColumnChangeTest`, `ColumnShareTest`, `ColumnChangePowerCutTest` |
 | change drop or close | `Store.dropTable`, `Store.close` | `StoreDropTest`, `StoreCloseTest`, `StoreCloseBoundTest` |
 | change what is refused for lack of room | `DefaultWriter.admit`, `StorageBudget.admit` | `StorageBudgetTest` |
+| change when a new symbol is refused | `SymbolBudget`, `DefaultWriter.checkSymbols` | `SymbolBudgetTest`, `SymbolHeapTest` |
 | accept another kind of field from an appender | `IlpAppender.writeRow` | `IlpAppenderTest`, `IlpAppenderBoundsTest` |
 
 ## Where next

@@ -4,6 +4,8 @@ import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -18,6 +20,7 @@ import org.jetbrains.annotations.TestOnly;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.internal.store.files.Growth;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
+import dev.marregui.cdb.internal.vector.Hashing;
 import dev.marregui.cdb.internal.vector.SymbolDictionary;
 
 /**
@@ -33,6 +36,8 @@ import dev.marregui.cdb.internal.vector.SymbolDictionary;
 public final class SymbolTable implements SymbolDictionary, AutoCloseable {
 
     private static final ValueLayout.OfInt INT_LE = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
+    private static final VarHandle HASH = MethodHandles.arrayElementVarHandle(long[].class);
+    private static final VarHandle SLOT = MethodHandles.arrayElementVarHandle(int[].class);
     private static final int INITIAL_CAPACITY = 16;
     // the largest power of two an array takes, and the keys that leave half of it empty
     private static final int MAX_SLOTS = 1 << 30;
@@ -44,10 +49,21 @@ public final class SymbolTable implements SymbolDictionary, AutoCloseable {
     // written by the table's writer thread, read by reader threads: a value is stored in the array before the array is
     // published here and before size is raised, so a reader that read size and then this array sees every key below
     private volatile String[] values;
-    // written by the table's writer thread, read by reader threads; the release that publishes values[size - 1]
+    // written by the table's writer thread, read by reader threads; the release that publishes values[size - 1] and
+    // its slot
     private volatile int size;
-    // the writer's alone: open addressing, key + 1 per slot, 0 empty, power-of-two length
-    private int[] slots;
+    // open addressing, key + 1 per slot, 0 empty, at most half full, power-of-two length. Written by the table's
+    // writer thread, read by reader threads: an array is published here once every key so far is in it, and a key
+    // added later goes into its slot with a release after its value is published, so a reader that takes a key
+    // from a slot with an acquire finds its value
+    private volatile int[] slots;
+    // the writer's alone, as heldBytes is
+    private SymbolBudget budget;
+    // per key the hash of its value, 0 for one not asked for yet; null until one is. Written and read by reader threads
+    // without order: a thread that misses another's hash or array computes the hash again, to the same number
+    private volatile long[] hashes;
+    // the writer's alone, and the closing thread's under the table's apply lock: what this counts in the budget
+    private long heldBytes;
     private int synced;
     // the writer's alone: the file's length after the last sync, what a checkpoint records in _txn
     private long syncedBytes;
@@ -56,39 +72,46 @@ public final class SymbolTable implements SymbolDictionary, AutoCloseable {
     private boolean nameDurable;
 
     private SymbolTable(final Path file, final String[] values, final int size, final long syncedBytes,
-            final boolean nameDurable) {
+            final boolean nameDurable, final SymbolBudget budget) {
         this.file = file;
         this.values = values;
         this.size = size;
         this.synced = size;
         this.syncedBytes = syncedBytes;
         this.nameDurable = nameDurable;
-        this.slots = new int[slotsFor(size)];
+        this.budget = budget;
+        final int[] filled = new int[slotsFor(size)];
+        long bytes = 0L;
         for (int key = 0; key < size; key++) {
-            insertSlot(values[key], key);
+            insertSlot(filled, values[key], key);
+            bytes += SymbolBudget.keyBytes(values[key]);
         }
+        this.slots = filled;
+        this.heldBytes = bytes;
+        budget.add(bytes);
     }
 
     /** The dictionary in {@code file}, created empty when missing. */
     @TestOnly
     static SymbolTable open(final Path file) {
-        return open(file, -1L);
+        return open(file, -1L, new SymbolBudget());
     }
 
     /**
      * The dictionary in {@code file}, first cut to {@code committedBytes}, its length at the last checkpoint (-1: not
      * recorded, the file taken as it is): bytes past it were appended unforced and may hold anything, zeros included.
      * A file that holds fewer committed bytes than {@code committedBytes}, or none, lost keys a committed transaction
-     * uses: it is refused, as those keys would read as NULL.
+     * uses: it is refused, as those keys would read as NULL. What it holds counts in {@code budget} until its
+     * {@link #close()}.
      */
-    public static SymbolTable open(final Path file, final long committedBytes) {
+    public static SymbolTable open(final Path file, final long committedBytes, final SymbolBudget budget) {
         try {
             final long onDisk = StoreFiles.sizeIfPresent(file);
             if (onDisk < 0L) {
                 if (committedBytes > 0L) {
                     throw lost(file, committedBytes, 0L);
                 }
-                return new SymbolTable(file, new String[INITIAL_CAPACITY], 0, 0L, false);
+                return new SymbolTable(file, new String[INITIAL_CAPACITY], 0, 0L, false, budget);
             }
             if (committedBytes >= 0L) {
                 StoreFiles.trimTail(file, onDisk, committedBytes);
@@ -123,7 +146,7 @@ public final class SymbolTable implements SymbolDictionary, AutoCloseable {
                 StoreFiles.trimTail(file, bytes, valid);
             }
             // a checkpoint records a dictionary's bytes only after forcing the folder that names it
-            return new SymbolTable(file, values, count, valid, committedBytes > 0L);
+            return new SymbolTable(file, values, count, valid, committedBytes > 0L, budget);
         } catch (final IOException e) {
             throw new CdbException("cannot open symbol table [file=" + file + ']', e);
         }
@@ -134,11 +157,12 @@ public final class SymbolTable implements SymbolDictionary, AutoCloseable {
         if (value == null) {
             return -1;
         }
-        final int mask = slots.length - 1;
+        final int[] table = slots;
+        final int mask = table.length - 1;
         int slot = mix(value.hashCode()) & mask;
         final String[] current = values;
-        while (slots[slot] != 0) {
-            final int key = slots[slot] - 1;
+        while (table[slot] != 0) {
+            final int key = table[slot] - 1;
             if (current[key].equals(value)) {
                 return key;
             }
@@ -154,10 +178,15 @@ public final class SymbolTable implements SymbolDictionary, AutoCloseable {
         }
         target[key] = value;
         values = target;
+        // the release orders the value before the key a reader finds here
+        SLOT.setRelease(table, slot, key + 1);
+        // last, so a reader finds every key below the size it read
         size = key + 1;
-        slots[slot] = key + 1;
-        if ((key + 1) * 2 > slots.length) {
-            rehash();
+        final long bytes = SymbolBudget.keyBytes(value);
+        heldBytes += bytes;
+        budget.add(bytes);
+        if ((key + 1) * 2 > table.length) {
+            rehash(table.length * 2);
         }
         return key;
     }
@@ -186,23 +215,28 @@ public final class SymbolTable implements SymbolDictionary, AutoCloseable {
 
     /**
      * The key of {@code value} for a reader, from any thread, without adding it: -1 when the dictionary does not hold
-     * it, or for null. A linear scan over the keys; a {@link Version} keeps the answer per column, so it runs once per
-     * constant, not per row.
+     * it, or for null. One hash probe, so a statement can ask per constant and partition; a key added while it runs
+     * is found or not, one a committed version holds always is.
      */
     @Override
     public int keyOf(final String value) {
         if (value == null) {
             return -1;
         }
-        // size before values: the array read after it holds every key below it
-        final int upTo = size;
-        final String[] current = values;
-        for (int key = 0; key < upTo; key++) {
-            if (current[key].equals(value)) {
-                return key;
+        final int[] table = slots;
+        final int mask = table.length - 1;
+        int slot = mix(value.hashCode()) & mask;
+        while (true) {
+            // the acquire pairs with intern's release: the values read after it hold the key
+            final int entry = (int) SLOT.getAcquire(table, slot);
+            if (entry == 0) {
+                return -1;
             }
+            if (values[entry - 1].equals(value)) {
+                return entry - 1;
+            }
+            slot = (slot + 1) & mask;
         }
-        return -1;
     }
 
     @Override
@@ -277,9 +311,38 @@ public final class SymbolTable implements SymbolDictionary, AutoCloseable {
         }
     }
 
-    /** Holds no file open between syncs: nothing to release. */
+    /**
+     * Gives what the dictionary counts back to the budget: its table or column is gone. It holds no file open between
+     * syncs, and a version still read resolves its keys. The table's apply lock is held; no key is added after.
+     */
     @Override
     public void close() {
+        final long bytes = heldBytes;
+        heldBytes = 0L;
+        budget.add(-bytes);
+    }
+
+    @Override
+    public long hashOf(final int key) {
+        long[] known = hashes;
+        if (known == null || key >= known.length) {
+            final long[] old = known;
+            known = old == null ? new long[values.length] : Arrays.copyOf(old, values.length);
+            hashes = known;
+        }
+        long hash = (long) HASH.getOpaque(known, key);
+        if (hash == 0L) {
+            hash = Hashing.text(values[key]);
+            HASH.setOpaque(known, key, hash);
+        }
+        return hash;
+    }
+
+    /** Counts what the dictionary holds, and what it will, in {@code next} instead. */
+    public void countIn(final SymbolBudget next) {
+        budget.add(-heldBytes);
+        budget = next;
+        next.add(heldBytes);
     }
 
     private static CdbException lost(final Path file, final long committedBytes, final long validBytes) {
@@ -304,15 +367,16 @@ public final class SymbolTable implements SymbolDictionary, AutoCloseable {
         return h ^ (h >>> 16);
     }
 
-    private void rehash() {
-        slots = new int[slots.length * 2];
+    private void rehash(final int length) {
+        final int[] next = new int[length];
         final String[] current = values;
         for (int key = 0; key < size; key++) {
-            insertSlot(current[key], key);
+            insertSlot(next, current[key], key);
         }
+        slots = next;
     }
 
-    private void insertSlot(final String value, final int key) {
+    private static void insertSlot(final int[] slots, final String value, final int key) {
         final int mask = slots.length - 1;
         int slot = mix(value.hashCode()) & mask;
         while (slots[slot] != 0) {

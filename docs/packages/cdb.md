@@ -171,7 +171,7 @@ every table, and copies the tables to a folder that must be absent or empty. The
 | `CdbAppender` | The interface for writing rows without SQL: a table, values by column name, a time, `flush()`. Creates missing tables and columns. `IlpAppender` in `internal.store` implements it. |
 | `CdbOptions` | How a database is opened: forced commits or timed ones, storage limit, files folder. A record that refuses negative numbers. |
 | `CdbCancel` | The flag that asks one running statement to stop. |
-| `CdbHealth` | A record of what a monitor asks: suspended tables, commits not yet applied, space, mapped files. `degraded()` says whether someone must act. |
+| `CdbHealth` | A record of what a monitor asks: suspended tables, commits not yet applied, space, mapped files, logs cut at the open. `degraded()` says whether someone must act. |
 | `CdbType` | The 11 column types with their SQL names, and questions the engine asks of a type, such as `isText()` and `isArray()`. |
 | `CdbException` | Every failure: message, position in the SQL text, kind. |
 | `CommitInDoubtException` | The one subclass of `CdbException`: a change that is written, while its durability is not confirmed. |

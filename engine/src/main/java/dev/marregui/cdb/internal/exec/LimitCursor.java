@@ -15,7 +15,9 @@ import dev.marregui.cdb.internal.vector.QueryMemory;
  * is the end), {@code LIMIT a, b} with {@code a > b} and both bounds non-negative or both negative is {@code (b, a)},
  * {@code LIMIT a, -b} ends b rows before the end, and a negative {@code lo} with a positive {@code hi} is refused.
  * With non-negative bounds the input is pulled only until row {@code hi} and closed as soon as the page holding it is
- * pulled; otherwise it is read to its end, keeping only the pages the window can still reach.
+ * pulled; otherwise it is read to its end. A negative {@code lo} keeps the pages of the last rows it names. A
+ * negative {@code hi} after a {@code lo} from the start keeps a page only until that many rows have followed it, so
+ * the rows come out while the input is read.
  */
 final class LimitCursor implements Cursor {
 
@@ -24,7 +26,11 @@ final class LimitCursor implements Cursor {
     private final boolean fromEnd;
     /** The rows to keep from the end while reading, for a negative {@code lo}; 0 otherwise. */
     private final long tail;
+    /** The rows left out at the end, for a negative {@code hi} after a {@code lo} from the start; 0 otherwise. */
+    private final long leftOut;
     private final ArrayDeque<Page> held = new ArrayDeque<>();
+    // the rows of the pages in held
+    private long heldRows;
     // the bytes of the pages in held
     private final QueryMemory.Holding holding = QueryMemory.hold();
     private long lo;
@@ -51,19 +57,21 @@ final class LimitCursor implements Cursor {
             a = hi;
             b = lo;
         }
-        this.lo = a;
-        this.hi = b;
         fromEnd = a < 0 || b < 0;
-        tail = a < 0 ? -a : 0;
-        resolved = !fromEnd;
+        tail = a < 0 ? fromTheEnd(a) : 0;
+        leftOut = a >= 0 && b < 0 ? fromTheEnd(b) : 0;
+        this.lo = a;
+        // where the window ends is known at the input's end; a page handed out before it is wholly inside
+        this.hi = leftOut > 0 ? Long.MAX_VALUE : b;
+        resolved = tail == 0;
     }
 
     /**
      * LIMIT over {@code source}'s frames: their pages in frame order through an {@link ExchangeCursor}, which runs the
      * frames ahead of the one read on the pool within its bounded window. With non-negative bounds the exchange is
      * closed as soon as the page holding row {@code hi} is pulled, so no later frame is started; bounds from the end
-     * read every frame. The answer is the serial operator's, the same bits whatever the pool's size. Owns and closes
-     * the source.
+     * read every frame, holding what the serial operator holds. The answer is the serial operator's, the same bits
+     * whatever the pool's size. Owns and closes the source.
      */
     static Cursor parallel(final FrameSource source, final long lo, final long hi) {
         return new LimitCursor(new ExchangeCursor(source), lo, hi);
@@ -127,11 +135,20 @@ final class LimitCursor implements Cursor {
         child.close();
     }
 
+    // the rows a negative bound names; Long.MIN_VALUE, which has no positive, names more than any input has
+    private static long fromTheEnd(final long bound) {
+        return bound == Long.MIN_VALUE ? Long.MAX_VALUE : -bound;
+    }
+
     /** The next page to slice, or null once no later page can reach the window. */
     private Page source() {
         if (fromEnd) {
+            if (leftOut > 0 && !drained) {
+                readBehind();
+            }
             final Page in = held.poll();
             if (in != null) {
+                heldRows -= in.size;
                 holding.add(-in.heapBytes());
             }
             return in;
@@ -147,7 +164,27 @@ final class LimitCursor implements Cursor {
         return in;
     }
 
-    /** Reads the whole input for bounds counted from the end, then resolves them to absolute rows. */
+    /** Reads until {@code leftOut} rows follow the first page held, or to the end, which resolves {@code hi}. */
+    private void readBehind() {
+        while (held.isEmpty() || heldRows - held.peek().size < leftOut) {
+            final Page in = child.next();
+            if (in == null) {
+                finishInput();
+                hi = Math.max(0, base + heldRows - leftOut);
+                return;
+            }
+            if (held.isEmpty() && base + in.size <= lo) {
+                base += in.size;
+                continue;
+            }
+            final Page own = in.trimmed();
+            holding.add(own.heapBytes());
+            held.add(own);
+            heldRows += own.size;
+        }
+    }
+
+    /** Reads the whole input for a negative {@code lo}, then resolves the bounds to absolute rows. */
     private void readAll() {
         long dropped = 0;
         long total = 0;
@@ -159,9 +196,7 @@ final class LimitCursor implements Cursor {
             total += in.size;
             while (!held.isEmpty()) {
                 final int first = held.peek().size;
-                final boolean beforeTail = tail > 0 && total - dropped - first >= tail;
-                final boolean beforeLo = tail == 0 && dropped + first <= lo;
-                if (!beforeTail && !beforeLo) {
+                if (total - dropped - first < tail) {
                     break;
                 }
                 holding.add(-held.poll().heapBytes());
@@ -169,9 +204,10 @@ final class LimitCursor implements Cursor {
             }
         }
         finishInput();
-        lo = lo < 0 ? Math.max(0, total + lo) : lo;
-        hi = hi < 0 ? Math.max(0, total + hi) : hi == 0 && tail > 0 ? total : hi;
+        lo = Math.max(0, total + lo);
+        hi = hi < 0 ? Math.max(0, total + hi) : total;
         base = dropped;
+        heldRows = total - dropped;
         resolved = true;
     }
 

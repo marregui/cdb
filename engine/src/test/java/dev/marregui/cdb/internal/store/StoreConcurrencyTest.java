@@ -39,6 +39,7 @@ class StoreConcurrencyTest {
     private static final int COMMITS = 200;
     private static final int ROWS_PER_COMMIT = 2;
     private static final int DAYS = 5;
+    private static final long BASE = micros("2026-11-01T00:00:00Z");
 
     /// Four readers open snapshots in a loop while the writer commits 200 times, each commit rewriting two partitions;
     /// every other snapshot is held across the next commit and checked again. Each snapshot holds exactly its
@@ -46,7 +47,6 @@ class StoreConcurrencyTest {
     /// only the folders `_txn` names.
     @Test
     void snapshotsStayWholeWhileTheWriterCommits(@TempDir final Path root) throws Exception {
-        final long base = micros("2026-11-01T00:00:00Z");
         final AtomicReference<Throwable> failure = new AtomicReference<>();
         final AtomicLong snapshots = new AtomicLong();
         final AtomicLong behind = new AtomicLong();
@@ -98,11 +98,11 @@ class StoreConcurrencyTest {
             final boolean allReading = reading.await(10L, TimeUnit.SECONDS);
             try (final TableWriter w = store.writer("m", 1_000L)) {
                 for (int i = 1; i <= COMMITS; i++) {
-                    w.newRow(base + (i % DAYS) * Retention.DAY_MICROS + i);
+                    w.newRow(BASE + (i % DAYS) * Retention.DAY_MICROS + i);
                     w.putLong(0, i);
                     w.putText(1, "s" + (i % 7));
                     w.endRow();
-                    w.newRow(base + DAYS * Retention.DAY_MICROS + i);
+                    w.newRow(BASE + DAYS * Retention.DAY_MICROS + i);
                     w.putLong(0, -i);
                     w.putText(1, "t" + (i % 3));
                     w.endRow();
@@ -135,8 +135,9 @@ class StoreConcurrencyTest {
         }
     }
 
-    /// One snapshot: its row count is its transaction's, the sum of its partitions, timestamps sorted across them, and
-    /// every partition's folder present and its columns readable.
+    /// One snapshot: its row count is its transaction's, the sum of its partitions, timestamps ascending across them,
+    /// every partition's folder present, and every row the one its commit wrote. A row's timestamp says which: commit
+    /// `i` writes at `i` microseconds past midnight, `n = i` on day `i % DAYS` and `n = -i` on day `DAYS`.
     private static void check(final TableReader r) {
         final long txn = ((DefaultReader) r).txn();
         long sum = 0L;
@@ -149,17 +150,26 @@ class StoreConcurrencyTest {
             final long[] ts = new long[n];
             p.longs(2, 0L, n, ts);
             for (final long t : ts) {
-                if (t < last) {
+                if (t <= last) {
                     throw new AssertionError("timestamps out of order [txn=" + txn + ", ts=" + t + ", previous=" + last
                             + ']');
                 }
                 last = t;
             }
+            final long[] numbers = new long[n];
+            p.longs(0, 0L, n, numbers);
             final String[] s = new String[n];
             p.texts(1, 0L, n, s);
-            for (final String value : s) {
-                if (value == null) {
-                    throw new AssertionError("symbol unresolved [txn=" + txn + ']');
+            for (int row = 0; row < n; row++) {
+                final long commit = (ts[row] - BASE) % Retention.DAY_MICROS;
+                final long day = (ts[row] - BASE) / Retention.DAY_MICROS;
+                final boolean second = day == DAYS;
+                final long number = second ? -commit : commit;
+                final String symbol = second ? "t" + commit % 3L : "s" + commit % 7L;
+                if (commit > txn || !second && day != commit % DAYS || numbers[row] != number
+                        || !symbol.equals(s[row])) {
+                    throw new AssertionError("row not as written [txn=" + txn + ", ts=" + ts[row] + ", n="
+                            + numbers[row] + ", s=" + s[row] + ", expectedN=" + number + ", expectedS=" + symbol + ']');
                 }
             }
             sum += n;

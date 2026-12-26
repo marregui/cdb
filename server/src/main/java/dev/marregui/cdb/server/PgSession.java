@@ -11,9 +11,14 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+
+import org.jetbrains.annotations.TestOnly;
 
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbCancel;
@@ -48,10 +53,16 @@ import dev.marregui.cdb.internal.vector.QueryMemory;
  * ;}-separated statement; the extended protocol keeps named and unnamed statements and portals, binds {@code $n}
  * parameters as SQL literals ({@link PgTypes#literal}), and after an error skips to the next Sync; any other message
  * that fails, an unknown one included, is answered with an error and ReadyForQuery. Every count and length read from
- * the wire is checked against what the message holds before anything is sized by it. Session statements are answered
+ * the wire is checked against what the message holds before anything is sized by it. A message over
+ * {@link #UNCOUNTED_BODY_BYTES} takes its bytes and its text's from those the sessions share, until it is answered, and
+ * is refused ({@code 53200}) when they stay in use; what a session's statements and portals keep of their messages is
+ * {@link #MAX_KEPT_LENGTH} at most ({@code 54000}). An {@link Error} is answered and ends the session. Session
+ * statements are answered
  * here ({@link PgSql#local}); everything else is cdb's SQL. Transactions are the driver's view only: cdb applies each
  * statement when it runs, and the ReadyForQuery status ({@code I}, {@code T}, {@code E}) follows BEGIN, COMMIT,
- * ROLLBACK and errors so a driver with autocommit off works. An empty statement is answered with EmptyQueryResponse.
+ * ROLLBACK and errors so a driver with autocommit off works. Portals end with it: at COMMIT, ROLLBACK, or the Sync or
+ * simple query outside one; until then the rows a portal keeps for a later fetch count in the memory of queries. An
+ * empty statement is answered with EmptyQueryResponse.
  * Each statement run, of a simple query or by the Execute that starts a portal, is counted once in the
  * {@link Policy}'s {@link Metrics} when that answer is sent, and so is each error that answers a simple query, a
  * Parse, a Bind, a Describe or an Execute that could not run one; an empty statement is not counted. Runs on its
@@ -71,6 +82,17 @@ final class PgSession {
      * yet counted stays small however many a client sends before a Sync. A sizing choice, not measured.
      */
     static final int MAX_UNSENT = 1024;
+    /**
+     * The longest message that is read without a share of the bytes for bodies: 64 KiB, the size of a full output
+     * buffer, covers the statements of drivers, so they never wait for one; as many sessions as may be open hold 4 MiB
+     * of them at most.
+     */
+    static final int UNCOUNTED_BODY_BYTES = 64 << 10;
+    /**
+     * The most a session's statements and portals keep together, their texts by the character and their parameters by
+     * the byte: the longest text and the longest parameter that messages can bring, so none is refused for itself.
+     */
+    static final int MAX_KEPT_LENGTH = 2 * MAX_MESSAGE_BYTES;
     private static final System.Logger LOG = System.getLogger(PgSession.class.getName());
     /** The status of a statement answered without an error, where the others have a SQLSTATE. */
     private static final String OK = "ok";
@@ -122,6 +144,13 @@ final class PgSession {
     private final int processId;
     private final int secretKey;
     private final Map<String, Prepared> statements = new HashMap<>();
+    // the texts of the statements and portals kept, by the object: a portal may share its statement's
+    private final Map<String, Integer> keptTexts = new IdentityHashMap<>();
+    // the characters of those texts, and the bytes of what else those statements and portals keep by the message: their
+    // parameters' types, places and untyped values
+    private long keptLength;
+    // the memory of the rows portals keep for a later fetch, one account for them all; null until one keeps some
+    private QueryMemory keeping;
     // the statements run whose answers may still be in the buffer, counted once it is sent
     private final List<Ran> unsent = new ArrayList<>();
     // what the client's password lets it do, set by the startup and read by every statement, on the session's thread
@@ -136,6 +165,10 @@ final class PgSession {
     // whether a statement to count is running, and since when: its own start, or that of the message being answered
     private boolean counting;
     private long countingSinceNanos;
+    // whether a message that took a share is being read and since when: written by the session's thread, the time
+    // before the flag, and read by the server's deadline thread, the flag first
+    private volatile boolean reading;
+    private volatile long readingSinceNanos;
     private boolean skipping;
     private char transaction = 'I';
 
@@ -173,12 +206,29 @@ final class PgSession {
         try {
             messages();
         } finally {
+            dropPortals();
+            dropStatements();
+            // what an Error left counted and not kept is no other session's burden
+            kept(-keptLength);
             // the connection ends here, by its client, a failed write or an Error: what is not sent never will be
             if (counting) {
                 unsent.add(new Ran(INTERNAL_ERROR, System.nanoTime() - countingSinceNanos, Long.MAX_VALUE));
             }
             count(0L);
         }
+    }
+
+    /**
+     * How long the client has taken nothing of what is being sent to it, 0 when nothing is; from any thread once the
+     * startup is done, which alone replaces the output.
+     */
+    long stalledNanos() {
+        return out.stalledNanos();
+    }
+
+    /** How long a message that took a share has been arriving, 0 when none is; from any thread. */
+    long readingNanos() {
+        return reading ? Math.max(0L, System.nanoTime() - readingSinceNanos) : 0L;
     }
 
     private void messages() throws IOException {
@@ -193,16 +243,30 @@ final class PgSession {
                         + ", limit=" + MAX_MESSAGE_BYTES + ']');
                 return;
             }
-            final ByteBuffer body = ByteBuffer.wrap(read(length - 4));
             if (type == 'X') {
                 return;
             }
-            if (skipping && type != 'S') {
-                continue;
+            // what a Sync or a message passed over holds is not looked at, so it is not kept either
+            if (type == 'S' || skipping) {
+                in.skipNBytes(length - 4L);
+                if (type != 'S') {
+                    continue;
+                }
             }
             countingSinceNanos = System.nanoTime();
+            final int bytes = type == 'S' ? 0 : length - 4;
+            final boolean isLarge = bytes > UNCOUNTED_BODY_BYTES;
+            // the message and the text it is decoded to
+            final int share = isLarge ? Math.min(2 * bytes, Limits.PG_MESSAGE_BUDGET_BYTES) : 0;
+            if (isLarge && !hasShare(share)) {
+                in.skipNBytes(bytes);
+                counting = type == 'Q' || type == 'E';
+                failed((char) type, OUT_OF_MEMORY, "refuse message while others hold the memory of messages [length="
+                        + length + ", waitedMillis=" + Limits.BODY_WAIT_MILLIS + ']', -1);
+                continue;
+            }
             try {
-                message((char) type, body);
+                message((char) type, ByteBuffer.wrap(isLarge ? readLarge(bytes) : read(bytes)));
             } catch (final Refused e) {
                 failed((char) type, e.code, e.getMessage(), -1);
             } catch (final CdbException e) {
@@ -213,7 +277,49 @@ final class PgSession {
             } catch (final RuntimeException e) {
                 LOG.log(Level.WARNING, "could not answer message [type=" + (char) type + ']', e);
                 failed((char) type, INTERNAL_ERROR, "could not answer message [error=" + e + ']', -1);
+            } catch (final Error e) {
+                broken((char) type, e);
+                return;
+            } finally {
+                if (share > 0) {
+                    policy.messages().release(share);
+                }
             }
+        }
+    }
+
+    // waits for the share of a large message as an HTTP request does for its body's; an interrupt gives the wait up
+    private boolean hasShare(final int bytes) {
+        try {
+            return policy.messages().tryAcquire(bytes, Limits.BODY_WAIT_MILLIS, TimeUnit.MILLISECONDS);
+        } catch (final InterruptedException _) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private byte[] readLarge(final int bytes) throws IOException {
+        readingSinceNanos = System.nanoTime();
+        reading = true;
+        final byte[] body = read(bytes);
+        reading = false;
+        return body;
+    }
+
+    // an Error (a stack or a heap that ran out) may have left the session's state half made: the client is told, when
+    // the output is not cut inside a message, and the connection ends
+    private void broken(final char type, final Error e) throws IOException {
+        final boolean isMemory = e instanceof OutOfMemoryError;
+        if (isMemory) {
+            CdbServer.awaitHeap();
+        }
+        LOG.log(Level.WARNING, "could not answer message [type=" + type + ']', e);
+        if (type == 'P' || type == 'B' || type == 'D') {
+            counting = true;
+        }
+        if (out.isIntact()) {
+            fatal(isMemory ? OUT_OF_MEMORY : INTERNAL_ERROR, "could not answer message, the session ends [error=" + e
+                    + ']');
         }
     }
 
@@ -477,7 +583,15 @@ final class PgSession {
             oids[i] = body.getInt();
         }
         admit(statements, name, "statement");
-        statements.put(name, new Prepared(sql, oids, PgSql.local(sql), PgSql.statements(sql).isEmpty()));
+        final Prepared statement = new Prepared(sql, oids, PgSql.local(sql), PgSql.statements(sql).isEmpty());
+        keep(sql);
+        kept(statement.keptBytes());
+        drop(statements.put(name, statement));
+        final Refused refused = tooMuchText("statement", name);
+        if (refused != null) {
+            drop(statements.remove(name));
+            throw refused;
+        }
         out.begin('1').end();
     }
 
@@ -491,7 +605,11 @@ final class PgSession {
         final short[] formats = shorts(body);
         final int count = body.getShort() & 0xFFFF;
         need(body, (long) count * Integer.BYTES);
-        final ParameterTexts texts = new ParameterTexts();
+        if (count > statement.oids().length) {
+            throw new CdbException("refuse more parameters than the statement has [name=" + name + ", parameters="
+                    + count + ", expected=" + statement.oids().length + ']', -1);
+        }
+        final ParameterTexts parameters = new ParameterTexts();
         final String[] literals = new String[count];
         for (int i = 0; i < count; i++) {
             final int length = body.getInt();
@@ -505,7 +623,7 @@ final class PgSession {
             }
             final int oid = i < statement.oids().length ? statement.oids()[i] : PgTypes.UNSPECIFIED;
             try {
-                literals[i] = texts.literal(i, oid, format(formats, i), value);
+                literals[i] = parameters.literal(i, oid, format(formats, i), value);
             } catch (final CdbException e) {
                 throw new CdbException("could not read parameter [parameter=" + (i + 1) + ", error=" + e.getMessage()
                         + ']', e);
@@ -515,8 +633,85 @@ final class PgSession {
         final PgSql.Located sql = statement.local() == null ? PgSql.bound(statement.sql(), literals)
                 : PgSql.Located.of(statement.sql());
         admit(portals, portal, "portal");
-        portals.put(portal, new Portal(statement, sql, results, texts));
+        keep(statement.sql());
+        keep(sql.sql());
+        final Portal bound = new Portal(statement, sql, results, parameters);
+        kept(bound.parameterBytes());
+        drop(portals.put(portal, bound));
+        final Refused refused = tooMuchText("portal", portal);
+        if (refused != null) {
+            drop(portals.remove(portal));
+            throw refused;
+        }
         out.begin('2').end();
+    }
+
+    // the refusal of a statement or portal just kept, null when what is kept stays within the limits
+    private Refused tooMuchText(final String what, final String name) {
+        if (keptLength > MAX_KEPT_LENGTH) {
+            return new Refused(PROGRAM_LIMIT_EXCEEDED, "refuse " + what + " over the text a session may keep: close"
+                    + " some statements or portals [name=" + name + ", length=" + keptLength + ", limit="
+                    + MAX_KEPT_LENGTH + ']', null);
+        }
+        final long together = policy.kept().get();
+        return together <= Policy.MAX_KEPT_TOGETHER ? null : new Refused(OUT_OF_MEMORY, "refuse " + what
+                + " while other sessions keep the memory of texts [name=" + name + ", length=" + together + ", limit="
+                + Policy.MAX_KEPT_TOGETHER + ']', null);
+    }
+
+    private void kept(final long delta) {
+        keptLength += delta;
+        policy.kept().addAndGet(delta);
+    }
+
+    private void keep(final String text) {
+        if (keptTexts.merge(text, 1, Integer::sum) == 1) {
+            kept(text.length());
+        }
+    }
+
+    private void release(final String text) {
+        if (keptTexts.merge(text, -1, (count, less) -> count + less == 0 ? null : count + less) == null) {
+            kept(-text.length());
+        }
+    }
+
+    private void drop(final Prepared statement) {
+        if (statement != null) {
+            release(statement.sql());
+            kept(-statement.keptBytes());
+        }
+    }
+
+    private void drop(final Portal portal) {
+        if (portal != null) {
+            release(portal.statement.sql());
+            release(portal.sql.sql());
+            kept(-portal.parameterBytes());
+            dropRows(portal);
+        }
+    }
+
+    // its rows are all sent, or never will be
+    private void dropRows(final Portal portal) {
+        portal.result = null;
+        if (portal.keptBytes > 0L) {
+            keeping.remove(portal.keptBytes);
+            portal.keptBytes = 0L;
+        }
+    }
+
+    private void dropStatements() {
+        statements.values().forEach(this::drop);
+        statements.clear();
+    }
+
+    // portals end with their transaction, as in PostgreSQL
+    private void dropPortals() {
+        if (!portals.isEmpty()) {
+            portals.values().forEach(this::drop);
+            portals.clear();
+        }
     }
 
     private void describe(final ByteBuffer body) throws IOException {
@@ -655,15 +850,30 @@ final class PgSession {
         return describe && sql.parameterAt(pos) >= 0 && sql.sql().charAt(pos) == '\'' ? CdbType.VARCHAR : null;
     }
 
-    // the statement's memory is held until this call's rows are sent; rows kept for a later fetch are not counted
+    // the statement's memory is held until this call's rows are sent, and what its result holds goes on being counted
+    // while its portal keeps rows for a later fetch: until they are sent, the portal closes or its transaction ends
     private void execute(final ByteBuffer body) throws IOException {
-        QueryMemory.<Void, IOException>scoped(() -> {
-            executeCounted(body);
-            return null;
-        });
+        final Portal kept = QueryMemory.<Portal, IOException>scoped(() -> executeCounted(body));
+        if (kept == null) {
+            return;
+        }
+        if (kept.heldBytes > 0L) {
+            final long bytes = kept.heldBytes;
+            kept.heldBytes = 0L;
+            try {
+                keeping.add(bytes);
+            } catch (final CdbException e) {
+                portals.values().remove(kept);
+                drop(kept);
+                throw refusal(e, countingSinceNanos, 0L);
+            }
+            kept.keptBytes = bytes;
+        }
+        out.begin('s').end();
     }
 
-    private void executeCounted(final ByteBuffer body) throws IOException {
+    // the portal when it keeps rows for a later fetch, else null
+    private Portal executeCounted(final ByteBuffer body) throws IOException {
         // one that is malformed, or names no portal, is a statement that failed
         begun();
         final String name = cstring(body);
@@ -676,13 +886,19 @@ final class PgSession {
             // not counted, as an empty simple query is not
             counting = false;
             out.begin('I').end();
-            return;
+            return null;
         }
         if (portal.statement.local() != null) {
             answer(portal.statement.local());
-            return;
+            return null;
         }
-        if (portal.result != null) {
+        if (portal.sent) {
+            counting = false;
+            complete("SELECT 0");
+            return null;
+        }
+        final boolean first = portal.result == null;
+        if (!first) {
             // the statement counted when its first Execute was answered: neither its later rows nor an error or a
             // lost connection among them counts again, and their time is in no statement's
             counting = false;
@@ -702,27 +918,45 @@ final class PgSession {
         final CdbResult result = portal.result;
         if (!isQuery(result)) {
             complete(tag(portal.sql.sql(), result));
-            return;
+            return null;
         }
         final int end = maxRows > 0 ? (int) Math.min(result.rowCount(), (long) portal.next + maxRows)
                 : result.rowCount();
-        rows(result, portal.next, end, portal.formats);
+        try {
+            rows(result, portal.next, end, portal.formats);
+        } catch (final RuntimeException e) {
+            // nothing would count the rows it keeps
+            portals.remove(name);
+            drop(portal);
+            throw e;
+        }
         final int sent = end - portal.next;
         portal.next = end;
         if (end < result.rowCount()) {
-            out.begin('s').end();
-        } else {
-            complete("SELECT " + sent);
+            if (first) {
+                if (keeping == null) {
+                    // this Execute's own account, empty again once it ends: the session's from then on. Its client
+                    // may be slow to fetch the rest, so no other query waits for it
+                    keeping = QueryMemory.current();
+                    keeping.startSending();
+                }
+                portal.heldBytes = QueryMemory.current().heldBytes();
+            }
+            return portal;
         }
+        portal.sent = true;
+        dropRows(portal);
+        complete("SELECT " + sent);
+        return null;
     }
 
     private void close(final ByteBuffer body) throws IOException {
         final char kind = (char) body.get();
         final String name = cstring(body);
         if (kind == 'S') {
-            statements.remove(name);
+            drop(statements.remove(name));
         } else {
-            portals.remove(name);
+            drop(portals.remove(name));
         }
         out.begin('3').end();
     }
@@ -731,7 +965,20 @@ final class PgSession {
     private void answer(final PgSql.Local local) throws IOException {
         switch (local.tag()) {
             case "BEGIN" -> transaction = 'T';
-            case "COMMIT", "ROLLBACK" -> transaction = 'I';
+            case "COMMIT", "ROLLBACK" -> {
+                transaction = 'I';
+                dropPortals();
+            }
+            case "DEALLOCATE" -> {
+                if (local.value() != null) {
+                    drop(statements.remove(local.value()));
+                }
+            }
+            case "DEALLOCATE ALL" -> dropStatements();
+            case "DISCARD ALL" -> {
+                dropPortals();
+                dropStatements();
+            }
             default -> {
                 // the transaction status stays
             }
@@ -797,6 +1044,9 @@ final class PgSession {
     }
 
     private void ready() throws IOException {
+        if (transaction == 'I') {
+            dropPortals();
+        }
         out.begin('Z').int8(transaction).end();
         flush();
     }
@@ -877,6 +1127,7 @@ final class PgSession {
     private void fatal(final String code, final String message) throws IOException {
         out.begin('E').int8('S').cstring("FATAL").int8('V').cstring("FATAL").int8('C').cstring(code)
                 .int8('M').cstring(message).int8(0).end();
+        ended(code);
         flush();
         LOG.log(Level.DEBUG, () -> "closed pg session [process=" + processId + ", reason=" + message + ']');
     }
@@ -996,9 +1247,24 @@ final class PgSession {
     /**
      * What the server sets for each of its sessions: the secrets a password must match ({@code null}: no password
      * asked, every client the owner), how long a statement other than a {@code BACKUP} may run, how many rows a result
-     * may hold, and where its statements are counted.
+     * may hold, where its statements are counted, the bytes left for large messages, a permit each, which the
+     * sessions share, and what all of them keep of their statements and portals.
      */
-    record Policy(Secrets secrets, long deadlineMillis, int maxRows, Metrics metrics) {
+    record Policy(Secrets secrets, long deadlineMillis, int maxRows, Metrics metrics, Semaphore messages,
+            AtomicLong kept) {
+
+        /** The most all sessions keep together: a quarter of the heap, and no less than one of them may. */
+        static final long MAX_KEPT_TOGETHER = Math.max(MAX_KEPT_LENGTH, Runtime.getRuntime().maxMemory() / 4L);
+
+        @TestOnly
+        Policy(final Secrets secrets, final long deadlineMillis, final int maxRows, final Metrics metrics) {
+            this(secrets, deadlineMillis, maxRows, metrics, newMessageBudget(), new AtomicLong());
+        }
+
+        /** What a server's sessions draw from; fair, so that smaller messages do not pass a large one over. */
+        static Semaphore newMessageBudget() {
+            return new Semaphore(Limits.PG_MESSAGE_BUDGET_BYTES, true);
+        }
     }
 
     /**
@@ -1006,6 +1272,10 @@ final class PgSession {
      * answered here, and whether it is empty: spaces, comments and {@code ;} alone.
      */
     private record Prepared(String sql, int[] oids, PgSql.Local local, boolean empty) {
+
+        private long keptBytes() {
+            return (long) Integer.BYTES * oids.length;
+        }
     }
 
     /**
@@ -1033,7 +1303,8 @@ final class PgSession {
 
     /**
      * A bound statement: the SQL cdb runs, located in the parsed one, the result formats asked, how its text
-     * constants read where an array or a BINARY goes, and, once run, its rows and the next to send.
+     * constants read where an array or a BINARY goes, and, once run, its rows until the last is sent, the next to
+     * send, and the bytes they hold.
      */
     private static final class Portal {
 
@@ -1041,8 +1312,14 @@ final class PgSession {
         private final PgSql.Located sql;
         private final Prepared statement;
         private final ParameterTexts texts;
+        // what the first Execute's rows held as it ended, not counted yet
+        private long heldBytes;
+        // what the session's account counts for the rows kept
+        private long keptBytes;
         private int next;
         private CdbResult result;
+        // whether the last row was sent, and the rows let go
+        private boolean sent;
 
         Portal(
                 final Prepared statement,
@@ -1054,6 +1331,10 @@ final class PgSession {
             this.sql = sql;
             this.formats = formats;
             this.texts = texts;
+        }
+
+        private long parameterBytes() {
+            return statement.keptBytes() + (long) Integer.BYTES * sql.spans().length + texts.keptBytes();
         }
     }
 }

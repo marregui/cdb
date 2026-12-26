@@ -81,10 +81,11 @@ public final class Aggregates {
     /**
      * True when {@code agg} is created, adds any row and writes its value without failing, its argument aside. That
      * holds for these, none DISTINCT and with one argument at most: a {@code count} typed as a number or a TIMESTAMP;
-     * a {@code sum} or {@code avg} of a number or a TIMESTAMP, typed as one ({@link #writeLong} and
+     * a {@code sum} of DOUBLEs or an {@code avg} of a number or a TIMESTAMP, typed as one ({@link #writeLong} and
      * {@link #writeDouble} refuse any other type); a {@code min} or {@code max} of anything but a BOOLEAN, a BINARY
      * value or an array, and a {@code first} or {@code last}, typed as its argument, or as text of a text argument, as
-     * {@code Signatures} types them. Every other aggregate may fail: on its constants, its distinct values or its type.
+     * {@code Signatures} types them. Every other aggregate may fail: on its constants, its distinct values, its type
+     * or, a {@code sum} of LONGs, its total.
      */
     public static boolean cannotFail(final Bound.Agg agg) {
         final List<Bound> args = agg.args();
@@ -98,12 +99,27 @@ public final class Aggregates {
         };
         return switch (agg.function()) {
             case "count" -> numberOut;
-            case "sum", "avg" -> numberOut && in != null
+            case "sum" -> numberOut && in == CdbType.DOUBLE;
+            case "avg" -> numberOut && in != null
                     && (in == CdbType.LONG || in.isTimestamp() || in == CdbType.DOUBLE);
             case "min", "max" -> in != null && in != CdbType.BOOLEAN && Vector.isKeyType(in) && keeps(in, agg.type());
             case "first", "last" -> in != null && keeps(in, agg.type());
             default -> false;
         };
+    }
+
+    /**
+     * True when {@code agg}, which {@link #cannotFail} refuses, can fail on its total alone, its argument aside: a
+     * {@code sum} of LONGs or timestamps, not DISTINCT, typed as a number or a TIMESTAMP. Over the same rows it fails
+     * or answers alike.
+     */
+    public static boolean failsOnlyOnItsTotal(final Bound.Agg agg) {
+        if (agg.distinct() || agg.args().size() != 1 || !"sum".equals(agg.function())) {
+            return false;
+        }
+        final CdbType in = agg.args().getFirst().type();
+        return (in == CdbType.LONG || in.isTimestamp())
+                && (agg.type() == CdbType.LONG || agg.type().isTimestamp() || agg.type() == CdbType.DOUBLE);
     }
 
     /** Writes {@code value}, LONG's NULL for NULL, to {@code out[row]}, converted to the vector's type. */

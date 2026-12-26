@@ -155,7 +155,7 @@ public final class JsonPredicate {
         @Override
         public Truth evaluate(final JsonEvaluator scope) {
             final String value = operand.load(scope, scope.left()).text();
-            return value == null ? Truth.UNKNOWN : Truth.of(pattern.matches(value, ignoreCase));
+            return value == null ? Truth.UNKNOWN : Truth.of(pattern.matches(value, ignoreCase, scope.work()));
         }
 
         @Override

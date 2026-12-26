@@ -130,6 +130,11 @@ final class TableState {
     private boolean folderDeleted;
     // applyLock's, and the opening thread's before it: one dictionary per column index, null for non-SYMBOL
     private final List<SymbolTable> symbols = new ArrayList<>();
+    // the lease holder's: when the last wait for the dictionaries failed, what was applied then, -1 for none, and how
+    // long it had lasted
+    private long symbolWaitFailedNanos;
+    private long symbolWaitFailedTxn = -1L;
+    private long symbolWaitNanos;
     // written under applyLock, read by a commit's storage estimate without it: folders a failed apply left bytes in
     // past their committed ends, cut only at the next open
     private final Set<String> torn = ConcurrentHashMap.newKeySet();
@@ -196,8 +201,13 @@ final class TableState {
         this.wal = wal;
         this.mappings = store.mappings();
         final List<ColumnDef> columns = def.columns();
-        for (int c = 0; c < columns.size(); c++) {
-            addSymbols(columns.get(c), c < symbolBytes.length ? symbolBytes[c] : -1L);
+        try {
+            for (int c = 0; c < columns.size(); c++) {
+                addSymbols(columns.get(c), c < symbolBytes.length ? symbolBytes[c] : -1L);
+            }
+        } catch (final RuntimeException | Error e) {
+            trimSymbols(0);
+            throw e;
         }
     }
 
@@ -664,10 +674,34 @@ final class TableState {
         return snapshot != null && snapshot.txn() == txn;
     }
 
-    /** Drops the dictionaries past {@code columns}, those of columns rolled back. */
+    /**
+     * Waits, with the writer's lease held, until every commit answered is applied, so the dictionaries hold its
+     * values. A wait that timed out is not repeated for as long again: the rows of one group would each wait in turn.
+     */
+    void awaitSymbols(final Store store) {
+        final long startNanos = System.nanoTime();
+        // an applier that has moved since is worth another wait
+        if (appliedTxn() == symbolWaitFailedTxn && startNanos - symbolWaitFailedNanos < symbolWaitNanos
+                && appliedTxn() < loggedTxn()) {
+            throw Applier.notApplied(this, loggedTxn());
+        }
+        try {
+            store.awaitApplied(this);
+        } catch (final CdbException e) {
+            symbolWaitFailedNanos = System.nanoTime();
+            symbolWaitFailedTxn = appliedTxn();
+            symbolWaitNanos = symbolWaitFailedNanos - startNanos;
+            throw e;
+        }
+    }
+
+    /** Drops the dictionaries past {@code columns}: those of columns rolled back, or all of a table that closes. */
     void trimSymbols(final int columns) {
         while (symbols.size() > columns) {
-            symbols.removeLast();
+            final SymbolTable last = symbols.removeLast();
+            if (last != null) {
+                last.close();
+            }
         }
     }
 
@@ -1068,6 +1102,11 @@ final class TableState {
             for (final Queued q : unapplied) {
                 q.rows().close();
             }
+            for (final SymbolTable dictionary : symbols) {
+                if (dictionary != null) {
+                    dictionary.close();
+                }
+            }
         } finally {
             applyLock.unlock();
         }
@@ -1122,7 +1161,7 @@ final class TableState {
 
     private void addSymbols(final ColumnDef column, final long committedBytes) {
         symbols.add(column.type() == CdbType.SYMBOL
-                ? SymbolTable.open(dir.resolve(column.name() + ".sym"), committedBytes)
+                ? SymbolTable.open(dir.resolve(column.name() + ".sym"), committedBytes, store.symbolBudget)
                 : null);
     }
 

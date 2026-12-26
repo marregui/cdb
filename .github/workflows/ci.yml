@@ -19,15 +19,12 @@ jobs:
           java-version: 25
       - uses: gradle/actions/setup-gradle@v4
       - run: ./gradlew build
-      - name: Print destructive test seeds
+      # the log holds the seeds of the classes that failed; the results hold every class's output
+      - uses: actions/upload-artifact@v4
         if: failure()
-        run: |
-          for result in server/build/test-results/test/TEST-*.DestructiveHttpTest.xml \
-                        engine/build/test-results/test/TEST-*.DestructiveStressTest.xml; do
-            if [ -f "$result" ]; then
-              grep -Eo '[A-Za-z0-9_]+ seeds \[cdb\.destructive\.seed0=-?[0-9]+, cdb\.destructive\.seed1=-?[0-9]+\]' "$result" || true
-            fi
-          done
+        with:
+          name: test-results-${{ matrix.os }}
+          path: '**/build/test-results'
   # examples/analytics/README.md run as written (Docker Compose, Node, Grafana); its first step builds this commit's image
   example:
     runs-on: ubuntu-latest

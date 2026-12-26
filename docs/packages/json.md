@@ -115,7 +115,8 @@ within the element. A `JsonOperand` is a value in it: a path, a constant, a colu
 
 These trees never change after they are made, so all threads of a query share one. What does change while a row is
 tested is in `JsonEvaluator`: the element being read, the columns' values, the numbers. Each evaluating function has
-its own.
+its own. It also counts the characters that `LIKE` compares and runs the check its maker gave it as they add up, so a
+cancelled query stops inside one long text.
 
 An answer is true, false or *unknown*. A path that finds nothing makes a comparison unknown, and so do two values
 without an order, such as a number and a string under `<`. Only true counts as a match. `NOT` of unknown stays unknown,
@@ -141,7 +142,7 @@ The package starts no thread and has no lock. Its classes are of two kinds:
 | Kind | Classes | Rule |
 |---|---|---|
 | compiled once, never changed | `JsonPath`, `JsonSchema`, `JsonPredicate`, `JsonOperand`, `JsonLiteral`, `JsonNumber`; a `TextPattern` that nobody points at another pattern | share between threads |
-| holds a place in a document or a buffer | `Json`, `JsonChildren`, `JsonLookup`, `JsonEdit`, `JsonProjection`, `JsonEvaluator`, `JsonValue`, `JsonNumber.Cursor`, `JsonInput`, `JsonNameScope`, `JsonSchemaErrors`, `JsonEquality`, `JsonContainment` | one for each thread, used again for the next row |
+| holds a place in a document or a buffer | `Json`, `JsonChildren`, `JsonLookup`, `JsonEdit`, `JsonProjection`, `JsonEvaluator`, `JsonValue`, `JsonNumber.Cursor`, `JsonInput`, `JsonNameScope`, `JsonSchemaErrors`, `JsonEquality`, `JsonContainment`, `TextPattern.Work` | one for each thread, used again for the next row |
 
 ### 2.8 What must stay true
 
@@ -176,7 +177,7 @@ The package starts no thread and has no lock. Its classes are of two kinds:
 | `JsonPredicate` | The yes-or-no parts of a lambda, and the rule for true, false and unknown. |
 | `JsonOperand` | The values within a lambda: a path, a constant, a column, or `+`, `-` and `*` over them. |
 | `JsonEvaluator` | Runs a lambda over an array: `test` for `json_any` and `json_all`, `filter` for `json_filter`. |
-| `TextPattern` | A `LIKE` or `ILIKE` pattern, compiled; `internal.expr` uses it for plain text as well. |
+| `TextPattern` | A `LIKE` or `ILIKE` pattern, compiled; `internal.expr` uses it for plain text as well. A piece between two `%` is found in time that follows the text's length, unless it has a `_`. Its `Work` counts the characters compared. |
 
 ## 4. Where to change what
 

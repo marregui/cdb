@@ -7,6 +7,7 @@ import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
+import dev.marregui.cdb.internal.vector.Hashing;
 import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.SymbolDictionary;
 import dev.marregui.cdb.internal.vector.Vector;
@@ -55,27 +56,29 @@ final class Rows {
     }
 
     /** The hash of row {@code row} of {@code page} over every column, consistent with {@link #same}. */
-    static int hash(final Page page, final int row) {
-        int h = 1;
+    static long hash(final Page page, final int row) {
+        long h = 0L;
         for (final Vector v : page.columns) {
-            // Double.hashCode tells -0.0 from 0.0 and folds every NaN, the one NULL, into one
-            h = 31 * h + (v.type == CdbType.DOUBLE ? Double.hashCode(v.getDouble(row)) : hash(v, row));
+            // doubleToLongBits tells -0.0 from 0.0 and folds every NaN, the one NULL, into one
+            h = Hashing.combine(h, v.type == CdbType.DOUBLE
+                    ? Hashing.of(Double.doubleToLongBits(v.getDouble(row)))
+                    : hash(v, row));
         }
-        return mix(h);
+        return h;
     }
 
     /** The hash of value {@code i} of {@code v}, consistent with {@link #same(Vector, int, Vector, int)}. */
-    static int hash(final Vector v, final int i) {
+    static long hash(final Vector v, final int i) {
         return switch (v.type) {
-            case LONG, TIMESTAMP, TIMESTAMP_NS -> Long.hashCode(v.getLong(i));
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> Hashing.of(v.getLong(i));
             case DOUBLE -> {
                 final double d = v.getDouble(i);
-                // 0.0 and -0.0 are one value; Double.hashCode folds every NaN into one, and NaN is the one NULL
-                yield d == 0.0 ? 0 : Double.hashCode(d);
+                // 0.0 and -0.0 are one value; doubleToLongBits folds every NaN into one, and NaN is the one NULL
+                yield Hashing.of(d == 0.0 ? 0L : Double.doubleToLongBits(d));
             }
-            case BOOLEAN -> v.getBoolean(i) ? 1231 : 1237;
-            case SYMBOL, VARCHAR, JSON -> v.isNull(i) ? 0 : v.textHash(i);
-            case UUID -> Uuids.hash(v.uuidHigh(i), v.uuidLow(i));
+            case BOOLEAN -> Hashing.of(v.getBoolean(i) ? 1L : 0L);
+            case SYMBOL, VARCHAR, JSON -> v.isNull(i) ? Hashing.NULL : v.textHash(i);
+            case UUID -> Hashing.of(v.uuidHigh(i), v.uuidLow(i));
             case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Vector.arrayRefused("join on", v.type, -1);
         };
     }
@@ -180,17 +183,6 @@ final class Rows {
         if (failure != null) {
             throw failure;
         }
-    }
-
-    /** The murmur3 32-bit finaliser: spreads a hash over the low bits a power-of-two table masks. */
-    static int mix(final int h) {
-        int x = h;
-        x ^= x >>> 16;
-        x *= 0x85ebca6b;
-        x ^= x >>> 13;
-        x *= 0xc2b2ae35;
-        x ^= x >>> 16;
-        return x;
     }
 
     /**

@@ -4,8 +4,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
+import org.jetbrains.annotations.TestOnly;
+
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.agg.Values;
+import dev.marregui.cdb.internal.exec.pool.QueryContext;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
@@ -40,6 +43,8 @@ final class LatestOnCursor implements Cursor {
     private static final int SERIAL_FRAMES = 4;
 
     private final Cursor child;
+    // asked for a cancel while the keys are sorted
+    private final QueryContext ctx;
     private final List<Field> fields;
     // newest first, emit the keys in first-seen order: a frame's partial, which the merge reads newest first again
     private final boolean firstSeenOrder;
@@ -64,13 +69,19 @@ final class LatestOnCursor implements Cursor {
     private int touchedCount;
     private int[] touchedIn = new int[16];
 
+    @TestOnly
     LatestOnCursor(final Cursor child, final Plan.LatestOn spec) {
-        this(child, spec, false, -1);
+        this(child, spec, QueryContext.uncancellable());
+    }
+
+    LatestOnCursor(final Cursor child, final Plan.LatestOn spec, final QueryContext ctx) {
+        this(child, spec, false, -1, ctx);
     }
 
     private LatestOnCursor(final Cursor child, final Plan.LatestOn spec, final boolean firstSeenOrder,
-            final int nullGroups) {
+            final int nullGroups, final QueryContext ctx) {
         this.child = child;
+        this.ctx = ctx;
         this.firstSeenOrder = firstSeenOrder;
         this.nullGroups = nullGroups;
         try {
@@ -102,7 +113,9 @@ final class LatestOnCursor implements Cursor {
      * source.
      */
     static Cursor parallel(final FrameSource source, final Plan.LatestOn spec) {
-        return new LatestOnCursor(DistinctCursor.FramePartials.of(source, frame -> partial(frame, spec)), spec);
+        final QueryContext ctx = source.context();
+        return new LatestOnCursor(DistinctCursor.FramePartials.of(source, frame -> partial(frame, spec, ctx)), spec,
+                ctx);
     }
 
     /**
@@ -123,15 +136,15 @@ final class LatestOnCursor implements Cursor {
             source.close();
             throw e;
         }
-        return new LatestOnCursor(new InOrder(source, spec), spec, false, nullGroups);
+        return new LatestOnCursor(new InOrder(source, spec), spec, false, nullGroups, source.context());
     }
 
     /**
      * A frame's partial: its latest row per key, in timestamp order (ties in input order) or, newest first, in the
      * keys' first-seen order, so the partial is itself newest first. Closes {@code frame}.
      */
-    static List<Page> partial(final Cursor frame, final Plan.LatestOn spec) {
-        return DistinctCursor.FramePartials.drain(new LatestOnCursor(frame, spec, true, -1));
+    static List<Page> partial(final Cursor frame, final Plan.LatestOn spec, final QueryContext ctx) {
+        return DistinctCursor.FramePartials.drain(new LatestOnCursor(frame, spec, true, -1, ctx));
     }
 
     @Override
@@ -216,7 +229,7 @@ final class LatestOnCursor implements Cursor {
         order = AggSort.sorted(n, (a, b) -> {
             final int byTime = Long.compare(bestMicros[a], bestMicros[b]);
             return byTime != 0 ? byTime : Long.compare(sequence[a], sequence[b]);
-        });
+        }, ctx);
         holding.set(held + (long) Integer.BYTES * n);
     }
 
@@ -320,7 +333,8 @@ final class LatestOnCursor implements Cursor {
             final int remaining = source.frames() - serial;
             final int first = serial;
             rest = new DistinctCursor.FramePartials(source.fields(),
-                    () -> source.context().pool().submit(remaining, i -> partial(source.open(first + i), spec),
+                    () -> source.context().pool().submit(remaining, i -> partial(source.open(first + i), spec,
+                            source.context()),
                             source.context()),
                     source::close);
         }

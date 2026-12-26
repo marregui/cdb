@@ -60,6 +60,7 @@ public final class QueryMemory {
     // the most `ahead` may be; guarded by this account's monitor
     private long aheadLimit;
     // written by the thread that runs the query before its operators are built, read by its threads while they wait
+    // and in checkCancelled
     private volatile CdbCancel cancel;
     // written under this account's monitor by the query's threads, read by any
     private volatile long held;
@@ -77,6 +78,11 @@ public final class QueryMemory {
     /** The process's budget. */
     public static Budget budget() {
         return shared;
+    }
+
+    /** Throws once the statement this thread works for is cancelled; for work that is long within one page. */
+    public static void checkCancelled() {
+        current().refuseCancelled();
     }
 
     /** Sets the process's budget, {@code bytes} above 0; queries already running keep the one they started with. */
@@ -163,7 +169,7 @@ public final class QueryMemory {
         }
     }
 
-    /** Gives up a wait for memory once {@code by}, which may be null, is cancelled. */
+    /** Ends a wait for memory, and {@link #checkCancelled}, once {@code by}, which may be null, is cancelled. */
     public void cancelledBy(final CdbCancel by) {
         if (budget != null) {
             cancel = by;
@@ -274,10 +280,7 @@ public final class QueryMemory {
         try {
             while (budget.isOldest(number) && System.nanoTime() - startNanos < WAIT_NANOS
                     && !Thread.currentThread().isInterrupted()) {
-                final CdbCancel by = cancel;
-                if (by != null && by.cancelled()) {
-                    throw CdbException.queryCancelled();
-                }
+                refuseCancelled();
                 LockSupport.parkNanos(this, POLL_NANOS);
                 if (fits(bytes)) {
                     return;
@@ -300,6 +303,13 @@ public final class QueryMemory {
         waiting--;
         if (sending && waiting == 0) {
             budget.running.remove(number);
+        }
+    }
+
+    private void refuseCancelled() {
+        final CdbCancel by = cancel;
+        if (by != null && by.cancelled()) {
+            throw CdbException.queryCancelled();
         }
     }
 

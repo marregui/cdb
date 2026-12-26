@@ -1,6 +1,7 @@
 package dev.marregui.cdb.internal.exec;
 
 import java.util.List;
+import java.util.Random;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -8,6 +9,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 
 import static dev.marregui.cdb.internal.exec.RowsFakes.SIZES;
 import static dev.marregui.cdb.internal.exec.RowsFakes.drain;
@@ -19,6 +21,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /// [LimitCursor] keeps rows `[lo, hi)`, negative bounds from the end, as QuestDB's `LIMIT` does on
 /// `long_sequence(10)` (values 1 to 10, here 0 to 9).
 class LimitCursorTest {
+
+    private static final long SEED = Long.getLong("cdb.exec.seed", System.nanoTime());
 
     /// Each row is a `LIMIT` QuestDB 9.x answered on `long_sequence(10)`: its bounds and its first and last value,
     /// less one, `-1, -1` for none. `LIMIT -n` is `(-n, 0)`; `LIMIT a, b` with `a > b` swaps them.
@@ -72,6 +76,50 @@ class LimitCursorTest {
         }
     }
 
+    /// Any bounds over any input cut into pages of any size answer what the same cut of a list answers, or are refused.
+    /// Seed in the output; replay with `-Dcdb.exec.seed=<seed>`.
+    @Test
+    void matchesAListForRandomBounds() {
+        System.out.println("matchesAListForRandomBounds seed=" + SEED);
+        final Random random = new Random(SEED);
+        for (int trial = 0; trial < 5_000; trial++) {
+            final int n = random.nextInt(4) == 0 ? random.nextInt(5) : random.nextInt(4_000);
+            final int pageSize = random.nextBoolean() ? 1 + random.nextInt(50) : 1 + random.nextInt(Page.CAPACITY);
+            final long lo = bound(random, n);
+            final long hi = bound(random, n);
+            final String what = "n=%d page=%d lo=%d hi=%d".formatted(n, pageSize, lo, hi);
+            final RowsFakes.ListCursor child = longs(n, pageSize);
+            if (lo < 0 && hi > 0) {
+                assertThatThrownBy(() -> new LimitCursor(child, lo, hi)).as(what).isInstanceOf(CdbException.class);
+                continue;
+            }
+            final RowsFakes.Drained out = drain(new LimitCursor(child, lo, hi));
+            assertThat(out.longs()).as(what).isEqualTo(cut(range(0, n), lo, hi));
+            assertThat(out.packed()).as(what).isTrue();
+        }
+    }
+
+    /// `LIMIT a, -b` hands a page out as soon as `b` rows follow it, and holds no more than those and a page.
+    @Test
+    void handsAPageOutOnceEnoughRowsFollow() {
+        final RowsFakes.ListCursor child = longs(100 * Page.CAPACITY, Page.CAPACITY);
+        QueryMemory.scoped(new QueryMemory.Budget(1L << 30), () -> {
+            final LimitCursor cursor = new LimitCursor(child, 0, -1_500);
+            final long pageBytes = (long) Long.BYTES * Page.CAPACITY;
+            for (int p = 1; p <= 98; p++) {
+                assertThat(cursor.next()).isNotNull();
+                assertThat(child.pulled()).isEqualTo(p + 2);
+                assertThat(QueryMemory.current().heldBytes()).isLessThan(4 * pageBytes);
+            }
+            assertThat(cursor.next().size).isEqualTo(2 * Page.CAPACITY - 1_500);
+            assertThat(cursor.next()).isNull();
+            assertThat(child.closed()).isTrue();
+            cursor.close();
+            assertThat(QueryMemory.current().heldBytes()).isZero();
+            return null;
+        });
+    }
+
     /// With non-negative bounds the child is pulled only until the window is full, then closed.
     @Test
     void stopsPullingOnceSatisfied() {
@@ -91,5 +139,26 @@ class LimitCursorTest {
         final RowsFakes.ListCursor child = longs(3000, Page.CAPACITY);
         final RowsFakes.Drained out = drain(new LimitCursor(child, 1024, 2048));
         assertThat(out.pages()).containsExactly(child.pages().get(1));
+    }
+
+    // about the input's size on either side, sometimes 0 or an end of the range
+    private static long bound(final Random random, final int n) {
+        return switch (random.nextInt(12)) {
+            case 0 -> 0L;
+            case 1 -> Long.MIN_VALUE;
+            case 2 -> Long.MAX_VALUE;
+            default -> random.nextInt(-n - 10, n + 10);
+        };
+    }
+
+    // the rule as the class documents it, on a list
+    private static List<Long> cut(final List<Long> rows, final long lo, final long hi) {
+        final boolean swapped = lo > hi && (hi >= 0 || lo < 0);
+        final long from = swapped ? hi : lo;
+        final long to = swapped ? lo : hi;
+        final int n = rows.size();
+        final long first = from < 0 ? Math.max(0, n + from) : Math.min(n, from);
+        final long end = to < 0 ? Math.max(0, n + to) : from < 0 ? n : Math.min(n, to);
+        return first < end ? rows.subList((int) first, (int) end) : List.of();
     }
 }

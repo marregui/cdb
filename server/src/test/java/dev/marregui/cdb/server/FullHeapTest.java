@@ -1,15 +1,18 @@
 package dev.marregui.cdb.server;
 
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbType;
@@ -24,20 +27,27 @@ class FullHeapTest {
     private static final int CONNECTIONS = 4;
     private static final long HOLD_NANOS = TimeUnit.MILLISECONDS.toNanos(200L);
     private static final String FILL = "fill";
+    // the line the child prints once its server listens; whole only with its end
+    private static final Pattern PORT = Pattern.compile("(?m)^port (\\d+)\\R");
+    // a JVM starts in a second or two: the bound is on a hang, not on speed
+    private static final long START_NANOS = TimeUnit.SECONDS.toNanos(60L);
     // what the child's requests leave no room beside; its releasing thread drops it
     private static volatile Object[] held;
     private static volatile boolean full;
 
     /// Twice as many requests as the server may have connections open each fill the heap and fail; the next one is
-    /// answered. With one connection leaked by each, every connection after the fourth would be reset.
+    /// answered. With one connection leaked by each, every connection after the fourth would be reset. A failure
+    /// shows what the child printed.
     @Test
-    void requestsThatFillTheHeapGiveTheirConnectionsBack() throws IOException, InterruptedException {
+    void requestsThatFillTheHeapGiveTheirConnectionsBack(@TempDir final Path dir)
+            throws IOException, InterruptedException {
+        final Path output = dir.resolve("child.txt");
         final Process child = new ProcessBuilder(
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xmx64m", "-XX:+UseSerialGC",
                 "-Djdk.httpserver.maxConnections=" + CONNECTIONS, "-cp", System.getProperty("java.class.path"),
-                FullHeapTest.class.getName()).redirectError(ProcessBuilder.Redirect.DISCARD).start();
-        try (Http http = new Http(); BufferedReader out = child.inputReader()) {
-            final int port = Integer.parseInt(out.readLine());
+                FullHeapTest.class.getName()).redirectErrorStream(true).redirectOutput(output.toFile()).start();
+        try (Http http = new Http()) {
+            final int port = port(child, output);
             for (int i = 0; i < 2 * CONNECTIONS; i++) {
                 try {
                     assertThat(http.exec(port, FILL, "").statusCode()).as("request %d", i).isEqualTo(500);
@@ -46,9 +56,26 @@ class FullHeapTest {
                 }
             }
             assertThat(http.exec(port, "select x", "").statusCode()).isEqualTo(200);
+        } catch (final IOException | AssertionError e) {
+            throw new AssertionError("the child's server failed [output=" + Files.readString(output) + ']', e);
         } finally {
             child.destroyForcibly();
             assertThat(child.waitFor(10L, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    // the port the child's server listens on, once the child has printed it
+    private static int port(final Process child, final Path output) throws IOException, InterruptedException {
+        final long start = System.nanoTime();
+        boolean ended = false;
+        while (true) {
+            final Matcher port = PORT.matcher(Files.readString(output));
+            if (port.find()) {
+                return Integer.parseInt(port.group(1));
+            }
+            assertThat(ended).as("the child ended before it printed its port").isFalse();
+            assertThat(System.nanoTime() - start).as("nanoseconds without a port").isLessThan(START_NANOS);
+            ended = child.waitFor(10L, TimeUnit.MILLISECONDS);
         }
     }
 
@@ -71,7 +98,7 @@ class FullHeapTest {
                 throw new UnsupportedOperationException("refuse writes [backend=full heap]");
             }
         }, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
-        System.out.println(server.port());
+        System.out.println("port " + server.port());
         while (!Thread.currentThread().isInterrupted()) {
             LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1L));
             if (full) {

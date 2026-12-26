@@ -24,10 +24,15 @@ import dev.marregui.cdb.internal.vector.Vector;
  * reads the whole right input and closes it; the left streams. Rows come out in left order, and for one left row in
  * right order. A left row with no match is padded with NULLs in a left join. {@link #open} hash-joins an {@code on}
  * that is one {@code =} between a left and a right column, NULL matching NULL as in QuestDB; every other {@code on}
- * is evaluated per left row over each page of the right.
+ * is evaluated per left row over each page of the right. A cancel ends the join however few rows match: the query's
+ * context is checked at each page of a nested loop and every {@link #CHECK_STEPS} steps along the chains.
  */
 final class JoinCursor implements Cursor {
 
+    /** Steps along hash chains between two cancel checks, as often as a page of rows; a power of two. */
+    private static final int CHECK_STEPS = Page.CAPACITY;
+
+    private final QueryContext ctx;
     private final Cursor left;
     /** The right input, read whole at the first {@link #next()}; null when the right was built by the caller. */
     private final Cursor right;
@@ -58,14 +63,23 @@ final class JoinCursor implements Cursor {
     private boolean matched;
     /** Hash join: the next candidate row + 1 of the current left row's chain. */
     private int candidate;
+    /** Hash join: the steps taken along all chains; only its low bits are read. */
+    private int steps;
     /** Nested loop: the right page and row the current left row resumes at. */
     private int rightPage;
     private int rightRow;
     private boolean evaluated;
     private boolean done;
 
-    JoinCursor(final Cursor left, final Cursor right, final String kind, final VectorFn on, final List<Field> fields) {
-        this(left, right, null, kind, on, -1, -1, fields);
+    JoinCursor(
+            final Cursor left,
+            final Cursor right,
+            final String kind,
+            final VectorFn on,
+            final List<Field> fields,
+            final QueryContext ctx
+    ) {
+        this(left, right, null, kind, on, -1, -1, fields, ctx);
     }
 
     private JoinCursor(
@@ -76,8 +90,10 @@ final class JoinCursor implements Cursor {
             final VectorFn on,
             final int leftKey,
             final int rightKey,
-            final List<Field> fields
+            final List<Field> fields,
+            final QueryContext ctx
     ) {
+        this.ctx = ctx;
         this.left = left;
         this.right = right;
         this.shared = shared;
@@ -108,11 +124,12 @@ final class JoinCursor implements Cursor {
             final String kind,
             final Bound on,
             final long nowMicros,
-            final List<Field> fields
+            final List<Field> fields,
+            final QueryContext ctx
     ) {
         final int[] keys = hashKeys(left.fields(), right.fields(), on);
         if (keys != null) {
-            return new JoinCursor(left, right, null, kind, null, keys[0], keys[1], fields);
+            return new JoinCursor(left, right, null, kind, null, keys[0], keys[1], fields, ctx);
         }
         final VectorFn compiled;
         try {
@@ -121,7 +138,7 @@ final class JoinCursor implements Cursor {
             Rows.close(left, right);
             throw e;
         }
-        return new JoinCursor(left, right, kind, compiled, fields);
+        return new JoinCursor(left, right, kind, compiled, fields, ctx);
     }
 
     /**
@@ -281,7 +298,8 @@ final class JoinCursor implements Cursor {
         final int mask = capacity - 1;
         // from the last row back, so a chain lists its rows in right order
         for (int r = n - 1; r >= 0; r--) {
-            final int bucket = Rows.mix(Rows.hash(buffer.pageOf(r).columns[rightKey], r & Rows.ROW_MASK)) & mask;
+            final Vector key = buffer.pageOf(r).columns[rightKey];
+            final int bucket = (int) Rows.hash(key, r & Rows.ROW_MASK) & mask;
             chain[r] = heads[bucket];
             heads[bucket] = r + 1;
         }
@@ -327,7 +345,9 @@ final class JoinCursor implements Cursor {
         rowStarted = true;
         matched = false;
         if (leftKey >= 0) {
-            final int bucket = Rows.mix(Rows.hash(page.columns[leftKey], row)) & mask;
+            final Vector key = page.columns[leftKey];
+            final long hash = Rows.hash(key, row);
+            final int bucket = (int) hash & mask;
             candidate = heads[bucket];
             return;
         }
@@ -353,6 +373,9 @@ final class JoinCursor implements Cursor {
     private boolean hashRow() {
         final Vector key = page.columns[leftKey];
         while (candidate != 0) {
+            if ((++steps & CHECK_STEPS - 1) == 0) {
+                ctx.check();
+            }
             final int r = candidate - 1;
             candidate = chain[r];
             final Page rp = rows.pageOf(r);
@@ -373,6 +396,7 @@ final class JoinCursor implements Cursor {
         while (rightPage < rows.pageCount()) {
             final Page rp = rows.page(rightPage);
             if (!evaluated) {
+                ctx.check();
                 evaluate(rp);
                 evaluated = true;
                 rightRow = 0;
@@ -671,7 +695,8 @@ final class JoinCursor implements Cursor {
         /** Frame {@code frame}'s rows joined to {@code built}, a page at a time, on the calling thread. */
         private Cursor frame(final Table built, final int frame) {
             final VectorFn compiled = on == null ? null : Functions.compile(on, nowMicros);
-            return new JoinCursor(source.open(frame), null, built, kind, compiled, leftKey, rightKey, fields);
+            return new JoinCursor(source.open(frame), null, built, kind, compiled, leftKey, rightKey, fields,
+                    source.context());
         }
 
         /** Frame {@code frame}'s rows joined to {@code built}, on any thread; no pages past a bound. */

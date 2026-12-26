@@ -5,6 +5,7 @@ import java.util.List;
 
 import dev.marregui.cdb.internal.exec.pool.QueryContext;
 import dev.marregui.cdb.internal.plan.Plan;
+import dev.marregui.cdb.internal.vector.Hashing;
 import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.SymbolDictionary;
 import dev.marregui.cdb.internal.vector.Vector;
@@ -159,12 +160,12 @@ final class AsOfTable {
 
     // the slot of the key in columns of the row, an empty one when the table does not hold it
     private int slot(final Page page, final int row, final int[] columns) {
-        int hash = 1;
+        long hash = 0L;
         for (final int column : columns) {
-            hash = 31 * hash + Rows.hash(page.columns[column], row);
+            hash = Hashing.combine(hash, Rows.hash(page.columns[column], row));
         }
         final int mask = slots.length - 1;
-        int slot = Rows.mix(hash) & mask;
+        int slot = (int) hash & mask;
         while (slots[slot] != 0 && !same(page, row, columns, firstRows[slots[slot] - 1])) {
             slot = (slot + 1) & mask;
         }

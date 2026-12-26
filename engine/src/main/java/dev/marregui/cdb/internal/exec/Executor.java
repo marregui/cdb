@@ -254,10 +254,10 @@ public final class Executor {
                     c -> new GroupByCursor(c, a, nowMicros));
             case Plan.SampleBy s -> parallel(s.child(), splittable(s.keys(), s.aggs()), store, nowMicros, use, ctx,
                     src -> SampleByCursor.parallel(src, s, nowMicros),
-                    c -> new SampleByCursor(c, s, nowMicros));
+                    c -> new SampleByCursor(c, s, nowMicros, ctx));
             case Plan.LatestOn l -> parallel(l.child(), true, store, nowMicros, use, ctx,
                     src -> LatestOnCursor.newestFirst(src, l),
-                    c -> new LatestOnCursor(c, l));
+                    c -> new LatestOnCursor(c, l, ctx));
             case Plan.Distinct d -> parallel(d.child(), true, store, nowMicros, use, ctx,
                     DistinctCursor::parallel,
                     DistinctCursor::new);
@@ -265,7 +265,7 @@ public final class Executor {
                     LateReadCursor.open(s, store, nowMicros, reads, ctx);
             case Plan.Sort s -> parallel(s.child(), true, store, nowMicros, use, ctx,
                     src -> SortCursor.parallel(src, s.keys(), s.limit()),
-                    c -> new SortCursor(c, s.keys(), s.limit()));
+                    c -> new SortCursor(c, s.keys(), s.limit(), ctx));
             case Plan.Limit l -> parallel(l.child(), true, store, nowMicros, use, ctx,
                     src -> LimitCursor.parallel(src, l.lo(), l.hi()),
                     c -> new LimitCursor(c, l.lo(), l.hi()));
@@ -277,7 +277,7 @@ public final class Executor {
                     r -> parallel(j.left(), j.on() == null || Functions.splittable(j.on()), store, nowMicros, use,
                             ctx,
                             src -> JoinCursor.parallel(src, r, j.kind(), j.on(), nowMicros, j.fields()),
-                            l -> JoinCursor.open(l, r, j.kind(), j.on(), nowMicros, j.fields())));
+                            l -> JoinCursor.open(l, r, j.kind(), j.on(), nowMicros, j.fields(), ctx)));
             case Plan.AsOfJoin j -> over(build(j.right(), store, nowMicros, use, ctx),
                     r -> parallel(j.left(), true, store, nowMicros, use, ctx,
                             src -> new AsOfFramesCursor(src, r, j, use.asOfOutput(j)),
@@ -286,7 +286,7 @@ public final class Executor {
                     c -> new JsonEachCursor(c, e, nowMicros, ctx));
             case Plan.Window w -> parallel(w.child(), Functions.splittable(w.calls()), store, nowMicros, use, ctx,
                     src -> WindowCursor.parallel(src, w, nowMicros),
-                    c -> new WindowCursor(c, w, nowMicros));
+                    c -> new WindowCursor(c, w, nowMicros, ctx));
             case Plan.CreateTable _ -> throw new CdbException("cannot query a CREATE TABLE", -1);
             case Plan.Update _ -> throw new CdbException("cannot query an UPDATE", -1);
             case Plan.Insert _ -> throw new CdbException("cannot query an INSERT", -1);
@@ -367,8 +367,8 @@ public final class Executor {
     }
 
     /**
-     * As {@link #execute(Plan.Change, Store, long)}, with cancellation checked around the change's subqueries and
-     * during INSERT through its final check before commit.
+     * As {@link #execute(Plan.Change, Store, long)}, with cancellation checked around the change's subqueries,
+     * during INSERT through its final check before commit, and inside a LIKE over long texts.
      */
     public static long execute(
             final Plan.Change plan,

@@ -6,6 +6,8 @@ import java.util.List;
 import java.util.UUID;
 import java.util.function.IntFunction;
 
+import org.jetbrains.annotations.TestOnly;
+
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Timestamps;
@@ -31,7 +33,8 @@ import dev.marregui.cdb.internal.vector.Vector;
  * are still taken one at a time), without it the value of its whole partition. {@code first_value(x)} and
  * {@code last_value(x)} are the aggregates {@code first} and {@code last} over that frame, NULL included: with
  * {@code ORDER BY} the partition's first row and the current row, without it the partition's first and last row.
- * Reads the whole input on the first {@link #next}.
+ * Reads the whole input on the first {@link #next}. Every phase after that, the sorts included, asks for a cancel at
+ * each partition or at each page's worth of rows.
  */
 final class WindowCursor implements Cursor {
 
@@ -42,8 +45,10 @@ final class WindowCursor implements Cursor {
     private final Cursor child;
     private final List<Field> fields;
     private final long nowMicros;
-    /** Where a call with PARTITION BY computes its partitions; null computes every call on the calling thread. */
+    /** Asked for a cancel while the calls are computed; null for a window that cannot be cancelled. */
     private final QueryContext ctx;
+    /** Whether a call with PARTITION BY computes its partitions on the pool of {@link #ctx}, else on this thread. */
+    private final boolean pooled;
     private final List<Page> pages = new ArrayList<>();
     // the input's pages and each call's results
     private final QueryMemory.Holding kept = QueryMemory.hold();
@@ -59,13 +64,25 @@ final class WindowCursor implements Cursor {
     private int unmeasured;
     private Vector[] results;
 
+    @TestOnly
     WindowCursor(final Cursor child, final Plan.Window spec, final long nowMicros) {
         this(child, spec, nowMicros, null);
     }
 
-    private WindowCursor(final Cursor child, final Plan.Window spec, final long nowMicros, final QueryContext ctx) {
+    WindowCursor(final Cursor child, final Plan.Window spec, final long nowMicros, final QueryContext ctx) {
+        this(child, spec, nowMicros, ctx, false);
+    }
+
+    private WindowCursor(
+            final Cursor child,
+            final Plan.Window spec,
+            final long nowMicros,
+            final QueryContext ctx,
+            final boolean pooled
+    ) {
         this.child = child;
         this.ctx = ctx;
+        this.pooled = pooled;
         try {
             fields = spec.fields();
             calls = spec.calls().toArray(new Bound.WindowCall[0]);
@@ -83,7 +100,7 @@ final class WindowCursor implements Cursor {
      * taken in the order the serial operator takes them. Owns and closes the source.
      */
     static Cursor parallel(final FrameSource source, final Plan.Window spec, final long nowMicros) {
-        return new WindowCursor(new ExchangeCursor(source), spec, nowMicros, source.context());
+        return new WindowCursor(new ExchangeCursor(source), spec, nowMicros, source.context(), true);
     }
 
     @Override
@@ -202,6 +219,12 @@ final class WindowCursor implements Cursor {
         return type.isText() || type.isVariable();
     }
 
+    private void check() {
+        if (ctx != null) {
+            ctx.check();
+        }
+    }
+
     private void compute() {
         int n = 0;
         Page page;
@@ -222,7 +245,7 @@ final class WindowCursor implements Cursor {
             measured = 0L;
             unmeasured = 0;
             kept.add((long) Long.BYTES * n);
-            computed[c] = ctx != null && !calls[c].partitionBy().isEmpty()
+            computed[c] = pooled && !calls[c].partitionBy().isEmpty()
                     ? evaluateByPartition(calls[c], n)
                     : evaluate(calls[c], n);
             // a number a row is counted above; a text result is measured once it is whole
@@ -244,6 +267,9 @@ final class WindowCursor implements Cursor {
                 final int[] order = order(partition, sortColumns, orderBy, n);
                 long number = 0;
                 for (int pos = 0; pos < n; pos++) {
+                    if ((pos & Rows.ROW_MASK) == 0) {
+                        check();
+                    }
                     final int row = order[pos];
                     number = pos > 0 && partition[order[pos - 1]] == partition[row] ? number + 1 : 1;
                     out.setLong(row, number);
@@ -284,8 +310,11 @@ final class WindowCursor implements Cursor {
         final Vector out = Vector.ofKept(call.type(), Math.max(n, 1));
         final IntFunction<Boolean> task = switch (call.function()) {
             case "row_number" -> p -> {
-                final int[] order = partitionOrder(members, starts[p], starts[p + 1], sortColumns, orderBy);
+                final int[] order = partitionOrder(members, starts[p], starts[p + 1], sortColumns, orderBy, ctx);
                 for (int pos = 0; pos < order.length; pos++) {
+                    if ((pos & Rows.ROW_MASK) == 0) {
+                        check();
+                    }
                     out.setLong(order[pos], pos + 1);
                 }
                 return Boolean.TRUE;
@@ -293,7 +322,7 @@ final class WindowCursor implements Cursor {
             case "lag", "lead" -> {
                 final Shift shift = shift(call, n);
                 yield p -> {
-                    final int[] order = partitionOrder(members, starts[p], starts[p + 1], sortColumns, orderBy);
+                    final int[] order = partitionOrder(members, starts[p], starts[p + 1], sortColumns, orderBy, ctx);
                     shift.write(this, order, 0, order.length, out);
                     return Boolean.TRUE;
                 };
@@ -306,20 +335,30 @@ final class WindowCursor implements Cursor {
                 yield p -> {
                     final Accumulator accumulator = Aggregates.create(agg);
                     accumulator.ensure(1);
-                    final int[] order = partitionOrder(members, starts[p], starts[p + 1], sortColumns, orderBy);
+                    final int[] order = partitionOrder(members, starts[p], starts[p + 1], sortColumns, orderBy, ctx);
                     if (!orderBy.isEmpty()) {
-                        for (final int row : order) {
+                        for (int pos = 0; pos < order.length; pos++) {
+                            if ((pos & Rows.ROW_MASK) == 0) {
+                                check();
+                            }
+                            final int row = order[pos];
                             accumulator.add(0, value, row);
                             accumulator.write(0, out, row);
                             wrote(out);
                         }
                         return Boolean.TRUE;
                     }
-                    for (final int row : order) {
-                        accumulator.add(0, value, row);
+                    for (int pos = 0; pos < order.length; pos++) {
+                        if ((pos & Rows.ROW_MASK) == 0) {
+                            check();
+                        }
+                        accumulator.add(0, value, order[pos]);
                     }
-                    for (final int row : order) {
-                        accumulator.write(0, out, row);
+                    for (int pos = 0; pos < order.length; pos++) {
+                        if ((pos & Rows.ROW_MASK) == 0) {
+                            check();
+                        }
+                        accumulator.write(0, out, order[pos]);
                         wrote(out);
                     }
                     return Boolean.TRUE;
@@ -330,7 +369,7 @@ final class WindowCursor implements Cursor {
             // the vector appends every value to one byte buffer, so tasks writing rows of it at once would race:
             // the partitions run here, in order, which gives the same values the pool would
             for (int p = 0; p < partitions; p++) {
-                ctx.check();
+                check();
                 task.apply(p);
             }
         } else if (partitions > 0) {
@@ -350,13 +389,14 @@ final class WindowCursor implements Cursor {
             final int from,
             final int to,
             final Vector[] columns,
-            final List<Plan.SortKey> keys
+            final List<Plan.SortKey> keys,
+            final QueryContext ctx
     ) {
         if (keys.isEmpty()) {
             return Arrays.copyOfRange(members, from, to);
         }
         final int[] index = AggSort.sorted(to - from,
-                (a, b) -> compareKeys(columns, keys, members[from + a], members[from + b]));
+                (a, b) -> compareKeys(columns, keys, members[from + a], members[from + b]), ctx);
         for (int i = 0; i < index.length; i++) {
             index[i] = members[from + index[i]];
         }
@@ -396,6 +436,7 @@ final class WindowCursor implements Cursor {
         if (order != null) {
             for (int pos = 0; pos < n; pos++) {
                 if ((pos & Rows.ROW_MASK) == 0) {
+                    check();
                     accumulated.set(accumulator.heapBytes());
                 }
                 final int row = order[pos];
@@ -407,12 +448,16 @@ final class WindowCursor implements Cursor {
         }
         for (int row = 0; row < n; row++) {
             if ((row & Rows.ROW_MASK) == 0) {
+                check();
                 accumulated.set(accumulator.heapBytes());
             }
             accumulator.add(partition[row], value, row);
         }
         accumulated.set(accumulator.heapBytes());
         for (int row = 0; row < n; row++) {
+            if ((row & Rows.ROW_MASK) == 0) {
+                check();
+            }
             accumulator.write(partition[row], out, row);
             wrote(out);
         }
@@ -425,6 +470,7 @@ final class WindowCursor implements Cursor {
         final long before = working.bytes();
         final Vector all = Vector.ofKept(expr.type(), Math.max(n, 1));
         for (int p = 0; p < pages.size(); p++) {
+            check();
             final Page page = pages.get(p);
             final Vector values = fn.eval(page);
             final int base = pageStarts[p];
@@ -497,7 +543,7 @@ final class WindowCursor implements Cursor {
         return AggSort.sorted(n, (a, b) -> {
             final int byPartition = Integer.compare(partition[a], partition[b]);
             return byPartition != 0 ? byPartition : compareKeys(columns, keys, a, b);
-        });
+        }, ctx);
     }
 
     private int partition(final List<Bound> partitionBy, final int[] partition) {
@@ -517,6 +563,7 @@ final class WindowCursor implements Cursor {
         final long made = before - (3L * Integer.BYTES + Long.BYTES) * partition.length;
         final Vector[] vectors = new Vector[fns.length];
         for (int p = 0; p < pages.size(); p++) {
+            check();
             final Page page = pages.get(p);
             for (int k = 0; k < fns.length; k++) {
                 vectors[k] = fns[k].eval(page);
@@ -540,6 +587,9 @@ final class WindowCursor implements Cursor {
         /** Writes the rows {@code order[from .. to)}, one partition walked in its order. */
         void write(final WindowCursor cursor, final int[] order, final int from, final int to, final Vector out) {
             for (int pos = from; pos < to; pos++) {
+                if ((pos & Rows.ROW_MASK) == 0) {
+                    cursor.check();
+                }
                 final int row = order[pos];
                 // compared as distances, so an offset near Long.MAX_VALUE does not overflow
                 final boolean inside = ahead ? offset < to - pos : offset <= pos - from;

@@ -32,6 +32,7 @@ import dev.marregui.cdb.internal.store.partition.ParquetInflate;
 import dev.marregui.cdb.internal.store.partition.ParquetPartition;
 import dev.marregui.cdb.internal.store.partition.PartitionRewrite;
 import dev.marregui.cdb.internal.store.partition.Retention;
+import dev.marregui.cdb.internal.store.partition.SymbolBudget;
 import dev.marregui.cdb.internal.store.partition.SymbolKeys;
 import dev.marregui.cdb.internal.store.partition.SymbolTable;
 import dev.marregui.cdb.internal.store.partition.Version;
@@ -75,6 +76,9 @@ final class DefaultWriter implements TableWriter {
     // no lease
     private final boolean replay;
     private long[] detachedStarts;
+    // whether the symbol budget was full when the transaction's first row, or the change of partitions, began: read
+    // once, so its cost is one read per commit, and so a row is refused, never the commit it shares with others
+    private boolean symbolsFull;
     // replay mode: the transaction the next commit publishes as
     private long replayTxn;
     private TableDef def;
@@ -315,6 +319,10 @@ final class DefaultWriter implements TableWriter {
             checkTimestamp(columnUnitTimestamp);
         }
         final int row = pending.size;
+        if (row == 0) {
+            // a logged row was answered: its replay is never refused
+            symbolsFull = !replay && store.symbolBudget.full();
+        }
         if (row == capacity) {
             if (row >= Integer.MAX_VALUE / 2) {
                 throw new CdbException("refuse pending rows over capacity [table=" + def.name() + ", rows=" + row + ']',
@@ -517,8 +525,34 @@ final class DefaultWriter implements TableWriter {
             }
             generated.fill(pending, pending.size);
         }
+        if (symbolsFull) {
+            checkSymbols(pending.size);
+        }
         pending.size++;
         inRow = false;
+    }
+
+    // refuses the row that ends, dropping it whole, when it brings a value its column's dictionary does not hold
+    private void checkSymbols(final int row) {
+        for (int c = 0; c < pending.types.length; c++) {
+            if (pending.types[c] != CdbType.SYMBOL || pending.valueLength(c, row) < 0) {
+                continue;
+            }
+            final String value = pending.textAt(c, row);
+            // a column change keeps the values of the column it came from
+            final SymbolTable symbols = state.symbols().get(sources == null ? c : sources[c]);
+            if (symbols.keyOf(value) >= 0) {
+                continue;
+            }
+            // from here a throw refuses the row, the wait's included
+            inRow = false;
+            // the value may be one of a commit answered but not yet applied, whose keys the apply adds
+            state.awaitSymbols(store);
+            if (symbols.keyOf(value) < 0) {
+                throw store.symbolBudget.refusal(def.name(), def.columns().get(c).name());
+            }
+            inRow = true;
+        }
     }
 
     /** Discards a refused appender row and any columns it added, keeping the earlier pending rows and columns. */
@@ -888,6 +922,9 @@ final class DefaultWriter implements TableWriter {
         if (attachBytes > 0L) {
             store.admitGrowth(def.name(), 0L, attachBytes);
         }
+        // read once, before the first partition: a statement that began under the bound is not refused half way, its
+        // new values already in the dictionary
+        symbolsFull = store.symbolBudget.full();
         final List<Path> written = new ArrayList<>(moved.size());
         try {
             if (action != PartitionAction.DROP_DETACHED) {
@@ -1044,7 +1081,8 @@ final class DefaultWriter implements TableWriter {
                         + def.name() + ", folder=" + p.folder + ", columns=" + rows.columnCount() + ", expected="
                         + p.fileColumns + ']', -1);
             }
-            ParquetInflate.write(dir, def, state.symbols(), rows, p.rowCount(), store.textLimitBytes);
+            ParquetInflate.write(dir, def, state.symbols(), rows, p.rowCount(), store.textLimitBytes,
+                    symbolsFull ? store.symbolBudget : null);
         }
         final Version v = Version.open(dir, def, p.rowCount(), state.symbols(), def.columns().size(),
                 state.mappings);
@@ -1222,7 +1260,10 @@ final class DefaultWriter implements TableWriter {
                     // a file of that name is an orphan: a failed change's, or a dropped column's of another case
                     final Path file = state.dir.resolve(column.name() + ".sym");
                     StoreFiles.delete(file);
-                    final SymbolTable renamed = SymbolTable.open(file, -1L);
+                    // it shares its values with the one it replaces, and counts in the store's budget once that one
+                    // does not (settle)
+                    final SymbolTable renamed = SymbolTable.open(file, -1L, new SymbolBudget());
+                    next.add(renamed);
                     if (!truncated) {
                         // the rows keep their files, so their keys: the values go to the new name in key order,
                         // the checkpoint's sync writing them
@@ -1232,11 +1273,14 @@ final class DefaultWriter implements TableWriter {
                             renamed.intern(values[key]);
                         }
                     }
-                    next.add(renamed);
                 }
             }
         } catch (final IOException e) {
+            closeOthers(next, state.symbols());
             throw logCommitFailure(commitFailure(txn, e));
+        } catch (final RuntimeException | Error e) {
+            closeOthers(next, state.symbols());
+            throw e;
         }
         final List<SymbolTable> replaced = state.replaceSymbols(next);
         final IOException failedForce;
@@ -1245,14 +1289,22 @@ final class DefaultWriter implements TableWriter {
         } catch (final RuntimeException e) {
             if (!state.checkpointMoved(txn)) {
                 state.replaceSymbols(replaced);
+                closeOthers(next, replaced);
                 undoColumnChange(metaFile, before, prevFile, next, replaced, e);
+            } else {
+                settle(replaced, next);
             }
             if (e instanceof CdbException failure) {
                 throw logCommitFailure(failure);
             }
             throw e;
+        } catch (final Error e) {
+            // the table takes no more commits; what it holds is the new dictionaries
+            settle(replaced, next);
+            throw e;
         }
         sources = null;
+        settle(replaced, next);
         if (failedForce != null) {
             // _txn may hold either transaction after a power cut: the next open decides with _meta.prev, and both
             // definitions' dictionaries stay
@@ -1265,6 +1317,25 @@ final class DefaultWriter implements TableWriter {
         }
         deleteLeftover(prevFile);
         return ForceTicket.DONE;
+    }
+
+    // the dictionaries of next are the table's now: those it replaced stop counting, and each of them counts
+    private void settle(final List<SymbolTable> replaced, final List<SymbolTable> next) {
+        closeOthers(replaced, next);
+        for (final SymbolTable dictionary : next) {
+            if (dictionary != null) {
+                dictionary.countIn(store.symbolBudget);
+            }
+        }
+    }
+
+    // closes the dictionaries that kept does not hold, so their values stop counting
+    private static void closeOthers(final List<SymbolTable> symbols, final List<SymbolTable> kept) {
+        for (final SymbolTable dictionary : symbols) {
+            if (dictionary != null && !kept.contains(dictionary)) {
+                dictionary.close();
+            }
+        }
     }
 
     // a failed column change: _meta back to before, _meta.prev and the new dictionaries' files deleted

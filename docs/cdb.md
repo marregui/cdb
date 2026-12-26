@@ -197,7 +197,7 @@ column, `DOUBLE[]` or `LONG[]`, when the table lacks it, and copy the values bef
 A SQL change waiting for a table's writer lease checks for cancellation before taking the lease. An INSERT checks
 while reading its sources and immediately before starting its commit.
 If a check stops it, all staged rows are discarded. UPDATE and DELETE check cancellation while running their
-IN subqueries, before rewriting the target table. A commit already in progress runs to its normal outcome.
+IN subqueries, before rewriting the target table, and within a `LIKE` over long texts. A commit already in progress runs to its normal outcome.
 If a committed INSERT is waiting for its durable write, it reports the outcome of that wait even if a cancel arrives.
 
 A `CdbResult` gives `columnCount()`, `columnName(c)`, `type(c)`, `rowCount()`, `updateCount()` (the statement's
@@ -401,8 +401,9 @@ jdbc:postgresql://127.0.0.1:8812/cdb
 ```
 
 Simple queries, prepared statements with `$1` parameters and query cancellation all work. There are no
-transactions: each statement applies when it runs, and `BEGIN`, `COMMIT` and `ROLLBACK` change nothing. A `JSON`
-column is described as PostgreSQL's `json` (type OID 114), so a client shows it as JSON; its values are their text.
+transactions: each statement applies when it runs, and `BEGIN`, `COMMIT` and `ROLLBACK` change no data. A result that a
+client fetches in parts can be fetched until the `COMMIT` or `ROLLBACK`; in Java, set a fetch size with autocommit off.
+A `JSON` column is described as PostgreSQL's `json` (type OID 114), so a client shows it as JSON; its values are their text.
 A `TIMESTAMP_NS` column uses PostgreSQL's `timestamp` (type OID 1114). Text results carry nine fractional digits.
 Binary results floor to whole microseconds, and a bound PostgreSQL timestamp on insert scales from microseconds.
 A `UUID` column is PostgreSQL's `uuid` (type OID 2950), in results and as a parameter, as text or as 16 bytes.
@@ -735,6 +736,14 @@ resolution. Rows within a nanosecond table keep their full precision for sorting
 A `SYMBOL` column stores each distinct text once, in `<column>.sym`, and a small number per row. Ten million rows
 that say `kitchen` or `attic` cost four bytes each, and comparing them is comparing numbers.
 
+cdb keeps every distinct text of every `SYMBOL` column in the heap, about 120 bytes for a text of 36 characters. The
+texts of all tables together may take a quarter of the maximum heap. Past that, a row that brings its column a new
+text is refused, and rows with known texts go on:
+`refuse new SYMBOL value, ... a column of many distinct values takes VARCHAR [table=…, column=…, bytes=…, limit=…]`.
+Every way to write rows is held to it, `ATTACH PARTITION` of a Parquet partition included. A statement or a flush that
+began below the limit is not refused, so one large batch can pass it. `DELETE` and `TRUNCATE` leave the texts in place;
+`DROP COLUMN` and `DROP TABLE` free them. Give a column of ids the type `VARCHAR`, or cdb a larger heap.
+
 ### 5.3 Partitions
 
 `PARTITION BY` chooses how much time one folder holds.
@@ -848,8 +857,16 @@ the crash cut the last record in half, cdb discards that half and logs the warni
 answers go out before the disk has the record ([§6.1](#61-two-dials-how-safe-how-fresh)). A record damaged on the disk
 ends the log in the same way: cdb keeps the records before it and discards it and all that follow.
 
+What cdb discards is first copied to `_wal.cut` in the table's folder, when it is long enough to have held a record and
+is not all zeros. The warning names the file as `copy=…`, and `cdb_wal_cut_logs` counts the logs cut that way since the
+start. The table stays open. A crash in the middle of a write leaves such a file too, so it is no proof of a lost
+commit; it is what remains to look at. The next cut of that table's log replaces the file, `DROP TABLE` removes it and a
+backup leaves it out. Delete it when you no longer need it. If the disk has no room for the copy, cdb logs that and goes
+on without it.
+
 If cdb identifies a table but cannot read or force its checkpoint, trim its uncommitted rows or recover its write-ahead
-log at startup, cdb opens the other tables and logs the failed table and cause. The failed table is degraded until the
+log at startup, cdb opens the other tables and logs the failed table and cause. A table whose `SYMBOL` texts do not fit
+in the heap is such a table: its error says that a larger heap may open it. The failed table is degraded until the
 next open. Reads and writes report its name and the recovery error. The name stays reserved, and a whole-store backup
 reports the same failure. Inspect the cause in `SHOW STORAGE`. Once the fault is cleared, reopen the store to recover
 its acknowledged writes from the checkpoint and log. If cdb cannot establish the catalog because a directory is
@@ -1096,7 +1113,7 @@ NULL       |   10000387 |             0 |    320055 |    10320442 |  1073741824 
 
 `data_bytes` counts the partitions the table's committed state names, attached and detached, and its own small
 files. `version_bytes` counts older partition versions, kept while a query still reads them or until the next
-checkpoint. `log_bytes` counts the table's log. Here `clicks` has its rows in its log, not yet checkpointed into
+checkpoint. `log_bytes` counts the table's log and its `_wal.cut`. Here `clicks` has its rows in its log, not yet checkpointed into
 partitions. A file that two versions share through a hard link ([§5.3](#53-partitions)) counts once, in the newer
 version. `limit_bytes` is 0 when no limit is set. The same listing is the table function `storage()`.
 For a table whose startup recovery failed, `state` is `degraded` and `error` gives the cause.
@@ -1220,6 +1237,7 @@ scrape_configs:
 | `cdb_storage_accepts_rows` | `1`, or `0` once every statement that adds rows is refused |
 | `cdb_storage_refusals_total{reason}` | commits refused because the `disk` was nearly full or by the `limit`, from every door; `/write` requests that arrive together can share one commit |
 | `cdb_mapped_files`, `cdb_mapped_files_limit` | the partition files mapped into memory, and the number past which cdb releases the ones no read is using ([§9.2](#92-mapped-files)) |
+| `cdb_wal_cut_logs` | the logs whose unreadable end was cut when cdb opened and may have held commits; the bytes are in the table's folder as `_wal.cut` ([§6](#6-how-a-write-becomes-durable)) |
 | `cdb_query_memory_limit_bytes`, `cdb_query_memory_used_bytes` | the memory queries may hold together, and what they hold of it now, estimated ([§9.1](#91-query-memory)) |
 | `cdb_query_memory_refusals_total` | queries refused for want of memory, from every door |
 | `cdb_http_requests_total{path,status}` | HTTP requests; status `cut` is a connection dropped before its answer was whole |
@@ -1254,6 +1272,7 @@ These alerts cover what an operator must act on:
 | `cdb_storage_accepts_rows == 0` for a minute | every new row is refused; reads go on | free space on the disk, or make room with `DROP PARTITION`, `DELETE` or a shorter TTL; `SHOW STORAGE` names the largest tables; with a limit, raise it |
 | `increase(cdb_storage_refusals_total[5m]) > 0` | some writes no longer fit | the same, before all of them are refused |
 | `cdb_wal_lag_seconds > 60` | the column files fall behind the log | read `wal_apply_stats()` for the table; send fewer, larger batches |
+| `cdb_wal_cut_logs > 0` | a log ended in bytes cdb could not read, after a crash or because the disk damaged it | without a crash before the start, check the disk; compare the table's newest rows with their source, and keep `_wal.cut` |
 | `increase(cdb_query_memory_refusals_total[5m]) > 0` | queries need more memory than they may hold | narrow or stagger the heavy ones, or raise `--query-memory` and the heap |
 | `increase(cdb_http_requests_total{status="503"}[5m]) > 0` | large bodies waited more than 5 s for memory, a query found it in use, a read waited more than 10 s for the writes before it, or all 16 streams of `/arrow` were taken | send smaller bodies, or fewer at once; for `/exec`, `/query` and `/arrow`, see the alerts above on the log and the query memory; if `cdb_arrow_streams` stays at 16, close the readers no one uses |
 | `increase(cdb_http_requests_total{status="408"}[5m]) > 0` | queries ran past 60 s, on `/arrow` without a first batch | narrow their time range |
@@ -1283,7 +1302,8 @@ silence.
 | Rows an `IN` subquery returns | 1,000,000 | `cannot run an IN subquery past its rows [limit=1000000]` |
 | Distinct right-side keys retained by a keyed `ASOF JOIN` | 1,000,000 | `ASOF join key limit reached [limit=1000000]` |
 | Body of one `/write` or `/ingest` | 16 MiB | the request is refused |
-| Shared body budget for `/write`, `/ingest`, `/query` and `/arrow` | 64 MiB | `503` after 5 s of waiting |
+| Shared body budget for `/write`, `/ingest`, `/query` and `/arrow` | 64 MiB | HTTP `503` after 5 s of waiting |
+| PostgreSQL wire messages over 64 KiB, together: twice the length of each, until it is answered | 64 MiB | SQLSTATE `53200` after 5 s of waiting |
 | Body of one `/query` or `/arrow` | 1 MiB | HTTP `413` |
 | HTTP requests in flight, the streams of `/arrow` not among them | 64 | the connection is closed |
 | Streams of `/arrow` at once | 16 | after 250 ms of waiting for a place, HTTP `503`, `refuse a stream over the limit of streams at once [limit=16]` |
@@ -1293,7 +1313,12 @@ silence.
 | Time to write an HTTP response, counted from when the answer is ready (for an unknown path or a malformed request, from when the request starts); on `/arrow`, for each batch by itself | 120 s | the connection is closed |
 | PostgreSQL wire connections | 64 | up to 4 more may send a cancel request within 1 s each |
 | An idle PostgreSQL wire connection | 300 s | cdb closes it |
+| Time a PostgreSQL wire client takes nothing of the answer sent to it | 120 s | cdb closes the connection, within 150 s. The buffers between them hide a slow client: one that reads less than about 5 KB a second can be closed too; fetch such an answer in parts |
+| Time a PostgreSQL wire client takes to send a message over 64 KiB | 120 s | cdb closes the connection, within 150 s |
 | Prepared statements on one connection | 1,024 | the statement is refused |
+| Prepared statements and portals on one PostgreSQL wire connection, together: the characters of their texts, and 4 bytes for a parameter's type, 16 for its place, and 128 and its bytes for one sent without a type | 33,554,432 | SQLSTATE `54000`; close some of them |
+| The same of all PostgreSQL wire connections together | a quarter of the Java heap, at least 33,554,432 | SQLSTATE `53200` |
+| A statement's text with its parameters in it | 16,777,216 characters | HTTP `400`; PostgreSQL wire SQLSTATE `42000` |
 | Tables in one data root | 1,000 | `CREATE TABLE` is refused |
 | Columns in one table | 1,024 | the statement is refused |
 | Columns in one statement: those of every `SELECT` in it, with their group keys, sort expressions, aggregates and window functions, and those each join adds | 16,384 | the statement is refused |
@@ -1302,6 +1327,7 @@ silence.
 | Memory one Parquet row group needs: the pages of the columns the query reads | half the heap, and what is left of the query memory ([§9.1](#91-query-memory)) | the statement ends, naming the file; when the query memory is short, it is refused as any query is |
 | A table or column name | 127 characters | the statement is refused |
 | `TIMESTAMP_NS` instant (UTC) | `1677-09-21T00:12:43.145224193Z` through `2262-04-11T23:47:16.854775807Z` | timestamp literals and exact conversions from `TIMESTAMP` refuse values outside the range |
+| Distinct texts of all `SYMBOL` columns | a quarter of the maximum heap, estimated | a row with a new text is refused ([§5.2](#52-column-types)) |
 | Processes on one data root | 1 | `refuse to open store another store holds [root=…]` |
 | Disk the data root takes | `--storage-limit`, none by default | `refuse write, the storage limit is reached [...]` ([§7.6](#76-disk-space)) |
 | Free disk space | what the statement writes (logged rows twice), the log not yet applied, and 64 MiB | `refuse write, the disk is nearly full [...]` ([§7.6](#76-disk-space)) |
@@ -1346,9 +1372,8 @@ For those give Java a larger heap, or lower `--query-threads`. To make a query k
 select fewer columns, or add a `LIMIT` to an `ORDER BY`: cdb then keeps only the rows it will answer.
 
 The budget covers the rows an `INSERT` keeps until its commit, with `REPLACE WHERE` also the rows that stay in the
-partitions its range cuts, and the row group a `read_parquet` is reading. It does
-not cover the rows an `UPDATE` or a `DELETE` rewrites, or an answer a PostgreSQL client fetches in parts, once the first
-part is sent. An embedded program gets the default budget, shared by every data root it opens.
+partitions its range cuts, the row group a `read_parquet` is reading, and an answer that a PostgreSQL client fetches in
+parts, until its last part is sent. It does not cover the rows an `UPDATE` or a `DELETE` rewrites. An embedded program gets the default budget, shared by every data root it opens.
 
 Why it works this way: [one memory budget for all queries](adr/0023-cdb-query-memory.md).
 

@@ -58,7 +58,8 @@ final class SerialPlans {
                     r -> over(build(s.left(), store, nowMicros, reads), l -> new SetOpCursor(s.op(), l, r)));
             case Plan.Join j -> over(build(j.right(), store, nowMicros, reads),
                     r -> over(build(j.left(), store, nowMicros, reads),
-                            l -> JoinCursor.open(l, r, j.kind(), j.on(), nowMicros, j.fields())));
+                            l -> JoinCursor.open(l, r, j.kind(), j.on(), nowMicros, j.fields(),
+                                    QueryContext.uncancellable())));
             case Plan.AsOfJoin j -> {
                 final boolean[] output = new boolean[j.fields().size()];
                 Arrays.fill(output, true);

@@ -19,6 +19,7 @@ import dev.marregui.cdb.internal.json.JsonSchemaErrors;
 import dev.marregui.cdb.internal.json.JsonValue;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
@@ -549,7 +550,7 @@ final class JsonFns {
             for (int j = 0; j < columns.length; j++) {
                 columns[j] = Functions.compile(args.get(2 + j), nowMicros);
             }
-            evaluator = new JsonEvaluator(predicate, columns.length);
+            evaluator = new JsonEvaluator(predicate, columns.length, QueryMemory::checkCancelled);
             inputs = new Vector[columns.length];
         }
 

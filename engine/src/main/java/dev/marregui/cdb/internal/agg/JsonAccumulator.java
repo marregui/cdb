@@ -3,20 +3,33 @@ package dev.marregui.cdb.internal.agg;
 import java.util.Arrays;
 
 import dev.marregui.cdb.internal.expr.Functions;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
  * {@code json_array_agg}: a group's values as one JSON array, in input order, a SQL NULL as JSON {@code null}; and
  * {@code json_object_agg}: a group's members, each the text {@code json_member} gives, as one JSON object. NULL over
- * no rows. It holds every group's text until the group is written.
+ * no rows. It holds every group's text until the group is written, and asks the query's memory for a text's room
+ * before it makes it, as the texts of one page may outgrow the heap before the caller counts them.
  */
 final class JsonAccumulator implements Accumulator {
+
+    // a StringBuilder and the header of its array, padded, on a 64-bit JVM with compressed references
+    private static final int CONTAINER_BYTES = 40;
+    private static final int INITIAL_CHARS = 16;
+    private static final char LATIN1_MAX = '\u00FF';
 
     private final boolean object;
     // per group: the container without its closing bracket, null before its first value
     private StringBuilder[] containers = new StringBuilder[16];
-    // the characters every container has room for, a byte each
-    private long textBytes;
+    // per group: whether its container holds a character past Latin-1, and so two bytes for each of its characters
+    private boolean[] wide = new boolean[16];
+    // what the containers take
+    private long containerBytes;
+    // the part of containerBytes the caller knows of, from the last heapBytes
+    private long countedBytes;
+    // the array value being added
+    private final StringBuilder element = new StringBuilder();
 
     /** Gathers members into an object when {@code object}, else values into an array. */
     JsonAccumulator(final boolean object) {
@@ -26,19 +39,23 @@ final class JsonAccumulator implements Accumulator {
     @Override
     public void ensure(final int groups) {
         if (groups > containers.length) {
-            containers = Arrays.copyOf(containers, Values.grownCapacity(containers.length, groups));
+            final int capacity = Values.grownCapacity(containers.length, groups);
+            require((long) (Values.REFERENCE_BYTES + 1) * capacity);
+            containers = Arrays.copyOf(containers, capacity);
+            wide = Arrays.copyOf(wide, capacity);
         }
     }
 
     @Override
     public void add(final int group, final Vector value, final int row) {
-        final long before = room(group);
         if (object) {
-            next(group).append(value.textAt(row));
+            final String member = String.valueOf(value.textAt(row));
+            append(group, member, 0, member.length(), isWide(member));
         } else {
-            Functions.appendJson(next(group), value, row);
+            element.setLength(0);
+            Functions.appendJson(element, value, row);
+            append(group, element, 0, element.length(), isWide(element));
         }
-        textBytes += room(group) - before;
     }
 
     @Override
@@ -50,16 +67,17 @@ final class JsonAccumulator implements Accumulator {
 
     @Override
     public long heapBytes() {
-        return textBytes + (long) Values.REFERENCE_BYTES * containers.length;
+        countedBytes = containerBytes;
+        return containerBytes + (long) Character.BYTES * element.capacity()
+                + (long) (Values.REFERENCE_BYTES + 1) * containers.length;
     }
 
     @Override
     public void merge(final int group, final Accumulator from, final int fromGroup) {
-        final StringBuilder later = ((JsonAccumulator) from).containers[fromGroup];
+        final JsonAccumulator other = (JsonAccumulator) from;
+        final StringBuilder later = other.containers[fromGroup];
         if (later != null) {
-            final long before = room(group);
-            next(group).append(later, 1, later.length());
-            textBytes += room(group) - before;
+            append(group, later, 1, later.length(), other.wide[fromGroup]);
         }
     }
 
@@ -73,19 +91,55 @@ final class JsonAccumulator implements Accumulator {
         }
     }
 
-    private long room(final int group) {
-        return containers[group] == null ? 0L : containers[group].capacity();
+    // text[from, to), with a character past Latin-1 when textWide, after the group's values, a bracket or a comma
+    // before it
+    private void append(
+            final int group,
+            final CharSequence text,
+            final int from,
+            final int to,
+            final boolean textWide
+    ) {
+        StringBuilder container = containers[group];
+        final int length = container == null ? 0 : container.length();
+        final int capacity = container == null ? 0 : container.capacity();
+        final long needed = (long) length + 1 + to - from;
+        final boolean widens = textWide && !wide[group];
+        if (container == null || needed > capacity || widens) {
+            final int grown = needed > capacity
+                    ? Math.max(INITIAL_CHARS, Values.grownCapacity(capacity, needed)) : capacity;
+            final long before = container == null ? 0L : bytes(capacity, wide[group]);
+            // the old array is there until the new one is written, and a builder widens only after it has grown
+            require(bytes(grown, wide[group]) + (widens ? bytes(grown, true) : 0L));
+            wide[group] |= textWide;
+            if (container == null) {
+                container = new StringBuilder(grown);
+                containers[group] = container;
+            } else {
+                container.ensureCapacity(grown);
+            }
+            containerBytes += bytes(container.capacity(), wide[group]) - before;
+        }
+        container.append(length > 0 ? ',' : object ? '{' : '[').append(text, from, to);
     }
 
-    // the group's text, ready for a value after it
-    private StringBuilder next(final int group) {
-        StringBuilder container = containers[group];
-        if (container == null) {
-            container = new StringBuilder(object ? "{" : "[");
-            containers[group] = container;
-        } else {
-            container.append(',');
+    private static long bytes(final int capacity, final boolean isWide) {
+        final long chars = isWide ? (long) Character.BYTES * capacity : capacity;
+        // an array ends on a multiple of 8
+        return CONTAINER_BYTES + (chars + 7L & -8L);
+    }
+
+    private static boolean isWide(final CharSequence text) {
+        for (int i = 0, n = text.length(); i < n; i++) {
+            if (text.charAt(i) > LATIN1_MAX) {
+                return true;
+            }
         }
-        return container;
+        return false;
+    }
+
+    // refuses the query when it could not hold bytes more, beside what was made since the caller last counted
+    private void require(final long bytes) {
+        QueryMemory.current().require(containerBytes - countedBytes + bytes);
     }
 }

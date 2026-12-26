@@ -259,7 +259,7 @@ class PgMetricsTest {
     }
 
     /// A portal's statement counts when its first Execute is answered: a connection lost among its later rows counts
-    /// nothing more.
+    /// nothing more. The portal outlives its Sync inside a transaction, whose BEGIN is the other statement counted.
     @Test
     void aDropAmongLaterRowsDoesNotCount(@TempDir final Path root) throws IOException, InterruptedException {
         try (Cdb cdb = Cdb.open(root);
@@ -268,6 +268,8 @@ class PgMetricsTest {
              Http http = new Http();
              Clients clients = new Clients(pg.port())) {
             assertThat(counted(http, server, clients, client -> {
+                client.send('Q', "begin\0");
+                assertThat(client.untilReady()).isEqualTo("CZ");
                 client.prepare(LARGE);
                 client.send('E', "\0\0\0\0\2");
                 client.send('S', "");
@@ -275,7 +277,7 @@ class PgMetricsTest {
                 client.send('E', EXECUTE);
                 assertThat(client.next()).isEqualTo('D');
                 client.reset();
-            })).isEqualTo(Map.of("ok", 1L));
+            })).isEqualTo(Map.of("ok", 2L));
         }
     }
 

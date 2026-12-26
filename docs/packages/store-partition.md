@@ -112,7 +112,8 @@ group that has it is looked at row by row. When most groups have it, the rest of
 A `SymbolTable` belongs to a column of the whole table, not to one partition. The writer calls `intern` to get a key for
 a text, through a hash table. A reader goes the other way, from the key into an array. Only one thread writes. It puts
 the new text into the array, publishes the array, and raises `size` last, so a reader that sees the size also sees every
-text below it.
+text below it. A reader that has a text and wants its key, for a constant in a condition, probes the same hash table: the
+writer puts a key into its slot after the text is in the array, and publishes a larger table once every key is in it.
 
 The rows of a commit do not each ask it. `SymbolKeys` finds a row's key by the bytes of its text, and asks the table
 once per distinct text, at the first row that has it. The keys are the ones the table would give asked row by row.
@@ -184,7 +185,7 @@ one, Parquet is refused with a message that names `cdb-parquet`.
 | how many snapshots hold a version | the state lock of `TableState`, not this package |
 | zone maps, cached texts, the last constant | atomic arrays; two threads may build the same value, and either result is right |
 | the count of mappings | an atomic number; `roomLock` lets one reader at a time make room |
-| a `SymbolTable` | one writer, the holder of the table's `applyLock`; readers go through two volatile fields |
+| a `SymbolTable` | one writer, the holder of the table's `applyLock`; readers go through three volatile fields, and read a slot of the hash table with an acquire |
 | `Dedup`, `Retention` | no state |
 
 `roomLock` is taken before a version's lock, and never while a thread holds a pin or a version's lock. Otherwise two
@@ -213,6 +214,7 @@ readers that make room could wait for each other.
 | `TextCache` | Up to 1,024 short texts of one text column, for code that reads `String`s; a query's result does not use it. |
 | `Mappings` | Counts the mapped files of the whole store and unmaps unused versions at the limit. |
 | `SymbolTable` | The dictionary of one symbol column: text to key, key to text, and its file. |
+| `SymbolBudget` | Counts what the dictionaries of a store hold of the heap, and says when they are full. |
 | `SymbolKeys` | The keys of one symbol column of a commit's rows, found by bytes; asks the `SymbolTable` once per text. |
 | `Dedup` | The order of a commit's new rows and which of them a later one replaces. Knows only the `RowBlock`. |
 | `PartitionRewrite` | Merges those rows with the old version into a new folder. |

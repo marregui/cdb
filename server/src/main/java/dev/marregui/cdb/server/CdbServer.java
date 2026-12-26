@@ -386,7 +386,7 @@ public final class CdbServer implements AutoCloseable {
     }
 
     // returns once the heap has a little room, or after HEAP_WAIT_NANOS without
-    private static void awaitHeap() {
+    static void awaitHeap() {
         final long startNanos = System.nanoTime();
         boolean full = false;
         while (System.nanoTime() - startNanos < HEAP_WAIT_NANOS) {
@@ -1403,7 +1403,8 @@ public final class CdbServer implements AutoCloseable {
 
     private record CdbBackend(Cdb cdb) implements Backend {
 
-        // a statement that changed the store is DDL when it parses as CREATE TABLE
+        // a statement that changed the store is DDL when it parses as CREATE TABLE. It is parsed for that before it
+        // runs, and only when its first word is CREATE: a failure after the commit would report a change as failed
         @Override
         public Rows run(final String sql, final int maxRows, final Long maxLagMillis) {
             return run(sql, 0L, maxRows, maxLagMillis, null);
@@ -1412,11 +1413,23 @@ public final class CdbServer implements AutoCloseable {
         @Override
         public Rows run(final String sql, final long offset, final int maxRows, final Long maxLagMillis,
                 final CdbCancel cancel) {
+            final boolean createsTable = createsTable(sql);
             final CdbResult result = maxLagMillis == null ? cdb.run(sql, offset, maxRows, cancel)
                     : ScopedValue.where(Store.READ_MAX_LAG_MILLIS, maxLagMillis)
                             .call(() -> cdb.run(sql, offset, maxRows, cancel));
-            final boolean ddl = result.updateCount() >= 0 && Parser.parse(sql) instanceof Ast.CreateTable;
-            return new CdbRows(result, ddl, result.timestampIndex());
+            return new CdbRows(result, createsTable && result.updateCount() >= 0, result.timestampIndex());
+        }
+
+        // false for a text that does not parse, which the run then refuses with its position
+        private static boolean createsTable(final String sql) {
+            if (!"CREATE".equals(PgSql.keyword(sql))) {
+                return false;
+            }
+            try {
+                return Parser.parse(sql) instanceof Ast.CreateTable;
+            } catch (final CdbException _) {
+                return false;
+            }
         }
 
         @Override

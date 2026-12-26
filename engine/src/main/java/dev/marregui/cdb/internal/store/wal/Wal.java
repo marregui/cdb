@@ -51,6 +51,8 @@ public final class Wal {
 
     /** The log's file name in the table's folder. */
     public static final String FILE = "_wal";
+    /** The name, in the same folder, of the copy of what the last cut that may have dropped records cut. */
+    public static final String CUT_FILE = "_wal.cut";
     /** The header's bytes in format 2: magic, version and salt. */
     public static final int HEADER = 16;
     /** The bytes before a frame's body: its length and CRC. */
@@ -95,6 +97,8 @@ public final class Wal {
     private byte[] salt;
     // guarded by this: a commit's frame, or the cut before it, began and neither held nor was cut back
     private boolean inDoubt;
+    // guarded by this: the scan cut bytes that may have been records, not only a frame's torn header or zeros
+    private boolean cutRecords;
     // guarded by this: the largest the last scan's read buffer grew
     private int scanBufferBytes;
     // the durable waiters' monitor, taken inside this one (a write, a cut) or alone (a force, a waiter), never the
@@ -215,7 +219,8 @@ public final class Wal {
     /**
      * The commits logged after transaction {@code afterTxn}, in order, decoded against {@code def}, the definition at
      * that transaction (a logged definition applies from its entry on). A torn tail (a short frame, a length past the
-     * end, a CRC mismatch) ends the scan and is cut off the file, forced; a frame whose CRC holds but which does not
+     * end, a CRC mismatch) ends the scan and is cut off the file, forced, first copied to {@link #CUT_FILE} when it
+     * may have held records ({@link #cutRecords}); a frame whose CRC holds but which does not
      * decode, or a transaction that does not follow the previous one, is refused as corruption, nothing cut. Called
      * once, on open, before any append. Frames at or below {@code afterTxn}, left by a checkpoint that crashed before
      * its reset, are skipped undecoded: their rows are in the checkpointed files, in columns that may be fewer than
@@ -230,6 +235,14 @@ public final class Wal {
     @TestOnly
     synchronized List<Entry> scan(final long afterTxn, final TableDef def, final int windowBytes) throws IOException {
         return scanThrough(afterTxn, def, windowBytes);
+    }
+
+    /**
+     * Whether the scan cut bytes that hold a whole frame header and are not all zeros: a write a crash cut short, or
+     * damage before records that were answered as durable, which the log alone cannot tell apart.
+     */
+    public synchronized boolean cutRecords() {
+        return cutRecords;
     }
 
     /** The largest the last scan's read buffer grew: its window, or the largest frame it decoded when larger. */
@@ -260,6 +273,7 @@ public final class Wal {
         int frames = 0;
         long end = header;
         final long size;
+        final boolean evidence;
         // read into the heap, not mapped: the scan cuts a torn tail, and a cut under a mapping ends the JVM
         try (final Window log = new Window(file, windowBytes)) {
             size = log.size;
@@ -302,17 +316,48 @@ public final class Wal {
             } finally {
                 scanBufferBytes = log.capacity();
             }
+            evidence = size - end >= FRAME && !zeros(log, end, size);
         }
         if (end < size) {
             // the end of a write a crash cut short looks as damage in an older record does: said, as the latter loses
             // commits that were answered as durable
+            final Path kept = evidence ? keepCut(end) : null;
             LOG.log(System.Logger.Level.WARNING, "cut log after its last whole record [file=" + file + ", keptBytes="
-                    + end + ", cutBytes=" + (size - end) + ", records=" + frames + ']');
+                    + end + ", cutBytes=" + (size - end) + ", records=" + frames
+                    + (kept == null ? "" : ", copy=" + kept) + ']');
             StoreFiles.truncate(file, end);
+            cutRecords = evidence;
         }
         records = frames;
         bytes = end;
         return entries;
+    }
+
+    // whether log holds nothing but zeros from at to end, the tail of a file that grew before its bytes landed
+    private static boolean zeros(final Window log, final long at, final long end) throws IOException {
+        long from = at;
+        while (end - from >= Long.BYTES) {
+            if (log.longAt(from) != 0L) {
+                return false;
+            }
+            from += Long.BYTES;
+        }
+        // the last whole long of the file covers what is left: a tail is at least a frame's header long
+        return log.longAt(end - Long.BYTES) == 0L;
+    }
+
+    // copies the log from end on beside it, forced, before the cut; null when that failed: the cut goes on, as the
+    // table must open on a disk without space for the copy
+    private Path keepCut(final long end) {
+        final Path copy = file.resolveSibling(CUT_FILE);
+        try {
+            StoreFiles.copyTail(file, end, copy);
+            return copy;
+        } catch (final IOException e) {
+            StoreDiagnostics.log(LOG, System.Logger.Level.WARNING, "cannot copy bytes cut from log [file=" + file
+                    + ", copy=" + copy + ']', e);
+            return null;
+        }
     }
 
     /**

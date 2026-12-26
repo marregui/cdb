@@ -34,9 +34,14 @@ public final class PgSql {
     public static final String SERVER_VERSION_NUM = "110003";
     /** The protocol counts parameters in an int16, read unsigned; PostgreSQL refuses a placeholder past 65535 too. */
     static final int MAX_PARAMETERS = 65_535;
-    // pgjdbc sends its ApplicationName this way after the startup, and reads it back from a ParameterStatus
-    private static final Pattern APPLICATION_NAME =
-            Pattern.compile("(?is)\\s*set\\s+(?:session\\s+)?application_name\\s*(?:=|to)\\s*'((?:[^']|'')*)'\\s*");
+    // pgjdbc sends its ApplicationName this way after the startup, and reads it back from a ParameterStatus; the
+    // name's group is possessive: one that can give back takes a stack frame a character, and a long name overflows
+    private static final Pattern APPLICATION_NAME = Pattern.compile(
+            "(?is)\\s*set\\s+(?:session\\s+)?application_name\\s*(?:=|to)\\s*'((?:[^']++|'')*+)'\\s*");
+
+    private static final Pattern DEALLOCATE = Pattern.compile(
+            "(?is)\\s*deallocate(?:\\s+prepare)?(?:\\s*\"((?:[^\"]++|\"\")*+)\"|\\s+([^\\s\";]++))\\s*;?\\s*");
+    private static final Pattern DISCARD_ALL = Pattern.compile("(?is)\\s*discard\\s+all\\s*;?\\s*");
 
     // the session's read lag: SET cdb.max_lag_ms = 100 (quoted or not, TO too), = DEFAULT, or RESET cdb.max_lag_ms
     private static final Pattern READ_LAG = Pattern.compile(
@@ -105,28 +110,31 @@ public final class PgSql {
         return bound(sql, literals).sql();
     }
 
-    /** {@link #bind}'s text, with where each literal sits in it and its placeholder in {@code sql}. */
+    /**
+     * {@link #bind}'s text, with where each literal sits in it and its placeholder in {@code sql}. A statement that
+     * repeats a placeholder multiplies its literal: a text longer than a message may be, {@link Limits#MAX_BODY_BYTES},
+     * is refused before any of it is built.
+     */
     public static Located bound(final String sql, final String[] literals) {
-        final StringBuilder out = new StringBuilder(sql.length() + 16 * literals.length);
         final SqlJson json = new SqlJson(sql);
+        // four numbers a literal, its place in the bound text filled in once the length of that text is known
         int[] spans = new int[0];
         int count = 0;
+        long length = sql.length();
         int at = 0;
         while (at < sql.length()) {
             final int skipped = skip(sql, at, json);
             if (skipped > at) {
-                out.append(sql, at, skipped);
                 at = skipped;
                 continue;
             }
             final int end = placeholderEnd(sql, at);
-            if (end > at) {
+            if (end == at) {
+                at++;
+                continue;
+            }
+            if (!json.inMalformed(at)) {
                 final int n = index(sql, at, end);
-                if (json.inMalformed(at)) {
-                    out.append(sql, at, end);
-                    at = end;
-                    continue;
-                }
                 if (n < 1 || n > literals.length) {
                     throw new CdbException("unbound parameter [parameter=$" + n + ", bound=" + literals.length + ']',
                             characters(sql, at));
@@ -134,16 +142,31 @@ public final class PgSql {
                 if (count == spans.length) {
                     spans = Arrays.copyOf(spans, Math.max(16, 2 * count));
                 }
-                spans[count++] = out.length();
-                out.append(literals[n - 1]);
-                spans[count++] = out.length();
-                spans[count++] = at;
-                spans[count++] = end;
-                at = end;
-            } else {
-                out.append(sql.charAt(at++));
+                spans[count + 2] = at;
+                spans[count + 3] = end;
+                count += 4;
+                length += literals[n - 1].length() - (end - at);
             }
+            at = end;
         }
+        if (length > Limits.MAX_BODY_BYTES) {
+            throw new CdbException("refuse bound statement over the limit [length=" + length + ", limit="
+                    + Limits.MAX_BODY_BYTES + ']', -1);
+        }
+        if (count == 0) {
+            // the statement's own text, not a second copy of it
+            return new Located(sql, sql, 0, spans);
+        }
+        final StringBuilder out = new StringBuilder((int) length);
+        int from = 0;
+        for (int i = 0; i < count; i += 4) {
+            out.append(sql, from, spans[i + 2]);
+            from = spans[i + 3];
+            spans[i] = out.length();
+            out.append(literals[index(sql, spans[i + 2], from) - 1]);
+            spans[i + 1] = out.length();
+        }
+        out.append(sql, from, sql.length());
         return new Located(out.toString(), sql, 0, Arrays.copyOf(spans, count));
     }
 
@@ -179,15 +202,53 @@ public final class PgSql {
         return switch (keyword) {
             case "SET" -> set(sql);
             case "RESET" -> reset(sql);
-            case "DEALLOCATE", "LISTEN", "UNLISTEN" -> Local.command(keyword);
+            case "DEALLOCATE" -> deallocate(sql);
+            case "LISTEN", "UNLISTEN" -> Local.command(keyword);
             case "BEGIN", "START" -> Local.command("BEGIN");
             case "COMMIT", "END" -> Local.command("COMMIT");
             case "ROLLBACK", "ABORT" -> Local.command("ROLLBACK");
-            case "DISCARD" -> Local.command("DISCARD ALL");
+            case "DISCARD" -> Local.command(DISCARD_ALL.matcher(withoutComments(sql)).matches() ? "DISCARD ALL"
+                    : "DISCARD");
             case "SHOW" -> show(sql);
             case "SELECT" -> select(sql);
             default -> null;
         };
+    }
+
+    // a space for each comment, as SQL reads one; quoted text stays
+    private static String withoutComments(final String sql) {
+        final StringBuilder out = new StringBuilder(sql.length());
+        int at = 0;
+        while (at < sql.length()) {
+            final char c = sql.charAt(at);
+            final int skipped = skip(sql, at);
+            if (skipped == at) {
+                out.append(c);
+                at++;
+            } else {
+                if (c == '-' || c == '/') {
+                    out.append(' ');
+                } else {
+                    out.append(sql, at, skipped);
+                }
+                at = skipped;
+            }
+        }
+        return out.toString();
+    }
+
+    // the statement's name as the answer's value, folded as PostgreSQL folds a name; null for a text that names none
+    private static Local deallocate(final String sql) {
+        final Matcher name = DEALLOCATE.matcher(withoutComments(sql));
+        if (!name.matches()) {
+            return Local.command("DEALLOCATE");
+        }
+        if (name.group(1) != null) {
+            return new Local("DEALLOCATE", null, name.group(1).replace("\"\"", "\""), null, null);
+        }
+        final String folded = name.group(2).toLowerCase(Locale.ROOT);
+        return "all".equals(folded) ? Local.command("DEALLOCATE ALL")
+                : new Local("DEALLOCATE", null, folded, null, null);
     }
 
     // SET application_name carries the name as the answer's value, to be reported back; SET cdb.max_lag_ms and
@@ -373,8 +434,9 @@ public final class PgSql {
     /**
      * A session statement's answer: its command tag, and for {@code SHOW} or a session function one row of one
      * VARCHAR column ({@code column} null for none); a {@code SET application_name} has no row and the name as its
-     * {@code value}; a {@code SET} or {@code RESET} of {@code cdb.max_lag_ms} carries its {@link ReadLagChange}, and
-     * of {@code cdb.durable} its {@link DurableChange}, each null for any other statement.
+     * {@code value}, and so has a {@code DEALLOCATE} of one statement; a {@code SET} or {@code RESET} of
+     * {@code cdb.max_lag_ms} carries its {@link ReadLagChange}, and of {@code cdb.durable} its {@link DurableChange},
+     * each null for any other statement.
      */
     public record Local(String tag, String column, String value, ReadLagChange lag, DurableChange durable) {
 

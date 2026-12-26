@@ -40,7 +40,7 @@ class SymbolTornWriteTest {
         } finally {
             StoreFiles.recorder = null;
         }
-        try (final SymbolTable reopened = SymbolTable.open(file, committed)) {
+        try (final SymbolTable reopened = SymbolTable.open(file, committed, new SymbolBudget())) {
             assertThat(reopened.size()).isEqualTo(3);
             assertThat(reopened.value(0)).isEqualTo("a");
             assertThat(reopened.value(1)).isEqualTo("b");
@@ -63,7 +63,7 @@ class SymbolTornWriteTest {
             committed = symbols.syncedBytes();
         }
         assertThat(Files.size(file)).isEqualTo(committed);
-        try (final SymbolTable reopened = SymbolTable.open(file, committed)) {
+        try (final SymbolTable reopened = SymbolTable.open(file, committed, new SymbolBudget())) {
             assertThat(reopened.size()).isEqualTo(2);
             assertThat(reopened.value(0)).isEqualTo("a");
             assertThat(reopened.value(1)).isEqualTo("c");
@@ -83,9 +83,11 @@ class SymbolTornWriteTest {
             committed = symbols.syncedBytes();
         }
         StoreFiles.truncate(file, committed - 2L);
-        assertThatThrownBy(() -> SymbolTable.open(file, committed)).isInstanceOf(CdbException.class);
+        assertThatThrownBy(() -> SymbolTable.open(file, committed, new SymbolBudget()))
+                .isInstanceOf(CdbException.class);
         Files.delete(file);
-        assertThatThrownBy(() -> SymbolTable.open(file, committed)).isInstanceOf(CdbException.class);
+        assertThatThrownBy(() -> SymbolTable.open(file, committed, new SymbolBudget()))
+                .isInstanceOf(CdbException.class);
     }
 
     /// Fails the second force of one file, as a device that refuses it would; every other operation passes.

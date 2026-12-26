@@ -71,7 +71,8 @@ public final class Cdb implements AutoCloseable {
     /**
      * Runs {@code sql} as {@link #run(String, int)} does, skipping a query's first {@code offset} rows.
      * Cancellation is checked while the files a query reads are found, during query execution, before changes begin,
-     * while waiting for a writer lease, and during an INSERT's source scan through the check immediately before commit.
+     * while waiting for a writer lease, during an INSERT's source scan through the check immediately before commit, and
+     * inside a LIKE over long texts, an UPDATE's or a DELETE's too, whose table then stays as it was.
      * A change that has begun committing reports its normal outcome, including any durability error. A written change
      * whose durability wait fails reports {@link CommitInDoubtException}. {@code cancel} may be null.
      */

@@ -136,7 +136,8 @@ rows in input order.
   high for an array of a sensible size;
 - a time or `LONG` key, then a `SYMBOL`: such an array for the current first key, emptied when that key changes. This
   is the shape of a `SAMPLE BY` over sorted data;
-- anything else: a hash table, at most half full.
+- anything else: a hash table, at most half full, over the hashes of `Hashing` in [vector](vector.md). `RowsSet`,
+  `JoinCursor`, `AsOfTable` and `AsOfJoinCursor` hash with it too.
 
 NULL is a key like any other. The 1,000,001st group is refused with `cannot hold more groups in memory`.
 
@@ -207,6 +208,9 @@ of the left input, and for one left row in the order of the right.
 - **By hash**, when the condition is one `=` between a column of each side that are stored alike. Equal keys hang
   together in a chain. `build` fills the chains from the last row back, so a chain reads in input order.
 - **By loop** otherwise. The condition is evaluated for each left row over each page of the right side.
+
+A join that finds no match hands out no page, so it asks for a cancel inside its own loops: at each right page of the
+loop, and every 1,024 steps along the chains.
 
 A left join fills the right columns with NULL where no row matches. An inner or cross join with an empty right side ends
 at once and reads no left row.
@@ -307,9 +311,11 @@ The package creates no thread and takes no lock of its own. A cursor belongs to 
 | the bytes read ahead (`AheadPages`) | one atomic counter |
 | a table being changed | the store's lease: one writer at a time |
 
-A query, an `INSERT` and a backup ask for a cancel at every page or frame, through `QueryContext.check()`. An `UPDATE`
-or a `DELETE` asks before its rewrite starts and while its subqueries run. The rewrite itself does not ask: once begun,
-it runs to its commit.
+A query, an `INSERT` and a backup ask for a cancel at every page or frame, through `QueryContext.check()`. `SortCursor`
+and `WindowCursor` also ask while they sort, merge and compute what they hold: at least once every 1,024 rows or so,
+and before each partition. An `UPDATE` or a `DELETE` asks before its rewrite starts and while its subqueries run. Once
+the rewrite has begun, only a `LIKE` over long texts asks; a cancel there drops what was written, and the table stays as
+it was.
 
 ### 2.13 What must stay true
 
@@ -334,7 +340,7 @@ it runs to its commit.
 | `AheadPages` | counts the bytes of pages read before their turn |
 | `FilterCursor` | keeps the rows whose condition is true, packed into full pages |
 | `ProjectCursor` | computes the output columns, passing plain ones on |
-| `LimitCursor` | cuts the rows by position, from the start or from the end, and closes its input early |
+| `LimitCursor` | cuts the rows by position, from the start or from the end, and closes its input early; leaving out the last `b` rows, it holds a page only until `b` rows follow it |
 | `JsonEachCursor` | one row per element of a JSON value |
 | `EachRows` | a subquery over each outer row's JSON elements, a page of outer rows at once |
 | `GroupByCursor` | `GROUP BY` and aggregates without keys, in order of first appearance |

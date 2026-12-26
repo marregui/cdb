@@ -6,6 +6,7 @@ import java.util.function.Supplier;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.expr.Signatures;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
@@ -18,6 +19,10 @@ import dev.marregui.cdb.internal.vector.Vector;
 final class ArrayElementAccumulator implements Accumulator {
 
     private static final int NO_ARRAY = -1;
+    // a group's own accumulator and the headers of its three arrays, padded, on a 64-bit JVM with compressed references
+    private static final int NESTED_BYTES = 80;
+    // the most an accumulator keeps for a position: sum of LONGs, two longs and a flag
+    private static final int POSITION_BYTES = 2 * Long.BYTES + 1;
 
     private final Vector elements;
     // elements[i] goes to position positions[i]
@@ -27,6 +32,8 @@ final class ArrayElementAccumulator implements Accumulator {
     private int[] lengths = noArrays(16);
     // what the accumulators in perGroup take
     private long nestedBytes;
+    // the part of nestedBytes the caller knows of, from the last heapBytes
+    private long countedBytes;
     private Accumulator[] perGroup = new Accumulator[16];
 
     /** Over arrays of {@code type}; {@code scalar} creates the aggregate of its elements. */
@@ -80,6 +87,7 @@ final class ArrayElementAccumulator implements Accumulator {
 
     @Override
     public long heapBytes() {
+        countedBytes = nestedBytes;
         return nestedBytes + (long) (Integer.BYTES + Values.REFERENCE_BYTES) * lengths.length;
     }
 
@@ -127,9 +135,12 @@ final class ArrayElementAccumulator implements Accumulator {
         if (nested == null) {
             nested = scalar.get();
             perGroup[group] = nested;
-            nestedBytes += nested.heapBytes();
+            nestedBytes += NESTED_BYTES + nested.heapBytes();
         }
         if (length > lengths[group]) {
+            // asked before the positions are made, beside what was made since the caller last counted: the arrays of
+            // one page may outgrow the heap
+            QueryMemory.current().require(nestedBytes - countedBytes + (long) POSITION_BYTES * length);
             final long before = nested.heapBytes();
             nested.ensure(length);
             nestedBytes += nested.heapBytes() - before;

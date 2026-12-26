@@ -80,8 +80,12 @@ binds the vector to its dictionary. A value from another dictionary is then stor
 compare by key only when both have one and both come from the same dictionary. Otherwise their texts are compared.
 
 `TextColumn` compares and hashes the UTF-8 bytes without making a `String`, and gives the same order as
-`String.compareTo` and the same number as `String.hashCode`. So a hash table may mix values that arrive as bytes with
-values it holds as strings.
+`String.compareTo`. Every hash in the operators' tables of user values comes from `Hashing`: 64 bits, mixed so that any
+bit of a value reaches the low bits that pick a slot, and started from a number drawn at random when the process
+starts. So nobody can prepare values that all fall on one slot. A text hashes alike as bytes, as a `String` and as a
+dictionary key, so a hash table may mix values that arrive as bytes with values it holds as strings.
+A dictionary keeps the hashes of its keys (`SymbolDictionary.hashOf`), so a symbol's text is not read again for each
+row.
 
 ### 2.3 When a page is full
 
@@ -187,6 +191,8 @@ A query that waits for memory holds no lock of its account while it sleeps. A ca
 - A key means something only together with its dictionary. Compare keys of two vectors only after comparing the
   dictionaries.
 - The same text has the same hash, whether it is a key, bytes or a `String`.
+- A hash is good for one run of the process. It is never stored or sent, and no row's place in an answer depends on it.
+  `-Dcdb.hash.seed` fixes the seed for a test.
 - A dictionary never gives a key another text. It only grows.
 - What a `Holding` counts is given back when the statement ends, also when it fails.
 
@@ -198,6 +204,7 @@ A query that waits for memory holds no lock of its account while it sleeps. A ca
 | `Page` | Up to 1,024 rows by column. `isFull`, `rowsTaken`, `trimmed`, `relend`, `poison`. |
 | `Vector` | One column's values in the storage of its type; NULL rules, bulk reads, copies, comparison of texts. |
 | `Field` | A column's name and type. |
+| `Hashing` | The one hash of user values: of a number, a UUID, a text, and of several together. |
 | `VariableColumn` | The bytes of a column whose values differ in length: sharing, growing, compacting. |
 | `TextColumn` | The texts of a SYMBOL, VARCHAR or JSON vector: keys or UTF-8, equality, order, hash. |
 | `ArrayColumn` | The arrays of a DOUBLE_ARRAY or LONG_ARRAY vector: 8 bytes per element. |

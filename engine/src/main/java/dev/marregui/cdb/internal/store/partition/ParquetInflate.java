@@ -31,12 +31,13 @@ public final class ParquetInflate {
 
     /**
      * Writes into the empty folder {@code dir} the rows of {@code rows}, which must yield {@code expectedRows} rows;
-     * returns their count. A variable-length column over {@code maxTextBytes} is refused.
+     * returns their count. A variable-length column over {@code maxTextBytes} is refused, and, unless {@code full} is
+     * null, a SYMBOL value its dictionary lacks: {@code full} is the budget that was full as the statement began.
      * On a throw the files are left as far as they got: the caller deletes the folder.
      */
     public static long write(final Path dir, final TableDef def, final List<SymbolTable> symbols,
-            final ParquetFormat.Rows rows, final long expectedRows, final long maxTextBytes)
-            throws IOException {
+            final ParquetFormat.Rows rows, final long expectedRows, final long maxTextBytes,
+            final SymbolBudget full) throws IOException {
         final List<ColumnDef> columns = def.columns();
         final int n = columns.size();
         final CdbType[] types = new CdbType[n];
@@ -74,7 +75,13 @@ public final class ParquetInflate {
                     }
                     case DOUBLE -> data[c].putLong(Double.doubleToRawLongBits(rows.doubleValue(c)));
                     case BOOLEAN -> data[c].putByte(rows.booleanValue(c) ? (byte) 1 : (byte) 0);
-                    case SYMBOL -> data[c].putInt(symbols.get(c).intern(rows.textValue(c)));
+                    case SYMBOL -> {
+                        final String value = rows.textValue(c);
+                        if (full != null && value != null && symbols.get(c).keyOf(value) < 0) {
+                            throw full.refusal(def.name(), columns.get(c).name());
+                        }
+                        data[c].putInt(symbols.get(c).intern(value));
+                    }
                     case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> {
                         final byte[] value = types[c].isText() ? utf8(rows.textValue(c)) : rows.arrayValue(c);
                         if (value == null) {

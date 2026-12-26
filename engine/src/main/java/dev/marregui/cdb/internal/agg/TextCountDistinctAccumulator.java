@@ -2,6 +2,8 @@ package dev.marregui.cdb.internal.agg;
 
 import java.util.Arrays;
 
+import dev.marregui.cdb.internal.vector.Hashing;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 import dev.marregui.cdb.internal.vector.SymbolDictionary;
 import dev.marregui.cdb.internal.vector.Vector;
 
@@ -15,6 +17,8 @@ final class TextCountDistinctAccumulator implements Accumulator {
     private static final int INITIAL_SLOTS = 64;
     // the end of a chain of slots
     private static final int NO_SLOT = -1;
+    // a slot's group, hash, key and text reference
+    private static final int SLOT_BYTES = 3 * Integer.BYTES + Values.REFERENCE_BYTES;
 
     // per group its first slot, per slot the next slot of its group: the pairs of one group without a pass over the
     // whole table, built when this table is first merged from, dropped when it gains a pair
@@ -25,6 +29,7 @@ final class TextCountDistinctAccumulator implements Accumulator {
     private SymbolDictionary dictionary;
     // group + 1 per slot, 0 for an empty slot
     private int[] groups = new int[INITIAL_SLOTS];
+    // per slot the hash of its text alone, so a merge need not hash it again
     private int[] hashes = new int[INITIAL_SLOTS];
     // per slot the key of its text in dictionary, Vector.NO_KEY when not known
     private int[] keys = new int[INITIAL_SLOTS];
@@ -62,7 +67,7 @@ final class TextCountDistinctAccumulator implements Accumulator {
     public long heapBytes() {
         final long chains = chainHeads == null ? 0L : (long) chainHeads.length + chainNext.length;
         return textBytes + (long) Long.BYTES * counts.length + Integer.BYTES * chains
-                + (long) (3 * Integer.BYTES + Values.REFERENCE_BYTES) * strings.length;
+                + (long) SLOT_BYTES * strings.length;
     }
 
     @Override
@@ -78,7 +83,7 @@ final class TextCountDistinctAccumulator implements Accumulator {
         final boolean sameKeys = other.dictionary != null && other.dictionary == dictionary;
         other.chain();
         for (int i = other.chainHeads[fromGroup]; i != NO_SLOT; i = other.chainNext[i]) {
-            insert(group, other.strings[i], sameKeys ? other.keys[i] : Vector.NO_KEY);
+            insert(group, other.strings[i], other.hashes[i], sameKeys ? other.keys[i] : Vector.NO_KEY);
         }
     }
 
@@ -87,12 +92,8 @@ final class TextCountDistinctAccumulator implements Accumulator {
         Aggregates.writeLong(counts[group], out, row);
     }
 
-    private static int mix(final int group, final int hash) {
-        int h = hash * 0x9E3779B9 + group;
-        h ^= h >>> 16;
-        h *= 0x85EBCA6B;
-        h ^= h >>> 13;
-        return h;
+    private static int slot(final int group, final int hash, final int mask) {
+        return (int) Hashing.inGroup(hash, group) & mask;
     }
 
     private void chain() {
@@ -114,9 +115,9 @@ final class TextCountDistinctAccumulator implements Accumulator {
 
     // the non-NULL value row of value, whose key in dictionary is key or Vector.NO_KEY
     private void insert(final int group, final Vector value, final int row, final int key) {
-        final int hash = mix(group, value.textHash(row));
+        final int hash = (int) value.textHash(row);
         final int mask = strings.length - 1;
-        int i = hash & mask;
+        int i = slot(group, hash, mask);
         while (groups[i] != 0) {
             if (groups[i] == group + 1 && hashes[i] == hash) {
                 if (key != Vector.NO_KEY && keys[i] != Vector.NO_KEY) {
@@ -135,11 +136,10 @@ final class TextCountDistinctAccumulator implements Accumulator {
         inserted(i, group, hash, value.textAt(row), key);
     }
 
-    // a pair of another table: its text and its key in dictionary or Vector.NO_KEY
-    private void insert(final int group, final String text, final int key) {
-        final int hash = mix(group, text.hashCode());
+    // a pair of another table: its text, the text's hash and its key in dictionary or Vector.NO_KEY
+    private void insert(final int group, final String text, final int hash, final int key) {
         final int mask = strings.length - 1;
-        int i = hash & mask;
+        int i = slot(group, hash, mask);
         while (groups[i] != 0) {
             if (groups[i] == group + 1 && hashes[i] == hash) {
                 if (key != Vector.NO_KEY && keys[i] != Vector.NO_KEY) {
@@ -192,6 +192,7 @@ final class TextCountDistinctAccumulator implements Accumulator {
         final int[] oldKeys = keys;
         final String[] oldStrings = strings;
         final int capacity = Values.grownCapacity(oldStrings.length, oldStrings.length * 2L);
+        QueryMemory.current().require((long) SLOT_BYTES * capacity);
         groups = new int[capacity];
         hashes = new int[capacity];
         keys = new int[capacity];
@@ -199,7 +200,7 @@ final class TextCountDistinctAccumulator implements Accumulator {
         final int mask = capacity - 1;
         for (int j = 0; j < oldStrings.length; j++) {
             if (oldGroups[j] != 0) {
-                int i = oldHashes[j] & mask;
+                int i = slot(oldGroups[j] - 1, oldHashes[j], mask);
                 while (groups[i] != 0) {
                     i = (i + 1) & mask;
                 }

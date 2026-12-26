@@ -184,9 +184,10 @@ final class Pushdown {
     /**
      * True when no row {@code plan} reads or produces can make it fail where it would not have: a scan, or a filter, a
      * projection, a join or an aggregate whose predicate, expressions, condition, keys and aggregates are
-     * {@link #safe(Bound, boolean)}, over such. An aggregate with keys fails past its group limit, so it qualifies only
-     * where {@code read}, that is where the plan is read whenever the join above it is: not under the left side of an
-     * inner or cross join, which goes unread when its right side has no row. A scan of files counts as a scan of a
+     * {@link #safe(Bound, boolean)}, over such. An aggregate with keys fails past its group limit, and a {@code sum} of
+     * LONGs past the range of one, whatever the predicate decides, so they qualify only where {@code read}, that is
+     * where the plan is read whenever the join above it is: not under the left side of an inner or cross join, which
+     * goes unread when its right side has no row. A scan of files counts as a scan of a
      * table: what can fail in it is the file, not a row the predicate decides. Anything else may fail.
      */
     private static boolean cannotFail(final Plan plan, final boolean read) {
@@ -201,16 +202,21 @@ final class Pushdown {
                             && cannotFail(right, read);
             case Plan.Aggregate(final Plan child, final List<Bound> keys, final List<Bound.Agg> aggs,
                                 final List<Field> _) ->
-                    (read || keys.isEmpty()) && safe(keys, false) && aggregates(aggs) && cannotFail(child, read);
+                    (read || keys.isEmpty()) && safe(keys, false) && aggregates(aggs, read)
+                            && cannotFail(child, read);
             case Plan.Source _, Plan.SampleBy _, Plan.LatestOn _, Plan.Distinct _, Plan.Sort _, Plan.Limit _,
                  Plan.JsonEach _, Plan.SetOp _, Plan.Window _, Plan.Explain _, Plan.AsOfJoin _, Plan.Change _ -> false;
         };
     }
 
-    /** True when each of {@code aggs} is one {@link Aggregates#cannotFail} accepts, over a safe argument. */
-    private static boolean aggregates(final List<Bound.Agg> aggs) {
+    /**
+     * True when each of {@code aggs} is one {@link Aggregates#cannotFail} accepts, or, where {@code read}, one that
+     * {@link Aggregates#failsOnlyOnItsTotal}, over a safe argument.
+     */
+    private static boolean aggregates(final List<Bound.Agg> aggs, final boolean read) {
         for (final Bound.Agg agg : aggs) {
-            if (!Aggregates.cannotFail(agg) || !safe(agg.args(), false)) {
+            if (!Aggregates.cannotFail(agg) && !(read && Aggregates.failsOnlyOnItsTotal(agg))
+                    || !safe(agg.args(), false)) {
                 return false;
             }
         }

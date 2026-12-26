@@ -81,7 +81,7 @@ final class SelectPlanner {
         } else {
             stage = new Stage(in, null);
         }
-        return project(having == null ? stage : having(stage, having), items);
+        return project(in, having == null ? stage : having(stage, having), items);
     }
 
     /**
@@ -246,7 +246,8 @@ final class SelectPlanner {
                 final int a = aggTexts.indexOf(text);
                 return new Bound.Column(offset + keys.size() + a, aggs.get(a).type());
             }
-            if (Parser.PARAMETER_NULL_TYPES.isBound() && !keys.isEmpty()) {
+            // a parameter's type makes no difference to a name, which the branch below finds
+            if (!(expr instanceof Ast.Ident) && Parser.PARAMETER_NULL_TYPES.isBound() && !keys.isEmpty()) {
                 final String label = Names.text(expr, false);
                 for (int i = 0; i < keys.size(); i++) {
                     // Bound equality confirms that a parameter's declared type made no difference to this key.
@@ -264,6 +265,12 @@ final class SelectPlanner {
                 final int key = j < 0 ? -1 : keys.indexOf(in.bound(j));
                 if (key >= 0) {
                     return new Bound.Column(offset + key, keys.get(key).type());
+                }
+                // no column has the name: it may be the one a key's expression gives its output, as in ORDER BY
+                for (int i = 0; j < 0 && parts.size() == 1 && i < keys.size(); i++) {
+                    if (fields.get(offset + i).name().equalsIgnoreCase(parts.getFirst())) {
+                        return new Bound.Column(offset + i, keys.get(i).type());
+                    }
                 }
                 throw new CdbException("cannot select column outside GROUP BY [column=" + String.join(".", parts)
                         + ']', pos);
@@ -431,7 +438,7 @@ final class SelectPlanner {
     }
 
     /** The select list over the stage, then DISTINCT, ORDER BY and LIMIT, hidden sort columns dropped last. */
-    private Rel project(final Stage stage, final List<Item> items) {
+    private Rel project(final Rel in, final Stage stage, final List<Item> items) {
         final Binder binder = new Binder(stage.rel(), stage.hook());
         final List<String> raw = new ArrayList<>(items.size());
         final boolean[] aliased = new boolean[items.size()];
@@ -444,8 +451,12 @@ final class SelectPlanner {
         final List<String> names = Names.unique(raw, aliased, select.pos());
         final List<Plan.SortKey> sort = new ArrayList<>();
         final List<String> hidden = new ArrayList<>();
+        final List<String> texts = new ArrayList<>(items.size());
         for (final Ast.OrderItem o : select.orderBy()) {
-            int at = orderIndex(o.expr(), items, names);
+            int at = orderIndex(o.expr(), items, names, texts);
+            if (at < 0) {
+                at = derivedIndex(o.expr(), items, in);
+            }
             if (at < 0) {
                 final Bound order = binder.bindValue(o.expr());
                 if (select.distinct() && Parser.PARAMETER_NULL_TYPES.isBound()) {
@@ -580,8 +591,16 @@ final class SelectPlanner {
         return new Plan.Project(input, List.copyOf(exprs), List.copyOf(fields));
     }
 
-    /** The output an ORDER BY item names: a 1-based position, an output name, or a selected expression; else -1. */
-    private static int orderIndex(final Ast.Expr expr, final List<Item> items, final List<String> names) {
+    /**
+     * The output an ORDER BY item names: a 1-based position, an output name, or a selected expression; else -1.
+     * {@code texts} are the canonical texts of the first items, which this adds to as far as it looks.
+     */
+    private static int orderIndex(
+            final Ast.Expr expr,
+            final List<Item> items,
+            final List<String> names,
+            final List<String> texts
+    ) {
         if (expr instanceof Ast.Literal(final Long n, final int pos)) {
             if (n < 1 || n > items.size()) {
                 throw new CdbException("cannot order by position out of range [position=" + n + ']', pos);
@@ -597,8 +616,27 @@ final class SelectPlanner {
         }
         final String text = Names.text(expr, true);
         for (int i = 0; i < items.size(); i++) {
-            if (Names.text(items.get(i).expr(), true).equals(text)) {
+            if (i == texts.size()) {
+                texts.add(Names.text(items.get(i).expr(), true));
+            }
+            if (texts.get(i).equals(text)) {
                 return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * The selected expression whose derived name {@code expr} is, though the item has an alias or its output a shorter
+     * name; -1 when a column of {@code in} has that name, as the name is then the column's, or when no item does.
+     */
+    private static int derivedIndex(final Ast.Expr expr, final List<Item> items, final Rel in) {
+        if (expr instanceof Ast.Ident(final List<String> parts, final int pos) && parts.size() == 1
+                && in.find(parts, pos) < 0) {
+            for (int i = 0; i < items.size(); i++) {
+                if (Names.text(items.get(i).expr(), false).equalsIgnoreCase(parts.getFirst())) {
+                    return i;
+                }
             }
         }
         return -1;

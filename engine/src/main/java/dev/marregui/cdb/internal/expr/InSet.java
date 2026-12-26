@@ -1,15 +1,15 @@
 package dev.marregui.cdb.internal.expr;
 
 import java.util.Arrays;
-import java.util.HashSet;
-import java.util.Set;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.vector.Cursor;
+import dev.marregui.cdb.internal.vector.Hashing;
 import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.QueryMemory;
+import dev.marregui.cdb.internal.vector.SymbolDictionary;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
@@ -21,8 +21,9 @@ import dev.marregui.cdb.internal.vector.Vector;
  */
 public final class InSet {
 
-    // a text in the set: its String and bytes, the hash table's entry and slot, on a 64-bit JVM
-    private static final int ENTRY_BYTES = 80;
+    // a text in the set beside its characters: its String and byte array, and the 4 slots it has in a table that
+    // has just grown, on a 64-bit JVM
+    private static final int ENTRY_BYTES = 88;
 
     private final CdbType domain;
     // DOUBLE values, sorted, -0.0 read as 0.0
@@ -32,7 +33,7 @@ public final class InSet {
     private final boolean nullListed;
     // the rows read, NULLs and repeats included
     private final long size;
-    private final Set<String> texts;
+    private final Texts texts;
     // UUID values
     private final UuidSet uuids;
 
@@ -42,7 +43,7 @@ public final class InSet {
             final long[] longs,
             final boolean nullListed,
             final long size,
-            final Set<String> texts,
+            final Texts texts,
             final UuidSet uuids
     ) {
         this.domain = domain;
@@ -73,7 +74,7 @@ public final class InSet {
         final VectorFn values = json && valueType != CdbType.JSON ? JsonFns.scalar(column, nowMicros)
                 : Cast.operand(column, domain, nowMicros);
         final boolean text = domain.isText();
-        final Set<String> texts = new HashSet<>();
+        final Texts texts = new Texts();
         final JsonKeys keys = domain == CdbType.JSON ? new JsonKeys() : null;
         final UuidSet uuids = new UuidSet();
         final boolean asLongs = !text && domain != CdbType.DOUBLE && domain != CdbType.UUID;
@@ -128,11 +129,12 @@ public final class InSet {
         final VectorFn x = Cast.operand(operand, domain, nowMicros);
         final Vector out = Vector.of(CdbType.BOOLEAN, Page.CAPACITY);
         final JsonKeys keys = domain == CdbType.JSON ? new JsonKeys() : null;
+        final TextAnswers answers = new TextAnswers();
         return page -> {
             final Vector v = x.eval(page);
             for (int i = 0, n = page.size; i < n; i++) {
                 final boolean json = keys != null && !v.isNull(i);
-                out.setBoolean(i, json ? texts.contains(keys.of(v, i)) : contains(v, i));
+                out.setBoolean(i, json ? texts.contains(keys.of(v, i)) : contains(v, i, answers));
             }
             return out;
         };
@@ -143,8 +145,8 @@ public final class InSet {
         return "InSet[domain=" + domain + ", size=" + size + ']';
     }
 
-    // the bytes text takes in the set, 0 when it was in: a hash table's entry and slot, the String and its bytes
-    private static long added(final Set<String> texts, final String text) {
+    // the bytes text takes in the set, 0 when it was in
+    private static long added(final Texts texts, final String text) {
         return texts.add(text) ? ENTRY_BYTES + text.length() : 0L;
     }
 
@@ -153,16 +155,16 @@ public final class InSet {
     }
 
     /** {@code d} with -0.0 read as 0.0, as the comparisons read it, so a sorted search finds either. */
-    private static double byValue(final double d) {
+    static double byValue(final double d) {
         return d == 0.0 ? 0.0 : d;
     }
 
-    private boolean contains(final Vector v, final int i) {
+    private boolean contains(final Vector v, final int i, final TextAnswers answers) {
         if (v.isNull(i)) {
             return nullListed;
         }
         if (domain.isText()) {
-            return texts.contains(v.textAt(i));
+            return answers.of(v, i);
         }
         if (domain == CdbType.DOUBLE) {
             return Arrays.binarySearch(doubles, byValue(v.getDouble(i))) >= 0;
@@ -171,5 +173,118 @@ public final class InSet {
             return uuids.contains(v.uuidHigh(i), v.uuidLow(i));
         }
         return Arrays.binarySearch(longs, asLong(v, i)) >= 0;
+    }
+
+    /**
+     * Whether a column's texts are in the set. For a column that repeats the values of a dictionary the answers for the
+     * keys met last are kept, one per slot, so a repeated key is not looked up again. Used by one thread at a time.
+     */
+    private final class TextAnswers {
+
+        // a power of two; the keys of a column of more values that share a slot are looked up again
+        private static final int SLOTS = 1024;
+
+        private boolean[] answers;
+        private SymbolDictionary dictionary;
+        // the key whose answer a slot holds, Vector.NO_KEY for none
+        private int[] keys;
+
+        /** Whether the non-NULL text value {@code i} of {@code v} is in the set. */
+        boolean of(final Vector v, final int i) {
+            final int key = v.symbolKey(i);
+            if (key == Vector.NO_KEY) {
+                return texts.contains(v, i, v.textHash(i));
+            }
+            final SymbolDictionary carried = v.symbolDictionary();
+            if (carried != dictionary) {
+                answers = new boolean[SLOTS];
+                keys = new int[SLOTS];
+                Arrays.fill(keys, Vector.NO_KEY);
+                dictionary = carried;
+            }
+            final int slot = key & SLOTS - 1;
+            if (keys[slot] != key) {
+                keys[slot] = key;
+                answers[slot] = texts.contains(v, i, v.textHash(i));
+            }
+            return answers[slot];
+        }
+    }
+
+    /**
+     * A set of texts in one open-addressing table, looked up by a row's bytes without decoding them. Not changed once
+     * filled, so several threads may read it.
+     */
+    static final class Texts {
+
+        private static final int INITIAL_SLOTS = 16;
+
+        // per slot the low half of its text's hash, read only where the slot holds a text
+        private int[] hashes = new int[INITIAL_SLOTS];
+        private int size;
+        // null for an empty slot
+        private String[] slots = new String[INITIAL_SLOTS];
+
+        /** Adds {@code text}; false when it was in. */
+        boolean add(final String text) {
+            final int hash = (int) Hashing.text(text);
+            final int at = find(text, hash);
+            if (slots[at] != null) {
+                return false;
+            }
+            slots[at] = text;
+            hashes[at] = hash;
+            // a load factor of at most one half keeps probe runs short
+            if (++size > slots.length >>> 1) {
+                rehash();
+            }
+            return true;
+        }
+
+        boolean contains(final String text) {
+            return slots[find(text, (int) Hashing.text(text))] != null;
+        }
+
+        /** Whether the non-NULL text value {@code i} of {@code v}, which hashes to {@code textHash}, is in the set. */
+        boolean contains(final Vector v, final int i, final long textHash) {
+            final int hash = (int) textHash;
+            final int mask = slots.length - 1;
+            int at = hash & mask;
+            while (slots[at] != null && (hashes[at] != hash || !v.textEquals(i, slots[at]))) {
+                at = at + 1 & mask;
+            }
+            return slots[at] != null;
+        }
+
+        // the slot of text, or the empty one it would take
+        private int find(final String text, final int hash) {
+            final int mask = slots.length - 1;
+            int at = hash & mask;
+            while (slots[at] != null && (hashes[at] != hash || !slots[at].equals(text))) {
+                at = at + 1 & mask;
+            }
+            return at;
+        }
+
+        private void rehash() {
+            if (slots.length == 1 << 30) {
+                throw new CdbException("cannot hold more texts in a set [size=" + size + ']', -1);
+            }
+            final int[] oldHashes = hashes;
+            final String[] oldSlots = slots;
+            hashes = new int[2 * oldSlots.length];
+            slots = new String[2 * oldSlots.length];
+            final int mask = slots.length - 1;
+            for (int i = 0; i < oldSlots.length; i++) {
+                if (oldSlots[i] != null) {
+                    int at = oldHashes[i] & mask;
+                    while (slots[at] != null) {
+                        at = at + 1 & mask;
+                    }
+                    slots[at] = oldSlots[i];
+                    hashes[at] = oldHashes[i];
+                }
+            }
+        }
     }
 }

@@ -178,7 +178,7 @@ class ParallelJoinWindowTest {
             try (QueryPool pool = QueryPool.of(threads);
                  Cursor want = JoinCursor.open(new ScanCursor(FAN_SCAN, new RowsFakes.FakeReader(RowsFakes.table(),
                          List.of(RowsFakes.partition(0, FAN_LEFT_ROWS)))), RowsFakes.longs(FAN_RIGHT_ROWS, 64),
-                         "cross", null, NOW, FAN_FIELDS);
+                         "cross", null, NOW, FAN_FIELDS, serialContext());
                  JoinCursor.FrameJoin got = fanOut(reader, new QueryContext(null, pool))) {
                 assertThat(sameRows(got, want)).as("pool=%d", threads)
                         .isEqualTo((long) FAN_LEFT_ROWS * FAN_RIGHT_ROWS);
@@ -202,7 +202,8 @@ class ParallelJoinWindowTest {
         try (QueryPool pool = QueryPool.of(3)) {
             QueryMemory.scoped(new QueryMemory.Budget(1L << 30), () -> {
                 try (Cursor want = JoinCursor.open(new ScanCursor(FAN_SCAN, new RowsFakes.FakeReader(RowsFakes.table(),
-                        List.of(rows))), RowsFakes.longs(right, 64), "cross", null, NOW, FAN_FIELDS);
+                        List.of(rows))), RowsFakes.longs(right, 64), "cross", null, NOW, FAN_FIELDS,
+                        serialContext());
                      JoinCursor.FrameJoin got = (JoinCursor.FrameJoin) JoinCursor.parallel(FrameSource.of(FAN_SCAN,
                              new RowsFakes.FakeReader(RowsFakes.table(), List.of(rows)), FAN_FRAME_ROWS,
                              new QueryContext(null, pool)), RowsFakes.longs(right, 64), "cross", null, NOW,
@@ -355,7 +356,8 @@ class ParallelJoinWindowTest {
     /// The serial join over the left's rows read as one cursor.
     private static Cursor serialJoin(final Plan.Join join) {
         return JoinCursor.open(Executor.open(join.left(), store, NOW, serialContext()),
-                Executor.open(join.right(), store, NOW, serialContext()), join.kind(), join.on(), NOW, join.fields());
+                Executor.open(join.right(), store, NOW, serialContext()), join.kind(), join.on(), NOW, join.fields(),
+                serialContext());
     }
 
     /// The serial window over its input read as one cursor.

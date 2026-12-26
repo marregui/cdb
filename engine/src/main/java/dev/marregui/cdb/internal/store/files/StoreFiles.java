@@ -304,6 +304,40 @@ public final class StoreFiles {
     }
 
     /**
+     * Copies the bytes of {@code source} from {@code from} to its end into {@code target}, replacing it: written to
+     * {@code <target>.tmp}, forced, moved over it atomically, then the folder forced, one buffer at a time. A throw
+     * leaves an earlier {@code target} or the whole new one.
+     */
+    public static void copyTail(final Path source, final long from, final Path target) throws IOException {
+        final Path tmp = target.resolveSibling(target.getFileName() + ".tmp");
+        delete(tmp);
+        try (final FileChannel in = open(source, StandardOpenOption.READ)) {
+            writeNew(tmp, ByteBuffer.allocate(0), false);
+            final ByteBuffer buffer = ByteBuffer.allocate(COPY_BYTES);
+            long at = from;
+            for (int read = in.read(buffer, at); read >= 0; read = in.read(buffer, at)) {
+                at += read;
+                append(tmp, buffer.flip(), false);
+                buffer.clear();
+            }
+            force(tmp);
+        } catch (final IOException | RuntimeException e) {
+            try {
+                // a part of a copy would hold the space the disk lacks
+                delete(tmp);
+            } catch (final IOException | RuntimeException cleanup) {
+                e.addSuppressed(cleanup);
+            }
+            throw e;
+        }
+        Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        final IOException failedForce = forceReplacement(tmp, target);
+        if (failedForce != null) {
+            throw failedForce;
+        }
+    }
+
+    /**
      * Gives the existing file {@code source} the new name {@code target}, unforced: a hard link, so both names share
      * one file and its bytes are written once; the name is durable once its folder is forced. Where the file system
      * refuses hard links, a copy through {@link #copyNew}, the target unforced as well. Either way the bytes under

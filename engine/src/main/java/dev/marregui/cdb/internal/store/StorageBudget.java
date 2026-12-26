@@ -27,6 +27,7 @@ import org.jetbrains.annotations.TestOnly;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.internal.store.files.StoreDiagnostics;
 import dev.marregui.cdb.internal.store.partition.Version;
+import dev.marregui.cdb.internal.store.wal.Wal;
 
 /**
  * The disk a store's root takes, and the check a statement that adds rows or rewrites columns passes before it writes.
@@ -389,7 +390,7 @@ final class StorageBudget {
                     continue;
                 }
                 final long bytes = treeBytes(entry, seen, error != null);
-                if (WAL.equals(name)) {
+                if (WAL.equals(name) || Wal.CUT_FILE.equals(name)) {
                     log += bytes;
                 } else if (Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)) {
                     versions += bytes;

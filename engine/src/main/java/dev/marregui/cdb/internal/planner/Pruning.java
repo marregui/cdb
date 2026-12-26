@@ -1,7 +1,6 @@
 package dev.marregui.cdb.internal.planner;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 
@@ -125,24 +124,17 @@ final class Pruning {
         if (found == null) {
             return null;
         }
-        found.sort(Comparator.comparingLong(range -> range[0]));
         final long[] from = new long[found.size()];
         final long[] to = new long[found.size()];
-        int count = 0;
-        for (final long[] range : found) {
-            if (count > 0 && (to[count - 1] == Long.MAX_VALUE || range[0] <= to[count - 1] + 1)) {
-                to[count - 1] = Math.max(to[count - 1], range[1]);
-            } else {
-                from[count] = range[0];
-                to[count++] = range[1];
-            }
+        for (int i = 0; i < from.length; i++) {
+            from[i] = found.get(i)[0];
+            to[i] = found.get(i)[1];
         }
-        return new Plan.TimeRanges(Arrays.copyOf(from, count), Arrays.copyOf(to, count),
-                type == CdbType.TIMESTAMP_NS);
+        return new Plan.TimeRanges(from, to, type == CdbType.TIMESTAMP_NS);
     }
 
-    // the ranges, both ends in them, in no order, overlapping or not, none empty; null when where has a term that is
-    // no range
+    // the ranges, both ends in them, none empty, in order and with a gap between any two, so that there are never more
+    // of them than where has terms and values; null when where has a term that is no range
     private static List<long[]> union(final Bound where, final int ts, final CdbType type, final long nowMicros) {
         final List<long[]> out = new ArrayList<>();
         if (where instanceof Bound.Constant(final Object value, final CdbType _) && Boolean.FALSE.equals(value)) {
@@ -160,25 +152,18 @@ final class Pruning {
                 }
                 out.addAll(one);
             }
-            return out;
+            return merged(out);
         }
         if ("and".equals(function)) {
-            out.add(new long[] {Long.MIN_VALUE, Long.MAX_VALUE});
+            List<long[]> both = List.of(new long[] {Long.MIN_VALUE, Long.MAX_VALUE});
             for (final Bound a : args) {
                 final List<long[]> one = union(a, ts, type, nowMicros);
                 if (one == null) {
                     return null;
                 }
-                final List<long[]> both = new ArrayList<>();
-                for (final long[] left : out) {
-                    for (final long[] right : one) {
-                        addRange(both, Math.max(left[0], right[0]), Math.min(left[1], right[1]));
-                    }
-                }
-                out.clear();
-                out.addAll(both);
+                both = intersection(both, one);
             }
-            return out;
+            return both;
         }
         if ("in".equals(function) && isColumn(args.getFirst(), ts)) {
             for (final Bound a : args.subList(1, args.size())) {
@@ -188,7 +173,7 @@ final class Pruning {
                 }
                 addRange(out, value, value);
             }
-            return out;
+            return merged(out);
         }
         if (!exact(where, ts, type, nowMicros, new long[] {Long.MIN_VALUE, Long.MAX_VALUE})) {
             return null;
@@ -212,6 +197,39 @@ final class Pruning {
             case "<" -> addRange(out, Long.MIN_VALUE, value - 1);
             case "<=" -> addRange(out, Long.MIN_VALUE, value);
             default -> addRange(out, value, value);
+        }
+        return out;
+    }
+
+    // where both lists hold, each in order with gaps: a gap of either is one of the result, so it has them too
+    private static List<long[]> intersection(final List<long[]> one, final List<long[]> other) {
+        final List<long[]> out = new ArrayList<>();
+        int i = 0;
+        int j = 0;
+        while (i < one.size() && j < other.size()) {
+            final long[] left = one.get(i);
+            final long[] right = other.get(j);
+            addRange(out, Math.max(left[0], right[0]), Math.min(left[1], right[1]));
+            if (left[1] < right[1]) {
+                i++;
+            } else {
+                j++;
+            }
+        }
+        return out;
+    }
+
+    // ranges in any order as the fewest that hold the same instants, in order; sorts the list it is given
+    private static List<long[]> merged(final List<long[]> ranges) {
+        ranges.sort(Comparator.comparingLong(range -> range[0]));
+        final List<long[]> out = new ArrayList<>();
+        for (final long[] range : ranges) {
+            final long[] last = out.isEmpty() ? null : out.getLast();
+            if (last != null && (last[1] == Long.MAX_VALUE || range[0] <= last[1] + 1)) {
+                last[1] = Math.max(last[1], range[1]);
+            } else {
+                out.add(range);
+            }
         }
         return out;
     }

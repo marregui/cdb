@@ -5,6 +5,7 @@ import java.util.Arrays;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Uuids;
+import dev.marregui.cdb.internal.vector.Hashing;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
@@ -158,13 +159,14 @@ public final class Values {
     }
 
     /** The hash of value {@code row}; equal values (the NULLs of a type among them) hash alike. */
-    public static int hash(final Vector v, final int row) {
+    public static long hash(final Vector v, final int row) {
         return switch (v.type) {
-            case LONG, TIMESTAMP, TIMESTAMP_NS -> Long.hashCode(v.getLong(row));
-            case DOUBLE -> Double.hashCode(v.getDouble(row));
-            case BOOLEAN -> Boolean.hashCode(v.getBoolean(row));
-            case SYMBOL, VARCHAR, JSON -> v.isNull(row) ? 0 : v.textHash(row);
-            case UUID -> Uuids.hash(v.uuidHigh(row), v.uuidLow(row));
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> Hashing.of(v.getLong(row));
+            // folds every NaN into one and tells -0.0 from 0.0, as sameDouble does
+            case DOUBLE -> Hashing.of(Double.doubleToLongBits(v.getDouble(row)));
+            case BOOLEAN -> Hashing.of(v.getBoolean(row) ? 1L : 0L);
+            case SYMBOL, VARCHAR, JSON -> v.isNull(row) ? Hashing.NULL : v.textHash(row);
+            case UUID -> Hashing.of(v.uuidHigh(row), v.uuidLow(row));
             case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Vector.arrayRefused("group by", v.type, -1);
         };
     }

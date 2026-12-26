@@ -9,6 +9,7 @@ import java.util.SplittableRandom;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /// The PostgreSQL output buffer: a value's text written in place is the UTF-8 `String.getBytes` makes, after its byte
 /// length, and a buffer a large row grew goes back to its first size once sent, so an idle connection keeps no
@@ -53,6 +54,35 @@ class PgOutputTest {
             final String text = new String(chars);
             assertThat(written(text)).as("seed=%d, string %d", seed, i).isEqualTo(expected(text));
         }
+    }
+
+    /// A message in the pieces the socket took before the one that failed is sent, and the one after it is not: a
+    /// statement answered whole is not taken for a cut one when its client leaves during the next answer.
+    @Test
+    void countsWhatTheSocketTookBeforeASendFailed() throws IOException {
+        final int[] pieces = {0};
+        final PgOutput out = new PgOutput(new OutputStream() {
+            @Override
+            public void write(final int b) {
+                throw new AssertionError("written a byte at a time");
+            }
+
+            @Override
+            public void write(final byte[] bytes, final int from, final int length) throws IOException {
+                if (++pieces[0] == 2) {
+                    throw new IOException("connection reset");
+                }
+            }
+        });
+        out.begin('C').cstring("CREATE TABLE").end();
+        final long first = out.written();
+        out.begin('D').int16(1).text("x".repeat(40 << 10)).end();
+        final long second = out.written();
+
+        assertThatThrownBy(out::flush).isInstanceOf(IOException.class);
+        assertThat(out.sent()).isGreaterThanOrEqualTo(first).isLessThan(second);
+        assertThat(out.written()).isEqualTo(second);
+        assertThat(out.isIntact()).isFalse();
     }
 
     /// A 4 MiB DataRow grows the buffer past it; once the row is sent the buffer is back at its first size, a small

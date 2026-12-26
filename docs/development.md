@@ -24,7 +24,7 @@ each holds is in [cdb internals §2](modules/cdb.md#2-what-it-offers), and its r
 |---|---|
 | `./gradlew build` | compiles with `-Xlint:all,-serial -Werror`, runs Checkstyle, the tests and `testPageReuse`, and builds the jars |
 | `./gradlew test` | the test suite; `./gradlew :engine:test` runs one module's |
-| `./gradlew testPageReuse` | the page-borrowing operators' tests with `Page`'s assertions off, so lent pages are refilled |
+| `./gradlew testPageReuse` | the tests of the cursors, joins, windows, sorts, limits and as-of joins with `Page`'s assertions off, so lent pages are refilled |
 | `./gradlew check` | Checkstyle, `test` and `testPageReuse` |
 | `./gradlew shadowJar` | the runnable jar, `build/libs/cdb-<version>.jar`, with its runtime libraries bundled |
 | `./gradlew assemble` | the runnable jar, and each module's `cdb-<module>-<version>.jar` in `<module>/build/libs/`. The `parquet` jar needs the [runtime libraries](modules/cdb.md#7-dependencies-allowed) on the classpath |
@@ -55,9 +55,20 @@ build/python/bin/python -m pytest -s python/tests/test_client.py python/tests/te
 `-s` shows the seed of the random tables; set `CDB_PYTHON_SEED` to it to get the same tables again. After a change to
 the client, install it again.
 
-After a failed build, CI prints the seed pairs recorded by `DestructiveHttpTest` and `DestructiveStressTest`.
-To replay a pair, set `CDB_DESTRUCTIVE_SEED0` and `CDB_DESTRUCTIVE_SEED1` to its values and run
-`./gradlew :server:test --tests '*DestructiveHttpTest' --rerun :engine:test --tests '*DestructiveStressTest' --rerun`.
+A random test prints its seeds as the properties it reads them from. When a test fails, the build's log shows what
+its class wrote to standard output, seeds included, and CI keeps every module's `build/test-results` as the run's
+artifact `test-results-<os>`. To replay `AsOfFramesCursorTest seeds [cdb.asof.seed0=7, cdb.asof.seed1=9]`, give Gradle
+the same properties, or the environment variables of the same names in capitals with underscores:
+
+```sh
+./gradlew :engine:test --tests '*AsOfFramesCursorTest' --rerun -Dcdb.asof.seed0=7 -Dcdb.asof.seed1=9
+CDB_ASOF_SEED0=7 CDB_ASOF_SEED1=9 ./gradlew :engine:test --tests '*AsOfFramesCursorTest' --rerun
+```
+
+One rule in `build.gradle.kts` hands both to the tests, sizes such as `CDB_SQL_STATEMENTS` too, so a new test's
+property needs no entry anywhere. Name it `cdb.<name>.<setting>`, the setting one word; `TestPropertiesTest` fails on
+a name that no variable reaches.
+
 When a write fails with `cannot commit`, the error names the table, transaction and cause, and the server log
 includes the exception.
 

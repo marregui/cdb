@@ -11,7 +11,7 @@ import dev.marregui.cdb.internal.vector.QueryMemory;
 
 /**
  * Distinct whole rows, NULL equal to NULL: an open-addressing table of row indexes into a {@link RowsBuffer}, a
- * power-of-two table with linear probing over the rows' mixed hashes; no removal.
+ * power-of-two table with linear probing over the rows' hashes; no removal.
  */
 final class RowsSet {
 
@@ -27,7 +27,7 @@ final class RowsSet {
 
     /** Adds row {@code row} of {@code page}; false when an equal row is already in. */
     boolean add(final Page page, final int row) {
-        final int hash = Rows.hash(page, row);
+        final int hash = (int) Rows.hash(page, row);
         int slot = hash & mask;
         int entry;
         while ((entry = slots[slot]) != 0) {
@@ -53,7 +53,7 @@ final class RowsSet {
 
     /** True when a row equal to row {@code row} of {@code page} is in. */
     boolean contains(final Page page, final int row) {
-        final int hash = Rows.hash(page, row);
+        final int hash = (int) Rows.hash(page, row);
         int slot = hash & mask;
         int entry;
         while ((entry = slots[slot]) != 0) {

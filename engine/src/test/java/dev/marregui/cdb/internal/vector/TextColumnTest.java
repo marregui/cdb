@@ -17,8 +17,8 @@ import dev.marregui.cdb.internal.exec.ReferenceCursors;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
 
-/// [TextColumn] answers what [String] answers for equality, order and hash, whichever way a value arrived: as a
-/// String, as UTF-8 bytes, as a key of the column's dictionary or of another one, or as a copy.
+/// [TextColumn] answers what [String] answers for equality and order, and [Hashing]'s hash of the String, whichever way
+/// a value arrived: as a String, as UTF-8 bytes, as a key of the column's dictionary or of another one, or as a copy.
 class TextColumnTest {
 
     private static final int NO_SCRATCH = -1;
@@ -243,7 +243,7 @@ class TextColumnTest {
     }
 
     /// The two halves of a supplementary char, each an unpaired surrogate (as `substring` makes them), read back as
-    /// themselves, not `?`, equal and hash as their Strings, and compare to `?` and to the whole char as Strings do.
+    /// themselves, not `?`, equal and hash as their Strings do, and compare to `?` and to the whole char as Strings do.
     @Test
     void unpairedSurrogatesKeepTheirChars() {
         final String whole = Character.toString(0x1F600);
@@ -258,7 +258,7 @@ class TextColumnTest {
         assertThat(column.textAt(0) + column.textAt(1)).isEqualTo(whole);
         assertThat(column.textEquals(0, high)).isTrue();
         assertThat(column.textEquals(0, column, 2)).isFalse();
-        assertThat(column.textHash(1)).isEqualTo(low.hashCode());
+        assertThat(column.textHash(1)).isEqualTo(Hashing.text(low));
         assertThat(Integer.signum(column.textCompare(0, column, 2))).isEqualTo(Integer.signum(high.compareTo("?")));
         assertThat(Integer.signum(column.textCompare(1, whole))).isEqualTo(Integer.signum(low.compareTo(whole)));
     }
@@ -349,7 +349,7 @@ class TextColumnTest {
         column.setText(2, "");
         assertThat(column.isNull(2)).isFalse();
         assertThat(column.textAt(2)).isEmpty();
-        assertThat(column.textHash(2)).isZero();
+        assertThat(column.textHash(2)).isEqualTo(Hashing.text(""));
     }
 
     /// A copy of no values at a position past the per-value arrays' first size, which grow only on write, changes
@@ -445,8 +445,8 @@ class TextColumnTest {
         same("textCompare", Integer.signum(left.textCompare(i, right, j)), sign, a, b);
         same("textCompare reversed", Integer.signum(right.textCompare(j, left, i)), -sign, a, b);
         same("textCompare String", Integer.signum(left.textCompare(i, b)), sign, a, b);
-        same("textHash", left.textHash(i), a.hashCode(), a, b);
-        same("textHash", right.textHash(j), b.hashCode(), a, b);
+        same("textHash", left.textHash(i), Hashing.text(a), a, b);
+        same("textHash", right.textHash(j), Hashing.text(b), a, b);
     }
 
     private static String escape(final String value) {

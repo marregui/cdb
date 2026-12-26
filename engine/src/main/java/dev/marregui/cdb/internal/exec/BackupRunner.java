@@ -107,6 +107,8 @@ public final class BackupRunner {
         long rows = 0;
         try {
             try (Store copy = Store.open(temp)) {
+                // the source holds these values already, so its backup is not refused them
+                copy.symbolBudget.lift();
                 final List<String> names = store.tables();
                 for (final String table : names) {
                     cancelCheck.run();

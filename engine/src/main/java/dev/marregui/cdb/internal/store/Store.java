@@ -44,6 +44,7 @@ import dev.marregui.cdb.internal.store.partition.Mappings;
 import dev.marregui.cdb.internal.store.partition.ParquetFormat;
 import dev.marregui.cdb.internal.store.partition.ParquetFormats;
 import dev.marregui.cdb.internal.store.partition.Retention;
+import dev.marregui.cdb.internal.store.partition.SymbolBudget;
 import dev.marregui.cdb.internal.store.partition.Version;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
@@ -209,8 +210,13 @@ public final class Store implements AutoCloseable {
      */
     public static final int MAX_TABLES = 1_000;
 
+    /** What the tables' symbol dictionaries hold of the heap; its bound lowered by tests only. */
+    public final SymbolBudget symbolBudget = new SymbolBudget();
     private final Path root;
     private final CdbOptions options;
+    // the logs whose recovery cut bytes that may have been records; written by the opening thread before the store is
+    // handed to others
+    private long cutLogs;
     private final Map<String, TableState> tables = new ConcurrentHashMap<>();
     // Populated only during open, before the store and the budget walker are published.
     private final Map<String, DegradedTable> degraded = new HashMap<>();
@@ -835,7 +841,8 @@ public final class Store implements AutoCloseable {
         }
         return new CdbHealth(logs.size(), suspended, commits, rows, bytes, lagMillis, budget.freeBytes(),
                 budget.usedBytes(), budget.limitBytes(), budget.acceptsRows(this::queuedDiskBytes),
-                budget.diskRefusals(), budget.limitRefusals(), mappings.count(), mappings.limit());
+                budget.diskRefusals(), budget.limitRefusals(), mappings.count(), mappings.limit(),
+                cutLogs);
     }
 
     /** The store's disk check. */
@@ -873,6 +880,11 @@ public final class Store implements AutoCloseable {
         if (!state.awaitApplied(logged, readWaitNanos, statementCancel())) {
             throw Applier.notApplied(state, logged);
         }
+    }
+
+    /** Waits until every commit answered for {@code state} is applied, bounded as a read's wait is. */
+    void awaitApplied(final TableState state) {
+        awaitFresh(state, 0L);
     }
 
     // applyOnCommit's apply, on the committing thread
@@ -1488,10 +1500,25 @@ public final class Store implements AutoCloseable {
                     + StoreDiagnostics.printable(dir.toString()) + ']');
         }
         for (final PersistedTable entry : persisted.values()) {
-            final TableState state = load(this, entry);
+            final TableState state = loadOrDegrade(entry);
             if (state != null) {
                 tables.put(state.key, state);
             }
+        }
+    }
+
+    /**
+     * Loads the table of {@code entry}; null when it is left degraded. A table the heap cannot hold is one of them:
+     * what it had loaded is garbage once {@link #load} has thrown, so the tables after it open.
+     */
+    private TableState loadOrDegrade(final PersistedTable entry) throws IOException {
+        try {
+            return load(this, entry);
+        } catch (final OutOfMemoryError e) {
+            degrade(entry.dir(), entry.def(), null, Long.MIN_VALUE, new CdbException("cannot hold table in"
+                    + " memory, a larger heap may open it [table=" + StoreDiagnostics.printable(entry.def().name())
+                    + ", maxHeapBytes=" + Runtime.getRuntime().maxMemory() + ", error=" + e.getMessage() + ']', e));
+            return null;
         }
     }
 
@@ -1520,7 +1547,7 @@ public final class Store implements AutoCloseable {
                 final String name = entry.getFileName().toString();
                 if (name.equalsIgnoreCase(TableFiles.META) || name.equalsIgnoreCase(TableFiles.META_PREV)
                         || name.equalsIgnoreCase(TableFiles.TXN) || name.equalsIgnoreCase(TableFiles.DROPPED)
-                        || name.equalsIgnoreCase(Wal.FILE)) {
+                        || name.equalsIgnoreCase(Wal.FILE) || name.equalsIgnoreCase(Wal.CUT_FILE)) {
                     return false;
                 }
             }
@@ -1613,9 +1640,11 @@ public final class Store implements AutoCloseable {
             store.degrade(dir, def, named, txn.number(), e);
             return null;
         }
+        TableState built = null;
         final TableState state;
         try {
             state = new TableState(store, dir, def, txn.symbolBytes(), wal);
+            built = state;
             for (final TableFiles.Entry entry : txn.partitions()) {
                 final Path partition = dir.resolve(entry.folder());
                 if (entry.parquet()) {
@@ -1631,6 +1660,9 @@ public final class Store implements AutoCloseable {
             }
             state.init(new TableState.Snapshot(txn.number(), def, versions, detached));
         } catch (final IOException | RuntimeException | Error e) {
+            if (built != null) {
+                built.trimSymbols(0);
+            }
             try {
                 unmapUnpublished(versions, e);
                 unmapUnpublished(detached, e);
@@ -1644,7 +1676,11 @@ public final class Store implements AutoCloseable {
             throw e;
         }
         try {
-            replay(store, state, wal.scan(txn.number(), def));
+            final List<Wal.Entry> entries = wal.scan(txn.number(), def);
+            if (wal.cutRecords()) {
+                store.cutLogs++;
+            }
+            replay(store, state, entries);
         } catch (final IOException | RuntimeException | Error e) {
             final TableState.Snapshot visible = state.visibleCheckpoint();
             final long checkpointTxn = state.checkpointed().txn();

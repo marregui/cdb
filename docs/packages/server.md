@@ -24,7 +24,7 @@ in [`server.ingest`](server-ingest.md).
 > never leave keep everyone else out. A server is the same. Whoever connects and says nothing, sends a letter a minute
 > or never reads the answer holds a place that another client needs. The cure is to count the places and put a limit on
 > each wait. This package has a count for requests, streams and sessions, a budget for the bytes of bodies, and a time
-> for the start of a session, for a query and, over HTTP, for an answer that nobody reads.
+> for the start of a session, for a query and for an answer that nobody reads.
 
 ## 2. How it works
 
@@ -119,11 +119,24 @@ An error in one of the messages of the extended protocol sets `skipping`. The cl
 already, and they rest on the one that failed. The session drops them until the `Sync`, and then both sides agree again.
 
 `Execute` may take a part of the rows, for a driver with a fetch size. The portal keeps its result, and the next
-`Execute` goes on where the last one stopped.
+`Execute` goes on where the last one stopped. What it keeps counts in the memory of queries until the last row is sent
+or the portal ends.
 
-**There are no transactions.** `BEGIN`, `COMMIT` and `ROLLBACK` are accepted and change only the letter in
-`ReadyForQuery`; each statement applies at once. `PgSql.local` answers them, `SET` and a few `SHOW` and `SELECT` forms
-that drivers send, without the engine.
+**There are no transactions.** `BEGIN`, `COMMIT` and `ROLLBACK` are accepted, and each statement applies at once. They
+change the letter in `ReadyForQuery`, and they decide how long a portal lives: until `COMMIT` or `ROLLBACK`, or, without
+a `BEGIN`, until the `Sync`. A driver with a fetch size therefore works with autocommit off. `PgSql.local` answers them,
+`SET` and a few `SHOW` and `SELECT` forms that drivers send, without the engine.
+
+**What one session can hold is bounded.** A message over 64 KiB takes twice its bytes, for itself and its text, from a
+budget the sessions share, and waits for them as an HTTP body does for its own (`hasShare`). It holds them until it is
+answered, so the budget is apart from that of HTTP: a client slow to read cannot stop the HTTP side. It has 120 s to
+arrive. The texts and parameters of the statements and portals it keeps have a limit for the session and one for all
+sessions together (`kept`); `DEALLOCATE` and `DISCARD ALL` drop them. A client that takes nothing of its answer for
+120 s loses the connection: the session's thread is stuck in the write then, so `PgServer.writeDeadline` looks from
+the timer thread, every 30 s, and closes the socket.
+
+**An `Error` ends the session.** A stack or a heap that ran out may have left the session half changed. `broken` tells
+the client, if no message is cut in the middle, and the connection closes.
 
 **Cancel** arrives on a second connection, since the first one is busy. `greet` gave the client a process number and a
 random key. `PgServer.cancel` finds the session by the number, compares the key, and cancels the `CdbCancel` of the
@@ -157,11 +170,12 @@ deadline fires even when every carrier of virtual threads is busy with queries.
 
 | State | Guarded by |
 |---|---|
-| the places for requests, streams, sessions and cancels; the bytes of bodies | semaphores |
+| the places for requests, streams, sessions and cancels; the bytes of bodies and of large PostgreSQL messages | semaphores |
 | a server's running queries (`queries`) | concurrent sets |
 | the open sockets of `PgServer`, and its `closed` | the monitor of `open` |
 | the live sessions, by process number | a `ConcurrentHashMap` |
 | a session's `running` statement | a volatile field, read by the thread that brings a cancel |
+| since when a session writes, or reads a large message | a volatile time and flag each; the session's thread writes them, the timer thread reads them |
 | the rest of a session: statements, portals, buffer | nothing; one thread owns it |
 
 ### 2.6 Closing
@@ -196,7 +210,7 @@ and waits as long. Neither closes the database: whoever opened it does that, aft
 | `CdbServer.ArrowAnswer` | Takes the pages of a streamed query and sends them as Arrow batches, with the deadline between them. |
 | `CdbServer.BodyBuffers` | The pool of 256 KiB buffers for write bodies. |
 | `CdbServer.RefusingAppender` | The appender of the second parse, which throws the store's refusal at the refused row. |
-| `PgServer` | The PostgreSQL side's listener: places, threads, start-up and idle times, cancel by key, close. |
+| `PgServer` | The PostgreSQL side's listener: places, threads, start-up, idle and write times, cancel by key, close. |
 | `PgSession` | One PostgreSQL connection: start-up, messages, statements and portals, errors as SQLSTATE. |
 | `Secrets` | The two secrets of an access folder, and the `Role` each one gives. |
 | `Tls` | The TLS identity of a folder with a keystore, as an `SSLContext`, or none. |
@@ -212,7 +226,8 @@ and waits as long. Neither closes the database: whoever opened it does that, aft
 | answer another `SET` or `SHOW` of a driver | `PgSql.local` in `server.wire` | `PgServerTest` |
 | change an SQLSTATE | `PgSession.refusal`, `PgSession.messages` and the codes at the top of the class | `PgSecurityTest`, `QueryMemoryServerTest` |
 | change who gets in | `CdbServer.admit`, `Secrets`, `Tls` | `CdbServerAccessTest`, `SecretsTest`, `TlsTest` |
-| change places, deadlines or close | `Admission`, `PgServer.admit`, `PgServer.watch` | `PgCancelSchedulerTest`, `PgCancelCapacityTest`, `PgServerLifecycleTest`, `PgStartupDeadlineTest` |
+| change places, deadlines or close | `Admission`, `PgServer.admit`, `PgServer.watch`, `PgServer.writeDeadline` | `PgCancelSchedulerTest`, `PgCancelCapacityTest`, `PgServerLifecycleTest`, `PgStartupDeadlineTest`, `PgProtocolTest` |
+| change what a session may keep | `PgSession.keep`, `PgSession.dropPortals`, `PgSession.hasShare` | `PgProtocolTest`, `QueryMemoryServerTest` |
 
 ## Where next
 

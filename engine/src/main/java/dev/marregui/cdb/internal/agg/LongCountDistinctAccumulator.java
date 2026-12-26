@@ -4,6 +4,8 @@ import java.util.Arrays;
 
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Uuids;
+import dev.marregui.cdb.internal.vector.Hashing;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
@@ -115,15 +117,6 @@ final class LongCountDistinctAccumulator implements Accumulator {
         return slots;
     }
 
-    // low is 0 for a key of one long, which leaves its slot what the key alone gives
-    private static int slot(final int group, final long key, final long low, final int mask) {
-        long h = (key ^ low * 0xBF58476D1CE4E5B9L) * 0x9E3779B97F4A7C15L + group;
-        h ^= h >>> 29;
-        h *= 0xBF58476D1CE4E5B9L;
-        h ^= h >>> 32;
-        return (int) h & mask;
-    }
-
     private void chain() {
         if (chainHeads != null) {
             return;
@@ -173,6 +166,7 @@ final class LongCountDistinctAccumulator implements Accumulator {
         final long[] oldKeys = keys;
         final long[] oldLows = lows;
         final int capacity = Values.grownCapacity(oldKeys.length, oldKeys.length * 2L);
+        QueryMemory.current().require((Integer.BYTES + (oldLows == null ? 1L : 2L) * Long.BYTES) * capacity);
         groups = emptySlots(capacity);
         keys = new long[capacity];
         lows = oldLows == null ? null : new long[capacity];
@@ -191,5 +185,11 @@ final class LongCountDistinctAccumulator implements Accumulator {
                 }
             }
         }
+    }
+
+    // low is not read for a key of one long
+    private int slot(final int group, final long key, final long low, final int mask) {
+        final long hash = lows == null ? Hashing.ofInGroup(key, group) : Hashing.inGroup(Hashing.of(key, low), group);
+        return (int) hash & mask;
     }
 }

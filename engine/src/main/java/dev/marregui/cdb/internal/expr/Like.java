@@ -7,11 +7,13 @@ import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.json.TextPattern;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
  * {@code like} and {@code ilike} over {@link TextPattern}. A NULL text or pattern, and an empty pattern, match
  * nothing, as in QuestDB. A constant pattern that ends with {@code \} is refused; a per-row one matches nothing.
+ * A cancel of the query ends the work within a page.
  */
 final class Like {
 
@@ -22,6 +24,7 @@ final class Like {
             final long nowMicros) {
         final VectorFn text = Cast.arg(args.get(0), CdbType.VARCHAR, nowMicros);
         final TextPattern pattern = new TextPattern();
+        final TextPattern.Work work = new TextPattern.Work(QueryMemory::checkCancelled);
         final VectorFn patterns;
         if (args.get(1) instanceof Bound.Constant(Object value, CdbType _)) {
             patterns = null;
@@ -41,7 +44,7 @@ final class Like {
                 if (rowPatterns != null) {
                     pattern.of(rowPatterns.textAt(i), ignoreCase);
                 }
-                out.setBoolean(i, !texts.isNull(i) && pattern.matches(texts.textAt(i), ignoreCase));
+                out.setBoolean(i, !texts.isNull(i) && pattern.matches(texts.textAt(i), ignoreCase, work));
             }
             return out;
         }, CdbType.BOOLEAN, type);

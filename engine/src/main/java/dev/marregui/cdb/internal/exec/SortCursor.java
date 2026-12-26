@@ -28,6 +28,8 @@ import dev.marregui.cdb.internal.vector.Vector;
  * input order), and a later row replaces the root only when it sorts strictly before it, so it costs one comparison
  * unless it enters. The k rows held are then sorted by key and input order. Its gain over the full sort is not
  * measured.
+ *
+ * <p>The sort asks for a cancel before each run of a page's rows or more, and at every page's worth of rows merged.
  */
 final class SortCursor implements Cursor {
 
@@ -44,6 +46,8 @@ final class SortCursor implements Cursor {
     private final int limit;
     // the bounds the kept rows put on the first key, shared with the other frames' sorts; null for none
     private final RuntimeBound bound;
+    // asked for a cancel while the rows are sorted; null for a sort that cannot be cancelled
+    private final QueryContext ctx;
     // the order's bytes, its scratch copy's while it is sorted, and the heap's
     private final QueryMemory.Holding indexes = QueryMemory.hold();
     private RowsBuffer rows;
@@ -59,8 +63,13 @@ final class SortCursor implements Cursor {
         this(child, keys, -1);
     }
 
+    @TestOnly
     SortCursor(final Cursor child, final List<Plan.SortKey> keys, final long limit) {
-        this(child, keys, limit, null);
+        this(child, keys, limit, null, null);
+    }
+
+    SortCursor(final Cursor child, final List<Plan.SortKey> keys, final long limit, final QueryContext ctx) {
+        this(child, keys, limit, null, ctx);
     }
 
     // bound, null for none, is on the first key's column
@@ -68,10 +77,12 @@ final class SortCursor implements Cursor {
             final Cursor child,
             final List<Plan.SortKey> keys,
             final long limit,
-            final RuntimeBound bound
+            final RuntimeBound bound,
+            final QueryContext ctx
     ) {
         this.child = child;
         this.bound = bound;
+        this.ctx = ctx;
         textColumns = Rows.columns(child.fields(), true);
         plainColumns = Rows.columns(child.fields(), false);
         keyColumns = new int[keys.size()];
@@ -95,7 +106,7 @@ final class SortCursor implements Cursor {
      */
     static Cursor parallel(final FrameSource source, final List<Plan.SortKey> keys, final long limit) {
         final QueryContext ctx = source.context();
-        return new Merged(source.fields(), keys, limit, bound(source, keys, limit), source.frames(),
+        return new Merged(source.fields(), keys, limit, bound(source, keys, limit), ctx, source.frames(),
                 f -> new Checked(source.open(f), ctx), source::submit, source::close);
     }
 
@@ -112,7 +123,7 @@ final class SortCursor implements Cursor {
             final Function<IntFunction<SortCursor>, Job<SortCursor>> submit,
             final Runnable closeSource
     ) {
-        return new Merged(fields, keys, limit, null, frames, open, submit, closeSource);
+        return new Merged(fields, keys, limit, null, null, frames, open, submit, closeSource);
     }
 
     // the bounds on the first key that the source's scans read, null where they can use none
@@ -327,6 +338,12 @@ final class SortCursor implements Cursor {
         return bytes < room;
     }
 
+    private void check() {
+        if (ctx != null) {
+            ctx.check();
+        }
+    }
+
     /** The rows {@code 0..n-1}, held in input order, as a max-heap. */
     private int[] heapOf(final int n) {
         final int[] heap = new int[n];
@@ -336,6 +353,9 @@ final class SortCursor implements Cursor {
             sequence[i] = i;
         }
         for (int i = (n >>> 1) - 1; i >= 0; i--) {
+            if ((i & Rows.ROW_MASK) == 0) {
+                check();
+            }
             siftDown(heap, i, n);
         }
         return heap;
@@ -375,6 +395,9 @@ final class SortCursor implements Cursor {
             }
             return;
         }
+        if (to - from > Rows.ROW_MASK) {
+            check();
+        }
         final int mid = (from + to) >>> 1;
         mergeSort(a, aux, from, mid);
         mergeSort(a, aux, mid, to);
@@ -384,11 +407,19 @@ final class SortCursor implements Cursor {
         System.arraycopy(a, from, aux, from, to - from);
         int i = from;
         int j = mid;
-        for (int k = from; k < to; k++) {
-            if (j >= to || i < mid && compare(aux[i], aux[j]) <= 0) {
-                a[k] = aux[i++];
-            } else {
-                a[k] = aux[j++];
+        int k = from;
+        while (k < to) {
+            // the check stays out of the loop over the rows, which it slows
+            final int stop = Math.min(to, k + Page.CAPACITY);
+            for (; k < stop; k++) {
+                if (j >= to || i < mid && compare(aux[i], aux[j]) <= 0) {
+                    a[k] = aux[i++];
+                } else {
+                    a[k] = aux[j++];
+                }
+            }
+            if (k < to) {
+                check();
             }
         }
     }
@@ -410,7 +441,8 @@ final class SortCursor implements Cursor {
         return 0;
     }
 
-    // a frame's input that checks the query's context at each page, so a cancel reaches a frame mid-sort
+    // a frame's input that checks the query's context at each page, so a cancel reaches a frame that reads its rows;
+    // the sort of the rows read checks the context itself
     private static final class Checked implements Cursor {
 
         private final Cursor input;
@@ -457,6 +489,7 @@ final class SortCursor implements Cursor {
         private final long limit;
         // shared by the frames' sorts, null for none
         private final RuntimeBound bound;
+        private final QueryContext ctx;
         private final int frames;
         private final IntFunction<Cursor> open;
         private final Function<IntFunction<SortCursor>, Job<SortCursor>> submit;
@@ -491,6 +524,7 @@ final class SortCursor implements Cursor {
                 final List<Plan.SortKey> keys,
                 final long limit,
                 final RuntimeBound bound,
+                final QueryContext ctx,
                 final int frames,
                 final IntFunction<Cursor> open,
                 final Function<IntFunction<SortCursor>, Job<SortCursor>> submit,
@@ -500,6 +534,7 @@ final class SortCursor implements Cursor {
             this.keys = keys;
             this.limit = limit;
             this.bound = bound;
+            this.ctx = ctx;
             this.frames = frames;
             this.open = open;
             this.submit = submit;
@@ -670,7 +705,7 @@ final class SortCursor implements Cursor {
         private SortCursor sortFrame(final int frame) {
             final Cursor input = open.apply(frame);
             try {
-                final SortCursor run = new SortCursor(input, keys, limit, bound);
+                final SortCursor run = new SortCursor(input, keys, limit, bound, ctx);
                 run.sort();
                 return run;
             } catch (final RuntimeException | Error e) {

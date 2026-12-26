@@ -1,7 +1,9 @@
 package dev.marregui.cdb;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Collections;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -42,33 +44,38 @@ class QueryMemoryFairnessTest {
                 "('2026-02-01T00:00:00Z',1,2,3,4,5,6,7,8,9)"));
     }
 
-    // a result being sent fills the budget, on a thread of its own; op runs as another query
-    private static void whileFull(final String sql) {
+    // a result being sent fills the budget; sql runs as another query, on a thread of its own, and must be answered
+    private static CdbResult whileFull(final String sql) {
         final QueryMemory.Budget budget = new QueryMemory.Budget(64 * MIB);
-        final Throwable[] failure = new Throwable[1];
-        QueryMemory.scoped(budget, () -> {
+        final AtomicReference<CdbResult> answer = new AtomicReference<>();
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
+        final boolean ended = QueryMemory.scoped(budget, () -> {
             QueryMemory.current().add(65 * MIB);
-            final Thread other = Thread.ofPlatform().name("test-other").start(() -> {
+            // a daemon, so a statement that never ends fails the test and not the JVM's exit
+            final Thread other = Thread.ofPlatform().daemon().name("test-other").start(() -> {
                 try {
-                    QueryMemory.scoped(budget, () -> cdb.run(sql));
-                } catch (final CdbException e) {
-                    failure[0] = e;
+                    answer.set(QueryMemory.scoped(budget, () -> cdb.run(sql)));
+                } catch (final Throwable t) {
+                    failure.set(t);
                 }
             });
             try {
-                other.join(30_000L);
+                // the statement takes milliseconds: the bound is on a hang, not on speed
+                return other.join(Duration.ofSeconds(30L));
             } catch (final InterruptedException _) {
                 Thread.currentThread().interrupt();
+                return false;
             }
-            return null;
         });
-        assertThat(failure[0]).isNull();
+        assertThat(ended).as("the statement ended").isTrue();
+        assertThat(failure.get()).isNull();
+        return answer.get();
     }
 
     /// 20 rows of 10 numbers are about 2 KB.
     @Test
     void aSmallInsertRunsWhileAReportFillsTheBudget() {
-        whileFull(values(20));
+        assertThat(whileFull(values(20)).updateCount()).isEqualTo(20L);
     }
 
     /// 20,000 rows of 10 numbers are about 1.6 MB.
@@ -80,7 +87,14 @@ class QueryMemoryFairnessTest {
     /// The pages read ahead find no room, and the query reads its few rows itself.
     @Test
     void aLimitRunsWhileAReportFillsTheBudget() {
-        whileFull("SELECT * FROM w LIMIT 10");
+        final CdbResult answer = whileFull("SELECT id, g, s FROM w LIMIT 10");
+        assertThat(answer.rowCount()).isEqualTo(10);
+        for (int row = 0; row < 10; row++) {
+            final int id = row + 1;
+            assertThat(answer.getLong(row, 0)).isEqualTo(id);
+            assertThat(answer.getText(row, 1)).isEqualTo("g" + id % 5);
+            assertThat(answer.getText(row, 2)).isEqualTo("text of row " + id);
+        }
     }
 
     /// The budget refuses, or the statement ends; the heap does not run out.

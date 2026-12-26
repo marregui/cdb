@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -179,7 +180,86 @@ class WalTest {
             logger.removeHandler(capture);
         }
         assertThat(lines).containsExactly("cut log after its last whole record [file=" + file + ", keptBytes=" + whole
-                + ", cutBytes=" + (image.length - whole) + ", records=1]");
+                + ", cutBytes=" + (image.length - whole) + ", records=1, copy=" + dir.resolve(Wal.CUT_FILE) + ']');
+    }
+
+    /// What a cut drops is in a file beside the log, byte for byte, and a later cut's takes its place.
+    @Test
+    void whatACutDropsIsKeptBesideTheLog(@TempDir final Path dir) throws IOException {
+        final Path file = dir.resolve(Wal.FILE);
+        final Path copy = dir.resolve(Wal.CUT_FILE);
+        final Wal wal = Wal.open(dir);
+        wal.append(1L, false, null, sample(DEF, 1));
+        final int whole = (int) wal.bytes();
+        wal.append(2L, false, null, sample(DEF, 1));
+        wal.append(3L, false, null, sample(DEF, 1));
+        final byte[] image = Files.readAllBytes(file);
+        // the first record ends whole, the frame after it is damaged; then the damage is in the first record
+        for (final int kept : new int[] {whole, Wal.HEADER}) {
+            final byte[] damaged = image.clone();
+            damaged[kept + Wal.FRAME] ^= 1;
+            Files.write(file, damaged);
+            final Wal cut = Wal.open(dir);
+            assertThat(cut.cutRecords()).isFalse();
+            blocks.scan(cut, 0L, DEF);
+            assertThat(cut.cutRecords()).isTrue();
+            assertThat(Files.size(file)).isEqualTo(kept);
+            assertThat(Files.readAllBytes(copy)).isEqualTo(Arrays.copyOfRange(damaged, kept, damaged.length));
+        }
+        try (final Stream<Path> files = Files.list(dir)) {
+            assertThat(files).containsExactlyInAnyOrder(file, copy);
+        }
+        final Wal clean = Wal.open(dir);
+        blocks.scan(clean, 0L, DEF);
+        assertThat(clean.cutRecords()).isFalse();
+    }
+
+    /// A tail of zeros, which a file grown but not written leaves, and one shorter than a frame's header hold no
+    /// record: they are cut and not kept.
+    @Test
+    void aTailThatHoldsNoRecordIsNotKept(@TempDir final Path dir) throws IOException {
+        final Path file = dir.resolve(Wal.FILE);
+        final Wal wal = Wal.open(dir);
+        wal.append(1L, false, null, sample(DEF, 1));
+        final byte[] image = Files.readAllBytes(file);
+        final byte[] shortTail = Arrays.copyOf(image, image.length + Wal.FRAME - 1);
+        Arrays.fill(shortTail, image.length, shortTail.length, (byte) 1);
+        for (final byte[] log : List.of(Arrays.copyOf(image, image.length + 100_000), shortTail)) {
+            Files.write(file, log);
+            final Wal cut = Wal.open(dir);
+            assertThat(blocks.scan(cut, 0L, DEF)).hasSize(1);
+            assertThat(Files.size(file)).isEqualTo(image.length);
+            assertThat(cut.cutRecords()).isFalse();
+            assertThat(dir.resolve(Wal.CUT_FILE)).doesNotExist();
+        }
+    }
+
+    /// A copy that cannot be written stops nothing: the log is cut and opens, and the cut is told.
+    @Test
+    void aCopyThatFailsStopsNoCut(@TempDir final Path dir) throws IOException {
+        final Path file = dir.resolve(Wal.FILE);
+        final Wal wal = Wal.open(dir);
+        wal.append(1L, false, null, sample(DEF, 1));
+        final long whole = wal.bytes();
+        wal.append(2L, false, null, sample(DEF, 1));
+        final byte[] image = Files.readAllBytes(file);
+        image[(int) whole + Wal.FRAME] ^= 1;
+        Files.write(file, image);
+        StoreFiles.recorder = new Recording() {
+            @Override
+            public void wrote(final Path path, final long position, final ByteBuffer bytes) throws IOException {
+                if (path.getFileName().toString().startsWith(Wal.CUT_FILE)) {
+                    throw new IOException("No space left on device");
+                }
+            }
+        };
+        final Wal cut = Wal.open(dir);
+        assertThat(blocks.scan(cut, 0L, DEF)).hasSize(1);
+        assertThat(cut.cutRecords()).isTrue();
+        assertThat(Files.size(file)).isEqualTo(whole);
+        try (final Stream<Path> files = Files.list(dir)) {
+            assertThat(files).containsExactly(file);
+        }
     }
 
     /// One bit flipped anywhere in the last frame, length and CRC included, never yields a wrong entry: CRC32C

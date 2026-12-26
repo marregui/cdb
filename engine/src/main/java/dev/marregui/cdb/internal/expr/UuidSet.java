@@ -4,6 +4,7 @@ import java.util.Arrays;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.Uuids;
+import dev.marregui.cdb.internal.vector.Hashing;
 
 /**
  * A set of UUIDs that are not NULL, by their halves, in one open-addressing table. Not changed once filled, so several
@@ -48,9 +49,7 @@ final class UuidSet {
     // the index of the pair's high half, or of the empty slot where it goes
     private int find(final long high, final long low) {
         final int mask = (slots.length >>> 1) - 1;
-        long h = (high ^ low * 0xBF58476D1CE4E5B9L) * 0x9E3779B97F4A7C15L;
-        h ^= h >>> 32;
-        int slot = (int) h & mask;
+        int slot = (int) Hashing.of(high, low) & mask;
         while (true) {
             final long slotHigh = slots[2 * slot];
             final long slotLow = slots[2 * slot + 1];
