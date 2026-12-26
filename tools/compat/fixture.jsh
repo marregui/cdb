@@ -1,8 +1,8 @@
 // Writes one compatibility fixture with the cdb jar on jshell's class path: a data root holding table `compat` and
 // the EXPECTED file CompatTest checks it against. Run by tools/compat/make-fixtures.sh, which sets
 // CDB_COMPAT_ROOT (the data root, must not exist), CDB_COMPAT_EXPECTED (the file to write) and CDB_COMPAT_RELEASE.
-// Features are found by trying them: JSON, JSON SCHEMA and DETACH ... TO PARQUET are each used when the release
-// accepts them.
+// Features are found by trying them: JSON, JSON SCHEMA, UUID, arrays, generated columns, BINARY and DETACH ... TO
+// PARQUET are each used when the release accepts them; make-fixtures.sh says which release must.
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -16,6 +16,8 @@ import dev.marregui.cdb.CdbResult;
 
 String[] DAYS = {"2026-01-01", "2026-01-02", "2026-01-03"};
 int ROWS_PER_DAY = 20;
+// the types read as their text: a release before them has no method for their values
+List<String> AS_TEXT = List.of("UUID", "DOUBLE_ARRAY", "LONG_ARRAY", "BINARY");
 
 boolean tryRun(Cdb cdb, String sql) {
     try {
@@ -48,13 +50,26 @@ String digest(CdbResult r, int col) throws Exception {
     return HexFormat.of().formatHex(md.digest());
 }
 
-String dayQuery(int day) {
+// every column of the table, CompatTest's own list: those of AS_TEXT cast
+String selected(CdbResult all) {
+    StringBuilder sb = new StringBuilder();
+    for (int c = 0; c < all.columnCount(); c++) {
+        String name = all.columnName(c);
+        sb.append(c == 0 ? "" : ", ").append(name);
+        if (AS_TEXT.contains(all.type(c).name())) {
+            sb.append("::VARCHAR AS ").append(name);
+        }
+    }
+    return sb.toString();
+}
+
+String dayQuery(int day, String selected) {
     String next = day + 1 < DAYS.length ? DAYS[day + 1] : "2026-01-04";
-    return "SELECT * FROM compat WHERE ts >= '" + DAYS[day] + "T00:00:00.000000Z' AND ts < '" + next
+    return "SELECT " + selected + " FROM compat WHERE ts >= '" + DAYS[day] + "T00:00:00.000000Z' AND ts < '" + next
             + "T00:00:00.000000Z' ORDER BY ts";
 }
 
-String row(int n, boolean json, boolean schema) {
+String row(int n, boolean json, boolean schema, boolean rich, boolean binary) {
     int day = n / ROWS_PER_DAY;
     int hour = n % ROWS_PER_DAY;
     StringBuilder sb = new StringBuilder("(");
@@ -64,11 +79,22 @@ String row(int n, boolean json, boolean schema) {
     sb.append(", ").append(n * 1000L + 7L);
     sb.append(", ").append(n % 3 == 0);
     sb.append(", ").append(n % 7 == 0 ? "NULL" : "'v-" + n + "'");
-    if (json) {
+    if (json && rich && n % 10 == 9) {
+        // no member for the generated column, which is then NULL
+        sb.append(", '{\"tags\": []}'");
+    } else if (json) {
         sb.append(", '{\"n\": ").append(n).append(", \"tags\": [\"a\", \"b\"]}'");
     }
     if (schema) {
         sb.append(", '{\"k\": ").append(n).append("}'");
+    }
+    if (rich) {
+        sb.append(n % 5 == 0 ? ", NULL" : String.format(", '00000000-0000-4000-8000-%012x'", n));
+        sb.append(n % 6 == 0 ? ", NULL" : n % 6 == 1 ? ", ARRAY[]::DOUBLE[]" : ", ARRAY[" + n + ".5, NULL, -1.0]");
+        sb.append(n % 8 == 0 ? ", NULL" : n % 8 == 1 ? ", ARRAY[]::LONG[]" : ", ARRAY[" + n + ", NULL]");
+    }
+    if (binary) {
+        sb.append(n % 9 == 0 ? ", NULL" : n % 9 == 1 ? ", '\\x'::BINARY" : String.format(", '\\x00ff%02x'::BINARY", n));
     }
     return sb.append(')').toString();
 }
@@ -81,8 +107,22 @@ void make() throws Exception {
     String tail = ") TIMESTAMP(ts) PARTITION BY DAY";
     boolean json;
     boolean schema;
+    boolean rich = false;
+    boolean binary = false;
+    String since112 = ", j JSON, js JSON SCHEMA ({\"type\":\"object\",\"required\":[\"k\"]})"
+            + ", u UUID, da DOUBLE[], la LONG[]";
+    String generated = ", g LONG GENERATED ALWAYS AS (j ->> 'n') STORED";
     try (Cdb cdb = Cdb.open(root)) {
-        if (tryRun(cdb, "CREATE TABLE compat (" + base
+        if (tryRun(cdb, "CREATE TABLE compat (" + base + since112 + ", bin BINARY" + generated + tail)) {
+            json = true;
+            schema = true;
+            rich = true;
+            binary = true;
+        } else if (tryRun(cdb, "CREATE TABLE compat (" + base + since112 + generated + tail)) {
+            json = true;
+            schema = true;
+            rich = true;
+        } else if (tryRun(cdb, "CREATE TABLE compat (" + base
                 + ", j JSON, js JSON SCHEMA ({\"type\":\"object\",\"required\":[\"k\"]})" + tail)) {
             json = true;
             schema = true;
@@ -96,11 +136,11 @@ void make() throws Exception {
         }
         StringBuilder insert = new StringBuilder("INSERT INTO compat VALUES ");
         for (int n = 0; n < DAYS.length * ROWS_PER_DAY; n++) {
-            insert.append(n == 0 ? "" : ", ").append(row(n, json, schema));
+            insert.append(n == 0 ? "" : ", ").append(row(n, json, schema, rich, binary));
         }
         if (!tryRun(cdb, insert.toString())) {
             for (int n = 0; n < DAYS.length * ROWS_PER_DAY; n++) {
-                cdb.run("INSERT INTO compat VALUES " + row(n, json, schema));
+                cdb.run("INSERT INTO compat VALUES " + row(n, json, schema, rich, binary));
             }
         }
     }
@@ -119,7 +159,7 @@ void make() throws Exception {
         lines.add("days=" + String.join(",", DAYS));
         lines.add("rows=" + all.rowCount());
         for (int day = 0; day < DAYS.length; day++) {
-            CdbResult r = cdb.run(dayQuery(day));
+            CdbResult r = cdb.run(dayQuery(day, selected(all)));
             lines.add("rows." + DAYS[day] + "=" + r.rowCount());
             long sumL = 0L;
             for (int row = 0; row < r.rowCount(); row++) {
@@ -136,6 +176,8 @@ void make() throws Exception {
     }
     lines.add("parquet=" + parquet);
     lines.add("json=" + json);
+    // the column computed from another, or none
+    lines.add("generated=" + (rich ? "g" : "none"));
     // the column whose schema requires member "k", or none
     lines.add("json_schema=" + (schema ? "js" : "none"));
     Files.write(expected, lines);
