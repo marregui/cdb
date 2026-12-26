@@ -11,9 +11,11 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Properties;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.io.TempDir;
@@ -23,6 +25,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbResult;
+import dev.marregui.cdb.CdbType;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -30,7 +33,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /// Every release's data root opens under the current build: the folders under `compat/` in the test resources were
 /// written by the released jars (`tools/compat/make-fixtures.sh`), each beside an `EXPECTED` file with its rows, sums
 /// and per-day column digests. A case reads the root, attaches its Parquet partition, writes to it (an insert, an
-/// update of one column on the last day, a dropped column), reopens it and reads it again.
+/// update of one column on the last day, a dropped column), reopens it and reads it again. The roots from
+/// 1.12.0 on hold UUID, array and generated columns, those from 1.14.0 on a BINARY one too.
 class CompatTest {
 
     private static final String TABLE = "compat";
@@ -41,6 +45,11 @@ class CompatTest {
     private static final long BUMP = 1_000_000L;
     private static final String NEW_DAY = "2026-01-04";
     private static final int NEW_ROWS = 5;
+    // the member `n` of every JSON value inserted, which the generated column reads
+    private static final long NEW_NUMBER = 41L;
+    // the types whose digest is over their text, as tools/compat/fixture.jsh reads them
+    private static final Set<CdbType> AS_TEXT = EnumSet.of(CdbType.UUID, CdbType.DOUBLE_ARRAY, CdbType.LONG_ARRAY,
+            CdbType.BINARY);
 
     /// The release folders under the test resources, one case each.
     static List<String> releases() throws IOException, URISyntaxException {
@@ -90,12 +99,12 @@ class CompatTest {
                 }
             }
             if (expected.schemaColumn() != null) {
-                final String refused = insert(expected.columns(), NEW_DAY, 0).replace("{\"k\": 0}", "{}");
+                final String refused = insert(expected, NEW_DAY, 0).replace("\"k\": 0, ", "");
                 assertThatThrownBy(() -> cdb.run(refused)).as("cdb %s: schema of %s", release, expected.schemaColumn())
                         .isInstanceOf(CdbException.class);
             }
             for (int n = 0; n < NEW_ROWS; n++) {
-                cdb.run(insert(expected.columns(), NEW_DAY, n));
+                cdb.run(insert(expected, NEW_DAY, n));
             }
             final CdbResult updated = cdb.run("UPDATE " + TABLE + " SET " + UPDATED + " = " + UPDATED + " + " + BUMP
                     + " WHERE ts >= '" + lastDay + "T00:00:00.000000Z'");
@@ -120,6 +129,11 @@ class CompatTest {
             assertThat(added.rowCount()).as("cdb %s: rows inserted", release).isEqualTo(NEW_ROWS);
             assertThat(sum(added, index(added, UPDATED))).as("cdb %s: sum of inserted %s", release, UPDATED)
                     .isEqualTo(NEW_ROWS * (NEW_ROWS - 1L) / 2L + NEW_ROWS * BUMP);
+            if (expected.generatedColumn() != null) {
+                assertThat(sum(added, index(added, expected.generatedColumn())))
+                        .as("cdb %s: %s computed for the inserted rows", release, expected.generatedColumn())
+                        .isEqualTo(NEW_ROWS * NEW_NUMBER);
+            }
         }
     }
 
@@ -147,12 +161,25 @@ class CompatTest {
     }
 
     private static CdbResult dayRows(final Cdb cdb, final String day) {
-        return cdb.run("SELECT * FROM " + TABLE + " WHERE ts >= '" + day + "T00:00:00.000000Z' AND ts < '"
-                + LocalDate.parse(day).plusDays(1L) + "T00:00:00.000000Z' ORDER BY ts");
+        final CdbResult all = cdb.run("SELECT * FROM " + TABLE + " LIMIT 1");
+        final StringBuilder selected = new StringBuilder();
+        for (int c = 0; c < all.columnCount(); c++) {
+            final String column = all.columnName(c);
+            selected.append(c == 0 ? "" : ", ").append(column);
+            if (AS_TEXT.contains(all.type(c))) {
+                selected.append("::VARCHAR AS ").append(column);
+            }
+        }
+        return cdb.run("SELECT " + selected + " FROM " + TABLE + " WHERE ts >= '" + day
+                + "T00:00:00.000000Z' AND ts < '" + LocalDate.parse(day).plusDays(1L)
+                + "T00:00:00.000000Z' ORDER BY ts");
     }
 
-    // one row of NEW_DAY at hour n, a value for each column by its type; a JSON value satisfies the fixture's schema
-    private static String insert(final List<String> columns, final String day, final int n) {
+    // one row of NEW_DAY at hour n, a value for each column by its type but the generated one, which takes none; a JSON
+    // value satisfies the fixture's schema
+    private static String insert(final Expected expected, final String day, final int n) {
+        final List<String> columns = new ArrayList<>(expected.columns());
+        columns.removeIf(column -> column.startsWith(expected.generatedColumn() + ':'));
         final StringBuilder sql = new StringBuilder("INSERT INTO " + TABLE + " VALUES (");
         for (int c = 0; c < columns.size(); c++) {
             sql.append(c == 0 ? "" : ", ");
@@ -164,7 +191,10 @@ class CompatTest {
                 case "LONG" -> sql.append(n);
                 case "BOOLEAN" -> sql.append("true");
                 case "VARCHAR" -> sql.append("'new-").append(n).append('\'');
-                case "JSON" -> sql.append("'{\"k\": 0}'");
+                case "JSON" -> sql.append("'{\"k\": 0, \"n\": ").append(NEW_NUMBER).append("}'");
+                case "UUID" -> sql.append("'00000000-0000-4000-8000-0000000000ff'");
+                case "DOUBLE_ARRAY", "LONG_ARRAY" -> sql.append("ARRAY[1, NULL]");
+                case "BINARY" -> sql.append("'\\xff'::BINARY");
                 default -> throw new AssertionError("no insert value for a column type [type=" + type + ']');
             }
         }
@@ -267,6 +297,12 @@ class CompatTest {
         // the JSON column with a schema, or null when the release wrote none
         String schemaColumn() {
             final String column = required(properties, "json_schema");
+            return column.equals("none") ? null : column;
+        }
+
+        // the column computed from another, or null when the release wrote none, as those before 1.12.0
+        String generatedColumn() {
+            final String column = properties.getProperty("generated", "none");
             return column.equals("none") ? null : column;
         }
 
