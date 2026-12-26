@@ -142,12 +142,19 @@ NULL is a key like any other. The 1,000,001st group is refused with `cannot hold
 
 `merge` adds another frame's table. Groups new to it go to the end, in the order that frame saw them. `mergeFrames`
 waits for the frames in order, so the order of groups and the rounding of sums do not depend on which thread was
-fastest.
+fastest. Percentiles still have work to do then: a pass over each group's values. `settle` shares the groups out over
+the pool, in at most 256 parts. Lists of several frames are first joined in a new array, which counts in the query's
+memory beside the lists, so a percentile may need up to twice the bytes of its values.
 
 `GroupByCursor` without keys gives one row, also for an empty input. `SampleByCursor` puts a time bucket in front of the
 keys, drops rows whose time is NULL, and sorts the groups by bucket. With `FILL` it lays out a grid of every bucket and
 every key and fills the holes, up to 10,000,000 cells. The arrays that order the groups, the grid and its table of keys
 all count in the query's memory.
+
+In a scan by the table's designated timestamp the times of a page never fall. For a stride from microseconds to days
+`SampleByCursor` then finds the end of a bucket by binary search, instead of a look at every row. Without keys it hands
+the buckets to `AggTable.addRuns` as runs, so nothing is looked up per row. Months, years and strides in nanoseconds
+take the loop over the rows.
 
 ### 2.6 Rows kept in memory
 
@@ -307,6 +314,7 @@ it runs to its commit.
 ### 2.13 What must stay true
 
 - The answer is the same on any number of threads: same rows, same order, same bits. Merge in frame order, always.
+  Another plan for the same question may round a sum of DOUBLEs in another way ([agg](agg.md), 2.4).
 - A page from `next()` is never written again. A page from `borrow()` is used or copied before the next call.
 - `close()` closes the job, then the pages read ahead, then the snapshot.
 - An operator that keeps rows, or a table of keys, holds a `QueryMemory` account and states its bytes as it grows

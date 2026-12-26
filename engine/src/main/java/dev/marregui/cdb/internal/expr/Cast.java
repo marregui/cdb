@@ -264,6 +264,10 @@ public final class Cast {
             case DOUBLE -> doubleToLong(in.getDouble(i));
             case BOOLEAN -> in.getBoolean(i) ? 1 : 0;
             case SYMBOL, VARCHAR, JSON -> {
+                final byte[] utf8 = timestamp ? null : in.utf8(i);
+                if (utf8 != null && TextValues.isShortNumber(utf8, in.utf8Start(i), in.utf8Length(i))) {
+                    yield TextValues.shortNumber(utf8, in.utf8Start(i), in.utf8Length(i));
+                }
                 final String text = in.textAt(i);
                 if (text == null) {
                     yield Vector.NULL_LONG;

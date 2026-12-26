@@ -22,6 +22,7 @@ import dev.marregui.cdb.internal.json.JsonOperand;
 import dev.marregui.cdb.internal.json.JsonPredicate;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.TextValues;
 import dev.marregui.cdb.internal.vector.Vector;
 
 import static dev.marregui.cdb.internal.exec.SqlRows.columns;
@@ -145,6 +146,67 @@ class JsonSqlTest {
             assertThat(cdb.run("select json_extract_json({\"a\":null}, '$.a')").type(0)).isEqualTo(CdbType.JSON);
             assertThatThrownBy(() -> cdb.run("select json_object('key')")).isInstanceOf(CdbException.class);
             assertThatThrownBy(() -> cdb.run("select json_object(NULL, 1)")).isInstanceOf(CdbException.class);
+        }
+    }
+
+    /// Arrows one after another are one lookup and answer as each step on the value of the one before: members, array
+    /// elements, repeated names, JSON null and missing values on the way, over JSON, VARCHAR and malformed text.
+    @Test
+    void arrowsInARowAnswerStepByStep() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("create table d (id long, doc json, txt varchar)");
+            final List<String> docs = List.of("{\"a\":{\"b\":42}}", "{\"a\":{\"b\":\"x\\ny\"}}",
+                    "{\"a\":[{\"b\":-7}]}",
+                    "{\"a\":null}", "{\"a\":{\"b\":null}}", "{\"a\":5}", "{\"a\":{\"c\":1},\"a\":{\"b\":2}}", "[1]",
+                    "{\"a.b\":{\"b\":3},\"a\":{\"b\":[4,{\"b\":5}]}}", "7");
+            for (int i = 0; i < docs.size(); i++) {
+                cdb.run("insert into d values (" + i + ", '" + docs.get(i) + "', '" + docs.get(i) + "')");
+            }
+            cdb.run("insert into d values (90, NULL, NULL), (91, NULL, '{\"a\":{\"b\":42}} x')");
+            for (final String doc : List.of("doc", "txt")) {
+                for (final String[] steps : new String[][] {{"'a'", "'b'"}, {"'a'", "0", "'b'"}, {"'a.b'", "'b'"},
+                        {"'a'", "'b'", "1", "'b'"}, {"'a'", "-1"}}) {
+                    String chain = doc;
+                    String stepped = doc;
+                    for (int s = 0; s < steps.length; s++) {
+                        final String arrow = s + 1 < steps.length ? " -> " : " ->> ";
+                        chain += arrow + steps[s];
+                        // a cast to text and back is no arrow, so each lookup is alone
+                        stepped = "cast(cast(" + stepped + " as varchar) as json)" + arrow + steps[s];
+                    }
+                    final String rows = " from d where id < 91 order by id";
+                    assertThat(rows(cdb.run("select " + chain + rows))).as(chain)
+                            .isEqualTo(rows(cdb.run("select " + stepped + rows)));
+                }
+            }
+            assertThat(rows(cdb.run("select txt -> 'a' ->> 'b', txt -> 'a' from d where id = 91")))
+                    .containsExactly("|");
+            assertThat(rows(cdb.run("select id from d where cast(doc -> 'a' ->> 'b' as long) = 42")))
+                    .containsExactly("0");
+        }
+    }
+
+    /// A text read as a LONG straight from its bytes is the LONG its String gives: signs, zeros, group marks, a
+    /// suffix, 18, 19 and 20 digits, and text that is no number.
+    @Test
+    void textReadsAsTheSameLongFromBytes() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("create table n (v varchar)");
+            final List<String> texts = List.of("0", "-0", "007", "-42", "42L", "1_000", "", "-", "+5", " 5", "5 ",
+                    "4.0",
+                    "999999999999999999", "-999999999999999999", "1000000000000000000", "9223372036854775807",
+                    "9223372036854775808", "12345678901234567890", "\u0661");
+            for (final String text : texts) {
+                cdb.run("insert into n values ('" + text + "')");
+            }
+            final CdbResult read = cdb.run("select cast(v as long) from n");
+            for (int i = 0; i < texts.size(); i++) {
+                final long expected = TextValues.toLong(texts.get(i), CdbType.LONG);
+                assertThat(read.isNull(i, 0)).as(texts.get(i)).isEqualTo(expected == Vector.NULL_LONG);
+                if (expected != Vector.NULL_LONG) {
+                    assertThat(read.getLong(i, 0)).as(texts.get(i)).isEqualTo(expected);
+                }
+            }
         }
     }
 

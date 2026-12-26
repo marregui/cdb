@@ -1,7 +1,5 @@
 package dev.marregui.cdb.internal.agg;
 
-import java.util.Arrays;
-
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.internal.vector.Vector;
 
@@ -14,14 +12,13 @@ import dev.marregui.cdb.internal.vector.Vector;
  */
 final class LongPercentileAccumulator implements Accumulator {
 
-
     private final double fraction;
     // significant digits of the histogram, -1 for the exact value
     private final int precision;
-    // the bytes of every group's list
-    private long listBytes;
-    private int[] sizes = new int[16];
-    private long[][] values = new long[16][];
+    private final LongLists lists = new LongLists();
+    // per group settled, the value its result is made of; null until openSettle
+    private long[] settled;
+    private boolean[] isSettled;
 
     LongPercentileAccumulator(final double fraction, final int precision) {
         this.fraction = fraction;
@@ -32,7 +29,7 @@ final class LongPercentileAccumulator implements Accumulator {
     public void add(final int group, final Vector value, final int row) {
         final long v = value.getLong(row);
         if (v != Vector.NULL_LONG) {
-            append(group, v);
+            lists.add(group, v);
         }
     }
 
@@ -41,72 +38,94 @@ final class LongPercentileAccumulator implements Accumulator {
         for (int i = 0; i < size; i++) {
             final long v = value.getLong(i);
             if (v != Vector.NULL_LONG) {
-                append(groups[i], v);
+                lists.add(groups[i], v);
             }
         }
     }
 
     @Override
     public void addRange(final int group, final Vector value, final int from, final int to) {
-        final long[] list = reserve(group, to - from);
-        int size = sizes[group];
+        final long[] list = lists.room(group, to - from);
+        int size = lists.used(group);
         for (int i = from; i < to; i++) {
             final long v = value.getLong(i);
             if (v != Vector.NULL_LONG) {
                 list[size++] = v;
             }
         }
-        sizes[group] = size;
+        lists.added(group, size);
     }
 
     @Override
     public void ensure(final int groups) {
-        if (groups > sizes.length) {
-            final int capacity = Values.grownCapacity(sizes.length, groups);
-            sizes = Arrays.copyOf(sizes, capacity);
-            values = Arrays.copyOf(values, capacity);
-        }
+        lists.ensure(groups);
     }
 
     @Override
     public long heapBytes() {
-        return listBytes + (long) (Integer.BYTES + Values.REFERENCE_BYTES) * sizes.length;
+        return lists.heapBytes() + (settled == null ? 0L : (Long.BYTES + 1L) * settled.length);
     }
 
     @Override
     public void merge(final int group, final Accumulator from, final int fromGroup) {
-        final LongPercentileAccumulator other = (LongPercentileAccumulator) from;
-        final int n = other.sizes[fromGroup];
-        if (n > 0) {
-            System.arraycopy(other.values[fromGroup], 0, reserve(group, n), sizes[group], n);
-            sizes[group] += n;
+        lists.merge(group, ((LongPercentileAccumulator) from).lists, fromGroup);
+    }
+
+    @Override
+    public long openSettle(final int groups, final int threads) {
+        settled = new long[groups];
+        isSettled = new boolean[groups];
+        return lists.joinedBytes(groups, threads);
+    }
+
+    @Override
+    public void settle(final int group) {
+        // a value the percentile refuses fails the query when its group is written, not here
+        if (lists.size(group) > 0 && (precision < 0 || lists.least(group) >= 0L)) {
+            settled[group] = result(group);
+            isSettled[group] = true;
+            lists.free(group);
         }
     }
 
     @Override
+    public void closeSettle() {
+        lists.recount();
+    }
+
+    @Override
     public void write(final int group, final Vector out, final int row) {
-        final int n = sizes[group];
-        if (n == 0) {
+        if (lists.size(group) == 0) {
             Aggregates.writeLong(Vector.NULL_LONG, out, row);
             return;
         }
-        final long[] list = values[group];
-        if (precision < 0) {
-            Aggregates.writeLong(Select.kthLong(list, n, rank(fraction, n) - 1), out, row);
-            return;
-        }
-        final long least = Select.minLong(list, n);
-        if (least < 0) {
+        Aggregates.writeLong(settled != null && isSettled[group] ? settled[group] : checkedResult(group), out,
+                row);
+    }
+
+    // the result of a group that has a value, or a failure for one its percentile refuses
+    private long checkedResult(final int group) {
+        final long least = precision < 0 ? 0L : lists.least(group);
+        if (least < 0L) {
             throw new CdbException("cannot take an approximate percentile of a negative value [value=" + least + ']',
                     -1);
+        }
+        return result(group);
+    }
+
+    // the result of a group that has values, none of them refused
+    private long result(final int group) {
+        final int n = lists.size(group);
+        final long[] list = lists.joined(group);
+        if (precision < 0) {
+            return Select.kthLong(list, n, rank(fraction, n) - 1);
         }
         final double percent = Math.min(Math.max(Math.nextAfter(fraction * 100.0, Double.NEGATIVE_INFINITY), 0.0),
                 100.0);
         // multiplied before dividing, as HdrHistogram's getValueAtPercentile does: 1.7 / 100 * 3000 rounds past 51
         final int k = (int) Math.max(1, Math.ceil((percent * n) / 100.0));
         final long kth = Select.kthLong(list, n, k - 1);
-        Aggregates.writeLong(fraction == 0.0 ? lowestEquivalent(kth, precision) : highestEquivalent(kth, precision),
-                out, row);
+        return fraction == 0.0 ? lowestEquivalent(kth, precision) : highestEquivalent(kth, precision);
     }
 
     /** The 1-based rank of percentile {@code p} among {@code n} sorted values. */
@@ -133,20 +152,5 @@ final class LongPercentileAccumulator implements Accumulator {
         final long subBucketMask = (1L << (subBucketHalfCountMagnitude + 1)) - 1;
         final int leadingZeroCountBase = 64 - subBucketHalfCountMagnitude - 1;
         return leadingZeroCountBase - Long.numberOfLeadingZeros(v | subBucketMask);
-    }
-
-    private void append(final int group, final long v) {
-        reserve(group, 1)[sizes[group]++] = v;
-    }
-
-    /** The list of {@code group}, with room for {@code extra} more values. */
-    private long[] reserve(final int group, final int extra) {
-        final long[] list = Values.room(values[group], (long) sizes[group] + extra);
-        if (list != values[group]) {
-            listBytes += Values.listBytes(list.length) - (values[group] == null ? 0L
-                    : Values.listBytes(values[group].length));
-            values[group] = list;
-        }
-        return list;
     }
 }

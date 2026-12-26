@@ -52,6 +52,9 @@ The store copies numbers, times, UUIDs and symbol keys in bulk: `Version.read` c
 `readUuids` or `readSymbols`, which copy a run of values out of a mapped file into the array. It sets BOOLEANs, texts,
 arrays and bytes one by one.
 
+`Vector.sum` adds a range of DOUBLEs in eight sums side by side, which a processor can do at once. The order of adding
+is then another one, and so may be the last digits ([agg](agg.md), 2.4).
+
 ### 2.2 Texts, arrays and bytes: one byte array for all
 
 A `TextColumn`, an `ArrayColumn` and a `BinaryColumn` keep their bytes in a `VariableColumn`: one growing `byte[]`, and

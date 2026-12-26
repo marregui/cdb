@@ -52,7 +52,15 @@ final class AvgAccumulator implements Accumulator {
 
     @Override
     public void addRange(final int group, final Vector value, final int from, final int to) {
-        // one addition per value in input order, as add makes them, so the sum rounds alike
+        if (value.type == CdbType.DOUBLE && to - from >= DoubleSumAccumulator.SUMMED_AT_ONCE) {
+            final double all = value.sum(from, to);
+            // no finite sum: a NULL to skip, an infinity, or a side sum that alone passed the range
+            if (Double.isFinite(all)) {
+                sums[group] += all;
+                counts[group] += to - from;
+                return;
+            }
+        }
         double sum = sums[group];
         long n = 0;
         if (value.type == CdbType.DOUBLE) {

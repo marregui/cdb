@@ -168,6 +168,28 @@ public final class FrameSource implements AutoCloseable {
     }
 
     /**
+     * True when output column {@code field} is the table's designated timestamp as it is and the frames run in time
+     * order: its values then never fall from one row of a frame to the next.
+     */
+    boolean risesByRow(final int field) {
+        int position = field;
+        Plan plan = segment;
+        while (!(plan instanceof Plan.Scan)) {
+            if (plan instanceof Plan.Filter f) {
+                plan = f.child();
+            } else if (plan instanceof Plan.Project p
+                    && p.exprs().get(position) instanceof Bound.Column(final int index, final CdbType _)) {
+                position = index;
+                plan = p.child();
+            } else {
+                return false;
+            }
+        }
+        final int timestamp = reader.def().timestampIndex();
+        return !scan.newestFirst() && timestamp >= 0 && scan.columns()[position] == timestamp;
+    }
+
+    /**
      * Lets the scans of the frames leave out rows {@code runtimeBound} rules out, as it stands when they read each
      * chunk; called once at most, before the first frame opens. Does nothing, and answers false, where the bounded
      * output column is not a column of the scan as it is, or where an expression of the segment can fail: it then sees

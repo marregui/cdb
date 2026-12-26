@@ -31,9 +31,11 @@ import dev.marregui.cdb.internal.sql.Parser;
 import dev.marregui.cdb.internal.store.Store;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 import dev.marregui.cdb.internal.vector.Vector;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /// [GroupByCursor] and [SampleByCursor] over a segment's frames, merged in frame order, answer what the serial
 /// operator answers over the same rows, the same bits at every pool size and on every run. The table holds three day
@@ -136,6 +138,42 @@ class ParallelGroupByTest {
                 + " FROM t GROUP BY k");
         alike("SELECT k, x % 3, count(), sum(d), last(v) FROM t GROUP BY k, x % 3");
         alike("SELECT v, count(), first(k), last(k) FROM t GROUP BY v");
+    }
+
+    /// Every percentile over groups of thousands of rows, whose lists a merge keeps as they are, and over groups of a
+    /// few, whose lists it copies: the values worked out on the pool's threads are the serial ones.
+    @Test
+    void percentilesAnswerAsSerial() {
+        final String percentiles = "approx_percentile(abs(x), 0.99, 2), percentile_disc(x, 0.5), approx_median(d),"
+                + " percentile_disc(d, 0.0), percentile_cont(d, 0.95), percentile_cont(x, 1.0)";
+        for (final String key : List.of("k", "v", "x % 7")) {
+            assertThat(alike("SELECT " + key + ", count(), " + percentiles + " FROM t GROUP BY " + key))
+                    .hasSizeGreaterThan(5);
+        }
+        alike("SELECT " + percentiles + " FROM t");
+        alike("SELECT ts, " + percentiles + " FROM t SAMPLE BY 6h");
+        alike("SELECT ts, k, percentile_cont(d, 0.95) FROM t SAMPLE BY 1h FILL(PREV)");
+    }
+
+    /// A value a percentile refuses fails the query at every pool size.
+    @Test
+    void aRefusedPercentileFailsAtEveryPoolSize() {
+        for (final QueryPool pool : pools) {
+            assertThatThrownBy(() -> parallel("SELECT k, approx_percentile(x, 0.5, 2) FROM t GROUP BY k", pool))
+                    .isInstanceOf(CdbException.class);
+        }
+    }
+
+    /// The array the values of a long group are joined in counts, and once however many threads there are: one group
+    /// holds 95 % of the rows and 200 groups the rest. The query needs 6.6 MiB at every pool size, found by trying, and
+    /// 4.6 to 5.2 MiB were the array not counted.
+    @Test
+    void theJoinedValuesOfAPercentileCountOnce() {
+        for (final QueryPool pool : pools) {
+            assertThat(skewed(pool, 7.6)).as("threads=%d", pool.threads()).hasSizeGreaterThan(100);
+            assertThatThrownBy(() -> skewed(pool, 5.9)).as("threads=%d", pool.threads())
+                    .isInstanceOfSatisfying(CdbException.class, e -> assertThat(e.isOverMemory()).isTrue());
+        }
     }
 
     /// A whole-input aggregate: one row, its first and last over every frame.
@@ -311,6 +349,13 @@ class ParallelGroupByTest {
         return rows(Executor.open(node(sql).plan(), store, NOW, new QueryContext(null, pool)));
     }
 
+    /// The groups of a query with one long group, under a budget.
+    private static List<List<Object>> skewed(final QueryPool pool, final double mebibytes) {
+        final QueryMemory.Budget budget = new QueryMemory.Budget((long) (mebibytes * (1L << 20)));
+        return QueryMemory.scoped(budget, () -> parallel("SELECT CASE WHEN x % 20 = 0 THEN x % 4000 ELSE 1 END g,"
+                + " percentile_disc(x, 0.5) FROM t GROUP BY g", pool));
+    }
+
     /// The GROUP BY or SAMPLE BY node of `sql`'s plan, asserted to be over a segment, so that it runs per frame.
     private static Node node(final String sql) {
         final Node node = node(Planner.plan(Parser.parse(sql), store::def, NOW));
@@ -337,7 +382,7 @@ class ParallelGroupByTest {
         };
     }
 
-    /// Column `d` of table `name` summed per frame of its scan, each frame from 0.0 in scan order, then the frames'
+    /// Column `d` of table `name` summed per frame of its scan, each frame from 0.0 a page at a time, then the frames'
     /// sums added in frame order: what a merge in frame order gives.
     private static double frameSums(final String name, final QueryPool pool) {
         final Node node = node("SELECT sum(d) FROM " + name);
@@ -357,9 +402,7 @@ class ParallelGroupByTest {
                 try (Cursor rows = source.open(frame)) {
                     Page page;
                     while ((page = rows.next()) != null) {
-                        for (int r = 0; r < page.size; r++) {
-                            sum += page.columns[column].getDouble(r);
-                        }
+                        sum += page.columns[column].sum(0, page.size);
                     }
                 }
                 total += sum;

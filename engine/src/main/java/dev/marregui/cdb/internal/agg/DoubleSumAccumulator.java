@@ -7,6 +7,9 @@ import dev.marregui.cdb.internal.vector.Vector;
 /** {@code sum} of DOUBLE: NaN skipped, NULL for a group with no other value. */
 final class DoubleSumAccumulator implements Accumulator {
 
+    /** A range of this many values or more is summed by {@link Vector#sum}; a shorter one gains nothing: a guess. */
+    static final int SUMMED_AT_ONCE = 32;
+
     private boolean[] seen = new boolean[16];
     private double[] sums = new double[16];
 
@@ -32,7 +35,15 @@ final class DoubleSumAccumulator implements Accumulator {
 
     @Override
     public void addRange(final int group, final Vector value, final int from, final int to) {
-        // one addition per value in input order, as add makes them, so the sum rounds alike
+        if (to - from >= SUMMED_AT_ONCE) {
+            final double all = value.sum(from, to);
+            // no finite sum: a NULL to skip, an infinity, or a side sum that alone passed the range
+            if (Double.isFinite(all)) {
+                sums[group] += all;
+                seen[group] = true;
+                return;
+            }
+        }
         double sum = sums[group];
         boolean any = false;
         for (int i = from; i < to; i++) {

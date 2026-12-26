@@ -96,6 +96,10 @@ The contract is in `PartitionReader`: a pre-filter may keep a row that fails, an
 query's filter runs after it. For numbers and times it keeps every NULL. `refineText` is exact, and it checks the stored
 offsets of *every* row of its chunk, so a damaged file fails a query whatever order the conditions run in.
 
+`symbol = 'a'` compares keys, not texts. A text the dictionary does not hold matches no row, and no key is read.
+Otherwise the keys are read 64 at a time in a loop without a branch, which tells whether the key is among them. Only a
+group that has it is looked at row by row. When most groups have it, the rest of the chunk goes row by row at once.
+
 > **Learn: the label on the box.** You look for photos from August in twenty boxes. On each box somebody wrote the
 > first and the last date inside. You open only the boxes whose dates touch August, and a box that is all August you
 > carry away unopened. The label is tiny and cheap to read. It cannot tell which photo you want, but it tells quickly

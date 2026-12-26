@@ -1,7 +1,5 @@
 package dev.marregui.cdb.internal.agg;
 
-import java.util.Arrays;
-
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.vector.Vector;
 
@@ -11,12 +9,11 @@ import dev.marregui.cdb.internal.vector.Vector;
  */
 final class ContinuousPercentileAccumulator implements Accumulator {
 
-
     private final double fraction;
-    // the bytes of every group's list
-    private long listBytes;
-    private int[] sizes = new int[16];
-    private double[][] values = new double[16][];
+    private final DoubleLists lists = new DoubleLists();
+    // per group settled, the value its result is made of; null until openSettle
+    private double[] settled;
+    private boolean[] isSettled;
 
     ContinuousPercentileAccumulator(final double fraction) {
         this.fraction = fraction;
@@ -27,12 +24,12 @@ final class ContinuousPercentileAccumulator implements Accumulator {
         if (value.type == CdbType.DOUBLE) {
             final double v = value.getDouble(row);
             if (!Double.isNaN(v)) {
-                append(group, v);
+                lists.add(group, v);
             }
         } else {
             final long v = value.getLong(row);
             if (v != Vector.NULL_LONG) {
-                append(group, v);
+                lists.add(group, v);
             }
         }
     }
@@ -46,8 +43,8 @@ final class ContinuousPercentileAccumulator implements Accumulator {
 
     @Override
     public void addRange(final int group, final Vector value, final int from, final int to) {
-        final double[] list = reserve(group, to - from);
-        int size = sizes[group];
+        final double[] list = lists.room(group, to - from);
+        int size = lists.used(group);
         if (value.type == CdbType.DOUBLE) {
             for (int i = from; i < to; i++) {
                 final double v = value.getDouble(i);
@@ -63,48 +60,65 @@ final class ContinuousPercentileAccumulator implements Accumulator {
                 }
             }
         }
-        sizes[group] = size;
+        lists.added(group, size);
     }
 
     @Override
     public void ensure(final int groups) {
-        if (groups > sizes.length) {
-            final int capacity = Values.grownCapacity(sizes.length, groups);
-            sizes = Arrays.copyOf(sizes, capacity);
-            values = Arrays.copyOf(values, capacity);
-        }
+        lists.ensure(groups);
     }
 
     @Override
     public long heapBytes() {
-        return listBytes + (long) (Integer.BYTES + Values.REFERENCE_BYTES) * sizes.length;
+        return lists.heapBytes() + (settled == null ? 0L : (Long.BYTES + 1L) * settled.length);
     }
 
     @Override
     public void merge(final int group, final Accumulator from, final int fromGroup) {
-        final ContinuousPercentileAccumulator other = (ContinuousPercentileAccumulator) from;
-        final int n = other.sizes[fromGroup];
-        if (n > 0) {
-            System.arraycopy(other.values[fromGroup], 0, reserve(group, n), sizes[group], n);
-            sizes[group] += n;
+        lists.merge(group, ((ContinuousPercentileAccumulator) from).lists, fromGroup);
+    }
+
+    @Override
+    public long openSettle(final int groups, final int threads) {
+        settled = new double[groups];
+        isSettled = new boolean[groups];
+        return lists.joinedBytes(groups, threads);
+    }
+
+    @Override
+    public void settle(final int group) {
+        if (lists.size(group) > 0) {
+            settled[group] = result(group);
+            isSettled[group] = true;
+            lists.free(group);
         }
     }
 
     @Override
+    public void closeSettle() {
+        lists.recount();
+    }
+
+    @Override
     public void write(final int group, final Vector out, final int row) {
-        final int n = sizes[group];
-        if (n == 0) {
+        if (lists.size(group) == 0) {
             Aggregates.writeDouble(Double.NaN, out, row);
             return;
         }
-        final double[] list = values[group];
+        Aggregates.writeDouble(settled != null && isSettled[group] ? settled[group] : result(group), out, row);
+    }
+
+    // the result of a group that has a value
+    private double result(final int group) {
+        final int n = lists.size(group);
+        final double[] list = lists.joined(group);
         final double position = fraction * (n - 1);
         final int lo = (int) Math.floor(position);
         final int hi = (int) Math.ceil(position);
         // after the selection every value past lo is at least the low one, so the high one is their least
         final double low = Select.kthDouble(list, n, lo);
         final double high = hi == lo ? low : Select.minDouble(list, hi, n);
-        Aggregates.writeDouble(between(low, high, position - lo), out, row);
+        return between(low, high, position - lo);
     }
 
     /**
@@ -121,20 +135,5 @@ final class ContinuousPercentileAccumulator implements Accumulator {
         return Double.isInfinite(range) && Double.isFinite(low) && Double.isFinite(high)
                 ? low * (1.0 - part) + high * part
                 : low + part * range;
-    }
-
-    private void append(final int group, final double v) {
-        reserve(group, 1)[sizes[group]++] = v;
-    }
-
-    /** The list of {@code group}, with room for {@code extra} more values. */
-    private double[] reserve(final int group, final int extra) {
-        final double[] list = Values.room(values[group], (long) sizes[group] + extra);
-        if (list != values[group]) {
-            listBytes += Values.listBytes(list.length) - (values[group] == null ? 0L
-                    : Values.listBytes(values[group].length));
-            values[group] = list;
-        }
-        return list;
     }
 }

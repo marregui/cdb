@@ -113,7 +113,8 @@ A text that cannot be read is treated in two ways, on purpose:
   `Cast.operand` fails: `cannot read text as UUID [text=abc]`. A text compared with a time fails the same way.
 
 `Cast.coerce` avoids work where it can. A TIMESTAMP and a LONG are both `long`s, so one is used as the other without a
-copy. `Cast.exact` always gives a vector of the type asked for.
+copy. `Cast.exact` always gives a vector of the type asked for. A text of up to 18 digits, with or without a minus,
+becomes a LONG straight from its bytes, without a `String`.
 
 ### 2.6 Functions by family
 
@@ -129,6 +130,8 @@ One class per family holds the loops. A few rules are worth knowing before you r
   NULL. `concat` over BINARY joins bytes, and mixed with another type it is refused.
 - **JSON** (`JsonFns`): a lookup such as `doc ->> 'name'` finds the value in the row's bytes without building a tree.
   `Utf8Span` points at those bytes. A text that is not of type JSON is checked whole first, as it may be no JSON.
+  A chain such as `doc -> 'site' ->> 'name'` is compiled as one path of two steps, so the object in the middle is never
+  copied out.
 - **Generators** (`GeneratorFns`): `rnd_double` and its relatives give a new value per row, and `timestamp_sequence`
   counts the rows it has seen.
 
