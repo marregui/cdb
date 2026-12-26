@@ -1,16 +1,17 @@
-"""cdb, QuestDB and DuckDB on one gateway's data: load, 16 questions, small writes, start, memory and disk.
+"""cdb and five other databases on one gateway's data: load, 16 questions, small writes, start, memory and disk.
 
-Usage: bench.py --cdb JAR --questdb DIR [--rows N] [--rounds N] [--work DIR] [--out FILE] (see --help).
-tools/bench/bench.sh fetches the versions the page names and runs this. Needs the DuckDB package:
-pip install duckdb==2.0.1.
+Usage: bench.py --cdb JAR --questdb DIR --influxdb DIR --timescaledb IMAGE [--engines A,B]
+[--rows N] [--rounds N] [--work DIR] [--out FILE] (see --help).
+tools/bench/bench.sh fetches the versions the page names and runs this. Needs Docker for TimescaleDB, and packages:
+pip install duckdb==2.0.1 apsw==3.55.0.0 'psycopg[binary]==3.3.11'.
 
-Each round takes the engines in another order, on empty data; six rounds take all six orders. The stream and the small
-writes have rounds of their own, `--write-rounds`; four give every engine every place once. A question is asked
-unmeasured for `--warm-up` seconds and then `--repeats` times; its answers must agree across the engines, else the run
-ends with exit code 1 and no table. Writes its data, servers' folders and logs under --work, the raw measurements as
-JSON to --out, and the tables in Markdown to stdout.
+Each round takes the engines in another order, on empty data; as many rounds as engines give every engine every place
+once. The stream and the small writes have rounds of their own, `--write-rounds`, for the engines that answer a write
+only once it is on the disk. A question is asked unmeasured for `--warm-up` seconds and then `--repeats` times; its
+answers must agree across the engines, else the run ends with exit code 1 and no table. Writes its data, servers'
+folders and logs under --work, the raw measurements as JSON to --out, and the tables in Markdown to stdout.
 
-Exit codes: 0 done, 1 an engine failed or two answers differ, 2 a usage error or no DuckDB package.
+Exit codes: 0 done, 1 an engine failed or two answers differ, 2 a usage error or a package missing.
 """
 
 import argparse
@@ -32,22 +33,24 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 
 import workload
-from engines import MEGABYTE, Cdb, DuckDb, Engine, EngineError, QuestDb, Sampler, Setup, resident_mb
+from engines import MEGABYTE, Cdb, DuckDb, Engine, EngineError, QuestDb, Sampler, Setup
+from rivals import InfluxDb, Sqlite, TimescaleDb
 
 LIVE = "ts TIMESTAMP, sensor {symbol}, gateway {symbol}, temperature DOUBLE, vibration DOUBLE, status {long}"
 STREAM_ROWS = 1_000_000
 STREAM_BATCH = 1_000
 STREAM_CLIENTS = 4
+STREAM_SECONDS = 10.0
 WRITE_SECONDS = 5.0
 WRITE_CLIENTS = (1, 8)
 WARM_WRITES = 200
 RESTARTS = 3
-# the first three put every engine in every place once, the six hold every order
-ORDERS = ((0, 1, 2), (1, 2, 0), (2, 0, 1), (0, 2, 1), (2, 1, 0), (1, 0, 2))
-# four rows give each of the four engines every place once, and after every other one once
-WRITE_ORDERS = ((0, 1, 3, 2), (1, 2, 0, 3), (2, 3, 1, 0), (3, 0, 2, 1))
+PACKAGES = MappingProxyType(
+    {"duckdb": "duckdb==2.0.1", "apsw": "apsw==3.55.0.0", "psycopg": "psycopg[binary]==3.3.11"}
+)
 FEWEST_ROWS = 1_000
 
 Results = dict[str, dict[str, list[float]]]
@@ -97,18 +100,11 @@ def started(engine: Engine) -> Iterator[None]:
 def running(engine: Engine) -> Iterator[Sampler]:
     """The engine started as by `started`, and its memory sampled."""
     with started(engine):
-        sampler = Sampler(engine.pid)
+        sampler = Sampler(engine.resident_mb)
         try:
             yield sampler
         finally:
             sampler.stop()
-
-
-def sql_of(engine: Engine, query: workload.Query) -> str:
-    """The question in the engine's dialect."""
-    if isinstance(engine, DuckDb):
-        return query.duckdb
-    return query.cdb if isinstance(engine, Cdb) else query.questdb
 
 
 def load(engine: Engine, rows: int, record: "Recorder") -> None:
@@ -123,7 +119,9 @@ def ask_all(engine: Engine, warm_up: float, repeats: int, record: "Recorder") ->
     """Ask every question for `warm_up` seconds unmeasured, then `repeats` times measured; return the answers."""
     answers = {}
     for query in workload.QUERIES:
-        sql = sql_of(engine, query)
+        sql = workload.sql(query, engine.dialect)
+        if sql is None:
+            continue
         warm = time.monotonic() + warm_up
         answers[query.name] = engine.ask(sql)
         while time.monotonic() < warm:
@@ -149,43 +147,36 @@ class Recorder:
         self.results[measure][engine].append(round(value, 4))
 
 
-def post_lines(connection: http.client.HTTPConnection, body: bytes) -> None:
-    """Send line protocol and wait for the server to accept it; raise EngineError when it does not."""
-    connection.request("POST", "/write", body, {"Content-Type": "text/plain"})
-    response = connection.getresponse()
-    text = response.read()
-    if response.status != 204:
-        raise EngineError(f"/write answered {response.status}: {text[:300]!r}")
-
-
 def stream(engine: Engine, record: Recorder) -> None:
     """Send `STREAM_ROWS` rows in batches from `STREAM_CLIENTS` connections, until all are readable.
 
-    The whole stream is sent once unmeasured, into a table then dropped: a server's first rows run uncompiled Java.
+    A stream ends early after `STREAM_SECONDS`, and its rate is that of the rows sent. It is sent once unmeasured, into
+    a table then dropped: a server's first rows run uncompiled Java.
     """
     step = workload.DAY_MICROS // STREAM_ROWS
-    batches = [
-        "\n".join(workload.line(n, workload.START_MICROS + n * step) for n in range(at, at + STREAM_BATCH)).encode()
-        for at in range(0, STREAM_ROWS, STREAM_BATCH)
-    ]
+    batches = [engine.encode(range(at, at + STREAM_BATCH), step) for at in range(0, STREAM_ROWS, STREAM_BATCH)]
 
-    def send(mine: Sequence[bytes]) -> None:
-        connection = http.client.HTTPConnection("127.0.0.1", engine.setup.port, timeout=60)
-        try:
+    def send(mine: Sequence[bytes], until: float) -> int:
+        sent = 0
+        with engine.sender() as accept:
             for body in mine:
-                post_lines(connection, body)
-        finally:
-            connection.close()
+                accept(body)
+                sent += STREAM_BATCH
+                if time.monotonic() > until:
+                    break
+        return sent
 
     for measured in (False, True):
         engine.create("live", LIVE)
         began = time.perf_counter()
         with ThreadPoolExecutor(STREAM_CLIENTS) as pool:
-            list(pool.map(send, [batches[client::STREAM_CLIENTS] for client in range(STREAM_CLIENTS)]))
-        engine.settle("live", STREAM_ROWS)
+            until = time.monotonic() + STREAM_SECONDS
+            shares = [batches[client::STREAM_CLIENTS] for client in range(STREAM_CLIENTS)]
+            rows = sum(pool.map(send, shares, [until] * STREAM_CLIENTS))
+        engine.settle("live", rows)
         if measured:
-            record.add("stream rows/s", engine.name, STREAM_ROWS / (time.perf_counter() - began))
-        engine.ask("DROP TABLE live")
+            record.add("stream rows/s", engine.name, rows / (time.perf_counter() - began))
+        engine.drop("live")
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,11 +188,11 @@ class Written:
     processor: float
 
 
-def client_writes(port: int, clients: int) -> list[Written]:
+def client_writes(target: str, clients: int) -> list[Written]:
     """Run `clients` processes of writes.py, released together; return their reports, or raise EngineError."""
     script = str(Path(__file__).with_name("writes.py"))
     commands = [
-        [sys.executable, script, str(port), str(client), str(clients), str(WRITE_SECONDS), str(WARM_WRITES)]
+        [sys.executable, script, target, str(client), str(clients), str(WRITE_SECONDS), str(WARM_WRITES)]
         for client in range(clients)
     ]
     pipe = subprocess.PIPE
@@ -229,22 +220,24 @@ def client_writes(port: int, clients: int) -> list[Written]:
 def small_writes(engine: Engine, clients: int, record: Recorder) -> None:
     """Send one row a request from `clients` connections for `WRITE_SECONDS`; record rows a second and latencies.
 
-    DuckDB has no server, so its one client is its own process, and its rate is that of its statements back to back.
+    A library has no server, so its one client is its own process, and its rate is that of its statements back to back.
     """
     engine.create("live", LIVE)
     if engine.serves:
-        reports = client_writes(engine.setup.port, clients)
+        reports = client_writes(engine.target, clients)
         times = list(itertools.chain.from_iterable(report.times for report in reports))
-        rows, rate = sum(report.rows for report in reports), len(times) / WRITE_SECONDS
+        rows = sum(report.rows for report in reports)
+        # each client writes back to back, and its last write may end after the time is up
+        rate = sum(1000 * len(report.times) / sum(report.times) for report in reports)
         # the clients share the machine with the server, so what they take, the server does not have
         busy = 100 * sum(report.processor for report in reports) / (WRITE_SECONDS * (os.cpu_count() or 1))
         record.add(f"processors the write clients take %, {clients} at once", engine.name, busy)
     else:
         for number in range(WARM_WRITES):
-            engine.ask(insert_of(number))
+            engine.ask(engine.insert_of(number))
         times, rows, end = [], WARM_WRITES, time.monotonic() + WRITE_SECONDS
         while time.monotonic() < end:
-            times.append(engine.timed(insert_of(rows))[1])
+            times.append(engine.timed(engine.insert_of(rows))[1])
             rows += 1
         rate = 1000 * len(times) / sum(times)
     engine.settle("live", rows)
@@ -252,16 +245,7 @@ def small_writes(engine: Engine, clients: int, record: Recorder) -> None:
     record.add(f"writes/s, {clients} at once", engine.name, rate)
     record.add(f"write median ms, {clients} at once", engine.name, statistics.median(times))
     record.add(f"write p99 ms, {clients} at once", engine.name, times[len(times) * 99 // 100])
-    engine.ask("DROP TABLE live")
-
-
-def insert_of(number: int) -> str:
-    """The INSERT of one row for DuckDB."""
-    return (
-        f"INSERT INTO live VALUES (make_timestamp({workload.START_MICROS + number * 1000}), "
-        f"'s{number % workload.SENSORS:04d}', 'g{number % workload.GATEWAYS:02d}', {number % 1024 / 1024}, "
-        f"{number % 512 / 1024}, {number % 4})"
-    )
+    engine.drop("live")
 
 
 def analytic_round(engine: Engine, options: argparse.Namespace, record: Recorder) -> dict[str, list[list[object]]]:
@@ -269,35 +253,28 @@ def analytic_round(engine: Engine, options: argparse.Namespace, record: Recorder
     engine.wipe()
     with running(engine) as sampler:
         load(engine, options.rows, record)
-        record.add("memory while loading MB", engine.name, sampler.peak_mb)
+        _add_memory(record, "memory while loading MB", engine, sampler.peak_mb)
     with running(engine) as sampler:
         answers = ask_all(engine, options.warm_up, options.repeats, record)
-        record.add("memory while asking MB", engine.name, sampler.peak_mb)
+        _add_memory(record, "memory while asking MB", engine, sampler.peak_mb)
         if sys.platform == "linux":
-            record.add("memory while asking, without mapped files MB", engine.name, sampler.peak_unmapped_mb)
+            _add_memory(record, "memory while asking, without mapped files MB", engine, sampler.peak_unmapped_mb)
         record.add("disk MB", engine.name, engine.disk_mb())
     for _ in range(RESTARTS):
         began = time.perf_counter()
         with started(engine):
             engine.settle("readings", workload.rows_of("readings", options.rows))
             record.add("start to first answer s", engine.name, time.perf_counter() - began)
-            record.add("memory after start MB", engine.name, resident_mb(engine.pid)[0])
+            total, _ = engine.resident_mb()
+            _add_memory(record, "memory after start MB", engine, total)
     engine.wipe()
     return answers
-
-
-def load_round(engine: Engine, rows: int, record: Recorder) -> None:
-    """The load alone, on empty data."""
-    engine.wipe()
-    with running(engine):
-        load(engine, rows, record)
-    engine.wipe()
 
 
 def durable_round(engine: Engine, record: Recorder) -> None:
     """One engine's stream and small writes, on empty data."""
     engine.wipe()
-    with running(engine):
+    with started(engine):
         if engine.serves:
             stream(engine, record)
         for clients in WRITE_CLIENTS:
@@ -306,9 +283,21 @@ def durable_round(engine: Engine, record: Recorder) -> None:
     engine.wipe()
 
 
-def in_turn(engines: Sequence[Engine], orders: Sequence[Sequence[int]], turn: int) -> list[Engine]:
-    """The engines in the order of round `turn`, counted from 0; the orders repeat when there are more rounds."""
-    return [engines[place] for place in orders[turn % len(orders)]]
+def _add_memory(record: Recorder, measure: str, engine: Engine, value: float) -> None:
+    # Docker on macOS runs in a machine of its own, where a container's memory cannot be read
+    if value > 0:
+        record.add(measure, engine.name, value)
+
+
+def in_turn(engines: Sequence[Engine], turn: int) -> list[Engine]:
+    """The engines in the order of round `turn`, counted from 0.
+
+    As many rounds as engines give each one every place once and, when they are an even number, let each follow every
+    other one once.
+    """
+    count = len(engines)
+    zigzag = [place // 2 if place % 2 == 0 else count - (place + 1) // 2 for place in range(count)]
+    return [engines[(place + turn) % count] for place in zigzag]
 
 
 def host() -> dict[str, object]:
@@ -344,9 +333,12 @@ def number(value: float) -> str:
 
 
 def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Compare cdb, QuestDB and DuckDB on one gateway's data.")
+    parser = argparse.ArgumentParser(description="Compare cdb and five other databases on one gateway's data.")
     parser.add_argument("--cdb", type=Path, required=True, help="cdb's jar with its dependencies")
     parser.add_argument("--questdb", type=Path, required=True, help="QuestDB's unpacked distribution")
+    parser.add_argument("--influxdb", type=Path, required=True, help="InfluxDB 3 Core's unpacked distribution")
+    parser.add_argument("--timescaledb", required=True, help="TimescaleDB's Docker image")
+    parser.add_argument("--engines", help="only these, by name and separated by commas (default: all)")
     parser.add_argument("--java", default="java", help="Java 25 for cdb, and for a QuestDB without its own")
     parser.add_argument("--rows", type=int, default=10_000_000, help="readings (default: 10,000,000)")
     parser.add_argument("--rounds", type=int, default=6, help="rounds, each on empty data (default: 6)")
@@ -366,8 +358,9 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the benchmark; see the module's text for the exit codes."""
     options = _arguments(argv)
-    if importlib.util.find_spec("duckdb") is None:
-        print("the DuckDB package is missing: pip install duckdb==2.0.1", file=sys.stderr)
+    missing = [wanted for package, wanted in PACKAGES.items() if importlib.util.find_spec(package) is None]
+    if missing:
+        print(f"packages are missing: pip install {' '.join(missing)}", file=sys.stderr)
         return 2
     # a stop from outside ends the servers too
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
@@ -377,36 +370,46 @@ def main(argv: Sequence[str] | None = None) -> int:
     homes.mkdir(parents=True, exist_ok=True)
     options.out.parent.mkdir(parents=True, exist_ok=True)
     setup = Setup(homes, files, options.memory_mb, os.cpu_count() or 1, options.port)
-    cdb = Cdb("cdb", setup, options.java, options.cdb.resolve())
-    questdb = QuestDb("QuestDB", setup, options.java, options.questdb.resolve())
-    synced = QuestDb("QuestDB, sync", setup, options.java, options.questdb.resolve(), sync=True)
-    duckdb = DuckDb("DuckDB", setup)
-    analytic, durable = [cdb, questdb, duckdb], [cdb, synced, questdb, duckdb]
+    engines: list[Engine] = [
+        Cdb("cdb", setup, options.java, options.cdb.resolve()),
+        QuestDb("QuestDB", setup, options.java, options.questdb.resolve()),
+        DuckDb("DuckDB", setup),
+        TimescaleDb("TimescaleDB", setup, options.timescaledb),
+        InfluxDb("InfluxDB", setup, options.influxdb.resolve()),
+        Sqlite("SQLite", setup),
+    ]
+    if options.engines:
+        wanted, known = set(options.engines.split(",")), {engine.name for engine in engines}
+        if not wanted <= known:
+            print(f"--engines knows only {', '.join(sorted(known))}", file=sys.stderr)
+            return 2
+        engines = [engine for engine in engines if engine.name in wanted]
     record = Recorder()
     try:
+        for engine in engines:
+            # what an interrupted run left would hold the port
+            engine.wipe()
         for turn in range(options.rounds):
-            order = in_turn(analytic, ORDERS, turn)
+            order = in_turn(engines, turn)
             names = ", ".join(engine.name for engine in order)
             print(f"round {turn + 1} of {options.rounds}: {names}", file=sys.stderr, flush=True)
             answers = {}
-            # the synced QuestDB answers as the other one does, so it only loads, in another place each round
-            for place, engine in enumerate([*order, None]):
-                if options.write_rounds and place == turn % 4:
-                    load_round(synced, options.rows, record)
-                if engine is not None:
-                    answers[engine.name] = analytic_round(engine, options, record)
+            for engine in order:
+                answers[engine.name] = analytic_round(engine, options, record)
             for query in workload.QUERIES:
-                check(query, {name: answer[query.name] for name, answer in answers.items()})
+                asked = {name: answer[query.name] for name, answer in answers.items() if query.name in answer}
+                if asked:
+                    check(query, asked)
         for turn in range(options.write_rounds):
-            order = in_turn(durable, WRITE_ORDERS, turn)
+            order = in_turn([engine for engine in engines if engine.synced], turn)
             names = ", ".join(engine.name for engine in order)
             print(f"write round {turn + 1} of {options.write_rounds}: {names}", file=sys.stderr, flush=True)
             for engine in order:
                 durable_round(engine, record)
-    except (EngineError, AnswersDiffer, OSError, http.client.HTTPException) as error:
+    except (EngineError, AnswersDiffer, OSError, http.client.HTTPException, subprocess.SubprocessError) as error:
         print(f"bench: {type(error).__name__}: {error}", file=sys.stderr)
         return 1
-    names = ("cdb", "QuestDB", "QuestDB, sync", "DuckDB")
+    names = [engine.name for engine in engines]
     ordered = {measure: {n: by[n] for n in names if n in by} for measure, by in record.results.items()}
     document = {"host": host(), "rows": options.rows, "rounds": options.rounds, "repeats": options.repeats,
                 "write_rounds": options.write_rounds, "warm_up_s": options.warm_up,

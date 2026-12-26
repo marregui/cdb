@@ -1,4 +1,4 @@
-"""The benchmark's data and questions: one gateway's readings, calibrations and events, asked in three SQL dialects.
+"""The benchmark's data and questions: one gateway's readings, calibrations and events, asked in six SQL dialects.
 
 Imported by bench.py; `generate` needs DuckDB's package (pip install duckdb==2.0.1). Every generated number is a
 multiple of 1/1024, so sums are exact in a double whatever order an engine adds them in, and the engines' answers can
@@ -6,9 +6,11 @@ be compared.
 """
 
 import hashlib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 
 DAYS = 30
 SENSORS = 1_000
@@ -47,30 +49,30 @@ ON_DAY = f"ts >= TIMESTAMP '{DAY}' AND ts < TIMESTAMP '{NEXT_DAY}'"
 QUERIES = (
     _shared(
         "fleet",
-        "count, average, minimum and maximum temperature of each gateway, all rows",
+        "Count, average, lowest and highest of each gateway",
         "SELECT gateway, count() n, avg(temperature) a, min(temperature) lo, max(temperature) hi "
         "FROM readings GROUP BY gateway ORDER BY gateway",
     ),
     _shared(
         "filter",
-        "count the rows of one status above a vibration, all rows",
+        "Count the rows that match two conditions",
         "SELECT count() n FROM readings WHERE status = 3 AND vibration > 9.5",
     ),
     _shared(
         "one-sensor",
-        "count and average of one sensor over 30 days",
+        "Average of one sensor over 30 days",
         f"SELECT count() n, avg(temperature) a FROM readings WHERE sensor = '{SENSOR}'",
     ),
     _shared(
         "sensor-day",
-        "one sensor's hourly average over one day",
+        "Hourly average of one sensor over one day",
         f"SELECT ts, avg(temperature) a FROM readings WHERE sensor = '{SENSOR}' AND ts IN '{DAY}' SAMPLE BY 1h",
         f"SELECT date_trunc('hour', ts) t, avg(temperature) a FROM readings WHERE sensor = '{SENSOR}' AND {ON_DAY} "
         "GROUP BY t ORDER BY t",
     ),
     _shared(
         "dashboard",
-        "5-minute average and maximum of each gateway over one day",
+        "5-minute averages of each gateway over one day",
         f"SELECT ts, gateway, avg(temperature) a, max(vibration) m FROM readings WHERE ts IN '{DAY}' SAMPLE BY 5m "
         "ORDER BY ts, gateway",
         "SELECT time_bucket(INTERVAL 5 MINUTE, ts) t, gateway, avg(temperature) a, max(vibration) m FROM readings "
@@ -78,45 +80,45 @@ QUERIES = (
     ),
     _shared(
         "month",
-        "hourly average of everything over 30 days",
+        "Hourly average of all sensors over 30 days",
         "SELECT ts, avg(temperature) a FROM readings SAMPLE BY 1h",
         "SELECT date_trunc('hour', ts) t, avg(temperature) a FROM readings GROUP BY t ORDER BY t",
     ),
     _shared(
         "sensor-days",
-        "highest vibration of each sensor on each day",
+        "Highest value of each sensor on each day",
         "SELECT timestamp_floor('d', ts) d, sensor, max(vibration) m FROM readings GROUP BY d, sensor "
         "ORDER BY d, sensor",
         "SELECT date_trunc('day', ts) d, sensor, max(vibration) m FROM readings GROUP BY d, sensor ORDER BY d, sensor",
     ),
     _shared(
         "alarms",
-        "the 10 sensors with the most readings above a limit",
+        "The 10 sensors most often above a limit",
         "SELECT sensor, count() n FROM readings WHERE temperature > 99 GROUP BY sensor "
         "ORDER BY n DESC, sensor LIMIT 10",
     ),
     _shared(
         "newest",
-        "the newest reading of every sensor",
+        "The newest reading of every sensor",
         "SELECT sensor, ts, temperature FROM readings LATEST ON ts PARTITION BY sensor ORDER BY sensor",
         "SELECT sensor, max(ts) t, arg_max(temperature, ts) v FROM readings GROUP BY sensor ORDER BY sensor",
     ),
     _shared(
         "percentile",
-        "approximate 99th percentile of each gateway",
+        "The 99th percentile of each gateway",
         "SELECT gateway, approx_percentile(temperature, 0.99, 2) p FROM readings GROUP BY gateway ORDER BY gateway",
         "SELECT gateway, approx_quantile(temperature, 0.99) p FROM readings GROUP BY gateway ORDER BY gateway",
         tolerance=1e-2,
     ),
     _shared(
         "active",
-        "sensors seen on each day",
+        "How many sensors reported on each day",
         "SELECT ts, count_distinct(sensor) n FROM readings SAMPLE BY 1d",
         "SELECT date_trunc('day', ts) t, count(DISTINCT sensor) n FROM readings GROUP BY t ORDER BY t",
     ),
     Query(
         "calibrated",
-        "average of each gateway, each reading corrected by the calibration in force at its time",
+        "Readings corrected by the calibration then in force",
         "SELECT r.gateway, avg(r.temperature + c.offs) a FROM readings r ASOF JOIN calibrations c ON (sensor) "
         "GROUP BY r.gateway ORDER BY r.gateway",
         # QuestDB's fastest of its join hints here: 0.05 s on a million rows, 3.6 s without one
@@ -127,7 +129,7 @@ QUERIES = (
     ),
     _shared(
         "steps",
-        "sum of the jumps between one reading and the next of each sensor, one day",
+        "Total change from one reading to the next, one day",
         "SELECT sum(abs(temperature - p)) s FROM (SELECT temperature, lag(temperature) OVER (PARTITION BY sensor "
         f"ORDER BY ts) p FROM readings WHERE ts IN '{DAY}')",
         "SELECT sum(abs(temperature - p)) s FROM (SELECT temperature, lag(temperature) OVER (PARTITION BY sensor "
@@ -135,12 +137,12 @@ QUERIES = (
     ),
     _shared(
         "top",
-        "the 100 hottest readings",
+        "The 100 hottest readings",
         "SELECT ts, sensor, temperature FROM readings ORDER BY temperature DESC, ts, sensor LIMIT 100",
     ),
     Query(
         "json-group",
-        "events and summed level of each kind, read from the JSON document",
+        "Count and sum by a field inside JSON",
         "SELECT doc ->> 'kind' k, count() n, sum(CAST(doc ->> 'level' AS LONG)) s FROM events GROUP BY k ORDER BY k",
         "SELECT json_extract(doc, '.kind') k, count() n, sum(json_extract(doc, '.level')::long) s FROM events "
         "GROUP BY k ORDER BY k",
@@ -150,7 +152,7 @@ QUERIES = (
     ),
     Query(
         "json-filter",
-        "count the events with one nested code",
+        "Count events by a nested field inside JSON",
         "SELECT count() n FROM events WHERE CAST(doc -> 'detail' ->> 'code' AS LONG) = 42",
         "SELECT count() n FROM events WHERE json_extract(doc, '.detail.code')::long = 42",
         "SELECT count(*) n FROM events WHERE (doc ->> '$.detail.code')::BIGINT = 42",
@@ -158,8 +160,109 @@ QUERIES = (
 )
 
 
+# The questions in the SQL of the other databases; None where the database has no way to ask. None of the three has a
+# join on time, so a calibration is given its end, the start of the next one, and joined on the range between.
+_RANGES = (
+    "SELECT r.gateway, avg(r.temperature + c.offs) a FROM (SELECT sensor, {ts}, offs, "
+    "lead({ts}, 1, {end}) OVER (PARTITION BY sensor ORDER BY {ts}) AS until FROM calibrations) c "
+    "JOIN readings r ON r.sensor = c.sensor AND r.{ts} >= c.{ts} AND r.{ts} < c.until "
+    "GROUP BY r.gateway ORDER BY r.gateway"
+)
+_STEPS = (
+    "SELECT sum(abs(temperature - p)) s FROM (SELECT temperature, lag(temperature) OVER (PARTITION BY sensor "
+    "ORDER BY {ts}) p FROM readings WHERE {on_day}) x"
+)
+_ALIKE = MappingProxyType({
+    "fleet": "SELECT gateway, count(*) n, avg(temperature) a, min(temperature) lo, max(temperature) hi FROM readings "
+    "GROUP BY gateway ORDER BY gateway",
+    "filter": "SELECT count(*) n FROM readings WHERE status = 3 AND vibration > 9.5",
+    "one-sensor": f"SELECT count(*) n, avg(temperature) a FROM readings WHERE sensor = '{SENSOR}'",
+    "alarms": "SELECT sensor, count(*) n FROM readings WHERE temperature > 99 GROUP BY sensor "
+    "ORDER BY n DESC, sensor LIMIT 10",
+})  # fmt: skip
+_MICROS_OF_DAY = START_MICROS + 9 * DAY_MICROS
+_MICROS_ON_DAY = f"ts >= {_MICROS_OF_DAY} AND ts < {_MICROS_OF_DAY + DAY_MICROS}"
+_TIME_ON_DAY = f"time >= TIMESTAMP '{DAY}T00:00:00Z' AND time < TIMESTAMP '{NEXT_DAY}T00:00:00Z'"
+
+OTHERS: Mapping[str, Mapping[str, str | None]] = MappingProxyType({
+    "timescaledb": {
+        **_ALIKE,
+        "sensor-day": f"SELECT time_bucket('1 hour', ts) t, avg(temperature) a FROM readings WHERE sensor = '{SENSOR}' "
+        f"AND {ON_DAY} GROUP BY t ORDER BY t",
+        "dashboard": "SELECT time_bucket('5 minutes', ts) t, gateway, avg(temperature) a, max(vibration) m "
+        f"FROM readings WHERE {ON_DAY} GROUP BY t, gateway ORDER BY t, gateway",
+        "month": "SELECT time_bucket('1 hour', ts) t, avg(temperature) a FROM readings GROUP BY t ORDER BY t",
+        "sensor-days": "SELECT time_bucket('1 day', ts) d, sensor, max(vibration) m FROM readings GROUP BY d, sensor "
+        "ORDER BY d, sensor",
+        "newest": "SELECT DISTINCT ON (sensor) sensor, ts, temperature FROM readings ORDER BY sensor, ts DESC",
+        "percentile": "SELECT gateway, approx_percentile(0.99, tdigest(200, temperature)) p FROM readings "
+        "GROUP BY gateway ORDER BY gateway",
+        "active": "SELECT time_bucket('1 day', ts) t, count(DISTINCT sensor) n FROM readings GROUP BY t ORDER BY t",
+        "calibrated": _RANGES.format(ts="ts", end="'infinity'::timestamptz"),
+        "steps": _STEPS.format(ts="ts", on_day=ON_DAY),
+        "top": "SELECT ts, sensor, temperature FROM readings ORDER BY temperature DESC, ts, sensor LIMIT 100",
+        "json-group": "SELECT doc ->> 'kind' k, count(*) n, sum((doc ->> 'level')::bigint)::bigint s FROM events "
+        "GROUP BY k ORDER BY k",
+        "json-filter": "SELECT count(*) n FROM events WHERE (doc -> 'detail' ->> 'code')::bigint = 42",
+    },
+    "influxdb": {
+        **_ALIKE,
+        "sensor-day": "SELECT date_bin(INTERVAL '1 hour', time) t, avg(temperature) a FROM readings "
+        f"WHERE sensor = '{SENSOR}' AND {_TIME_ON_DAY} GROUP BY t ORDER BY t",
+        "dashboard": "SELECT date_bin(INTERVAL '5 minutes', time) t, gateway, avg(temperature) a, max(vibration) m "
+        f"FROM readings WHERE {_TIME_ON_DAY} GROUP BY t, gateway ORDER BY t, gateway",
+        "month": "SELECT date_bin(INTERVAL '1 hour', time) t, avg(temperature) a FROM readings GROUP BY t ORDER BY t",
+        "sensor-days": "SELECT date_bin(INTERVAL '1 day', time) d, sensor, max(vibration) m FROM readings "
+        "GROUP BY d, sensor ORDER BY d, sensor",
+        "newest": "SELECT sensor, max(time) t, selector_last(temperature, time)['value'] v FROM readings "
+        "GROUP BY sensor ORDER BY sensor",
+        "percentile": "SELECT gateway, approx_percentile_cont(temperature, 0.99) p FROM readings "
+        "GROUP BY gateway ORDER BY gateway",
+        "active": "SELECT date_bin(INTERVAL '1 day', time) t, count(DISTINCT sensor) n FROM readings "
+        "GROUP BY t ORDER BY t",
+        "calibrated": _RANGES.format(ts="time", end="TIMESTAMP '2100-01-01T00:00:00Z'"),
+        "steps": _STEPS.format(ts="time", on_day=_TIME_ON_DAY),
+        "top": "SELECT time, sensor, temperature FROM readings ORDER BY temperature DESC, time, sensor LIMIT 100",
+        # InfluxDB 3 Core has no functions that read JSON
+        "json-group": None,
+        "json-filter": None,
+    },
+    "sqlite": {
+        **_ALIKE,
+        # SQLite has no type for time: microseconds since 1970, as a whole number
+        "sensor-day": "SELECT ts / 3600000000 * 3600000000 t, avg(temperature) a FROM readings "
+        f"WHERE sensor = '{SENSOR}' AND {_MICROS_ON_DAY} GROUP BY t ORDER BY t",
+        "dashboard": "SELECT ts / 300000000 * 300000000 t, gateway, avg(temperature) a, max(vibration) m "
+        f"FROM readings WHERE {_MICROS_ON_DAY} GROUP BY t, gateway ORDER BY t, gateway",
+        "month": "SELECT ts / 3600000000 * 3600000000 t, avg(temperature) a FROM readings GROUP BY t ORDER BY t",
+        "sensor-days": f"SELECT ts / {DAY_MICROS} * {DAY_MICROS} d, sensor, max(vibration) m FROM readings "
+        "GROUP BY d, sensor ORDER BY d, sensor",
+        # beside max(ts), SQLite takes the other columns from the row that holds the maximum
+        "newest": "SELECT sensor, max(ts) t, temperature FROM readings GROUP BY sensor ORDER BY sensor",
+        "percentile": "SELECT gateway, percentile(temperature, 99) p FROM readings GROUP BY gateway ORDER BY gateway",
+        "active": f"SELECT ts / {DAY_MICROS} * {DAY_MICROS} t, count(DISTINCT sensor) n FROM readings "
+        "GROUP BY t ORDER BY t",
+        "calibrated": _RANGES.format(ts="ts", end=2**62),
+        "steps": _STEPS.format(ts="ts", on_day=_MICROS_ON_DAY),
+        "top": "SELECT ts, sensor, temperature FROM readings ORDER BY temperature DESC, ts, sensor LIMIT 100",
+        "json-group": "SELECT doc ->> '$.kind' k, count(*) n, sum(doc ->> '$.level') s FROM events "
+        "GROUP BY k ORDER BY k",
+        "json-filter": "SELECT count(*) n FROM events WHERE doc ->> '$.detail.code' = 42",
+    },
+})  # fmt: skip
+
+
+def sql(query: Query, dialect: str) -> str | None:
+    """The question in one database's SQL, or None where it has no way to ask it."""
+    own = {"cdb": query.cdb, "questdb": query.questdb, "duckdb": query.duckdb}
+    return own[dialect] if dialect in own else OTHERS[dialect][query.name]
+
+
 def generate(folder: Path, rows: int) -> None:
-    """Write the three tables as Parquet, one file for each table and day, unless this code wrote them already."""
+    """Write the three tables, one file for each table and day, unless this code wrote them already.
+
+    Each file comes as Parquet, as CSV for the databases that read no Parquet, and as line protocol for InfluxDB.
+    """
     done = folder / "done"
     version = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     if done.exists() and done.read_text(encoding="utf-8") == version:
@@ -206,9 +309,25 @@ def generate(folder: Path, rows: int) -> None:
     done.write_text(version, encoding="utf-8")
 
 
+# each table's rows in line protocol; a quote inside a text value needs a backslash
+_NANOS = "|| ' ' || (epoch_us(ts) * 1000)::VARCHAR"
+LINES = MappingProxyType({
+    "readings": "'readings,sensor=' || sensor || ',gateway=' || gateway || ' temperature=' || temperature::VARCHAR || "
+    f"',vibration=' || vibration::VARCHAR || ',status=' || status::VARCHAR || 'i' {_NANOS}",
+    "calibrations": f"'calibrations,sensor=' || sensor || ' offs=' || offs::VARCHAR {_NANOS}",
+    "events": f"""'events,sensor=' || sensor || ' doc="' || replace(doc, '"', '\\"') || '"' {_NANOS}""",
+})  # fmt: skip
+
+
 def _writer(execute: Callable[[str], object], folder: Path) -> Callable[[str, int, str], None]:
     def write(table: str, day: int, sql: str) -> None:
-        execute(f"COPY ({sql}) TO '{folder / file_name(table, day)}' (FORMAT parquet)")
+        parquet = folder / file_name(table, day)
+        execute(f"COPY ({sql}) TO '{parquet}' (FORMAT parquet)")
+        execute(f"COPY (SELECT * REPLACE (strftime(ts, '%Y-%m-%dT%H:%M:%S.%fZ') AS ts) FROM '{parquet}') "
+                f"TO '{parquet.with_suffix('.csv')}' (FORMAT csv, HEADER false)")  # fmt: skip
+        # a quote and an escape no line holds, so that each line is written as it is
+        execute(f"COPY (SELECT {LINES[table]} FROM '{parquet}') TO '{parquet.with_suffix('.lp')}' "
+                "(FORMAT csv, HEADER false, DELIMITER '\x01', QUOTE '', ESCAPE '')")  # fmt: skip
 
     return write
 
@@ -225,10 +344,22 @@ def rows_of(table: str, rows: int) -> int:
     return (rows if table == "readings" else max(rows // 10, DAYS)) // DAYS * DAYS
 
 
+def reading(number: int) -> tuple[str, str, float, float, int]:
+    """The sensor, gateway, temperature, vibration and status of a written row."""
+    temperature = number * 2_654_435_761 % 102_400 / 1024
+    return f"s{number % SENSORS:04d}", f"g{number % GATEWAYS:02d}", temperature, temperature / 10, number % 4
+
+
+def csv_line(number: int, micros: int) -> str:
+    """One reading as CSV, its time in UTC."""
+    at = datetime.fromtimestamp(micros // 1_000_000, UTC).strftime("%Y-%m-%dT%H:%M:%S")
+    return f"{at}.{micros % 1_000_000:06d}Z,{','.join(map(str, reading(number)))}"
+
+
 def line(number: int, micros: int) -> str:
     """One reading in line protocol."""
-    temperature = number * 2_654_435_761 % 102_400 / 1024
+    sensor, gateway, temperature, vibration, status = reading(number)
     return (
-        f"live,sensor=s{number % SENSORS:04d},gateway=g{number % GATEWAYS:02d} "
-        f"temperature={temperature},vibration={temperature / 10},status={number % 4}i {micros * 1000}"
+        f"live,sensor={sensor},gateway={gateway} "
+        f"temperature={temperature},vibration={vibration},status={status}i {micros * 1000}"
     )

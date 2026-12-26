@@ -61,21 +61,78 @@ class TablesTest(unittest.TestCase):
 
 
 class OrdersTest(unittest.TestCase):
-    """bench.ORDERS, bench.WRITE_ORDERS and bench.in_turn."""
+    """bench.in_turn."""
 
-    def test_gives_every_engine_every_place_and_every_neighbour_equally_often(self) -> None:
-        for name, orders, times in (("questions", bench.ORDERS, 2), ("writes", bench.WRITE_ORDERS, 1)):
-            count = len(orders[0])
-            places = [(place, engine) for order in orders for place, engine in enumerate(order)]
-            follows = [pair for order in orders for pair in pairwise(order)]
-            with self.subTest(name):
-                self.assertEqual({places.count(p) for p in places}, {times})
-                self.assertEqual(len(set(places)), count * count)
-                self.assertEqual({follows.count(p) for p in follows}, {times})
-                self.assertEqual(len(set(follows)), count * (count - 1))
+    def test_gives_every_engine_every_place_and_every_neighbour_once(self) -> None:
+        for engines_ in ("ab", "abcd", "abcdef"):
+            count = len(engines_)
+            orders = [bench.in_turn(engines_, turn) for turn in range(count)]
+            with self.subTest(engines_):
+                self.assertEqual(len({(place, e) for order in orders for place, e in enumerate(order)}), count * count)
+                self.assertEqual(len({pair for order in orders for pair in pairwise(order)}), count * (count - 1))
 
-    def test_starts_the_orders_again_after_the_last(self) -> None:
-        self.assertEqual(bench.in_turn("abcd", bench.WRITE_ORDERS, 5), list("bcad"))
+    def test_holds_every_engine_when_they_are_an_odd_number(self) -> None:
+        self.assertEqual([sorted(bench.in_turn("abc", turn)) for turn in range(4)], [list("abc")] * 4)
+
+
+class _Accepts:
+    # an engine that takes every batch at once, or waits before each
+    name = "accepts"
+
+    def __init__(self, wait: float) -> None:
+        self.wait, self.batches, self.settled = wait, [], 0
+
+    def create(self, table: str, columns: str) -> None:
+        self.batches.clear()
+
+    def encode(self, numbers: range, step: int) -> bytes:
+        return str(numbers.start).encode()
+
+    @contextlib.contextmanager
+    def sender(self):
+        def send(body: bytes) -> None:
+            time.sleep(self.wait)
+            self.batches.append(body)
+
+        yield send
+
+    def settle(self, table: str, rows: int) -> None:
+        self.settled = rows
+
+    def drop(self, table: str) -> None:
+        return
+
+
+class StreamTest(unittest.TestCase):
+    """bench.stream."""
+
+    def test_sends_every_batch_once(self) -> None:
+        engine, record = _Accepts(0), bench.Recorder()
+        bench.stream(engine, record)
+        self.assertEqual(sorted(map(int, engine.batches)), list(range(0, bench.STREAM_ROWS, bench.STREAM_BATCH)))
+        self.assertEqual(engine.settled, bench.STREAM_ROWS)
+        self.assertEqual(len(record.results["stream rows/s"]["accepts"]), 1)
+
+    def test_ends_a_slow_stream_early_and_counts_what_it_sent(self) -> None:
+        engine = _Accepts(0.05)
+        with mock.patch.object(bench, "STREAM_SECONDS", 0.2):
+            bench.stream(engine, bench.Recorder())
+        self.assertEqual(engine.settled, len(engine.batches) * bench.STREAM_BATCH)
+        self.assertLess(engine.settled, bench.STREAM_ROWS)
+
+
+class ArgumentsTest(unittest.TestCase):
+    """bench.main's --engines."""
+
+    def test_refuses_an_engine_it_does_not_know(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            mock.patch.object(bench.importlib.util, "find_spec", return_value=True),
+            mock.patch.object(workload, "generate"),
+            mock.patch("sys.stderr"),
+        ):
+            needed = ["--cdb", "a", "--questdb", "b", "--influxdb", "c", "--timescaledb", "d", "--work", folder]
+            self.assertEqual(bench.main([*needed, "--engines", "cdb,Timescale"]), 2)
 
 
 class _OneAnswer(BaseHTTPRequestHandler):
@@ -199,12 +256,24 @@ class DiskTest(unittest.TestCase):
 class WorkloadTest(unittest.TestCase):
     """workload's questions, row counts and line protocol."""
 
-    def test_every_question_has_its_own_name_and_three_dialects(self) -> None:
+    def test_every_question_has_its_own_name_and_every_dialect(self) -> None:
         self.assertEqual(len({query.name for query in workload.QUERIES}), len(workload.QUERIES))
         for query in workload.QUERIES:
             with self.subTest(query.name):
                 self.assertNotIn("count()", query.duckdb)
                 self.assertNotIn("SAMPLE BY", query.duckdb)
+        names = {query.name for query in workload.QUERIES}
+        self.assertEqual({dialect: set(own) for dialect, own in workload.OTHERS.items()},
+                         {"timescaledb": names, "influxdb": names, "sqlite": names})  # fmt: skip
+
+    def test_knows_which_questions_a_database_cannot_be_asked(self) -> None:
+        missing = [
+            (dialect, query.name)
+            for dialect in ("cdb", "questdb", "duckdb", *workload.OTHERS)
+            for query in workload.QUERIES
+            if workload.sql(query, dialect) is None
+        ]
+        self.assertEqual(missing, [("influxdb", "json-group"), ("influxdb", "json-filter")])
 
     def test_counts_the_rows_of_whole_days(self) -> None:
         self.assertEqual(workload.rows_of("readings", 1_000_000), 999_990)
@@ -215,6 +284,11 @@ class WorkloadTest(unittest.TestCase):
         self.assertEqual(
             workload.line(1024, 5),
             "live,sensor=s0024,gateway=g04 temperature=61.0,vibration=6.1,status=0i 5000",
+        )
+
+    def test_writes_a_reading_as_csv(self) -> None:
+        self.assertEqual(
+            workload.csv_line(1024, workload.START_MICROS + 5), "2026-01-01T00:00:00.000005Z,s0024,g04,61.0,6.1,0"
         )
 
 
