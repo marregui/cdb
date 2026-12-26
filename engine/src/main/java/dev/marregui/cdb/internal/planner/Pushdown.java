@@ -111,7 +111,7 @@ final class Pushdown {
         final List<Bound> above = new ArrayList<>();
         for (final Bound t : terms) {
             final int[] span = {Integer.MAX_VALUE, -1};
-            columns(t, span);
+            Bound.columns(t, span);
             if (span[1] < 0) {
                 above.add(t);
             } else if (span[1] < width) {
@@ -145,7 +145,7 @@ final class Pushdown {
         final List<Bound> above = new ArrayList<>();
         for (final Bound t : terms) {
             final int[] span = {Integer.MAX_VALUE, -1};
-            columns(t, span);
+            Bound.columns(t, span);
             (span[1] >= 0 && span[1] < width && safe(t, true) ? below : above).add(t);
         }
         if (below.isEmpty()) {
@@ -169,7 +169,7 @@ final class Pushdown {
         final List<Bound> above = new ArrayList<>();
         for (final Bound t : terms) {
             final int[] span = {Integer.MAX_VALUE, -1};
-            columns(t, span);
+            Bound.columns(t, span);
             (span[1] >= 0 && span[1] < width && safe(t, true) ? below : above).add(t);
         }
         if (below.isEmpty()) {
@@ -289,36 +289,6 @@ final class Pushdown {
             }
         }
         return false;
-    }
-
-    /** The smallest and the largest column index {@code b} reads, into {@code span}; unchanged when it reads none. */
-    static void columns(final Bound b, final int[] span) {
-        switch (b) {
-            case Bound.Column(final int index, final CdbType _) -> {
-                span[0] = Math.min(span[0], index);
-                span[1] = Math.max(span[1], index);
-            }
-            case Bound.Constant _ -> {
-            }
-            case Bound.Call(final String _, final List<Bound> args, final CdbType _) -> {
-                for (final Bound a : args) {
-                    columns(a, span);
-                }
-            }
-            case Bound.Agg(final String _, final List<Bound> args, final boolean _, final CdbType _) -> {
-                for (final Bound a : args) {
-                    columns(a, span);
-                }
-            }
-            case Bound.WindowCall w -> {
-                for (final Bound a : w.args()) {
-                    columns(a, span);
-                }
-                for (final Bound a : w.partitionBy()) {
-                    columns(a, span);
-                }
-            }
-        }
     }
 
     /** {@code b} over the right side of a join whose left has {@code width} columns. */

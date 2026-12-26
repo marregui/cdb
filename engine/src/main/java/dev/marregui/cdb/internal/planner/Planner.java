@@ -468,7 +468,7 @@ public final class Planner {
     /** -1 when {@code value} reads columns of a join's left side only, 1 when of its right side only, else 0. */
     private static int side(final Bound value, final int leftWidth) {
         final int[] span = {Integer.MAX_VALUE, -1};
-        Pushdown.columns(value, span);
+        Bound.columns(value, span);
         if (span[1] < 0) {
             return 0;
         }

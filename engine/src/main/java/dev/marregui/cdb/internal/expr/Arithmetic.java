@@ -207,7 +207,7 @@ final class Arithmetic {
     /** QuestDB's {@code Numbers.roundHalfUp}: NaN for a NULL value or scale, or a scale outside (-18, 16). */
     static double roundHalfUp(final double value, final long scale) {
         if (Double.isNaN(value) || Double.isInfinite(value) || scale == Vector.NULL_LONG
-                || !(scale + 2 < MAX_POWER && scale > -MAX_POWER)) {
+                || !(scale < MAX_POWER - 2 && scale > -MAX_POWER)) {
             return Double.NaN;
         }
         final double magnitude = Math.abs(value);

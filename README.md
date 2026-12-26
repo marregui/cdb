@@ -64,12 +64,12 @@ SELECT * FROM readings LATEST ON ts PARTITION BY sensor;
 
 ## See it live
 
-[![A wind farm dashboard in Grafana on cdb: a day of output and wind, 24 turbines with one tripped in red, a temperature map of every gearbox, and the power curves of two firmware versions](docs/images/wind-farm.png)](examples/analytics/README.md)
+[![A wind farm dashboard in Grafana on cdb: a day of output and wind, 24 turbines with one tripped in red, a temperature map of every gearbox, the power curves of two firmware versions, the gearboxes that fail next, and a forecast of the next half hour](docs/images/wind-farm.png)](examples/analytics/README.md)
 
 Twenty-four simulated turbines write to cdb every second, on top of a day of history: over a million readings in
 about 55 MB. Grafana asks for all of it in SQL, over the PostgreSQL wire. One panel finds what a firmware upgrade
-gained, with an `ASOF JOIN` of every reading and the version its turbine ran at that moment. With Docker, from a clone
-of this repository:
+gained, with an `ASOF JOIN` of every reading and the version its turbine ran at that moment. Another names the gearbox
+that fails next, about 50 minutes before its turbine trips. With Docker, from a clone of this repository:
 
 ```sh
 cd examples/analytics

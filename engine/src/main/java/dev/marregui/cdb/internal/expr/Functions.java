@@ -86,7 +86,8 @@ public final class Functions {
      * function whose evaluation has no failing path (arithmetic gives NULL or NaN for a zero divisor; on overflow,
      * LONG and TIMESTAMP arithmetic wraps and TIMESTAMP_NS {@code +}, {@code -} and {@code dateadd} give NULL, ADR
      * 0020; a conversion gives NULL for a value it cannot read), a LIKE or ILIKE whose pattern is a row's or a constant
-     * that compiles, a {@code dateadd} of a constant unit it takes. Arithmetic over arrays fails on two of different
+     * that compiles, a {@code dateadd} of a constant unit it takes, a cast, {@code case} or {@code coalesce} whose
+     * values convert to its type. Arithmetic over arrays fails on two of different
      * lengths. A call typed JSON is not, as text that is no JSON fails there; nor is a comparison, a {@code between} or
      * an {@code in}, whose operands meet through a conversion that can fail unless they are of one kind, which the
      * caller decides from their types.
@@ -103,9 +104,10 @@ public final class Functions {
                     && value instanceof final String unit && TimeFns.isUnit(unit, TimeFns.DATEADD_UNITS);
             // two arrays of different lengths
             case "+", "-", "*", "/" -> !call.type().isArray();
-            // an instant out of range, and bytes whose digits no text can hold
-            case "cast" -> !(call.type() == CdbType.TIMESTAMP_NS && args.getFirst().type() == CdbType.TIMESTAMP)
-                    && args.getFirst().type() != CdbType.BINARY;
+            // bytes joined past the longest array
+            case "||", "concat" -> call.type() != CdbType.BINARY;
+            // a case's conditions are BOOLEAN, which converts
+            case "cast", "case", "coalesce" -> converts(args, call.type());
             default -> {
                 final ScalarFunctions.Definition definition = ScalarFunctions.get(call.function());
                 yield definition == null ? CANNOT_FAIL.contains(call.function()) : definition.cannotFail();
@@ -170,6 +172,21 @@ public final class Functions {
     private static boolean constants(final List<Bound> args) {
         for (int i = 1; i < args.size(); i++) {
             if (!(args.get(i) instanceof Bound.Constant)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * True when every value of {@code args} converts to {@code type}: not a TIMESTAMP to TIMESTAMP_NS, which can be out
+     * of range, nor bytes to another type, as no text may hold their digits.
+     */
+    private static boolean converts(final List<Bound> args, final CdbType type) {
+        for (final Bound arg : args) {
+            final CdbType from = arg.type();
+            if (from != type && (from == CdbType.BINARY
+                    || from == CdbType.TIMESTAMP && type == CdbType.TIMESTAMP_NS)) {
                 return false;
             }
         }

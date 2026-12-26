@@ -18,6 +18,36 @@ public sealed interface Bound {
 
     CdbType type();
 
+    /** The smallest and the largest column index {@code b} reads, into {@code span}; unchanged when it reads none. */
+    static void columns(final Bound b, final int[] span) {
+        switch (b) {
+            case Column(final int index, final CdbType _) -> {
+                span[0] = Math.min(span[0], index);
+                span[1] = Math.max(span[1], index);
+            }
+            case Constant _ -> {
+            }
+            case Call(final String _, final List<Bound> args, final CdbType _) -> {
+                for (final Bound a : args) {
+                    columns(a, span);
+                }
+            }
+            case Agg(final String _, final List<Bound> args, final boolean _, final CdbType _) -> {
+                for (final Bound a : args) {
+                    columns(a, span);
+                }
+            }
+            case WindowCall w -> {
+                for (final Bound a : w.args()) {
+                    columns(a, span);
+                }
+                for (final Bound a : w.partitionBy()) {
+                    columns(a, span);
+                }
+            }
+        }
+    }
+
     /** Column {@code index} of the operator's input. */
     record Column(int index, CdbType type) implements Bound {
     }

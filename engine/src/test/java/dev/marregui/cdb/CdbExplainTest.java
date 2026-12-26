@@ -88,8 +88,25 @@ class CdbExplainTest {
     void aJoinBuildsItsRightSide() {
         try (Cdb cdb = open()) {
             assertThat(cdb.explain("SELECT t.v, u.w FROM t JOIN u ON t.s = u.s").lines()).element(1).isEqualTo(
-                    "  Join inner on =($1, $6) -- parallel over frames, build side right: read whole first, the left"
-                            + " streams");
+                    "  Join inner on =($1, $6) -- parallel over frames, by hash, build side right: read whole first,"
+                            + " the left streams");
+        }
+    }
+
+    /// A join says how it finds its pairs: by hash for one `=` between an expression of each side, by testing every
+    /// pair for any other condition, and nothing for a cross join, which has none.
+    @Test
+    void aJoinSaysHowItFindsItsPairs() {
+        try (Cdb cdb = open()) {
+            for (final String on : List.of("t.v = u.w", "t.v + 1 = u.w", "round(t.d, 0) = round(u.w * 0.5, 0)",
+                    "dateadd('m', 5, u.ts) = t.ts", "lower(t.x) = u.s")) {
+                assertThat(join(cdb, "JOIN u ON " + on)).as(on).contains(", by hash, build side right");
+            }
+            for (final String on : List.of("t.v < u.w", "t.v = 1", "t.v + u.w = 3", "t.v = u.w AND t.s = u.s",
+                    "t.v = t.d", "t.v = t.v + u.w", "t.d = u.w", "substring(t.x, 1, t.v) = u.s")) {
+                assertThat(join(cdb, "JOIN u ON " + on)).as(on).contains(", every pair tested, build side right");
+            }
+            assertThat(join(cdb, "CROSS JOIN u")).contains("frames, build side right");
         }
     }
 
@@ -105,5 +122,29 @@ class CdbExplainTest {
             assertThat(result.getLong(0, 0)).isEqualTo(1);
             assertThat(cdb.run("SELECT count() FROM u").getLong(0, 0)).isZero();
         }
+    }
+
+    /// A key that can fail is tested pair by pair, so a join with an empty side never computes it: an instant no
+    /// TIMESTAMP_NS can hold, which a `case` or a `coalesce` would convert, ends no query that has nothing to pair.
+    @Test
+    void aKeyThatCanFailIsNotComputedForAnEmptySide() {
+        try (Cdb cdb = open()) {
+            cdb.run("CREATE TABLE far (k LONG, t TIMESTAMP, n TIMESTAMP_NS)");
+            cdb.run("CREATE TABLE none (k LONG, t TIMESTAMP, n TIMESTAMP_NS)");
+            cdb.run("INSERT INTO far VALUES (1, '3000-01-01T00:00:00.000000Z', NULL)");
+            for (final String key : List.of("coalesce(a.n, a.t)", "CASE WHEN a.k > 0 THEN a.t ELSE a.n END")) {
+                assertThat(count(cdb, "far a LEFT JOIN none b ON " + key + " = b.n")).as(key).isEqualTo(1);
+                assertThat(count(cdb, "none b JOIN far a ON b.n = " + key)).as(key).isZero();
+                assertThat(count(cdb, "none b LEFT JOIN far a ON b.n = " + key)).as(key).isZero();
+            }
+        }
+    }
+
+    private static long count(final Cdb cdb, final String from) {
+        return cdb.run("SELECT count() FROM " + from).getLong(0, 0);
+    }
+
+    private static String join(final Cdb cdb, final String join) {
+        return cdb.explain("SELECT t.v, u.w FROM t " + join).lines().toList().get(1);
     }
 }

@@ -62,6 +62,15 @@ expect(answers.get('Every turbine, now').rows === 24, 'not every turbine has a n
 expect(answers.get('Turbines running').first >= 22, 'more than two turbines stand still');
 const gain = answers.get('Gain from firmware 2.0').first;
 expect(gain > 6 && gain < 8, 'firmware 2.0 gains ' + gain + ' %, the farm is made with 7 %');
+const column = (title, name) => answers.get(title).columns.find(column => column.name === name).values;
+expect(column('Which gearbox fails next?', 'limit in').every(minutes => minutes > -5 && minutes < 120), 'a gearbox reaches its limit at a wrong time');
+const likeness = column('How far ahead does T01 see?', 'likeness');
+const ahead = column('How far ahead does T01 see?', 'later')[likeness.indexOf(Math.max(...likeness))];
+expect(ahead === 34 || ahead === 35, 'the weather takes ' + ahead + ' minutes, the farm is made with 34.5');
+const forecast = column('T24, the next half hour', 'forecast');
+const measured = column('T24, the next half hour', 'measured');
+expect(forecast.length - measured.filter(mw => mw !== null).length > 25, 'the forecast does not reach half an hour ahead');
+expect(answers.get('Energy lost, last 24 hours').columns.every(lost => lost.values[0] > 1), 'no energy was lost');
 const codes = answers.get('What the turbines say').columns.find(column => column.name === 'code').values;
 expect(['GEARBOX_HOT', 'TRIPPED', 'RESTARTED', 'FIRMWARE'].every(code => codes.includes(code)), 'an event is missing: ' + codes);
 

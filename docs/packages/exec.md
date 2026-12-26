@@ -205,7 +205,10 @@ column the sort does not need. It scans only the columns of the keys and the fil
 `JoinCursor` reads its right input whole at the first `next`. Then it streams the left one. Rows come out in the order
 of the left input, and for one left row in the order of the right.
 
-- **By hash**, when the condition is one `=` between a column of each side that are stored alike. Equal keys hang
+- **By hash**, when the condition is one `=` between an expression of the left and one of the right that are stored
+  alike. A key that is a column is read where it is; a computed one is evaluated once per row, and only when nothing in
+  it can fail (`Functions.neverFails`), as a hash join computes keys that a loop would never reach. The right's computed keys
+  stay in memory beside its rows: for a long text that is a second copy, which the loop does not need. Equal keys hang
   together in a chain. `build` fills the chains from the last row back, so a chain reads in input order.
 - **By loop** otherwise. The condition is evaluated for each left row over each page of the right side.
 

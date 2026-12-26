@@ -1,6 +1,6 @@
 # A live wind farm on cdb
 
-![The wind farm dashboard in Grafana: output and wind over a day, 24 turbine tiles with one tripped in red, a temperature map of every gearbox, and power curves of two firmware versions](../../docs/images/wind-farm.png)
+![The wind farm dashboard in Grafana: output and wind over a day, 24 turbine tiles with one tripped in red, a temperature map of every gearbox, power curves of two firmware versions, the gearboxes that fail next, and a forecast of the next half hour](../../docs/images/wind-farm.png)
 
 Twenty-four simulated turbines write to cdb once a second. One command starts the farm with a day of history, a little
 over a million readings, and puts a Grafana dashboard on top of it. Every number and
@@ -24,15 +24,32 @@ The first run downloads images and builds cdb from your clone, so give it a few 
 |---|---|---|
 | Output and wind | What did the farm do all day? | `SAMPLE BY` folds a million readings into one point per pixel. Drag over an hour to zoom in, and the buckets shrink. |
 | Every turbine, now | Who is running? | `LATEST ON` finds the newest reading of each turbine. |
-| Gearbox temperature of every turbine | Who is in trouble? | The weather crosses the farm in diagonal bands. The bright streak on `T17` is not weather: it overheats and trips. |
+| Gearbox temperature of every turbine | Who is in trouble? | The weather crosses the farm in diagonal bands. A bright streak along one row is not weather: that gearbox overheats and trips. |
 | Did the new firmware pay off? | Was the upgrade worth it? | Half of the turbines were upgraded, one by one. `ASOF JOIN` gives each reading the firmware its turbine ran at that moment. |
+| Which gearbox fails next? | Who trips within the hour? | Each turbine is compared with what is normal at its wind, a median over a million readings. |
+| T24, the next half hour | What will it give? | The wind that passes `T01` now reaches `T24` about 34 minutes later. |
+| How far ahead does T01 see? | How do we know how long the wind takes? | One join pairs each minute at `T01` with 61 later ones at `T24`. The best match is the travel time. |
+| Energy lost | What do trips and old firmware cost? | Each reading is compared with the power curve of the turbines that did better. |
 | What the turbines say | What happened, and when? | Each event is a JSON document, checked against a schema when it was written and taken apart in SQL. |
 
-Stay for three minutes. In every three, one more turbine heats up, trips, turns red in the tiles and restarts.
+Every 20 minutes one turbine trips, turns red in the tiles and restarts ten minutes later. Its gearbox has been warming
+for an hour by then. The turbine's own alarm comes at 95 °C, about six minutes before the trip. The table of the
+gearboxes that fail next names it about 50 minutes before.
 
-The farm is made so that firmware 2.0 gives 7 % more power below full load. The dashboard is not told that number: it
-finds it in the readings. This script asks Grafana for every panel, checks that the gain comes out between 6 and 8 %,
-and checks that new readings keep arriving:
+**The dashboard finds the rules of the farm.** [farm.mjs](farm.mjs) makes firmware 2.0 give 7 % more power below full
+load, and makes the weather take 34.5 minutes from `T01` to `T24`. The dashboard is told neither number: both come out
+of the readings, in plain SQL. The questions are not about wind, and they carry over to any system that leaves
+timestamped records, a CI pipeline for one:
+
+| The question | Here | In a CI pipeline |
+|---|---|---|
+| What is normal, and who has left it? | gearbox temperature at equal wind | a job's duration at equal size of change |
+| What comes first, and how long before? | the wind at `T01`, then at `T24` | the queue grows, then builds time out |
+| What did a change do, at equal conditions? | firmware 2.0 at equal wind | a new runner image on the same jobs |
+| What did it cost? | energy not made | minutes waited |
+
+This script asks Grafana for every panel, checks that the gain comes out between 6 and 8 % and the travel time at 34 or
+35 minutes, and checks that new readings keep arriving:
 
 ```sh
 node grafana-check.mjs http://127.0.0.1:3000
@@ -52,7 +69,7 @@ curl -sS --fail-with-body -H "Authorization: Bearer $SECRET" http://127.0.0.1:91
   GROUP BY turbine ORDER BY hottest DESC LIMIT 3"
 ```
 
-`T17` comes first or close to it, next to any turbine that has tripped since you started the farm.
+All three have tripped in the last day.
 
 | Table | One row is | Columns |
 |---|---|---|
