@@ -67,7 +67,8 @@ class ParallelGroupByTest {
     private static List<QueryPool> pools;
     private static Store store;
 
-    /// Opens the store and writes the table `t` (the random rows) and the table `s` (one huge value, then ones).
+    /// Opens the store and writes the table `t` (the random rows), the table `s` (one huge value, then ones) and the
+    /// table `p` (scattered values, the same in every run).
     @BeforeAll
     static void fill() {
         System.out.println("ParallelGroupByTest seed=" + SEED);
@@ -78,6 +79,7 @@ class ParallelGroupByTest {
         }
         run("CREATE TABLE t (ts TIMESTAMP, k SYMBOL, x LONG, d DOUBLE, v VARCHAR) TIMESTAMP(ts) PARTITION BY DAY");
         run("CREATE TABLE s (ts TIMESTAMP, d DOUBLE) TIMESTAMP(ts) PARTITION BY DAY");
+        run("CREATE TABLE p (ts TIMESTAMP, x LONG) TIMESTAMP(ts) PARTITION BY DAY");
         final Random random = new Random(SEED);
         try (CdbAppender appender = store.appender()) {
             String key = KEYS[0];
@@ -115,6 +117,11 @@ class ParallelGroupByTest {
             }
             for (int i = 0; i < ROWS_PER_DAY; i++) {
                 appender.table("s").doubleColumn("d", i == 0 ? 1e16 : 1.0).at(DAY0 + i * 100_000L);
+            }
+            for (int i = 0; i < 3 * ROWS_PER_DAY; i++) {
+                // 7,919 is prime to 2,000,001, so the values are scattered over the range and none comes twice
+                appender.table("p").longColumn("x", i * 7_919L % 2_000_001L - 1_000_000L)
+                        .at(DAY0 + i / ROWS_PER_DAY * DAY + i % ROWS_PER_DAY * 500_000L);
             }
             appender.flush();
         }
@@ -165,13 +172,14 @@ class ParallelGroupByTest {
     }
 
     /// The array the values of a long group are joined in counts, and once however many threads there are: one group
-    /// holds 95 % of the rows and 200 groups the rest. The query needs 6.6 MiB at every pool size, found by trying, and
-    /// 4.6 to 5.2 MiB were the array not counted.
+    /// holds 95 % of the rows and 399 groups the rest. Over the table `p`, the same in every run, the query needs
+    /// 7.3 MiB at every pool size, found by trying; it would need 4.5 to 5.2 MiB were the array not counted, and 10.5
+    /// MiB or more with a thread in the pool were it counted once a thread.
     @Test
     void theJoinedValuesOfAPercentileCountOnce() {
         for (final QueryPool pool : pools) {
-            assertThat(skewed(pool, 7.6)).as("threads=%d", pool.threads()).hasSizeGreaterThan(100);
-            assertThatThrownBy(() -> skewed(pool, 5.9)).as("threads=%d", pool.threads())
+            assertThat(skewed(pool, 8.0)).as("threads=%d", pool.threads()).hasSizeGreaterThan(100);
+            assertThatThrownBy(() -> skewed(pool, 6.5)).as("threads=%d", pool.threads())
                     .isInstanceOfSatisfying(CdbException.class, e -> assertThat(e.isOverMemory()).isTrue());
         }
     }
@@ -353,7 +361,7 @@ class ParallelGroupByTest {
     private static List<List<Object>> skewed(final QueryPool pool, final double mebibytes) {
         final QueryMemory.Budget budget = new QueryMemory.Budget((long) (mebibytes * (1L << 20)));
         return QueryMemory.scoped(budget, () -> parallel("SELECT CASE WHEN x % 20 = 0 THEN x % 4000 ELSE 1 END g,"
-                + " percentile_disc(x, 0.5) FROM t GROUP BY g", pool));
+                + " percentile_disc(x, 0.5) FROM p GROUP BY g", pool));
     }
 
     /// The GROUP BY or SAMPLE BY node of `sql`'s plan, asserted to be over a segment, so that it runs per frame.
