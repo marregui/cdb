@@ -313,18 +313,38 @@ class JoinPushdownTest {
     /// An aggregate side whose keys and aggregates cannot fail on a row lets the other side's term move: with keys on
     /// the right of an inner join, or without keys on the left of a cross join. With keys on the left of an inner join
     /// it keeps the WHERE above, as it fails past its group limit and an emptied right would leave it unread; so does
-    /// an aggregate over a value that can fail.
+    /// an aggregate over a value that can fail, and a sum of LONGs on the left, whose total may fit none.
     @Test
     void safeAggregateSideLetsTheOtherSideMove() {
         assertThat(leftScan(plan("SELECT * FROM l JOIN (SELECT k, sum(v) AS v, max(ts) AS ts FROM r GROUP BY k) g"
                 + " ON l.k = g.k WHERE l.ts >= '2026-12-14'")))
                 .isEqualTo("Scan l [0, 1, 2, 3] [2026-12-14T00:00:00Z, +inf)");
+        assertThat(moved(plan("SELECT * FROM (SELECT sum(v) AS v FROM l) g CROSS JOIN r"
+                + " WHERE r.ts >= '2026-12-14'"))).isFalse();
         assertThat(moved(plan("SELECT * FROM (SELECT max(ts) AS ts, count() AS n, avg(v) AS a FROM l) g CROSS JOIN r"
                 + " WHERE r.ts >= '2026-12-14'"))).isTrue();
         assertThat(moved(plan("SELECT * FROM (SELECT k, max(ts) AS ts FROM l GROUP BY k) g JOIN r ON g.k = r.k"
                 + " WHERE r.ts >= '2026-12-14'"))).isFalse();
         assertThat(moved(plan("SELECT * FROM l JOIN (SELECT k, max(substring(extra, 1, v)) AS e FROM r GROUP BY k) g"
                 + " ON l.k = g.k WHERE l.ts >= '2026-12-14'"))).isFalse();
+    }
+
+    /// A sum past the range of a LONG on the left of a cross join is refused whatever the WHERE leaves of the right: a
+    /// term moved to the right would leave the sum unread and hide it.
+    @Test
+    void aSumPastItsRangeIsRefusedWhateverTheOtherSideKeeps() {
+        try (Store store = Store.open(root)) {
+            run(store, "CREATE TABLE big (ts TIMESTAMP, v LONG) TIMESTAMP(ts)");
+            run(store, "INSERT INTO big VALUES ('2026-12-14', 9223372036854775807), ('2026-12-15', 1)");
+            for (final String instant : new String[] {"2026-12-14", "2030-01-01"}) {
+                for (final String sides : new String[] {"(SELECT sum(v) AS s FROM big) g CROSS JOIN big AS r",
+                        "big AS r CROSS JOIN (SELECT sum(v) AS s FROM big) g"}) {
+                    final String sql = "SELECT * FROM " + sides + " WHERE r.ts >= '" + instant + "'";
+                    assertThatThrownBy(() -> rows(Planner.plan(Parser.parse(sql), store::def, NOW), store)).as(sql)
+                            .isInstanceOf(CdbException.class).hasMessageContaining("past the range of a LONG");
+                }
+            }
+        }
     }
 
     /// Random tables and random AND terms over inner, left and cross joins, two and three tables deep, under a select

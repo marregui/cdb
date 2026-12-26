@@ -8,6 +8,7 @@ import org.jetbrains.annotations.TestOnly;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.agg.Values;
+import dev.marregui.cdb.internal.vector.Hashing;
 import dev.marregui.cdb.internal.vector.SymbolDictionary;
 import dev.marregui.cdb.internal.vector.Vector;
 
@@ -15,8 +16,8 @@ import dev.marregui.cdb.internal.vector.Vector;
  * The distinct key tuples seen, numbered from 0 in first-seen order: an open-addressing table of group numbers over
  * one {@link Values} column per key. NULL equals NULL, so NULL keys form one group. With no key column every row is
  * group 0. A SYMBOL key whose vector carries keys in the dictionary the table saw first is compared by key, without
- * decoding; any other by its text. The hash of a text is its {@link String#hashCode} either way. With exactly one key
- * column, of type SYMBOL, a row carrying a key of that dictionary finds its group by the key, dense from 0, without
+ * decoding; any other by its text. A text hashes alike either way. With exactly one key column, of type SYMBOL,
+ * a row carrying a key of that dictionary finds its group by the key, dense from 0, without
  * hashing; the first row of each key takes the hashed path, so a group is numbered, hashed and slotted alike on both.
  * With exactly a LONG or TIMESTAMP key then a SYMBOL key (a SAMPLE BY bucket and one SYMBOL key), the groups of the
  * current first-key value are cached by dictionary key, emptied when that value changes: a row of the same first-key
@@ -187,14 +188,6 @@ final class AggKeys {
         columns[key].write(group, out, row);
     }
 
-    private static int mix(final int h) {
-        int x = h * 0x9E3779B9;
-        x ^= x >>> 16;
-        x *= 0x85EBCA6B;
-        x ^= x >>> 13;
-        return x;
-    }
-
     // numbers the next group, whose key columns are set: its hash kept, its slot taken, the table grown when due
     private int added(final int slot, final int hash) {
         final int group = size;
@@ -275,12 +268,16 @@ final class AggKeys {
         return (int) Math.min(Math.max((long) length << 1, key + 1L), MAX_ARRAY_SIZE);
     }
 
-    private int hash(final Vector[] keys, final int row) {
-        int h = 1;
-        for (int k = 0; k < columns.length; k++) {
-            h = 31 * h + Values.hash(keys[k], row);
+    /** The hash of the key of row {@code row}, whose low bits choose its slot. */
+    int hash(final Vector[] keys, final int row) {
+        if (columns.length == 0) {
+            return 0;
         }
-        return mix(h);
+        long h = Values.hash(keys[0], row);
+        for (int k = 1; k < columns.length; k++) {
+            h = Hashing.combine(h, Values.hash(keys[k], row));
+        }
+        return (int) h;
     }
 
     // the key of value row of vector in key column k's dictionary, Vector.NO_KEY when the vector carries none of it;

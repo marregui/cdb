@@ -417,14 +417,17 @@ class JsonSqlTest {
         }
     }
 
-    /// Definition comparison extends to annotations nested beyond the schema assertion depth limit.
+    /// Definition comparison extends to annotations nested beyond the schema assertion depth limit, and an equal one
+    /// leaves the table's definition as it was.
     @Test
     void addIfNotExistsComparesDeepDefaults() {
         final String open = "{\"default\":" + "[".repeat(80);
         final String close = "]".repeat(80) + '}';
         try (final Cdb cdb = Cdb.open(root)) {
             cdb.run("create table t (doc json schema (" + open + "1" + close + "))");
+            final String before = cdb.run("show create table t").getText(0, 0);
             cdb.run("alter table t add column if not exists doc json schema (" + open + "1.0" + close + ")");
+            assertThat(cdb.run("show create table t").getText(0, 0)).isEqualTo(before);
         }
     }
 

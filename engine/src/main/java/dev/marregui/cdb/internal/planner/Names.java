@@ -41,8 +41,10 @@ final class Names {
     }
 
     /**
-     * The expression's text, identifiers lower-cased when {@code canonical}: equal texts are the same expression. A
-     * subquery's canonical text is its tokens as written, so the same subquery in another case of letters differs.
+     * The expression's text. When {@code canonical}, equal texts are the same expression: each part of an identifier
+     * is lower-cased and quoted, so no column's name reads as another expression, and an operand that is a test of its
+     * own stands in parentheses. A subquery's canonical text is its tokens as written, so the same subquery in another
+     * case of letters differs.
      */
     static String text(final Ast.Expr expr, final boolean canonical) {
         final StringBuilder sink = new StringBuilder();
@@ -95,11 +97,18 @@ final class Names {
                 }
             }
             case Ast.Ident(final List<String> parts, final int _) -> {
-                final String joined = String.join(".", parts);
-                sink.append(canonical ? joined.toLowerCase(Locale.ROOT) : joined);
+                for (int i = 0; i < parts.size(); i++) {
+                    sink.append(i == 0 ? "" : ".");
+                    identifier(sink, parts.get(i), canonical);
+                }
             }
-            case Ast.Star(final String qualifier, final int _) ->
-                    sink.append(qualifier == null ? "*" : qualifier + ".*");
+            case Ast.Star(final String qualifier, final int _) -> {
+                if (qualifier != null) {
+                    identifier(sink, qualifier, canonical);
+                    sink.append('.');
+                }
+                sink.append('*');
+            }
             case Ast.Unary(final String op, final Ast.Expr operand, final int _) -> {
                 sink.append(op).append('(');
                 put(sink, operand, canonical);
@@ -210,6 +219,14 @@ final class Names {
         }
     }
 
+    private static void identifier(final StringBuilder sink, final String part, final boolean canonical) {
+        if (canonical) {
+            sink.append('"').append(part.toLowerCase(Locale.ROOT).replace("\"", "\"\"")).append('"');
+        } else {
+            sink.append(part);
+        }
+    }
+
     private static void literal(final StringBuilder sink, final Object value) {
         switch (value) {
             case null -> sink.append("NULL");
@@ -253,10 +270,18 @@ final class Names {
         }
     }
 
-    /** {@code expr} in parentheses when it binds looser than {@code min}. */
+    /**
+     * {@code expr} in parentheses when it binds looser than {@code min}, and when {@code canonical} also when it is a
+     * test, whose text does not say where it ends: {@code (a = b) is null} and {@code a = (b is null)} read alike.
+     */
     private static void operand(final StringBuilder sink, final Ast.Expr expr, final int min, final boolean canonical) {
-        final boolean parens = expr instanceof Ast.Binary(final String op, final Ast.Expr _, final Ast.Expr _,
-                final int _) && !"||".equals(op) && precedence(op) < min;
+        final boolean parens = switch (expr) {
+            case Ast.Binary(final String op, final Ast.Expr _, final Ast.Expr _, final int _) ->
+                    !"||".equals(op) && precedence(op) < min;
+            case Ast.In _, Ast.Between _, Ast.IsNull _, Ast.Like _ -> canonical;
+            case Ast.Literal _, Ast.Ident _, Ast.Star _, Ast.Unary _, Ast.Call _, Ast.Cast _, Ast.Case _,
+                 Ast.ScalarQuery _ -> false;
+        };
         if (parens) {
             sink.append('(');
         }
@@ -273,23 +298,28 @@ final class Names {
             final Ast.Expr otherwise,
             final boolean canonical
     ) {
-        if (operand != null) {
+        // the name QuestDB derives reads as a call of a function switch; the canonical text keeps the two apart
+        if (operand != null && !canonical) {
             sink.append("switch(");
-            put(sink, operand, canonical);
+            put(sink, operand, false);
             for (final Ast.When w : whens) {
                 sink.append(", ");
-                put(sink, w.condition(), canonical);
+                put(sink, w.condition(), false);
                 sink.append(", ");
-                put(sink, w.value(), canonical);
+                put(sink, w.value(), false);
             }
             if (otherwise != null) {
                 sink.append(", ");
-                put(sink, otherwise, canonical);
+                put(sink, otherwise, false);
             }
             sink.append(')');
             return;
         }
         sink.append("case");
+        if (operand != null) {
+            sink.append(' ');
+            put(sink, operand, true);
+        }
         for (final Ast.When w : whens) {
             sink.append(" when ");
             put(sink, w.condition(), canonical);

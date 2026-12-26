@@ -85,7 +85,8 @@ the later frame's.
 
 ### 2.4 Sums, averages and extremes
 
-- `sum` of LONGs wraps past the range of a LONG, as `+` does.
+- `sum` of LONGs adds in 128 bits, two `long`s a group, so neither the order of the rows nor the frames change the
+  answer. A total past the range of a LONG, or equal to its NULL, fails. `+` differs: it wraps.
 - `sum` and `avg` of DOUBLEs take a run of 32 rows or more of one group through `Vector.sum`: eight sums side by side,
   every eighth value to each, added up at the end. A run whose sums are not all finite, as with a NULL in it, is added
   again row by row. Shorter runs and single rows are added in input order. How the rows fall into runs depends on the
@@ -97,7 +98,8 @@ the later frame's.
   scales very large and very small values, so a square neither passes the range of a `double` nor is lost as 0.
 - `array_elem_sum` and its relatives fold arrays by position: the first elements with each other, the second with each
   other. An array that is shorter takes no part in the positions it lacks.
-- `json_array_agg` and `json_object_agg` keep the JSON text built so far.
+- `json_array_agg` and `json_object_agg` keep the JSON text built so far, one buffer a group. They ask the query's
+  memory before a buffer is made or grows, and count the buffer's fixed cost too.
 
 ### 2.5 Counting distinct values
 
@@ -106,7 +108,8 @@ the later frame's.
 A set of values per group would be an object per group, and most groups are small. `LongCountDistinctAccumulator` keeps
 one hash table for all of them. An entry is a pair, the group and the value. A row looks for its pair: when it is there,
 nothing happens; when it is not, it goes into the first free slot and the group's count grows by one. The table starts
-at 64 slots and doubles when more than half are taken.
+at 64 slots and doubles when more than half are taken. It asks the query's memory for the larger arrays before it makes
+them, so a table too large for the budget is a refused query and not a full heap.
 
 To merge, one must list the pairs of one group. The table then builds *chains*: for each group its first slot, and for
 each slot the next one of the same group. They are built only when a merge asks for them.
@@ -175,7 +178,8 @@ writes visible.
 - `merge` reads the other accumulator and leaves its results as they are. An accumulator is never merged with itself.
 - A merge takes the later rows from the other side. Whoever merges must go in frame order.
 - `ensure` runs before a group number is used.
-- `heapBytes` grows with the state. The memory limit knows nothing else of it.
+- `heapBytes` grows with the state, the fixed cost of an object kept per group included. The memory limit knows
+  nothing else of it, but for the JSON and `array_elem_*` accumulators, which also ask before they grow.
 - `cannotFail` answers true only for an aggregate that no row can make fail. The planner moves filters on its word.
 
 ## 3. The classes

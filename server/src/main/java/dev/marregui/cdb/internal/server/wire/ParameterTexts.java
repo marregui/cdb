@@ -21,6 +21,8 @@ public final class ParameterTexts implements WireTexts {
 
     // no text of a client holds a lone surrogate, so a key that starts with one is told from every other text
     private static final char MARK = '\uD800';
+    // a value without its bytes: its array, its text, its key and its entry in a map, measured
+    private static final int OPEN_BYTES = 128;
 
     // the constants of the plan being made, by the object that stands for each
     private final Map<String, Constant> constants = new IdentityHashMap<>();
@@ -30,6 +32,8 @@ public final class ParameterTexts implements WireTexts {
     // whether the statement's parameters stand for their values, as they do not while it is only described
     private boolean valued;
     private PgSql.Located sql;
+    // what the values in open keep
+    private long keptBytes;
 
     @Override
     public String bound(final int offset) {
@@ -103,6 +107,7 @@ public final class ParameterTexts implements WireTexts {
                     "could not read parameter [parameter=" + (index + 1) + ", error=" + e.getMessage() + ']', e));
         }
         open.put(index, parameter);
+        keptBytes += OPEN_BYTES + value.length;
         return PgTypes.quoted(parameter.text());
     }
 
@@ -115,6 +120,11 @@ public final class ParameterTexts implements WireTexts {
         this.valued = valued;
         constants.clear();
         seen.clear();
+    }
+
+    /** The bytes of the parameters it keeps, those without a type: their values' and what stands for each. */
+    public long keptBytes() {
+        return keptBytes;
     }
 
     private Open at(final int offset) {

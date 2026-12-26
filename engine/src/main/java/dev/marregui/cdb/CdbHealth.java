@@ -21,6 +21,8 @@ package dev.marregui.cdb;
  * @param limitRefusals     commits refused since the store opened by the storage limit
  * @param mappedFiles       the partition files mapped into memory now
  * @param mappedFilesLimit  the count past which the store releases the ones no read is using
+ * @param cutLogs           the table logs whose end was cut as unreadable when the store opened and may have held
+ *                          commits; what was cut is in the table's folder as {@code _wal.cut}
  */
 public record CdbHealth(
         int tables,
@@ -36,7 +38,8 @@ public record CdbHealth(
         long diskRefusals,
         long limitRefusals,
         long mappedFiles,
-        long mappedFilesLimit
+        long mappedFilesLimit,
+        long cutLogs
 ) {
 
     /** True when some writes are refused until an operator acts: a table is suspended, or there is no space. */

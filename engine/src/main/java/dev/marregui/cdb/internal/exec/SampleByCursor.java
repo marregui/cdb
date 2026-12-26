@@ -7,9 +7,12 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
+import org.jetbrains.annotations.TestOnly;
+
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Timestamps;
+import dev.marregui.cdb.internal.exec.pool.QueryContext;
 import dev.marregui.cdb.internal.expr.Functions;
 import dev.marregui.cdb.internal.expr.VectorFn;
 import dev.marregui.cdb.internal.plan.Bound;
@@ -60,6 +63,8 @@ final class SampleByCursor implements Cursor {
     // the bucket's start, then the keys
     private final List<CdbType> tableTypes;
     private final int timestampColumn;
+    // asked for a cancel while the buckets are sorted
+    private final QueryContext ctx;
     private final String unit;
     private final QueryMemory.Holding layout = QueryMemory.hold();
     private long[] bucketStarts;
@@ -74,8 +79,13 @@ final class SampleByCursor implements Cursor {
     private int[] prevCell;
     private int rows = -1;
 
+    @TestOnly
     SampleByCursor(final Cursor child, final Plan.SampleBy spec, final long nowMicros) {
-        this(child, null, spec, nowMicros);
+        this(child, spec, nowMicros, QueryContext.uncancellable());
+    }
+
+    SampleByCursor(final Cursor child, final Plan.SampleBy spec, final long nowMicros, final QueryContext ctx) {
+        this(child, null, spec, nowMicros, ctx);
     }
 
     // exactly one of child and source is not null; a failure closes it
@@ -83,9 +93,11 @@ final class SampleByCursor implements Cursor {
             final Cursor child,
             final FrameSource source,
             final Plan.SampleBy spec,
-            final long nowMicros
+            final long nowMicros,
+            final QueryContext ctx
     ) {
         this.child = child;
+        this.ctx = ctx;
         this.source = source;
         this.spec = spec;
         this.nowMicros = nowMicros;
@@ -121,7 +133,7 @@ final class SampleByCursor implements Cursor {
      * FILL. The answer is the serial operator's, the same bits whatever the pool's size. Owns and closes the source.
      */
     static Cursor parallel(final FrameSource source, final Plan.SampleBy spec, final long nowMicros) {
-        return new SampleByCursor(null, source, spec, nowMicros);
+        return new SampleByCursor(null, source, spec, nowMicros, source.context());
     }
 
     @Override
@@ -254,7 +266,8 @@ final class SampleByCursor implements Cursor {
             }
         }
         if (fill == null) {
-            final int[] sorted = AggSort.sorted(groups, (a, b) -> Long.compare(groupBucket[a], groupBucket[b]));
+            final int[] sorted = AggSort.sorted(groups, (a, b) -> Long.compare(groupBucket[a], groupBucket[b]),
+                    ctx);
             // NULL_LONG sorts first: the groups of NULL timestamps lead and are skipped
             order = Arrays.copyOfRange(sorted, groups - withBucket, groups);
             rows = order.length;

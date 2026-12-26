@@ -37,7 +37,9 @@ a rule and a price.
 **The rule: the literal is made here, never by the client.** `PgTypes.literal` turns a PostgreSQL parameter into a
 literal by its declared type, and `QueryBody` does so for a member of `params` in a JSON body. A text gets its quotes
 doubled, so no value can end its own literal and go on as SQL. `PgSql.bound` puts the literals in place of `$1`, `$2`
-and so on. It walks the text and passes over quotes, comments and inline JSON, where a `$1` is only text.
+and so on. It walks the text and passes over quotes, comments and inline JSON, where a `$1` is only text. A short text
+can name one long parameter many times, so `bound` adds up the length first and refuses a text over 16 MiB of
+characters before it builds one.
 
 **The price: positions move.** The engine reports an error at a position in the text it saw. `bound` answers a
 `Located`: the text to run, the client's own text, where the statement begins in it, and four numbers for each literal.
@@ -51,7 +53,7 @@ comments and inline JSON, and each part knows its start.
 appears twice, and more parameters than the statement has places. A typo is thus an error and not a silent default.
 
 `PgSql.local` answers what a driver sends at the start or around its work and what cdb has no table for: `SET`, `BEGIN`,
-`COMMIT`, `DISCARD`, `SHOW` of a parameter, `SELECT version()`. The result is a `Local` with a command tag, perhaps one
+`COMMIT`, `DEALLOCATE`, `DISCARD`, `SHOW` of a parameter, `SELECT version()`. The result is a `Local` with a command tag, perhaps one
 row, and perhaps a change to the session, such as a new `cdb.max_lag_ms`.
 
 ### 2.2 Rows out, as text
@@ -72,6 +74,9 @@ rows have a time.
 Every message starts with its length, which is known only at its end. `PgOutput.begin` leaves four bytes free, and `end`
 fills them in. A message that was begun and never ended is dropped by the next `begin`, so a row that fails halfway
 leaves no trace on the wire.
+
+`PgOutput` writes to the client in pieces of 16 KiB and notes when each one starts. `stalledNanos` tells from that how
+long the client has taken nothing, and `PgServer` closes the connection of one that takes nothing for too long.
 
 `PgTypes.value` writes one value in the format that the client chose for its column. Text is the default. Binary has a
 trap: PostgreSQL counts microseconds from the year 2000 and cdb from 1970, so `PgTypes` moves each binary timestamp. The
@@ -159,7 +164,7 @@ here belongs to one thread, and most of the classes have only static methods.
 | `PgSql.Local` | The answer to a statement that never reaches the engine. |
 | `PgTypes` | PostgreSQL's view of cdb's types: OIDs, values as text or binary, parameters as literals. |
 | `ParameterTexts` | The parameters of one Bind, and which text constants are a `BINARY`'s own bytes: a parameter without a type is decided by its place. |
-| `PgOutput` | The buffer of PostgreSQL messages, with their lengths and their sending. |
+| `PgOutput` | The buffer of PostgreSQL messages, with their lengths, their sending and how long a client has taken nothing. |
 | `Rows` | One page of an answer, as `JsonWriter` and `ArrowWriter` read it. |
 | `JsonWriter` | Answers and errors of the HTTP endpoints as JSON or JSON lines. |
 | `ArrowWriter` | Answers of `/arrow` as an Arrow stream: schema, batches, end mark. |

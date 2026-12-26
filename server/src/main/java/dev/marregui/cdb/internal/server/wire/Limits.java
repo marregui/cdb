@@ -35,9 +35,17 @@ public final class Limits {
     private static final long NO_DEADLINE_MILLIS = Long.MAX_VALUE;
     /** A result holds at most this many rows: HTTP answers 400, PG wire SQLSTATE 54000. */
     public static final int MAX_ROWS = 1_000_000;
-    /** The bytes of request bodies held at once; a body that cannot get its share within 5 s is answered 503. */
+    /**
+     * The bytes of request bodies held at once; a body that cannot get its share within 5 s is answered 503.
+     */
     public static final long BODY_BUDGET_BYTES = 64L << 20;
-    /** How long a body waits for its share of {@link #BODY_BUDGET_BYTES}. */
+    /**
+     * The bytes of large PostgreSQL messages and their texts held at once, two of the longest or many smaller; one that
+     * cannot get its share within {@link #BODY_WAIT_MILLIS} is refused with SQLSTATE 53200. Apart from
+     * {@link #BODY_BUDGET_BYTES}, as a message is held until it is answered, however slowly its client reads.
+     */
+    public static final int PG_MESSAGE_BUDGET_BYTES = 64 << 20;
+    /** How long a body or a large PostgreSQL message waits for its share. */
     public static final long BODY_WAIT_MILLIS = 5_000;
     /**
      * The longest {@code /write} body read into pooled buffers: a metrics batch fits; a longer body is read into an
@@ -52,9 +60,12 @@ public final class Limits {
     /** The JDK HTTP server's request read bound, in seconds ({@code sun.net.httpserver.maxReqTime}). */
     public static final int HTTP_MAX_REQUEST_SECONDS = 30;
     /**
-     * How long an HTTP response takes to write at most, from when the answer is ready, so the wait for the client to
-     * read earlier answers on the connection counts; past it the connection is closed. It also bounds reading a
-     * request's head, where {@link #HTTP_MAX_REQUEST_SECONDS} does not end it sooner. The JDK server's own bound
+     * The time a client has to read. On the PostgreSQL wire, how long a client may take nothing of what is sent to it:
+     * any piece the socket takes starts the time again, which needs a client that reads some KB a second; and how long
+     * it may take to send a message that holds a share of {@link #PG_MESSAGE_BUDGET_BYTES}. On HTTP, how long a
+     * response takes to write at most, from when the answer is ready, so the wait for the client to read earlier
+     * answers on the connection counts. Past it the connection is closed. It also bounds reading a request's head,
+     * where {@link #HTTP_MAX_REQUEST_SECONDS} does not end it sooner. The JDK server's own bound
      * ({@code sun.net.httpserver.maxRspTime}) is left unset: it counts from the request's last byte, so it includes the
      * statement, and it closed the connection of a backup or another change that ran longer.
      */

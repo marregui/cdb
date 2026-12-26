@@ -36,6 +36,13 @@ final class Comparison {
     static final int GT = 4;
     static final int GE = 5;
 
+    /**
+     * The constants of an {@code in} over texts or doubles from which a set is probed instead of each constant
+     * compared: the shortest list timed for which the set took at most half the time of the comparisons, over
+     * VARCHAR, SYMBOL and DOUBLE columns alike. Rows that all equal the first constants are answered a little sooner by
+     * the comparisons, so a short list keeps them.
+     */
+    private static final int SET_CONSTANTS = 8;
     private static final int BOTH_NULL = 2;
     private static final int ONE_NULL = 3;
     private static final int NO_ORDER = 4; // two JSON values that are neither two numbers nor two strings
@@ -114,6 +121,14 @@ final class Comparison {
         }
         if (domain == CdbType.UUID && allConstant(args)) {
             return uuidIn(args, operand, negated, type);
+        }
+        if (values.length >= SET_CONSTANTS && allConstant(args)) {
+            if (domain.isText()) {
+                return Cast.exact(new TextSet(operand, values, negated), CdbType.BOOLEAN, type);
+            }
+            if (domain == CdbType.DOUBLE) {
+                return Cast.exact(new DoubleSet(operand, values, negated), CdbType.BOOLEAN, type);
+            }
         }
         final String[] constants = new String[values.length];
         for (int j = 0; j < constants.length; j++) {
@@ -389,6 +404,60 @@ final class Comparison {
     }
 
     /**
+     * {@code in} over a list of DOUBLE constants, as {@link LongSet} over LONG ones: -0.0 is read as 0.0 on both sides,
+     * and NaN is NULL.
+     */
+    private static final class DoubleSet implements VectorFn {
+        private final boolean negated;
+        private final VectorFn operand;
+        private final Vector out = Vector.of(CdbType.BOOLEAN, Page.CAPACITY);
+        private final VectorFn[] values;
+        private boolean nullListed;
+        private double[] sorted;
+
+        DoubleSet(final VectorFn operand, final VectorFn[] values, final boolean negated) {
+            this.operand = operand;
+            this.values = values;
+            this.negated = negated;
+        }
+
+        @Override
+        public Vector eval(final Page page) {
+            final int n = page.size;
+            if (n == 0) {
+                return out;
+            }
+            if (sorted == null) {
+                read(page);
+            }
+            final Vector x = operand.eval(page);
+            for (int i = 0; i < n; i++) {
+                final boolean found = x.isNull(i)
+                        ? nullListed
+                        : Arrays.binarySearch(sorted, InSet.byValue(x.getDouble(i))) >= 0;
+                out.setBoolean(i, found != negated);
+            }
+            return out;
+        }
+
+        private void read(final Page page) {
+            final double[] read = new double[values.length];
+            int count = 0;
+            for (final VectorFn value : values) {
+                final Vector v = value.eval(page);
+                if (v.isNull(0)) {
+                    nullListed = true;
+                } else {
+                    read[count++] = InSet.byValue(v.getDouble(0));
+                }
+            }
+            final double[] kept = Arrays.copyOf(read, count);
+            Arrays.sort(kept);
+            sorted = kept;
+        }
+    }
+
+    /**
      * A text constant's key in the dictionary of the vectors it meets, resolved again only for another dictionary, or
      * when it was absent and the dictionary has grown since: a key a page carries is below the size read after it.
      * Used by one thread at a time, as the function that holds it.
@@ -469,6 +538,96 @@ final class Comparison {
             final long[] kept = Arrays.copyOf(read, count);
             Arrays.sort(kept);
             sorted = kept;
+        }
+    }
+
+    /**
+     * {@code in} over a list of text constants, read once as {@link LongSet} reads its own: a row that carries a
+     * dictionary key is searched among the keys the constants have in that dictionary, any other is looked up by its
+     * bytes. The keys are resolved as {@link KeyedConstant} resolves one. Used by one thread at a time, as the function
+     * that holds it.
+     */
+    private static final class TextSet implements VectorFn {
+        private final boolean negated;
+        private final VectorFn operand;
+        private final Vector out = Vector.of(CdbType.BOOLEAN, Page.CAPACITY);
+        private final VectorFn[] values;
+        private SymbolDictionary dictionary;
+        private int dictionarySize;
+        // the keys in dictionary of the constants it holds, sorted
+        private int[] keys;
+        // the distinct non-NULL constants, null until read
+        private String[] listed;
+        private boolean nullListed;
+        private InSet.Texts texts;
+
+        TextSet(final VectorFn operand, final VectorFn[] values, final boolean negated) {
+            this.operand = operand;
+            this.values = values;
+            this.negated = negated;
+        }
+
+        @Override
+        public Vector eval(final Page page) {
+            final int n = page.size;
+            if (n == 0) {
+                return out;
+            }
+            if (listed == null) {
+                read(page);
+            }
+            final Vector x = operand.eval(page);
+            resolve(x.symbolDictionary());
+            for (int i = 0; i < n; i++) {
+                out.setBoolean(i, contains(x, i) != negated);
+            }
+            return out;
+        }
+
+        private boolean contains(final Vector x, final int i) {
+            if (x.isNull(i)) {
+                return nullListed;
+            }
+            final int key = x.symbolKey(i);
+            return key == Vector.NO_KEY ? texts.contains(x, i, x.textHash(i)) : Arrays.binarySearch(keys, key) >= 0;
+        }
+
+        private void read(final Page page) {
+            final InSet.Texts set = new InSet.Texts();
+            final String[] read = new String[values.length];
+            int count = 0;
+            for (final VectorFn value : values) {
+                final Vector v = value.eval(page);
+                if (v.isNull(0)) {
+                    nullListed = true;
+                } else {
+                    final String text = v.textAt(0);
+                    if (set.add(text)) {
+                        read[count++] = text;
+                    }
+                }
+            }
+            texts = set;
+            listed = Arrays.copyOf(read, count);
+        }
+
+        private void resolve(final SymbolDictionary carried) {
+            if (carried == null || carried == dictionary
+                    && (keys.length == listed.length || carried.size() == dictionarySize)) {
+                return;
+            }
+            dictionary = carried;
+            dictionarySize = carried.size();
+            final int[] found = new int[listed.length];
+            int count = 0;
+            for (final String text : listed) {
+                final int key = carried.keyOf(text);
+                if (key >= 0) {
+                    found[count++] = key;
+                }
+            }
+            keys = Arrays.copyOf(found, count);
+            Arrays.sort(keys);
         }
     }
 }

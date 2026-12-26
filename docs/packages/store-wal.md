@@ -100,7 +100,10 @@ decoded into `Wal.Entry` records, each with a block of rows. Two kinds of troubl
 - **A frame that is not whole**, by its length or its checksum, ends the scan. Everything from there is cut off and the
   cut is forced. This is the usual end of a log after a power cut. Damage in an older record looks the same, and there
   the cut loses commits that were answered as durable. So the scan logs a warning, `cut log after its last whole
-  record`, with the bytes and records it kept and the bytes it cut.
+  record`, with the bytes and records it kept and the bytes it cut. When the bytes hold at least a frame's header and are
+  not all zeros, `keepCut` first copies them to `_wal.cut` beside the log, forced, in place of an earlier copy. The
+  warning names the file and `cutRecords()` answers true. A copy that fails is logged, and the cut goes on. The table is
+  not refused: with the timed force, a power cut alone can leave a whole record after a broken one.
 - **A whole frame that makes no sense** is refused and nothing is cut: a commit number that is not the next one, columns
   that do not fit the definition, a boolean that is neither 0 nor 1. The checksum shows that these bytes are the ones
   written, so a cut would throw away a commit.

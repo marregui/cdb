@@ -10,15 +10,25 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -31,7 +41,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.internal.server.wire.Limits;
+import dev.marregui.cdb.internal.server.wire.Metrics;
+import dev.marregui.cdb.internal.server.wire.PgOutput;
 import dev.marregui.cdb.internal.server.wire.PgTypes;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -48,6 +61,10 @@ class PgProtocolTest {
     private static final long MAX_BACKOFF_MILLIS = 200;
     private static final int PROTOCOL_3 = 196_608;
     private static final String SELECT = "select 1 x from long_sequence(1)";
+    /// About 50 MB of answer, more than the sockets' buffers take, from rows that hold about 16 MB.
+    private static final String LONG_ANSWER = "select x, x a, x b from long_sequence(900000)";
+    /// The body of an Execute of the unnamed portal for two rows.
+    private static final byte[] FETCH_TWO = {0, 0, 0, 0, 2};
 
     @TempDir
     private Path root;
@@ -92,12 +109,15 @@ class PgProtocolTest {
         }
     }
 
-    /// Portal Describe reports the cast type even when Execute will reject the bound text.
+    /// Portal Describe reports the cast type even when Execute will reject the bound text; the portal lives past the
+    /// Sync between them inside a transaction.
     @Test
     void describesTimestampCastBeforeExecutingIt() throws IOException {
         try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
              final Client client = new Client(server.port())) {
             client.startup();
+            client.query("begin");
+            client.untilReady();
             client.parse("select ($1)::TIMESTAMP", PgTypes.VARCHAR);
             client.bind("invalid");
             client.describe('P', "");
@@ -453,7 +473,8 @@ class PgProtocolTest {
         }
     }
 
-    /// An ordinary NULL and a declared BIGINT NULL remain different arguments through aggregate planning.
+    /// An ordinary NULL and a declared BIGINT NULL remain different arguments through aggregate planning, also when the
+    /// portal is described again after a Sync inside a transaction.
     @ParameterizedTest
     @ValueSource(strings = {
         "select first(null) as ordinary, first($1) as parameter",
@@ -466,6 +487,8 @@ class PgProtocolTest {
         try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
              final Client client = new Client(server.port())) {
             client.startup();
+            client.query("begin");
+            client.untilReady();
             client.parse(sql, PgTypes.INT8);
             client.describe('S', "prepared");
             client.sync();
@@ -1131,6 +1154,482 @@ class PgProtocolTest {
             }
             assertServedEventually(server.port());
         }
+    }
+
+    /// A statement whose text would pass the size of a message once its parameters are in it is refused with that
+    /// length and the limit, over both protocols, and the PostgreSQL session goes on.
+    @Test
+    void refusesABoundStatementOverTheMessageLimit() throws IOException, InterruptedException {
+        final int copies = 170;
+        final String value = "x".repeat(100_000);
+        final String sql = "select 1 where 'y' in (" + "$1,".repeat(copies) + "'z')";
+        final long length = sql.length() + copies * ((long) value.length() + 2 - 2);
+        final String refusal = "refuse bound statement over the limit [length=" + length + ", limit="
+                + Limits.MAX_BODY_BYTES + ']';
+        try (final CdbServer http = CdbServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+             final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port());
+             final Http web = new Http()) {
+            client.startup();
+            client.parse(sql, PgTypes.VARCHAR);
+            client.bind(value);
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', 'E', 'Z');
+            assertThat(client.errorMessage()).isEqualTo(refusal);
+            client.query(SELECT);
+            assertThat(client.untilReady()).containsExactly('T', 'D', 'C', 'Z');
+
+            final HttpResponse<String> answer = web.post(http.port(), "/query",
+                    "{\"sql\":\"" + sql + "\",\"params\":[\"" + value + "\"]}");
+            assertThat(answer.statusCode()).isEqualTo(400);
+            assertThat(answer.body()).contains(refusal);
+        }
+    }
+
+    /// The application name is matched without recursion: a million characters are set, and quotes in it are kept.
+    @Test
+    void setsALongApplicationName() throws IOException {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            client.query("SET application_name = '" + "a".repeat(1_000_000) + "'");
+            assertThat(client.untilReady()).containsExactly('S', 'C', 'Z');
+            client.query("SET application_name = '" + "''".repeat(500_000) + "'");
+            assertThat(client.untilReady()).containsExactly('S', 'C', 'Z');
+            client.query(SELECT);
+            assertThat(client.untilReady()).containsExactly('T', 'D', 'C', 'Z');
+        }
+    }
+
+    /// An `Error` of one statement is answered with a FATAL ErrorResponse and logged once; the session then ends, and
+    /// the message after it is not read.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void answersAnErrorThenEndsTheSession(final boolean outOfMemory) throws IOException {
+        final byte[] query = body(body -> {
+            for (int i = 0; i < 2; i++) {
+                final byte[] sql = (SELECT + '\0').getBytes(StandardCharsets.UTF_8);
+                body.writeByte('Q');
+                body.writeInt(Integer.BYTES + sql.length);
+                body.write(sql);
+            }
+        });
+        final ByteArrayOutputStream answer = new ByteArrayOutputStream();
+        final List<LogRecord> logged = new CopyOnWriteArrayList<>();
+        final Logger logger = Logger.getLogger(PgSession.class.getName());
+        final Handler handler = new Handler() {
+            @Override
+            public void publish(final LogRecord record) {
+                logged.add(record);
+            }
+
+            @Override
+            public void flush() {
+                // nothing is buffered
+            }
+
+            @Override
+            public void close() {
+                // nothing is held
+            }
+        };
+        final Metrics metrics = new Metrics();
+        logger.addHandler(handler);
+        try {
+            new PgSession(cdb, new DataInputStream(new ByteArrayInputStream(query)), new PgOutput(answer), 1, 1,
+                    new PgSession.Policy(null, 0L, Limits.MAX_ROWS, metrics), null, (_, _) -> {
+                        throw outOfMemory ? new OutOfMemoryError("test") : new StackOverflowError("test");
+                    }, null).run();
+        } finally {
+            logger.removeHandler(handler);
+        }
+        final byte[] bytes = answer.toByteArray();
+        assertThat((char) bytes[0]).isEqualTo('E');
+        assertThat(ByteBuffer.wrap(bytes).getInt(1)).as("one message").isEqualTo(bytes.length - 1);
+        final Map<Character, String> fields =
+                Client.fields(Arrays.copyOfRange(bytes, 1 + Integer.BYTES, bytes.length));
+        assertThat(fields).containsEntry('S', "FATAL").containsEntry('C', outOfMemory ? "53200" : "XX000");
+        assertThat(logged.stream().filter(record -> record.getLevel().equals(Level.WARNING))).hasSize(1);
+    }
+
+    /// A client that sends a query and reads nothing of its answer has its connection closed once the time to read is
+    /// over, seen by its next writes failing, and the memory of its rows is given back.
+    @Test
+    void closesTheConnectionOfAClientThatReadsNothing() throws IOException {
+        final QueryMemory.Budget memory = QueryMemory.budget();
+        try (final PgServer server = startReading(500L);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            client.query(LONG_ANSWER);
+            final long startNanos = System.nanoTime();
+            boolean open = true;
+            while (open && elapsedMillis(startNanos) < READ_TIMEOUT_MILLIS) {
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(MAX_BACKOFF_MILLIS));
+                try {
+                    client.send('H', new byte[0]);
+                } catch (final IOException _) {
+                    open = false;
+                }
+            }
+            assertThat(open).as("connection open").isFalse();
+            while (memory.usedBytes() != 0L && elapsedMillis(startNanos) < READ_TIMEOUT_MILLIS) {
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(MAX_BACKOFF_MILLIS));
+            }
+            assertThat(memory.usedBytes()).as("memory of queries in use").isZero();
+        }
+    }
+
+    /// A client that reads a part at a time, for several times the limit in all, gets the whole answer: the time starts
+    /// again whenever the socket takes more, which it does once the client has read what the buffers hold.
+    @Test
+    void servesAClientThatReadsSlowly() throws IOException {
+        final long limitMillis = 500L;
+        try (final PgServer server = startReading(limitMillis);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            client.query(LONG_ANSWER);
+            final long startNanos = System.nanoTime();
+            int type = client.read();
+            long sinceRest = 0L;
+            while (type != 'Z') {
+                assertThat(type).as("message type").isIn((int) 'T', (int) 'D', (int) 'C');
+                final int length = client.in.readInt() - Integer.BYTES;
+                client.in.skipNBytes(length);
+                sinceRest += length;
+                if (sinceRest > 256 << 10) {
+                    sinceRest = 0L;
+                    LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20L));
+                }
+                type = client.read();
+            }
+            assertThat(elapsedMillis(startNanos)).as("milliseconds read").isGreaterThan(3 * limitMillis);
+        }
+    }
+
+    /// A large message that finds the bytes for messages in use is refused once its wait is over; the messages after
+    /// it are read from where it ends, and a small one needs no share. One that finds its share holds it while its
+    /// statement runs and gives it back then.
+    @ParameterizedTest
+    @ValueSource(chars = {'Q', 'P'})
+    void refusesALargeMessageWhileBodiesHoldTheBudget(final char type) throws IOException {
+        final String padded = SELECT + " ".repeat(PgSession.UNCOUNTED_BODY_BYTES);
+        final byte[] messages = body(out -> {
+            final byte[] large = body(body -> {
+                if (type == 'P') {
+                    cstring(body, "");
+                }
+                cstring(body, padded);
+                if (type == 'P') {
+                    body.writeShort(0);
+                }
+            });
+            message(out, type, large);
+            if (type == 'P') {
+                message(out, 'S', new byte[0]);
+            }
+            message(out, 'Q', body(body -> cstring(body, SELECT)));
+        });
+        final Semaphore none = new Semaphore(0, true);
+        final List<Character> refused = answers(messages, none, new ArrayList<>());
+        assertThat(refused).containsExactly('E', 'Z', 'T', 'D', 'C', 'Z');
+
+        final int bytes = 1 << 20;
+        final Semaphore enough = new Semaphore(bytes, true);
+        final List<Integer> left = new ArrayList<>();
+        assertThat(answers(messages, enough, left)).doesNotContain('E');
+        assertThat(left.getLast()).as("bytes left as the small query runs").isEqualTo(bytes);
+        if (type == 'Q') {
+            assertThat(left.getFirst()).as("bytes left as the large query runs")
+                    .isLessThanOrEqualTo(bytes - 2 * PgSession.UNCOUNTED_BODY_BYTES);
+        }
+        assertThat(enough.availablePermits()).isEqualTo(bytes);
+    }
+
+    /// The texts of a session's statements and portals are bounded together: past the limit a Parse and a Bind are
+    /// refused, and closing a statement or ending the transaction makes room. A portal that runs its statement's text
+    /// as it is counts it once.
+    @Test
+    void refusesStatementsOverTheTextASessionMayKeep() throws IOException {
+        final String half = "x".repeat(Limits.MAX_BODY_BYTES / 2 + 1);
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            // half of what may be kept, so the texts below fill the other half
+            parseNamed(client, "half", "select 0 where 'y' = '" + "x".repeat(Limits.MAX_BODY_BYTES - 40) + "'");
+            client.query("begin");
+            client.untilReady();
+            parseNamed(client, "one", "select 1 where 'y' = '" + half + "'");
+            bindNamed(client, "of one", "one", null);
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', '2', 'Z');
+            parseNamed(client, "two", "select 2 where 'y' = '" + half + "'");
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('E', 'Z');
+            assertThat(client.errorCode()).isEqualTo("54000");
+            assertThat(client.errorMessage()).contains("close some statements or portals");
+
+            // the statement's text stays with its portal until that goes too
+            client.send('C', body(body -> {
+                body.writeByte('S');
+                cstring(body, "one");
+            }));
+            client.sync();
+            client.untilReady();
+            client.query("rollback; begin");
+            client.untilReady();
+            parseNamed(client, "two", "select 2 where 'y' = $1");
+            bindNamed(client, "p1", "two", half);
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', '2', 'Z');
+            bindNamed(client, "p2", "two", half);
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('E', 'Z');
+            assertThat(client.errorCode()).isEqualTo("54000");
+            client.query("rollback");
+            client.untilReady();
+            bindNamed(client, "p2", "two", half);
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('2', 'Z');
+        }
+    }
+
+    /// A portal ends with its transaction: at the Sync outside one, and at COMMIT or ROLLBACK inside one, but not at a
+    /// Sync there.
+    @ParameterizedTest
+    @ValueSource(strings = {"", "commit", "rollback"})
+    void endsPortalsWithTheirTransaction(final String end) throws IOException {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            if (!end.isEmpty()) {
+                client.query("begin");
+                client.untilReady();
+            }
+            parseNamed(client, "rows", "select x from long_sequence(5)");
+            bindNamed(client, "", "rows", null);
+            client.send('E', FETCH_TWO);
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', '2', 'D', 'D', 's', 'Z');
+            if (!end.isEmpty()) {
+                client.send('E', FETCH_TWO);
+                client.execute();
+                client.execute();
+                client.sync();
+                assertThat(client.untilReady()).containsExactly('D', 'D', 's', 'D', 'C', 'C', 'Z');
+                client.query(end);
+                client.untilReady();
+            }
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('E', 'Z');
+            assertThat(client.errorMessage()).contains("unknown portal");
+        }
+    }
+
+    /// A client that announces a large message and does not send it is closed once its time is over.
+    @Test
+    void closesTheConnectionOfALargeMessageThatDoesNotArrive() throws IOException {
+        try (final PgServer server = startReading(500L);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            client.out.writeByte('Q');
+            client.out.writeInt(2 * PgSession.UNCOUNTED_BODY_BYTES);
+            client.out.flush();
+            assertThat(client.read()).as("end of the connection").isEqualTo(-1);
+        }
+    }
+
+    /// `DEALLOCATE` and `DISCARD ALL` drop the statements they name, so their texts make room for others.
+    @ParameterizedTest
+    @ValueSource(strings = {"deallocate one", "DEALLOCATE PREPARE \"one\";", "deallocate ONE", "deallocate all",
+            "discard all", "/* pool */ discard /* it */ all -- now", "/* pool */ deallocate/**/one",
+            "deallocate\"one\""})
+    void aStatementDeallocatedMakesRoom(final String command) throws IOException {
+        final String text = "x".repeat(Limits.MAX_BODY_BYTES * 3 / 4);
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            parseNamed(client, "zero", "select 0 where 'y' = '" + text + "'");
+            parseNamed(client, "one", "select 1 where 'y' = '" + text + "'");
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', '1', 'Z');
+            for (final String none : new String[] {"deallocate other", "discard plans"}) {
+                client.query(none);
+                client.untilReady();
+                parseNamed(client, "two", "select 2 where 'y' = '" + text + "'");
+                client.sync();
+                assertThat(client.untilReady()).as(none).containsExactly('E', 'Z');
+            }
+            client.query(command);
+            assertThat(client.untilReady()).containsExactly('C', 'Z');
+            parseNamed(client, "two", "select 2 where 'y' = '" + text + "'");
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', 'Z');
+        }
+    }
+
+    /// What all sessions keep is bounded together: a Parse that finds it past the limit is refused, and a session that
+    /// ends gives back what it kept, its statements included.
+    @Test
+    void whatAllSessionsKeepIsBounded() throws IOException {
+        final byte[] messages = body(out -> {
+            message(out, 'P', body(body -> {
+                cstring(body, "one");
+                cstring(body, SELECT);
+                body.writeShort(0);
+            }));
+            message(out, 'S', new byte[0]);
+        });
+        final Semaphore any = new Semaphore(1, true);
+        final AtomicLong none = new AtomicLong();
+        assertThat(answers(messages, any, new ArrayList<>(), none)).containsExactly('1', 'Z');
+        assertThat(none).hasValue(0L);
+        final AtomicLong full = new AtomicLong(PgSession.Policy.MAX_KEPT_TOGETHER);
+        assertThat(answers(messages, any, new ArrayList<>(), full)).containsExactly('E', 'Z');
+        assertThat(full).hasValue(PgSession.Policy.MAX_KEPT_TOGETHER);
+    }
+
+    /// Values sent without a type count with what stands for each, however short: portals of many empty ones are
+    /// refused before their number is, and a Bind of more values than the statement has parameters is refused.
+    @Test
+    void untypedValuesCount() throws IOException {
+        final int count = 10_000;
+        final StringBuilder sql = new StringBuilder("select $1");
+        for (int i = 2; i <= count; i++) {
+            sql.append(",$").append(i);
+        }
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            client.query("begin");
+            client.untilReady();
+            parseNamed(client, "many", sql.toString());
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', 'Z');
+            bindEmpty(client, "more", "many", count + 1);
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('E', 'Z');
+            assertThat(client.errorMessage()).contains("more parameters than the statement has");
+            client.query("rollback; begin");
+            client.untilReady();
+            int bound = 0;
+            char answer = '2';
+            while (answer == '2') {
+                bindEmpty(client, "p" + bound++, "many", count);
+                client.sync();
+                answer = client.untilReady().getFirst();
+            }
+            assertThat(client.errorCode()).isEqualTo("54000");
+            assertThat(bound).as("portals tried").isLessThan(PgSession.MAX_KEPT_LENGTH / (128 * count) + 2);
+        }
+    }
+
+    // `count` values of no bytes in the binary format, without a type
+    private static void bindEmpty(final Client client, final String portal, final String statement, final int count)
+            throws IOException {
+        client.send('B', body(body -> {
+            cstring(body, portal);
+            cstring(body, statement);
+            body.writeShort(1);
+            body.writeShort(1);
+            body.writeShort(count);
+            body.write(new byte[Integer.BYTES * count]);
+            body.writeShort(0);
+        }));
+    }
+
+    /// The types of a statement's parameters count in what a session keeps: many short statements that declare as many
+    /// as the protocol allows are refused long before the statements a session may name run out.
+    @Test
+    void theTypesOfParametersCount() throws IOException {
+        final int declared = 65_535;
+        final String sql = "select 1";
+        final int fit = PgSession.MAX_KEPT_LENGTH / (Integer.BYTES * declared + sql.length());
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            for (int i = 0; i <= fit; i++) {
+                final String name = "s" + i;
+                client.send('P', body(body -> {
+                    cstring(body, name);
+                    cstring(body, sql);
+                    body.writeShort(declared);
+                    body.write(new byte[Integer.BYTES * declared]);
+                }));
+                client.sync();
+                assertThat(client.untilReady().getFirst()).as(name).isEqualTo(i < fit ? '1' : 'E');
+            }
+            assertThat(client.errorCode()).isEqualTo("54000");
+        }
+    }
+
+    // what a session with `bodies` left for large messages answers to `messages`, by type; `left` takes the bytes left
+    // as each statement starts to run
+    private List<Character> answers(final byte[] messages, final Semaphore bodies, final List<Integer> left)
+            throws IOException {
+        return answers(messages, bodies, left, new AtomicLong());
+    }
+
+    // the same with `kept`, what all sessions keep of their statements
+    private List<Character> answers(final byte[] messages, final Semaphore bodies, final List<Integer> left,
+            final AtomicLong kept) throws IOException {
+        final ByteArrayOutputStream answer = new ByteArrayOutputStream();
+        new PgSession(cdb, new DataInputStream(new ByteArrayInputStream(messages)), new PgOutput(answer), 1, 1,
+                new PgSession.Policy(null, Limits.QUERY_DEADLINE_MILLIS, Limits.MAX_ROWS, new Metrics(), bodies, kept),
+                null,
+                (_, _) -> {
+                    left.add(bodies.availablePermits());
+                    return () -> { };
+                }, null).run();
+        final List<Character> types = new ArrayList<>();
+        final ByteBuffer read = ByteBuffer.wrap(answer.toByteArray());
+        while (read.hasRemaining()) {
+            types.add((char) read.get());
+            read.position(read.position() + read.getInt(read.position()));
+        }
+        return types;
+    }
+
+    private static void message(final DataOutputStream out, final char type, final byte[] body) throws IOException {
+        out.writeByte(type);
+        out.writeInt(Integer.BYTES + body.length);
+        out.write(body);
+    }
+
+    private static void parseNamed(final Client client, final String name, final String sql) throws IOException {
+        client.send('P', body(body -> {
+            cstring(body, name);
+            cstring(body, sql);
+            body.writeShort(0);
+        }));
+    }
+
+    // with one text parameter, none when null
+    private static void bindNamed(final Client client, final String portal, final String statement, final String text)
+            throws IOException {
+        client.send('B', body(body -> {
+            cstring(body, portal);
+            cstring(body, statement);
+            body.writeShort(0);
+            body.writeShort(text == null ? 0 : 1);
+            if (text != null) {
+                body.writeInt(text.length());
+                body.writeBytes(text);
+            }
+            body.writeShort(0);
+        }));
+    }
+
+    private static long elapsedMillis(final long startNanos) {
+        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+    }
+
+    // a server whose clients may take nothing of an answer for `responseWriteMillis`
+    private PgServer startReading(final long responseWriteMillis) {
+        return PgServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), null,
+                PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS, responseWriteMillis,
+                Limits.QUERY_DEADLINE_MILLIS, Limits.MAX_ROWS);
     }
 
     private PgServer start(final int startupTimeoutMillis, final int idleTimeoutMillis) {

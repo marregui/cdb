@@ -124,6 +124,8 @@ public final class Metrics {
         gauge(out, "cdb_mapped_files", "Partition files mapped into memory.", health.mappedFiles());
         gauge(out, "cdb_mapped_files_limit", "Past it, files no read is using are released.",
                 health.mappedFilesLimit());
+        gauge(out, "cdb_wal_cut_logs", "Logs whose end was cut as unreadable at open and may have held commits.",
+                health.cutLogs());
         gauge(out, "cdb_query_memory_limit_bytes", "The memory every query may hold together.", memory.limitBytes());
         gauge(out, "cdb_query_memory_used_bytes", "Estimated memory the running queries hold of the limit.",
                 memory.usedBytes());

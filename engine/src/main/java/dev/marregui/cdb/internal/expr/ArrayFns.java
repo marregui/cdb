@@ -143,7 +143,7 @@ final class ArrayFns {
         };
     }
 
-    /** The sum up to and with each element, a NULL element adding nothing. */
+    /** The sum up to and with each element, a NULL element adding nothing; LONGs wrap, as {@code +} does. */
     static VectorFn cumulativeSum(final Bound arg, final long nowMicros) {
         final VectorFn array = Functions.compile(arg, nowMicros);
         final Vector out = Vector.of(arg.type(), Page.CAPACITY);
@@ -443,7 +443,7 @@ final class ArrayFns {
         };
     }
 
-    /** The sum of the elements, a NULL one adding nothing, so that an array of none gives 0. */
+    /** The sum of the elements, a NULL one adding nothing, so that an array of none gives 0; LONGs wrap as in +. */
     static VectorFn sum(final Bound arg, final CdbType type, final long nowMicros) {
         final VectorFn array = Functions.compile(arg, nowMicros);
         final Vector out = Vector.of(type, Page.CAPACITY);

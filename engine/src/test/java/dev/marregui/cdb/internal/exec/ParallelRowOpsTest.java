@@ -161,7 +161,8 @@ class ParallelRowOpsTest {
             for (final QueryPool pool : pools) {
                 final AtomicInteger releases = new AtomicInteger();
                 final RowsFakes.Drained out = RowsFakes.drain(new LatestOnCursor(frames(ReferenceCursors.FIELDS, input,
-                        frameRows, pageSize, pool, frame -> LatestOnCursor.partial(frame, spec), releases), spec));
+                        frameRows, pageSize, pool, frame -> LatestOnCursor.partial(frame, spec,
+                                QueryContext.uncancellable()), releases), spec));
                 final String as = "n=" + n + ", newestFirst=" + newestFirst + ", frameRows=" + frameRows + ", pool="
                         + pool.threads();
                 assertThat(out.rows()).as(as).isEqualTo(expected);

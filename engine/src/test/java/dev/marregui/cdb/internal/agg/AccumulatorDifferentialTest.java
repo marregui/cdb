@@ -302,15 +302,15 @@ class AccumulatorDifferentialTest {
         final Accumulator expected = reference.get();
         feed(subject, input, true);
         feed(expected, input, false);
-        final Vector got = written(subject, out);
-        final Vector want = written(expected, out);
+        final Vector got = Vector.of(out, 1);
+        final Vector want = Vector.of(out, 1);
         int filled = 0;
         int single = 0;
         for (int g = 0; g < GROUPS; g++) {
             filled += input.sizes[g] > 0 ? 1 : 0;
             single += input.sizes[g] == 1 ? 1 : 0;
-            assertThat(cell(got, g)).as("group %d of %s over %s", g, subject.getClass().getSimpleName(), in)
-                    .isEqualTo(cell(want, g));
+            assertThat(outcome(subject, g, got)).as("group %d of %s over %s", g, subject.getClass().getSimpleName(), in)
+                    .isEqualTo(outcome(expected, g, want));
         }
         assertThat(filled).isGreaterThanOrEqualTo(1_000).isLessThan(GROUPS);
         assertThat(single).isGreaterThanOrEqualTo(SINGLE_GROUPS);
@@ -325,6 +325,16 @@ class AccumulatorDifferentialTest {
             case UUID -> Uuids.text(v.uuidHigh(row), v.uuidLow(row));
             case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> ArraySamples.at(v, row);
         };
+    }
+
+    // the value `group` writes, or the message it refuses with: a sum of the largest LONGs may not fit one
+    private static Object outcome(final Accumulator accumulator, final int group, final Vector out) {
+        try {
+            accumulator.write(group, out, 0);
+            return cell(out, 0);
+        } catch (final CdbException e) {
+            return e.getMessage();
+        }
     }
 
     private static Vector written(final Accumulator accumulator, final CdbType type) {

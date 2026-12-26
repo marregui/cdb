@@ -246,6 +246,7 @@ ts                    city    temp
 | `LIMIT 3` | the first 3 rows |
 | `LIMIT -3` | the last 3 rows |
 | `LIMIT 2, 4` | rows 3 and 4: skip 2, stop after the 4th |
+| `LIMIT 2, -3` | skip 2 and leave out the last 3 |
 
 A `NULL` in a `DOUBLE` column sorts last ascending and first descending. So `ORDER BY temp DESC LIMIT 1` answers the
 Oslo fault, not the hottest reading. Add `WHERE temp IS NOT NULL` when you rank.
@@ -700,8 +701,9 @@ A column is a name and a type. cdb has twelve types:
 | `LONG[]` | many whole numbers in one value | `ARRAY[1, 2]` |
 | `BINARY` | any bytes: a payload, an image | `'\x01ff'::BINARY` |
 
-Choose `SYMBOL` for a column with few different values and `VARCHAR` for free text. cdb stores each symbol's text
-once; [cdb §5.2](cdb.md#52-column-types) shows how each type is stored. Other type names map onto these twelve
+Choose `SYMBOL` for a column with few different values and `VARCHAR` for free text and ids: once the symbols of all
+tables take a quarter of the heap, a row with a new one is refused. cdb stores each symbol's text once;
+[cdb §5.2](cdb.md#52-column-types) shows how each type is stored. Other type names map onto these twelve
 ([section 14.4](#144-types-and-casts)).
 
 #### JSON columns with a schema
@@ -814,7 +816,8 @@ FROM (SELECT ARRAY[1, 2] a, ARRAY[3, 4] b UNION ALL SELECT ARRAY[1], ARRAY[3, 4]
 WHERE dim_length(a, 1) = dim_length(b, 1)
 ```
 
-**Functions.** In all of them a `NULL` array gives `NULL`.
+**Functions.** In all of them a `NULL` array gives `NULL`. Over a `LONG[]`, `array_sum`, `array_cum_sum` and
+`dot_product` wrap past the range of a `LONG`, as `+` does; the aggregate `sum` fails instead.
 
 | Function | Answers | Example |
 |---|---|---|
@@ -1618,7 +1621,7 @@ For JSON paths, lambda operators, optional steps and how the functions handle mi
 | `count(x)` | the rows where `x` is not `NULL` |
 | `count_if(condition)` | the rows where the boolean condition is true, or zero when none match |
 | `count(DISTINCT x)`, `count_distinct(x)` | the different values of `x` |
-| `sum(x)`, `avg(x)` | the total (in the type of `x`) and the mean (a `DOUBLE`) |
+| `sum(x)`, `avg(x)` | the total (in the type of `x`) and the mean (a `DOUBLE`). A total past the range of a `LONG` fails: write `sum(x::double)` |
 | `min(x)`, `max(x)` | the smallest and largest: numbers, texts, timestamps and UUIDs |
 | `first(x)`, `last(x)` | `x` of the first and of the last row in time |
 | `array_elem_sum(a)`, `array_elem_avg(a)`, `array_elem_min(a)`, `array_elem_max(a)` | the arrays of the group folded position by position: [section 11.1](#array-columns) |

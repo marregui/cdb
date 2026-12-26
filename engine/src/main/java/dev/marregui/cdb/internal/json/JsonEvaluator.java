@@ -17,15 +17,20 @@ public final class JsonEvaluator {
     private final JsonValue left = new JsonValue();
     private final JsonPredicate predicate;
     private final JsonValue right = new JsonValue();
+    private final TextPattern.Work work;
     private byte[][] bytes = new byte[FIRST_DEPTH][];
     private int[] ends = new int[FIRST_DEPTH];
     private byte[] kept = new byte[0];
     private int keptLength;
     private int[] starts = new int[FIRST_DEPTH];
 
-    /** {@code columnCount}: how many columns of the row the lambda reads. */
-    public JsonEvaluator(final JsonPredicate predicate, final int columnCount) {
+    /**
+     * {@code columnCount}: how many columns of the row the lambda reads; {@code check} runs as {@code LIKE}
+     * compares characters ({@link TextPattern.Work}) and throws to end the evaluation.
+     */
+    public JsonEvaluator(final JsonPredicate predicate, final int columnCount, final Runnable check) {
         this.predicate = predicate;
+        work = new TextPattern.Work(check);
         columns = new JsonValue[columnCount];
         for (int i = 0; i < columnCount; i++) {
             columns[i] = new JsonValue();
@@ -144,6 +149,10 @@ public final class JsonEvaluator {
 
     JsonValue right() {
         return right;
+    }
+
+    TextPattern.Work work() {
+        return work;
     }
 
     private boolean isArray(final byte[] a, final int from, final int to) {

@@ -120,8 +120,9 @@ any more, while `avg(price)` is column 1. The expressions above are bound with a
 first, at every node of the expression. `SelectPlanner.aggregate` makes it from two maps, from the text of a key or an
 aggregate to its column.
 
-The text is the canonical one of `Names.text`: identifiers in lower case, always the same spaces. `AVG( price )` and
-`avg(price)` give the same text, so they are one aggregate, computed once. A column that is neither a key nor inside an
+The text is the canonical one of `Names.text`: identifiers in lower case and in double quotes, always the same spaces.
+`AVG( price )` and `avg(price)` give the same text, so they are one aggregate, computed once. The quotes keep a column
+named `"x + 1"` apart from the sum `x + 1`. They are not in the names a user sees. A column that is neither a key nor inside an
 aggregate is refused with "cannot select column outside GROUP BY".
 
 Window functions use the same way: the `Window` node adds a column for each, and a hook finds it by its text.
@@ -154,7 +155,8 @@ an equality, or its opposite, of a text column with a constant (`ScanTerms.exact
 `Functions.cannotFail` about every other call, and takes a call unknown there for one that can fail. Over `json_each`
 and an `ASOF` join each term is judged alone. For scan terms and for a join, one term that can fail keeps the whole
 condition where it is. A join is stricter still: `Pushdown.cannotFail` also looks at the plan beneath it, and nothing
-moves when something there can fail.
+moves when something there can fail. The one exception is a side that is read whatever the term leaves: its group limit
+and its `sum` of LONGs then fail or not all the same.
 
 ### 2.7 A subquery for each row
 
@@ -176,7 +178,8 @@ value, sources other than `json_each`, and functions that make a new value at ea
 - **INSERT** becomes one source plan for each row of `VALUES`, or the plan of its query, with the columns cast to the
   table's types. It needs the designated timestamp and refuses a generated column.
 - **INSERT … REPLACE WHERE** turns the condition into time ranges with `Pruning.ranges`. A condition that is not made
-  of time ranges alone is refused.
+  of time ranges alone is refused. The ranges are in order and apart after each `AND` and `OR`, so there are never
+  more of them than the condition has bounds, plus one.
 - **UPDATE** refuses to set the designated timestamp, a key of deduplication or a generated column: the place of the
   row, or the value, depends on them.
 - **CREATE and ALTER** are checked by `Ddl` as far as the definition allows: types, keys, partitions, time to live. A

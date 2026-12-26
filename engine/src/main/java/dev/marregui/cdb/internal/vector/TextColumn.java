@@ -11,8 +11,9 @@ import java.util.Arrays;
  * code unit) held as {@link VariableColumn} holds them, and for SYMBOL a dictionary key per value, with no bytes. The
  * first {@link #setSymbol} binds the column's one {@link SymbolDictionary}; a value of another dictionary, or one set
  * as text, is held as bytes with {@link Vector#NO_KEY}.
- * Order and hash are {@link String#compareTo}'s and {@link String#hashCode}'s: UTF-8 byte order is code point order,
- * which differs from UTF-16 order only between a char of U+E000 to U+FFFF and a supplementary char.
+ * Order is {@link String#compareTo}'s: UTF-8 byte order is code point order, which differs from UTF-16 order only
+ * between a char of U+E000 to U+FFFF and a supplementary char. The hash is {@link Hashing}'s of the bytes, or of the
+ * bytes the dictionary's text would take.
  */
 final class TextColumn extends VariableColumn {
 
@@ -338,32 +339,12 @@ final class TextColumn extends VariableColumn {
         return length >= chars && length <= 3L * chars && compare(bytes, starts[i], length, value) == 0;
     }
 
-    /** {@link String#hashCode} of the non-NULL value {@code i}, computed from its bytes without allocating. */
-    int textHash(final int i) {
+    /** The hash of the non-NULL value {@code i}, the same however the value is held; allocates nothing. */
+    long textHash(final int i) {
         final int key = keyAt(i);
-        if (key != Vector.NO_KEY) {
-            return dictionary.valueOf(key).hashCode();
-        }
-        final byte[] a = bytes;
-        final int end = starts[i] + lengths[i];
-        int h = 0;
-        int p = starts[i];
-        while (p < end) {
-            final int lead = a[p] & 0xFF;
-            if (lead < 0x80) {
-                h = 31 * h + lead;
-                p++;
-                continue;
-            }
-            final int cp = decode(a, p);
-            p += width(lead);
-            if (Character.isBmpCodePoint(cp)) {
-                h = 31 * h + cp;
-            } else {
-                h = 31 * (31 * h + Character.highSurrogate(cp)) + Character.lowSurrogate(cp);
-            }
-        }
-        return h;
+        return key == Vector.NO_KEY
+            ? Hashing.text(bytes, starts[i], lengths[i])
+            : dictionary.hashOf(key);
     }
 
     /** The sign of {@link String#compareTo} of two UTF-8 byte ranges, with a byte-wise fast path. */
@@ -541,7 +522,7 @@ final class TextColumn extends VariableColumn {
     }
 
     /** True when chars {@code q} and {@code q + 1} of {@code value} are a surrogate pair. */
-    private static boolean startsPair(final String value, final int q) {
+    static boolean startsPair(final String value, final int q) {
         return Character.isHighSurrogate(value.charAt(q))
             && q + 1 < value.length()
             && Character.isLowSurrogate(value.charAt(q + 1));

@@ -16,6 +16,14 @@ public interface SymbolDictionary {
      */
     int size();
 
+    /**
+     * {@link Hashing#text(String)} of the value of {@code key}, a key this dictionary gave; from any thread. One that
+     * keeps the hashes saves a pass over the text for each row that holds the key.
+     */
+    default long hashOf(final int key) {
+        return Hashing.text(valueOf(key));
+    }
+
     /** The key of {@code value} without adding it: -1 when the dictionary does not hold it, or for null. */
     int keyOf(String value);
 }

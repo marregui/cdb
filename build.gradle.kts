@@ -6,6 +6,54 @@ plugins {
     alias(libs.plugins.shadow)
 }
 
+// What the tests are told from outside: a seed to replay, a size, the path of a corpus. The environment variable
+// CDB_<NAME>_<SETTING> and Gradle's own -Dcdb.<name>.<setting> reach every test JVM as the property a test reads.
+val testVariables = providers.environmentVariablesPrefixedBy("CDB_")
+val gradleProperties = providers.systemPropertiesPrefixedBy("cdb.")
+
+// The properties a variable stands for. Its underscores do not say how the property joins the words of its name, so
+// it is given in the three spellings in use: CDB_JSON_SCHEMA_SEED is cdb.json.schema.seed, cdb.json_schema.seed and
+// cdb.jsonSchema.seed. TestPropertiesTest checks that every property read by a test has one of them.
+fun testProperties(variable: String): Set<String> {
+    val words = variable.removePrefix("CDB_").lowercase().split('_')
+    val name = words.dropLast(1)
+    if (name.isEmpty()) {
+        return setOf("cdb.${words.last()}")
+    }
+    val camel = name.first() + name.drop(1).joinToString("") { word -> word.replaceFirstChar { it.uppercase() } }
+    return setOf(name.joinToString("."), name.joinToString("_"), camel).map { "cdb.$it.${words.last()}" }.toSet()
+}
+
+// Prints what a test class wrote to standard output once one of its tests has failed: its seeds are there.
+class FailedOutput : TestListener, TestOutputListener {
+    private val written = HashMap<String, StringBuilder>()
+
+    @Synchronized
+    override fun onOutput(test: TestDescriptor, event: TestOutputEvent) {
+        val name = test.className
+        if (name != null && event.destination == TestOutputEvent.Destination.StdOut) {
+            written.getOrPut(name) { StringBuilder() }.append(event.message)
+        }
+    }
+
+    @Synchronized
+    override fun afterSuite(suite: TestDescriptor, result: TestResult) {
+        val name = suite.className
+        // a suite inside the class, such as a parameterized method, is not its end
+        if (name == null || suite.parent?.className == name) {
+            return
+        }
+        val output = written.remove(name)
+        if (output != null && result.resultType == TestResult.ResultType.FAILURE) {
+            println("\n$name wrote to standard output:\n$output")
+        }
+    }
+
+    override fun beforeSuite(suite: TestDescriptor) = Unit
+    override fun beforeTest(test: TestDescriptor) = Unit
+    override fun afterTest(test: TestDescriptor, result: TestResult) = Unit
+}
+
 allprojects {
     apply(plugin = "java-library")
     apply(plugin = "checkstyle")
@@ -73,47 +121,14 @@ allprojects {
             events("failed")
             exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
         }
-        // the corpus of query shapes lives outside the repository; CorpusParseTest skips when it is absent
-        System.getenv("CDB_CORPUS")?.let { systemProperty("cdb.corpus", it) }
-        // StorePowerCutTest: CDB_POWERCUT_SEED replays a printed seed, CDB_POWERCUT_FULL=true runs every image it has
-        System.getenv("CDB_POWERCUT_SEED")?.let { systemProperty("cdb.powercut.seed", it) }
-        System.getenv("CDB_POWERCUT_FULL")?.let { systemProperty("cdb.powercut.full", it) }
-        // StoreWalTest's differential: CDB_WAL_SEED replays a printed seed
-        System.getenv("CDB_WAL_SEED")?.let { systemProperty("cdb.wal.seed", it) }
-        // PartitionRewriteModelTest: CDB_REWRITE_SEED replays a printed seed
-        System.getenv("CDB_REWRITE_SEED")?.let { systemProperty("cdb.rewrite.seed", it) }
-        // ParquetPartitionCodecTest: CDB_PARQUET_CODEC_SEED replays the generated text.
-        System.getenv("CDB_PARQUET_CODEC_SEED")?.let { systemProperty("cdb.parquet.codec.seed", it) }
-        // JsonSchemaDifferentialTest, JsonSchemaErrorsTest: CDB_JSON_SCHEMA_SEED replays a printed seed
-        System.getenv("CDB_JSON_SCHEMA_SEED")?.let { systemProperty("cdb.json.schema.seed", it) }
-        // StoreApplyEquivalenceTest: CDB_APPLY_SEED replays a printed seed
-        System.getenv("CDB_APPLY_SEED")?.let { systemProperty("cdb.apply.seed", it) }
-        // ArrowWriterTest: CDB_ARROW_SEED replays a printed seed
-        System.getenv("CDB_ARROW_SEED")?.let { systemProperty("cdb.arrow.seed", it) }
-        // ParallelEquivalenceTest: CDB_PARALLEL_SEED0/1 replay a printed seed pair, CDB_PARALLEL_QUERIES runs more queries
-        System.getenv("CDB_PARALLEL_SEED0")?.let { systemProperty("cdb.parallel.seed0", it) }
-        System.getenv("CDB_PARALLEL_SEED1")?.let { systemProperty("cdb.parallel.seed1", it) }
-        // SqlDifferentialTest, SqlTimeLoopsTest: CDB_SQL_SEED0/1 replay a printed seed pair
-        System.getenv("CDB_SQL_SEED0")?.let { systemProperty("cdb.sql.seed0", it) }
-        System.getenv("CDB_SQL_SEED1")?.let { systemProperty("cdb.sql.seed1", it) }
-        // SqlDifferentialTest alone: CDB_SQL_STATEMENTS runs more statements
-        System.getenv("CDB_SQL_STATEMENTS")?.let { systemProperty("cdb.sql.statements", it) }
-        // BackupRunnerTest: CDB_BACKUP_SEED0/1 replay a printed seed pair
-        System.getenv("CDB_BACKUP_SEED0")?.let { systemProperty("cdb.backup.seed0", it) }
-        System.getenv("CDB_BACKUP_SEED1")?.let { systemProperty("cdb.backup.seed1", it) }
-        System.getenv("CDB_PARALLEL_QUERIES")?.let { systemProperty("cdb.parallel.queries", it) }
-        // DestructiveStressTest, DestructiveHttpTest: CDB_DESTRUCTIVE_SEED0/1 replay a printed seed pair
-        System.getenv("CDB_DESTRUCTIVE_SEED0")?.let { systemProperty("cdb.destructive.seed0", it) }
-        System.getenv("CDB_DESTRUCTIVE_SEED1")?.let { systemProperty("cdb.destructive.seed1", it) }
-        // ReplaceWhereTest: CDB_REPLACE_SEED0/1 replay a printed seed pair
-        System.getenv("CDB_REPLACE_SEED0")?.let { systemProperty("cdb.replace.seed0", it) }
-        System.getenv("CDB_REPLACE_SEED1")?.let { systemProperty("cdb.replace.seed1", it) }
-        // TimestampNsMirrorTest: CDB_TIMESTAMP_NS_SEED replays a printed seed
-        System.getenv("CDB_TIMESTAMP_NS_SEED")?.let { systemProperty("cdb.timestampNs.seed", it) }
-        // the other tests' one printed seed: CDB_<NAME>_SEED replays it as cdb.<name>.seed
-        for (name in listOf("agg", "arena", "array_wire", "binary_wire", "block", "exchange", "exec", "generated", "ingest", "join_pushdown", "parallel", "parquet", "parquet_binary", "pg", "pool", "refine", "sample_symbol", "scan", "scan_term_error", "serve", "store", "symbolkey")) {
-            System.getenv("CDB_${name.uppercase()}_SEED")?.let { systemProperty("cdb.$name.seed", it) }
+        // a variable that no test reads changes nothing; what -D gives wins over the environment
+        testVariables.get().forEach { (variable, value) ->
+            testProperties(variable).forEach { systemProperty(it, value) }
         }
+        gradleProperties.get().forEach { (name, value) -> systemProperty(name, value) }
+        val failedOutput = FailedOutput()
+        addTestListener(failedOutput)
+        addTestOutputListener(failedOutput)
     }
 }
 
@@ -122,6 +137,15 @@ dependencies {
     implementation(projects.parquet)
     implementation(projects.server)
     testImplementation(libs.archunit)
+}
+
+// TestPropertiesTest reads the test sources of every module, and compares the properties they read with what
+// testProperties makes of variables of one to six words: CDB_A, CDB_A_B and so on
+tasks.test {
+    inputs.files(fileTree(rootDir) { include("src/test*/**/*.java", "*/src/test*/**/*.java") })
+        .withPropertyName("testSources").withPathSensitivity(PathSensitivity.RELATIVE)
+    val samples = (1..6).map { words -> "CDB_" + ('A'..'F').take(words).joinToString("_") }
+    systemProperty("forwarded.samples", samples.flatMap { testProperties(it) }.joinToString(","))
 }
 
 // the runnable jar is the shadow jar; this project has no classes of its own

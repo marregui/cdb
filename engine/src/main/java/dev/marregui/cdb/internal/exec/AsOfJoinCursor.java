@@ -9,6 +9,7 @@ import dev.marregui.cdb.internal.exec.pool.QueryContext;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
+import dev.marregui.cdb.internal.vector.Hashing;
 import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.QueryMemory;
 import dev.marregui.cdb.internal.vector.Vector;
@@ -206,12 +207,12 @@ final class AsOfJoinCursor implements Cursor {
     }
 
     private int hash(final Page page, final int row, final boolean fromLeft) {
-        int hash = 1;
+        long hash = 0L;
         for (int k = 0; k < keys.size(); k++) {
             final Plan.AsOfKey key = keys.get(k);
-            hash = 31 * hash + Rows.hash(page.columns[fromLeft ? key.left() : key.right()], row);
+            hash = Hashing.combine(hash, Rows.hash(page.columns[fromLeft ? key.left() : key.right()], row));
         }
-        return Rows.mix(hash);
+        return (int) hash;
     }
 
     private boolean same(final Page page, final int row, final int index, final boolean fromLeft) {

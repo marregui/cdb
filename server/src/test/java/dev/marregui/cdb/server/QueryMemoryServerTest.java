@@ -131,6 +131,55 @@ class QueryMemoryServerTest {
         }
     }
 
+    /// A client that fetches a result in parts, as pgjdbc does with a fetch size and autocommit off, reads all of it;
+    /// what is kept for its later fetches counts in the budget until the last is sent, the result is closed, or the
+    /// transaction ends. Results that do not fit together are refused, and the end of the transaction frees them.
+    @Test
+    void theRowsAPortalKeepsAreCounted() throws SQLException {
+        final String sql = "SELECT x FROM long_sequence(250000)";
+        final Properties user = new Properties();
+        user.setProperty("user", "cdb");
+        user.setProperty("password", "any");
+        final QueryMemory.Budget memory = QueryMemory.budget();
+        try (Connection connection = DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + wire.port()
+                + "/cdb?socketTimeout=30", user)) {
+            connection.setAutoCommit(false);
+            try (Statement statement = connection.createStatement()) {
+                statement.setFetchSize(50_000);
+                try (ResultSet rows = statement.executeQuery(sql)) {
+                    long count = 0;
+                    long sum = 0;
+                    while (rows.next()) {
+                        if (count++ == 0) {
+                            assertThat(memory.usedBytes()).as("while rows are kept").isPositive();
+                        }
+                        sum += rows.getLong(1);
+                    }
+                    assertThat(count).isEqualTo(250_000L);
+                    assertThat(sum).isEqualTo(250_000L * 250_001L / 2L);
+                    assertThat(memory.usedBytes()).as("all rows sent").isZero();
+                }
+                try (ResultSet rows = statement.executeQuery(sql)) {
+                    assertThat(rows.next()).isTrue();
+                    assertThat(memory.usedBytes()).as("while rows are kept").isPositive();
+                    connection.commit();
+                    assertThat(memory.usedBytes()).as("transaction ended").isZero();
+                }
+            }
+            assertThatThrownBy(() -> {
+                for (int i = 0; i < 4; i++) {
+                    final Statement open = connection.createStatement();
+                    open.closeOnCompletion();
+                    open.setFetchSize(1);
+                    open.executeQuery(sql).next();
+                }
+            }).isInstanceOfSatisfying(SQLException.class, e ->
+                    assertThat(e.getSQLState()).isIn("53200", "54000"));
+            connection.rollback();
+            assertThat(memory.usedBytes()).as("transaction rolled back").isZero();
+        }
+    }
+
     /// `--query-memory` takes a size as `--storage-limit` does; without it the options hold 0, the default budget.
     @Test
     void theOptionTakesASize() {

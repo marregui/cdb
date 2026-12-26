@@ -38,9 +38,11 @@ val testPageReuse = tasks.register<Test>("testPageReuse") {
     classpath = sourceSets["test"].runtimeClasspath
     jvmArgs("-da:dev.marregui.cdb.internal.vector.Page")
     filter {
-        listOf("PageBorrowTest", "FilterCursorTest", "ProjectCursorTest", "GroupByCursorTest", "SampleByCursorTest",
-            "DistinctCursorTest", "SortCursorTest", "SortCursorTopKTest", "LatestOnCursorTest", "ParallelEquivalenceTest",
-            "ParallelGroupByTest", "AggSymbolKeyTest", "TutorialFunctionsTest", "ScanCursorTest", "JsonEachTest",
+        // by name, so a new cursor's test joins the run: every cursor, and the operators tested through SQL
+        listOf("*Cursor*Test", "AsOf*Test", "*Join*Test", "*Window*Test", "*Sort*Test", "*Limit*Test", "*GroupBy*Test")
+            .forEach { includeTestsMatching("dev.marregui.cdb.internal.exec.$it") }
+        // and the tests of other names that read through borrowed pages
+        listOf("PageBorrowTest", "ParallelEquivalenceTest", "AggSymbolKeyTest", "TutorialFunctionsTest", "JsonEachTest",
             "JsonSubqueryTest")
             .forEach { includeTestsMatching("dev.marregui.cdb.internal.*.$it") }
     }

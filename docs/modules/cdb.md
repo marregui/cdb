@@ -24,6 +24,7 @@ sub-folder. Rows sit in timestamp order, so "the last hour" is a short walk, not
 | `_meta` | The table's definition: columns, types, the designated timestamp, the partition unit, and any JSON schemas. |
 | `_txn` | The last checkpoint: each partition's folder, row count and membership. Replaced by a rename, never edited. |
 | `_wal` | The write-ahead log: every commit since that checkpoint. |
+| `_wal.cut` | What the last open cut off the log as unreadable, when that may have held commits; only for someone to look at. |
 | `<column>.sym` | The dictionary of a `SYMBOL` column: each distinct text once. |
 | `<partition>.<txn>/<column>.d` | The values: 8 bytes for `LONG`, `TIMESTAMP`, `TIMESTAMP_NS`, `DOUBLE`; 16 for `UUID`, the high half first; 1 for `BOOLEAN`; a 4-byte key for `SYMBOL`. |
 | `<partition>.<txn>/<column>.i` | For `VARCHAR` and `JSON`: 8-byte end offsets into the `.d` file, which holds the UTF-8 text. For `DOUBLE[]` and `LONG[]`: the same offsets, in bytes, into a `.d` file of 8-byte elements. For `BINARY`: the same offsets into the bytes. |
@@ -364,7 +365,7 @@ A writer takes locks in one fixed order, so two writers cannot deadlock:
 | `cdb-http-deadline-<port>` | platform | One scheduler for HTTP statement deadlines. |
 | `cdb-pg-accept-<port>` | platform | Accepts PostgreSQL connections. |
 | `cdb-pg-session-<port>-<n>` | platform | One per admitted PostgreSQL connection, up to 64 plus four cancel-only connections per listener. |
-| `cdb-pg-deadline-<port>` | platform | One scheduler for PostgreSQL startup and statement deadlines. |
+| `cdb-pg-deadline-<port>` | platform | One scheduler for PostgreSQL startup and statement deadlines, and for closing a client that takes nothing of what is sent to it or does not finish a large message. |
 | `cdb-serve-shutdown` | platform | The shutdown hook of `CdbServe`: holds the exit until the store has closed. |
 
 In cdb's own code, only `CdbServe`, `CdbServer`, `PgServer`, `Applier`, `Checkpointer`, `QueryPool`, `LogForcer` and
@@ -420,11 +421,12 @@ are in [ADR 0012](../adr/0012-cdb-destructive-sql-explain-and-access.md).
 | Command | Runs |
 |---|---|
 | `./gradlew test` | Every test class of the three modules, and the rules between them. |
-| `./gradlew testPageReuse` | The page-borrowing operators' tests again with `Page`'s assertions off, so lent pages are refilled. |
+| `./gradlew testPageReuse` | The tests of the cursors, joins, windows, sorts, limits and as-of joins again with `Page`'s assertions off, so lent pages are refilled. |
 | `./gradlew check` | `test`, `testPageReuse` and Checkstyle. |
 
-A failed randomised test prints its seed; you replay it with the named environment variable. `build.gradle.kts`
-lists every one, `CDB_<NAME>_SEED` for most.
+A failed randomised test prints its seed; you replay it with the named environment variable, or with the property the
+test prints: `CDB_ASOF_SEED0=7` is `-Dcdb.asof.seed0=7`. One rule in `build.gradle.kts` hands both to every test
+([development](../development.md)).
 
 | Test | Proves | Replay |
 |---|---|---|

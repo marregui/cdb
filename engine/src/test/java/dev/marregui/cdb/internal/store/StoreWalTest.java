@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
@@ -542,6 +543,52 @@ class StoreWalTest {
             assertThat(cdb.run("SELECT s FROM damaged").getText(0, 0)).isEqualTo("kept");
         }
         BlockLeaks.assertNoBlockMemoryHeld(liveBefore);
+    }
+
+    /// A log damaged before its last records is cut on open and the table opens without them, not degraded: the bytes
+    /// cut are beside the log, counted once in the health, as log in the storage measure, in no backup, kept by the
+    /// opens after it and gone with the table.
+    @Test
+    void aCutLogLeavesWhatItDroppedBesideIt(@TempDir final Path scratch) throws IOException {
+        final Path live = scratch.resolve("live");
+        final Path root = scratch.resolve("copy");
+        try (final Cdb cdb = Cdb.open(live)) {
+            cdb.run("CREATE TABLE m (ts TIMESTAMP, x LONG) TIMESTAMP(ts) PARTITION BY DAY");
+            for (int i = 0; i < 3; i++) {
+                cdb.run("INSERT INTO m VALUES ('2026-11-01', " + i + ')');
+            }
+            copyTree(live, root);
+        }
+        final Path table = root.resolve("m");
+        final Path log = table.resolve(Wal.FILE);
+        final Path cut = table.resolve(Wal.CUT_FILE);
+        final byte[] image = Files.readAllBytes(log);
+        // three records of one shape: the damage is in the second
+        final int record = (image.length - Wal.HEADER) / 3;
+        final int second = Wal.HEADER + record;
+        image[second + record - 1] ^= 1;
+        Files.write(log, image);
+        final byte[] dropped = Arrays.copyOfRange(image, second, image.length);
+
+        try (final Store store = Store.open(root)) {
+            assertThat(read(store, "m")).hasSize(1);
+            assertThat(store.health().cutLogs()).isEqualTo(1L);
+            assertThat(store.health().degraded()).isFalse();
+            assertThat(Files.readAllBytes(cut)).isEqualTo(dropped);
+            assertThat(store.storageUsage().tables().getFirst().logBytes())
+                    .isEqualTo(Files.size(log) + dropped.length);
+        }
+        final Path backup = scratch.resolve("backup");
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThat(cdb.health().cutLogs()).isZero();
+            assertThat(Files.readAllBytes(cut)).isEqualTo(dropped);
+            cdb.run("BACKUP TO '" + backup.toString().replace("'", "''") + '\'');
+            try (final Stream<Path> files = Files.walk(backup)) {
+                assertThat(files).noneMatch(path -> path.endsWith(Wal.CUT_FILE));
+            }
+            cdb.run("DROP TABLE m");
+        }
+        assertThat(table).doesNotExist();
     }
 
     /// One table's replay can fail while another recovers and accepts writes. The next open replays all acknowledged

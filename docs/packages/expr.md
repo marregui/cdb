@@ -86,13 +86,16 @@ a branch from a row it would not choose: a branch that fails on that row fails t
 NULLs are equal, unlike in standard SQL. One NULL against a value is only `!=`. `between` is false as soon as any of its
 three values is NULL, and it swaps its bounds when they come in the wrong order.
 
-Most filters compare a column with a constant, and three shortcuts serve them:
+Most filters compare a column with a constant, and four shortcuts serve them:
 
 - **A SYMBOL against a text.** `KeyedConstant` looks up the text's key in the column's dictionary, and the loop compares
   `int`s. It looks again only when a page brings another dictionary, or when the text was missing and the dictionary has
   grown.
 - **`IN` over many numbers or times.** `LongSet` sorts the constants once and does one binary search per row.
 - **`IN` over many UUIDs.** `UuidSet`, a hash table in one array, does one probe per row.
+- **`IN` over 8 or more texts or DOUBLEs.** `TextSet` looks a `SYMBOL` row up by its key among the constants' keys, and
+  any other row by its bytes in a hash table. `DoubleSet` does one binary search. A shorter list is compared constant
+  by constant. Both ways give the same answer, NULL, NaN and −0.0 included.
 
 JSON values are equal when they mean the same: `{"a":1,"b":2}` equals `{"b":2,"a":1}`. `JsonKeys` gives both the same
 key text, and keys are compared.
@@ -122,6 +125,7 @@ becomes a LONG straight from its bytes, without a `String`.
 One class per family holds the loops. A few rules are worth knowing before you read them:
 
 - **Texts** (`TextFns`, `Like`, `DateFormat`): a constant pattern or format is prepared once, at compile time.
+  `like` looks for a cancel of the query after every 65,536 characters it compares, also within one text.
 - **Times** (`TimeFns`): `date_trunc`, `dateadd` and the others work on `long`s through `Civil`, in UTC. A unit must be
   a constant.
 - **Arrays** (`ArrayFns`): positions start at 1, and one outside the array gives NULL. `a + b` needs two arrays of one
@@ -211,7 +215,7 @@ There is no lock in this package.
 | add a function | an entry in `ScalarFunctions`, its loop in the class of its family | `FunctionsTest`, `ScalarFunctionsFlagsTest`, `FunctionsCannotFailTest` |
 | change what types a function or operator takes | its `TypeRule` in `ScalarFunctions`, or `Signatures` for an operator | `SignaturesTest`, `SignaturesTextAndWindowValueTest` |
 | change how two types are compared | `Cast.common`, `Cast.operand` | `TextConstantComparisonTest`, `TimestampNsCompareTest`, `SymbolEqualityTest` |
-| make `IN` faster | `Comparison.in`, `InSet.membership` | `LongInListTest`, `InSubqueryTest`, `InSubqueryDifferentialTest` |
+| make `IN` faster | `Comparison.in`, `InSet.membership` | `LongInListTest`, `ConstantInListTest`, `InSubqueryTest`, `InSubqueryDifferentialTest` |
 | change arithmetic or its limits | `Arithmetic` | `FunctionsTest`, `OutOfRangeNumbersTest`, `FunctionsQuestDbParityTest` |
 | change an array function | `ArrayFns`, and `Folds` where an aggregate shares the rule | `ArrayDifferentialTest` |
 | change a JSON function | `JsonFns`, then `internal.json` for the text itself | `JsonSqlTest`, `JsonLambdaTest`, `JsonProjectTest` |

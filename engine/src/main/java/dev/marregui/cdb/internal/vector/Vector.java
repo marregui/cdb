@@ -397,8 +397,8 @@ public final class Vector {
         return texts.textCompare(i, value);
     }
 
-    /** {@link String#hashCode} of the non-NULL text value {@code i}. */
-    public int textHash(final int i) {
+    /** The {@link Hashing} hash of the non-NULL text value {@code i}. */
+    public long textHash(final int i) {
         return texts.textHash(i);
     }
 

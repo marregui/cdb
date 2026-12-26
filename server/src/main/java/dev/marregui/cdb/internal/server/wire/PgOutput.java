@@ -19,6 +19,13 @@ public final class PgOutput {
 
     /** A sizing choice, not measured: a result is sent in pieces of about this size between flushes. */
     private static final int SEND_BYTES = 64 << 10;
+    /**
+     * The most handed to the socket at once, as much as a TLS record carries: each piece taken starts
+     * {@link #stalledNanos} again. A full socket takes the next piece only once its client has read a good part of the
+     * buffers between them, 110 to 600 KB measured over loopback on Linux and macOS, so a smaller piece would not
+     * tell a slower client from one that reads nothing.
+     */
+    private static final int WRITE_BYTES = 16 << 10;
     private static final HexFormat HEX = HexFormat.of();
     private static final int INITIAL_BYTES = 8 << 10;
     /**
@@ -37,6 +44,10 @@ public final class PgOutput {
     private long sent;
     private int size;
     private int start = -1;
+    // whether a piece is with the socket and since when: written by the connection's thread, the time before the flag,
+    // and read by the server's deadline thread, the flag first; both stay as they were after a write that failed
+    private volatile boolean writing;
+    private volatile long writingSinceNanos;
 
     public PgOutput(final OutputStream out) {
         this.out = out;
@@ -191,6 +202,20 @@ public final class PgOutput {
         return sent;
     }
 
+    /**
+     * How long the socket has taken nothing of what is being sent, 0 when nothing is; from any thread. Each piece the
+     * socket takes starts the time again, so it grows for a client that has stopped reading, and for one that takes
+     * long to read what the buffers between them hold.
+     */
+    public long stalledNanos() {
+        return writing ? Math.max(0L, System.nanoTime() - writingSinceNanos) : 0L;
+    }
+
+    /** Whether the socket has what it was given whole: false after a write that failed part of the way. */
+    public boolean isIntact() {
+        return !writing;
+    }
+
     /** How many bytes were written here so far: a message is sent whole once {@link #sent} reaches its end. */
     public long written() {
         return sent + size;
@@ -204,7 +229,12 @@ public final class PgOutput {
 
     // between whole messages only (end sends after closing its message), so nothing buffered is lost to the shrink
     private void send() throws IOException {
-        out.write(buffer, 0, size);
+        for (int at = 0; at < size; at += WRITE_BYTES) {
+            writingSinceNanos = System.nanoTime();
+            writing = true;
+            out.write(buffer, at, Math.min(WRITE_BYTES, size - at));
+        }
+        writing = false;
         sent += size;
         size = 0;
         if (buffer.length > SHRINK_BYTES) {

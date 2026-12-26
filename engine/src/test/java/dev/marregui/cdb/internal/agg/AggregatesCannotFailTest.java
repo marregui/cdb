@@ -36,14 +36,16 @@ class AggregatesCannotFailTest {
         assertThat(accepted).isGreaterThan(0);
     }
 
-    /// A sum or an average of any number or timestamp is answered true, the nanosecond one included.
+    /// An average of any number or timestamp is answered true, the nanosecond one included, and a sum of DOUBLEs; a
+    /// sum kept as a LONG is not, as its total can leave the range of one.
     @Test
-    void aSumOfEveryNumberIsAccepted() {
+    void anAverageOfEveryNumberIsAccepted() {
         for (final CdbType in : List.of(CdbType.LONG, CdbType.DOUBLE, CdbType.TIMESTAMP, CdbType.TIMESTAMP_NS)) {
-            for (final String function : List.of("sum", "avg")) {
-                assertThat(Aggregates.cannotFail(new Bound.Agg(function, List.of(new Bound.Column(0, in)), false,
-                        CdbType.DOUBLE))).as("%s of %s", function, in).isTrue();
-            }
+            final List<Bound> args = List.of(new Bound.Column(0, in));
+            assertThat(Aggregates.cannotFail(new Bound.Agg("avg", args, false, CdbType.DOUBLE))).as("avg of %s", in)
+                    .isTrue();
+            assertThat(Aggregates.cannotFail(new Bound.Agg("sum", args, false, CdbType.DOUBLE))).as("sum of %s", in)
+                    .isEqualTo(in == CdbType.DOUBLE);
         }
     }
 

@@ -99,7 +99,7 @@ class ReadyMetricsTest {
     }
 
     private static CdbHealth health(final int suspended, final boolean acceptsRows) {
-        return new CdbHealth(2, suspended, 0L, 0L, 0L, 0L, 1L << 30, -1L, 0L, acceptsRows, 0L, 0L, 0L, 100L);
+        return new CdbHealth(2, suspended, 0L, 0L, 0L, 0L, 1L << 30, -1L, 0L, acceptsRows, 0L, 0L, 0L, 100L, 0L);
     }
 
     private static InetSocketAddress loopback() {

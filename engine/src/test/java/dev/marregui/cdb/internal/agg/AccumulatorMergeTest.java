@@ -59,7 +59,7 @@ class AccumulatorMergeTest {
     void everyCutIntoTwoOrThreeFramesMergesToTheSerialResult() {
         for (final Case c : cases()) {
             final Input input = input(c, SHORT_ROWS, SHORT_GROUPS, false);
-            final Vector serial = serial(c, input);
+            final List<Object> serial = serial(c, input);
             for (int a = 0; a <= input.rows; a++) {
                 check(c, input, serial, new int[] {0, a, input.rows});
                 for (int b = a; b <= input.rows; b++) {
@@ -75,7 +75,7 @@ class AccumulatorMergeTest {
     void randomCutsMergeToTheSerialResult() {
         for (final Case c : cases()) {
             final Input input = input(c, LONG_ROWS, LONG_GROUPS, false);
-            final Vector serial = serial(c, input);
+            final List<Object> serial = serial(c, input);
             for (int t = 0; t < TRIALS; t++) {
                 final int frames = 2 + random.nextInt(8);
                 final int[] cuts = new int[frames + 1];
@@ -96,7 +96,7 @@ class AccumulatorMergeTest {
     void nullsOnlyMergeToTheSerialResult() {
         for (final Case c : cases()) {
             final Input input = input(c, SHORT_ROWS, SHORT_GROUPS, true);
-            final Vector serial = serial(c, input);
+            final List<Object> serial = serial(c, input);
             for (int a = 0; a <= input.rows; a++) {
                 check(c, input, serial, new int[] {0, a, input.rows});
             }
@@ -109,7 +109,7 @@ class AccumulatorMergeTest {
     void aSourceFedAfterAMergeMergesItsNewRows() {
         for (final Case c : cases()) {
             final Input input = input(c, LONG_ROWS, LONG_GROUPS, false);
-            final Vector serial = serial(c, input);
+            final List<Object> serial = serial(c, input);
             final int cut = random.nextInt(input.rows + 1);
             // the first rows' groups are numbered as the whole input's
             final Frame head = frame(c, input, 0, cut);
@@ -127,10 +127,10 @@ class AccumulatorMergeTest {
                 second.merge(g, source, g);
             }
             // the source added every row in row order, so even a double sum is the serial one
-            final Vector got = written(second, c.out, input.groups);
+            final List<Object> got = written(second, c.out, input.groups);
             for (int g = 0; g < input.groups; g++) {
-                assertThat(cell(got, g)).as("group %d of %s over %s, cut %d", g, c.name, c.in, cut)
-                        .isEqualTo(cell(serial, g));
+                assertThat(got.get(g)).as("group %d of %s over %s, cut %d", g, c.name, c.in, cut)
+                        .isEqualTo(serial.get(g));
             }
         }
     }
@@ -237,7 +237,7 @@ class AccumulatorMergeTest {
     }
 
     // the frames [cuts[f], cuts[f + 1]) merged in frame order, against `serial` or, for a double sum, its recomputation
-    private void check(final Case c, final Input input, final Vector serial, final int[] cuts) {
+    private void check(final Case c, final Input input, final List<Object> serial, final int[] cuts) {
         final List<Frame> frames = new ArrayList<>();
         for (int f = 0; f + 1 < cuts.length; f++) {
             frames.add(frame(c, input, cuts[f], cuts[f + 1]));
@@ -245,7 +245,7 @@ class AccumulatorMergeTest {
         // the first frame's groups are numbered as the whole input's, so it can be the merge's target
         final boolean intoFirst = random.nextBoolean();
         final Accumulator merged = intoFirst ? frames.getFirst().accumulator : c.create.get();
-        final List<Vector> before = new ArrayList<>();
+        final List<List<Object>> before = new ArrayList<>();
         for (final Frame frame : frames) {
             before.add(written(frame.accumulator, c.out, frame.groups));
         }
@@ -256,21 +256,21 @@ class AccumulatorMergeTest {
                 merged.merge(frame.globalOf[g], frame.accumulator, g);
             }
         }
-        final Vector got = written(merged, c.out, input.groups);
-        final Vector want = switch (c.kind) {
+        final List<Object> got = written(merged, c.out, input.groups);
+        final List<Object> want = switch (c.kind) {
             case SUM, AVG -> recomputed(c, input, cuts);
             case EXACT, NON_NEGATIVE, ROWS -> serial;
         };
         for (int g = 0; g < input.groups; g++) {
-            assertThat(cell(got, g)).as("group %d of %s over %s, cuts %s, into the first %s", g, c.name, c.in,
-                    Arrays.toString(cuts), intoFirst).isEqualTo(cell(want, g));
+            assertThat(got.get(g)).as("group %d of %s over %s, cuts %s, into the first %s", g, c.name, c.in,
+                    Arrays.toString(cuts), intoFirst).isEqualTo(want.get(g));
         }
         for (int f = intoFirst ? 1 : 0; f < frames.size(); f++) {
             final Frame frame = frames.get(f);
-            final Vector after = written(frame.accumulator, c.out, frame.groups);
+            final List<Object> after = written(frame.accumulator, c.out, frame.groups);
             for (int g = 0; g < frame.groups; g++) {
-                assertThat(cell(after, g)).as("frame %d group %d of %s over %s kept", f, g, c.name, c.in)
-                        .isEqualTo(cell(before.get(f), g));
+                assertThat(after.get(g)).as("frame %d group %d of %s over %s kept", f, g, c.name, c.in)
+                        .isEqualTo(before.get(f).get(g));
             }
         }
     }
@@ -284,7 +284,7 @@ class AccumulatorMergeTest {
                 continue;
             }
             final Input input = input(c, LONG_ROWS, 3, false);
-            final Vector serial = serial(c, input);
+            final List<Object> serial = serial(c, input);
             final Accumulator merged = c.create.get();
             merged.ensure(input.groups);
             for (int from = 0; from < input.rows; from += 5_000) {
@@ -312,9 +312,9 @@ class AccumulatorMergeTest {
             merged.closeSettle();
             assertThat(merged.heapBytes()).as("%s lets go of its values", c.name).isLessThan(before / 10);
             for (int time = 0; time < 2; time++) {
-                final Vector got = written(merged, c.out, input.groups);
+                final List<Object> got = written(merged, c.out, input.groups);
                 for (int g = 0; g < input.groups; g++) {
-                    assertThat(cell(got, g)).as("group %d of %s over %s", g, c.name, c.in).isEqualTo(cell(serial, g));
+                    assertThat(got.get(g)).as("group %d of %s over %s", g, c.name, c.in).isEqualTo(serial.get(g));
                 }
             }
         }
@@ -329,7 +329,7 @@ class AccumulatorMergeTest {
                 continue;
             }
             final Input input = input(c, 8_000, 1, false);
-            final Vector serial = serial(c, input);
+            final List<Object> serial = serial(c, input);
             for (final int frameRows : new int[] {8_000, 4_000}) {
                 final Accumulator merged = c.create.get();
                 merged.ensure(1);
@@ -344,8 +344,8 @@ class AccumulatorMergeTest {
                 }
                 merged.settle(0);
                 merged.closeSettle();
-                assertThat(cell(written(merged, c.out, 1), 0)).as("%s over %s, frames of %d", c.name, c.in, frameRows)
-                        .isEqualTo(cell(serial, 0));
+                assertThat(written(merged, c.out, 1).getFirst()).as("%s over %s, frames of %d", c.name, c.in, frameRows)
+                        .isEqualTo(serial.getFirst());
             }
         }
     }
@@ -370,7 +370,7 @@ class AccumulatorMergeTest {
         assertThatThrownBy(() -> percentile.write(1, out, 0)).isInstanceOf(CdbException.class);
     }
 
-    private Vector serial(final Case c, final Input input) {
+    private List<Object> serial(final Case c, final Input input) {
         return written(frame(c, input, 0, input.rows).accumulator, c.out, input.groups);
     }
 
@@ -436,7 +436,7 @@ class AccumulatorMergeTest {
 
     // a double sum or avg as a parallel query computes it: each frame's values added in row order, the frames' sums
     // added in frame order
-    private static Vector recomputed(final Case c, final Input input, final int[] cuts) {
+    private static List<Object> recomputed(final Case c, final Input input, final int[] cuts) {
         final double[] totals = new double[input.groups];
         final long[] counts = new long[input.groups];
         for (int f = 0; f + 1 < cuts.length; f++) {
@@ -454,9 +454,10 @@ class AccumulatorMergeTest {
                 totals[g] += sums[g];
             }
         }
-        final Vector out = Vector.of(c.out, input.groups);
+        final List<Object> out = new ArrayList<>(input.groups);
         for (int g = 0; g < input.groups; g++) {
-            out.setDouble(g, counts[g] == 0 ? Double.NaN : c.kind == Kind.AVG ? totals[g] / counts[g] : totals[g]);
+            out.add(Double.doubleToRawLongBits(counts[g] == 0 ? Double.NaN
+                    : c.kind == Kind.AVG ? totals[g] / counts[g] : totals[g]));
         }
         return out;
     }
@@ -472,12 +473,19 @@ class AccumulatorMergeTest {
         };
     }
 
-    private static Vector written(final Accumulator accumulator, final CdbType type, final int groups) {
+    // the value each group writes, or the message it refuses with: a sum of the largest LONGs may not fit one
+    private static List<Object> written(final Accumulator accumulator, final CdbType type, final int groups) {
         final Vector out = Vector.of(type, groups);
+        final List<Object> cells = new ArrayList<>(groups);
         for (int g = 0; g < groups; g++) {
-            accumulator.write(g, out, g);
+            try {
+                accumulator.write(g, out, g);
+                cells.add(cell(out, g));
+            } catch (final CdbException e) {
+                cells.add(e.getMessage());
+            }
         }
-        return out;
+        return cells;
     }
 
     // runs of 1 to 4 rows of one group, skewed so the high groups are rare and first seen late, numbered in their

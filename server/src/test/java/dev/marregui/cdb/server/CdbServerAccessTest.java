@@ -363,7 +363,7 @@ class CdbServerAccessTest {
 
         @Override
         public CdbHealth health() {
-            return new CdbHealth(1, 0, 0L, 0L, 0L, 0L, 1L << 30, -1L, 0L, true, 0L, 0L, 0L, 100L);
+            return new CdbHealth(1, 0, 0L, 0L, 0L, 0L, 1L << 30, -1L, 0L, true, 0L, 0L, 0L, 100L, 0L);
         }
     }
 }
