@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="600" viewBox="0 0 1100 600" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>A gearbox warms for an hour before its turbine trips: cdb names it after about seven minutes, the turbine raises its own alarm only about six minutes before the trip</title>
+<defs>
+<radialGradient id="bg" cx="50%" cy="45%" r="75%"><stop offset="0" stop-color="#1B1B1B"/><stop offset="1" stop-color="#121212"/></radialGradient>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9AA0A6"/></marker>
+</defs>
+<rect width="1100" height="600" fill="url(#bg)"/>
+<text x="40" y="46" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">THE FARM · HOW A GEARBOX FAILS</text>
+<text x="40" y="78" font-size="24" fill="#E8E8E8" font-weight="300">An hour of slow warming, then a trip: the readings say it long before the alarm</text>
+<line x1="100" y1="400" x2="1035" y2="400" stroke="#2E2E2E" stroke-width="1.1"/>
+<text x="92" y="404" font-size="13" fill="#9AA0A6" text-anchor="end">40 °C</text>
+<line x1="100" y1="356" x2="1035" y2="356" stroke="#2E2E2E" stroke-width="1.1"/>
+<text x="92" y="360" font-size="13" fill="#9AA0A6" text-anchor="end">50 °C</text>
+<line x1="100" y1="312" x2="1035" y2="312" stroke="#2E2E2E" stroke-width="1.1"/>
+<text x="92" y="316" font-size="13" fill="#9AA0A6" text-anchor="end">60 °C</text>
+<line x1="100" y1="268" x2="1035" y2="268" stroke="#2E2E2E" stroke-width="1.1"/>
+<text x="92" y="272" font-size="13" fill="#9AA0A6" text-anchor="end">70 °C</text>
+<line x1="100" y1="224" x2="1035" y2="224" stroke="#2E2E2E" stroke-width="1.1"/>
+<text x="92" y="228" font-size="13" fill="#9AA0A6" text-anchor="end">80 °C</text>
+<line x1="100" y1="180" x2="1035" y2="180" stroke="#2E2E2E" stroke-width="1.1"/>
+<text x="92" y="184" font-size="13" fill="#9AA0A6" text-anchor="end">90 °C</text>
+<line x1="100" y1="136" x2="1035" y2="136" stroke="#2E2E2E" stroke-width="1.1"/>
+<text x="92" y="140" font-size="13" fill="#9AA0A6" text-anchor="end">100 °C</text>
+<line x1="100" y1="158" x2="1035" y2="158" stroke="#E5534B" stroke-width="1.1" stroke-dasharray="6 5"/>
+<text x="104" y="151" font-size="13" fill="#E5534B">the limit, 95 °C</text>
+<rect x="815" y="136" width="110" height="264" fill="#E5534B" opacity="0.10"/>
+<path d="M100,341.2 L105.5,341.7 L111,341 L116.5,341.1 L122,341.4 L127.5,342.3 L133,341.1 L138.5,341.3 L144,342 L149.5,342.2 L155,341.9 L160.5,342 L166,343.4 L171.5,342.5 L177,343 L182.5,343.2 L188,343.8 L193.5,343.8 L199,344.5 L204.5,344.2 L210,344.7 L215.5,343.6 L221,344.1 L226.5,344.9 L232,345.3 L237.5,345.2 L243,345.7 L248.5,346.8 L254,346.5 L259.5,346.2 L265,346.6 L270.5,347.9 L276,346.7 L281.5,347.1 L287,347.4 L292.5,348.3 L298,347.4 L303.5,347.5 L309,348 L314.5,349.2 L320,348.7 L325.5,348.7 L331,348.9 L336.5,348.6 L342,348.8 L347.5,348.5 L353,349.7 L358.5,349.5 L364,350.1 L369.5,350.4 L375,351.4 L380.5,350.6 L386,350.5 L391.5,350.1 L397,351 L402.5,351.6 L408,351.7 L413.5,351.3 L419,350.7 L424.5,351.1 L430,351.6 L435.5,351.4 L441,351.4 L446.5,352.5 L452,352.2 L457.5,352.4 L463,351.3 L468.5,352.2 L474,351.4 L479.5,350.9 L485,351.1 L490.5,351.5 L496,350.9 L501.5,351.5 L507,351.9 L512.5,351.4 L518,350.9 L523.5,350.6 L529,351.5 L534.5,351.1 L540,350.8 L545.5,350.6 L551,351.5 L556.5,350.6 L562,351.2 L567.5,349.9 L573,350 L578.5,349.7 L584,349.8 L589.5,349.7 L595,348.8 L600.5,349.3 L606,350.2 L611.5,349.8 L617,348.6 L622.5,349.2 L628,349.1 L633.5,349.1 L639,347.5 L644.5,347.5 L650,347.8 L655.5,348.4 L661,347.1 L666.5,347.5 L672,348.1 L677.5,347.5 L683,346.1 L688.5,346.2 L694,346.4 L699.5,345.5 L705,345.5 L710.5,345.6 L716,346.1 L721.5,345.1 L727,344.6 L732.5,343.7 L738,344.2 L743.5,343.9 L749,344.4 L754.5,343.7 L760,343.7 L765.5,343.2 L771,343.2 L776.5,343 L782,343.2 L787.5,342.9 L793,341.7 L798.5,342.2 L804,342.2 L809.5,342 L815,341.1 L820.5,342 L826,341.2 L831.5,341.7 L837,340.4 L842.5,341.1 L848,342.2 L853.5,342.1 L859,340.6 L864.5,340.3 L870,340.3 L875.5,340.5 L881,339.9 L886.5,339.1 L892,341.3 L897.5,340.9 L903,341.1 L908.5,340.6 L914,340.6 L919.5,340.2 L925,341.6 L930.5,341.2 L936,341.8 L941.5,341.4 L947,341 L952.5,341.7 L958,341.9 L963.5,342.3 L969,342.5 L974.5,342.5 L980,342.2 L985.5,342.9 L991,342.5 L996.5,343.4 L1002,343.3 L1007.5,344 L1013,344.3 L1018.5,345.6 L1024,344.9 L1029.5,345.2 L1035,345.2" fill="none" stroke="#9AA0A6" stroke-width="2" stroke-linejoin="round" stroke-dasharray="2 4"/>
+<path d="M100,340.9 L105.5,342.1 L111,340.3 L116.5,343.7 L122,341.3 L127.5,344.9 L133,337.3 L138.5,345.1 L144,340.7 L149.5,345.7 L155,336.6 L160.5,344.6 L166,338 L171.5,339 L177,336.1 L182.5,336.8 L188,333.6 L193.5,332.5 L199,332.6 L204.5,328.6 L210,329.2 L215.5,323 L221,326.4 L226.5,321.8 L232,324.5 L237.5,318.7 L243,322 L248.5,316 L254,318.5 L259.5,313.3 L265,315.3 L270.5,310.2 L276,309.7 L281.5,308 L287,308.2 L292.5,306.9 L298,303.1 L303.5,303.4 L309,298.8 L314.5,302.1 L320,295.4 L325.5,297.4 L331,292.3 L336.5,293.1 L342,289.4 L347.5,290.2 L353,287.3 L358.5,286.8 L364,284.3 L369.5,285.4 L375,282.3 L380.5,279.4 L386,278.6 L391.5,273.4 L397,277.2 L402.5,272.8 L408,273.6 L413.5,268.3 L419,269.5 L424.5,265.9 L430,267.5 L435.5,263 L441,261.2 L446.5,260.8 L452,258.2 L457.5,258 L463,253.6 L468.5,252.5 L474,248.1 L479.5,250.6 L485,245.9 L490.5,246.2 L496,241.1 L501.5,242.4 L507,239.1 L512.5,239.1 L518,236.8 L523.5,236.1 L529,231.6 L534.5,231.1 L540,229.5 L545.5,228.4 L551,225.2 L556.5,223.9 L562,224.4 L567.5,220 L573,218.1 L578.5,214.5 L584,216.1 L589.5,213.4 L595,211.8 L600.5,209.6 L606,209 L611.5,205.2 L617,204.9 L622.5,203.6 L628,201.5 L633.5,200.1 L639,196.1 L644.5,196.3 L650,193.7 L655.5,193.1 L661,188.4 L666.5,189.5 L672,186.8 L677.5,185.5 L683,181.2 L688.5,182 L694,181.1 L699.5,178.2 L705,176.6 L710.5,174.7 L716,173 L721.5,170.9 L727,169.5 L732.5,168.2 L738,167 L743.5,164.1 L749,161.1 L754.5,159.8 L760,158.5 L765.5,157.3 L771,156.3 L776.5,153.7 L782,151.3 L787.5,150.8 L793,149 L798.5,145.8 L804,146.4 L809.5,144.5 L815,142 L820.5,147.7 L826,157.6 L831.5,168.3 L837,176.3 L842.5,188.9 L848,196.3 L853.5,207.5 L859,216 L864.5,228.9 L870,234.9 L875.5,247.4 L881,254.2 L886.5,267.5 L892,276 L897.5,287.5 L903,296.2 L908.5,305.6 L914,317.4 L919.5,325.6 L925,339.4 L930.5,338.7 L936,345.4 L941.5,336.6 L947,343.8 L952.5,338.6 L958,343.7 L963.5,338.9 L969,345.4 L974.5,340.3 L980,344.9 L985.5,341.6 L991,344.3 L996.5,343.9 L1002,343.1 L1007.5,346.2 L1013,344.8 L1018.5,346.8 L1024,342.5 L1029.5,349.1 L1035,342.9" fill="none" stroke="#E7C55A" stroke-width="2" stroke-linejoin="round"/>
+<line x1="155" y1="336.6" x2="155" y2="504" stroke="#AEB6C1" stroke-width="1.1" stroke-dasharray="3 3"/>
+<circle cx="155" cy="336.6" r="4" fill="#AEB6C1"/>
+<text x="163" y="486" font-size="13" fill="#AEB6C1" text-anchor="start">0 min · the cooling starts to fail</text>
+<text x="163" y="504" font-size="13" fill="#9AA0A6" text-anchor="start">no sign of it yet</text>
+<line x1="223.8" y1="323.9" x2="223.8" y2="458" stroke="#6CC69A" stroke-width="1.1" stroke-dasharray="3 3"/>
+<circle cx="223.8" cy="323.9" r="4" fill="#6CC69A"/>
+<text x="231.8" y="440" font-size="13" fill="#6CC69A" text-anchor="start">about 6 min · cdb names it</text>
+<text x="231.8" y="458" font-size="13" fill="#9AA0A6" text-anchor="start">“Which gearbox fails next?” lists the turbine</text>
+<line x1="752.7" y1="159.9" x2="752.7" y2="458" stroke="#E08A3C" stroke-width="1.1" stroke-dasharray="3 3"/>
+<circle cx="752.7" cy="159.9" r="4" fill="#E08A3C"/>
+<text x="744.7" y="440" font-size="13" fill="#E08A3C" text-anchor="end">54 min · the turbine's own alarm</text>
+<text x="744.7" y="458" font-size="13" fill="#9AA0A6" text-anchor="end">GEARBOX_HOT, at 95 °C</text>
+<line x1="815" y1="142" x2="815" y2="504" stroke="#E5534B" stroke-width="1.1" stroke-dasharray="3 3"/>
+<circle cx="815" cy="142" r="4" fill="#E5534B"/>
+<text x="807" y="486" font-size="13" fill="#E5534B" text-anchor="end">60 min · it trips</text>
+<text x="807" y="504" font-size="13" fill="#9AA0A6" text-anchor="end">TRIPPED: no power</text>
+<line x1="925" y1="339.4" x2="925" y2="504" stroke="#6FAEE8" stroke-width="1.1" stroke-dasharray="3 3"/>
+<circle cx="925" cy="339.4" r="4" fill="#6FAEE8"/>
+<text x="933" y="486" font-size="13" fill="#6FAEE8" text-anchor="start">70 min · it turns again</text>
+<text x="933" y="504" font-size="13" fill="#9AA0A6" text-anchor="start">RESTARTED</text>
+<text x="870" y="147" font-size="13" fill="#E5534B" text-anchor="middle">stands still</text>
+<line x1="100" y1="560" x2="128" y2="560" stroke="#E7C55A" stroke-width="2"/>
+<text x="136" y="564" font-size="13" fill="#C9CDD2">its gearbox</text>
+<line x1="232" y1="560" x2="260" y2="560" stroke="#9AA0A6" stroke-width="2" stroke-dasharray="2 4"/>
+<text x="268" y="564" font-size="13" fill="#C9CDD2">a healthy gearbox at the same wind</text>
+<text x="1060" y="580" font-size="13" fill="#9AA0A6" text-anchor="end" letter-spacing="1">cdb · examples/analytics</text>
+</svg>

@@ -7,7 +7,7 @@ if (process.argv.length !== 4) {
     throw new Error('Usage: node farm.mjs <cdb-url> <secret-file>');
 }
 const base = new URL(process.argv[2]);
-const hours = Number(process.env.FARM_HOURS ?? 24);
+let hours = Number(process.env.FARM_HOURS ?? 24);
 if (!(hours > 0 && hours <= 48)) {
     throw new Error('FARM_HOURS is a number above 0 and at most 48');
 }
@@ -39,7 +39,7 @@ function wind(t, i) {
         + 0.5 * Math.sin(t / 9_000 + i * 2.1) + 0.7 * (noise(Math.floor(t / 1000), i) - 0.5), 0, 24);
 }
 
-// everything before `start` is history
+// everything before `start` is history, `hours` of it
 let start;
 // firmware 2.0 reaches the even turbines one by one, from the middle of the history on
 const upgradedAt = i => (i % 2 === 1 ? start - hours * HOUR / 2 + i * 5 * 60_000 : Infinity);
@@ -84,7 +84,7 @@ function reading(t, i) {
 }
 
 // the turbines whose warning is raised: one warning until the gearbox is below COOL_C again
-const hot = new Set();
+let hot = new Set();
 
 // the documents a turbine's controller sends when something changes between two readings
 function events(before, now, i) {
@@ -146,15 +146,31 @@ await sql(`CREATE TABLE IF NOT EXISTS events (ts TIMESTAMP DESIGNATED PARTITION 
     "type":"object", "required":["severity","code"],
     "properties":{"severity":{"enum":["info","warning","critical"]}, "code":{"type":"string"},
                   "tags":{"type":"array","items":{"type":"string"}}}}))`);
+await sql('CREATE TABLE IF NOT EXISTS farm (ts TIMESTAMP, hours DOUBLE) TIMESTAMP(ts) PARTITION BY MONTH');
 
-const known = (await sql("SELECT min(ts) AS first FROM firmware")).dataset[0][0];
+const known = (await sql('SELECT min(ts) AS first FROM firmware')).dataset[0][0];
+const [begin] = (await sql('SELECT ts, hours FROM farm')).dataset;
+if (begin) {
+    // the farm keeps the hours it began with, whatever FARM_HOURS says now
+    start = Date.parse(begin[0]);
+    hours = begin[1];
+} else {
+    // a farm with firmware and without this row is from before the row was written
+    start = known === null ? Math.floor(Date.now() / HISTORY_STEP_MS) * HISTORY_STEP_MS
+        : Date.parse(known) + hours * HOUR;
+    await ingest('farm', [{ ts: start, hours }]);
+}
 if (known === null) {
-    start = Math.floor(Date.now() / HISTORY_STEP_MS) * HISTORY_STEP_MS;
     const from = start - hours * HOUR;
     const begun = Date.now();
     let count = 0;
     let before = TURBINES.map((_, i) => reading(from, i));
     const changes = [];
+    // a request is one commit and their order is fixed, so a start that was cut short left the first rows: this one
+    // goes on after them
+    const stored = async table => (await sql(`SELECT count() FROM ${table} WHERE ts >= '${new Date(from).toISOString()}'
+        AND ts < '${new Date(start).toISOString()}'`)).dataset[0][0];
+    const kept = await stored('readings');
     // half an hour a request: 21,600 rows, about 3 MB
     for (let t = from; t < start;) {
         const rows = [];
@@ -164,19 +180,17 @@ if (known === null) {
             rows.push(...now);
             before = now;
         }
-        await ingest('readings', rows);
+        await ingest('readings', rows.slice(Math.max(0, kept - count)));
         count += rows.length;
     }
-    await ingest('events', changes);
-    // written last: its first row says that the history is complete, and when it began
+    await ingest('events', changes.slice(await stored('events')));
+    // written last: its rows say that the history is complete
     await ingest('firmware', [
         ...TURBINES.map(turbine => ({ ts: from, turbine, version: '1.4' })),
         ...TURBINES.map((turbine, i) => ({ ts: upgradedAt(i), turbine, version: '2.0' }))
             .filter(row => row.ts < Infinity).sort((a, b) => a.ts - b.ts),
     ]);
     console.log(JSON.stringify({ history: count, hours, seconds: round((Date.now() - begun) / 1000, 1) }));
-} else {
-    start = Date.parse(known) + hours * HOUR;
 }
 await writeFile('/tmp/farm-ready', '');
 
@@ -186,11 +200,14 @@ for (let t = 0; ;) {
     t = Math.max(t, Math.floor(Date.now() / 1000) * 1000) + 1000;
     await pause(t - Date.now());
     const now = TURBINES.map((_, i) => reading(t, i));
+    const warned = new Set(hot);
     try {
         await ingest('readings', now);
         await ingest('events', now.flatMap((row, i) => events(last[i], row, i)));
         last = now;
     } catch (error) {
+        // the next second reports what this one could not
+        hot = warned;
         console.error(error.message);
     }
 }
