@@ -111,9 +111,10 @@ node grafana-check.mjs http://127.0.0.1:3000
 
 ![How farm.mjs makes one reading: the time and the turbine number give the wind, the firmware and the fault; the power curve and the temperature turn them into power, speed, temperature and vibration](../../docs/images/farm-reading.svg)
 
-[farm.mjs](farm.mjs) is one file of about 200 lines, with no packages to install. Its heart is the function
+[farm.mjs](farm.mjs) is one file of about 230 lines, with no packages to install. Its heart is the function
 `reading(t, i)`: give it a time and a turbine, and it returns that turbine's reading. It remembers nothing. The one
-other thing it needs is when the farm was first started, as the firmware upgrades are counted from there.
+other thing it needs is when the farm was first started and with how much history, as the firmware upgrades are counted
+from the middle of it.
 
 | The rule | In `farm.mjs` | What it does |
 |---|---|---|
@@ -152,7 +153,10 @@ The farm's container runs `node /farm.mjs http://cdb:9000 /data/auth/secret`, an
 3. **Look for a history.** The rows of `firmware` are written last, so if there is one, the history is complete and the
    script goes to step 5.
 4. **Write the history:** 24 hours of readings, one every 2 seconds from each turbine, through `POST /ingest`. Then come
-   the events and the firmware. If an earlier start was cut short, it goes on after the last row that one wrote.
+   the events and the firmware. If an earlier start was cut short, this one writes the history again. Nothing is stored
+   twice: the tables are made with
+   [`DEDUP UPSERT KEYS(ts, turbine)`](../../docs/cdb-sql.md#111-create-table), so a row replaces the one with the same
+   time and turbine.
 5. **Say that it is ready.** Compose waits for this before it starts Grafana.
 6. **Go on live**, a few seconds after the history ends. Each second it writes one reading of each turbine, and an event
    when something happened. It logs a second that cdb did not take, and goes on with the next.
@@ -169,15 +173,16 @@ farm-1  | {"history":1036800,"hours":24,"seconds":4.4}
 
 **Stop and restart.** `docker compose stop` keeps the data, and `docker compose start` carries on. The time in between
 stays empty, and the farm is where it would have been: the weather has moved on, and the next trip comes at :00, :20 or
-:40 of the hour, UTC, as before.
+:40 of the hour, UTC, as before. A first start that was cut short and is started again later leaves such a gap too,
+between its history and the live rows.
 
 **Less history, or more.** `FARM_HOURS=6 docker compose up --build --wait` starts with six hours instead of 24; 48 is
 the most. A farm keeps the hours it was first started with, so to change them, stop it as in section 8 first. `readings`
 keeps three days and drops older hours by itself.
 
 **Without Docker.** The script needs only Node.js and a cdb that runs with its secrets on:
-`node farm.mjs <cdb-url> <secret-file>`. It writes until you stop it with Ctrl-C. Give it a cdb without tables of its
-names: `farm`, `readings`, `firmware` and `events`.
+`node farm.mjs <cdb-url> <secret-file>`. It writes until you stop it with Ctrl-C. Give it a cdb of its
+own: it refuses one that has other `readings` or `events`.
 
 ## 6. Change a rule
 

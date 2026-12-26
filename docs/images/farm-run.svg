@@ -18,7 +18,7 @@
 <text x="366" y="187" font-size="15" fill="#E7C55A">cdb</text>
 <text x="366" y="210" font-size="13" fill="#C9CDD2" font-weight="300">built from your clone</text>
 <text x="366" y="232" font-size="13" fill="#C9CDD2" font-weight="300">readings, firmware,</text>
-<text x="366" y="254" font-size="13" fill="#C9CDD2" font-weight="300">events</text>
+<text x="366" y="254" font-size="13" fill="#C9CDD2" font-weight="300">events, farm</text>
 <rect x="636" y="160" width="180" height="128" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
 <text x="652" y="187" font-size="15" fill="#E8E8E8">grafana</text>
 <text x="652" y="210" font-size="13" fill="#C9CDD2" font-weight="300">the dashboard:</text>

@@ -41,6 +41,8 @@ function wind(t, i) {
 
 // everything before `start` is history, `hours` of it
 let start;
+// each turbine's reading before the one being made
+let last;
 // firmware 2.0 reaches the even turbines one by one, from the middle of the history on
 const upgradedAt = i => (i % 2 === 1 ? start - hours * HOUR / 2 + i * 5 * 60_000 : Infinity);
 
@@ -90,7 +92,8 @@ let hot = new Set();
 function events(before, now, i) {
     const documents = [];
     const add = (severity, code, detail, tags) =>
-        documents.push({ ts: now.ts, turbine: now.turbine, doc: { severity, code, detail, tags } });
+        // a millisecond apart, as the table keeps one event per time and turbine
+        documents.push({ ts: now.ts + documents.length, turbine: now.turbine, doc: { severity, code, detail, tags } });
     if (now.gearbox_c < COOL_C) {
         hot.delete(i);
     } else if (now.gearbox_c >= LIMIT_C && !hot.has(i)) {
@@ -139,51 +142,54 @@ for (const deadline = Date.now() + 60_000; ;) {
 }
 
 await sql(`CREATE TABLE IF NOT EXISTS readings (ts TIMESTAMP, turbine SYMBOL, wind DOUBLE, rpm DOUBLE, power_kw DOUBLE,
-    gearbox_c DOUBLE, vibration DOUBLE) TIMESTAMP(ts) PARTITION BY HOUR TTL 3 DAYS`);
+    gearbox_c DOUBLE, vibration DOUBLE) TIMESTAMP(ts) PARTITION BY HOUR TTL 3 DAYS
+    DEDUP UPSERT KEYS(ts, turbine)`);
 await sql(`CREATE TABLE IF NOT EXISTS firmware (ts TIMESTAMP, turbine SYMBOL, version SYMBOL)
-    TIMESTAMP(ts) PARTITION BY MONTH`);
-await sql(`CREATE TABLE IF NOT EXISTS events (ts TIMESTAMP DESIGNATED PARTITION BY DAY, turbine SYMBOL, doc JSON SCHEMA ({
+    TIMESTAMP(ts) PARTITION BY MONTH DEDUP UPSERT KEYS(ts, turbine)`);
+await sql(`CREATE TABLE IF NOT EXISTS events (ts TIMESTAMP DESIGNATED PARTITION BY DAY, turbine SYMBOL,
+    doc JSON SCHEMA ({
     "type":"object", "required":["severity","code"],
     "properties":{"severity":{"enum":["info","warning","critical"]}, "code":{"type":"string"},
-                  "tags":{"type":"array","items":{"type":"string"}}}}))`);
+                  "tags":{"type":"array","items":{"type":"string"}}}}))
+    DEDUP UPSERT KEYS(ts, turbine)`);
 await sql('CREATE TABLE IF NOT EXISTS farm (ts TIMESTAMP, hours DOUBLE) TIMESTAMP(ts) PARTITION BY MONTH');
 
 const known = (await sql('SELECT min(ts) AS first FROM firmware')).dataset[0][0];
-const [begin] = (await sql('SELECT ts, hours FROM farm')).dataset;
-if (begin) {
-    // the farm keeps the hours it began with, whatever FARM_HOURS says now
-    start = Date.parse(begin[0]);
-    hours = begin[1];
-} else {
+const began = async () => (await sql('SELECT ts, hours FROM farm ORDER BY ts LIMIT 1')).dataset[0];
+if (!await began()) {
+    const filled = await Promise.all(['readings', 'events'].map(async table =>
+        (await sql('SELECT count() FROM ' + table)).dataset[0][0] > 0));
+    if (known === null && filled.includes(true)) {
+        throw new Error('this cdb has its own readings or events; give the farm a cdb without tables of these names');
+    }
     // a farm with firmware and without this row is from before the row was written
-    start = known === null ? Math.floor(Date.now() / HISTORY_STEP_MS) * HISTORY_STEP_MS
+    const first = known === null ? Math.floor(Date.now() / HISTORY_STEP_MS) * HISTORY_STEP_MS
         : Date.parse(known) + hours * HOUR;
-    await ingest('farm', [{ ts: start, hours }]);
+    await ingest('farm', [{ ts: first, hours }]);
 }
+// a farm keeps the hours it was first started with, whatever FARM_HOURS says now
+const begin = await began();
+start = Date.parse(begin[0]);
+hours = begin[1];
 if (known === null) {
     const from = start - hours * HOUR;
     const begun = Date.now();
     let count = 0;
-    let before = TURBINES.map((_, i) => reading(from, i));
+    last = TURBINES.map((_, i) => reading(from, i));
     const changes = [];
-    // a request is one commit and their order is fixed, so a start that was cut short left the first rows: this one
-    // goes on after them
-    const stored = async table => (await sql(`SELECT count() FROM ${table} WHERE ts >= '${new Date(from).toISOString()}'
-        AND ts < '${new Date(start).toISOString()}'`)).dataset[0][0];
-    const kept = await stored('readings');
-    // half an hour a request: 21,600 rows, about 3 MB
+    // half an hour a request: 21,600 rows, about 3 MB; it replaces what a start that was cut short has written
     for (let t = from; t < start;) {
         const rows = [];
         for (const end = Math.min(start, t + HOUR / 2); t < end; t += HISTORY_STEP_MS) {
             const now = TURBINES.map((_, i) => reading(t, i));
-            now.forEach((row, i) => changes.push(...events(before[i], row, i)));
+            now.forEach((row, i) => changes.push(...events(last[i], row, i)));
             rows.push(...now);
-            before = now;
+            last = now;
         }
-        await ingest('readings', rows.slice(Math.max(0, kept - count)));
+        await ingest('readings', rows);
         count += rows.length;
     }
-    await ingest('events', changes.slice(await stored('events')));
+    await ingest('events', changes);
     // written last: its rows say that the history is complete
     await ingest('firmware', [
         ...TURBINES.map(turbine => ({ ts: from, turbine, version: '1.4' })),
@@ -191,10 +197,18 @@ if (known === null) {
             .filter(row => row.ts < Infinity).sort((a, b) => a.ts - b.ts),
     ]);
     console.log(JSON.stringify({ history: count, hours, seconds: round((Date.now() - begun) / 1000, 1) }));
+} else {
+    // go through the last fault again without writing, to know which warnings were raised already
+    const now = Math.floor(Date.now() / 1000) * 1000;
+    last = TURBINES.map((_, i) => reading(now - FAULT_MS - STOP_MS, i));
+    for (let t = now - FAULT_MS - STOP_MS; t <= now; t += 1000) {
+        const next = TURBINES.map((_, i) => reading(t, i));
+        next.forEach((row, i) => events(last[i], row, i));
+        last = next;
+    }
 }
 await writeFile('/tmp/farm-ready', '');
 
-let last = TURBINES.map((_, i) => reading(Date.now(), i));
 for (let t = 0; ;) {
     // the next second not written yet; a timer can fire a millisecond early, so the clock is not asked again after it
     t = Math.max(t, Math.floor(Date.now() / 1000) * 1000) + 1000;
