@@ -77,7 +77,8 @@ docker compose up --build --wait
 ```
 
 Then open <http://127.0.0.1:3000/d/cdb-wind-farm?kiosk>, and wait for a turbine to trip.
-[The example's page](examples/analytics/README.md) says what to look for and how to stop it.
+[The example's page](examples/analytics/README.md) shows where the turbines stand, how the simulation
+works, what to look for and how to stop it.
 
 ## See it work
 

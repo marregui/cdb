@@ -1,0 +1,204 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="480" viewBox="0 0 1100 480" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>What farm.mjs writes on its first start: 24 hours of readings, twelve firmware upgrades, a trip every twenty minutes and their events, then live rows every second</title>
+<defs>
+<radialGradient id="bg" cx="50%" cy="45%" r="75%"><stop offset="0" stop-color="#1B1B1B"/><stop offset="1" stop-color="#121212"/></radialGradient>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9AA0A6"/></marker>
+</defs>
+<rect width="1100" height="480" fill="url(#bg)"/>
+<text x="40" y="46" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">THE SIMULATION · THE FIRST START</text>
+<text x="40" y="78" font-size="24" fill="#E8E8E8" font-weight="300">It writes yesterday in five seconds, then goes on live</text>
+<line x1="190" y1="136" x2="190" y2="432" stroke="#2E2E2E" stroke-width="1.1"/>
+<text x="190" y="128" font-size="13" fill="#9AA0A6" text-anchor="middle">-24 h</text>
+<line x1="300" y1="136" x2="300" y2="432" stroke="#2E2E2E" stroke-width="1.1"/>
+<text x="300" y="128" font-size="13" fill="#9AA0A6" text-anchor="middle">-20 h</text>
+<line x1="410" y1="136" x2="410" y2="432" stroke="#2E2E2E" stroke-width="1.1"/>
+<text x="410" y="128" font-size="13" fill="#9AA0A6" text-anchor="middle">-16 h</text>
+<line x1="520" y1="136" x2="520" y2="432" stroke="#2E2E2E" stroke-width="1.1"/>
+<text x="520" y="128" font-size="13" fill="#9AA0A6" text-anchor="middle">-12 h</text>
+<line x1="630" y1="136" x2="630" y2="432" stroke="#2E2E2E" stroke-width="1.1"/>
+<text x="630" y="128" font-size="13" fill="#9AA0A6" text-anchor="middle">-8 h</text>
+<line x1="740" y1="136" x2="740" y2="432" stroke="#2E2E2E" stroke-width="1.1"/>
+<text x="740" y="128" font-size="13" fill="#9AA0A6" text-anchor="middle">-4 h</text>
+<line x1="850" y1="136" x2="850" y2="432" stroke="#2E2E2E" stroke-width="1.1"/>
+<text x="850" y="128" font-size="13" fill="#E7C55A" text-anchor="middle">you start it</text>
+<line x1="850" y1="136" x2="850" y2="432" stroke="#E7C55A" stroke-width="1.1"/>
+<rect x="850" y="136" width="210" height="296" fill="#E7C55A" opacity="0.06"/>
+<text x="950" y="128" font-size="13" fill="#E7C55A" text-anchor="middle">live, not to scale</text>
+<text x="40" y="174" font-size="13" fill="#E8E8E8">readings</text>
+<text x="40" y="192" font-size="13" fill="#9AA0A6">all 24 turbines</text>
+<rect x="191" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="204.8" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="218.5" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="232.3" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="246" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="259.8" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="273.5" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="287.3" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="301" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="314.8" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="328.5" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="342.3" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="356" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="369.8" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="383.5" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="397.3" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="411" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="424.8" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="438.5" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="452.3" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="466" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="479.8" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="493.5" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="507.3" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="521" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="534.8" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="548.5" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="562.3" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="576" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="589.8" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="603.5" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="617.3" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="631" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="644.8" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="658.5" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="672.3" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="686" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="699.8" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="713.5" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="727.3" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="741" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="754.8" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="768.5" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="782.3" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="796" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="809.8" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="823.5" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<rect x="837.3" y="156" width="11.7" height="30" rx="2" fill="#AEB6C1" opacity="0.55"/>
+<text x="190" y="206" font-size="13" fill="#9AA0A6" paint-order="stroke" stroke="#171717" stroke-width="6">one every 2 s from each turbine, in 48 requests of half an hour: 1,036,800 rows in about 5 s</text>
+<rect x="858" y="156" width="3" height="30" fill="#E7C55A"/>
+<rect x="876" y="156" width="3" height="30" fill="#E7C55A"/>
+<rect x="894" y="156" width="3" height="30" fill="#E7C55A"/>
+<rect x="912" y="156" width="3" height="30" fill="#E7C55A"/>
+<rect x="930" y="156" width="3" height="30" fill="#E7C55A"/>
+<rect x="948" y="156" width="3" height="30" fill="#E7C55A"/>
+<rect x="966" y="156" width="3" height="30" fill="#E7C55A"/>
+<rect x="984" y="156" width="3" height="30" fill="#E7C55A"/>
+<rect x="1002" y="156" width="3" height="30" fill="#E7C55A"/>
+<rect x="1020" y="156" width="3" height="30" fill="#E7C55A"/>
+<text x="858" y="206" font-size="13" fill="#9AA0A6">one every second</text>
+<text x="40" y="260" font-size="13" fill="#E8E8E8">firmware 2.0</text>
+<text x="40" y="278" font-size="13" fill="#9AA0A6">T02, T04 … T24</text>
+<line x1="522.3" y1="240" x2="522.3" y2="266" stroke="#6CC69A" stroke-width="2.4"/>
+<line x1="526.9" y1="240" x2="526.9" y2="266" stroke="#6CC69A" stroke-width="2.4"/>
+<line x1="531.5" y1="240" x2="531.5" y2="266" stroke="#6CC69A" stroke-width="2.4"/>
+<line x1="536" y1="240" x2="536" y2="266" stroke="#6CC69A" stroke-width="2.4"/>
+<line x1="540.6" y1="240" x2="540.6" y2="266" stroke="#6CC69A" stroke-width="2.4"/>
+<line x1="545.2" y1="240" x2="545.2" y2="266" stroke="#6CC69A" stroke-width="2.4"/>
+<line x1="549.8" y1="240" x2="549.8" y2="266" stroke="#6CC69A" stroke-width="2.4"/>
+<line x1="554.4" y1="240" x2="554.4" y2="266" stroke="#6CC69A" stroke-width="2.4"/>
+<line x1="559" y1="240" x2="559" y2="266" stroke="#6CC69A" stroke-width="2.4"/>
+<line x1="563.5" y1="240" x2="563.5" y2="266" stroke="#6CC69A" stroke-width="2.4"/>
+<line x1="568.1" y1="240" x2="568.1" y2="266" stroke="#6CC69A" stroke-width="2.4"/>
+<line x1="572.7" y1="240" x2="572.7" y2="266" stroke="#6CC69A" stroke-width="2.4"/>
+<text x="583" y="257" font-size="13" fill="#9AA0A6" paint-order="stroke" stroke="#171717" stroke-width="6">one turbine every 10 min</text>
+<text x="40" y="330" font-size="13" fill="#E8E8E8">trips</text>
+<text x="40" y="348" font-size="13" fill="#9AA0A6">one every 20 min</text>
+<line x1="190" y1="312" x2="190" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="199.2" y1="312" x2="199.2" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="208.3" y1="312" x2="208.3" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="217.5" y1="312" x2="217.5" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="226.7" y1="312" x2="226.7" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="235.8" y1="312" x2="235.8" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="245" y1="312" x2="245" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="254.2" y1="312" x2="254.2" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="263.3" y1="312" x2="263.3" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="272.5" y1="312" x2="272.5" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="281.7" y1="312" x2="281.7" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="290.8" y1="312" x2="290.8" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="300" y1="312" x2="300" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="309.2" y1="312" x2="309.2" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="318.3" y1="312" x2="318.3" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="327.5" y1="312" x2="327.5" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="336.7" y1="312" x2="336.7" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="345.8" y1="312" x2="345.8" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="355" y1="312" x2="355" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="364.2" y1="312" x2="364.2" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="373.3" y1="312" x2="373.3" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="382.5" y1="312" x2="382.5" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="391.7" y1="312" x2="391.7" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="400.8" y1="312" x2="400.8" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="410" y1="312" x2="410" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="419.2" y1="312" x2="419.2" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="428.3" y1="312" x2="428.3" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="437.5" y1="312" x2="437.5" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="446.7" y1="312" x2="446.7" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="455.8" y1="312" x2="455.8" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="465" y1="312" x2="465" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="474.2" y1="312" x2="474.2" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="483.3" y1="312" x2="483.3" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="492.5" y1="312" x2="492.5" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="501.7" y1="312" x2="501.7" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="510.8" y1="312" x2="510.8" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="520" y1="312" x2="520" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="529.2" y1="312" x2="529.2" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="538.3" y1="312" x2="538.3" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="547.5" y1="312" x2="547.5" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="556.7" y1="312" x2="556.7" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="565.8" y1="312" x2="565.8" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="575" y1="312" x2="575" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="584.2" y1="312" x2="584.2" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="593.3" y1="312" x2="593.3" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="602.5" y1="312" x2="602.5" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="611.7" y1="312" x2="611.7" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="620.8" y1="312" x2="620.8" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="630" y1="312" x2="630" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="639.2" y1="312" x2="639.2" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="648.3" y1="312" x2="648.3" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="657.5" y1="312" x2="657.5" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="666.7" y1="312" x2="666.7" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="675.8" y1="312" x2="675.8" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="685" y1="312" x2="685" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="694.2" y1="312" x2="694.2" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="703.3" y1="312" x2="703.3" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="712.5" y1="312" x2="712.5" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="721.7" y1="312" x2="721.7" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="730.8" y1="312" x2="730.8" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="740" y1="312" x2="740" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="749.2" y1="312" x2="749.2" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="758.3" y1="312" x2="758.3" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="767.5" y1="312" x2="767.5" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="776.7" y1="312" x2="776.7" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="785.8" y1="312" x2="785.8" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="795" y1="312" x2="795" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="804.2" y1="312" x2="804.2" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="813.3" y1="312" x2="813.3" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="822.5" y1="312" x2="822.5" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="831.7" y1="312" x2="831.7" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="840.8" y1="312" x2="840.8" y2="336" stroke="#E5534B" stroke-width="2"/>
+<line x1="850" y1="312" x2="850" y2="336" stroke="#E5534B" stroke-width="2" opacity="0.6"/>
+<line x1="859.2" y1="312" x2="859.2" y2="336" stroke="#E5534B" stroke-width="2" opacity="0.6"/>
+<line x1="868.3" y1="312" x2="868.3" y2="336" stroke="#E5534B" stroke-width="2" opacity="0.6"/>
+<line x1="877.5" y1="312" x2="877.5" y2="336" stroke="#E5534B" stroke-width="2" opacity="0.6"/>
+<line x1="886.7" y1="312" x2="886.7" y2="336" stroke="#E5534B" stroke-width="2" opacity="0.6"/>
+<line x1="895.8" y1="312" x2="895.8" y2="336" stroke="#E5534B" stroke-width="2" opacity="0.6"/>
+<line x1="905" y1="312" x2="905" y2="336" stroke="#E5534B" stroke-width="2" opacity="0.6"/>
+<line x1="914.2" y1="312" x2="914.2" y2="336" stroke="#E5534B" stroke-width="2" opacity="0.6"/>
+<line x1="923.3" y1="312" x2="923.3" y2="336" stroke="#E5534B" stroke-width="2" opacity="0.6"/>
+<line x1="932.5" y1="312" x2="932.5" y2="336" stroke="#E5534B" stroke-width="2" opacity="0.6"/>
+<line x1="941.7" y1="312" x2="941.7" y2="336" stroke="#E5534B" stroke-width="2" opacity="0.6"/>
+<line x1="950.8" y1="312" x2="950.8" y2="336" stroke="#E5534B" stroke-width="2" opacity="0.6"/>
+<line x1="960" y1="312" x2="960" y2="336" stroke="#E5534B" stroke-width="2" opacity="0.6"/>
+<line x1="969.2" y1="312" x2="969.2" y2="336" stroke="#E5534B" stroke-width="2" opacity="0.6"/>
+<line x1="978.3" y1="312" x2="978.3" y2="336" stroke="#E5534B" stroke-width="2" opacity="0.6"/>
+<line x1="987.5" y1="312" x2="987.5" y2="336" stroke="#E5534B" stroke-width="2" opacity="0.6"/>
+<line x1="996.7" y1="312" x2="996.7" y2="336" stroke="#E5534B" stroke-width="2" opacity="0.6"/>
+<line x1="1005.8" y1="312" x2="1005.8" y2="336" stroke="#E5534B" stroke-width="2" opacity="0.6"/>
+<line x1="1015" y1="312" x2="1015" y2="336" stroke="#E5534B" stroke-width="2" opacity="0.6"/>
+<line x1="1024.2" y1="312" x2="1024.2" y2="336" stroke="#E5534B" stroke-width="2" opacity="0.6"/>
+<text x="190" y="356" font-size="13" fill="#9AA0A6" paint-order="stroke" stroke="#171717" stroke-width="6">on the clock, at :00, :20 and :40, each time another turbine: 72 a day</text>
+<text x="40" y="400" font-size="13" fill="#E8E8E8">events</text>
+<text x="40" y="418" font-size="13" fill="#9AA0A6">JSON documents</text>
+<text x="190" y="400" font-size="13" fill="#9AA0A6" paint-order="stroke" stroke="#171717" stroke-width="6">a gearbox at 95 °C, a trip, a restart, an upgrade: about 228 in the history, written with it</text>
+<text x="858" y="400" font-size="13" fill="#9AA0A6">as they happen</text>
+<text x="1060" y="460" font-size="13" fill="#9AA0A6" text-anchor="end" letter-spacing="1">cdb · examples/analytics</text>
+</svg>

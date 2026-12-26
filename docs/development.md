@@ -209,6 +209,7 @@ every overlap and every clipped text.
 | `mod-cdb-` | [cdb internals](modules/cdb.md) |
 | `pkg-<page>-` | [the package's page](packages) |
 | `soak-` | [the soak](soak.md) |
+| `farm-` | [the wind farm example](../examples/analytics/README.md) |
 | `dev-` | this page |
 
 ### 5.2 Where each concept lives

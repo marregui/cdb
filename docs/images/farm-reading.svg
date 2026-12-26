@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="540" viewBox="0 0 1100 540" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>How farm.mjs makes one reading: the time and the turbine number give the wind, the firmware and the fault; the power curve and the temperature turn them into power, speed, temperature and vibration</title>
+<defs>
+<radialGradient id="bg" cx="50%" cy="45%" r="75%"><stop offset="0" stop-color="#1B1B1B"/><stop offset="1" stop-color="#121212"/></radialGradient>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9AA0A6"/></marker>
+</defs>
+<rect width="1100" height="540" fill="url(#bg)"/>
+<text x="40" y="46" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">THE SIMULATION · ONE READING</text>
+<text x="40" y="78" font-size="24" fill="#E8E8E8" font-weight="300">Every value is worked out from two numbers: the time and the turbine</text>
+<rect x="40" y="150" width="170" height="70" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="56" y="176" font-size="15" fill="#E8E8E8">the time</text>
+<text x="56" y="198" font-size="13" fill="#C9CDD2" font-weight="300">to the millisecond</text>
+<rect x="40" y="270" width="170" height="70" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="56" y="296" font-size="15" fill="#E8E8E8">the turbine's number</text>
+<text x="56" y="318" font-size="13" fill="#C9CDD2" font-weight="300">0 for T01, 23 for T24</text>
+<rect x="270" y="108" width="270" height="108" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
+<text x="286" y="134" font-size="15" fill="#6FAEE8">the wind</text>
+<text x="286" y="156" font-size="13" fill="#C9CDD2" font-weight="300">three slow waves of weather,</text>
+<text x="286" y="175" font-size="13" fill="#C9CDD2" font-weight="300">1.5 min later at each turbine,</text>
+<text x="286" y="194" font-size="13" fill="#C9CDD2" font-weight="300">and gusts of its own</text>
+<rect x="270" y="236" width="270" height="70" rx="8" fill="#1E1E1E" stroke="#6CC69A" stroke-width="1.2"/>
+<text x="286" y="262" font-size="15" fill="#6CC69A">the firmware</text>
+<text x="286" y="284" font-size="13" fill="#C9CDD2" font-weight="300">2.0 gives 7 % more power</text>
+<rect x="270" y="326" width="270" height="108" rx="8" fill="#1E1E1E" stroke="#E5534B" stroke-width="1.2"/>
+<text x="286" y="352" font-size="15" fill="#E5534B">the fault</text>
+<text x="286" y="374" font-size="13" fill="#C9CDD2" font-weight="300">every 20 min another turbine</text>
+<text x="286" y="393" font-size="13" fill="#C9CDD2" font-weight="300">starts to overheat; after an hour</text>
+<text x="286" y="412" font-size="13" fill="#C9CDD2" font-weight="300">it stops for 10 min</text>
+<line x1="210" y1="185" x2="238" y2="185" stroke="#9AA0A6" stroke-width="1.1"/>
+<line x1="210" y1="305" x2="238" y2="305" stroke="#9AA0A6" stroke-width="1.1"/>
+<line x1="238" y1="162" x2="238" y2="380" stroke="#9AA0A6" stroke-width="1.1"/>
+<line x1="238" y1="162" x2="266" y2="162" stroke="#9AA0A6" stroke-width="1.1" marker-end="url(#a)"/>
+<line x1="238" y1="270" x2="266" y2="270" stroke="#9AA0A6" stroke-width="1.1" marker-end="url(#a)"/>
+<line x1="238" y1="380" x2="266" y2="380" stroke="#9AA0A6" stroke-width="1.1" marker-end="url(#a)"/>
+<rect x="600" y="108" width="220" height="198" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
+<text x="616" y="134" font-size="15" fill="#E8E8E8">the power curve</text>
+<path d="M634,272 L636.7,272 L639.3,272 L642,272 L644.6,272 L647.3,272 L649.9,272 L652.6,272 L655.3,272 L657.9,272 L660.6,272 L663.2,272 L665.9,272 L668.5,271.5 L671.2,270.9 L673.8,270.3 L676.5,269.5 L679.2,268.7 L681.8,267.7 L684.5,266.7 L687.1,265.5 L689.8,264.2 L692.4,262.7 L695.1,261.1 L697.8,259.4 L700.4,257.5 L703.1,255.5 L705.7,253.3 L708.4,250.9 L711,248.4 L713.7,245.7 L716.3,242.8 L719,239.7 L721.7,236.4 L724.3,232.9 L727,229.1 L729.6,225.2 L732.3,221 L734.9,216.6 L737.6,212 L740.3,207.1 L742.9,202 L745.6,196.6 L748.2,191 L750.9,185.1 L753.5,178.9 L756.2,172.4 L758.8,165.7 L761.5,158.6 L764.2,152 L766.8,152 L769.5,152 L772.1,152 L774.8,152 L777.4,152 L780.1,152 L782.8,152 L785.4,152 L788.1,152 L790.7,152 L793.4,152 L796,152 L798.7,152 L801.3,152 L804,152" fill="none" stroke="#6CC69A" stroke-width="2" stroke-linejoin="round" stroke-dasharray="4 3"/>
+<path d="M634,272 L636.7,272 L639.3,272 L642,272 L644.6,272 L647.3,272 L649.9,272 L652.6,272 L655.3,272 L657.9,272 L660.6,272 L663.2,272 L665.9,272 L668.5,271.5 L671.2,271 L673.8,270.4 L676.5,269.7 L679.2,268.9 L681.8,268 L684.5,267 L687.1,265.9 L689.8,264.7 L692.4,263.3 L695.1,261.8 L697.8,260.2 L700.4,258.5 L703.1,256.6 L705.7,254.5 L708.4,252.3 L711,249.9 L713.7,247.4 L716.3,244.7 L719,241.8 L721.7,238.7 L724.3,235.4 L727,231.9 L729.6,228.3 L732.3,224.4 L734.9,220.3 L737.6,215.9 L740.3,211.4 L742.9,206.6 L745.6,201.6 L748.2,196.3 L750.9,190.8 L753.5,185 L756.2,178.9 L758.8,172.6 L761.5,166 L764.2,159.2 L766.8,152 L769.5,152 L772.1,152 L774.8,152 L777.4,152 L780.1,152 L782.8,152 L785.4,152 L788.1,152 L790.7,152 L793.4,152 L796,152 L798.7,152 L801.3,152 L804,152" fill="none" stroke="#AEB6C1" stroke-width="2" stroke-linejoin="round"/>
+<line x1="634" y1="272" x2="804" y2="272" stroke="#9AA0A6" stroke-width="1.1"/>
+<text x="665.9" y="290" font-size="13" fill="#9AA0A6" text-anchor="middle">3</text>
+<text x="766.8" y="290" font-size="13" fill="#9AA0A6" text-anchor="middle">12.5 m/s</text>
+<text x="644.6" y="156" font-size="13" fill="#9AA0A6">4.2 MW</text>
+<rect x="600" y="326" width="220" height="108" rx="8" fill="#1E1E1E" stroke="#E5534B" stroke-width="1.2"/>
+<text x="616" y="352" font-size="15" fill="#E5534B">temperature, vibration</text>
+<text x="616" y="374" font-size="13" fill="#C9CDD2" font-weight="300">warmer with more wind; 98 °C</text>
+<text x="616" y="393" font-size="13" fill="#C9CDD2" font-weight="300">an hour into a fault</text>
+<line x1="710" y1="306" x2="710" y2="322" stroke="#9AA0A6" stroke-width="1.1" marker-end="url(#a)"/>
+<line x1="540" y1="162" x2="596" y2="180" stroke="#9AA0A6" stroke-width="1.1" marker-end="url(#a)"/>
+<line x1="540" y1="270" x2="596" y2="240" stroke="#9AA0A6" stroke-width="1.1" marker-end="url(#a)"/>
+<line x1="540" y1="380" x2="596" y2="380" stroke="#9AA0A6" stroke-width="1.1" marker-end="url(#a)"/>
+<rect x="880" y="108" width="180" height="326" rx="8" fill="#191919" stroke="#E7C55A" stroke-width="1.5"/>
+<text x="896" y="134" font-size="15" fill="#E7C55A">one reading</text>
+<text x="896" y="170" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">ts</text>
+<text x="1044" y="170" font-size="13" fill="#E8E8E8" text-anchor="end" font-family="Menlo, Consolas, monospace">22:07:04</text>
+<text x="896" y="210" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">turbine</text>
+<text x="1044" y="210" font-size="13" fill="#E8E8E8" text-anchor="end" font-family="Menlo, Consolas, monospace">T07</text>
+<text x="896" y="250" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">wind</text>
+<text x="1044" y="250" font-size="13" fill="#E8E8E8" text-anchor="end" font-family="Menlo, Consolas, monospace">6.29</text>
+<text x="896" y="290" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">rpm</text>
+<text x="1044" y="290" font-size="13" fill="#E8E8E8" text-anchor="end" font-family="Menlo, Consolas, monospace">6.91</text>
+<text x="896" y="330" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">power_kw</text>
+<text x="1044" y="330" font-size="13" fill="#E8E8E8" text-anchor="end" font-family="Menlo, Consolas, monospace">490.7</text>
+<text x="896" y="370" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">gearbox_c</text>
+<text x="1044" y="370" font-size="13" fill="#E8E8E8" text-anchor="end" font-family="Menlo, Consolas, monospace">49.4</text>
+<text x="896" y="410" font-size="13" fill="#9AA0A6" font-family="Menlo, Consolas, monospace">vibration</text>
+<text x="1044" y="410" font-size="13" fill="#E8E8E8" text-anchor="end" font-family="Menlo, Consolas, monospace">1.19</text>
+<line x1="820" y1="207" x2="876" y2="207" stroke="#9AA0A6" stroke-width="1.1" marker-end="url(#a)"/>
+<line x1="820" y1="380" x2="876" y2="360" stroke="#9AA0A6" stroke-width="1.1" marker-end="url(#a)"/>
+<text x="40" y="474" font-size="13" fill="#9AA0A6">Nothing is remembered from one second to the next: in one farm, the same time and turbine always give the same reading. A farm that</text>
+<text x="40" y="493" font-size="13" fill="#9AA0A6">stops and starts again is therefore where it would have been, and the history is made with the same code as the live rows.</text>
+<text x="1060" y="520" font-size="13" fill="#9AA0A6" text-anchor="end" letter-spacing="1">cdb · examples/analytics</text>
+</svg>
