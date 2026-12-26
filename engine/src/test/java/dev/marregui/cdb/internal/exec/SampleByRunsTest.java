@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Random;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -21,7 +22,8 @@ import static dev.marregui.cdb.internal.agg.AggRows.field;
 import static dev.marregui.cdb.internal.agg.AggRows.row;
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// [SampleByCursor] answers the same, bit for bit, whatever the page size: one row a page goes to the accumulators
+/// [SampleByCursor] answers the same whatever the page size, bit for bit but for the last digits of a DOUBLE `sum`
+/// and `avg`, which add a run of rows side by side: one row a page goes to the accumulators
 /// row by row, full pages hand them the runs of one bucket and key as ranges, and the runs cross page boundaries. The
 /// rows are random: timestamps from before the epoch on, some equal, some NULL; keys in runs of up to 3,000 rows,
 /// some NULL; values with NaN and -0.0. Seed in the output; replay with `-Dcdb.agg.seed=<seed>`.
@@ -113,8 +115,21 @@ class SampleByRunsTest {
         assertThat(expected).isNotEmpty();
         for (final int pageSize : PAGE_SIZES) {
             assertThat(run(rows, pageSize, count, unit, keys, fill)).as("%d%s by %s over pages of %d", count, unit,
-                    keys, pageSize).containsExactlyElementsOf(expected);
+                    keys, pageSize).usingElementComparator((a, b) -> alike(a, b, 1 + keys.size()) ? 0 : 1)
+                    .containsExactlyElementsOf(expected);
         }
+    }
+
+    // two answered rows: equal cells, but for a rounding in those of `run`'s third and fourth aggregates
+    private static boolean alike(final List<Object> a, final List<Object> b, final int firstAggregate) {
+        for (int c = 0; c < a.size(); c++) {
+            final boolean summed = c == firstAggregate + 2 || c == firstAggregate + 3;
+            if (!Objects.equals(a.get(c), b.get(c)) && !(summed && a.get(c) instanceof final Double x
+                    && b.get(c) instanceof final Double y && Math.abs(x - y) < 1e-6)) {
+                return false;
+            }
+        }
+        return a.size() == b.size();
     }
 
     private static List<List<Object>> run(

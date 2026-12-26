@@ -106,7 +106,7 @@ final class SampleByCursor implements Cursor {
             }
             keyTable = new AggKeys(keyTypes);
             table = new AggTable(tableTypes, spec.aggs(), nowMicros);
-            serial = new Accumulation(table);
+            serial = new Accumulation(table, false);
             fillValues = new double[spec.aggs().size()];
             fillLongs = new long[spec.aggs().size()];
             fill = parseFill(spec.fill());
@@ -217,7 +217,8 @@ final class SampleByCursor implements Cursor {
 
     // a frame's partial, on a pool worker or the consuming thread: its accumulation and table are its own
     private AggTable partial(final int frame) {
-        final Accumulation partial = new Accumulation(new AggTable(tableTypes, spec.aggs(), nowMicros));
+        final Accumulation partial = new Accumulation(new AggTable(tableTypes, spec.aggs(), nowMicros),
+                source.risesByRow(timestampColumn));
         try (Cursor rows = source.open(frame)) {
             Page page;
             while ((page = rows.borrow()) != null) {
@@ -567,14 +568,19 @@ final class SampleByCursor implements Cursor {
         private final VectorFn[] keyFns;
         // the bucket, then the keys' vectors of the page being added
         private final Vector[] keysWithBucket;
+        // whether a page's timestamps never fall, so a bucket's rows are found by its end
+        private final boolean rising;
+        private final int[] runStarts;
         private final AggTable table;
         // the bucket last computed, [bucketStart, bucketEnd): time-ordered rows reuse it with two comparisons in
         // place of a division per row (the gain not measured)
         private long bucketEnd;
         private long bucketStart;
 
-        Accumulation(final AggTable table) {
+        Accumulation(final AggTable table, final boolean rising) {
             this.table = table;
+            this.rising = rising && strideInUnit > 0 && !nanosStride;
+            runStarts = this.rising ? new int[Page.CAPACITY + 1] : null;
             final List<Bound> keys = spec.keys();
             keyFns = new VectorFn[keys.size()];
             for (int k = 0; k < keyFns.length; k++) {
@@ -587,6 +593,11 @@ final class SampleByCursor implements Cursor {
         void add(final Page page) {
             final Vector buckets = keysWithBucket[0];
             final Vector timestamps = page.columns[timestampColumn];
+            // NULL sorts first, so a page whose first timestamp is one takes the loop that looks at every row
+            if (rising && page.size > 0 && timestamps.getLong(0) != Vector.NULL_LONG) {
+                addRising(page, timestamps, buckets);
+                return;
+            }
             if (nanosStride) {
                 for (int i = 0; i < page.size; i++) {
                     final long tsNanos = timestamps.getLong(i);
@@ -619,6 +630,59 @@ final class SampleByCursor implements Cursor {
                 keysWithBucket[k + 1] = keyFns[k].eval(page);
             }
             table.add(page, keysWithBucket);
+        }
+
+        // the page's rows bucket by bucket: a bucket's last row is found by binary search, not by a look at every row
+        private void addRising(final Page page, final Vector timestamps, final Vector buckets) {
+            final int size = page.size;
+            int runs = 0;
+            int row = 0;
+            while (row < size) {
+                final long tsMicros = micros(timestamps, row);
+                final long startMicros = Math.floorDiv(tsMicros, strideInUnit) * strideInUnit;
+                final long endMicros = startMicros + strideInUnit;
+                int next = row + 1;
+                // at either end of the range of a long the bucket's start or end wraps, and each row is its own run
+                if (startMicros <= tsMicros && endMicros > tsMicros) {
+                    next = micros(timestamps, size - 1) < endMicros ? size
+                            : firstFrom(timestamps, next, size, endMicros);
+                }
+                buckets.setLong(row, startMicros);
+                for (int i = row + 1; i < next && keyFns.length > 0; i++) {
+                    buckets.setLong(i, startMicros);
+                }
+                runStarts[runs++] = row;
+                row = next;
+            }
+            if (keyFns.length == 0) {
+                runStarts[runs] = size;
+                table.addRuns(page, keysWithBucket, runStarts, runs);
+                return;
+            }
+            for (int k = 0; k < keyFns.length; k++) {
+                keysWithBucket[k + 1] = keyFns[k].eval(page);
+            }
+            table.add(page, keysWithBucket);
+        }
+
+        // the first of the rows [from, to) at or past endMicros, to when there is none
+        private int firstFrom(final Vector timestamps, final int from, final int to, final long endMicros) {
+            int low = from;
+            int high = to;
+            while (low < high) {
+                final int mid = (low + high) >>> 1;
+                if (micros(timestamps, mid) < endMicros) {
+                    low = mid + 1;
+                } else {
+                    high = mid;
+                }
+            }
+            return low;
+        }
+
+        private long micros(final Vector timestamps, final int row) {
+            final long ts = timestamps.getLong(row);
+            return nanos ? Timestamps.microsFloor(ts) : ts;
         }
     }
 

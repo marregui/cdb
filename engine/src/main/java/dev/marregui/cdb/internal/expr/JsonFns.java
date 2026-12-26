@@ -60,13 +60,20 @@ final class JsonFns {
             final long nowMicros
     ) {
         final String function = asText ? "->>" : "->";
-        final JsonPath path = switch (args.get(1)) {
+        final JsonPath path = step(args.get(1));
+        if (path == null) {
+            throw new CdbException("argument must be a text or integer constant [function=" + function + ']', -1);
+        }
+        return compile(args.get(0), path, asText ? Result.TEXT : Result.JSON, type, nowMicros);
+    }
+
+    // the path of an arrow's right side, null when it is no text or integer constant
+    private static JsonPath step(final Bound key) {
+        return switch (key) {
             case Bound.Constant(final Long index, final CdbType _) -> JsonPath.element(index);
             case Bound.Constant(final String name, final CdbType _) -> JsonPath.member(name);
-            default -> throw new CdbException("argument must be a text or integer constant [function=" + function
-                    + ']', -1);
+            default -> null;
         };
-        return compile(args.get(0), path, asText ? Result.TEXT : Result.JSON, type, nowMicros);
     }
 
     /** {@code CAST(text AS JSON)}: each value checked as one JSON text, else an error. */
@@ -486,6 +493,11 @@ final class JsonFns {
             final CdbType type,
             final long nowMicros
     ) {
+        if (text instanceof Bound.Call(final String inner, final List<Bound> args, final CdbType _)
+                && "->".equals(inner) && args.size() == 2 && step(args.getLast()) instanceof final JsonPath first) {
+            // doc -> 'a' ->> 'b' is one lookup of both steps: the value between them is not copied out
+            return compile(args.getFirst(), first.then(path), result, type, nowMicros);
+        }
         final VectorFn source = Functions.compile(text, nowMicros);
         final CdbType produced = switch (result) {
             case TEXT -> CdbType.VARCHAR;

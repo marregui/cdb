@@ -4,6 +4,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -13,6 +17,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import dev.marregui.cdb.ArraySamples;
+import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.Uuids;
@@ -21,6 +26,7 @@ import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.Vector;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /// [Accumulator#merge] of every accumulator over every value type it takes: the rows cut into frames, one accumulator
 /// per frame with its groups numbered in the frame's first-seen order, merged in frame order into an empty
@@ -267,6 +273,101 @@ class AccumulatorMergeTest {
                         .isEqualTo(cell(before.get(f), g));
             }
         }
+    }
+
+    /// Percentiles of three groups over 20,000 rows, so a merge keeps the frames' lists, settled on several threads
+    /// and then written twice: the serial answers, a refused negative value left to the write of its own group.
+    @Test
+    void settledPercentilesAnswerAsSerial() throws Exception {
+        for (final Case c : cases()) {
+            if (!c.name.contains("percentile")) {
+                continue;
+            }
+            final Input input = input(c, LONG_ROWS, 3, false);
+            final Vector serial = serial(c, input);
+            final Accumulator merged = c.create.get();
+            merged.ensure(input.groups);
+            for (int from = 0; from < input.rows; from += 5_000) {
+                final Frame frame = frame(c, input, from, from + 5_000);
+                for (int g = 0; g < frame.groups; g++) {
+                    merged.merge(frame.globalOf[g], frame.accumulator, g);
+                }
+            }
+            final long before = merged.heapBytes();
+            // the lists of all three groups are joined at once, and no thread past the third adds to that
+            final long together = merged.openSettle(input.groups, 3);
+            assertThat(together).as(c.name).isGreaterThan(Long.BYTES * LONG_ROWS / 4);
+            assertThat(merged.openSettle(input.groups, 100)).as(c.name).isEqualTo(together);
+            assertThat(merged.openSettle(input.groups, 1)).as(c.name).isLessThan(together);
+            try (ExecutorService threads = Executors.newFixedThreadPool(3)) {
+                final List<Future<?>> done = new ArrayList<>();
+                for (int g = 0; g < input.groups; g++) {
+                    final int group = g;
+                    done.add(threads.submit(() -> merged.settle(group)));
+                }
+                for (final Future<?> settled : done) {
+                    settled.get(30L, TimeUnit.SECONDS);
+                }
+            }
+            merged.closeSettle();
+            assertThat(merged.heapBytes()).as("%s lets go of its values", c.name).isLessThan(before / 10);
+            for (int time = 0; time < 2; time++) {
+                final Vector got = written(merged, c.out, input.groups);
+                for (int g = 0; g < input.groups; g++) {
+                    assertThat(cell(got, g)).as("group %d of %s over %s", g, c.name, c.in).isEqualTo(cell(serial, g));
+                }
+            }
+        }
+    }
+
+    /// A group whose values lie in one list of one frame is settled without joining, so it takes no more bytes; a
+    /// second list makes it take the bytes of all its values. Either way the answer is the serial one.
+    @Test
+    void aSingleListIsNotJoined() {
+        for (final Case c : cases()) {
+            if (!c.name.contains("percentile")) {
+                continue;
+            }
+            final Input input = input(c, 8_000, 1, false);
+            final Vector serial = serial(c, input);
+            for (final int frameRows : new int[] {8_000, 4_000}) {
+                final Accumulator merged = c.create.get();
+                merged.ensure(1);
+                for (int from = 0; from < input.rows; from += frameRows) {
+                    merged.merge(0, frame(c, input, from, from + frameRows).accumulator, 0);
+                }
+                final long joinedBytes = merged.openSettle(1, 3);
+                if (frameRows == input.rows) {
+                    assertThat(joinedBytes).as(c.name).isZero();
+                } else {
+                    assertThat(joinedBytes).as(c.name).isGreaterThan(Long.BYTES * 4_000L);
+                }
+                merged.settle(0);
+                merged.closeSettle();
+                assertThat(cell(written(merged, c.out, 1), 0)).as("%s over %s, frames of %d", c.name, c.in, frameRows)
+                        .isEqualTo(cell(serial, 0));
+            }
+        }
+    }
+
+    /// Settling a group with a value its percentile refuses does not fail; writing it does, and only it.
+    @Test
+    void aRefusedValueFailsTheWriteOfItsGroup() {
+        final Vector in = Vector.of(CdbType.LONG, 2);
+        in.setLong(0, 5L);
+        in.setLong(1, -5L);
+        final Accumulator percentile = new LongPercentileAccumulator(0.5, 2);
+        percentile.ensure(2);
+        percentile.add(0, in, 0);
+        percentile.add(1, in, 1);
+        percentile.openSettle(2, 1);
+        percentile.settle(0);
+        percentile.settle(1);
+        percentile.closeSettle();
+        final Vector out = Vector.of(CdbType.LONG, 1);
+        percentile.write(0, out, 0);
+        assertThat(out.getLong(0)).isEqualTo(5L);
+        assertThatThrownBy(() -> percentile.write(1, out, 0)).isInstanceOf(CdbException.class);
     }
 
     private Vector serial(final Case c, final Input input) {

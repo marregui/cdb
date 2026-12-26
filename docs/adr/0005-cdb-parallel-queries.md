@@ -21,7 +21,7 @@ repeatable answers and one shared pool of cores minus one.
 | Pool | `exec.QueryPool`: one per process (`shared()`), platform daemon threads `cdb-query-<n>`, cores − 1 by default, `CdbServe --query-threads N`. Workers claim one frame of the oldest job with frames left, so concurrent queries share the cores. A frame not started when its consumer awaits it runs on the consumer: no query waits on a busy or empty pool. A sixth thread owner in `CdbThreadConfinementTest` |
 | Frames | `exec.Frames`: per partition in the scan's time range, its rows cut at multiples of 65,536 counted from the partition's first row. Depends on the snapshot and the query only, never on the pool's size |
 | Segment | `exec.FrameSource`: a `Scan` under only `Filter` and `Project` nodes whose expressions depend on the current row only. It owns one `TableReader` snapshot for all its frames and closes it after every frame of the operator is done |
-| Merge | partials merged on the consumer in frame order, never completion order: the same bits for any pool size. `Accumulator.merge` per aggregate (first keeps its own, last takes the later frame's, exact and approximate percentiles append their value lists); `AggTable.merge` appends a partial's new groups in its first-seen order, so the group order is the serial one |
+| Merge | partials merged on the consumer in frame order, never completion order: the same bits for any pool size. `Accumulator.merge` per aggregate (first keeps its own, last takes the later frame's, exact and approximate percentiles keep the value lists of every frame, and `AggTable.settle` works each group's result out as a pool task after the last merge); `AggTable.merge` appends a partial's new groups in its first-seen order, so the group order is the serial one |
 | Operators | GROUP BY and SAMPLE BY: a partial table per frame. LATEST ON: the latest row per key per frame. DISTINCT: per frame, deduplicated again in frame order. ORDER BY: per-frame stable sort (or the first k rows), k-way merged with ties by frame. LIMIT: frames in order, later frames not started once met. Set operations: the right side read once, the left per frame. Joins: the right side built once and shared read-only, the left probed per frame, out in left frame order. Window: input per frame; with PARTITION BY, each partition as a pool task. An operator over a non-segment input runs as before |
 | Streaming | `exec.ExchangeCursor`: a segment's pages in frame order, one job of all its frames; a job's workers run at most the pool's threads + 1 frames past the one awaited, so the partials held ahead of the merge are bounded |
 | Failure | a frame's failure stops the frames after it not yet started; the frames before it run, so the consumer, reading in frame order, meets the lowest failed frame's failure, as the serial run would; a LIMIT met before it answers |
@@ -33,6 +33,9 @@ repeatable answers and one shared pool of cores minus one.
   digits, but cancellation or overflow can change the whole value (1, 1e17, -1e17 gives 0 serially and 1 when a
   frame ends after the 1), as any change of summation order can. Every other answer is the serial one, and every
   run gives the same bits.
+- Since 2026-12-26 a run of 32 rows or more of one group is added in eight sums side by side (`Vector.sum`), or row by
+  row when that sum is not finite, as with a NULL in the run. The runs come from the snapshot and the plan, so the
+  rule stands: the pool's size and the threads' timing never change a bit.
 - A query's CPU can reach the pool's size: concurrent heavy queries share the pool, and the applier keeps its own
   thread.
 - Measured in task 166 (comando's `docs/cdb.md` §4), 2 M-row bench, 11 workers: B 12 → 3.5 ms, D 58 → 11 ms, F 14 → 3.2 ms,

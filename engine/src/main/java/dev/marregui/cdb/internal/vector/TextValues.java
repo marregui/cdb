@@ -11,6 +11,8 @@ import dev.marregui.cdb.CdbType;
  */
 public final class TextValues {
 
+    // every number of so many digits fits a long
+    private static final int SHORT_DIGITS = 18;
     private static final String TRUE = "true";
 
     private TextValues() {
@@ -50,6 +52,34 @@ public final class TextValues {
             default -> throw new IllegalArgumentException("refuse text read as a type not held as a long [type="
                     + type + ']');
         };
+    }
+
+    /**
+     * True for the UTF-8 text {@code a[from, from + length)} of 1 to {@value #SHORT_DIGITS} digits after an optional
+     * {@code -}: the common LONG, which {@link #shortNumber} reads without making a String.
+     */
+    public static boolean isShortNumber(final byte[] a, final int from, final int length) {
+        final int first = length > 0 && a[from] == '-' ? 1 : 0;
+        final int digits = length - first;
+        if (digits < 1 || digits > SHORT_DIGITS) {
+            return false;
+        }
+        for (int i = from + first; i < from + length; i++) {
+            if (a[i] < '0' || a[i] > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** The LONG of a text that {@link #isShortNumber}, as {@link #toLong} reads it. */
+    public static long shortNumber(final byte[] a, final int from, final int length) {
+        final boolean negative = a[from] == '-';
+        long value = 0L;
+        for (int i = negative ? from + 1 : from; i < from + length; i++) {
+            value = value * 10L + (a[i] - '0');
+        }
+        return negative ? -value : value;
     }
 
     private static long parseLong(final CharSequence text) {

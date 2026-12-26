@@ -21,6 +21,7 @@ import dev.marregui.cdb.internal.vector.Vector;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.within;
 
 /// Every accumulator answers the same, bit for bit, whether its rows arrive one at a time ([Accumulator#add]), a page
 /// at a time ([Accumulator#addAll]) or as runs of one group ([Accumulator#addRange]); the percentiles also answer as
@@ -55,18 +56,81 @@ class AccumulatorDifferentialTest {
         }
     }
 
-    /// `sum` of LONG and of DOUBLE, whose additions must run in the same order to round alike.
+    /// `sum` of LONG, and of DOUBLE but for its last digits: a long range is summed in another order.
     @Test
     void sumsMatchRowByRow() {
         same(LongSumAccumulator::new, CdbType.LONG, CdbType.LONG);
-        same(DoubleSumAccumulator::new, CdbType.DOUBLE, CdbType.DOUBLE);
+        near(DoubleSumAccumulator::new);
     }
 
-    /// `avg` of LONG and of DOUBLE.
+    /// `avg` of LONG, and of DOUBLE but for its last digits.
     @Test
     void averagesMatchRowByRow() {
         same(AvgAccumulator::new, CdbType.LONG, CdbType.DOUBLE);
-        same(AvgAccumulator::new, CdbType.DOUBLE, CdbType.DOUBLE);
+        near(AvgAccumulator::new);
+    }
+
+    /// `sum` and `avg` of a range of any length, from any row, add every value once: with values whose sums are exact
+    /// in any order the answer is the same bits as row by row, a NaN anywhere in the range skipped, and infinities of
+    /// both signs give NaN.
+    @Test
+    void rangesOfEveryLengthSumExactly() {
+        for (int length = 0; length <= 100; length++) {
+            for (int special = -2; special < length; special += 1 + random.nextInt(7)) {
+                final int from = random.nextInt(9);
+                final Vector in = Vector.of(CdbType.DOUBLE, from + length + 3);
+                for (int i = 0; i < in.capacity(); i++) {
+                    in.setDouble(i, (random.nextInt(8_001) - 4_000) / 4.0);
+                }
+                if (special >= 0) {
+                    in.setDouble(from + special, Double.NaN);
+                } else if (special == -2 && length > 40) {
+                    in.setDouble(from + 1, Double.POSITIVE_INFINITY);
+                    in.setDouble(from + 35, Double.NEGATIVE_INFINITY);
+                }
+                for (final Supplier<Accumulator> create : List.<Supplier<Accumulator>>of(DoubleSumAccumulator::new,
+                        AvgAccumulator::new)) {
+                    final Accumulator ranged = create.get();
+                    final Accumulator single = create.get();
+                    ranged.addRange(0, in, from, from + length);
+                    for (int i = from; i < from + length; i++) {
+                        single.add(0, in, i);
+                    }
+                    final Vector out = Vector.of(CdbType.DOUBLE, 2);
+                    ranged.write(0, out, 0);
+                    single.write(0, out, 1);
+                    assertThat(cell(out, 0)).as("%d rows from %d, special %d", length, from, special)
+                            .isEqualTo(cell(out, 1));
+                }
+            }
+        }
+    }
+
+    /// A range of values near the end of the range of a DOUBLE answers the finite sum its rows give one after another,
+    /// also when the sum of every eighth value alone would pass that range.
+    @Test
+    void aFiniteSumOfLargeValuesStaysFinite() {
+        final Vector in = Vector.of(CdbType.DOUBLE, 32);
+        for (int i = 0; i < 32; i++) {
+            in.setDouble(i, switch (i % 8) {
+                case 0 -> 0.6e308;
+                case 1, 2, 4 -> -0.1375e308;
+                default -> 0.0;
+            });
+        }
+        for (final Supplier<Accumulator> create : List.<Supplier<Accumulator>>of(DoubleSumAccumulator::new,
+                AvgAccumulator::new)) {
+            final Accumulator ranged = create.get();
+            final Accumulator single = create.get();
+            ranged.addRange(0, in, 0, 32);
+            for (int i = 0; i < 32; i++) {
+                single.add(0, in, i);
+            }
+            final Vector out = Vector.of(CdbType.DOUBLE, 2);
+            ranged.write(0, out, 0);
+            single.write(0, out, 1);
+            assertThat(out.getDouble(0)).isFinite().isEqualTo(out.getDouble(1));
+        }
     }
 
     /// `min` and `max` of LONG and of DOUBLE: of -0.0 and 0.0 the first seen stays.
@@ -206,6 +270,24 @@ class AccumulatorDifferentialTest {
     // one accumulator fed row by row against another fed by pages and runs: the same answer for every group
     private void same(final Supplier<Accumulator> create, final CdbType in, final CdbType out) {
         differ(create, create, in, out, false);
+    }
+
+    // `same` of a DOUBLE sum or average, but for a rounding far above what 200,000 values of about 1e6 can gather
+    private void near(final Supplier<Accumulator> create) {
+        final Input input = input(CdbType.DOUBLE, false);
+        final Accumulator subject = create.get();
+        final Accumulator expected = create.get();
+        feed(subject, input, true);
+        feed(expected, input, false);
+        final Vector got = written(subject, CdbType.DOUBLE);
+        final Vector want = written(expected, CdbType.DOUBLE);
+        for (int g = 0; g < GROUPS; g++) {
+            if (Double.isFinite(want.getDouble(g))) {
+                assertThat(got.getDouble(g)).as("group %d", g).isCloseTo(want.getDouble(g), within(1e-3));
+            } else {
+                assertThat(cell(got, g)).as("group %d", g).isEqualTo(cell(want, g));
+            }
+        }
     }
 
     private void differ(

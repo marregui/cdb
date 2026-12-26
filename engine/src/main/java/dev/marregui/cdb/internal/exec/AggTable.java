@@ -29,6 +29,10 @@ final class AggTable {
     // run would cost more than the per-row loop it replaces (not measured)
     private static final int MIN_MEAN_RUN = 4;
 
+    // the most frames the groups are shared out in when their results are worked out: several per thread, so a share
+    // of large groups does not leave the others waiting; a sizing hint, not measured
+    private static final int SETTLE_SHARES = 256;
+
     private final Accumulator[] accumulators;
     // the first argument of each aggregate, null for count()
     private final VectorFn[] args;
@@ -114,6 +118,25 @@ final class AggTable {
             start = end;
         }
         runStarts[runs] = rows;
+        accumulate(page, runs, perRow);
+    }
+
+    /**
+     * {@link #add} of a page whose runs the caller knows: run {@code r}, of one key tuple, is the rows
+     * {@code [starts[r], starts[r + 1])}, and {@code keyVectors} need hold only the keys of each run's first row.
+     */
+    void addRuns(final Page page, final Vector[] keyVectors, final int[] starts, final int runs) {
+        for (int r = 0; r < runs; r++) {
+            runStarts[r] = starts[r];
+            runGroups[r] = keys.groupOf(keyVectors, starts[r]);
+        }
+        runStarts[runs] = page.size;
+        accumulate(page, runs, false);
+    }
+
+    // the page's rows to the accumulators, by its runs or row by row; perRow: groupOfRow is already written
+    private void accumulate(final Page page, final int runs, final boolean perRow) {
+        final int rows = page.size;
         final int groups = keys.size();
         final boolean ranges = (long) runs * MIN_MEAN_RUN <= rows;
         if (!ranges && !perRow) {
@@ -216,6 +239,42 @@ final class AggTable {
                 partial.release();
             }
         }
+        settle(source);
+    }
+
+    /**
+     * Works out the results that take a pass over their group's values, the percentiles', on the pool's threads, a
+     * share of the groups a job's frame; the others are worked out as they are written.
+     */
+    private void settle(final FrameSource source) {
+        final int groups = keys.size();
+        // a single group too: the array its values are joined in is counted here
+        if (groups == 0) {
+            return;
+        }
+        final QueryContext ctx = source.context();
+        for (final Accumulator accumulator : accumulators) {
+            // the pool's threads, and this one, which runs a share the pool has not started
+            final long settleBytes = accumulator.openSettle(groups, ctx.pool().threads() + 1);
+            if (settleBytes == Accumulator.NOT_SETTLED) {
+                continue;
+            }
+            holding.set(heapBytes() + settleBytes);
+            final int shares = Math.min(groups, SETTLE_SHARES);
+            try (final Job<Boolean> job = ctx.pool().submit(shares, share -> {
+                for (int g = share; g < groups; g += shares) {
+                    ctx.check();
+                    accumulator.settle(g);
+                }
+                return true;
+            }, ctx)) {
+                for (int share = 0; share < shares; share++) {
+                    job.await(share);
+                }
+            }
+            accumulator.closeSettle();
+        }
+        holding.set(heapBytes());
     }
 
     /** Stops counting the table: it is let go. */

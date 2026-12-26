@@ -185,6 +185,39 @@ public final class Vector {
         longs[i] = value;
     }
 
+    /**
+     * The sum of DOUBLE values {@code [from, to)}, eight sums side by side added at the end, so its last digits can
+     * differ from those of one addition after another. NaN when one of them is NaN; NaN or an infinity when one of the
+     * eight sums passes the range of a DOUBLE, also where the values in order would not.
+     */
+    public double sum(final int from, final int to) {
+        final double[] d = doubles;
+        double s0 = 0.0;
+        double s1 = 0.0;
+        double s2 = 0.0;
+        double s3 = 0.0;
+        double s4 = 0.0;
+        double s5 = 0.0;
+        double s6 = 0.0;
+        double s7 = 0.0;
+        int i = from;
+        for (; i <= to - 8; i += 8) {
+            s0 += d[i];
+            s1 += d[i + 1];
+            s2 += d[i + 2];
+            s3 += d[i + 3];
+            s4 += d[i + 4];
+            s5 += d[i + 5];
+            s6 += d[i + 6];
+            s7 += d[i + 7];
+        }
+        double sum = s0 + s1 + (s2 + s3) + (s4 + s5 + (s6 + s7));
+        for (; i < to; i++) {
+            sum += d[i];
+        }
+        return sum;
+    }
+
     public double getDouble(final int i) {
         return doubles[i];
     }

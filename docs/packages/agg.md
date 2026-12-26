@@ -85,7 +85,11 @@ the later frame's.
 
 ### 2.4 Sums, averages and extremes
 
-- `sum` of LONGs wraps past the range of a LONG, as `+` does. `sum` of DOUBLEs adds in input order.
+- `sum` of LONGs wraps past the range of a LONG, as `+` does.
+- `sum` and `avg` of DOUBLEs take a run of 32 rows or more of one group through `Vector.sum`: eight sums side by side,
+  every eighth value to each, added up at the end. A run whose sums are not all finite, as with a NULL in it, is added
+  again row by row. Shorter runs and single rows are added in input order. How the rows fall into runs depends on the
+  data and the plan, so two plans may differ in the last digits, and one plan run twice over the same data never does.
 - `avg` is a sum in `double` and a count, for LONGs too. `Signatures` refuses `sum` and `avg` of times.
 - `min` and `max` keep one value per group. Texts are compared as `String.compareTo` does. A text is copied out of its
   page, because the page is reused.
@@ -122,6 +126,13 @@ Sorting the list would do, but it does more than was asked. `Select.kthDouble` f
 only what it must. While 4,096 values or more are left, it reads 11 bits of each number, counts how many fall into each
 bucket, and keeps only the bucket that holds the rank. Below that it splits around a pivot, and the last 16 values are
 sorted by insertion.
+
+When frames are merged, a list of 512 values or more is not copied. `DoubleLists` and `LongLists` keep it as it is,
+beside the lists of the same group from other frames. Once the last frame is in, `openSettle` says how much memory the
+joined lists can take, and `settle` joins a group's lists, finds its rank and lets the lists go. A single list is used
+as it is. Different groups may be settled on different threads, so `AggTable` spreads them over the query pool. `write`
+then only copies the results out. A value that must be refused is left to `write`, so the error comes where it always
+came.
 
 | Function | What it gives |
 |---|---|
@@ -177,7 +188,7 @@ writes visible.
 | `Select` | The value at one rank of a list, without sorting it. |
 | `CountAccumulator` | `count(*)` and `count(x)`. |
 | `LongSumAccumulator` | `sum` of LONGs. |
-| `DoubleSumAccumulator` | `sum` of DOUBLEs, in input order. |
+| `DoubleSumAccumulator` | `sum` of DOUBLEs; long runs by `Vector.sum`. |
 | `AvgAccumulator` | `avg`: a sum and a count. |
 | `VarianceAccumulator` | `variance`, `stddev` and their sample and population forms. |
 | `LongMinMaxAccumulator` | `min` and `max` of LONGs and times. |
@@ -190,6 +201,7 @@ writes visible.
 | `LongPercentileAccumulator` | `percentile_disc` and the approximate percentiles of LONGs. |
 | `DoublePercentileAccumulator` | The same of DOUBLEs. |
 | `ContinuousPercentileAccumulator` | `percentile_cont`. |
+| `DoubleLists`, `LongLists` | The values of each group under a percentile: one growing list, and the long lists taken over from other frames. |
 | `ArrayElementAccumulator` | `array_elem_sum`, `array_elem_avg`, `array_elem_min`, `array_elem_max`. |
 | `JsonAccumulator` | `json_array_agg` and `json_object_agg`. |
 
@@ -200,7 +212,7 @@ writes visible.
 | add an aggregate | its type in `Signatures`, a case in `Aggregates.create`, a class that implements `Accumulator` | `AggregatesTest`, `AccumulatorDifferentialTest`, `AccumulatorMergeTest` |
 | make adding faster | `addAll` and `addRange` of the accumulator; `AggTable` in `internal.exec` picks one | `AccumulatorDifferentialTest` |
 | change how parts are merged | `merge` of the accumulator | `AccumulatorMergeTest`, `AggTableMergeTest`, `ParallelEquivalenceTest` |
-| change percentiles | `Select`, and `write` of the percentile accumulators | `SelectRadixTest`, `PercentileContTest`, `ValueListGrowthTest` |
+| change percentiles | `Select`, then `settle` and `write` of the percentile accumulators | `SelectRadixTest`, `PercentileContTest`, `ValueListGrowthTest`, `AccumulatorMergeTest` |
 | change when two keys are one group | `Values.equal`, `Values.sameAs` and `Values.hash`, all three | `AggSymbolKeyTest`, `SqlQuestDbRulesTest`, `SetOpCursorTest` |
 | say that an aggregate cannot fail | `Aggregates.cannotFail` | `AggregatesCannotFailTest` |
 
