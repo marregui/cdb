@@ -38,7 +38,7 @@ You may skip releases: any older one upgrades straight to the newest.
 The line of step 5:
 
 ```text
-opened data root [root=/home/you/data/lab, version=1.13.0, tables=36, unavailable=0, formats=2..5]
+opened data root [root=/home/you/data/lab, version=1.14.0, tables=36, unavailable=0, formats=2..5]
 ```
 
 | Value | Meaning |
@@ -73,7 +73,7 @@ older releases, whatever cdb you run.
 | 5 | a `UUID` column | 1.12.0 and later |
 | 6 | a `DOUBLE[]` or `LONG[]` column | 1.12.0 and later |
 | 7 | a [generated column](json.md#3-keep-a-value-of-a-document-in-its-own-column) | 1.12.0 and later |
-| 8 | a `BINARY` column | releases after 1.13.0 |
+| 8 | a `BINARY` column | 1.14.0 and later |
 
 A table with several of them has the highest of their formats. **One table decides for the whole data root:** a release
 that does not know its format refuses to start, for the other tables too.

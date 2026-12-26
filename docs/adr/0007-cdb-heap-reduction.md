@@ -40,6 +40,8 @@ made lazily, released when idle and bounded; not page reuse across `next()`.
   share one byte array, so tasks may not write rows of one vector at once.
 - A read after a version went idle maps the columns it reads again; a file removed under an open table now fails at
   the first read of its column rather than at open.
+- Since 2026-12-26 a text is hashed by `Hashing`, 64 bits from a random seed, no longer as `String.hashCode`. A symbol
+  and a text of the same bytes still hash alike.
 - `like`, `length` and the functions that build text decode each VARCHAR row they read (a SYMBOL resolves to its
   dictionary's String); before, the version's text cache served repeated values without a decode.
 - Each read of a column by a query thread updates the version's read count and last-read time, shared by its readers.
