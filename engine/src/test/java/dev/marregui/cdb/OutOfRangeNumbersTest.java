@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -42,6 +43,13 @@ class OutOfRangeNumbersTest {
             "'round(-2.345, 2)', -2.35", "'round(1254.0, -2)', 1300"})
     void roundKeepsWhatALongCannotHold(final String call, final double expected) {
         assertThat(cdb.run("SELECT " + call).getDouble(0, 0)).isEqualTo(expected);
+    }
+
+    /// A scale outside the range `round` takes gives NULL, up to the smallest and the largest long.
+    @ParameterizedTest
+    @ValueSource(longs = {16, -18, Long.MAX_VALUE - 2, Long.MAX_VALUE - 1, Long.MAX_VALUE, -Long.MAX_VALUE})
+    void roundToAScaleOutOfRangeIsNull(final long scale) {
+        assertThat(cdb.run("SELECT round(1.5, l * " + scale + ") FROM t LIMIT 1").isNull(0, 0)).isTrue();
     }
 
     /// A DOUBLE default of `lag` over a LONG is cast: NULL outside the range, truncated within it.

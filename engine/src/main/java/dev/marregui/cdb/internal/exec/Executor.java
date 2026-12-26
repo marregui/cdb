@@ -425,9 +425,9 @@ public final class Executor {
     /**
      * {@code plan}'s text ({@link PlanText}) with the executor's choices as {@code -- } notes on each node's line: the
      * columns each scan reads ({@link ColumnUse}), whether each operator runs per frame on the query's pool or serially
-     * on the calling thread, a sort read late ({@link LateReadCursor#applies}) and a join's build side. Nothing is
-     * opened or run, a change included; every choice is made from the plan alone, so {@code store} and
-     * {@code nowMicros} are not read.
+     * on the calling thread, a sort read late ({@link LateReadCursor#applies}), a join's build side and
+     * whether it finds its pairs by hash. Nothing is opened or run, a change included; every choice is made from the
+     * plan alone, so {@code store} and {@code nowMicros} are not read.
      */
     public static String explain(final Plan plan, final Store store, final long nowMicros) {
         final Map<Plan, String> notes = new IdentityHashMap<>();
@@ -520,7 +520,8 @@ public final class Executor {
             }
             case Plan.Join j -> {
                 noteOperator(j, j.left(), j.on() == null || Functions.splittable(j.on()),
-                        ", build side right: read whole first, the left streams", reads, notes);
+                        (j.on() == null ? "" : JoinCursor.byHash(j) ? ", by hash" : ", every pair tested")
+                                + ", build side right: read whole first, the left streams", reads, notes);
                 noteQuery(j.right(), reads, notes);
             }
             case Plan.AsOfJoin j -> {

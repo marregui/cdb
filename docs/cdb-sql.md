@@ -367,8 +367,12 @@ Two columns with the same name get a suffix in the answer: `ts` and `ts_2`. cdb 
 > **Learn: a hash join.** The slow way to join compares every left row with every right row: a million times a
 > million steps. The fast way has two phases. *Build*: read one table whole and file its rows in a hash table by the
 > join key. *Probe*: stream the other table and look each row's key up in one step. The work grows with the sum of
-> the two sizes, not their product. cdb uses a hash join when `ON` is one `=` between two columns, and compares pair
-> by pair otherwise. Its plan says which side it builds: `build side right: read whole first, the left streams`.
+> the two sizes, not their product. cdb uses a hash join when `ON` is one `=` with one table on each side: two columns
+> of one type, or expressions such as `round(r.wind, 0) = c.band` that cannot fail on any row. Texts count as one type,
+> `SYMBOL` or `VARCHAR`. A `LONG` with a `DOUBLE` does not: write `k * 1.0 = d`. cdb compares pair by pair otherwise,
+> for a second condition after `AND` too. `EXPLAIN` says which: `by hash` or `every pair tested`, and which side it
+> builds: `build side right: read whole first, the left streams`. That side is held in memory, with its keys when they
+> are computed, so put the smaller table on the right.
 
 ### 7.1 ASOF JOIN: the state at each row's time
 

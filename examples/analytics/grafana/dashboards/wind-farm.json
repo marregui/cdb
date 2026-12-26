@@ -167,7 +167,7 @@
           "format": "table",
           "editorMode": "code",
           "rawQuery": true,
-          "rawSql": "SELECT avg(power_kw) * 24 * 24 / 1000 AS mwh FROM readings WHERE ts > dateadd('h', -24, now())"
+          "rawSql": "SELECT sum(kw) * 24 / 60 / 1000 AS mwh\nFROM (SELECT ts, avg(power_kw) AS kw FROM readings WHERE ts > dateadd('h', -24, now()) SAMPLE BY 1m)"
         }
       ],
       "fieldConfig": {
@@ -449,7 +449,7 @@
       "id": 8,
       "type": "stat",
       "title": "Every turbine, now",
-      "description": "Red is a turbine that has tripped. Watch: another one overheats every three minutes.",
+      "description": "Red is a turbine that has tripped. One does every 20 minutes, and stands still for ten.",
       "gridPos": {
         "x": 15,
         "y": 4,
@@ -534,7 +534,7 @@
       "id": 9,
       "type": "status-history",
       "title": "Gearbox temperature of every turbine",
-      "description": "The weather crosses the farm as diagonal bands. T17 heats up for two hours, trips and cools down.",
+      "description": "The weather crosses the farm as diagonal bands. The streaks along one row are not weather: a gearbox warms for an hour, trips and cools down.",
       "gridPos": {
         "x": 0,
         "y": 13,
@@ -730,14 +730,361 @@
       }
     },
     {
+      "id": 13,
+      "type": "table",
+      "title": "Which gearbox fails next?",
+      "description": "Each turbine against what is normal at its wind: the median of the whole farm over a day. A gearbox that runs hotter than that and gets worse is on its way to the 95 °C limit. The turbine's own alarm comes at the limit.",
+      "gridPos": {
+        "x": 0,
+        "y": 25,
+        "w": 8,
+        "h": 10
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "cdb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cdb"
+          },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "WITH normal AS (\n  SELECT round(wind * 2, 0) AS band, approx_median(gearbox_c) AS usual\n  FROM readings WHERE ts > dateadd('h', -24, now()) AND rpm > 0 GROUP BY band\n), warmth AS (\n  SELECT r.turbine AS turbine, max(r.gearbox_c) AS top,\n         avg(CASE WHEN r.ts > dateadd('m', -2, now()) THEN r.gearbox_c END) AS gearbox,\n         avg(CASE WHEN r.ts > dateadd('m', -2, now()) THEN r.gearbox_c - n.usual END) AS above,\n         avg(CASE WHEN r.ts < dateadd('m', -10, now()) THEN r.gearbox_c - n.usual END) AS above_before\n  FROM (SELECT * FROM readings WHERE ts > dateadd('m', -12, now()) AND rpm > 0) r\n  JOIN normal n ON round(r.wind * 2, 0) = n.band\n  GROUP BY turbine\n)\nSELECT turbine, gearbox, above AS \"above normal\", (95 - gearbox) / ((above - above_before) / 10) AS \"limit in\"\nFROM warmth WHERE above > 4 AND above > above_before ORDER BY \"limit in\""
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "left"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "gearbox"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "celsius"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.width",
+                "value": 95
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "above normal"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "celsius"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.width",
+                "value": 125
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "limit in"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "suffix: min"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "#E5534B",
+                      "value": null
+                    },
+                    {
+                      "color": "#E7C55A",
+                      "value": 15
+                    },
+                    {
+                      "color": "#4E7F5B",
+                      "value": 40
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "turbine"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 85
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      }
+    },
+    {
+      "id": 14,
+      "type": "trend",
+      "title": "T24, the next half hour",
+      "description": "The weather reaches T01 first and T24 34 minutes later. T01's wind, put through T24's own power curve, is T24's output in 34 minutes. Right of 0 is the future.",
+      "gridPos": {
+        "x": 8,
+        "y": 25,
+        "w": 9,
+        "h": 10
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "cdb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cdb"
+          },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "WITH curve AS (\n  SELECT round(wind * 10, 0) AS band, avg(power_kw) AS kw\n  FROM readings WHERE turbine = 'T24' AND rpm > 0 AND ts > dateadd('h', -12, now()) GROUP BY band\n), upwind AS (\n  SELECT 34 - datediff('m', ts, now()) AS minute, avg(wind) AS wind\n  FROM readings WHERE turbine = 'T01' AND ts > dateadd('m', -154, now()) GROUP BY minute\n), seen AS (\n  SELECT -datediff('m', ts, now()) AS minute, avg(power_kw) AS kw\n  FROM readings WHERE turbine = 'T24' AND ts > dateadd('m', -120, now()) GROUP BY minute\n), forecast AS (\n  SELECT u.minute AS minute, c.kw AS kw FROM upwind u JOIN curve c ON round(u.wind * 10, 0) = c.band\n)\nSELECT f.minute AS \"minutes from now\", f.kw / 1000 AS \"forecast\", s.kw / 1000 AS \"measured\"\nFROM forecast f LEFT JOIN seen s ON f.minute = s.minute ORDER BY f.minute"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "showPoints": "never",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "gradientMode": "opacity",
+            "axisLabel": ""
+          },
+          "unit": "suffix: MW",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "minutes from now"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "suffix: min"
+              },
+              {
+                "id": "min",
+                "value": -120
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "forecast"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#E7C55A"
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    8,
+                    6
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "measured"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#9AA0A6"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "xField": "minutes from now",
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 15,
+      "type": "trend",
+      "title": "How far ahead does T01 see?",
+      "description": "How alike T01's wind is to T24's a number of minutes later, 1 being the same. The peak is the time the weather takes to cross the farm. Nobody told the dashboard: the data did.",
+      "gridPos": {
+        "x": 17,
+        "y": 25,
+        "w": 7,
+        "h": 10
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "cdb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cdb"
+          },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "WITH a AS (SELECT date_trunc('minute', ts) AS m, avg(wind) AS w FROM readings WHERE turbine = 'T01' AND ts > dateadd('h', -24, now()) GROUP BY m),\n     b AS (SELECT date_trunc('minute', ts) AS m, avg(wind) AS w FROM readings WHERE turbine = 'T24' AND ts > dateadd('h', -24, now()) GROUP BY m)\nSELECT later, (avg(aw * bw) - avg(aw) * avg(bw)) / (stddev_pop(aw) * stddev_pop(bw)) AS likeness\nFROM (SELECT p.later AS later, p.w AS aw, b.w AS bw\n      FROM (SELECT a.m AS m, a.w AS w, s.x - 1 AS later FROM a CROSS JOIN long_sequence(61) s) p\n      JOIN b ON dateadd('m', p.later, p.m) = b.m)\nGROUP BY later ORDER BY later"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "showPoints": "never",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "gradientMode": "opacity",
+            "axisLabel": ""
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "later"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "suffix: min"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "likeness"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#6FAEE8"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "xField": "later",
+        "legend": {
+          "displayMode": "hidden",
+          "placement": "bottom",
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
       "id": 11,
       "type": "table",
       "title": "What the turbines say",
       "description": "Each row is a JSON document, checked against a schema when it was written and taken apart here in SQL.",
       "gridPos": {
         "x": 0,
-        "y": 25,
-        "w": 15,
+        "y": 35,
+        "w": 10,
         "h": 9
       },
       "datasource": {
@@ -754,7 +1101,7 @@
           "format": "table",
           "editorMode": "code",
           "rawQuery": true,
-          "rawSql": "SELECT ts AS \"time\", turbine, doc ->> 'severity' AS severity, doc ->> 'code' AS code, (doc -> 'detail' ->> 'temp_c')::DOUBLE AS \"gearbox\", doc ->> 'tags' AS tags FROM events WHERE $__timeFilter(ts) ORDER BY ts DESC LIMIT 100"
+          "rawSql": "SELECT ts AS \"time\", turbine, doc ->> 'severity' AS severity, doc ->> 'code' AS code, (doc -> 'detail' ->> 'temp_c')::DOUBLE AS \"gearbox\", doc ->> 'tags' AS tags FROM events WHERE $__timeFilter(ts) ORDER BY ts DESC LIMIT 300"
         }
       ],
       "fieldConfig": {
@@ -801,7 +1148,7 @@
               },
               {
                 "id": "custom.width",
-                "value": 100
+                "value": 78
               }
             ]
           },
@@ -817,7 +1164,7 @@
               },
               {
                 "id": "custom.width",
-                "value": 100
+                "value": 74
               }
             ]
           },
@@ -829,7 +1176,7 @@
             "properties": [
               {
                 "id": "custom.width",
-                "value": 80
+                "value": 68
               }
             ]
           },
@@ -841,7 +1188,19 @@
             "properties": [
               {
                 "id": "custom.width",
-                "value": 170
+                "value": 158
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "code"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 122
               }
             ]
           }
@@ -853,13 +1212,66 @@
       }
     },
     {
+      "id": 16,
+      "type": "stat",
+      "title": "Energy lost, last 24 hours",
+      "description": "What the wind would have given: while turbines stood still after a trip, and with firmware 2.0 in the hours that turbines ran 1.4. Both from the power curves of the last 24 hours, added up minute by minute.",
+      "gridPos": {
+        "x": 10,
+        "y": 35,
+        "w": 5,
+        "h": 9
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "cdb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cdb"
+          },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "WITH run AS (\n  SELECT r.ts AS ts, round(r.wind * 4, 0) AS band, r.power_kw AS kw, r.rpm AS rpm, f.version AS version\n  FROM readings r ASOF JOIN firmware f ON turbine WHERE r.ts > dateadd('h', -24, now())\n), curve AS (\n  SELECT band, avg(CASE WHEN version = '1.4' THEN kw END) AS old, avg(CASE WHEN version = '2.0' THEN kw END) AS new\n  FROM run WHERE rpm > 0 GROUP BY band\n), lost AS (\n  SELECT timestamp_floor('1m', r.ts) AS minute, count() AS n,\n         sum(CASE WHEN r.rpm = 0 THEN CASE WHEN r.version = '2.0' THEN c.new ELSE c.old END END) AS still,\n         sum(CASE WHEN r.version = '1.4' AND r.rpm > 0 THEN c.new - c.old END) AS slow\n  FROM run r JOIN curve c ON r.band = c.band GROUP BY minute\n)\nSELECT sum(still / n) * 24 / 60 / 1000 AS \"standing still\", sum(slow / n) * 24 / 60 / 1000 AS \"old firmware\"\nFROM lost"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#E5534B"
+          },
+          "decimals": 0,
+          "unit": "suffix: MWh"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "orientation": "horizontal"
+      }
+    },
+    {
       "id": 12,
       "type": "text",
       "title": "One jar behind all of this",
       "description": "",
       "gridPos": {
         "x": 15,
-        "y": 25,
+        "y": 35,
         "w": 9,
         "h": 9
       },

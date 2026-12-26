@@ -18,6 +18,9 @@ const RATED_KW = 4_200;
 const LIMIT_C = 95;
 const COOL_C = 90;
 const HOUR = 3_600_000;
+const FAULT_EVERY_MS = HOUR / 3;
+const FAULT_MS = HOUR;
+const STOP_MS = HOUR / 6;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const round = (value, digits) => Number(value.toFixed(digits));
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
@@ -36,30 +39,31 @@ function wind(t, i) {
         + 0.5 * Math.sin(t / 9_000 + i * 2.1) + 0.7 * (noise(Math.floor(t / 1000), i) - 0.5), 0, 24);
 }
 
-// the start of the live story: everything before `start` is history
+// everything before `start` is history
 let start;
 // firmware 2.0 reaches the even turbines one by one, from the middle of the history on
 const upgradedAt = i => (i % 2 === 1 ? start - hours * HOUR / 2 + i * 5 * 60_000 : Infinity);
 
-// how far a gearbox is into overheating, 0 to 1, and whether the turbine has tripped
+// the turbine whose cooling fails in round `n`: each once in 24 rounds, from another first one each time
+function failing(n) {
+    const count = TURBINES.length;
+    return (n * 7 + Math.floor(noise(Math.floor(n / count), 7) * count)) % count;
+}
+
+// how far a gearbox is into overheating, 0 to 1, and whether the turbine has tripped: every 20 minutes the cooling of
+// another turbine starts to fail; it warms a little more each minute, trips after an hour and stands still for ten
 function fault(t, i) {
-    const since = t - (start - 3 * HOUR);
-    if (i === 16 && since > 0 && since < 3 * HOUR) {
-        const minute = since / 60_000;
-        return { heat: clamp(minute / 130, 0, 1) * (minute < 135 ? 1 : clamp(1 - (minute - 135) / 25, 0, 1)),
-            tripped: minute >= 130 && minute < 155 };
+    const last = Math.floor(t / FAULT_EVERY_MS);
+    let heat = 0;
+    let tripped = false;
+    for (let n = last; n * FAULT_EVERY_MS > t - FAULT_MS - STOP_MS; n--) {
+        if (i === failing(n)) {
+            const since = t - n * FAULT_EVERY_MS;
+            heat = Math.max(heat, since < FAULT_MS ? since / FAULT_MS : 1 - (since - FAULT_MS) / STOP_MS);
+            tripped ||= since >= FAULT_MS;
+        }
     }
-    // live: every 3 minutes another turbine overheats, trips and recovers
-    if (t < start) {
-        return { heat: 0, tripped: false };
-    }
-    const round3 = Math.floor((t - start) / 180_000);
-    const second = ((t - start) % 180_000) / 1000;
-    if (i !== Math.floor(noise(round3, 7) * TURBINES.length) || second < 30) {
-        return { heat: 0, tripped: false };
-    }
-    return { heat: second < 90 ? (second - 30) / 60 : clamp(1 - (second - 120) / 50, 0, 1),
-        tripped: second >= 90 && second < 135 };
+    return { heat, tripped };
 }
 
 function reading(t, i) {

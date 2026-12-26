@@ -106,6 +106,41 @@ class FunctionsCannotFailTest {
         assertThat(Functions.cannotFail(new Bound.Call("cast", List.of(text), CdbType.BOOLEAN))).isTrue();
     }
 
+    /// A cast, a `case` and a `coalesce` can fail when a value of theirs converts from TIMESTAMP to TIMESTAMP_NS, whose
+    /// range is shorter, or from bytes; not when the values have the call's type, or convert the other way.
+    @Test
+    void aConversionThatCanFail() {
+        final Bound test = new Bound.Column(0, CdbType.BOOLEAN);
+        final Bound micros = new Bound.Column(1, CdbType.TIMESTAMP);
+        final Bound nanos = new Bound.Column(2, CdbType.TIMESTAMP_NS);
+        final Bound bytes = new Bound.Column(3, CdbType.BINARY);
+        for (final Bound.Call call : List.of(
+                new Bound.Call("cast", List.of(micros), CdbType.TIMESTAMP_NS),
+                new Bound.Call("case", List.of(test, micros, nanos), CdbType.TIMESTAMP_NS),
+                new Bound.Call("case", List.of(test, nanos, micros), CdbType.TIMESTAMP_NS),
+                new Bound.Call("coalesce", List.of(nanos, micros), CdbType.TIMESTAMP_NS),
+                new Bound.Call("coalesce", List.of(bytes), CdbType.VARCHAR))) {
+            assertThat(Functions.cannotFail(call)).as(call.toString()).isFalse();
+        }
+        for (final Bound.Call call : List.of(
+                new Bound.Call("cast", List.of(nanos), CdbType.TIMESTAMP),
+                new Bound.Call("case", List.of(test, nanos, nanos), CdbType.TIMESTAMP_NS),
+                new Bound.Call("coalesce", List.of(micros, micros), CdbType.TIMESTAMP),
+                new Bound.Call("coalesce", List.of(bytes, bytes), CdbType.BINARY))) {
+            assertThat(Functions.cannotFail(call)).as(call.toString()).isTrue();
+        }
+    }
+
+    /// Bytes joined can pass the longest array, which a concatenation of texts does not check.
+    @Test
+    void joiningBytesCanFail() {
+        final Bound bytes = new Bound.Column(0, CdbType.BINARY);
+        for (final String name : new String[] {"||", "concat"}) {
+            assertThat(Functions.cannotFail(new Bound.Call(name, List.of(bytes, bytes), CdbType.BINARY))).as(name)
+                    .isFalse();
+        }
+    }
+
     private static Set<String> compiledNames() throws IOException {
         final String source = Files.readString(SOURCE);
         final int from = source.indexOf("private static VectorFn call(");
