@@ -1,4 +1,4 @@
-format=3
+format=7
 name=compat
 partitionBy=DAY
 timestamp=0
@@ -12,3 +12,7 @@ col=b:BOOLEAN
 col=v:VARCHAR
 col=j:JSON
 col=js:JSON:schema=eyJ0eXBlIjoib2JqZWN0IiwicmVxdWlyZWQiOlsiayJdfQ==
+col=u:UUID
+col=da:DOUBLE_ARRAY
+col=la:LONG_ARRAY
+col=g:LONG:generated=text,j,JC5u

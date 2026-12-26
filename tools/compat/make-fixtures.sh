@@ -8,9 +8,12 @@
 # (default build/compat-fixtures); the test run itself needs none of this, only the committed fixtures.
 set -euo pipefail
 
-RELEASES="1.0.0 1.1.0 1.2.0 1.3.0 1.4.0 1.5.0 1.5.1 1.5.2 1.5.3 1.6.0 1.7.0 1.8.0 1.9.0 1.10.0 1.10.1 1.10.2 1.11.0 1.12.0 1.13.0"
+RELEASES="1.0.0 1.1.0 1.2.0 1.3.0 1.4.0 1.5.0 1.5.1 1.5.2 1.5.3 1.6.0 1.7.0 1.8.0 1.9.0 1.10.0 1.10.1 1.10.2 1.11.0 1.12.0 1.13.0 1.14.0"
 # DETACH ... TO PARQUET exists from this release on; a fixture from it or later must hold a Parquet partition
 PARQUET_SINCE="1.3.0"
+# UUID, array and generated columns exist from the first of these on, BINARY from the second; a fixture must hold them
+GENERATED_SINCE="1.12.0"
+BINARY_SINCE="1.14.0"
 # the whole compat resource folder stays small enough to keep in the repository
 MAX_KB=3072
 
@@ -40,6 +43,14 @@ make_one() {
         jshell -q --class-path "$work/$jar" -R--enable-native-access=ALL-UNNAMED "$script"
     if at_least "$ver" "$PARQUET_SINCE" && /usr/bin/grep -qx 'parquet=none' "$work/EXPECTED"; then
         echo "cdb $ver refused DETACH ... TO PARQUET, which exists since $PARQUET_SINCE" >&2
+        exit 1
+    fi
+    if at_least "$ver" "$GENERATED_SINCE" && /usr/bin/grep -qx 'generated=none' "$work/EXPECTED"; then
+        echo "cdb $ver refused a UUID, an array or a generated column, which exist since $GENERATED_SINCE" >&2
+        exit 1
+    fi
+    if at_least "$ver" "$BINARY_SINCE" && ! /usr/bin/grep -q '^columns=.*,bin:BINARY' "$work/EXPECTED"; then
+        echo "cdb $ver refused a BINARY column, which exists since $BINARY_SINCE" >&2
         exit 1
     fi
     rm -rf "${resources:?}/$ver"
