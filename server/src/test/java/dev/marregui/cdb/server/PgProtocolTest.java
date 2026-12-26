@@ -665,7 +665,7 @@ class PgProtocolTest {
             "lag(b, 1, $1) OVER (ORDER BY ts)", "CAST($1 AS BINARY)"})
     void anUntypedParameterIsBytesInAnExpression(final String expression) throws IOException {
         cdb.run("CREATE TABLE raw (ts TIMESTAMP, b BINARY) TIMESTAMP(ts) PARTITION BY DAY");
-        cdb.run("INSERT INTO raw VALUES ('2026-01-01T00:00:00Z', ''::VARCHAR::BINARY), "
+        cdb.run("INSERT INTO raw VALUES ('2026-01-01T00:00:00Z', NULL), "
                 + "('2026-01-01T00:00:01Z', decode('', 'hex'))");
         try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
              Client client = new Client(server.port())) {
@@ -996,6 +996,45 @@ class PgProtocolTest {
             assertThat(client.untilReady()).as(() -> client.error.toString()).containsExactly('1', '2', 'C', 'Z');
         }
         assertThat(cdb.run("SELECT * FROM raw", values.length + 1).rowCount()).isEqualTo(values.length);
+    }
+
+    /// A constant or a parameter that is no UUID, array or BINARY fails the statement that casts it to one, so a
+    /// DELETE does not take it for NULL and remove the rows without a value.
+    @ParameterizedTest
+    @CsvSource({"UUID, typo", "BINARY, typo", "LONG[], typo", "DOUBLE[], '[1.0, x]'"})
+    void anUnreadableConstantDeletesNothing(final String type, final String text) throws IOException {
+        cdb.run("CREATE TABLE raw (ts TIMESTAMP, v " + type + ") TIMESTAMP(ts) PARTITION BY DAY");
+        cdb.run("INSERT INTO raw VALUES (0, NULL)");
+        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             Client client = new Client(server.port())) {
+            client.startup();
+            client.query("DELETE FROM raw WHERE v = '" + text + "'::" + type);
+            assertThat(client.untilReady()).containsExactly('E', 'Z');
+
+            client.parse("DELETE FROM raw WHERE v = $1::" + type, 0);
+            client.bindBinary(text.getBytes(StandardCharsets.UTF_8));
+            client.execute();
+            client.sync();
+            // any bytes are a BINARY, so the parameter is a value there and matches no row
+            assertThat(client.untilReady()).containsExactly('1', '2', "BINARY".equals(type) ? 'C' : 'E', 'Z');
+        }
+        assertThat(cdb.run("SELECT * FROM raw").rowCount()).isEqualTo(1);
+    }
+
+    /// A parameter declared as JSON whose value is `null` is NULL as an array.
+    @Test
+    void aJsonNullParameterIsANullArray() throws IOException {
+        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             Client client = new Client(server.port())) {
+            client.startup();
+            // the OID of json
+            client.parse("SELECT $1::DOUBLE[] IS NULL", 114);
+            client.bindBinary("null".getBytes(StandardCharsets.UTF_8));
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).as(() -> client.error.toString()).containsExactly('1', '2', 'D', 'C', 'Z');
+            assertThat(client.rows).last().isEqualTo("t");
+        }
     }
 
     /// The same parameter in a VARCHAR's place stays a text.

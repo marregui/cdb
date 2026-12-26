@@ -108,7 +108,8 @@ before they get here.
 
 A text that cannot be read is treated in two ways, on purpose:
 
-- `CAST(note AS UUID)` asks for a conversion. A note `'abc'` becomes NULL.
+- `CAST(note AS UUID)` asks for a conversion. A note `'abc'` becomes NULL. Only a constant is refused:
+  `Binder` asks `Cast.reads` before it plans `'abc'::UUID`, and the same for an array type and BINARY.
 - `note = id` asks a question. If `'abc'` became NULL, the query would answer with rows missing and say nothing. So
   `Cast.operand` fails: `cannot read text as UUID [text=abc]`. A text compared with a time fails the same way.
 

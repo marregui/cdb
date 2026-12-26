@@ -401,6 +401,20 @@ public final class Cast {
     }
 
     /**
+     * Whether {@code CAST} of {@code text}, a value of the text type {@code from}, to {@code to}, a UUID, an array
+     * type or BINARY, gives what the text writes: false where it gives NULL because the text is none. JSON's
+     * {@code null} writes NULL, also in a plain text cast to an array, as a wire may send a JSON value.
+     */
+    public static boolean reads(final String text, final CdbType from, final CdbType to) {
+        final boolean json = from == CdbType.JSON;
+        if ((json || to.isArray()) && "null".equals(text.strip())) {
+            return true;
+        }
+        final Vector out = Vector.of(to, 1);
+        return to.isArray() ? ArrayFns.read(text, out, 0, json) : read(text, out, 0);
+    }
+
+    /**
      * Writes {@code text} to value {@code i} of {@code out} as {@code CAST} converts it to that vector's type; false,
      * with nothing written, or NULL for an array or a BINARY value, where {@code CAST} gives NULL for a text that is
      * none, and for a BOOLEAN other than {@code true} and {@code false}, which {@code CAST} reads as false. JSON text

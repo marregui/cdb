@@ -730,7 +730,7 @@ id                                    status
 | Question | Answer |
 |---|---|
 | Text beside a `UUID` | a text compared with a `UUID`, or written to a `UUID` column, is read as a `UUID`; in `coalesce`, `CASE` and the default of `lag` and `lead`, cast it: `'…'::UUID`. `NULL` needs no cast |
-| Text that is no `UUID` | an `INSERT`, an `UPDATE` or a comparison fails and names the text; a cast gives `NULL`, as `'abc'::LONG` does |
+| Text that is no `UUID` | an `INSERT`, an `UPDATE` or a comparison fails and names the text. A cast of a constant, `'abc'::UUID`, fails too; a cast of a column's text gives `NULL` ([section 14.4](#144-types-and-casts)) |
 | `NULL` | cdb reserves `80000000-0000-0000-8000-000000000000` for it, as QuestDB does. That value reads back as `NULL`. The nil UUID (all `0`) and the max UUID (all `f`) are ordinary values |
 | Order | the order of the text, for `<`, `BETWEEN`, `ORDER BY`, `min` and `max`; `NULL` comes first |
 | Works as | a key of `GROUP BY`, `DISTINCT`, a join, `ASOF JOIN`, `LATEST ON`, `PARTITION BY` in a window, a set operator and `DEDUP UPSERT KEYS`; an argument of `count`, `min`, `max`, `first`, `last`, `lag`, `lead`, `first_value` and `last_value` |
@@ -841,9 +841,9 @@ first and last row, and `count(a)` the number of arrays that are not `NULL`. The
 | `LONG[]` to `DOUBLE[]` | every element as a `DOUBLE`. It needs no `::` where the two meet: in `=`, arithmetic, `CASE`, `coalesce`, and when a `LONG[]` is written to a `DOUBLE[]` column |
 | `DOUBLE[]` to `LONG[]` | each element as the cast of one number: a cast to LONG cuts the fraction, and a number a LONG cannot hold is NULL. `ARRAY[1.9, -1.9, 1e300]::LONG[]` is `[1,-1,null]` |
 | to `VARCHAR` | the text `[1.0,2.0]`, a `NULL` element as `null` |
-| from text | the same form read back: `'[1.0, 2, null]'::DOUBLE[]`. Text with any other element gives `NULL` |
+| from text | the same form read back: `'[1.0, 2, null]'::DOUBLE[]`. Text with any other element gives `NULL`, and is refused as a constant, except `null` |
 | to `JSON` | a JSON array of numbers; a `NULL` element, and an infinity, become `null` |
-| from `JSON` | an array of numbers and nulls: `(JSON: [1, 2.5, null])::DOUBLE[]`. In a `LONG[]` a number with a fraction or an exponent, `1.0` and `1e2` too, or outside the range of `LONG` is a `NULL` element, as in the cast of one number. Any other JSON gives `NULL` |
+| from `JSON` | an array of numbers and nulls: `(JSON: [1, 2.5, null])::DOUBLE[]`. In a `LONG[]` a number with a fraction or an exponent, `1.0` and `1e2` too, or outside the range of `LONG` is a `NULL` element, as in the cast of one number. Any other JSON gives `NULL`, and is refused as a constant, except `null` |
 
 A text is no array by itself: write `'[1.0]'::DOUBLE[]` in an `INSERT`, an `UPDATE` or a comparison. An array
 parameter of a PostgreSQL client needs no cast in `VALUES` and in `SET`
@@ -885,7 +885,7 @@ ts                           bytes  hex
 
 | Expression | Answer |
 |---|---|
-| `'\x01ff'::BINARY` | the bytes the hex digits write, as in PostgreSQL. The `\x` is needed, and a text in any other form gives `NULL` |
+| `'\x01ff'::BINARY` | the bytes the hex digits write, as in PostgreSQL. The `\x` is needed. A text in any other form gives `NULL`, and is refused as a constant |
 | `payload::VARCHAR` | the same form back: `\x01ff` |
 | `length(payload)` | the number of bytes; `-1` for `NULL` |
 | `encode(payload, 'hex')`, `encode(payload, 'base64')` | the bytes as text, without a prefix |
@@ -1528,12 +1528,17 @@ and casts.
 | `payload::VARCHAR` | the JSON text as a `VARCHAR` |
 | `'2026-06-01'::TIMESTAMP` | the instant |
 | `'2026-06-01T06:00:00.123456789Z'::TIMESTAMP_NS` | the instant with all nine fractional digits |
-| `'0193A1C2-7B1E-7C44-9F10-3D5E8A6B2C01'::UUID` | the `UUID`; `NULL` for a text that is none |
+| `'0193A1C2-7B1E-7C44-9F10-3D5E8A6B2C01'::UUID` | the `UUID` |
 | `id::VARCHAR` | the 36 characters of a `UUID`, in lower case |
 | `ts::LONG` | microseconds since 1970: `1780293600000000` |
 | `sum(rain)::DOUBLE / count(*)` | a division with a fraction: `0.9166666666666666` |
 
 The casts of [arrays](#array-columns) and of [bytes](#binary-columns) are in section 11.1.
+
+A text that is no `UUID`, array or `BINARY` is treated by where it stands. As a value of a row it becomes `NULL`.
+Written in the statement as a constant, or sent as a parameter, it fails the statement:
+`cannot read text as UUID [text=typo]`. cdb counts two `NULL`s as equal, so
+`DELETE FROM requests WHERE id = 'typo'::UUID` would otherwise delete every row without an `id`.
 
 Casts from text to `BOOLEAN` or `BOOL` return true for `true` in any case. They accept every other text value
 and return false.

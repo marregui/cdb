@@ -16,7 +16,7 @@ and Parquet know arrays.
 |---|---|
 | Types | `DOUBLE[]` and `LONG[]`, of one dimension. The type names its element, and there is no `ARRAY` type with a parameter. |
 | Storage | An array is a value of variable length, as a text is: its elements lie in `<column>.d`, 8 bytes each and little-endian, and `<column>.i` holds an 8-byte end offset per row. Column files, the log, row blocks, rewrites and vectors move both kinds of value through the same code, which takes the size of an element as a parameter: 1 byte for text, 8 for an array. `_meta` format 6 identifies tables with an array column, format 7 those that have a generated column as well. Tables without one keep their existing encoding. |
-| NULL | A NULL array and an empty array are different values. A NULL element is NaN in a `DOUBLE[]` and the smallest signed long in a `LONG[]`, the NULL of a `DOUBLE` and of a `LONG`. |
+| NULL | A NULL array and an empty array are different values. A cast of a text that is no array gives NULL, and is refused for a constant, as for a `UUID` ([0025](0025-cdb-uuid.md)). A NULL element is NaN in a `DOUBLE[]` and the smallest signed long in a `LONG[]`, the NULL of a `DOUBLE` and of a `LONG`. |
 | Size | An array has the limit of a text value, 2 GiB less 8 bytes, which is 268,435,454 elements, and none of its own. |
 | Equality | Two arrays are equal when they have the same length and equal elements, a NULL element being equal to a NULL element and 0.0 to -0.0. |
 | Order | An array has none. Ordering, grouping, distinct rows, join keys, deduplication keys and the designated timestamp refuse it, and the message names the type. |

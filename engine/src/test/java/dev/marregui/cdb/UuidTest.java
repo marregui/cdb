@@ -260,13 +260,14 @@ class UuidTest {
         assertThat(cdb.run("SELECT n FROM t WHERE u IS NOT NULL AND u = " + pattern).rowCount()).isZero();
     }
 
-    /// CAST of text that is no UUID is NULL, for a constant and for each row of a column.
+    /// CAST of text that is no UUID is refused for a constant, and NULL for each row of a column.
     @Test
-    void castsUnreadableTextToNull() {
+    void castsUnreadableTextOfARowToNull() {
         for (final String text : List.of("", "x", "00000000-0000-0000-0000-00000000000g",
                 "00000000-0000-0000-0000-0000000000000", "00000000000000000000000000000000",
                 "{00000000-0000-0000-0000-000000000000}", "0-0-0-0-0")) {
-            assertThat(cdb.run("SELECT CAST('" + text + "' AS UUID)").isNull(0, 0)).as(text).isTrue();
+            assertThatThrownBy(() -> cdb.run("SELECT CAST('" + text + "' AS UUID)")).as(text)
+                    .isInstanceOf(CdbException.class).hasMessageContaining("text=" + text + ']');
         }
         final CdbResult rows = cdb.run("SELECT CAST(CASE WHEN n % 2 = 0 THEN 'x' ELSE u::VARCHAR END AS UUID) FROM t"
                 + " ORDER BY n");
