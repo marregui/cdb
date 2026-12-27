@@ -54,7 +54,7 @@
 <text x="56" y="534" font-size="13" fill="#E8E8E8">the length is under 15 or runs past the end of the file</text>
 <text x="56" y="556" font-size="13" fill="#E8E8E8">the CRC does not match, salt included</text>
 <text x="56" y="578" font-size="13" fill="#9AA0A6">usually a record whose force never returned</text>
-<text x="56" y="600" font-size="13" fill="#E8E8E8">the log says it: a warning with the bytes it cut</text>
+<text x="56" y="600" font-size="13" fill="#E8E8E8">a warning with the bytes it cut, unless all are zeros</text>
 <rect x="565" y="462" width="495" height="164" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
 <text x="581" y="488" font-size="14" fill="#E07A6E">a whole frame that makes no sense: refuse, cut nothing</text>
 <text x="581" y="512" font-size="13" fill="#E8E8E8">txn is not the one before plus 1, or not the first after _txn</text>

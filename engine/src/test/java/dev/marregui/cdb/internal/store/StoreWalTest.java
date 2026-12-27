@@ -41,6 +41,7 @@ import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 import dev.marregui.cdb.internal.store.wal.BlockLeaks;
+import dev.marregui.cdb.internal.store.wal.LogFrames;
 import dev.marregui.cdb.internal.store.wal.RowBlock;
 import dev.marregui.cdb.internal.store.wal.Wal;
 
@@ -562,7 +563,7 @@ class StoreWalTest {
         final Path table = root.resolve("m");
         final Path log = table.resolve(Wal.FILE);
         final Path cut = table.resolve(Wal.CUT_FILE);
-        final byte[] image = Files.readAllBytes(log);
+        final byte[] image = LogFrames.trim(log);
         // three records of one shape: the damage is in the second
         final int record = (image.length - Wal.HEADER) / 3;
         final int second = Wal.HEADER + record;
@@ -628,7 +629,7 @@ class StoreWalTest {
             StoreFiles.recorder = null;
         }
         final Path wal = recovered.resolve("damaged").resolve(Wal.FILE);
-        final long walBytes = Files.size(wal);
+        final long walBytes = LogFrames.end(wal);
         assertThat(walBytes).isGreaterThan(HEADER_BYTES);
         final Path txnTemp = wal.resolveSibling(TableFiles.TXN + ".tmp");
         final Path failedFile = switch (fault) {
@@ -1045,10 +1046,10 @@ class StoreWalTest {
             try (final TableWriter w = store.writer("m", 1_000L)) {
                 write(w, List.of(row(DAY1, "a")));
                 w.commit();
-                final long one = Files.size(wal);
+                final long one = LogFrames.end(wal);
                 write(w, List.of(row(DAY1 + 1L, "a")));
                 w.commit();
-                assertThat(Files.size(wal)).isGreaterThan(one).isGreaterThan(HEADER_BYTES);
+                assertThat(LogFrames.end(wal)).isGreaterThan(one).isGreaterThan(HEADER_BYTES);
                 write(w, List.of(row(DAY1 + 2L, "a")));
                 w.commit();
                 assertThat(Files.size(wal)).isEqualTo(HEADER_BYTES);

@@ -36,6 +36,8 @@ public final class StoreFiles {
     private static final System.Logger LOG = System.getLogger(StoreFiles.class.getName());
     // bytes read per step of a copy: a sizing hint
     private static final int COPY_BYTES = 1 << 20;
+    // zeros written per step past a log's last record: a sizing hint
+    private static final ByteBuffer ZEROS = ByteBuffer.allocateDirect(1 << 16).asReadOnlyBuffer();
 
     /**
      * Sees every operation that changes the disk, in the order the store makes them; a power-cut test replays them
@@ -204,25 +206,7 @@ public final class StoreFiles {
 
     /** Appends {@code bytes} to {@code file}, created when missing, forced to the device when {@code force}. */
     public static void append(final Path file, final ByteBuffer bytes, final boolean force) throws IOException {
-        append(file, bytes, force, false);
-    }
-
-    /**
-     * Appends {@code bytes} to {@code file} as {@link #append(Path, ByteBuffer, boolean)} does, written and forced
-     * through one channel, and throws a failure from the force on, the channel's close included, as
-     * {@link ForceFailed}, its cause the failure with what was suppressed on it, so the caller can tell it from a
-     * failed write.
-     */
-    public static void appendTellingForce(final Path file, final ByteBuffer bytes,
-            final boolean force) throws IOException {
-        append(file, bytes, force, true);
-    }
-
-    private static void append(final Path file, final ByteBuffer bytes, final boolean force, final boolean tellForce)
-            throws IOException {
         final boolean existed = Files.exists(file);
-        // from the force on, a failure, the channel's close included, may have left the written bytes on the device
-        boolean forcing = false;
         try (final FileChannel channel = open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
                 StandardOpenOption.APPEND)) {
             final Recorder r = recorder;
@@ -238,11 +222,34 @@ public final class StoreFiles {
                 r.wrote(file, at, written);
             }
             if (force) {
-                forcing = true;
                 force(channel, file);
             }
+        }
+    }
+
+    /**
+     * Writes {@code bytes} into the existing {@code file} from {@code position}, then {@code zeroBytes} zeros after
+     * them, and with {@code force} forces both through the same channel as {@link #forceData} does. A failure from the
+     * force on, the channel's close included, is thrown as {@link ForceFailed}, its cause the failure with what was
+     * suppressed on it, so the caller can tell it from a failed write.
+     */
+    public static void writeTellingForce(final Path file, final long position, final ByteBuffer bytes,
+            final int zeroBytes, final boolean force) throws IOException {
+        // from the force on, a failure, the channel's close included, may have left the written bytes on the device
+        boolean forcing = false;
+        try (final FileChannel channel = open(file, StandardOpenOption.WRITE)) {
+            long at = write(channel, file, position, bytes);
+            for (int left = zeroBytes; left > 0;) {
+                final ByteBuffer zeros = ZEROS.duplicate().limit(Math.min(left, ZEROS.capacity()));
+                left -= zeros.remaining();
+                at = write(channel, file, at, zeros);
+            }
+            if (force) {
+                forcing = true;
+                forceData(channel, file);
+            }
         } catch (final IOException e) {
-            throw tellForce && forcing ? new ForceFailed(e) : e;
+            throw forcing ? new ForceFailed(e) : e;
         }
     }
 
@@ -270,19 +277,26 @@ public final class StoreFiles {
     public static void writeAt(final Path file, final long position, final ByteBuffer bytes, final boolean force)
             throws IOException {
         try (final FileChannel channel = open(file, StandardOpenOption.WRITE)) {
-            final ByteBuffer written = bytes.duplicate();
-            long at = position;
-            while (bytes.hasRemaining()) {
-                at += channel.write(bytes, at);
-            }
-            final Recorder r = recorder;
-            if (r != null) {
-                r.wrote(file, position, written);
-            }
+            write(channel, file, position, bytes);
             if (force) {
                 force(channel, file);
             }
         }
+    }
+
+    // writes all of bytes into file from position; returns the position after them
+    private static long write(final FileChannel channel, final Path file, final long position, final ByteBuffer bytes)
+            throws IOException {
+        final ByteBuffer written = bytes.duplicate();
+        long at = position;
+        while (bytes.hasRemaining()) {
+            at += channel.write(bytes, at);
+        }
+        final Recorder r = recorder;
+        if (r != null) {
+            r.wrote(file, position, written);
+        }
+        return at;
     }
 
     /**
@@ -304,21 +318,25 @@ public final class StoreFiles {
     }
 
     /**
-     * Copies the bytes of {@code source} from {@code from} to its end into {@code target}, replacing it: written to
-     * {@code <target>.tmp}, forced, moved over it atomically, then the folder forced, one buffer at a time. A throw
+     * Copies the bytes of {@code source} from {@code from} up to {@code to} into {@code target}, replacing it: written
+     * to {@code <target>.tmp}, forced, moved over it atomically, then the folder forced, one buffer at a time. A throw
      * leaves an earlier {@code target} or the whole new one.
      */
-    public static void copyTail(final Path source, final long from, final Path target) throws IOException {
+    public static void copyRange(final Path source, final long from, final long to, final Path target)
+            throws IOException {
         final Path tmp = target.resolveSibling(target.getFileName() + ".tmp");
         delete(tmp);
         try (final FileChannel in = open(source, StandardOpenOption.READ)) {
             writeNew(tmp, ByteBuffer.allocate(0), false);
             final ByteBuffer buffer = ByteBuffer.allocate(COPY_BYTES);
             long at = from;
-            for (int read = in.read(buffer, at); read >= 0; read = in.read(buffer, at)) {
+            while (at < to) {
+                final int read = in.read(buffer.clear().limit((int) Math.min(COPY_BYTES, to - at)), at);
+                if (read < 0) {
+                    break;
+                }
                 at += read;
                 append(tmp, buffer.flip(), false);
-                buffer.clear();
             }
             force(tmp);
         } catch (final IOException | RuntimeException e) {
@@ -577,6 +595,18 @@ public final class StoreFiles {
             r.forcing(file);
         }
         channel.force(true);
+    }
+
+    /**
+     * As {@link #force(FileChannel, Path)}, but leaves out what no read of the data needs, as the modification time: a
+     * write inside the file then costs no write of the file's own record. A new length is forced with the data.
+     */
+    public static void forceData(final FileChannel channel, final Path file) throws IOException {
+        final Recorder r = recorder;
+        if (r != null) {
+            r.forcing(file);
+        }
+        channel.force(false);
     }
 
     private static FileChannel open(final Path path, final StandardOpenOption... options) throws IOException {

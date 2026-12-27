@@ -1865,7 +1865,7 @@ public final class Store implements AutoCloseable {
 
     private static long degradedLogBytes(final Path dir) {
         try {
-            return Files.size(dir.resolve(Wal.FILE));
+            return Wal.writtenBytes(dir.resolve(Wal.FILE));
         } catch (final IOException _) {
             return Long.MIN_VALUE;
         }

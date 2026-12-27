@@ -46,6 +46,11 @@ import dev.marregui.cdb.internal.store.schema.TableDef;
  * it: after a power cut, bytes of an earlier generation that a new frame did not overwrite fail their CRC, so the scan
  * cuts there rather than reading them as a commit. Format 1, the previous one, has an 8-byte header (magic, version)
  * and CRCs of the body alone; such a log is read and appended to as it is, and written as format 2 at its next cut.
+ * <p>
+ * The file is longer than its frames: a small commit that runs past its end writes {@link #AHEAD} zeros after itself,
+ * and the commits after it land inside the file. To force a write that leaves the file's length alone costs the device
+ * the data; to force one that grew the file costs it the file system's journal too. The zeros are no frame, as no body
+ * is empty, so a scan ends at them; {@link #bytes} does not count them.
  */
 public final class Wal {
 
@@ -61,6 +66,12 @@ public final class Wal {
     // a larger one has its CRC computed through it, and the buffer grows past it only to decode a frame whose CRC
     // held, a commit its writer once held whole in the heap. A sizing hint: it bounds memory, not what replays
     static final int WINDOW = 1 << 20;
+    // the zeros a small commit lays out past itself: 64 KiB, the 256 commits after which a checkpoint cuts the log, up
+    // to 256 bytes each
+    static final int AHEAD = 1 << 16;
+    // the longest frame that lays space out: longer ones would use it up in a few commits, each byte written twice. Not
+    // measured
+    static final int AHEAD_FRAME = AHEAD / 8;
 
     private static final System.Logger LOG = System.getLogger(Wal.class.getName());
     // "CWAL" read as a little-endian int
@@ -84,6 +95,9 @@ public final class Wal {
     // by the applier and the status listing without it, so a read never waits for an append's force
     private volatile int records;
     private volatile long bytes;
+    // where the frame being written will end, 0 when none is; left when its bytes could not be cut back. Written by
+    // whoever holds the monitor, read by the storage limit's walk without it
+    private volatile long writingTo;
     // the last record's transaction and its offset, meaningful while records > 0
     private long lastTxn;
     // the sequence number of the last record written, never reused (a retract reuses a txn): written under this
@@ -95,6 +109,10 @@ public final class Wal {
     // as the header holds them (null in format 1)
     private int header;
     private byte[] salt;
+    // guarded by this: the disk may hold frames of this salt past the log's end, cut by a scan, or by a cut that did
+    // not get to its new header; so of every log opened, as nothing in the file tells. The next frame that would
+    // follow the header alone gets a new salt first
+    private boolean staleSalt;
     // guarded by this: a commit's frame, or the cut before it, began and neither held nor was cut back
     private boolean inDoubt;
     // guarded by this: the scan cut bytes that may have been records, not only a frame's torn header or zeros
@@ -159,7 +177,9 @@ public final class Wal {
         }
         final byte[] salt = version == UNSALTED ? null : ByteBuffer.allocate(Long.BYTES)
                 .order(ByteOrder.LITTLE_ENDIAN).putLong(StoreFiles.readLong(file, UNSALTED_HEADER)).array();
-        return new Wal(file, size, salt, StoreFiles.openForForce(file));
+        final Wal wal = new Wal(file, size, salt, StoreFiles.openForForce(file));
+        wal.staleSalt = true;
+        return wal;
     }
 
     /**
@@ -195,6 +215,12 @@ public final class Wal {
     private static ByteBuffer headerOf(final byte[] salt) {
         return ByteBuffer.allocate(HEADER).order(ByteOrder.LITTLE_ENDIAN).putInt(MAGIC).putInt(VERSION).put(salt)
                 .flip();
+    }
+
+    /** The header of format 1: its magic and version. */
+    private static byte[] unsaltedHeader() {
+        return ByteBuffer.allocate(UNSALTED_HEADER).order(ByteOrder.LITTLE_ENDIAN).putInt(MAGIC).putInt(UNSALTED)
+                .array();
     }
 
     /** A random salt other than {@code previous}, the salt of the generation it follows (null for none). */
@@ -273,7 +299,7 @@ public final class Wal {
         int frames = 0;
         long end = header;
         final long size;
-        final boolean evidence;
+        final long written;
         // read into the heap, not mapped: the scan cuts a torn tail, and a cut under a mapping ends the JVM
         try (final Window log = new Window(file, windowBytes)) {
             size = log.size;
@@ -316,42 +342,73 @@ public final class Wal {
             } finally {
                 scanBufferBytes = log.capacity();
             }
-            evidence = size - end >= FRAME && !zeros(log, end, size);
+            written = writtenEnd(log, end, size);
         }
-        if (end < size) {
+        if (written > end) {
             // the end of a write a crash cut short looks as damage in an older record does: said, as the latter loses
             // commits that were answered as durable
-            final Path kept = evidence ? keepCut(end) : null;
+            final boolean evidence = written - end >= FRAME;
+            final Path kept = evidence ? keepCut(end, written) : null;
             LOG.log(System.Logger.Level.WARNING, "cut log after its last whole record [file=" + file + ", keptBytes="
-                    + end + ", cutBytes=" + (size - end) + ", records=" + frames
+                    + end + ", cutBytes=" + (written - end) + ", records=" + frames
                     + (kept == null ? "" : ", copy=" + kept) + ']');
-            StoreFiles.truncate(file, end);
             cutRecords = evidence;
+        }
+        if (size > end) {
+            // the space too: the next commit lays it out anew, after the last whole record
+            StoreFiles.truncate(file, end);
         }
         records = frames;
         bytes = end;
         return entries;
     }
 
-    // whether log holds nothing but zeros from at to end, the tail of a file that grew before its bytes landed
-    private static boolean zeros(final Window log, final long at, final long end) throws IOException {
-        long from = at;
-        while (end - from >= Long.BYTES) {
-            if (log.longAt(from) != 0L) {
-                return false;
+    /**
+     * The bytes of the log {@code file}, whole or damaged, without the space laid out after its records: what a log
+     * that no {@link Wal} has scanned holds. The file's length when it cannot be read.
+     */
+    public static long writtenBytes(final Path file) throws IOException {
+        try (final Window log = new Window(file, WINDOW)) {
+            if (log.size <= HEADER) {
+                return log.size;
             }
-            from += Long.BYTES;
+            return writtenEnd(log, log.intAt(Integer.BYTES) == UNSALTED ? UNSALTED_HEADER : HEADER, log.size);
+        } catch (final IOException _) {
+            return Files.size(file);
         }
-        // the last whole long of the file covers what is left: a tail is at least a frame's header long
-        return log.longAt(end - Long.BYTES) == 0L;
     }
 
-    // copies the log from end on beside it, forced, before the cut; null when that failed: the cut goes on, as the
-    // table must open on a disk without space for the copy
-    private Path keepCut(final long end) {
+    // the offset from which log holds nothing but zeros up to end, its end, looked for from the frame at at on: the
+    // space laid out for the next commits, or the tail of a file that grew before its bytes landed. By the frames' own
+    // lengths, whatever their CRCs, as a record may end in zeros; past the last length that fits, by the bytes
+    private static long writtenEnd(final Window log, final long at, final long end) throws IOException {
+        long written = at;
+        while (end - written >= FRAME) {
+            final long length = Integer.toUnsignedLong(log.intAt(written));
+            if (length < MIN_BODY || length > end - written - FRAME) {
+                break;
+            }
+            written += FRAME + length;
+        }
+        long from = written;
+        while (from < end) {
+            // the last bytes, fewer than a long, are the high ones of the file's last long: its header makes it one
+            final long left = Math.min(Long.BYTES, end - from);
+            final long value = log.longAt(from + left - Long.BYTES) >>> (Long.SIZE - left * Byte.SIZE);
+            if (value != 0L) {
+                written = from + Long.BYTES - Long.numberOfLeadingZeros(value) / Byte.SIZE;
+            }
+            from += left;
+        }
+        return written;
+    }
+
+    // copies the log's bytes from end to written beside it, forced, before the cut; null when that failed: the cut goes
+    // on, as the table must open on a disk without space for the copy
+    private Path keepCut(final long end, final long written) {
         final Path copy = file.resolveSibling(CUT_FILE);
         try {
-            StoreFiles.copyTail(file, end, copy);
+            StoreFiles.copyRange(file, end, written, copy);
             return copy;
         } catch (final IOException e) {
             StoreDiagnostics.log(LOG, System.Logger.Level.WARNING, "cannot copy bytes cut from log [file=" + file
@@ -416,7 +473,7 @@ public final class Wal {
             }
             final boolean interrupted = Thread.interrupted();
             try {
-                StoreFiles.force(channel(), file);
+                StoreFiles.forceData(channel(), file);
             } catch (final Throwable t) {
                 // an Error is a failed force too: whether the pages reached the disk is unknown after either
                 failed(t, target);
@@ -554,23 +611,40 @@ public final class Wal {
         forcedThrough(writtenSeq, false);
     }
 
-    // called with the monitor held: appends the commit's frame, forced when force, cut back on a failure
+    // called with the monitor held: writes the commit's frame after the last one, forced when force; on a failure cuts
+    // it back, with the space laid out
     private void frame(final long txn, final boolean truncate, final TableDef def, final RowBlock rows,
                        final boolean force) throws IOException {
-        if (records > 0 && txn != lastTxn + 1L) {
-            // a direct commit came between: its checkpoint's _txn, durable, covers the records left when its reset
-            // failed; cut, so a scan never meets a gap
-            inDoubt = true;
-            cut();
-            inDoubt = false;
-        }
         final ByteBuffer frame = encode(txn, truncate, def, rows);
         final int length = frame.remaining();
-        // the file's own end, not bytes: a reset whose truncate held and whose force failed left bytes past it
-        final long before = Files.size(file);
+        // before the cut, whose forces take long enough for a walk of the storage limit to pass
+        writingTo = bytes + length;
+        if (records > 0 && txn != lastTxn + 1L || staleSalt && Files.size(file) == header) {
+            // a direct commit came between: its checkpoint's _txn, durable, covers the records left when its reset
+            // failed; cut, so a scan never meets a gap. Or the log is its header alone under a salt the disk may hold
+            // frames of: cut for a new one
+            inDoubt = true;
+            try {
+                cut();
+            } catch (final IOException e) {
+                if (failedBefore()) {
+                    throw e;
+                }
+                // nothing of the commit is in the file, and the next one cuts again
+                writingTo = 0L;
+                inDoubt = false;
+                throw new Undone(e);
+            }
+            inDoubt = false;
+        }
+        // now that the salt is the one it is read with
+        frame.putInt(Integer.BYTES, checksum(frame.slice(FRAME, length - FRAME)));
+        final long before = bytes;
+        final int ahead = before + length > Files.size(file) && length <= AHEAD_FRAME ? AHEAD : 0;
         inDoubt = true;
+        writingTo = before + length;
         try {
-            StoreFiles.appendTellingForce(file, frame, force);
+            StoreFiles.writeTellingForce(file, before, frame, ahead, force);
         } catch (final IOException thrown) {
             final boolean forceFailed = thrown instanceof StoreFiles.ForceFailed;
             final IOException e = forceFailed ? (IOException) thrown.getCause() : thrown;
@@ -590,6 +664,7 @@ public final class Wal {
         lastTxn = txn;
         lastStart = before;
         bytes = before + length;
+        writingTo = 0L;
         inDoubt = false;
     }
 
@@ -599,6 +674,7 @@ public final class Wal {
         final boolean interrupted = Thread.interrupted();
         try {
             cutBack(before);
+            writingTo = 0L;
             return true;
         } catch (final IOException | RuntimeException | Error cut) {
             failed.addSuppressed(cut);
@@ -669,7 +745,7 @@ public final class Wal {
         if (records > 0 && lastTxn > txn) {
             return false;
         }
-        cut();
+        reset();
         return true;
     }
 
@@ -685,38 +761,82 @@ public final class Wal {
     /** Cuts the log back to its header and forces it: every logged commit is in the checkpointed files. */
     public synchronized void reset() throws IOException {
         cut();
+        writingTo = 0L;
     }
 
     /**
      * Called with the monitor held: cuts the log back to its header, forced, then writes a format 2 header with a new
-     * salt over it, forced before any frame follows. In that order every failure but one leaves the file and this
-     * object agreeing: a truncate that held and whose force failed leaves the file cut and this object's count where it
-     * was, so the next append reads the file's own end; a failed header write leaves the cut log in its old generation,
-     * and a failed force after the write leaves the new header in the page cache, where the next frames follow it: the
-     * disk may hold the old salt, so that failure is the log's failed force, and every later force and append is
-     * refused. Once the truncate holds every record written is covered: the records left were in the checkpointed
-     * files.
+     * salt over it, forced before any frame follows. A truncate that held and whose force failed leaves the file cut
+     * and this object's count where it was: the next append cuts again first, for the new salt, as it does after a
+     * header write that left the old header. A header in part, or a force of it that failed, leaves unknown which salt
+     * the file or the disk holds, and a frame under the other one would be cut at the next open: that failure is the
+     * log's failed force, and every later force and append is refused. Once the truncate holds every record written is
+     * covered: the records left were in the checkpointed files. A file that is its header alone is not truncated: the
+     * header's force makes its length durable too.
      * Refused, nothing cut, once the log is closed.
      */
     private void cut() throws IOException {
         if (closed) {
             throw closedLog("cut");
         }
-        StoreFiles.truncate(file, header);
+        staleSalt = true;
+        if (Files.size(file) > header) {
+            StoreFiles.truncate(file, header);
+        }
         records = 0;
         bytes = header;
-        final byte[] next = newSalt(salt);
-        StoreFiles.writeAt(file, 0L, headerOf(next), false);
-        header = HEADER;
-        salt = next;
-        bytes = HEADER;
-        // the truncate was forced: the records left are the checkpoint's, durable whatever the header's force does
+        // the records left are the checkpoint's, durable whatever becomes of the header
         forcedThrough(writtenSeq, true);
+        final byte[] next = newSalt(salt);
+        // an interrupt would close the channel of the header's write or force, and fail the log for good
+        final boolean interrupted = Thread.interrupted();
         try {
-            StoreFiles.force(channel(), file);
-        } catch (final Throwable t) {
-            failed(t, writtenSeq);
-            throw t;
+            writeHeader(next);
+            header = HEADER;
+            salt = next;
+            bytes = HEADER;
+            try {
+                StoreFiles.force(channel(), file);
+            } catch (final Throwable t) {
+                failed(t, writtenSeq);
+                throw t;
+            }
+            staleSalt = false;
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    // called with the monitor held and the file cut to its header: writes one with the salt next over it. When the
+    // write throws, the file says what became of it: the new header whole, as good as written; the old one, the failure
+    // thrown and the log as it was; anything else, the log's failed force
+    private void writeHeader(final byte[] next) throws IOException {
+        try {
+            StoreFiles.writeAt(file, 0L, headerOf(next), false);
+        } catch (final IOException e) {
+            if (holds(headerOf(next).array())) {
+                LOG.log(System.Logger.Level.WARNING, "wrote log header after a failure [file=" + file + ", cause="
+                        + StoreDiagnostics.cause(e) + ']');
+                return;
+            }
+            if (!holds(salt == null ? unsaltedHeader() : headerOf(salt).array())) {
+                failed(e, writtenSeq);
+            }
+            throw e;
+        } catch (final RuntimeException | Error e) {
+            failed(e, writtenSeq);
+            throw e;
+        }
+    }
+
+    // whether the file is these bytes and nothing else; false when it cannot be read
+    private boolean holds(final byte[] whole) {
+        try {
+            return Files.size(file) == whole.length && Arrays.equals(Files.readAllBytes(file), whole);
+        } catch (final IOException _) {
+            return false;
         }
     }
 
@@ -738,11 +858,19 @@ public final class Wal {
         return records;
     }
 
-    /** The log's size in bytes, its header included. */
+    /** The bytes of the log's header and records, without the space laid out after them. */
     public long bytes() {
         return bytes;
     }
 
+    /** {@link #bytes}, with the record being written, if one is: what the storage limit counts. */
+    public long usedBytes() {
+        // the write's end first: once it is 0, bytes holds the record
+        final long writing = writingTo;
+        return Math.max(writing, bytes);
+    }
+
+    // the commit's frame but for its CRC, left zero
     private ByteBuffer encode(final long txn, final boolean truncate, final TableDef def, final RowBlock rows) {
         final int columns = rows.types.length;
         if (columns > MAX_COLUMNS) {
@@ -807,7 +935,6 @@ public final class Wal {
                 }
             }
         }
-        frame.putInt(Integer.BYTES, checksum(frame.slice(FRAME, (int) length)));
         return frame.flip();
     }
 

@@ -39,3 +39,4 @@ record takes the next number.
 | [0030](0030-cdb-checkpointer.md) | 2026-12-25 | cdb checkpoints on a thread of its own |
 | [0031](0031-cdb-binary.md) | 2026-12-25 | cdb stores a `BINARY` as a `VARCHAR` stores text, without the UTF-8 rule |
 | [0032](0032-cdb-symbol-budget-and-cut-logs.md) | 2026-12-26 | cdb bounds its symbol dictionaries by the heap, and keeps what recovery cuts off a log |
+| [0033](0033-cdb-log-space-laid-out.md) | 2026-12-27 | cdb lays out space in its log before small commits need it |

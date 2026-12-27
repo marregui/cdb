@@ -110,7 +110,7 @@ class WalWindowTest {
             wal.close();
         }
         final Path file = dir.resolve(Wal.FILE);
-        final byte[] image = Files.readAllBytes(file);
+        final byte[] image = LogFrames.trim(file);
         final long[] boundaries = boundaries(image);
         final int middle = (int) ((boundaries[1] + boundaries[2]) / 2L);
         image[middle] ^= 0x10;
@@ -212,6 +212,7 @@ class WalWindowTest {
         } finally {
             wal.close();
         }
+        LogFrames.trim(dir.resolve(Wal.FILE));
     }
 
     private static void append(final Wal wal, final long txn, final int n) throws IOException {
