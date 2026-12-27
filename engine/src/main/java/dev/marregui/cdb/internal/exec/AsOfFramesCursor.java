@@ -6,6 +6,7 @@ import java.util.List;
 
 import org.jetbrains.annotations.TestOnly;
 
+import dev.marregui.cdb.internal.exec.pool.QueryContext;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
@@ -18,9 +19,10 @@ import dev.marregui.cdb.internal.vector.Page;
  * <p>The serial merge runs instead, over the pages already read and then the rest, when the right side has more than
  * {@link #MOST_RIGHT_ROWS} rows, finds no room in the query's memory, fails, or has too many keys. The merge reads
  * the right only up to the left's last time, so it meets the failure or the key limit only where a left row needs what
- * is behind it. Owns and closes both sides.</p>
+ * is behind it. Then the rows come through {@link #next} only; else {@link #frames} gives them. Owns and closes both
+ * sides.</p>
  */
-final class AsOfFramesCursor implements Cursor {
+final class AsOfFramesCursor implements FramedCursor {
 
     /**
      * The right rows read before the first row leaves. Read and sorted, 1,100,000 rows held the first row back for
@@ -56,6 +58,18 @@ final class AsOfFramesCursor implements Cursor {
     @Override
     public List<Field> fields() {
         return plan.fields();
+    }
+
+    @Override
+    public QueryContext context() {
+        return source.context();
+    }
+
+    @Override
+    public FrameInput frames() {
+        source.context().check();
+        joined = open();
+        return joined instanceof final ExchangeCursor probed ? probed.frames() : null;
     }
 
     @Override

@@ -30,4 +30,7 @@ itself. QuestDB, whose SQL cdb follows, has `ASOF JOIN` for this.
 - A right row that a `WHERE` term on its columns drops is not replaced by an older one; a subquery filters the right
   input before the match.
 - The word `asof` before `JOIN` now starts an ASOF join, so a table alias `asof` must be written `AS asof`.
+- A `GROUP BY` above the join runs per frame where the join does, and on one thread where the join ends as the merge, so
+  the last digits of a double sum may differ between the two ways ([ADR 0005](0005-cdb-parallel-queries.md)). Every other
+  value is the same.
 - An input in another order must be sorted by the query, with `ORDER BY`; cdb does not sort it silently.

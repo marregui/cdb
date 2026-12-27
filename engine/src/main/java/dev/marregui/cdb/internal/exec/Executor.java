@@ -350,11 +350,14 @@ public final class Executor {
             case Plan.Project p when FrameSource.isSegment(p) -> exchange(p, store, nowMicros, reads, ctx);
             case Plan.Source s -> Catalog.open(s, store, ctx);
             case Plan.FileScan s -> new FileCursor(s, use.fileScans().get(s), ctx);
-            case Plan.Filter f -> over(build(f.child(), store, nowMicros, use, ctx), c -> filter(f, c, nowMicros));
-            case Plan.Project p -> over(build(p.child(), store, nowMicros, use, ctx), c -> project(p, c, nowMicros));
-            case Plan.Aggregate a -> parallel(a.child(), splittable(a.keys(), a.aggs()), store, nowMicros, use, ctx,
-                    src -> GroupByCursor.parallel(src, a, nowMicros),
-                    c -> new GroupByCursor(c, a, nowMicros));
+            case Plan.Filter f -> over(build(f.child(), store, nowMicros, use, ctx),
+                    c -> stage(f, c, rows -> filter(f, rows, nowMicros)));
+            case Plan.Project p -> over(build(p.child(), store, nowMicros, use, ctx),
+                    c -> stage(p, c, rows -> project(p, rows, nowMicros)));
+            case Plan.Aggregate a -> over(build(a.child(), store, nowMicros, use, ctx),
+                    c -> overFrames(splittable(a.keys(), a.aggs()), a.child())
+                            ? GroupByCursor.parallel((FramedCursor) c, a, nowMicros)
+                            : new GroupByCursor(c, a, nowMicros));
             case Plan.SampleBy s -> parallel(s.child(), splittable(s.keys(), s.aggs()), store, nowMicros, use, ctx,
                     src -> SampleByCursor.parallel(src, s, nowMicros),
                     c -> new SampleByCursor(c, s, nowMicros, ctx));
@@ -377,10 +380,10 @@ public final class Executor {
                             src -> SetOpCursor.parallel(s.op(), src, r),
                             l -> new SetOpCursor(s.op(), l, r)));
             case Plan.Join j -> over(build(j.right(), store, nowMicros, use, ctx),
-                    r -> parallel(j.left(), j.on() == null || Functions.splittable(j.on()), store, nowMicros, use,
-                            ctx,
-                            src -> JoinCursor.parallel(src, r, j.kind(), j.on(), nowMicros, j.fields()),
-                            l -> JoinCursor.open(l, r, j.kind(), j.on(), nowMicros, j.fields(), ctx)));
+                    r -> over(build(j.left(), store, nowMicros, use, ctx),
+                            l -> overFrames(splittable(j), j.left())
+                                    ? JoinCursor.parallel((FramedCursor) l, r, j.kind(), j.on(), nowMicros, j.fields())
+                                    : JoinCursor.open(l, r, j.kind(), j.on(), nowMicros, j.fields(), ctx)));
             case Plan.AsOfJoin j -> over(build(j.right(), store, nowMicros, use, ctx),
                     r -> parallel(j.left(), true, store, nowMicros, use, ctx,
                             src -> new AsOfFramesCursor(src, r, j, use.asOfOutput(j)),
@@ -454,6 +457,39 @@ public final class Executor {
      */
     private static boolean perFrame(final boolean splittable, final Plan child) {
         return splittable && FrameSource.isSegment(child);
+    }
+
+    /**
+     * True when the operator over {@code child} works on each of its frames: as {@link #perFrame}, or over a join's
+     * rows ({@link #isFramed}).
+     */
+    private static boolean overFrames(final boolean splittable, final Plan child) {
+        return splittable && (FrameSource.isSegment(child) || isFramed(child));
+    }
+
+    /**
+     * True when {@code plan} is a join that runs over its left side's frames, under filters and projections whose
+     * expressions are row-local: {@link #build} then makes a {@link FramedCursor} of it.
+     */
+    private static boolean isFramed(final Plan plan) {
+        return switch (plan) {
+            case Plan.Filter f -> Functions.rowLocal(f.predicate()) && isFramed(f.child());
+            case Plan.Project p -> Functions.rowLocal(p.exprs()) && isFramed(p.child());
+            case Plan.Join j -> overFrames(splittable(j), j.left());
+            case Plan.AsOfJoin j -> perFrame(true, j.left());
+            case Plan.Scan _, Plan.Source _, Plan.FileScan _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _,
+                 Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _, Plan.JsonEach _, Plan.Window _,
+                 Plan.Explain _, Plan.Change _ -> false;
+        };
+    }
+
+    // plan, a filter or a projection, over the cursor of its child: on each frame when the child gives frames
+    private static Cursor stage(final Plan plan, final Cursor child, final Function<Cursor, Cursor> made) {
+        return isFramed(plan) ? new FrameStageCursor((FramedCursor) child, made) : made.apply(child);
+    }
+
+    private static boolean splittable(final Plan.Join join) {
+        return join.on() == null || Functions.splittable(join.on());
     }
 
     private static boolean splittable(final List<Bound> keys, final List<Bound.Agg> aggs) {
@@ -608,7 +644,8 @@ public final class Executor {
                 notes.put(p, "serial");
                 noteQuery(p.child(), reads, notes);
             }
-            case Plan.Aggregate a -> noteOperator(a, a.child(), splittable(a.keys(), a.aggs()), "", reads, notes);
+            case Plan.Aggregate a ->
+                    noteOverFrames(a, a.child(), splittable(a.keys(), a.aggs()), "", reads, notes);
             case Plan.SampleBy s -> noteOperator(s, s.child(), splittable(s.keys(), s.aggs()), "", reads, notes);
             case Plan.LatestOn l -> noteOperator(l, l.child(), true, "", reads, notes);
             case Plan.Distinct d -> noteOperator(d, d.child(), true, "", reads, notes);
@@ -624,7 +661,7 @@ public final class Executor {
                 noteQuery(s.right(), reads, notes);
             }
             case Plan.Join j -> {
-                noteOperator(j, j.left(), j.on() == null || Functions.splittable(j.on()),
+                noteOverFrames(j, j.left(), splittable(j),
                         (j.on() == null ? "" : JoinCursor.byHash(j) ? ", by hash" : ", every pair tested")
                                 + ", build side right: read whole first, the left streams", reads, notes);
                 noteQuery(j.right(), reads, notes);
@@ -676,6 +713,27 @@ public final class Executor {
     ) {
         notes.put(operator, (perFrame(splittable, child) ? "parallel over frames" : "serial") + more);
         noteQuery(child, reads, notes);
+    }
+
+    /** As {@link #noteOperator}, for an operator that also works on the frames of a join below it. */
+    private static void noteOverFrames(
+            final Plan operator,
+            final Plan child,
+            final boolean splittable,
+            final String more,
+            final Map<Plan.Scan, boolean[]> reads,
+            final Map<Plan, String> notes
+    ) {
+        noteOperator(operator, child, splittable, more, reads, notes);
+        if (!splittable || !isFramed(child)) {
+            return;
+        }
+        notes.put(operator, "parallel over frames" + more);
+        Plan below = child;
+        while (!(below instanceof Plan.Join || below instanceof Plan.AsOfJoin)) {
+            notes.put(below, "per frame on the pool");
+            below = below instanceof final Plan.Filter f ? f.child() : ((Plan.Project) below).child();
+        }
     }
 
     /** The names of {@code fields} where {@code pick} is true, all of them when it is null: {@code [ts, v]}. */

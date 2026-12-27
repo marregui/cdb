@@ -593,7 +593,7 @@ Together that is some 3 MiB for each stream, and 50 MiB for all 16. These querie
 | Query | Keeps as well |
 |---|---|
 | `ORDER BY`, a window function, `LIMIT` with the last rows | the rows it needs for the answer |
-| `GROUP BY`, `SAMPLE BY`, `DISTINCT`, `LATEST ON`, `UNION`, `EXCEPT`, `INTERSECT` | its groups or distinct rows |
+| `GROUP BY`, `SAMPLE BY`, `DISTINCT`, `LATEST ON`, `UNION`, `EXCEPT`, `INTERSECT` | its groups or distinct rows; a `GROUP BY` over a table or a join also the groups of the parts its threads work on |
 | a join, an `IN` subquery | the rows of one side, or the subquery's values |
 | `read_parquet` | the row group it is reading and those read ahead, not all of them |
 | a single text, array or `BINARY` longer than 1 MiB | the whole value, in its page and in its batch; shorter ones end a page once it holds 960 KiB of them |

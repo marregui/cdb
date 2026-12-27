@@ -5,8 +5,9 @@ import java.util.concurrent.atomic.AtomicLong;
 import dev.marregui.cdb.internal.vector.QueryMemory;
 
 /**
- * The bytes of the pages the pool's workers read ahead of one cursor, counted in the query's memory from when a worker
- * reads a page until the cursor hands it out or closes. Workers add, the consumer removes.
+ * The bytes of the pages, or of the partial tables, the pool's workers make ahead of one cursor, counted in the query's
+ * memory from when a worker makes one until the cursor hands it out, merges it or closes. Workers add, the consumer
+ * removes.
  */
 final class AheadPages {
 
@@ -20,6 +21,15 @@ final class AheadPages {
             return false;
         }
         bytes.addAndGet(pageBytes);
+        return true;
+    }
+
+    /** {@link #add} for a partial table's bytes, which no reader of the query's rows can keep waiting. */
+    boolean addPartial(final long tableBytes) {
+        if (!memory.addPartial(tableBytes)) {
+            return false;
+        }
+        bytes.addAndGet(tableBytes);
         return true;
     }
 

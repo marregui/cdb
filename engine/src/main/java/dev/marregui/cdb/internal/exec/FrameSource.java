@@ -30,7 +30,7 @@ import dev.marregui.cdb.internal.vector.Field;
  * share the snapshot's partitions, whose reads are stateless, the {@link RuntimeBound} of {@link #bind}, which is safe
  * for any thread, and nothing else.</p>
  */
-public final class FrameSource implements AutoCloseable {
+public final class FrameSource implements AutoCloseable, FrameInput {
 
     private final Plan segment;
     private final Plan.Scan scan;
@@ -130,11 +130,13 @@ public final class FrameSource implements AutoCloseable {
     }
 
     /** The context the source's frames run in. */
+    @Override
     public QueryContext context() {
         return ctx;
     }
 
     /** The number of frames, at least 1 (an empty frame when the scan has no row). */
+    @Override
     public int frames() {
         return Math.max(1, frames.size());
     }
@@ -221,6 +223,7 @@ public final class FrameSource implements AutoCloseable {
      * Frame {@code frame}'s rows through the segment, in scan order, a page at a time; on any thread, one thread per
      * cursor. The caller closes it; it does not close the reader.
      */
+    @Override
     public Cursor open(final int frame) {
         final int count = frames();
         if (frame < 0 || frame >= count) {

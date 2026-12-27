@@ -172,6 +172,23 @@ public final class QueryMemory {
         }
     }
 
+    /**
+     * {@link #addAhead} for what the query takes in before it hands out its first row, as a part of a total: no reader
+     * can keep it waiting, so {@link #limitAhead} does not hold it. {@link #removeAhead} gives it back.
+     */
+    public boolean addPartial(final long bytes) {
+        if (budget == null) {
+            return true;
+        }
+        synchronized (this) {
+            if (!budget.drawAhead(bytes)) {
+                return false;
+            }
+            ahead += bytes;
+            return true;
+        }
+    }
+
     /** Ends a wait for memory, and {@link #checkCancelled}, once {@code by}, which may be null, is cancelled. */
     public void cancelledBy(final CdbCancel by) {
         if (budget != null) {
