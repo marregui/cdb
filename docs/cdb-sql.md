@@ -1319,11 +1319,11 @@ file, sort in a subquery first:
 **What it costs.** cdb reads only the columns the query uses, a part at a time, so a file can be larger than the
 memory. A Parquet file also stores the smallest and largest value of each part, called a row group, and cdb skips the
 groups that a `WHERE` on a column and a constant rules out (on a `UUID` column, only with `=`). A CSV file is always
-read whole, on one thread.
+read whole, on one thread; the row groups of a Parquet file are read on several cores.
 [`EXPLAIN`](#132-explain-see-the-plan) shows the files, the test and the columns:
 
 ```text
-FileScan read_parquet[weather/2026-06-01.parquet] terms [$0 >= 1780315200000000] -- reads [ts, city, temp], serial
+FileScan read_parquet[weather/2026-06-01.parquet] terms [$0 >= 1780315200000000] -- reads [ts, city, temp], row groups on the pool
 ```
 
 A row that the `WHERE` skips is not always converted, so an error in it can go unreported. A file that is changed,

@@ -14,12 +14,13 @@ import org.apache.parquet.hadoop.CodecFactory;
 import org.apache.parquet.hadoop.metadata.CompressionCodecName;
 
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.internal.store.partition.ExternalParquet.GroupMemory;
 import dev.marregui.cdb.internal.vector.QueryMemory;
 
 /**
  * Decompresses pages without native code: Snappy and Zstandard by a Java decoder, the others by Parquet's own. A page
  * says how many bytes it decompresses to; a page that would take the row group being read past {@code maxGroupBytes} is
- * refused before they are allocated. Used by the one thread that reads the file.
+ * refused before they are allocated. Used by one thread at a time.
  */
 final class PageCodecs implements CompressionCodecFactory {
 
@@ -27,17 +28,23 @@ final class PageCodecs implements CompressionCodecFactory {
     private static final int BUFFER_BYTES = 128 * 1024;
 
     private final String file;
-    // what the query's memory counts for the row group being read
-    private final QueryMemory.Holding holding = QueryMemory.hold();
     private final long maxGroupBytes;
+    // where the row group being read is counted
+    private final GroupMemory memory;
     private final CodecFactory parquet = new CodecFactory(new PlainParquetConfiguration(), BUFFER_BYTES);
     // what the row group being read takes: its loaded chunks and the pages of each column alive at once
     private long groupBytes;
 
-    /** The codecs that read {@code file}, as messages name it. */
+    /** The codecs that read {@code file}, as messages name it, the group counted in the query's memory. */
     PageCodecs(final String file, final long maxGroupBytes) {
+        this(file, maxGroupBytes, QueryMemory.hold()::set);
+    }
+
+    /** The codecs that read {@code file}, the group counted in {@code memory}. */
+    PageCodecs(final String file, final long maxGroupBytes, final GroupMemory memory) {
         this.file = file;
         this.maxGroupBytes = maxGroupBytes;
+        this.memory = memory;
     }
 
     @Override
@@ -71,7 +78,7 @@ final class PageCodecs implements CompressionCodecFactory {
                     + maxGroupBytes + ']', -1);
         }
         groupBytes += bytes;
-        holding.set(groupBytes);
+        memory.set(groupBytes);
     }
 
     /** Whether this can decompress {@code codec}. */
@@ -85,7 +92,7 @@ final class PageCodecs implements CompressionCodecFactory {
     /** Starts counting for a row group whose chunks take {@code loadedBytes} as they are stored. */
     void startGroup(final long loadedBytes) {
         groupBytes = loadedBytes;
-        holding.set(loadedBytes);
+        memory.set(loadedBytes);
     }
 
     /** One column's chunk in one row group: Parquet's reader asks for a decompressor for each. */

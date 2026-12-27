@@ -25,7 +25,7 @@ server's disk.
 | CSV types | `VARCHAR` unless the call lists a type. cdb guesses no type, as a guess from the first rows can fail at a later one. |
 | CSV that breaks RFC 4180 | Refused with the file and the line. A record is at most 1 MiB, so one missing quote cannot fill the memory. |
 | Text that does not convert | Ends the statement. `CAST` answers `NULL` there, which would hide a damaged file. |
-| Reading | One thread, a part at a time. Row groups are skipped by their stored smallest and largest values. |
+| Reading | A part at a time: a CSV file on one thread, a Parquet file's row groups on the query's threads, in order. Row groups are skipped by their stored smallest and largest values. |
 | Without the module `parquet` | `read_csv` works and `read_parquet` is refused, so the engine keeps no library. |
 
 ## 3. Consequences

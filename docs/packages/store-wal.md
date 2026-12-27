@@ -120,6 +120,9 @@ needs one: 8 bytes a row, 16 for a UUID, 1 for a boolean. A text, a JSON value, 
 a length for each row beside the bytes, and a length of −1 is NULL. When a segment is full, the block takes one twice as
 large, copies, and gives the old one back. `copyRows` copies texts that lie one after another in one piece.
 
+Rows can share a text. When a page brings its texts as numbers of a dictionary, `takesTexts` stores the bytes of each
+number once, and `setColumn` gives every row that has it the same start and length. `isShared` tells such a row.
+
 The rows of a commit wait here until they are merged into the column files, and many commits can wait at once. On the
 Java heap the garbage collector would have to deal with all of them. Outside it, somebody has to say when they are done:
 that is `close`, and whoever holds the block last has to call it. A read after `close` throws; it can never see the
@@ -152,7 +155,7 @@ There are two sets. `shared` is for blocks that pass through quickly. `kept` is 
 | `forcedSeq` moving up, the first failure, the durable waiters | the monitor `forced` |
 | the channel of the forces, `closed` | `channelLock` |
 | `records()`, `bytes()`, `forcedSeq()` for a reader | volatile fields, so a status page never waits for a force |
-| the rows of a `RowBlock` | no lock: one thread at a time, handed on through the queue of `internal.store` |
+| the rows of a `RowBlock` | no lock: one thread at a time, handed on through the queue of `internal.store`; while a commit writes its files several threads read it and none writes |
 | which epoch is current, how many blocks each has | the lock of `BlockArenas` |
 | the free segments and the chunk of an epoch | that epoch's `chunkLock` |
 

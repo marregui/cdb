@@ -16,15 +16,37 @@ public final class Dedup {
      * column's value only the last written is kept. {@code keyColumns} empty: a sort and nothing dropped.
      */
     public static int[] order(final RowBlock block, final int timestampColumn, final int[] keyColumns) {
-        final int n = block.size;
-        if (timestampColumn < 0) {
-            final int[] identity = new int[n];
-            for (int i = 0; i < n; i++) {
-                identity[i] = i;
-            }
-            return identity;
+        final int[] all = new int[block.size];
+        for (int i = 0; i < all.length; i++) {
+            all[i] = i;
         }
-        return dropReplaced(block, timestampColumn, keyColumns, stableOrder(timestamps(block, timestampColumn), n));
+        return order(block, timestampColumn, keyColumns, all);
+    }
+
+    /**
+     * {@link #order(RowBlock, int, int[])} of the rows {@code written} of {@code block} alone, given in the order they
+     * were written; {@code written} may be the answer itself.
+     */
+    public static int[] order(final RowBlock block, final int timestampColumn, final int[] keyColumns,
+            final int[] written) {
+        if (timestampColumn < 0) {
+            return written;
+        }
+        final int n = written.length;
+        final long[] ts = new long[n];
+        boolean ordered = true;
+        for (int i = 0; i < n; i++) {
+            ts[i] = block.getLong(timestampColumn, written[i]);
+            ordered &= i == 0 || ts[i] >= ts[i - 1];
+        }
+        if (ordered) {
+            return dropReplaced(block, timestampColumn, keyColumns, written);
+        }
+        final int[] sorted = stableOrder(ts, n);
+        for (int i = 0; i < n; i++) {
+            sorted[i] = written[sorted[i]];
+        }
+        return dropReplaced(block, timestampColumn, keyColumns, sorted);
     }
 
     /** {@code sorted}, the rows of {@code block} in timestamp order, without the rows a later one replaces. */
@@ -33,14 +55,14 @@ public final class Dedup {
         if (keyColumns.length == 0) {
             return sorted;
         }
-        final long[] ts = timestamps(block, timestampColumn);
         final int n = sorted.length;
         final boolean[] dropped = new boolean[n];
         int dropCount = 0;
         int runStart = 0;
         while (runStart < n) {
+            final long ts = block.getLong(timestampColumn, sorted[runStart]);
             int runEnd = runStart + 1;
-            while (runEnd < n && ts[sorted[runEnd]] == ts[sorted[runStart]]) {
+            while (runEnd < n && block.getLong(timestampColumn, sorted[runEnd]) == ts) {
                 runEnd++;
             }
             if (runEnd - runStart > 1) {
@@ -146,15 +168,6 @@ public final class Dedup {
             groupStart = groupEnd;
         }
         return marked;
-    }
-
-    // the designated timestamps of block's rows, copied out of its native memory for the sorts
-    private static long[] timestamps(final RowBlock block, final int timestampColumn) {
-        final long[] ts = new long[block.size];
-        for (int r = 0; r < ts.length; r++) {
-            ts[r] = block.getLong(timestampColumn, r);
-        }
-        return ts;
     }
 
     /** The refusal of array column {@code c} as a dedup key, which no definition names as one. */

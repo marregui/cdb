@@ -12,6 +12,7 @@ import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.files.TableFiles;
 import dev.marregui.cdb.internal.store.partition.SymbolTable;
 import dev.marregui.cdb.internal.store.partition.Version;
+import dev.marregui.cdb.internal.store.partition.WriteFrames;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 
@@ -37,7 +38,20 @@ final class Checkpoint {
      */
     static IOException run(final Store store, final TableState state, final TableState.Snapshot snapshot)
             throws IOException {
-        return run(store, state, snapshot, false);
+        return run(store, state, snapshot, WriteFrames.SERIAL);
+    }
+
+    /**
+     * {@link #run(Store, TableState, TableState.Snapshot)}, the column files forced by {@code frames}, then the
+     * folders created for them: all before anything that names them, in no order among themselves.
+     */
+    static IOException run(
+            final Store store,
+            final TableState state,
+            final TableState.Snapshot snapshot,
+            final WriteFrames frames
+    ) throws IOException {
+        return run(store, state, snapshot, false, frames);
     }
 
     /**
@@ -46,31 +60,33 @@ final class Checkpoint {
      */
     static IOException recover(final Store store, final TableState state, final TableState.Snapshot snapshot)
             throws IOException {
-        return run(store, state, snapshot, true);
+        return run(store, state, snapshot, true, WriteFrames.SERIAL);
     }
 
     private static IOException run(
             final Store store,
             final TableState state,
             final TableState.Snapshot snapshot,
-            final boolean recovering
+            final boolean recovering,
+            final WriteFrames frames
     ) throws IOException {
+        final List<Path> unforced = new ArrayList<>();
         for (final String folder : state.written()) {
             if (TableState.names(snapshot, folder)) {
                 try (final DirectoryStream<Path> files = Files.newDirectoryStream(state.dir.resolve(folder))) {
-                    for (final Path file : files) {
-                        StoreFiles.force(file);
-                    }
+                    files.forEach(unforced::add);
                 }
             }
         }
-        boolean entries = false;
+        frames.run(unforced.size(), i -> StoreFiles.force(unforced.get(i)));
+        final List<Path> created = new ArrayList<>();
         for (final String folder : state.created()) {
             if (TableState.names(snapshot, folder)) {
-                StoreFiles.forceFolder(state.dir.resolve(folder));
-                entries = true;
+                created.add(state.dir.resolve(folder));
             }
         }
+        frames.run(created.size(), i -> StoreFiles.forceFolder(created.get(i)));
+        boolean entries = !created.isEmpty();
         final TableDef def = snapshot.def();
         final List<ColumnDef> columns = def.columns();
         final long[] symbolBytes = new long[columns.size()];

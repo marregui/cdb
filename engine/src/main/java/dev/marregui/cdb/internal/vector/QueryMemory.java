@@ -36,7 +36,9 @@ public final class QueryMemory {
      */
     static final long FREE_BYTES = 1L << 20;
 
-    // the part of the budget one query's pages read ahead may take; set with the budget, not measured
+    // the part of the budget the pages read ahead may take, one query's and all queries' together, so that they leave
+    // the rest to the rows the queries hold. At a half for all, up to three of eight loads at once of a file of large
+    // dictionaries were refused at a heap of 512 MiB; at a quarter none
     private static final long AHEAD_SHARE = 4L;
     // how long the oldest query waits for the others to give memory back: as a request body waits for its budget
     private static final long WAIT_NANOS = TimeUnit.SECONDS.toNanos(5L);
@@ -54,8 +56,8 @@ public final class QueryMemory {
     private final long number;
     // set once the statement was refused, as a refusal passes every scope it was run in
     private final AtomicBoolean refused = new AtomicBoolean();
-    // the pages read ahead of the query, in the budget and in no part of held; written under this account's monitor by
-    // the query's threads
+    // the pages read ahead of the query and the dictionaries they point to, in the budget and in no part of held;
+    // written under this account's monitor by the query's threads
     private long ahead;
     // the most `ahead` may be; guarded by this account's monitor
     private long aheadLimit;
@@ -151,17 +153,18 @@ public final class QueryMemory {
     }
 
     /**
-     * Counts {@code bytes} of a page read before the query asks for it, true; or counts nothing, false, when the budget
-     * has no room for it or the query's pages read ahead would pass their share, {@link #AHEAD_SHARE}, or the less
-     * {@link #limitAhead} sets. The reader then stops, and the page is read again when the query comes to it, so
-     * reading ahead never refuses a query.
+     * Counts {@code bytes} that a reader holds beside the query's own, true: a page or a row group read before the
+     * query asks for it, or the dictionary its pages point to. Or counts nothing, false, when the budget has no room
+     * for them, or what is read ahead, for the query or for all queries, would pass its share, {@link #AHEAD_SHARE},
+     * or the query's the less {@link #limitAhead} sets. The reader then does without: it reads the page again when the
+     * query comes to it, and copies the dictionary's texts, so reading ahead never refuses a query.
      */
     public boolean addAhead(final long bytes) {
         if (budget == null) {
             return true;
         }
         synchronized (this) {
-            if (ahead + bytes > aheadLimit || !budget.draw(bytes, 0L)) {
+            if (ahead + bytes > aheadLimit || !budget.drawAhead(bytes)) {
                 return false;
             }
             ahead += bytes;
@@ -198,12 +201,12 @@ public final class QueryMemory {
         add(-bytes);
     }
 
-    /** Counts {@code bytes} of {@link #addAhead} no more: the query has come to the page, or its reader stopped. */
+    /** Counts {@code bytes} of {@link #addAhead} no more: the query has come to them, or their reader let them go. */
     public void removeAhead(final long bytes) {
         if (budget != null) {
             synchronized (this) {
                 ahead -= bytes;
-                budget.used.addAndGet(-bytes);
+                budget.returnAhead(bytes);
             }
         }
     }
@@ -236,7 +239,7 @@ public final class QueryMemory {
             return;
         }
         synchronized (this) {
-            budget.used.addAndGet(-ahead);
+            budget.returnAhead(ahead);
             ahead = 0L;
             fits(Math.min(0L, bytes - held));
         }
@@ -364,6 +367,8 @@ public final class QueryMemory {
     /** The bytes the queries of the process may hold together, and what they hold now. */
     public static final class Budget {
 
+        // the part of used that is read ahead; changed by every query's threads
+        private final AtomicLong ahead = new AtomicLong();
         private final long limitBytes;
         private final LongAdder refused = new LongAdder();
         // the numbers of the queries that draw on the budget and have not ended; a result still being sent is
@@ -401,6 +406,21 @@ public final class QueryMemory {
                 now = used.get();
             }
             return false;
+        }
+
+        // draws bytes read ahead, true; or draws nothing, false, when they would pass the limit or, with those
+        // of the other queries, their share of it
+        private boolean drawAhead(final long bytes) {
+            if (ahead.addAndGet(bytes) <= limitBytes / AHEAD_SHARE && draw(bytes, 0L)) {
+                return true;
+            }
+            ahead.addAndGet(-bytes);
+            return false;
+        }
+
+        private void returnAhead(final long bytes) {
+            used.addAndGet(-bytes);
+            ahead.addAndGet(-bytes);
         }
 
         // a query whose last bytes were just given back may leave the set empty

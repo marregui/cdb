@@ -6,8 +6,9 @@ import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 
-import org.apache.parquet.column.ColumnReader;
+import org.apache.parquet.column.Dictionary;
 import org.apache.parquet.column.statistics.Statistics;
+import org.apache.parquet.column.values.ValuesReader;
 import org.apache.parquet.io.api.Binary;
 import org.apache.parquet.schema.GroupType;
 import org.apache.parquet.schema.LogicalTypeAnnotation;
@@ -17,9 +18,9 @@ import org.apache.parquet.schema.LogicalTypeAnnotation.TimestampLogicalTypeAnnot
 import org.apache.parquet.schema.PrimitiveType;
 import org.apache.parquet.schema.Type;
 
+import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Uuids;
-import dev.marregui.cdb.internal.json.Json;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
@@ -33,10 +34,70 @@ import dev.marregui.cdb.internal.vector.Vector;
 record FileColumn(String name, CdbType type, Form form, int scale) {
 
     private static final long MICROS_PER_DAY = 86_400_000_000L;
+    private static final long MICROS_PER_MILLI = 1_000L;
 
     /** This column read as {@code other}, a text type its archive recorded. */
     FileColumn as(final CdbType other) {
         return new FileColumn(name, other, other == CdbType.JSON ? Form.JSON : Form.TEXT, 0);
+    }
+
+    /** The number that {@code code} of {@code dictionary} stands for, in a column read as doubles. */
+    double doubleOf(final Dictionary dictionary, final int code) {
+        return switch (form) {
+            case FLOAT -> dictionary.decodeToFloat(code);
+            case DOUBLE -> dictionary.decodeToDouble(code);
+            case DECIMAL_INT -> decimal(dictionary.decodeToInt(code));
+            case DECIMAL_LONG -> decimal(dictionary.decodeToLong(code));
+            case DECIMAL_BYTES -> decimal(dictionary.decodeToBinary(code));
+            case BOOLEAN, INT, UNSIGNED_INT, DATE, LONG, MILLIS, TEXT, JSON, BINARY, UUID, LIST ->
+                    throw new IllegalStateException("column is not read as doubles [form=" + form + ']');
+        };
+    }
+
+    /** Whether its values, texts and binaries, say how many bytes they are. */
+    boolean isBytes() {
+        return type.isText() || type == CdbType.BINARY;
+    }
+
+    /** Whether its values are read as doubles. */
+    boolean isDouble() {
+        return type == CdbType.DOUBLE;
+    }
+
+    /** Whether its values are read as longs. */
+    boolean isLong() {
+        return type == CdbType.LONG || type.isTimestamp();
+    }
+
+    /** Whether the {@code length} bytes of {@code text} from {@code from} on are UTF-8. */
+    static boolean isUtf8(final byte[] text, final int from, final int length) {
+        final int end = from + length;
+        int i = from;
+        while (i < end && text[i] >= 0) {
+            i++;
+        }
+        if (i == end) {
+            return true;
+        }
+        try {
+            StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(text, i, end - i));
+            return true;
+        } catch (final CharacterCodingException _) {
+            return false;
+        }
+    }
+
+    /** The number that {@code code} of {@code dictionary} stands for, in a column read as longs; as a value it is. */
+    long longOf(final Dictionary dictionary, final int code) {
+        return switch (form) {
+            case INT -> dictionary.decodeToInt(code);
+            case UNSIGNED_INT -> Integer.toUnsignedLong(dictionary.decodeToInt(code));
+            case DATE -> Math.multiplyExact(dictionary.decodeToInt(code), MICROS_PER_DAY);
+            case LONG -> dictionary.decodeToLong(code);
+            case MILLIS -> Math.multiplyExact(dictionary.decodeToLong(code), MICROS_PER_MILLI);
+            case BOOLEAN, FLOAT, DOUBLE, DECIMAL_INT, DECIMAL_LONG, DECIMAL_BYTES, TEXT, JSON, BINARY, UUID, LIST ->
+                    throw new IllegalStateException("column is not read as longs [form=" + form + ']');
+        };
     }
 
     /** The column {@code field} is, null when cdb reads no column of its shape. */
@@ -83,38 +144,99 @@ record FileColumn(String name, CdbType type, Form form, int scale) {
         return bound(min, out, 0) && bound(max, out, 1);
     }
 
-    /**
-     * Writes the value {@code reader} is at to row {@code i} of {@code out}; a value cdb cannot hold throws. A list is
-     * read by {@link ListValues}.
-     */
-    void read(final ColumnReader reader, final Vector out, final int i, final Json json) {
+    /** Fills the first {@code rows} of {@code out}, where {@code present}, with the next of {@code values}. */
+    void readDoubles(final ValuesReader values, final boolean[] present, final double[] out, final int rows) {
         switch (form) {
-            case BOOLEAN -> out.setBoolean(i, reader.getBoolean());
-            case INT -> out.setLong(i, reader.getInteger());
-            case UNSIGNED_INT -> out.setLong(i, Integer.toUnsignedLong(reader.getInteger()));
-            case DATE -> out.setLong(i, Math.multiplyExact(reader.getInteger(), MICROS_PER_DAY));
-            case LONG -> out.setLong(i, reader.getLong());
-            case MILLIS -> out.setLong(i, Math.multiplyExact(reader.getLong(), 1_000L));
-            case FLOAT -> out.setDouble(i, reader.getFloat());
-            case DOUBLE -> out.setDouble(i, reader.getDouble());
-            case DECIMAL_INT -> out.setDouble(i, BigDecimal.valueOf(reader.getInteger(), scale).doubleValue());
-            case DECIMAL_LONG -> out.setDouble(i, BigDecimal.valueOf(reader.getLong(), scale).doubleValue());
-            case DECIMAL_BYTES -> out.setDouble(i,
-                    new BigDecimal(new BigInteger(reader.getBinary().getBytesUnsafe()), scale).doubleValue());
-            case UUID -> uuid(reader.getBinary(), out, i);
-            case TEXT, JSON -> {
-                final byte[] utf8 = reader.getBinary().getBytesUnsafe();
-                if (!isUtf8(utf8)) {
-                    throw new IllegalArgumentException("text is not UTF-8");
+            case FLOAT -> {
+                for (int i = 0; i < rows; i++) {
+                    if (present[i]) {
+                        out[i] = values.readFloat();
+                    }
                 }
-                if (form == Form.JSON && json.invalidAt(utf8, 0, utf8.length) != Json.VALID) {
-                    throw new IllegalArgumentException("text is not JSON");
-                }
-                out.setText(i, utf8, 0, utf8.length);
             }
-            case BINARY -> out.setBinary(i, reader.getBinary().getBytesUnsafe());
-            case LIST -> throw new IllegalStateException("a list is not one value");
+            case DOUBLE -> {
+                for (int i = 0; i < rows; i++) {
+                    if (present[i]) {
+                        out[i] = values.readDouble();
+                    }
+                }
+            }
+            case DECIMAL_INT -> {
+                for (int i = 0; i < rows; i++) {
+                    if (present[i]) {
+                        out[i] = decimal(values.readInteger());
+                    }
+                }
+            }
+            case DECIMAL_LONG -> {
+                for (int i = 0; i < rows; i++) {
+                    if (present[i]) {
+                        out[i] = decimal(values.readLong());
+                    }
+                }
+            }
+            case DECIMAL_BYTES -> {
+                for (int i = 0; i < rows; i++) {
+                    if (present[i]) {
+                        out[i] = decimal(values.readBytes());
+                    }
+                }
+            }
+            case BOOLEAN, INT, UNSIGNED_INT, DATE, LONG, MILLIS, TEXT, JSON, BINARY, UUID, LIST ->
+                    throw new IllegalStateException("column is not read as doubles [form=" + form + ']');
         }
+    }
+
+    /**
+     * Fills the first {@code rows} of {@code out}, where {@code present}, with the next of {@code values}; one cdb
+     * cannot hold throws.
+     */
+    void readLongs(final ValuesReader values, final boolean[] present, final long[] out, final int rows) {
+        switch (form) {
+            case LONG -> {
+                for (int i = 0; i < rows; i++) {
+                    if (present[i]) {
+                        out[i] = values.readLong();
+                    }
+                }
+            }
+            case MILLIS -> {
+                for (int i = 0; i < rows; i++) {
+                    if (present[i]) {
+                        out[i] = Math.multiplyExact(values.readLong(), MICROS_PER_MILLI);
+                    }
+                }
+            }
+            case INT -> {
+                for (int i = 0; i < rows; i++) {
+                    if (present[i]) {
+                        out[i] = values.readInteger();
+                    }
+                }
+            }
+            case UNSIGNED_INT -> {
+                for (int i = 0; i < rows; i++) {
+                    if (present[i]) {
+                        out[i] = Integer.toUnsignedLong(values.readInteger());
+                    }
+                }
+            }
+            case DATE -> {
+                for (int i = 0; i < rows; i++) {
+                    if (present[i]) {
+                        out[i] = Math.multiplyExact(values.readInteger(), MICROS_PER_DAY);
+                    }
+                }
+            }
+            case BOOLEAN, FLOAT, DOUBLE, DECIMAL_INT, DECIMAL_LONG, DECIMAL_BYTES, TEXT, JSON, BINARY, UUID, LIST ->
+                    throw new IllegalStateException("column is not read as longs [form=" + form + ']');
+        }
+    }
+
+    /** The failure of a value of this column of {@code file} that cdb cannot hold. */
+    CdbException refused(final String file, final RuntimeException failure) {
+        return new CdbException("cannot read value of Parquet column [file=" + file + ", column=" + name + ", type="
+                + type + ']', failure);
     }
 
     /** What a message calls the type of a {@code field} cdb reads no column of. */
@@ -129,20 +251,10 @@ record FileColumn(String name, CdbType type, Form form, int scale) {
         return field.isPrimitive() ? field.asPrimitiveType().getPrimitiveTypeName().name() : "GROUP";
     }
 
-    private static boolean isUtf8(final byte[] text) {
-        int i = 0;
-        while (i < text.length && text[i] >= 0) {
-            i++;
-        }
-        if (i == text.length) {
-            return true;
-        }
-        try {
-            StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(text, i, text.length - i));
-            return true;
-        } catch (final CharacterCodingException _) {
-            return false;
-        }
+    /** Writes {@code value}, 16 bytes in the order of the text, the high half first, to row {@code i}. */
+    static void uuid(final Binary value, final Vector out, final int i) {
+        final ByteBuffer bytes = value.toByteBuffer();
+        out.setUuid(i, bytes.getLong(bytes.position()), bytes.getLong(bytes.position() + Long.BYTES));
     }
 
     private static FileColumn ofBinary(final String name, final LogicalTypeAnnotation logical) {
@@ -218,12 +330,6 @@ record FileColumn(String name, CdbType type, Form form, int scale) {
         return true;
     }
 
-    // the 16 bytes are in the order of the text, the high half first
-    private static void uuid(final Binary value, final Vector out, final int i) {
-        final ByteBuffer bytes = value.toByteBuffer();
-        out.setUuid(i, bytes.getLong(bytes.position()), bytes.getLong(bytes.position() + Long.BYTES));
-    }
-
     private boolean bound(final Object value, final Vector out, final int i) {
         switch (form) {
             case INT -> out.setLong(i, (Integer) value);
@@ -232,14 +338,14 @@ record FileColumn(String name, CdbType type, Form form, int scale) {
             }
             case LONG -> out.setLong(i, (Long) value);
             case MILLIS -> {
-                return time((Long) value, 1_000L, out, i);
+                return time((Long) value, MICROS_PER_MILLI, out, i);
             }
             case FLOAT -> out.setDouble(i, (Float) value);
             case DOUBLE -> out.setDouble(i, (Double) value);
             case TEXT, JSON -> {
                 // a bound cut inside a character is no text and would compare as another one
                 final byte[] utf8 = ((Binary) value).getBytesUnsafe();
-                if (!isUtf8(utf8)) {
+                if (!isUtf8(utf8, 0, utf8.length)) {
                     return false;
                 }
                 out.setText(i, utf8, 0, utf8.length);
@@ -257,6 +363,14 @@ record FileColumn(String name, CdbType type, Form form, int scale) {
             }
         }
         return true;
+    }
+
+    private double decimal(final long unscaled) {
+        return BigDecimal.valueOf(unscaled, scale).doubleValue();
+    }
+
+    private double decimal(final Binary unscaled) {
+        return new BigDecimal(new BigInteger(unscaled.getBytesUnsafe()), scale).doubleValue();
     }
 
     /** How a stored value is read. */

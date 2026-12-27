@@ -1,9 +1,12 @@
 package dev.marregui.cdb.internal.exec;
 
 import java.nio.file.Path;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbException;
@@ -158,6 +161,51 @@ class InsertTest {
                     "4||\ud55c\uae00", "3||", "2|a|", "5|\ud55c|\u20ac \ud83d\ude00",
                     "15|\u20ac \ud83d\ude00|\ud55c", "1|b|caf\u00e9", "6|a|end");
             assertThat(rows(cdb.run("SELECT n FROM t WHERE s IS NULL OR v IS NULL"))).containsExactly("3");
+        }
+    }
+
+    /// Rows of a table with a SYMBOL column, whose values the query reads by their numbers, go into a SYMBOL and a
+    /// VARCHAR column, over many pages and hours: a commit that is logged and one written at once, whose files the
+    /// statement's pool writes, both hold what the query gives, and so does the reopened table.
+    @ParameterizedTest
+    @ValueSource(ints = {5_000, 120_000})
+    void insertSelectCopiesASymbolColumn(final int rows) {
+        final String select = "SELECT ts, s, s AS v, n FROM src";
+        final List<String> expected;
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE src (ts TIMESTAMP, s SYMBOL, n LONG) TIMESTAMP(ts) PARTITION BY DAY");
+            cdb.run("INSERT INTO src SELECT CAST(x * 1000000 AS TIMESTAMP),"
+                    + " CASE WHEN x % 13 = 0 THEN null ELSE 'caf\u00e9-' || x % 700 END, x FROM long_sequence(" + rows
+                    + ")");
+            cdb.run("CREATE TABLE copy (ts TIMESTAMP, s SYMBOL, v VARCHAR, n LONG) TIMESTAMP(ts) PARTITION BY HOUR");
+            assertThat(cdb.run("INSERT INTO copy " + select).updateCount()).isEqualTo(rows);
+            expected = rows(cdb.run(select));
+            assertThat(expected).hasSize(rows).contains("1970-01-01T00:00:01Z|caf\u00e9-1|caf\u00e9-1|1",
+                    "1970-01-01T00:00:13Z|||13");
+            assertThat(rows(cdb.run("SELECT * FROM copy"))).isEqualTo(expected);
+            assertThat(rows(cdb.run("SELECT count() FROM copy WHERE s = 'caf\u00e9-1' AND v = 'caf\u00e9-1'")))
+                    .isEqualTo(rows(cdb.run("SELECT count() FROM src WHERE s = 'caf\u00e9-1'")));
+        }
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThat(rows(cdb.run("SELECT * FROM copy"))).isEqualTo(expected);
+        }
+    }
+
+    /// A value the subquery computes refuses its row though the INSERT does not take it, and of two that refuse one
+    /// the first the subquery names is reported, whatever the order the INSERT takes them in.
+    @Test
+    void aValueTheInsertDoesNotTakeStillRefusesTheRow() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE src (a LONG, s SYMBOL, v VARCHAR)");
+            cdb.run("INSERT INTO src VALUES (1, 'x', 'y')");
+            cdb.run("CREATE TABLE t (a LONG, j JSON, k JSON)");
+            assertThatThrownBy(() -> cdb.run(
+                    "INSERT INTO t (a) SELECT a FROM (SELECT a, CAST(s AS JSON) AS j FROM src)"))
+                    .isInstanceOf(CdbException.class).hasMessageContaining("type=SYMBOL");
+            assertThatThrownBy(() -> cdb.run("INSERT INTO t (k, j) SELECT k, j"
+                    + " FROM (SELECT CAST(s AS JSON) AS j, CAST(v AS JSON) AS k FROM src)"))
+                    .isInstanceOf(CdbException.class).hasMessageContaining("type=SYMBOL");
+            assertThat(cdb.run("SELECT a FROM t").rowCount()).isZero();
         }
     }
 

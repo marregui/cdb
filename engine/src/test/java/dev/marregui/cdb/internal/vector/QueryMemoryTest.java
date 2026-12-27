@@ -2,6 +2,7 @@ package dev.marregui.cdb.internal.vector;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
@@ -199,6 +200,36 @@ class QueryMemoryTest {
         assertThat(budget.usedBytes()).isZero();
     }
 
+    /// The pages all queries read ahead take a quarter of the budget together: a second query reads none ahead while
+    /// the first has that much, holds rows all the same, and reads ahead once the first gave its pages back or ended.
+    @Test
+    void allQueriesShareTheRoomToReadAhead() throws InterruptedException {
+        final QueryMemory.Budget budget = new QueryMemory.Budget(1_000L);
+        final List<Boolean> answers = Collections.synchronizedList(new ArrayList<>());
+        final Runnable second = () -> QueryMemory.scoped(budget, () -> {
+            final QueryMemory memory = QueryMemory.current();
+            memory.add(FREE + 500L);
+            answers.add(memory.addAhead(100L));
+            return null;
+        });
+        QueryMemory.scoped(budget, () -> {
+            final QueryMemory memory = QueryMemory.current();
+            assertThat(memory.addAhead(250L)).isTrue();
+            assertThat(memory.addAhead(1L)).isFalse();
+            run(second);
+            memory.removeAhead(150L);
+            run(second);
+            assertThat(budget.usedBytes()).isEqualTo(100L);
+            return null;
+        });
+        assertThat(budget.usedBytes()).isZero();
+        QueryMemory.scoped(budget, () -> {
+            assertThat(QueryMemory.current().addAhead(250L)).isTrue();
+            return null;
+        });
+        assertThat(answers).containsExactly(false, true);
+    }
+
     /// Threads of one query adding and removing around the free bytes leave the budget exact: the steps sum.
     @Test
     void concurrentChangesLeaveTheBudgetExact() throws InterruptedException {
@@ -250,5 +281,11 @@ class QueryMemoryTest {
             assertThat(outer.heldBytes()).isEqualTo(5L);
             return null;
         });
+    }
+
+    // op as another query's thread runs it, to its end
+    private static void run(final Runnable op) throws InterruptedException {
+        final Thread thread = Thread.ofVirtual().name("test-second").start(op);
+        assertThat(thread.join(Duration.ofSeconds(30L))).isTrue();
     }
 }

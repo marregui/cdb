@@ -74,20 +74,33 @@ page, because `n` may be huge. A negative `n` gives no rows.
 
 ### 2.4 Reading files
 
-![FileCursor reads one file at a time, and looks after every read whether the file changed](../images/pkg-catalog-file.svg)
+![A file is opened, read into pages and checked after every read for a change](../images/pkg-catalog-file.svg)
 
 The planner gives a `FileScan` with the files, their columns, and the simple conditions of the `WHERE`. `FileCursor`
-has at most one file open. `next()` does this:
+reads the CSV files one after the other, and leaves Parquet files to `ParquetFrames`. For a CSV file, `next()` does
+this:
 
 1. Check the cancel, and make a page. Only the columns the query needs get new memory. Each other column has one vector
    that all pages share and nobody reads.
-2. Open the next file if none is open: `CsvRows.open` for CSV, the Parquet reader for Parquet.
+2. Open the next file if none is open, with `CsvRows.open`.
 3. Read into the page, then call `file.check()`. If the file's size, last write or identity is not what the statement
    first found, the query fails: "cannot read file that changed during the statement".
 4. A page with rows is checked for time order and returned. A file at its end is closed, and the next one starts.
 
 The check comes after every read, also after a failed one. A file that somebody rewrites can fail in many strange
 ways, and the change is the reason worth telling. Any failure closes the cursor.
+
+**Parquet files are read ahead.** `ParquetFrames` gives out the rows in the same order: file by file, row group by row
+group. The query's thread reads the group it has come to, a page at a time. The groups after it, also those of the next
+files, are read whole on the query's pool, one frame each, at most one more than the pool has threads. A file is
+checked after every read, before its rows are handed out, and stays open until its last group is read.
+
+The groups being read share the memory that a single one may take, and what waits for the query counts in its budget.
+A group that finds no room is read when the query comes to it, so reading ahead never fails a query. A query that may
+stop early, such as one with a `LIMIT`, takes four pages before anything is read ahead of it.
+
+An `INSERT` also gets keys: a text that the file keeps in a dictionary arrives as its number there, and is decoded
+once for each group instead of once for each row.
 
 **Order.** When the plan relies on rows in time order, `checkOrder` compares every row with the one before it, across
 files too. A row out of order, or without a time, fails the query. The file only claims to be sorted, and a wrong
@@ -127,7 +140,8 @@ gets back to its cancel check even when a page takes a long time to fill.
 
 ### 2.6 Threads
 
-Everything here runs on the thread that pulls the rows. No class has a lock, and no cursor is shared. A listing takes
+All but the row groups `ParquetFrames` reads ahead runs on the thread that pulls the rows. No class has a lock, and no
+cursor is shared. A listing takes
 its snapshot from the store and lets it go before it returns, so an open cursor over a listing holds no files.
 
 ### 2.7 What must stay true
@@ -148,7 +162,8 @@ its snapshot from the store and lets it go before it returns, so an open cursor 
 | `PageBuilder` | Collects rows value by value into pages of at most 1,024. |
 | `PagesCursor` | A `Cursor` over pages that exist already. |
 | `SequenceCursor` | The rows of `long_sequence(n)`, made one page at a time. |
-| `FileCursor` | The rows of `read_csv` and `read_parquet`: one file after the other, with the checks for change and order. |
+| `FileCursor` | The rows of `read_csv` and `read_parquet`, with the check of their order; reads CSV files itself, one after the other. |
+| `ParquetFrames` | The pages of a scan's Parquet files in order, their row groups read ahead on the query's pool. |
 | `FileTerms` | Decides from the smallest and largest value whether a group of rows in a Parquet file may match. |
 | `CsvRecords` | Splits a CSV file into records and fields: quotes, line ends, the limit on a record's length. |
 | `CsvRows` | Turns CSV records into page rows: the header, the needed columns, each value read as its type. |
@@ -161,7 +176,7 @@ its snapshot from the store and lets it go before it returns, so an open cursor 
 | add a column to a listing | the list of columns and the method beside it, at the same position | `CatalogIntegrationTest`, `PartitionAndWalListingsTest`, `WalListingsTest` |
 | change what `information_schema.columns` says | `Listings.informationSchemaColumns`, `postgresTypeName` | `InformationSchemaColumnsTest`, `PgTypesInformationSchemaTest` |
 | change which CSV files are accepted | `CsvRecords.next` for quotes and lines, `CsvRows.value` for values | `ReadCsvTest` |
-| change how a file is guarded while it is read | `FileCursor.read`; the check itself is `ExternalFile.check` | `FileAccessTest` |
+| change how a file is guarded while it is read | `FileCursor.read` for CSV, `ParquetFrames` for Parquet; the check itself is `ExternalFile.check` | `FileAccessTest` |
 | skip more of a Parquet file | `FileTerms.mayMatch` | `ReadParquetTest` |
 
 ## Where next

@@ -6,21 +6,26 @@ import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 
+import org.assertj.core.api.AbstractThrowableAssert;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.files.TableFiles;
+import dev.marregui.cdb.internal.store.partition.Retention;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
@@ -46,6 +51,11 @@ class PartitionRewriteFailureTest {
     private static final long WAIT_MILLIS = 1_000L;
     // the applier takes a logged commit within its schedule's seconds; bounded well above
     private static final long EVENTUALLY_NANOS = TimeUnit.SECONDS.toNanos(30L);
+    // the rows from which a commit is written at once and not logged, the store's own bound
+    private static final int DIRECT_ROWS = 100_000;
+    // how long a part goes on after another failed: a delete that does not wait for it falls inside, an open and a
+    // delete of a small folder taking well under it
+    private static final long LINGER_MILLIS = 200L;
 
     /// A commit written on its own thread (every commit a checkpoint) rewrites its partition, and the second file write
     /// of the rewrite fails: the commit throws, its folder is already gone, and the reopened store reads the previous
@@ -112,6 +122,51 @@ class PartitionRewriteFailureTest {
             try (final Store store = Store.open(root)) {
                 assertThat(read(store)).containsExactly(line(TS + 10L), line(TS + 15L), line(TS + 20L));
                 assertThat(folders(table)).containsExactlyInAnyOrderElementsOf(named(table));
+            }
+        } finally {
+            StoreFiles.recorder = null;
+        }
+    }
+
+    /// An `INSERT` whose new partitions' files the statement's pool writes, one of them failing at its second write
+    /// while another part still writes: the statement fails as a commit on one thread does, no folder of it is left,
+    /// none was deleted under a part still writing, and the rows are the ones before. After an I/O failure the table
+    /// takes the same statement; after an `Error` it does once it is reopened.
+    @ParameterizedTest
+    @EnumSource(Failure.class)
+    void aFailedPartOfAnInsertLeavesNoFolder(final Failure failure, @TempDir final Path root) throws IOException {
+        final Path table = root.resolve(M.name());
+        // DIRECT_ROWS over the three days that start at TS
+        final String insert = "INSERT INTO m SELECT CAST(" + TS + " + x * 2592000 AS TIMESTAMP), 'note-' || x, x"
+                + " FROM long_sequence(" + DIRECT_ROWS + ')';
+        final String count = "SELECT count() FROM m";
+        final FailWhileWriting recorder = new FailWhileWriting(
+                table.resolve(TableFiles.folder(TS + Retention.DAY_MICROS, PartitionBy.DAY, 1L)),
+                table.resolve(TableFiles.folder(TS + 2L * Retention.DAY_MICROS, PartitionBy.DAY, 1L)), failure);
+        try {
+            try (final Cdb cdb = Cdb.open(root)) {
+                cdb.run("CREATE TABLE m (ts TIMESTAMP, note VARCHAR, n LONG) TIMESTAMP(ts) PARTITION BY DAY");
+                StoreFiles.recorder = recorder;
+                final AbstractThrowableAssert<?, ?> thrown = assertThatThrownBy(() -> cdb.run(insert))
+                        .isInstanceOf(failure.thrown);
+                StoreFiles.recorder = null;
+                if (failure == Failure.RUNTIME) {
+                    thrown.hasMessageStartingWith("cannot commit [table=m, txn=1, cause=UncheckedIOException: "
+                            + "java.io.IOException: injected rewrite write failure");
+                }
+                assertThat(recorder.writes).as("writes into the failing folder").hasValueGreaterThanOrEqualTo(2);
+                assertThat(recorder.deletedUnderAWrite).as("a folder deleted while a part wrote").isFalse();
+                assertThat(folders(table)).isEmpty();
+                assertThat(cdb.run(count).getLong(0, 0)).isZero();
+                if (failure == Failure.ERROR) {
+                    assertThatThrownBy(() -> cdb.run(insert)).isInstanceOf(CdbException.class);
+                    assertThat(folders(table)).isEmpty();
+                }
+            }
+            try (final Cdb cdb = Cdb.open(root)) {
+                assertThat(cdb.run(insert).updateCount()).isEqualTo(DIRECT_ROWS);
+                assertThat(cdb.run(count).getLong(0, 0)).isEqualTo(DIRECT_ROWS);
+                assertThat(folders(table)).hasSize(4).containsExactlyInAnyOrderElementsOf(named(table));
             }
         } finally {
             StoreFiles.recorder = null;
@@ -190,7 +245,7 @@ class PartitionRewriteFailureTest {
     }
 
     /// A recorder that fails the second write into a file of `folder`, once a file of the rewrite is on the disk.
-    private static final class FailSecondWrite implements StoreFiles.Recorder {
+    private static class FailSecondWrite implements StoreFiles.Recorder {
 
         final AtomicInteger writes = new AtomicInteger();
         private final Path folder;
@@ -234,6 +289,55 @@ class PartitionRewriteFailureTest {
 
         @Override
         public void deleted(final Path path) {
+        }
+    }
+
+    /// Fails the second write into one folder, and holds the first write into another until then and for a while
+    /// after, or until a path is deleted: a part that still runs when the other has failed.
+    private static final class FailWhileWriting extends FailSecondWrite {
+
+        final AtomicBoolean deletedUnderAWrite = new AtomicBoolean();
+        private final CountDownLatch deleted = new CountDownLatch(1);
+        private final CountDownLatch failing = new CountDownLatch(1);
+        private final AtomicBoolean held = new AtomicBoolean();
+        private final Path heldFolder;
+        // written by the thread that writes into heldFolder, read by the one that deletes
+        private volatile boolean writing;
+
+        FailWhileWriting(final Path folder, final Path heldFolder, final Failure failure) {
+            super(folder, failure);
+            this.heldFolder = heldFolder;
+        }
+
+        @Override
+        public void deleted(final Path path) {
+            if (writing) {
+                deletedUnderAWrite.set(true);
+            }
+            deleted.countDown();
+        }
+
+        @Override
+        public void wrote(final Path file, final long position, final ByteBuffer bytes) {
+            if (heldFolder.equals(file.getParent()) && held.compareAndSet(false, true)) {
+                writing = true;
+                try {
+                    // bounded: on a pool of one thread the part that fails runs after this one
+                    if (failing.await(WAIT_MILLIS, TimeUnit.MILLISECONDS)
+                            && deleted.await(LINGER_MILLIS, TimeUnit.MILLISECONDS)) {
+                        deletedUnderAWrite.set(true);
+                    }
+                } catch (final InterruptedException _) {
+                    Thread.currentThread().interrupt();
+                }
+                writing = false;
+            }
+            try {
+                super.wrote(file, position, bytes);
+            } catch (final RuntimeException | Error e) {
+                failing.countDown();
+                throw e;
+            }
         }
     }
 }

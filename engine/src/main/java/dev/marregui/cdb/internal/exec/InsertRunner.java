@@ -1,14 +1,20 @@
 package dev.marregui.cdb.internal.exec;
 
+import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import dev.marregui.cdb.CommitInDoubtException;
+import dev.marregui.cdb.internal.exec.pool.Job;
 import dev.marregui.cdb.internal.exec.pool.QueryContext;
+import dev.marregui.cdb.internal.exec.pool.QueryPool;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.store.ForceTicket;
 import dev.marregui.cdb.internal.store.Store;
 import dev.marregui.cdb.internal.store.TableWriter;
+import dev.marregui.cdb.internal.store.partition.WriteFrames;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
@@ -16,9 +22,10 @@ import dev.marregui.cdb.internal.vector.QueryMemory;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
- * INSERT: appends every row of the sources through the table's writer and commits once, so the rows are deduplicated
- * and expired as an append is; a failure on any row rolls back the whole statement. Columns the INSERT leaves out read
- * as NULL. Within {@link #DURABLE} bound true, an INSERT returns once its rows are durable. With {@code REPLACE WHERE}
+ * INSERT: appends every row of the sources through the table's writer, a page at once where no value needs a
+ * conversion or a check, and commits once, the files written on the statement's pool, so the rows are deduplicated and
+ * expired as an append is; a failure on any row rolls back the whole statement. Columns the INSERT leaves out read as
+ * NULL. Within {@link #DURABLE} bound true, an INSERT returns once its rows are durable. With {@code REPLACE WHERE}
  * the rows of its ranges leave in that one commit ({@link ReplaceRunner}); the sources read the table with them.
  */
 public final class InsertRunner {
@@ -55,7 +62,7 @@ public final class InsertRunner {
             final boolean removed = replaced != null && ReplaceRunner.remove(replaced, store, writer, pending, ctx);
             for (final Plan source : insert.sources()) {
                 ctx.check();
-                try (Cursor cursor = Executor.open(source, store, nowMicros, ctx)) {
+                try (Cursor cursor = Executor.openWhole(source, store, nowMicros, ctx)) {
                     final List<Field> fields = cursor.fields();
                     Page page;
                     while ((page = cursor.next()) != null) {
@@ -64,14 +71,8 @@ public final class InsertRunner {
                         if (replaced != null) {
                             ReplaceRunner.check(replaced, writer.def(), page, timestamp);
                         }
-                        for (int r = 0; r < page.size; r++) {
-                            writer.newRow(timestamp < 0 ? Vector.NULL_LONG : page.columns[timestamp].getLong(r));
-                            for (int i = 0; i < columns.length; i++) {
-                                if (i != timestamp && !putUtf8(writer, columns[i], page.columns[i], r)) {
-                                    UpdateRunner.put(writer, columns[i], fields.get(i).type(), page.columns[i], r);
-                                }
-                            }
-                            writer.endRow();
+                        if (!writer.putPage(page, columns)) {
+                            putRows(writer, page, columns, timestamp, fields);
                         }
                         inserted += page.size;
                     }
@@ -85,7 +86,7 @@ public final class InsertRunner {
                 }
                 UpdateRunner.commitCheckpoint(writer);
             } else {
-                writer.commit();
+                writer.commit(frames(ctx.pool()));
             }
             count = inserted;
             ticket = writer.ticket();
@@ -95,6 +96,77 @@ public final class InsertRunner {
             awaitDurable(ticket, insert.table());
         }
         return count;
+    }
+
+    // a page the writer takes only row by row: a value is converted, checked or refused, and the refusal names it
+    private static void putRows(final TableWriter writer, final Page page, final int[] columns, final int timestamp,
+            final List<Field> fields) {
+        for (int r = 0; r < page.size; r++) {
+            writer.newRow(timestamp < 0 ? Vector.NULL_LONG : page.columns[timestamp].getLong(r));
+            for (int i = 0; i < columns.length; i++) {
+                if (i != timestamp && !putUtf8(writer, columns[i], page.columns[i], r)) {
+                    UpdateRunner.put(writer, columns[i], fields.get(i).type(), page.columns[i], r);
+                }
+            }
+            writer.endRow();
+        }
+    }
+
+    // the commit's files written by the statement's pool and this thread; a commit under way finishes or fails, so its
+    // parts have no cancel. An interrupt of this thread's wait is a failed disk operation, as it is when it closes the
+    // file under this thread's own write or force: during the forces the store then refuses the table's further commits
+    private static WriteFrames frames(final QueryPool pool) {
+        return (count, part) -> {
+            final AtomicReference<Throwable> failed = new AtomicReference<>();
+            try (Job<Boolean> job = pool.submit(count, frame -> {
+                try {
+                    part.write(frame);
+                } catch (final IOException e) {
+                    failed.accumulateAndGet(e, InsertRunner::first);
+                    throw new PartFailure(e);
+                } catch (final RuntimeException | Error e) {
+                    failed.accumulateAndGet(e, InsertRunner::first);
+                    throw e;
+                }
+                return Boolean.TRUE;
+            }, new QueryContext(null, pool))) {
+                for (int frame = 0; frame < count; frame++) {
+                    job.await(frame);
+                }
+            } catch (final PartFailure e) {
+                throw e.failure;
+            } catch (final RuntimeException e) {
+                // the job is closed: no part runs, and what one failed with that e hides is in failed
+                throw ended(e, failed.get());
+            }
+        };
+    }
+
+    // what ends a commit whose wait for its parts ended with e, part being the first failure of theirs: one of the disk
+    // or an Error goes before e, as the store refuses the table's further commits after it
+    private static IOException ended(final RuntimeException e, final Throwable part) {
+        if (part instanceof final IOException failure) {
+            failure.addSuppressed(e);
+            return failure;
+        }
+        if (part instanceof final Error failure) {
+            throw failure;
+        }
+        if (part == e || !Thread.currentThread().isInterrupted()) {
+            throw e;
+        }
+        final InterruptedIOException stopped = new InterruptedIOException(e.getMessage());
+        stopped.initCause(e);
+        if (part != null) {
+            stopped.addSuppressed(part);
+        }
+        return stopped;
+    }
+
+    // which of two failures of parts to keep: the one before, unless only the later one is the disk's or an Error
+    private static Throwable first(final Throwable before, final Throwable later) {
+        return before == null || before instanceof RuntimeException && !(later instanceof RuntimeException) ? later
+                : before;
     }
 
     // the commit is answered and visible; a wait that runs out or is interrupted leaves its rows written, not durable,
@@ -128,5 +200,18 @@ public final class InsertRunner {
             }
         }
         return -1;
+    }
+
+    /** Carries a part's {@link IOException} out of the pool, which passes unchecked failures only. */
+    private static final class PartFailure extends RuntimeException {
+
+        private static final long serialVersionUID = 1L;
+
+        private final IOException failure;
+
+        PartFailure(final IOException failure) {
+            super(failure);
+            this.failure = failure;
+        }
     }
 }

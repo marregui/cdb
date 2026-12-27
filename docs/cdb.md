@@ -595,7 +595,7 @@ Together that is some 3 MiB for each stream, and 50 MiB for all 16. These querie
 | `ORDER BY`, a window function, `LIMIT` with the last rows | the rows it needs for the answer |
 | `GROUP BY`, `SAMPLE BY`, `DISTINCT`, `LATEST ON`, `UNION`, `EXCEPT`, `INTERSECT` | its groups or distinct rows |
 | a join, an `IN` subquery | the rows of one side, or the subquery's values |
-| `read_parquet` | the row group it is reading, not all of them |
+| `read_parquet` | the row group it is reading and those read ahead, not all of them |
 | a single text, array or `BINARY` longer than 1 MiB | the whole value, in its page and in its batch; shorter ones end a page once it holds 960 KiB of them |
 
 When a client does not take a batch in time, cdb drops the connection and ends the query. A client that leaves is
@@ -1324,7 +1324,7 @@ silence.
 | Columns in one statement: those of every `SELECT` in it, with their group keys, sort expressions, aggregates and window functions, and those each join adds | 16,384 | the statement is refused |
 | Files one `read_parquet` or `read_csv` pattern matches | 10,000 | the statement is refused |
 | One CSV record, its quoted line breaks included | 1 MiB | the statement ends, naming the file and line |
-| Memory one Parquet row group needs: the pages of the columns the query reads | half the heap, and what is left of the query memory ([§9.1](#91-query-memory)) | the statement ends, naming the file; when the query memory is short, it is refused as any query is |
+| Memory the Parquet row groups a query reads at once need: the pages of the columns the query reads | half the heap, and what is left of the query memory ([§9.1](#91-query-memory)) | the statement ends, naming the file; when the query memory is short, it is refused as any query is |
 | A table or column name | 127 characters | the statement is refused |
 | `TIMESTAMP_NS` instant (UTC) | `1677-09-21T00:12:43.145224193Z` through `2262-04-11T23:47:16.854775807Z` | timestamp literals and exact conversions from `TIMESTAMP` refuse values outside the range |
 | Distinct texts of all `SYMBOL` columns | a quarter of the maximum heap, estimated | a row with a new text is refused ([§5.2](#52-column-types)) |
@@ -1372,7 +1372,7 @@ For those give Java a larger heap, or lower `--query-threads`. To make a query k
 select fewer columns, or add a `LIMIT` to an `ORDER BY`: cdb then keeps only the rows it will answer.
 
 The budget covers the rows an `INSERT` keeps until its commit, with `REPLACE WHERE` also the rows that stay in the
-partitions its range cuts, the row group a `read_parquet` is reading, and an answer that a PostgreSQL client fetches in
+partitions its range cuts, the row groups a `read_parquet` is reading or has read ahead, and an answer that a PostgreSQL client fetches in
 parts, until its last part is sent. It does not cover the rows an `UPDATE` or a `DELETE` rewrites. An embedded program gets the default budget, shared by every data root it opens.
 
 Why it works this way: [one memory budget for all queries](adr/0023-cdb-query-memory.md).

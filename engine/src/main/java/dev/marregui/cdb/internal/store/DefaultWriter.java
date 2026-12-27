@@ -36,12 +36,14 @@ import dev.marregui.cdb.internal.store.partition.SymbolBudget;
 import dev.marregui.cdb.internal.store.partition.SymbolKeys;
 import dev.marregui.cdb.internal.store.partition.SymbolTable;
 import dev.marregui.cdb.internal.store.partition.Version;
+import dev.marregui.cdb.internal.store.partition.WriteFrames;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionAction;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 import dev.marregui.cdb.internal.store.wal.RowBlock;
 import dev.marregui.cdb.internal.store.wal.Wal;
+import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
@@ -532,6 +534,109 @@ final class DefaultWriter implements TableWriter {
         inRow = false;
     }
 
+    @Override
+    public boolean putPage(final Page page, final int[] columns) {
+        checkOpen();
+        final int n = page.size;
+        if (inRow || replay || !takes(page, columns)) {
+            return false;
+        }
+        if (n == 0) {
+            return true;
+        }
+        final int row = pending.size;
+        if (row == 0) {
+            symbolsFull = store.symbolBudget.full();
+        }
+        if (symbolsFull || !makeRoom(row + (long) n)) {
+            return false;
+        }
+        final boolean[] given = new boolean[pending.types.length];
+        for (int i = 0; i < columns.length; i++) {
+            final int c = columns[i];
+            given[c] = true;
+            if (pending.types[c].isText() && !pending.takesTexts(c, page.columns[i], n)) {
+                return false;
+            }
+        }
+        for (int i = 0; i < columns.length; i++) {
+            pending.setColumn(columns[i], row, page.columns[i], n);
+        }
+        for (int c = 0; c < given.length; c++) {
+            if (!given[c]) {
+                fillNull(pending, c, row, row + n);
+            }
+        }
+        // last: a throw before this leaves the rows as they were
+        pending.size = row + n;
+        return true;
+    }
+
+    // whether page holds, in the columns columns, only values a put per value keeps as they are, its texts aside
+    private boolean takes(final Page page, final int[] columns) {
+        if (page.columns.length < columns.length) {
+            return false;
+        }
+        final boolean[] given = new boolean[pending.types.length];
+        for (int i = 0; i < columns.length; i++) {
+            final int c = columns[i];
+            if (c < 0 || c >= given.length || given[c] || !takes(page.columns[i].type, pending.types[c])) {
+                return false;
+            }
+            given[c] = true;
+        }
+        for (final ColumnDef column : def.columns()) {
+            if (column.generated() != null) {
+                return false;
+            }
+        }
+        final int ts = def.timestampIndex();
+        if (ts < 0) {
+            return true;
+        }
+        if (!given[ts]) {
+            return false;
+        }
+        int at = 0;
+        while (columns[at] != ts) {
+            at++;
+        }
+        final Vector timestamps = page.columns[at];
+        for (int r = 0; r < page.size; r++) {
+            final long timestamp = timestamps.getLong(r);
+            if (timestamp == Vector.NULL_LONG || detachedStarts.length > 0
+                    && Arrays.binarySearch(detachedStarts, partitionFloor(timestamp)) >= 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // a column takes its own type unchanged, a SYMBOL and a VARCHAR column each other's; JSON is checked per value
+    private static boolean takes(final CdbType given, final CdbType column) {
+        return switch (column) {
+            case SYMBOL, VARCHAR -> given == CdbType.SYMBOL || given == CdbType.VARCHAR;
+            case JSON -> false;
+            case LONG, DOUBLE, TIMESTAMP, TIMESTAMP_NS, BOOLEAN, UUID, DOUBLE_ARRAY, LONG_ARRAY, BINARY ->
+                    given == column;
+        };
+    }
+
+    // grows the block as newRow does, by doubling; false when newRow refuses the row that does not fit
+    private boolean makeRoom(final long rows) {
+        int grown = capacity;
+        while (grown < rows) {
+            if (grown >= Integer.MAX_VALUE / 2) {
+                return false;
+            }
+            grown *= 2;
+        }
+        if (grown > capacity) {
+            replacePending(grown);
+        }
+        return true;
+    }
+
     // refuses the row that ends, dropping it whole, when it brings a value its column's dictionary does not hold
     private void checkSymbols(final int row) {
         for (int c = 0; c < pending.types.length; c++) {
@@ -580,7 +685,7 @@ final class DefaultWriter implements TableWriter {
     @Override
     public void truncate() {
         checkOpen();
-        pending.size = 0;
+        pending.clear();
         inRow = false;
         truncated = true;
     }
@@ -631,14 +736,16 @@ final class DefaultWriter implements TableWriter {
         if (kept == pending.size) {
             return;
         }
+        final int[] left = new int[kept];
+        int w = 0;
+        for (int r = 0; r < pending.size; r++) {
+            if (!covered(partitionFloor(pending.getLong(ts, r)), fromMicros, toMicros)) {
+                left[w++] = r;
+            }
+        }
         final RowBlock rows = new RowBlock(def.name(), def.columns(), capacity);
         try {
-            int w = 0;
-            for (int r = 0; r < pending.size; r++) {
-                if (!covered(partitionFloor(pending.getLong(ts, r)), fromMicros, toMicros)) {
-                    rows.copyRow(pending, r, w++);
-                }
-            }
+            rows.copyRows(pending, left, kept);
         } catch (final RuntimeException | Error e) {
             rows.close();
             throw e;
@@ -967,7 +1074,7 @@ final class DefaultWriter implements TableWriter {
         final long[] nextDetachedStarts = partitionStarts(next.detached());
         final IOException failedForce;
         try {
-            failedForce = directCheckpoint(next, operation);
+            failedForce = directCheckpoint(next, operation, WriteFrames.SERIAL);
         } catch (final IOException e) {
             throw commitFailure("cannot commit partition membership", txn, e);
         } catch (final Error e) {
@@ -1119,6 +1226,11 @@ final class DefaultWriter implements TableWriter {
 
     @Override
     public void commit() {
+        commit(WriteFrames.SERIAL);
+    }
+
+    @Override
+    public void commit(final WriteFrames frames) {
         checkOpen();
         if (inRow) {
             throw new CdbException("refuse commit inside a row [table=" + def.name() + ']', -1);
@@ -1137,7 +1249,7 @@ final class DefaultWriter implements TableWriter {
         }
         if (replay) {
             // the applier publishes the commits a poisoned table answered before its poison: they are in the log
-            write(replayTxn, false);
+            write(replayTxn, false, WriteFrames.SERIAL);
             return;
         }
         if (state.poisoned() || state.suspended()) {
@@ -1172,7 +1284,7 @@ final class DefaultWriter implements TableWriter {
                 schemaCheck = -1;
             } else {
                 // a checkpoint that held made it durable; one whose folder force failed left it in doubt
-                ticket = directTicket(txn, write(txn, true));
+                ticket = directTicket(txn, write(txn, true, frames));
             }
         } finally {
             state.applyLock.unlock();
@@ -1285,7 +1397,7 @@ final class DefaultWriter implements TableWriter {
         final List<SymbolTable> replaced = state.replaceSymbols(next);
         final IOException failedForce;
         try {
-            failedForce = write(txn, true);
+            failedForce = write(txn, true, WriteFrames.SERIAL);
         } catch (final RuntimeException e) {
             if (!state.checkpointMoved(txn)) {
                 state.replaceSymbols(replaced);
@@ -1451,7 +1563,7 @@ final class DefaultWriter implements TableWriter {
             retract(txn, e);
             throw e;
         }
-        pending.size = 0;
+        pending.clear();
         ticket = answered;
         // a suspend that came between the writer's check and the queue already took the table off the budget
         store.applier().committed(state, onBudget ? bytes : 0L);
@@ -1508,7 +1620,7 @@ final class DefaultWriter implements TableWriter {
 
     // called with the apply lock held, or by the recovery: writes the pending rows as transaction txn and publishes it,
     // named by a checkpoint when direct; returns the folder force failure if that checkpoint left the commit in doubt
-    private IOException write(final long txn, final boolean direct) {
+    private IOException write(final long txn, final boolean direct, final WriteFrames frames) {
         final TableState.Snapshot current = committed();
         // versions in new folders, and versions of a committed folder its rows were appended to
         final List<Version> written = new ArrayList<>();
@@ -1526,13 +1638,13 @@ final class DefaultWriter implements TableWriter {
             }
             replace(txn, next, written);
             if (pending.size > 0) {
-                writePartitions(txn, next, written, appended);
+                writePartitions(txn, next, written, appended, frames);
             }
             expire(next, written, appended);
             state.wrote(written, true);
             state.wrote(appended, false);
             snapshot = new TableState.Snapshot(txn, def, next, current.detached());
-            failedForce = direct ? directCheckpoint(snapshot, "commit") : null;
+            failedForce = direct ? directCheckpoint(snapshot, "commit", frames) : null;
         } catch (final IOException | RuntimeException e) {
             final CdbException failure = commitFailure(txn, e);
             if (!direct || !state.checkpointMoved(txn)) {
@@ -1551,7 +1663,7 @@ final class DefaultWriter implements TableWriter {
             state.publish(snapshot);
             committedDef = def;
         }
-        pending.size = 0;
+        pending.clear();
         truncated = false;
         deleting = false;
         dropCount = 0;
@@ -1892,6 +2004,9 @@ final class DefaultWriter implements TableWriter {
         final long[] earliest = new long[partitions.size()];
         for (int r = 0; r < pending.size; r++) {
             final long t = ts < 0 ? Long.MIN_VALUE : pending.getLong(ts, r);
+            if (r > 0 && (ts < 0 || t == pending.getLong(ts, r - 1))) {
+                continue;
+            }
             final int at = partitionAt(partitions, ts < 0 ? Long.MIN_VALUE : partitionFloor(t));
             if (at >= 0 && (!hit[at] || t < earliest[at])) {
                 hit[at] = true;
@@ -2055,11 +2170,12 @@ final class DefaultWriter implements TableWriter {
      */
     private IOException directCheckpoint(
             final TableState.Snapshot snapshot,
-            final String operation
+            final String operation,
+            final WriteFrames frames
     ) throws IOException {
         final IOException failedForce;
         try {
-            failedForce = runCheckpoint(snapshot);
+            failedForce = runCheckpoint(snapshot, frames);
             if (failedForce != null) {
                 // Without a log record, this transaction is lost if the rename of _txn does not survive a cut.
                 state.poison(failedForce.toString(), failedForce);
@@ -2107,11 +2223,12 @@ final class DefaultWriter implements TableWriter {
                 + def.name() + ", txn=" + txn + ']', failure);
     }
 
-    private IOException runCheckpoint(final TableState.Snapshot snapshot) throws IOException {
+    private IOException runCheckpoint(final TableState.Snapshot snapshot, final WriteFrames frames)
+            throws IOException {
         // as in log: an interrupt would close a channel mid-force
         final boolean interrupted = Thread.interrupted();
         try {
-            return Checkpoint.run(store, state, snapshot);
+            return Checkpoint.run(store, state, snapshot, frames);
         } finally {
             if (interrupted) {
                 Thread.currentThread().interrupt();
@@ -2121,68 +2238,136 @@ final class DefaultWriter implements TableWriter {
 
     /**
      * Writes every partition the pending rows fall in, replacing it in {@code next}: appended in place when the rows
-     * come after its committed ones, else rewritten as version {@code txn}. A rewrite that fails deletes its folder
-     * before the failure leaves.
+     * come after its committed ones, else rewritten as version {@code txn}. Partitions without committed rows are
+     * written last, their columns shared out by {@code frames}. A write that fails deletes its folders before the
+     * failure leaves, once no part of it runs.
      */
     private void writePartitions(final long txn, final List<Version> next, final List<Version> written,
-            final List<Version> appended) throws IOException {
+            final List<Version> appended, final WriteFrames frames) throws IOException {
         final int n = pending.size;
         final int ts = def.timestampIndex();
-        final long[] floors = new long[n];
-        for (int r = 0; r < n; r++) {
-            floors[r] = ts < 0 ? Long.MIN_VALUE : partitionFloor(pending.getLong(ts, r));
-        }
+        final long[] floors = floors();
         final int[] byFloor = Dedup.stableOrder(floors, n);
         final int[] keys = keyColumns();
-        int from = 0;
-        while (from < n) {
-            final long floor = floors[byFloor[from]];
-            int to = from + 1;
-            while (to < n && floors[byFloor[to]] == floor) {
-                to++;
-            }
-            Version old = null;
-            for (final Version v : next) {
-                if (v.lowerBound() == floor) {
-                    old = v;
-                    break;
+        final List<NewPartition> fresh = new ArrayList<>();
+        final SymbolKeys[] interners = new SymbolKeys[pending.types.length];
+        final int[][] symbolKeys = new int[pending.types.length][];
+        int opened = 0;
+        try {
+            int from = 0;
+            while (from < n) {
+                final long floor = floors[byFloor[from]];
+                int to = from + 1;
+                while (to < n && floors[byFloor[to]] == floor) {
+                    to++;
                 }
-            }
-            final Version v;
-            // the rows of a commit to one partition are used where they are, in their written order
-            try (final RowBlock copied = to - from == n ? null : pendingRows(byFloor, from, to)) {
-                final RowBlock rows = copied == null ? pending : copied;
-                final int[] order = Dedup.order(rows, ts, keys);
-                if (old != null && store.appendInPlace
-                        && appendable(old, ts < 0 ? Long.MIN_VALUE : rows.getLong(ts, order[0]), ts, keys.length)) {
-                    append(old, rows, order);
-                    v = Version.appended(old, def, old.rowCount() + order.length, state.symbols(), state.mappings);
-                    appended.add(v);
-                } else {
-                    final Path dir = state.dir.resolve(TableFiles.folder(floor, def.partitionBy(), txn));
-                    try {
-                        final int merged = PartitionRewrite.write(dir, def, state.symbols(), old, rows, order, keys);
-                        v = Version.open(dir, def, merged, state.symbols(), state.mappings);
-                    } catch (final IOException | RuntimeException | Error e) {
-                        // the folder is not yet in written, whose folders drop deletes, and no later commit reuses
-                        // its name: left here, it would stay on the disk until the store reopens
-                        try {
-                            StoreFiles.deleteFolder(dir);
-                        } catch (final IOException | RuntimeException cleanup) {
-                            e.addSuppressed(cleanup);
-                        }
-                        throw e;
+                final int[] order = Dedup.order(pending, ts, keys, Arrays.copyOfRange(byFloor, from, to));
+                from = to;
+                Version old = null;
+                for (final Version v : next) {
+                    if (v.lowerBound() == floor) {
+                        old = v;
+                        break;
                     }
-                    written.add(v);
                 }
+                if (old != null) {
+                    final Version v = writeOver(txn, old, order, written, appended);
+                    next.remove(old);
+                    next.add(v);
+                    continue;
+                }
+                final Path dir = state.dir.resolve(TableFiles.folder(floor, def.partitionBy(), txn));
+                fresh.add(new NewPartition(dir, order));
+                PartitionRewrite.createFolder(dir);
+                intern(order, interners, symbolKeys);
             }
-            if (old != null) {
-                next.remove(old);
+            // from here the parts read the block and the keys, and nothing writes them
+            final int columns = pending.types.length;
+            frames.run(Math.multiplyExact(fresh.size(), columns), part -> {
+                final NewPartition partition = fresh.get(part / columns);
+                final int c = part % columns;
+                PartitionRewrite.writeColumn(partition.dir(), def, pending, partition.order(), c, symbolKeys[c]);
+            });
+            for (final NewPartition partition : fresh) {
+                final Version v = Version.open(partition.dir(), def, partition.order().length, state.symbols(),
+                        state.mappings);
+                written.add(v);
+                opened++;
+                next.add(v);
             }
-            next.add(v);
-            from = to;
+        } catch (final IOException | RuntimeException | Error e) {
+            // these folders are not in written, whose folders drop deletes
+            for (final NewPartition partition : fresh.subList(opened, fresh.size())) {
+                deleteFailed(partition.dir(), e);
+            }
+            throw e;
         }
         next.sort(Comparator.comparingLong(Version::lowerBound));
+    }
+
+    // the start of the partition each pending row falls in
+    private long[] floors() {
+        final int ts = def.timestampIndex();
+        final long[] floors = new long[pending.size];
+        if (ts < 0) {
+            Arrays.fill(floors, Long.MIN_VALUE);
+            return floors;
+        }
+        for (int r = 0; r < floors.length; r++) {
+            final long t = pending.getLong(ts, r);
+            // rows of one timestamp mostly come together
+            floors[r] = r > 0 && t == pending.getLong(ts, r - 1) ? floors[r - 1] : partitionFloor(t);
+        }
+        return floors;
+    }
+
+    /** A partition without committed rows: its new folder, and its rows of the pending ones in their order. */
+    private record NewPartition(Path dir, int[] order) {
+    }
+
+    // the pending rows order written with old's committed ones: appended in place, or as a new version
+    private Version writeOver(final long txn, final Version old, final int[] order, final List<Version> written,
+            final List<Version> appended) throws IOException {
+        final int ts = def.timestampIndex();
+        final int[] keys = keyColumns();
+        final Version v;
+        if (store.appendInPlace
+                && appendable(old, ts < 0 ? Long.MIN_VALUE : pending.getLong(ts, order[0]), ts, keys.length)) {
+            append(old, pending, order);
+            v = Version.appended(old, def, old.rowCount() + order.length, state.symbols(), state.mappings);
+            appended.add(v);
+            return v;
+        }
+        final Path dir = state.dir.resolve(TableFiles.folder(old.lowerBound(), def.partitionBy(), txn));
+        try {
+            final int merged = PartitionRewrite.write(dir, def, state.symbols(), old, pending, order, keys);
+            v = Version.open(dir, def, merged, state.symbols(), state.mappings);
+        } catch (final IOException | RuntimeException | Error e) {
+            // the folder is not yet in written, whose folders drop deletes, and no later commit reuses its name: left
+            // here, it would stay on the disk until the store reopens
+            deleteFailed(dir, e);
+            throw e;
+        }
+        written.add(v);
+        return v;
+    }
+
+    // the dictionary keys of the pending rows order, in symbolKeys by column and row: new values join the dictionaries
+    // here, on the one thread that may add them
+    private void intern(final int[] order, final SymbolKeys[] interners, final int[][] symbolKeys) {
+        for (int c = 0; c < interners.length; c++) {
+            if (pending.types[c] != CdbType.SYMBOL) {
+                continue;
+            }
+            if (interners[c] == null) {
+                interners[c] = new SymbolKeys(state.symbols().get(c), pending, c);
+                symbolKeys[c] = new int[pending.size];
+            }
+            final int[] keys = symbolKeys[c];
+            for (final int r : order) {
+                keys[r] = interners[c].key(r);
+            }
+        }
     }
 
     /**
@@ -2214,26 +2399,6 @@ final class DefaultWriter implements TableWriter {
         }
         next.clear();
         next.addAll(kept);
-    }
-
-    /** The pending rows {@code byFloor[from..to)}, in that order. */
-    private RowBlock pendingRows(final int[] byFloor, final int from, final int to) {
-        final int k = to - from;
-        final RowBlock rows = new RowBlock(def.name(), def.columns(), k);
-        try {
-            int run = 0;
-            for (int i = 1; i <= k; i++) {
-                if (i == k || byFloor[from + i] != byFloor[from + i - 1] + 1) {
-                    rows.copyRows(pending, byFloor[from + run], run, i - run);
-                    run = i;
-                }
-            }
-        } catch (final RuntimeException | Error e) {
-            rows.close();
-            throw e;
-        }
-        rows.size = k;
-        return rows;
     }
 
     /**
@@ -2384,7 +2549,7 @@ final class DefaultWriter implements TableWriter {
         freeReplacements();
         sources = null;
         schemaCheck = -1;
-        pending.size = 0;
+        pending.clear();
         inRow = false;
         truncated = false;
         deleting = false;
@@ -2456,6 +2621,7 @@ final class DefaultWriter implements TableWriter {
     private void replacePending(final int rows) {
         final RowBlock old = pending;
         pending = resize(old, def.columns(), capacity, rows);
+        pending.takeStored(old);
         capacity = rows;
         old.close();
     }

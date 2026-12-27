@@ -6,6 +6,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.apache.parquet.column.ParquetProperties.WriterVersion;
+import org.apache.parquet.hadoop.metadata.CompressionCodecName;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,6 +27,7 @@ import dev.marregui.cdb.internal.store.Store;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -61,6 +64,27 @@ class FilePageBytesTest {
     @AfterEach
     void close() {
         store.close();
+    }
+
+    /// The pages a row group's reader unpacks count in the query's memory while it reads them.
+    @Test
+    void unpackedPagesCountInTheQuerysMemory() throws IOException {
+        final String text = "a".repeat(2_000_000);
+        FileFixture.parquet(dir.resolve("files/packed.parquet"), "message t { required binary s (STRING); }",
+                CompressionCodecName.ZSTD, WriterVersion.PARQUET_1_0, FileFixture.DEFAULT_ROW_GROUP_BYTES, 2,
+                (group, i) -> group.append("s", i + text));
+        final QueryMemory.Budget budget = new QueryMemory.Budget(64L << 20);
+        try (QueryPool pool = QueryPool.of(0)) {
+            final Plan plan = Planner.planned(Parser.parse("SELECT s FROM read_parquet('packed.parquet')"),
+                    store.plannedDefs(), NOW_MICROS).plan();
+            QueryMemory.scoped(budget, () -> {
+                try (Cursor rows = Executor.open(plan, store, NOW_MICROS, new QueryContext(null, pool))) {
+                    assertThat(rows.next()).isNotNull();
+                    assertThat(budget.usedBytes()).isGreaterThan(1_900_000L);
+                }
+                return null;
+            });
+        }
     }
 
     /// Every row comes once and in order, read whole and through a filter, which packs the reader's pages again.

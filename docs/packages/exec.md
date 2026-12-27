@@ -263,7 +263,15 @@ repeat the input row; long texts are shared, not copied, per element.
 page and once more just before the commit. The source reads the table as it was before the insert, so
 `INSERT INTO t SELECT … FROM t` ends.
 
-A text goes from the page to the writer as bytes, through `TableWriter.putUtf8`. When that answers false,
+`TableWriter.putPage` takes a page whole, column by column, when every value can be kept as it is. It answers false when
+one needs a conversion or a check, or may be refused; the page then goes row by row, so a refusal names its row. A text
+that arrives as a number of a file's dictionary is stored once for all the rows that have it. A direct commit writes and
+forces its files on the query's pool, through `WriteFrames`. An interrupt of that wait counts as a failed disk operation.
+
+`Executor.openWhole` opens the source for this. It leaves out the casts between `SYMBOL` and `VARCHAR` that the planner
+adds for the table's columns, as both hold the same texts.
+
+In the row by row way a text goes to the writer as bytes, through `TableWriter.putUtf8`. When that answers false,
 `UpdateRunner.put` passes a `String`: for a JSON or UUID column, and for bytes that may be half of a surrogate pair,
 which the writer refuses.
 

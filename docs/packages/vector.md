@@ -151,8 +151,8 @@ would wait for ever. Only one waits, and the others end and give theirs back.
 Three cases bend the rules:
 
 - **Reading ahead** never refuses. `addAhead` answers false when the budget is full or the query's pages read ahead
-  would pass a quarter of it, or 2 MiB for a query that streams its rows if that is less. The reader stops, and the
-  page is read later.
+  would pass a quarter of it, or 2 MiB for a query that streams its rows if that is less. The pages all queries read
+  ahead share that quarter too. The reader stops, and the page is read later.
 - **Sending** gives up the place in line. From the first row handed to a receiver, `startSending` stops the query from
   being the oldest for others, because a slow receiver could keep them out for as long as it likes. When it needs memory
   itself, it stands in line again.
