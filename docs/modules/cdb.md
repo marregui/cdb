@@ -368,7 +368,7 @@ A writer takes locks in one fixed order, so two writers cannot deadlock:
 | `cdb-pg-deadline-<port>` | platform | One scheduler for PostgreSQL startup and statement deadlines, and for closing a client that takes nothing of what is sent to it or does not finish a large message. |
 | `cdb-serve-shutdown` | platform | The shutdown hook of `CdbServe`: holds the exit until the store has closed. |
 
-In cdb's own code, only `CdbServe`, `CdbServer`, `PgServer`, `QueryDeadlines`, `Applier`, `Checkpointer`, `QueryPool`,
+In cdb's own code, only `CdbServe`, `Admission`, `PgServer`, `QueryDeadlines`, `Applier`, `Checkpointer`, `QueryPool`,
 `LogForcer` and `StorageBudget` create threads. A test checks cdb's own bytecode
 ([ADR 0004](../adr/0004-cdb-threads.md)). Every 10 s the applier releases the mapped files of each version no read used
 for 60 s, so a version's files are released 60 to 70 s after its last read
