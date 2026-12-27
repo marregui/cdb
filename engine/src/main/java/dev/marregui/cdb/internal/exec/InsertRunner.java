@@ -51,7 +51,7 @@ public final class InsertRunner {
     static long run(final Plan.Insert insert, final Store store, final long nowMicros, final QueryContext ctx) {
         final long count;
         final ForceTicket ticket;
-        try (TableWriter writer = store.writer(insert.table(), UpdateRunner.WAIT_MILLIS)) {
+        try (final TableWriter writer = store.writer(insert.table(), UpdateRunner.WAIT_MILLIS)) {
             final int[] columns = insert.columns();
             final int timestamp = timestampField(columns, writer.def().timestampIndex());
             long inserted = 0;
@@ -62,7 +62,7 @@ public final class InsertRunner {
             final boolean removed = replaced != null && ReplaceRunner.remove(replaced, store, writer, pending, ctx);
             for (final Plan source : insert.sources()) {
                 ctx.check();
-                try (Cursor cursor = Executor.openWhole(source, store, nowMicros, ctx)) {
+                try (final Cursor cursor = Executor.openWhole(source, store, nowMicros, ctx)) {
                     final List<Field> fields = cursor.fields();
                     Page page;
                     while ((page = cursor.next()) != null) {
@@ -118,7 +118,7 @@ public final class InsertRunner {
     private static WriteFrames frames(final QueryPool pool) {
         return (count, part) -> {
             final AtomicReference<Throwable> failed = new AtomicReference<>();
-            try (Job<Boolean> job = pool.submit(count, frame -> {
+            try (final Job<Boolean> job = pool.submit(count, frame -> {
                 try {
                     part.write(frame);
                 } catch (final IOException e) {

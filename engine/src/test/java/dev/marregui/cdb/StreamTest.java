@@ -150,7 +150,7 @@ class StreamTest {
     /// hand them over twice. Before the first batch the refusal passes, and the statement is planned again.
     @Test
     void aStalePlanIsNotRunAgainOnceRowsAreOut() {
-        try (Store store = Store.open(root.resolve("changing"))) {
+        try (final Store store = Store.open(root.resolve("changing"))) {
             Executor.execute(change("CREATE TABLE t (ts TIMESTAMP, a LONG, b LONG) TIMESTAMP(ts)"), store, 0L);
             final Store.PlannedDefs defs = store.plannedDefs();
             assertThat(defs.apply("t")).isNotNull();

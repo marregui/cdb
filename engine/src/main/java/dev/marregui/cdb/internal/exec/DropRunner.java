@@ -15,7 +15,7 @@ final class DropRunner {
 
     /** The number of rows removed. */
     static long truncate(final Plan.Truncate truncate, final Store store) {
-        try (TableWriter writer = store.writer(truncate.table(), UpdateRunner.WAIT_MILLIS)) {
+        try (final TableWriter writer = store.writer(truncate.table(), UpdateRunner.WAIT_MILLIS)) {
             final long rows = rowCount(store, truncate.table());
             writer.truncate();
             UpdateRunner.commitCheckpoint(writer);
@@ -34,7 +34,7 @@ final class DropRunner {
             throw new CdbException("cannot drop partitions with unpaired range bounds [table=" + drop.table()
                     + ", from=" + from.length + ", to=" + to.length + ']', -1);
         }
-        try (TableWriter writer = store.writer(drop.table(), UpdateRunner.WAIT_MILLIS)) {
+        try (final TableWriter writer = store.writer(drop.table(), UpdateRunner.WAIT_MILLIS)) {
             if (drop.action() != PartitionAction.DROP) {
                 return writer.changePartitionMembership(drop.action(), from);
             }
@@ -57,13 +57,13 @@ final class DropRunner {
 
     // read fresh, as a lagged reader misses the commits the held writer answered and the applier has not published
     private static long rowCount(final Store store, final String table) {
-        try (TableReader reader = store.freshReader(table)) {
+        try (final TableReader reader = store.freshReader(table)) {
             return reader.rowCount();
         }
     }
 
     private static long partitionCount(final Store store, final String table) {
-        try (TableReader reader = store.freshReader(table)) {
+        try (final TableReader reader = store.freshReader(table)) {
             return reader.partitions().size();
         }
     }

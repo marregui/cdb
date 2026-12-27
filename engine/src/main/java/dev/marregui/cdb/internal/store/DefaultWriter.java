@@ -952,7 +952,7 @@ final class DefaultWriter implements TableWriter {
             final Path file = dir.resolve(TableFiles.PARQUET_FILE);
             StoreFiles.copyNew(source.file(), file);
             StoreFiles.force(file);
-            try (ParquetFormat.Rows rows = ParquetFormats.installed().open(file, def, source.lowerBoundMicros(),
+            try (final ParquetFormat.Rows rows = ParquetFormats.installed().open(file, def, source.lowerBoundMicros(),
                     source.rows(), source.minTimestamp(), source.maxTimestamp(), origin)) {
                 if (rows.columnCount() != source.columns()) {
                     throw new CdbException("refuse Parquet partition whose columns differ from its record [table="
@@ -1181,7 +1181,7 @@ final class DefaultWriter implements TableWriter {
     // p, a Parquet version, written back as column files in a new folder, which joins written once it exists
     private Version toNative(final Version p, final long txn, final List<Path> written) throws IOException {
         final Path dir = newFolder(p.lowerBound(), txn, written);
-        try (ParquetFormat.Rows rows = ParquetFormats.installed().open(p.parquetFile, def, p.lowerBound(),
+        try (final ParquetFormat.Rows rows = ParquetFormats.installed().open(p.parquetFile, def, p.lowerBound(),
                 p.rowCount(), p.minTimestamp(), p.maxTimestamp(), ParquetPartition.Origin.CDB)) {
             if (rows.columnCount() != p.fileColumns) {
                 throw new CdbException("refuse Parquet partition whose columns differ from its record [table="

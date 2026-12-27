@@ -119,7 +119,7 @@ class ScanCursorTest {
                 List.of(new Plan.ScanTerm(0, Compare.NE, n / 2, Double.NaN, null)));
         for (final List<Plan.ScanTerm> terms : filters) {
             for (final boolean newest : new boolean[] {false, true}) {
-                try (ScanCursor cursor = new ScanCursor(new Plan.Scan("t", new int[] {1, 2}, Long.MIN_VALUE,
+                try (final ScanCursor cursor = new ScanCursor(new Plan.Scan("t", new int[] {1, 2}, Long.MIN_VALUE,
                         Long.MAX_VALUE, terms, newest, List.of(field("x", CdbType.LONG), field("s", CdbType.VARCHAR))),
                         new RowsFakes.FakeReader(def,
                                 List.of(new RowsFakes.FakePartition(0, n - 1, n, new Object[] {xs, xs, texts}))))) {

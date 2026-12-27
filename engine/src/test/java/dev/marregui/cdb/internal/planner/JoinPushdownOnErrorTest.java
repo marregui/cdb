@@ -41,7 +41,7 @@ class JoinPushdownOnErrorTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("failingOn")
     void onStillFailsWhenWhereTermIsPushed(final String sql, final String message) {
-        try (Store store = JoinPushdownErrorTest.store(root)) {
+        try (final Store store = JoinPushdownErrorTest.store(root)) {
             assertThatThrownBy(() -> JoinPushdownErrorTest.count(store, sql))
                     .isInstanceOf(CdbException.class).hasMessageContaining(message);
         }

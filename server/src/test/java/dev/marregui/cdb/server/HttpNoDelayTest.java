@@ -42,7 +42,7 @@ class HttpNoDelayTest {
 
     /// The child: starts a server and prints what the JDK's HTTP server read of the setting.
     public static void main(final String[] args) throws ReflectiveOperationException {
-        try (CdbServer _ = CdbServer.start(new CdbServer.Backend() {
+        try (final CdbServer _ = CdbServer.start(new CdbServer.Backend() {
 
             @Override
             public Rows run(final String sql, final int maxRows, final Long maxLagMillis) {

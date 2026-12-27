@@ -35,7 +35,7 @@ class SymbolFilterTest {
         final long[] sums = new long[values.length];
         try (final Cdb cdb = Cdb.open(root)) {
             cdb.run("create table t (ts timestamp, s symbol, n long) timestamp(ts) partition by day");
-            try (CdbAppender appender = cdb.appender()) {
+            try (final CdbAppender appender = cdb.appender()) {
                 for (int i = 0; i < ROWS; i++) {
                     final int value;
                     if (random.nextInt(1_000) == 0) {

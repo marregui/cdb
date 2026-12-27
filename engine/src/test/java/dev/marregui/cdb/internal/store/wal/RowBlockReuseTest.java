@@ -40,7 +40,7 @@ class RowBlockReuseTest {
         final long liveBefore = RowBlock.liveBytes();
         int unzeroed = 0;
         for (int i = 0; i < BLOCKS; i++) {
-            try (RowBlock block = new RowBlock("t", COLUMNS, ROWS)) {
+            try (final RowBlock block = new RowBlock("t", COLUMNS, ROWS)) {
                 boolean stale = false;
                 for (int r = 0; r < ROWS; r++) {
                     stale |= block.getLong(N, r) != 0L;
@@ -79,7 +79,7 @@ class RowBlockReuseTest {
     @Test
     void aGrownTextSegmentLeavesTheBlocksBytes() {
         final long liveBefore = RowBlock.liveBytes();
-        try (RowBlock block = new RowBlock("t", COLUMNS, 4)) {
+        try (final RowBlock block = new RowBlock("t", COLUMNS, 4)) {
             final long before = block.bytes();
             block.setText(V, 0, "x".repeat(100));
             assertThat(block.bytes()).isEqualTo(before - 4L * Long.BYTES + 100L);

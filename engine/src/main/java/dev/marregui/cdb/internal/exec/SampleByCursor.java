@@ -231,7 +231,7 @@ final class SampleByCursor implements Cursor {
     private AggTable partial(final int frame) {
         final Accumulation partial = new Accumulation(new AggTable(tableTypes, spec.aggs(), nowMicros),
                 source.risesByRow(timestampColumn));
-        try (Cursor rows = source.open(frame)) {
+        try (final Cursor rows = source.open(frame)) {
             Page page;
             while ((page = rows.borrow()) != null) {
                 source.context().check();

@@ -428,9 +428,9 @@ class WalTest {
     void aFailedWriteIsUndoneAndAFailedForceIsNot(@TempDir final Path dir) throws IOException {
         final Path file = dir.resolve(Wal.FILE);
         final Wal wal = Wal.open(dir);
-        try (RowBlock first = sample(DEF, 2);
-             RowBlock second = sample(DEF, 2);
-             RowBlock third = sample(DEF, 2)) {
+        try (final RowBlock first = sample(DEF, 2);
+             final RowBlock second = sample(DEF, 2);
+             final RowBlock third = sample(DEF, 2)) {
             wal.append(1L, false, null, first);
             final long before = wal.bytes();
             final IOException writeFailure = new IOException("injected write failure");
@@ -481,8 +481,8 @@ class WalTest {
     void aFailedWriteAfterAFailedResetIsCutToTheFileEnd(@TempDir final Path dir) throws IOException {
         final Path file = dir.resolve(Wal.FILE);
         final Wal wal = Wal.open(dir);
-        try (RowBlock first = sample(DEF, 2);
-             RowBlock second = sample(DEF, 2)) {
+        try (final RowBlock first = sample(DEF, 2);
+             final RowBlock second = sample(DEF, 2)) {
             wal.append(1L, false, null, first);
             final AtomicBoolean forceArmed = new AtomicBoolean(true);
             final AtomicBoolean writeArmed = new AtomicBoolean(true);

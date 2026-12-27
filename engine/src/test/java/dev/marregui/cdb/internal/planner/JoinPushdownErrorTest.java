@@ -30,7 +30,7 @@ class JoinPushdownErrorTest {
     /// A right row with bad text and no match on the left: the join drops it, so the query answers no row.
     @Test
     void rightTermDoesNotFailOnAnUnmatchedRightRow() {
-        try (Store store = store(root)) {
+        try (final Store store = store(root)) {
             assertThat(count(store, "SELECT * FROM e1 JOIN e2 ON ek = fk WHERE fv > fts")).isZero();
             assertThat(count(store, "SELECT * FROM e1 JOIN e2 ON ek = fk WHERE substring(fv, 1, fx) = 'g'")).isZero();
         }
@@ -39,7 +39,7 @@ class JoinPushdownErrorTest {
     /// A left row with bad text and no match on the right: the inner join drops it, so the query answers no row.
     @Test
     void leftTermDoesNotFailOnAnUnmatchedLeftRow() {
-        try (Store store = store(root)) {
+        try (final Store store = store(root)) {
             assertThat(count(store, "SELECT * FROM e2 JOIN e1 ON fk = ek WHERE fv > fts")).isZero();
         }
     }
@@ -47,7 +47,7 @@ class JoinPushdownErrorTest {
     /// The bad row is a joined row, and the term that reads both sides runs on it: the query fails.
     @Test
     void crossSideTermStillFailsOnAJoinedRow() {
-        try (Store store = store(root)) {
+        try (final Store store = store(root)) {
             assertThatThrownBy(() -> count(store, "SELECT * FROM e2 CROSS JOIN e1 WHERE fx > 0 AND fv > ets"))
                     .isInstanceOf(CdbException.class);
         }
@@ -66,7 +66,7 @@ class JoinPushdownErrorTest {
 
     static int count(final Store store, final String sql) {
         int rows = 0;
-        try (Cursor cursor = Executor.open(Planner.plan(Parser.parse(sql), store::def, NOW), store, NOW)) {
+        try (final Cursor cursor = Executor.open(Planner.plan(Parser.parse(sql), store::def, NOW), store, NOW)) {
             Page page;
             while ((page = cursor.next()) != null) {
                 rows += page.size;

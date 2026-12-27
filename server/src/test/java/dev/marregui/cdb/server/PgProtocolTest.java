@@ -87,8 +87,8 @@ class PgProtocolTest {
     /// on the same connection runs.
     @Test
     void answersAnUnterminatedQueryAndStaysReady() throws IOException {
-        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
-             Client client = new Client(server.port())) {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
             client.startup();
             client.send('Q', "select 1".getBytes(StandardCharsets.UTF_8));
             assertThat(client.untilReady()).containsExactly('E', 'Z');
@@ -560,8 +560,8 @@ class PgProtocolTest {
     /// instead of waiting for a Sync that a simple-mode client never sends.
     @Test
     void answersAnUnknownMessageAndStaysReady() throws IOException {
-        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
-             Client client = new Client(server.port())) {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
             client.startup();
             client.send('F', new byte[] {0, 0, 0, 1});
             assertThat(client.untilReady()).containsExactly('E', 'Z');
@@ -574,8 +574,8 @@ class PgProtocolTest {
     /// Sync, and the connection usable after it.
     @Test
     void refusesAPlaceholderOverTheLimit() throws IOException {
-        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
-             Client client = new Client(server.port())) {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
             client.startup();
             client.send('P', body(out -> {
                 cstring(out, "");
@@ -598,8 +598,8 @@ class PgProtocolTest {
         cdb.run("CREATE TABLE raw (ts TIMESTAMP, b BINARY, s VARCHAR) TIMESTAMP(ts) PARTITION BY DAY");
         final List<byte[]> values = List.of(new byte[] {65, 66}, new byte[0], new byte[] {(byte) 0xde, 0, -1},
                 "\\xde00ad".getBytes(StandardCharsets.UTF_8));
-        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
-             Client client = new Client(server.port())) {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
             client.startup();
             client.parse("INSERT INTO raw (ts, b) VALUES (now(), " + parameter + ')', 0);
             for (final byte[] value : values) {
@@ -621,8 +621,8 @@ class PgProtocolTest {
     @Test
     void anUntypedBinaryParameterFollowsItsColumn() throws IOException {
         final byte[] value = "\\x41".getBytes(StandardCharsets.UTF_8);
-        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
-             Client client = new Client(server.port())) {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
             client.startup();
             client.parse("INSERT INTO raw (ts, b) VALUES (now(), $1)", 0);
             client.bindBinary(value);
@@ -654,8 +654,8 @@ class PgProtocolTest {
         final List<byte[]> values = List.of(new byte[] {(byte) 0xde, -83, -1}, new byte[] {65, 66}, new byte[0],
                 new byte[] {0}, "it's $1".getBytes(StandardCharsets.UTF_8),
                 "\\x4142".getBytes(StandardCharsets.UTF_8), ts);
-        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
-             Client client = new Client(server.port())) {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
             client.startup();
             for (final byte[] value : values) {
                 client.query("DELETE FROM raw");
@@ -690,8 +690,8 @@ class PgProtocolTest {
         cdb.run("CREATE TABLE raw (ts TIMESTAMP, b BINARY) TIMESTAMP(ts) PARTITION BY DAY");
         cdb.run("INSERT INTO raw VALUES ('2026-01-01T00:00:00Z', NULL), "
                 + "('2026-01-01T00:00:01Z', decode('', 'hex'))");
-        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
-             Client client = new Client(server.port())) {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
             client.startup();
             for (final String value : List.of("AB", "\\x4142")) {
                 client.parse("SELECT encode(" + expression + ", 'hex') FROM raw ORDER BY ts LIMIT 1", 0);
@@ -713,8 +713,8 @@ class PgProtocolTest {
         cdb.run("CREATE TABLE raw (ts TIMESTAMP, b BINARY) TIMESTAMP(ts) PARTITION BY DAY");
         final byte[] spelled = "\\xff".getBytes(StandardCharsets.UTF_8);
         final byte[] one = {-1};
-        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
-             Client client = new Client(server.port())) {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
             client.startup();
             client.parse("INSERT INTO raw VALUES (0, $1), (1, '\\xff'), (2, $2), (3, '\\xff'::BYTEA), (4, $1),"
                     + " (5, $3)", 0);
@@ -745,8 +745,8 @@ class PgProtocolTest {
             "concat($1, '')", "CASE WHEN true THEN $1 ELSE '' END"})
     void aTextMadeOfAParameterIsNoLongerItsBytes(final String made) throws IOException {
         cdb.run("CREATE TABLE raw (ts TIMESTAMP, b BINARY) TIMESTAMP(ts) PARTITION BY DAY");
-        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
-             Client client = new Client(server.port())) {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
             client.startup();
             client.parse("INSERT INTO raw VALUES (now(), " + made + "::BYTEA)", 0);
             client.bindBinary("\\x4142".getBytes(StandardCharsets.UTF_8));
@@ -764,8 +764,8 @@ class PgProtocolTest {
         cdb.run("CREATE TABLE raw (ts TIMESTAMP, j JSON) TIMESTAMP(ts) PARTITION BY DAY");
         cdb.run("INSERT INTO raw VALUES (0, '[\"keep\"]'), (1, '[\"other\"]')");
         final byte[] noText = {'c', 'a', 'f', (byte) 0xe9};
-        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
-             Client client = new Client(server.port())) {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
             client.startup();
             for (final String sql : List.of("DELETE FROM raw WHERE json_all(j, x => x != $1)",
                     "CREATE TABLE g (ts TIMESTAMP, j JSON, k VARCHAR GENERATED ALWAYS AS (j ->> $1) STORED)"
@@ -807,8 +807,8 @@ class PgProtocolTest {
     void aParameterAndAConstantThatSaysTheSameStayApart(final String sql) throws IOException {
         cdb.run("CREATE TABLE raw (ts TIMESTAMP, b BINARY) TIMESTAMP(ts) PARTITION BY DAY");
         cdb.run("INSERT INTO raw VALUES (0, NULL)");
-        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
-             Client client = new Client(server.port())) {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
             client.startup();
             client.parse(sql, 0);
             client.bindBinary("\\x4142".getBytes(StandardCharsets.UTF_8));
@@ -824,8 +824,8 @@ class PgProtocolTest {
     void aParametersValueDoesNotRunIntoTheExpression() throws IOException {
         cdb.run("CREATE TABLE raw (ts TIMESTAMP, s VARCHAR, n LONG) TIMESTAMP(ts) PARTITION BY DAY");
         cdb.run("INSERT INTO raw VALUES (0, 'x', 1), (1, 'x', 2)");
-        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
-             Client client = new Client(server.port())) {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
             client.startup();
             client.parse("SELECT max(concat($1)) || '|' || max(concat($2, s)) FROM raw", 0);
             client.bindBinary("a, s".getBytes(StandardCharsets.UTF_8), "a".getBytes(StandardCharsets.UTF_8));
@@ -857,8 +857,8 @@ class PgProtocolTest {
     void aParameterIsTheConstantThatSaysTheSame(final String sql) throws IOException {
         cdb.run("CREATE TABLE raw (ts TIMESTAMP, s VARCHAR) TIMESTAMP(ts) PARTITION BY DAY");
         cdb.run("INSERT INTO raw VALUES (0, 'a'), (1, 'a')");
-        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
-             Client client = new Client(server.port())) {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
             client.startup();
             for (final String value : List.of("x", "\\xyz", "\\x414")) {
                 client.rows.clear();
@@ -882,8 +882,8 @@ class PgProtocolTest {
         cdb.run("CREATE TABLE raw (ts TIMESTAMP, b BINARY, s VARCHAR) TIMESTAMP(ts) PARTITION BY DAY");
         cdb.run("INSERT INTO raw VALUES (0, NULL, '\\x636166e9'), (1, NULL, 'AB'), (2, decode('4142', 'hex'), 'q')");
         final String sql = "DELETE FROM raw WHERE CASE $1 WHEN b THEN false WHEN s THEN true ELSE false END";
-        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
-             Client client = new Client(server.port())) {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
             client.startup();
             client.parse(sql, 0);
             client.bindBinary(new byte[] {'c', 'a', 'f', (byte) 0xe9});
@@ -910,8 +910,8 @@ class PgProtocolTest {
     void aParameterUsedTwiceIsOneExpression() throws IOException {
         cdb.run("CREATE TABLE raw (ts TIMESTAMP, b BINARY) TIMESTAMP(ts) PARTITION BY DAY");
         cdb.run("INSERT INTO raw VALUES (0, NULL), (1, NULL)");
-        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
-             Client client = new Client(server.port())) {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
             client.startup();
             for (final byte[] value : List.of("AB".getBytes(StandardCharsets.UTF_8), new byte[] {-1, 1})) {
                 client.parse("SELECT encode(coalesce(b, $1), 'hex') || '=' || count()::VARCHAR FROM raw"
@@ -931,8 +931,8 @@ class PgProtocolTest {
     @ParameterizedTest
     @ValueSource(strings = {"'{\"a\":1}'::JSON::VARCHAR", "'{\"a\":1}'::VARCHAR::SYMBOL"})
     void aTextCastTwiceIsNoArray(final String value) throws IOException {
-        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
-             Client client = new Client(server.port())) {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
             client.startup();
             client.query("SELECT " + value);
             assertThat(client.untilReady()).as(() -> client.error.toString()).containsExactly('T', 'D', 'C', 'Z');
@@ -943,8 +943,8 @@ class PgProtocolTest {
     /// A zero byte in a parameter, whose text names the column, does not cut the name: the type after it is right.
     @Test
     void aZeroByteDoesNotCutAColumnsName() throws IOException {
-        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
-             Client client = new Client(server.port())) {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
             client.startup();
             client.parse("SELECT $1::BYTEA", 0);
             client.bindBinary(new byte[] {8, 0, 1});
@@ -965,8 +965,8 @@ class PgProtocolTest {
     @Test
     void anotherFailureDoesNotBlameTheParameter() throws IOException {
         cdb.run("CREATE TABLE raw (ts TIMESTAMP, b BINARY) TIMESTAMP(ts) PARTITION BY DAY");
-        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
-             Client client = new Client(server.port())) {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
             client.startup();
             client.parse("INSERT INTO raw (ts, b, nosuch) VALUES (0, $1, 1)", 0);
             client.bindBinary(new byte[] {-1});
@@ -983,8 +983,8 @@ class PgProtocolTest {
             "concat($1, 'x')", "(CASE WHEN true THEN $1 END)::VARCHAR", "lower($1)", "$1::VARCHAR::VARCHAR"})
     void bytesThatAreNoTextAreRefusedAsOne(final String value) throws IOException {
         cdb.run("CREATE TABLE raw (ts TIMESTAMP, s VARCHAR) TIMESTAMP(ts) PARTITION BY DAY");
-        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
-             Client client = new Client(server.port())) {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
             client.startup();
             client.parse("INSERT INTO raw VALUES (now(), " + value + ')', 0);
             client.bindBinary(new byte[] {'c', 'a', 'f', (byte) 0xe9});
@@ -1009,8 +1009,8 @@ class PgProtocolTest {
             values[i] = (start + i).getBytes(StandardCharsets.UTF_8);
             sql.append(i == 0 ? "" : ", ").append("(now(), $").append(i + 1).append(')');
         }
-        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
-             Client client = new Client(server.port())) {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
             client.startup();
             client.parse(sql.toString(), 0);
             client.bindBinary(values);
@@ -1028,8 +1028,8 @@ class PgProtocolTest {
     void anUnreadableConstantDeletesNothing(final String type, final String text) throws IOException {
         cdb.run("CREATE TABLE raw (ts TIMESTAMP, v " + type + ") TIMESTAMP(ts) PARTITION BY DAY");
         cdb.run("INSERT INTO raw VALUES (0, NULL)");
-        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
-             Client client = new Client(server.port())) {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
             client.startup();
             client.query("DELETE FROM raw WHERE v = '" + text + "'::" + type);
             assertThat(client.untilReady()).containsExactly('E', 'Z');
@@ -1047,8 +1047,8 @@ class PgProtocolTest {
     /// A parameter declared as JSON whose value is `null` is NULL as an array.
     @Test
     void aJsonNullParameterIsANullArray() throws IOException {
-        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
-             Client client = new Client(server.port())) {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
             client.startup();
             // the OID of json
             client.parse("SELECT $1::DOUBLE[] IS NULL", 114);
@@ -1064,8 +1064,8 @@ class PgProtocolTest {
     @Test
     void anUntypedBinaryParameterIsTextElsewhere() throws IOException {
         cdb.run("CREATE TABLE raw (ts TIMESTAMP, b BINARY, s VARCHAR) TIMESTAMP(ts) PARTITION BY DAY");
-        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
-             Client client = new Client(server.port())) {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
             client.startup();
             client.parse("INSERT INTO raw (ts, s) VALUES (now(), $1)", 0);
             client.bindBinary(new byte[] {65, 66});
@@ -1080,8 +1080,8 @@ class PgProtocolTest {
     /// few is refused as malformed before anything is allocated for it; the connection is usable after its Sync.
     @Test
     void refusesABindLongerThanItsMessage() throws IOException {
-        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
-             Client client = new Client(server.port())) {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
             client.startup();
             client.send('P', body(out -> {
                 cstring(out, "");
@@ -1118,7 +1118,7 @@ class PgProtocolTest {
     /// server closes each, and a connection after them is served.
     @Test
     void closesConnectionsSilentBeforeTheirStartup() throws IOException, InterruptedException {
-        try (PgServer server = start(SHORT_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS)) {
+        try (final PgServer server = start(SHORT_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS)) {
             final List<Client> silent = new ArrayList<>();
             try {
                 for (int i = 0; i < PgServer.MAX_CONNECTIONS; i++) {
@@ -1138,7 +1138,7 @@ class PgProtocolTest {
     /// connection after them is served.
     @Test
     void closesStartedConnectionsIdleTooLong() throws IOException, InterruptedException {
-        try (PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, SHORT_TIMEOUT_MILLIS)) {
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, SHORT_TIMEOUT_MILLIS)) {
             final List<Client> idle = new ArrayList<>();
             try {
                 for (int i = 0; i < PgServer.MAX_CONNECTIONS; i++) {
@@ -1643,7 +1643,7 @@ class PgProtocolTest {
         final long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(READ_TIMEOUT_MILLIS);
         long backoffMillis = 10;
         while (true) {
-            try (Client client = new Client(port)) {
+            try (final Client client = new Client(port)) {
                 if (client.started()) {
                     client.query(SELECT);
                     assertThat(client.untilReady()).containsExactly('T', 'D', 'C', 'Z');
@@ -1677,7 +1677,7 @@ class PgProtocolTest {
 
     private static byte[] body(final Body body) throws IOException {
         final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        try (DataOutputStream out = new DataOutputStream(bytes)) {
+        try (final DataOutputStream out = new DataOutputStream(bytes)) {
             body.write(out);
         }
         return bytes.toByteArray();

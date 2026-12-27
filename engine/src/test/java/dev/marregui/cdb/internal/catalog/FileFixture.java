@@ -66,7 +66,7 @@ public final class FileFixture {
 
     /// Overwrites `bytes` bytes of `file` from byte `from` on.
     static void overwrite(final Path file, final long from, final long bytes) throws IOException {
-        try (FileChannel channel = FileChannel.open(file, StandardOpenOption.WRITE)) {
+        try (final FileChannel channel = FileChannel.open(file, StandardOpenOption.WRITE)) {
             final ByteBuffer junk = ByteBuffer.allocate(Math.toIntExact(bytes));
             Arrays.fill(junk.array(), (byte) 0xFF);
             channel.write(junk, from);
@@ -155,7 +155,7 @@ public final class FileFixture {
             final ObjIntConsumer<Group> fill
     ) throws IOException {
         final SimpleGroupFactory groups = new SimpleGroupFactory(type);
-        try (ParquetWriter<Group> writer = builder.build()) {
+        try (final ParquetWriter<Group> writer = builder.build()) {
             for (int i = 0; i < rows; i++) {
                 final Group group = groups.newGroup();
                 fill.accept(group, i);

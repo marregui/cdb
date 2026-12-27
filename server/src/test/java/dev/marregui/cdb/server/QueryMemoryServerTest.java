@@ -68,7 +68,7 @@ class QueryMemoryServerTest {
     /// 503 and runs once the budget is free; a small one runs meanwhile. Each refusal is counted.
     @Test
     void httpTellsTooLargeFromBusy() throws IOException, InterruptedException {
-        try (HttpClient client = HttpClient.newHttpClient()) {
+        try (final HttpClient client = HttpClient.newHttpClient()) {
             final HttpResponse<String> tooLarge = query(client, TOO_LARGE);
             assertThat(tooLarge.statusCode()).as(tooLarge.body()).isEqualTo(400);
             assertThat(tooLarge.body()).contains("cannot hold the query's rows in memory [neededBytes=");
@@ -102,9 +102,9 @@ class QueryMemoryServerTest {
             final Properties user = new Properties();
             user.setProperty("user", "cdb");
             user.setProperty("password", "any");
-            try (Connection connection = DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + wire.port()
+            try (final Connection connection = DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + wire.port()
                     + "/cdb?socketTimeout=30&preferQueryMode=" + mode, user);
-                 Statement statement = connection.createStatement()) {
+                 final Statement statement = connection.createStatement()) {
                 assertThatThrownBy(() -> statement.executeQuery(TOO_LARGE)).as(mode)
                         .isInstanceOfSatisfying(SQLException.class, e ->
                                 assertThat(e.getSQLState()).isEqualTo("54000"));
@@ -115,7 +115,7 @@ class QueryMemoryServerTest {
                                     assertThat(e.getSQLState()).isEqualTo("53200"));
                     return null;
                 });
-                try (ResultSet row = statement.executeQuery(LARGE)) {
+                try (final ResultSet row = statement.executeQuery(LARGE)) {
                     assertThat(row.next()).isTrue();
                     assertThat(row.getLong(1)).isEqualTo(100_000L);
                 }
@@ -123,7 +123,7 @@ class QueryMemoryServerTest {
         }
         // a statement counts right after its answer: once the sessions have ended every one has
         wire.close();
-        try (HttpClient client = HttpClient.newHttpClient()) {
+        try (final HttpClient client = HttpClient.newHttpClient()) {
             assertThat(client.send(HttpRequest.newBuilder(uri("/metrics")).timeout(WAIT).build(),
                     HttpResponse.BodyHandlers.ofString()).body()).contains(
                     "cdb_pg_statements_total{status=\"53200\"} 2\n",
@@ -141,12 +141,12 @@ class QueryMemoryServerTest {
         user.setProperty("user", "cdb");
         user.setProperty("password", "any");
         final QueryMemory.Budget memory = QueryMemory.budget();
-        try (Connection connection = DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + wire.port()
+        try (final Connection connection = DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + wire.port()
                 + "/cdb?socketTimeout=30", user)) {
             connection.setAutoCommit(false);
-            try (Statement statement = connection.createStatement()) {
+            try (final Statement statement = connection.createStatement()) {
                 statement.setFetchSize(50_000);
-                try (ResultSet rows = statement.executeQuery(sql)) {
+                try (final ResultSet rows = statement.executeQuery(sql)) {
                     long count = 0;
                     long sum = 0;
                     while (rows.next()) {
@@ -159,7 +159,7 @@ class QueryMemoryServerTest {
                     assertThat(sum).isEqualTo(250_000L * 250_001L / 2L);
                     assertThat(memory.usedBytes()).as("all rows sent").isZero();
                 }
-                try (ResultSet rows = statement.executeQuery(sql)) {
+                try (final ResultSet rows = statement.executeQuery(sql)) {
                     assertThat(rows.next()).isTrue();
                     assertThat(memory.usedBytes()).as("while rows are kept").isPositive();
                     connection.commit();

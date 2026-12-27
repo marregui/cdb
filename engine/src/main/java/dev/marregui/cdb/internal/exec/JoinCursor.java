@@ -771,7 +771,7 @@ final class JoinCursor implements Cursor {
             final List<Page> out = new ArrayList<>();
             long bytes = 0L;
             int rows = 0;
-            try (Cursor cursor = frame(built, frame)) {
+            try (final Cursor cursor = frame(built, frame)) {
                 Page page;
                 while ((page = cursor.next()) != null) {
                     ctx.check();

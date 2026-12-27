@@ -135,7 +135,7 @@ class CdbServerLimitsTest {
     @Test
     void aBodyPastTheBudgetIs503() throws IOException {
         final byte[] body = lines(BUDGET_BYTES * 3 / 4);
-        try (Socket holder = CdbServerAccessTest.Raw.open(server.port())) {
+        try (final Socket holder = CdbServerAccessTest.Raw.open(server.port())) {
             final OutputStream out = holder.getOutputStream();
             CdbServerAccessTest.Raw.head(out, "POST", "/write", Map.of("Host", host()), body.length);
             out.write(body, 0, 1);

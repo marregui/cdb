@@ -31,7 +31,7 @@ class LargeFilesTest {
 
     /// The child process: `root` and `files` folders in, one line per file out.
     public static void main(final String[] args) {
-        try (Cdb cdb = Cdb.open(Path.of(args[0]), new CdbOptions(0L, 0L, Path.of(args[1])))) {
+        try (final Cdb cdb = Cdb.open(Path.of(args[0]), new CdbOptions(0L, 0L, Path.of(args[1])))) {
             for (final String source : new String[] {
                     "read_csv('large.csv', 'n LONG')", "read_parquet('large.parquet')"}) {
                 System.out.println("answer " + FileFixture.rows(
@@ -47,7 +47,7 @@ class LargeFilesTest {
         final Path csv = files.resolve("large.csv");
         final Path parquet = files.resolve("large.parquet");
         final String padding = "p".repeat(200);
-        try (BufferedWriter out = Files.newBufferedWriter(csv)) {
+        try (final BufferedWriter out = Files.newBufferedWriter(csv)) {
             out.write("n,s\n");
             for (int i = 0; i < ROWS; i++) {
                 out.write(i + "," + padding + (ROWS + i) + '\n');

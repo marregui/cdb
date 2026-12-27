@@ -104,12 +104,12 @@ class PgServerTest {
     /// A statement of more columns than cdb plans, and the protocol counts, is refused, and the session goes on.
     @Test
     void aResultOverTheColumnLimitIsRefused() throws SQLException {
-        try (Connection connection = connect("?preferQueryMode=simple");
-             Statement statement = connection.createStatement()) {
+        try (final Connection connection = connect("?preferQueryMode=simple");
+             final Statement statement = connection.createStatement()) {
             final String columns = "1,".repeat(Short.MAX_VALUE) + '1';
             assertThatThrownBy(() -> statement.executeQuery("select " + columns)).isInstanceOf(SQLException.class)
                     .hasMessageContaining("over the column limit");
-            try (ResultSet rows = statement.executeQuery("select 1")) {
+            try (final ResultSet rows = statement.executeQuery("select 1")) {
                 assertThat(rows.next()).isTrue();
             }
         }
@@ -527,9 +527,9 @@ class PgServerTest {
     void connectsWithTheDefaultSslMode() throws SQLException {
         final Properties properties = credentials();
         properties.setProperty("ApplicationName", "probe-app");
-        try (Connection connection = DriverManager.getConnection(url(""), properties);
-             Statement statement = connection.createStatement();
-             ResultSet rows = statement.executeQuery("select 1 x from long_sequence(1)")) {
+        try (final Connection connection = DriverManager.getConnection(url(""), properties);
+             final Statement statement = connection.createStatement();
+             final ResultSet rows = statement.executeQuery("select 1 x from long_sequence(1)")) {
             assertThat(rows.next()).isTrue();
             assertThat(rows.getLong(1)).isEqualTo(1);
             final PGConnection pg = connection.unwrap(PGConnection.class);
@@ -543,11 +543,12 @@ class PgServerTest {
     /// `preferQueryMode=simple` sends every statement as one Query message: DDL, a query, two statements in one.
     @Test
     void servesTheSimpleQueryMode() throws SQLException {
-        try (Connection connection = connect("?preferQueryMode=simple")) {
+        try (final Connection connection = connect("?preferQueryMode=simple")) {
             assertThat(create(connection)).isFalse();
             writeRows();
-            try (Statement statement = connection.createStatement()) {
-                try (ResultSet rows = statement.executeQuery("select host, n from probe where n > 0 order by n")) {
+            try (final Statement statement = connection.createStatement()) {
+                try (final ResultSet rows =
+                        statement.executeQuery("select host, n from probe where n > 0 order by n")) {
                     assertThat(rows.next()).isTrue();
                     assertThat(rows.getString(1)).isEqualTo("a");
                     assertThat(rows.next()).isTrue();
@@ -557,7 +558,7 @@ class PgServerTest {
                 assertThat(statement.execute("select 1 x from long_sequence(1); select 2 y from long_sequence(1)"))
                         .isTrue();
                 assertThat(statement.getMoreResults()).isTrue();
-                try (ResultSet second = statement.getResultSet()) {
+                try (final ResultSet second = statement.getResultSet()) {
                     assertThat(second.next()).isTrue();
                     assertThat(second.getLong("y")).isEqualTo(2);
                 }
@@ -609,13 +610,13 @@ class PgServerTest {
     /// its PostgreSQL type, in text and, once pgjdbc prepares on the server, in binary.
     @Test
     void readsEveryType() throws SQLException {
-        try (Connection connection = connect("")) {
+        try (final Connection connection = connect("")) {
             assertThat(create(connection)).isFalse();
             writeRows();
             for (int run = 0; run < 7; run++) {
-                try (PreparedStatement statement = connection.prepareStatement(
+                try (final PreparedStatement statement = connection.prepareStatement(
                         "select ts, host, n, x, ok, note, at from probe order by ts");
-                     ResultSet rows = statement.executeQuery()) {
+                     final ResultSet rows = statement.executeQuery()) {
                     assertThat(rows.next()).isTrue();
                     assertThat(rows.getObject(1, LocalDateTime.class)).isEqualTo(LocalDateTime.of(2026, 11, 14, 10, 0));
                     assertThat(rows.getString(2)).isEqualTo("a");
@@ -644,11 +645,11 @@ class PgServerTest {
     /// reads it; the text form carries six fraction digits.
     @Test
     void servesTimestampsWithoutAZone() throws SQLException {
-        try (Connection connection = connect("")) {
+        try (final Connection connection = connect("")) {
             create(connection);
             writeRows();
-            try (Statement statement = connection.createStatement();
-                 ResultSet rows = statement.executeQuery("select at from probe where host = 'a'")) {
+            try (final Statement statement = connection.createStatement();
+                 final ResultSet rows = statement.executeQuery("select at from probe where host = 'a'")) {
                 assertThat(rows.getMetaData().getColumnTypeName(1)).isEqualTo("timestamp");
                 assertThat(rows.getMetaData().getColumnType(1)).isEqualTo(Types.TIMESTAMP);
                 assertThat(rows.next()).isTrue();
@@ -662,13 +663,13 @@ class PgServerTest {
     /// Column names and types as `ResultSetMetaData` reports them, aliases included.
     @Test
     void describesColumns() throws SQLException {
-        try (Connection connection = connect("")) {
+        try (final Connection connection = connect("")) {
             create(connection);
             writeRows();
-            try (PreparedStatement statement = connection.prepareStatement(
+            try (final PreparedStatement statement = connection.prepareStatement(
                     "select ts, host h, n, x, ok, note from probe where host = ?")) {
                 statement.setString(1, "a");
-                try (ResultSet rows = statement.executeQuery()) {
+                try (final ResultSet rows = statement.executeQuery()) {
                     final ResultSetMetaData meta = rows.getMetaData();
                     assertThat(meta.getColumnCount()).isEqualTo(6);
                     final List<String> names = new ArrayList<>();
@@ -688,10 +689,10 @@ class PgServerTest {
     /// offset, timestamptz, null), ten runs so the statement moves to a named server-side one, the same answer each.
     @Test
     void bindsEveryParameterFormTheSameEachRun() throws SQLException {
-        try (Connection connection = connect("")) {
+        try (final Connection connection = connect("")) {
             create(connection);
             writeRows();
-            try (PreparedStatement statement = connection.prepareStatement("select host, n from probe"
+            try (final PreparedStatement statement = connection.prepareStatement("select host, n from probe"
                     + " where host <> ? and n >= ? and x < ? and ts >= ? and ts <= ? order by n")) {
                 for (int run = 0; run < 10; run++) {
                     statement.setString(1, "zz");
@@ -699,7 +700,7 @@ class PgServerTest {
                     statement.setDouble(3, 1e300);
                     statement.setTimestamp(4, Timestamp.from(T0));
                     statement.setObject(5, OffsetDateTime.ofInstant(T0.plusSeconds(10), ZoneOffset.UTC));
-                    try (ResultSet rows = statement.executeQuery()) {
+                    try (final ResultSet rows = statement.executeQuery()) {
                         final List<String> hosts = new ArrayList<>();
                         while (rows.next()) {
                             hosts.add(rows.getString(1) + '=' + rows.getLong(2));
@@ -708,7 +709,7 @@ class PgServerTest {
                     }
                 }
             }
-            try (PreparedStatement insert = connection.prepareStatement(
+            try (final PreparedStatement insert = connection.prepareStatement(
                     "INSERT INTO probe (ts, host, n, note) VALUES (?, ?, ?, ?)")) {
                 for (int run = 0; run < 10; run++) {
                     insert.setTimestamp(1, Timestamp.from(T0.plusSeconds(100 + run)));
@@ -718,8 +719,8 @@ class PgServerTest {
                     assertThat(insert.executeUpdate()).as("run %d", run).isEqualTo(1);
                 }
             }
-            try (Statement statement = connection.createStatement();
-                 ResultSet rows = statement.executeQuery(
+            try (final Statement statement = connection.createStatement();
+                 final ResultSet rows = statement.executeQuery(
                          "select count(), count(note) from probe where host = 'null-note'")) {
                 assertThat(rows.next()).isTrue();
                 assertThat(rows.getLong(1)).isEqualTo(10);
@@ -732,15 +733,15 @@ class PgServerTest {
     /// described that way writes nothing.
     @Test
     void describesAStatementWithoutRunningIt() throws SQLException {
-        try (Connection connection = connect("")) {
+        try (final Connection connection = connect("")) {
             create(connection);
-            try (PreparedStatement insert = connection.prepareStatement(
+            try (final PreparedStatement insert = connection.prepareStatement(
                     "INSERT INTO probe (ts, host, n) VALUES (?, ?, ?)")) {
                 final ParameterMetaData parameters = insert.getParameterMetaData();
                 assertThat(parameters.getParameterCount()).isEqualTo(3);
             }
             assertThat(count(connection)).isZero();
-            try (PreparedStatement insert = connection.prepareStatement(
+            try (final PreparedStatement insert = connection.prepareStatement(
                     "INSERT INTO probe (ts, host, n) VALUES (?, ?, ?)")) {
                 insert.setObject(1, OffsetDateTime.ofInstant(T0, ZoneOffset.UTC));
                 insert.setString(2, "d");
@@ -754,18 +755,19 @@ class PgServerTest {
     /// A failed statement is an `SQLException` with cdb's message; the same connection serves the next one.
     @Test
     void reportsAnErrorAndKeepsTheConnection() throws SQLException {
-        try (Connection connection = connect("")) {
+        try (final Connection connection = connect("")) {
             create(connection);
-            try (Statement statement = connection.createStatement()) {
+            try (final Statement statement = connection.createStatement()) {
                 assertThatThrownBy(() -> statement.executeQuery("select nosuch from probe"))
                         .isInstanceOf(SQLException.class)
                         .hasMessageContaining("nosuch");
-                try (ResultSet rows = statement.executeQuery("select count() from probe")) {
+                try (final ResultSet rows = statement.executeQuery("select count() from probe")) {
                     assertThat(rows.next()).isTrue();
                     assertThat(rows.getLong(1)).isZero();
                 }
             }
-            try (PreparedStatement statement = connection.prepareStatement("select nosuch from probe where n = ?")) {
+            try (final PreparedStatement statement =
+                    connection.prepareStatement("select nosuch from probe where n = ?")) {
                 statement.setLong(1, 1);
                 assertThatThrownBy(statement::executeQuery).isInstanceOf(SQLException.class);
             }
@@ -777,15 +779,15 @@ class PgServerTest {
     /// Sync, so the good statement after it never runs; the connection then serves the next statement.
     @Test
     void skipsAPipelineToItsSyncAfterAFailure() throws SQLException {
-        try (Connection connection = connect("")) {
+        try (final Connection connection = connect("")) {
             create(connection);
-            try (Statement batch = connection.createStatement()) {
+            try (final Statement batch = connection.createStatement()) {
                 batch.addBatch("INSERT INTO nosuch (ts) VALUES ('2026-11-14T10:00:00.000000Z')");
                 batch.addBatch("INSERT INTO probe (ts, host, n) VALUES ('2026-11-14T10:00:00.000000Z', 'p', 1)");
                 assertThatThrownBy(batch::executeBatch).isInstanceOf(BatchUpdateException.class);
             }
             assertThat(count(connection)).isZero();
-            try (Statement statement = connection.createStatement()) {
+            try (final Statement statement = connection.createStatement()) {
                 assertThat(statement.executeUpdate(
                         "INSERT INTO probe (ts, host, n) VALUES ('2026-11-14T10:00:00.000000Z', 'p', 1)"))
                         .isEqualTo(1);
@@ -798,7 +800,7 @@ class PgServerTest {
     /// after an error until rollback, then open again.
     @Test
     void reportsTheTransactionStatus() throws SQLException {
-        try (Connection connection = connect("")) {
+        try (final Connection connection = connect("")) {
             create(connection);
             connection.setAutoCommit(false);
             final BaseConnection base = connection.unwrap(BaseConnection.class);
@@ -806,7 +808,7 @@ class PgServerTest {
             assertThat(base.getTransactionState()).isEqualTo(TransactionState.OPEN);
             connection.commit();
             assertThat(base.getTransactionState()).isEqualTo(TransactionState.IDLE);
-            try (Statement statement = connection.createStatement()) {
+            try (final Statement statement = connection.createStatement()) {
                 assertThatThrownBy(() -> statement.executeQuery("select nosuch from probe"))
                         .isInstanceOf(SQLException.class);
             }
@@ -822,18 +824,18 @@ class PgServerTest {
     /// A fetch size with autocommit off reads a result through one portal in pages; a row limit stops it early.
     @Test
     void pagesAPortalByTheFetchSize() throws SQLException {
-        try (Connection connection = connect("")) {
+        try (final Connection connection = connect("")) {
             create(connection);
-            try (CdbAppender appender = cdb.appender()) {
+            try (final CdbAppender appender = cdb.appender()) {
                 for (int i = 0; i < 5; i++) {
                     appender.table("probe").symbol("host", "h" + i).longColumn("n", i).at(micros(T0) + i);
                 }
             }
             connection.setAutoCommit(false);
-            try (PreparedStatement statement = connection.prepareStatement("select n from probe order by n")) {
+            try (final PreparedStatement statement = connection.prepareStatement("select n from probe order by n")) {
                 statement.setFetchSize(2);
                 final List<Long> read = new ArrayList<>();
-                try (ResultSet rows = statement.executeQuery()) {
+                try (final ResultSet rows = statement.executeQuery()) {
                     while (rows.next()) {
                         read.add(rows.getLong(1));
                     }
@@ -841,7 +843,7 @@ class PgServerTest {
                 assertThat(read).containsExactly(0L, 1L, 2L, 3L, 4L);
                 statement.setMaxRows(3);
                 read.clear();
-                try (ResultSet rows = statement.executeQuery()) {
+                try (final ResultSet rows = statement.executeQuery()) {
                     while (rows.next()) {
                         read.add(rows.getLong(1));
                     }
@@ -855,16 +857,16 @@ class PgServerTest {
     /// Two connections hold open sessions at once, each with its own statements, on their own threads.
     @Test
     void servesTwoConnectionsAtOnce() throws Exception {
-        try (Connection setup = connect("")) {
+        try (final Connection setup = connect("")) {
             create(setup);
             writeRows();
         }
         final CountDownLatch bothOpen = new CountDownLatch(2);
-        try (ExecutorService clients = Executors.newVirtualThreadPerTaskExecutor()) {
+        try (final ExecutorService clients = Executors.newVirtualThreadPerTaskExecutor()) {
             final List<Future<Long>> sums = new ArrayList<>();
             for (int c = 0; c < 2; c++) {
                 sums.add(clients.submit(() -> {
-                    try (Connection connection = connect("")) {
+                    try (final Connection connection = connect("")) {
                         bothOpen.countDown();
                         // the outcome reaches the main thread through the future, asserted there
                         if (!bothOpen.await(10, TimeUnit.SECONDS)) {
@@ -872,10 +874,10 @@ class PgServerTest {
                         }
                         long sum = 0;
                         for (int i = 0; i < 20; i++) {
-                            try (PreparedStatement statement = connection.prepareStatement(
+                            try (final PreparedStatement statement = connection.prepareStatement(
                                     "select sum(n) from probe where n > ?")) {
                                 statement.setLong(1, -100);
-                                try (ResultSet rows = statement.executeQuery()) {
+                                try (final ResultSet rows = statement.executeQuery()) {
                                     rows.next();
                                     sum += rows.getLong(1);
                                 }
@@ -894,8 +896,8 @@ class PgServerTest {
     /// The session queries pgjdbc and Grafana send, answered without cdb's parser.
     @Test
     void answersSessionQueries() throws SQLException {
-        try (Connection connection = connect("");
-             Statement statement = connection.createStatement()) {
+        try (final Connection connection = connect("");
+             final Statement statement = connection.createStatement()) {
             assertThat(single(statement, "select version()")).startsWith("PostgreSQL 12.3");
             assertThat(single(statement, "SELECT current_schema()")).isEqualTo("public");
             assertThat(single(statement, "show server_version")).isEqualTo(PgSql.SERVER_VERSION);
@@ -910,20 +912,20 @@ class PgServerTest {
     /// read over pgjdbc, in both query modes, the same columns and values `/exec` answers.
     @Test
     void passesCatalogShowsToCdb() throws Exception {
-        try (Connection connection = connect("")) {
+        try (final Connection connection = connect("")) {
             create(connection);
         }
         writeRows();
-        try (CdbServer http = CdbServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
-             Http client = new Http()) {
+        try (final CdbServer http = CdbServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+             final Http client = new Http()) {
             for (final String mode : List.of("", "?preferQueryMode=simple")) {
-                try (Connection connection = connect(mode);
-                     Statement statement = connection.createStatement()) {
+                try (final Connection connection = connect(mode);
+                     final Statement statement = connection.createStatement()) {
                     for (final String sql : List.of("SHOW TABLES", "SHOW COLUMNS FROM probe",
                             "SHOW CREATE TABLE probe")) {
                         final HttpResponse<String> response = client.exec(http.port(), sql, "");
                         assertThat(response.statusCode()).as(sql).isEqualTo(200);
-                        try (ResultSet rows = statement.executeQuery(sql)) {
+                        try (final ResultSet rows = statement.executeQuery(sql)) {
                             assertThat(table(rows)).as(sql + mode).isEqualTo(exec(response.body()));
                         }
                     }
@@ -936,8 +938,8 @@ class PgServerTest {
     /// cursor state (`LATEST ON`), the progress write with `setTimestamp`, the seq-paged read and the row at a time.
     @Test
     void replaysCosasQueries() throws SQLException {
-        try (Connection connection = connect("");
-             Statement ddl = connection.createStatement()) {
+        try (final Connection connection = connect("");
+             final Statement ddl = connection.createStatement()) {
             ddl.execute("CREATE TABLE poc_tables (ts TIMESTAMP, topic SYMBOL, table_name VARCHAR,"
                     + " schema_json VARCHAR, time_property VARCHAR, retention VARCHAR) TIMESTAMP(ts) PARTITION BY DAY");
             ddl.execute("CREATE TABLE poc_computation_state (ts TIMESTAMP, name SYMBOL, done_until TIMESTAMP)"
@@ -946,7 +948,7 @@ class PgServerTest {
                     + " TIMESTAMP(ts) PARTITION BY DAY");
             ddl.execute("CREATE TABLE \"sensor\" (time TIMESTAMP, seq LONG, \"value\" DOUBLE)"
                     + " TIMESTAMP(time) PARTITION BY DAY");
-            try (CdbAppender appender = cdb.appender()) {
+            try (final CdbAppender appender = cdb.appender()) {
                 appender.table("poc_tables").symbol("topic", "plant/a").stringColumn("table_name", "sensor")
                         .stringColumn("schema_json", "{}").stringColumn("time_property", "time").at(micros(T0));
                 appender.table("poc_publication_state").symbol("name", "pub").longColumn("last_seq", 7)
@@ -956,55 +958,55 @@ class PgServerTest {
                             .at(micros(T0.plusSeconds(seq)));
                 }
             }
-            try (PreparedStatement statement = connection.prepareStatement("SELECT table_name, schema_json,"
+            try (final PreparedStatement statement = connection.prepareStatement("SELECT table_name, schema_json,"
                     + " time_property FROM poc_tables WHERE topic = ? LATEST ON ts PARTITION BY topic")) {
                 statement.setString(1, "plant/a");
                 assertThat(column(statement)).containsExactly("sensor");
             }
-            try (PreparedStatement statement = connection.prepareStatement("SELECT topic FROM"
+            try (final PreparedStatement statement = connection.prepareStatement("SELECT topic FROM"
                     + " (poc_tables LATEST ON ts PARTITION BY topic) WHERE table_name = ? AND topic <> ?")) {
                 statement.setString(1, "sensor");
                 statement.setString(2, "plant/b");
                 assertThat(column(statement)).containsExactly("plant/a");
             }
             final Instant doneUntil = T0.plusSeconds(3);
-            try (PreparedStatement statement = connection.prepareStatement(
+            try (final PreparedStatement statement = connection.prepareStatement(
                     "INSERT INTO poc_computation_state (ts, name, done_until) VALUES (now(), ?, ?)")) {
                 statement.setString(1, "job");
                 statement.setTimestamp(2, Timestamp.from(doneUntil));
                 assertThat(statement.executeUpdate()).isEqualTo(1);
             }
-            try (PreparedStatement statement = connection.prepareStatement(
+            try (final PreparedStatement statement = connection.prepareStatement(
                     "SELECT done_until FROM poc_computation_state WHERE name = ? LATEST ON ts PARTITION BY name")) {
                 statement.setString(1, "job");
-                try (ResultSet rows = statement.executeQuery()) {
+                try (final ResultSet rows = statement.executeQuery()) {
                     assertThat(rows.next()).isTrue();
                     assertThat(rows.getMetaData().getColumnTypeName(1)).isEqualTo("timestamp");
                     assertThat(rows.getObject(1, LocalDateTime.class).toInstant(ZoneOffset.UTC)).isEqualTo(doneUntil);
                 }
             }
-            try (PreparedStatement statement = connection.prepareStatement(
+            try (final PreparedStatement statement = connection.prepareStatement(
                     "SELECT last_seq FROM poc_publication_state WHERE name = ? LATEST ON ts PARTITION BY name")) {
                 statement.setString(1, "pub");
-                try (ResultSet rows = statement.executeQuery()) {
+                try (final ResultSet rows = statement.executeQuery()) {
                     assertThat(rows.next()).isTrue();
                     assertThat(rows.getLong(1)).isEqualTo(7);
                 }
             }
-            try (PreparedStatement statement = connection.prepareStatement(
+            try (final PreparedStatement statement = connection.prepareStatement(
                     "SELECT time, seq, \"value\" FROM \"sensor\" WHERE seq > ? ORDER BY seq LIMIT 500")) {
                 statement.setLong(1, 2);
                 assertThat(column(statement)).hasSize(2);
             }
-            try (PreparedStatement statement = connection.prepareStatement(
+            try (final PreparedStatement statement = connection.prepareStatement(
                     "SELECT time, \"value\" FROM \"sensor\" WHERE time = ? ORDER BY seq DESC LIMIT 1")) {
                 statement.setObject(1, OffsetDateTime.ofInstant(T0.plusSeconds(2), ZoneOffset.UTC));
-                try (ResultSet rows = statement.executeQuery()) {
+                try (final ResultSet rows = statement.executeQuery()) {
                     assertThat(rows.next()).isTrue();
                     assertThat(rows.getDouble(2)).isEqualTo(1.0);
                 }
             }
-            try (ResultSet rows = ddl.executeQuery("SELECT coalesce(max(seq), 0) FROM \"sensor\"")) {
+            try (final ResultSet rows = ddl.executeQuery("SELECT coalesce(max(seq), 0) FROM \"sensor\"")) {
                 assertThat(rows.next()).isTrue();
                 assertThat(rows.getLong(1)).isEqualTo(4);
             }
@@ -1016,13 +1018,13 @@ class PgServerTest {
     /// `query_canceled` (57014) within a second of the cancel that reached it, and the connection runs the next one.
     @Test
     void aCancelRequestStopsTheRunningStatement() throws Exception {
-        try (Connection connection = connect(CANCEL_TEST_OPTIONS);
-             Statement statement = connection.createStatement()) {
+        try (final Connection connection = connect(CANCEL_TEST_OPTIONS);
+             final Statement statement = connection.createStatement()) {
             final CountDownLatch started = new CountDownLatch(1);
             QueryHooks.beforeEachQuery(cdb, _ -> started.countDown());
             withRunner(runner -> {
                 final Future<?> running = runner.submit(() -> {
-                    try (ResultSet rows = statement.executeQuery(LONG_QUERY)) {
+                    try (final ResultSet rows = statement.executeQuery(LONG_QUERY)) {
                         return rows.next();
                     }
                 });
@@ -1031,7 +1033,7 @@ class PgServerTest {
                 assertThatThrownBy(running::get).hasCauseInstanceOf(SQLException.class)
                         .cause().extracting(e -> ((SQLException) e).getSQLState()).isEqualTo("57014");
             });
-            try (ResultSet rows = statement.executeQuery("select 1 x from long_sequence(1)")) {
+            try (final ResultSet rows = statement.executeQuery("select 1 x from long_sequence(1)")) {
                 assertThat(rows.next()).isTrue();
                 assertThat(rows.getLong(1)).isEqualTo(1);
             }
@@ -1050,8 +1052,8 @@ class PgServerTest {
         server = PgServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), null,
                 PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS, TimeUnit.HOURS.toMillis(1),
                 Limits.MAX_ROWS);
-        try (Connection connection = connect(CANCEL_TEST_OPTIONS);
-             Statement statement = connection.createStatement()) {
+        try (final Connection connection = connect(CANCEL_TEST_OPTIONS);
+             final Statement statement = connection.createStatement()) {
             final int processId = connection.unwrap(PGConnection.class).getBackendPID();
             final int secretKey = secretKey(connection);
             final AtomicReference<CdbCancel> token = new AtomicReference<>();
@@ -1062,7 +1064,7 @@ class PgServerTest {
             });
             withRunner(runner -> {
                 final Future<?> running = runner.submit(() -> {
-                    try (ResultSet rows = statement.executeQuery(LONG_QUERY)) {
+                    try (final ResultSet rows = statement.executeQuery(LONG_QUERY)) {
                         return rows.next();
                     }
                 });
@@ -1174,7 +1176,7 @@ class PgServerTest {
 
     // a CancelRequest packet (length 16, code 80877102, process id, secret key) on a connection of its own
     private void sendCancel(final int processId, final int secretKey) throws IOException {
-        try (Socket socket = new Socket()) {
+        try (final Socket socket = new Socket()) {
             socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), server.port()),
                     CANCEL_SOCKET_TIMEOUT_MILLIS);
             socket.setSoTimeout(CANCEL_SOCKET_TIMEOUT_MILLIS);
@@ -1201,7 +1203,7 @@ class PgServerTest {
 
     // three rows a few seconds apart: every type set in the first, nulls and an infinity in the second
     private void writeRows() {
-        try (CdbAppender appender = cdb.appender()) {
+        try (final CdbAppender appender = cdb.appender()) {
             appender.table("probe").symbol("host", "a").longColumn("n", 1).doubleColumn("x", 1.5)
                     .booleanColumn("ok", true).stringColumn("note", "hi 'quoted'")
                     .timestampColumn("at", micros(T0) + 123_456).at(micros(T0));
@@ -1214,21 +1216,21 @@ class PgServerTest {
     }
 
     private static boolean create(final Connection connection) throws SQLException {
-        try (Statement statement = connection.createStatement()) {
+        try (final Statement statement = connection.createStatement()) {
             return statement.execute(CREATE);
         }
     }
 
     private static long count(final Connection connection) throws SQLException {
-        try (Statement statement = connection.createStatement();
-             ResultSet rows = statement.executeQuery("select count() from probe")) {
+        try (final Statement statement = connection.createStatement();
+             final ResultSet rows = statement.executeQuery("select count() from probe")) {
             rows.next();
             return rows.getLong(1);
         }
     }
 
     private static String single(final Statement statement, final String sql) throws SQLException {
-        try (ResultSet rows = statement.executeQuery(sql)) {
+        try (final ResultSet rows = statement.executeQuery(sql)) {
             assertThat(rows.next()).isTrue();
             final String value = rows.getString(1);
             assertThat(rows.next()).isFalse();
@@ -1238,7 +1240,7 @@ class PgServerTest {
 
     private static List<String> column(final PreparedStatement statement) throws SQLException {
         final List<String> values = new ArrayList<>();
-        try (ResultSet rows = statement.executeQuery()) {
+        try (final ResultSet rows = statement.executeQuery()) {
             while (rows.next()) {
                 values.add(rows.getString(1));
             }

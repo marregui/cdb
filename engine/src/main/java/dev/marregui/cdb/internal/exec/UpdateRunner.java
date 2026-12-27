@@ -97,7 +97,7 @@ final class UpdateRunner {
     /** The number of rows changed. */
     static long run(final Plan.Update update, final Store store, final long nowMicros) {
         // the writer first: no commit can land between the snapshot read and the rewrite
-        try (TableWriter writer = store.writer(update.table(), WAIT_MILLIS)) {
+        try (final TableWriter writer = store.writer(update.table(), WAIT_MILLIS)) {
             return rewrite(update, store.freshReader(update.table()), writer, nowMicros);
         }
     }
@@ -201,7 +201,7 @@ final class UpdateRunner {
                 if (inPlace == null) {
                     writer.dropPartition(p.lowerBound());
                 }
-                try (Cursor scan = new ScanCursor(all, reader, read, frame)) {
+                try (final Cursor scan = new ScanCursor(all, reader, read, frame)) {
                     Page page;
                     while ((page = scan.next()) != null) {
                         hits += mark(condition, page, hit, statement, table);
@@ -232,7 +232,7 @@ final class UpdateRunner {
             final String statement,
             final String table
     ) {
-        try (Cursor scan = new ScanCursor(all, reader, probed, frame)) {
+        try (final Cursor scan = new ScanCursor(all, reader, probed, frame)) {
             Page page;
             while ((page = scan.next()) != null) {
                 if (mark(condition, page, hit, statement, table) > 0) {
@@ -295,7 +295,7 @@ final class UpdateRunner {
             }
             throw e;
         }
-        try (Cursor scan = new ScanCursor(all, reader)) {
+        try (final Cursor scan = new ScanCursor(all, reader)) {
             final PageEdit edit = edits.of(all.fields(), reader.def().timestampIndex());
             final VectorFn condition = where == null ? null : Functions.compile(where, nowMicros);
             final boolean[] hit = new boolean[Page.CAPACITY];

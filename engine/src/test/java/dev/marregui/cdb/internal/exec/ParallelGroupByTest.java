@@ -81,7 +81,7 @@ class ParallelGroupByTest {
         run("CREATE TABLE s (ts TIMESTAMP, d DOUBLE) TIMESTAMP(ts) PARTITION BY DAY");
         run("CREATE TABLE p (ts TIMESTAMP, x LONG) TIMESTAMP(ts) PARTITION BY DAY");
         final Random random = new Random(SEED);
-        try (CdbAppender appender = store.appender()) {
+        try (final CdbAppender appender = store.appender()) {
             String key = KEYS[0];
             for (int day = 0; day < 3; day++) {
                 for (int i = 0; i < ROWS_PER_DAY; i++) {
@@ -404,11 +404,11 @@ class ParallelGroupByTest {
         }
         assertThat(column).as("column d of the segment").isNotNegative();
         double total = 0.0;
-        try (FrameSource source = FrameSource.of(segment, store, NOW, ColumnUse.of(node.plan()),
+        try (final FrameSource source = FrameSource.of(segment, store, NOW, ColumnUse.of(node.plan()),
                 new QueryContext(null, pool))) {
             for (int frame = 0; frame < source.frames(); frame++) {
                 double sum = 0.0;
-                try (Cursor rows = source.open(frame)) {
+                try (final Cursor rows = source.open(frame)) {
                     Page page;
                     while ((page = rows.next()) != null) {
                         sum += page.columns[column].sum(0, page.size);

@@ -119,9 +119,9 @@ class ParquetFramesTest {
         for (int f = 0; f < 3 * sizes.length; f++) {
             from = numbers("f%02d.parquet".formatted(f), from, sizes[f % sizes.length]);
         }
-        try (QueryPool pool = QueryPool.of(threads)) {
+        try (final QueryPool pool = QueryPool.of(threads)) {
             final List<Long> found = new ArrayList<>();
-            try (Cursor rows = cursor(whole, pool, null)) {
+            try (final Cursor rows = cursor(whole, pool, null)) {
                 drain(rows, found);
             }
             assertThat(found).isEqualTo(range(0, from));
@@ -138,7 +138,7 @@ class ParquetFramesTest {
         final Path file = files.resolve("all.parquet");
         FileFixture.parquet(file, EVERY_FORM, CompressionCodecName.UNCOMPRESSED, version, 64L << 10, rows,
                 ParquetFramesTest::fill);
-        try (QueryPool pool = QueryPool.of(threads)) {
+        try (final QueryPool pool = QueryPool.of(threads)) {
             final List<List<Object>> found = Rows.drain(cursor(true, pool, null));
             assertThat(found).hasSize(rows);
             for (int i = 0; i < rows; i++) {
@@ -163,7 +163,7 @@ class ParquetFramesTest {
             assertThat(column.getEncodingStats().hasDictionaryEncodedPages()).isTrue();
             assertThat(column.getEncodingStats().hasNonDictionaryEncodedPages()).isTrue();
         }
-        try (QueryPool pool = QueryPool.of(threads)) {
+        try (final QueryPool pool = QueryPool.of(threads)) {
             final List<List<Object>> found = Rows.drain(cursor(true, pool, null));
             assertThat(found).hasSize(rows);
             for (int i = 0; i < rows; i++) {
@@ -191,9 +191,10 @@ class ParquetFramesTest {
         }
         spoil(file, 0, first);
         spoil(file, end, blocks.size());
-        try (QueryPool pool = QueryPool.of(THREADS)) {
+        try (final QueryPool pool = QueryPool.of(THREADS)) {
             final List<Long> found = new ArrayList<>();
-            try (Cursor rows = Executor.open(plan(ALL + " WHERE n >= " + from + " AND n < " + to), store, NOW_MICROS,
+            try (final Cursor rows =
+                    Executor.open(plan(ALL + " WHERE n >= " + from + " AND n < " + to), store, NOW_MICROS,
                     new QueryContext(null, pool))) {
                 drain(rows, found);
             }
@@ -222,7 +223,7 @@ class ParquetFramesTest {
     void aFileReplacedDuringTheReadingEndsIt() throws IOException {
         numbers("n.parquet", 0, 100_000);
         final Path file = files.resolve("n.parquet");
-        try (QueryPool pool = QueryPool.of(THREADS); Cursor rows = cursor(true, pool, null)) {
+        try (final QueryPool pool = QueryPool.of(THREADS); final Cursor rows = cursor(true, pool, null)) {
             assertThat(rows.next()).isNotNull();
             final byte[] same = Files.readAllBytes(file);
             final FileTime modified = Files.getLastModifiedTime(file);
@@ -240,7 +241,7 @@ class ParquetFramesTest {
     void aCancelClosesTheFilesReadAhead() throws IOException {
         manyFiles();
         final CdbCancel cancel = new CdbCancel();
-        try (QueryPool pool = QueryPool.of(THREADS); Cursor rows = cursor(true, pool, cancel)) {
+        try (final QueryPool pool = QueryPool.of(THREADS); final Cursor rows = cursor(true, pool, cancel)) {
             assertThat(rows.next()).isNotNull();
             assertThat(openFiles()).isGreaterThan(1);
             cancel.cancel();
@@ -255,7 +256,7 @@ class ParquetFramesTest {
     void anEarlyCloseClosesTheFilesReadAhead() throws IOException {
         manyFiles();
         final QueryMemory.Budget budget = new QueryMemory.Budget(64L << 20);
-        try (QueryPool pool = QueryPool.of(THREADS)) {
+        try (final QueryPool pool = QueryPool.of(THREADS)) {
             QueryMemory.scoped(budget, () -> {
                 final Cursor rows = cursor(true, pool, null);
                 assertThat(rows.next()).isNotNull();
@@ -276,13 +277,13 @@ class ParquetFramesTest {
     @Test
     void aSmallLimitReadsNothingAhead() throws IOException {
         manyFiles();
-        try (QueryPool pool = QueryPool.of(THREADS)) {
+        try (final QueryPool pool = QueryPool.of(THREADS)) {
             final QueryContext ctx = new QueryContext(null, pool);
-            try (Cursor rows = Executor.open(plan(ALL + " LIMIT 10"), store, NOW_MICROS, ctx)) {
+            try (final Cursor rows = Executor.open(plan(ALL + " LIMIT 10"), store, NOW_MICROS, ctx)) {
                 assertThat(rows.next().size).isEqualTo(10);
                 assertThat(openFiles()).isLessThanOrEqualTo(1);
             }
-            try (Cursor rows = cursor(false, pool, null)) {
+            try (final Cursor rows = cursor(false, pool, null)) {
                 rows.next();
                 assertThat(openFiles()).isOne();
                 for (int page = 0; page < 5; page++) {
@@ -301,10 +302,10 @@ class ParquetFramesTest {
     void littleMemoryStillAnswers(final long bytes) throws IOException {
         final int rows = numbers("n.parquet", 0, 100_000);
         final QueryMemory.Budget budget = new QueryMemory.Budget(bytes);
-        try (QueryPool pool = QueryPool.of(THREADS)) {
+        try (final QueryPool pool = QueryPool.of(THREADS)) {
             final List<Long> found = new ArrayList<>();
             QueryMemory.scoped(budget, () -> {
-                try (Cursor cursor = cursor(true, pool, null)) {
+                try (final Cursor cursor = cursor(true, pool, null)) {
                     drain(cursor, found);
                     assertThat(budget.usedBytes()).isZero();
                 }
@@ -327,9 +328,9 @@ class ParquetFramesTest {
         }
         final CdbCancel cancel = new CdbCancel();
         final QueryMemory.Budget budget = new QueryMemory.Budget(64L << 20);
-        try (QueryPool pool = QueryPool.of(THREADS)) {
+        try (final QueryPool pool = QueryPool.of(THREADS)) {
             QueryMemory.scoped(budget, () -> {
-                try (Cursor rows = FileCursor.whole(scan(), new boolean[]{true}, new boolean[]{true},
+                try (final Cursor rows = FileCursor.whole(scan(), new boolean[]{true}, new boolean[]{true},
                         new QueryContext(cancel, pool))) {
                     assertThat(rows.next().size).isEqualTo(10);
                     for (int page = 0; page < 3; page++) {
@@ -369,9 +370,9 @@ class ParquetFramesTest {
         FileFixture.parquet(file, NUMBERS, 4 * distinct, (group, i) -> group.append("n", (long) i / 4));
         final ColumnChunkMetaData column = blocks(file).getFirst().getColumns().getFirst();
         assertThat(column.getEncodingStats().hasNonDictionaryEncodedPages()).isFalse();
-        try (QueryPool pool = QueryPool.of(0)) {
+        try (final QueryPool pool = QueryPool.of(0)) {
             QueryMemory.scoped(new QueryMemory.Budget(64L << 20), () -> {
-                try (Cursor rows = cursor(true, pool, null)) {
+                try (final Cursor rows = cursor(true, pool, null)) {
                     assertThat(rows.next()).isNotNull();
                     assertThat(QueryMemory.current().heldBytes())
                             .isGreaterThanOrEqualTo(column.getTotalSize() + 2L * Long.BYTES * distinct);
@@ -406,13 +407,13 @@ class ParquetFramesTest {
             }
             return Page.allocate(fields);
         };
-        try (QueryPool pool = QueryPool.of(THREADS); ParquetFrames rows = frames(blank, pool)) {
+        try (final QueryPool pool = QueryPool.of(THREADS); final ParquetFrames rows = frames(blank, pool)) {
             try {
                 assertThat(rows.next()).isNotNull();
                 assertThat(isOpened(two)).isTrue();
                 // the pool takes the oldest work first, so these run at once only when no other group waits for a
                 // worker
-                try (Job<Boolean> others = pool.submit(THREADS - 2, _ -> {
+                try (final Job<Boolean> others = pool.submit(THREADS - 2, _ -> {
                     idle.countDown();
                     return isOpened(idle);
                 }, new QueryContext(null, pool))) {
@@ -444,7 +445,7 @@ class ParquetFramesTest {
             }
         });
         // outside a query's memory, which the large row alone may pass
-        try (QueryPool pool = QueryPool.of(0); Cursor rows = cursor(true, pool, null)) {
+        try (final QueryPool pool = QueryPool.of(0); final Cursor rows = cursor(true, pool, null)) {
             assertThatThrownBy(rows::next).isInstanceOf(CdbException.class).hasMessageContaining("p.parquet")
                     .hasMessageContaining("column=c0");
         }
@@ -468,7 +469,7 @@ class ParquetFramesTest {
             return Page.allocate(fields);
         };
         long rows = 0L;
-        try (QueryPool pool = QueryPool.of(THREADS); ParquetFrames frames = frames(blank, pool)) {
+        try (final QueryPool pool = QueryPool.of(THREADS); final ParquetFrames frames = frames(blank, pool)) {
             for (Page page = frames.next(); page != null; page = frames.next()) {
                 rows += page.size;
                 if (rows > 100_000L) {
@@ -503,7 +504,7 @@ class ParquetFramesTest {
             }
             return Page.allocate(fields);
         };
-        try (QueryPool pool = QueryPool.of(THREADS); ParquetFrames rows = frames(blank, pool)) {
+        try (final QueryPool pool = QueryPool.of(THREADS); final ParquetFrames rows = frames(blank, pool)) {
             assertThat(rows.next().size).isEqualTo(10);
             assertThat(isOpened(reading)).isTrue();
             consumer.interrupt();
@@ -539,7 +540,7 @@ class ParquetFramesTest {
     }
 
     private static List<BlockMetaData> blocks(final Path file) throws IOException {
-        try (ParquetFileReader reader = ParquetFileReader.open(new LocalInputFile(file))) {
+        try (final ParquetFileReader reader = ParquetFileReader.open(new LocalInputFile(file))) {
             return reader.getFooter().getBlocks();
         }
     }
@@ -630,9 +631,9 @@ class ParquetFramesTest {
         final QueryMemory.Budget budget = new QueryMemory.Budget(64L << 20);
         final List<Long> found = new ArrayList<>();
         final String[] message = new String[1];
-        try (QueryPool pool = QueryPool.of(threads)) {
+        try (final QueryPool pool = QueryPool.of(threads)) {
             QueryMemory.scoped(budget, () -> {
-                try (Cursor rows = cursor(true, pool, null)) {
+                try (final Cursor rows = cursor(true, pool, null)) {
                     assertThatThrownBy(() -> drain(rows, found)).isInstanceOfSatisfying(CdbException.class,
                             e -> message[0] = e.getMessage());
                     assertThat(openFiles()).isZero();

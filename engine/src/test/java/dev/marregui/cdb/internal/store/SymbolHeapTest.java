@@ -50,7 +50,7 @@ class SymbolHeapTest {
                         && line.contains("a larger heap may open it [table=m, maxHeapBytes="))
                 .anyMatch(line -> line.startsWith(SymbolHeapChild.READ) && line.contains("table=m"));
 
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             for (final String table : SymbolHeapChild.HEALTHY) {
                 assertThat(cdb.run("SELECT count() FROM " + table).getLong(0, 0)).isEqualTo(2L);
             }
@@ -69,10 +69,10 @@ class SymbolHeapTest {
         healthyTables(root);
         fill(root, BACKUP_SYMBOLS);
         final Path logged = scratch.resolve("logged");
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.symbolBudget.limitBytes(Long.MAX_VALUE);
             store.applierPaused = true;
-            try (CdbAppender appender = store.appender()) {
+            try (final CdbAppender appender = store.appender()) {
                 appender.table(SymbolHeapChild.LARGE).symbol("s", "logged").at(BACKUP_SYMBOLS);
                 appender.flush();
             }
@@ -84,7 +84,7 @@ class SymbolHeapTest {
                 .contains(SymbolHeapChild.DONE)
                 .anyMatch(line -> line.startsWith(SymbolHeapChild.READ + "refuse new SYMBOL value"));
 
-        try (Cdb cdb = Cdb.open(folder)) {
+        try (final Cdb cdb = Cdb.open(folder)) {
             assertThat(cdb.run("SELECT count_distinct(s) FROM " + SymbolHeapChild.LARGE).getLong(0, 0))
                     .isEqualTo(BACKUP_SYMBOLS + 1L);
             for (final String table : SymbolHeapChild.HEALTHY) {
@@ -94,7 +94,7 @@ class SymbolHeapTest {
     }
 
     private static void healthyTables(final Path root) {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             for (final String table : SymbolHeapChild.HEALTHY) {
                 cdb.run("CREATE TABLE " + table + " (s SYMBOL)");
                 cdb.run("INSERT INTO " + table + " VALUES ('old')");
@@ -104,9 +104,9 @@ class SymbolHeapTest {
 
     // a store at root whose large table has a row of its own symbol each, whatever this process's bound
     private static void fill(final Path root, final int symbols) {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.symbolBudget.limitBytes(Long.MAX_VALUE);
-            try (CdbAppender appender = store.appender()) {
+            try (final CdbAppender appender = store.appender()) {
                 for (int i = 0; i < symbols; i++) {
                     appender.table(SymbolHeapChild.LARGE).symbol("s", new UUID(i, ~i).toString()).at(i);
                     if ((i + 1) % BATCH == 0) {

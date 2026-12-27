@@ -46,7 +46,7 @@ class ScanTermErrorTest {
     /// before the filter reads its text, and the query would answer where with shortcuts off it fails.
     @Test
     void failingTermFailsWithShortcutsOnAsOff() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             run(store, "CREATE TABLE e2 (fts TIMESTAMP, fk SYMBOL, fv VARCHAR, fx LONG) TIMESTAMP(fts)"
                     + " PARTITION BY HOUR");
             run(store, "INSERT INTO e2 VALUES ('2026-12-15T01:00:00Z', 'x', '2026-02-01', 1),"
@@ -71,7 +71,7 @@ class ScanTermErrorTest {
         int queries = 0;
         int answered = 0;
         int failed = 0;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             for (int round = 0; round < ROUNDS; round++) {
                 final String table = "t" + round;
                 final long last = table(store, table, 1 + random.nextInt(300), random);
@@ -112,7 +112,7 @@ class ScanTermErrorTest {
     /// its error's class and message as one string, so two runs that fail alike compare equal.
     private static Object outcome(final Store store, final String sql, final boolean shortcuts) {
         final List<List<Object>> out = new ArrayList<>();
-        try (Cursor cursor = Executor.open(Planner.plan(Parser.parse(sql), store::def, NOW, Catalog::fields,
+        try (final Cursor cursor = Executor.open(Planner.plan(Parser.parse(sql), store::def, NOW, Catalog::fields,
                 shortcuts), store, NOW)) {
             Page page;
             while ((page = cursor.next()) != null) {

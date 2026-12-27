@@ -132,7 +132,7 @@ class JoinPushdownTest {
     /// move, and drops the padded rows: a left row with no match is not in it.
     @Test
     void leftJoinAnswersAsUnpushed() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             run(store, "CREATE TABLE a (ats TIMESTAMP, ak SYMBOL, av LONG) TIMESTAMP(ats) PARTITION BY HOUR");
             run(store, "CREATE TABLE b (bts TIMESTAMP, bk SYMBOL, bv LONG) TIMESTAMP(bts) PARTITION BY HOUR");
             run(store, "INSERT INTO a VALUES ('2026-12-15T01:00:00Z', 'x', 1), ('2026-12-15T02:00:00Z', 'y', 2),"
@@ -283,7 +283,7 @@ class JoinPushdownTest {
     /// with the WHERE above it: with an empty right the cross join would not read its left, so the term stays above.
     @Test
     void emptiedSideStillLetsTheOtherFail() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             run(store, "CREATE TABLE e1 (ets TIMESTAMP, ek SYMBOL) TIMESTAMP(ets) PARTITION BY HOUR");
             run(store, "CREATE TABLE e2 (fts TIMESTAMP, fv VARCHAR) TIMESTAMP(fts) PARTITION BY HOUR");
             run(store, "INSERT INTO e1 VALUES ('2026-12-15T01:00:00Z', 'x')");
@@ -333,7 +333,7 @@ class JoinPushdownTest {
     /// term moved to the right would leave the sum unread and hide it.
     @Test
     void aSumPastItsRangeIsRefusedWhateverTheOtherSideKeeps() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             run(store, "CREATE TABLE big (ts TIMESTAMP, v LONG) TIMESTAMP(ts)");
             run(store, "INSERT INTO big VALUES ('2026-12-14', 9223372036854775807), ('2026-12-15', 1)");
             for (final String instant : new String[] {"2026-12-14", "2030-01-01"}) {
@@ -364,7 +364,7 @@ class JoinPushdownTest {
         int answered = 0;
         int failed = 0;
         int failedInOn = 0;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             for (int round = 0; round < ROUNDS; round++) {
                 final long last = Math.max(Math.max(table(store, "a" + round, "a", 1 + random.nextInt(200), random),
                         table(store, "b" + round, "b", 1 + random.nextInt(60), random)),
@@ -433,7 +433,7 @@ class JoinPushdownTest {
     /// Every row of `plan` run on `store`, each cell as its raw value (NULL as its sentinel).
     private static List<List<Object>> rows(final Plan plan, final Store store) {
         final List<List<Object>> out = new ArrayList<>();
-        try (Cursor cursor = Executor.open(plan, store, NOW)) {
+        try (final Cursor cursor = Executor.open(plan, store, NOW)) {
             Page page;
             while ((page = cursor.next()) != null) {
                 for (int r = 0; r < page.size; r++) {

@@ -236,7 +236,7 @@ class ArrowServerTest {
     @Test
     void theDeadlineCountsFromTheLastBatch() throws Exception {
         final Paced backend = new Paced();
-        try (CdbServer paced = CdbServer.start(backend, loopback(), null, SHORT)) {
+        try (final CdbServer paced = CdbServer.start(backend, loopback(), null, SHORT)) {
             backend.batches = 10;
             backend.pauseMillis = DEADLINE_MILLIS / 4;
             final long startNanos = System.nanoTime();
@@ -262,8 +262,8 @@ class ArrowServerTest {
     void aClientThatStopsReadingIsGivenUp() throws Exception {
         final Paced backend = new Paced();
         final long usedBefore = QueryMemory.budget().usedBytes();
-        try (CdbServer paced = CdbServer.start(backend, loopback(), null, SHORT);
-             Socket silent = CdbServerAccessTest.Raw.open(paced.port())) {
+        try (final CdbServer paced = CdbServer.start(backend, loopback(), null, SHORT);
+             final Socket silent = CdbServerAccessTest.Raw.open(paced.port())) {
             backend.batches = Integer.MAX_VALUE;
             CdbServerAccessTest.Raw.head(silent.getOutputStream(), "GET", "/arrow?query=SELECT%201",
                     Map.of("Host", "127.0.0.1:" + paced.port()), 0);
@@ -293,8 +293,8 @@ class ArrowServerTest {
         final int rows = 20 * Paced.BATCH_ROWS;
         backend.batch = texts(rows, 2_000);
         backend.batches = 1;
-        try (CdbServer paced = CdbServer.start(backend, loopback(), null, SHORT);
-             Socket slow = ask(paced)) {
+        try (final CdbServer paced = CdbServer.start(backend, loopback(), null, SHORT);
+             final Socket slow = ask(paced)) {
             final InputStream in = slow.getInputStream();
             final byte[] part = new byte[1 << 16];
             final StringBuilder last = new StringBuilder();
@@ -323,8 +323,8 @@ class ArrowServerTest {
         backend.batch = texts(1, 100);
         backend.batches = 2;
         backend.stuckAt = 1;
-        try (CdbServer paced = CdbServer.start(backend, loopback(), null, LONG);
-             Socket socket = ask(paced)) {
+        try (final CdbServer paced = CdbServer.start(backend, loopback(), null, LONG);
+             final Socket socket = ask(paced)) {
             assertThat(readTo(socket, "x".repeat(100))).contains("x".repeat(100));
             assertThat(backend.failure).isNull();
         }
@@ -336,7 +336,7 @@ class ArrowServerTest {
     void theRowLimitOfExecDoesNotHold() throws Exception {
         final Paced backend = new Paced();
         backend.batches = 1;
-        try (CdbServer paced = CdbServer.start(backend, loopback(), null, SHORT)) {
+        try (final CdbServer paced = CdbServer.start(backend, loopback(), null, SHORT)) {
             assertThat(open(paced, "").statusCode()).isEqualTo(200);
             assertThat(backend.maxRows).isZero();
             assertThat(open(paced, "&limit=50").statusCode()).isEqualTo(200);
@@ -351,7 +351,7 @@ class ArrowServerTest {
     void streamsAreBoundedApartFromOtherRequests() throws Exception {
         final Paced backend = new Paced();
         final List<Socket> open = new ArrayList<>();
-        try (CdbServer paced = CdbServer.start(backend, loopback(), null, LONG)) {
+        try (final CdbServer paced = CdbServer.start(backend, loopback(), null, LONG)) {
             try {
                 backend.batches = Integer.MAX_VALUE;
                 for (int i = 0; i < Limits.MAX_ARROW_STREAMS; i++) {
@@ -359,7 +359,7 @@ class ArrowServerTest {
                     open.add(socket);
                     assertThat(socket.getInputStream().read()).isEqualTo('H');
                 }
-                try (Socket refused = ask(paced)) {
+                try (final Socket refused = ask(paced)) {
                     // its status first: a stream let through has no end
                     assertThat(new String(refused.getInputStream().readNBytes(12), StandardCharsets.US_ASCII))
                             .isEqualTo("HTTP/1.1 503");
@@ -403,7 +403,7 @@ class ArrowServerTest {
         backend.batch = texts(1, 1);
         backend.pauseMillis = 5;
         final List<Socket> open = new ArrayList<>();
-        try (CdbServer paced = CdbServer.start(backend, loopback(), null, LONG)) {
+        try (final CdbServer paced = CdbServer.start(backend, loopback(), null, LONG)) {
             try {
                 for (int i = 1; i < Limits.MAX_ARROW_STREAMS; i++) {
                     final Socket socket = ask(paced);
@@ -411,7 +411,7 @@ class ArrowServerTest {
                     assertThat(socket.getInputStream().read()).isEqualTo('H');
                 }
                 for (int i = 0; i < 100; i++) {
-                    try (Socket left = ask(paced)) {
+                    try (final Socket left = ask(paced)) {
                         assertThat(new String(left.getInputStream().readNBytes(12), StandardCharsets.US_ASCII))
                                 .as("answer %d", i).isEqualTo("HTTP/1.1 200");
                     }
@@ -430,7 +430,7 @@ class ArrowServerTest {
     void aStreamThatWaitsKeepsNoRequestOut() throws Exception {
         final Paced backend = new Paced();
         final List<Socket> open = new ArrayList<>();
-        try (CdbServer paced = CdbServer.start(backend, loopback(), null, LONG)) {
+        try (final CdbServer paced = CdbServer.start(backend, loopback(), null, LONG)) {
             try {
                 backend.batches = Integer.MAX_VALUE;
                 for (int i = 0; i < Limits.MAX_ARROW_STREAMS; i++) {
@@ -449,7 +449,7 @@ class ArrowServerTest {
 
                 boolean answeredMeanwhile = false;
                 for (int i = 0; i < 20 && !answeredMeanwhile; i++) {
-                    try (Socket waiting = ask(paced)) {
+                    try (final Socket waiting = ask(paced)) {
                         while (!answeredMeanwhile && waiting.getInputStream().available() == 0) {
                             answeredMeanwhile = isReady(paced) && waiting.getInputStream().available() == 0;
                         }
@@ -475,7 +475,7 @@ class ArrowServerTest {
         backend.batches = 3;
         backend.stuckAt = 1;
         backend.late = true;
-        try (CdbServer paced = CdbServer.start(backend, loopback(), null, SHORT)) {
+        try (final CdbServer paced = CdbServer.start(backend, loopback(), null, SHORT)) {
             assertThatThrownBy(() -> open(paced, "")).isInstanceOf(ExecutionException.class)
                     .hasCauseInstanceOf(IOException.class);
             await(() -> records.stream().anyMatch(record -> record.getThrown() instanceof CdbException));
@@ -496,13 +496,13 @@ class ArrowServerTest {
         backend.batches = Integer.MAX_VALUE;
         final CdbServer paced = CdbServer.start(backend, loopback(), null, SHORT);
         try {
-            try (Socket leaving = ask(paced)) {
+            try (final Socket leaving = ask(paced)) {
                 assertThat(leaving.getInputStream().read()).isEqualTo('H');
             }
             await(() -> cuts(records).size() == 1);
             assertThat(cuts(records).getFirst()).startsWith("cut answer its client did not take [path=/arrow, error=");
 
-            try (Socket reading = ask(paced)) {
+            try (final Socket reading = ask(paced)) {
                 assertThat(reading.getInputStream().read()).isEqualTo('H');
                 paced.close();
             }
@@ -533,7 +533,7 @@ class ArrowServerTest {
                 serving = PORT.matcher(Files.readString(log));
             }
             final int port = Integer.parseInt(serving.group(1));
-            try (Socket reading = CdbServerAccessTest.Raw.open(port)) {
+            try (final Socket reading = CdbServerAccessTest.Raw.open(port)) {
                 CdbServerAccessTest.Raw.head(reading.getOutputStream(), "GET", "/arrow?query="
                         + encoded("SELECT x FROM long_sequence(4000000000)"), Map.of("Host", "127.0.0.1:" + port), 0);
                 assertThat(reading.getInputStream().read()).isEqualTo('H');
@@ -593,7 +593,7 @@ class ArrowServerTest {
 
     // false when the server closed the connection, as it does with a request over the limit of those in flight
     private static boolean isReady(final CdbServer other) throws IOException {
-        try (Socket socket = CdbServerAccessTest.Raw.open(other.port())) {
+        try (final Socket socket = CdbServerAccessTest.Raw.open(other.port())) {
             CdbServerAccessTest.Raw.head(socket.getOutputStream(), "GET", "/ready",
                     Map.of("Host", "127.0.0.1:" + other.port()), 0);
             return socket.getInputStream().read() == 'H';
@@ -662,7 +662,7 @@ class ArrowServerTest {
 
     // the body as it came on the socket, its chunks' sizes included, to where the server closed it
     private byte[] rawBody(final String sql) throws IOException {
-        try (Socket socket = CdbServerAccessTest.Raw.open(server.port())) {
+        try (final Socket socket = CdbServerAccessTest.Raw.open(server.port())) {
             CdbServerAccessTest.Raw.head(socket.getOutputStream(), "GET", "/arrow?query=" + encoded(sql),
                     Map.of("Host", "127.0.0.1:" + server.port(), "Authorization", "Bearer " + owner), 0);
             final InputStream in = socket.getInputStream();

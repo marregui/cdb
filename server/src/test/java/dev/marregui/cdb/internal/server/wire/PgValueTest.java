@@ -83,7 +83,7 @@ class PgValueTest {
         final long[] timestamps = {Long.MIN_VALUE, Long.MIN_VALUE + 1, Long.MAX_VALUE, 0L, -1L, 1L,
                 MICROS_YEAR_0, MICROS_YEAR_0 - 1, MICROS_YEAR_10000, MICROS_YEAR_10000 - 1, T0 + 123_456};
         final String[] texts = {null, "", "plain", "héllo 'quoted'", "日本語", "😀 emoji", "a" + (char) 0 + "b"};
-        try (CdbAppender appender = cdb.appender()) {
+        try (final CdbAppender appender = cdb.appender()) {
             for (int i = 0; i < longs.length * doubles.length; i++) {
                 append(appender, i, texts[i % texts.length], longs[i % longs.length], doubles[i % doubles.length],
                         i % 2 == 0, texts[(i + 3) % texts.length], timestamps[i % timestamps.length]);
@@ -112,7 +112,7 @@ class PgValueTest {
         System.out.println("PgValueTest.writesArraysAsTheArrayEncodingWrites seed=" + seed);
         final Random random = new Random(seed);
         cdb.run("CREATE TABLE arrays (ts TIMESTAMP, d DOUBLE[], l LONG[]) TIMESTAMP(ts) PARTITION BY DAY");
-        try (CdbAppender appender = cdb.appender()) {
+        try (final CdbAppender appender = cdb.appender()) {
             appender.table("arrays").doubleArrayColumn("d", new double[0]).at(T0);
             appender.table("arrays").longArrayColumn("l", new long[0]).at(T0 + 1);
             appender.table("arrays").doubleArrayColumn("d", new double[] {Double.NaN, Double.POSITIVE_INFINITY,
@@ -201,7 +201,7 @@ class PgValueTest {
     /// has grown to a send's size: no array per value, no String per number.
     @Test
     void writesNumbersAndTimestampsWithoutAllocating() throws IOException {
-        try (CdbAppender appender = cdb.appender()) {
+        try (final CdbAppender appender = cdb.appender()) {
             for (int i = 0; i < 1_000; i++) {
                 append(appender, i, "h", i * 7_919L - 3_000_000L, i / 7.0, i % 3 == 0, null, T0 + i * 1_001_001L);
             }

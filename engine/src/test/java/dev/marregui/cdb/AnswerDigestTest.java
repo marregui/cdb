@@ -151,12 +151,12 @@ class AnswerDigestTest {
 
     @BeforeAll
     static void writeTables() {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             cdb.run("CREATE TABLE t (ts TIMESTAMP, seq LONG, n LONG, d DOUBLE, flag BOOLEAN, at TIMESTAMP,"
                     + " sym SYMBOL, s VARCHAR) TIMESTAMP(ts) PARTITION BY DAY");
             cdb.run("CREATE TABLE dim (ts TIMESTAMP, sym SYMBOL, s VARCHAR, label VARCHAR, w DOUBLE) TIMESTAMP(ts)"
                     + " PARTITION BY DAY");
-            try (CdbAppender appender = cdb.appender()) {
+            try (final CdbAppender appender = cdb.appender()) {
                 for (int i = 0; i < ROWS; i++) {
                     appendRow(appender, i);
                     if (i % 5_000 == 4_999) {

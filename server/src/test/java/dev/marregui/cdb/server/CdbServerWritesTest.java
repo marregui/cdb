@@ -175,7 +175,7 @@ class CdbServerWritesTest {
         assertThat(outcomes.answers.get(0)).isEqualTo(
                 "400 " + JsonWriter.writeError(malformedAlone.getMessage(), malformedAlone.line()));
         final IlpException refusedAlone;
-        try (CdbAppender appender = cdb.appender()) {
+        try (final CdbAppender appender = cdb.appender()) {
             refusedAlone = catchThrowableOfType(IlpException.class,
                     () -> IlpParser.parse(refused, appender, Precision.MICROS, 0L));
         }
@@ -195,7 +195,7 @@ class CdbServerWritesTest {
         final Outcomes outcomes = new Outcomes();
         final CountDownLatch done = new CountDownLatch(6);
         // closed by the closer thread; the try only covers a failure before it (close is idempotent)
-        try (CdbServer closing = CdbServer.start(backend,
+        try (final CdbServer closing = CdbServer.start(backend,
                 new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))) {
             Thread.ofVirtual().name("close-test-0").start(() -> outcomes.post(closing.port(), 0, line("t", 0), null,
                     done, null));
@@ -236,7 +236,7 @@ class CdbServerWritesTest {
         });
         final long start = System.nanoTime();
         final Outcomes outcomes;
-        try (CdbServer parallel = CdbServer.start(backend,
+        try (final CdbServer parallel = CdbServer.start(backend,
                 new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))) {
             outcomes = post(parallel.port(), 2, w -> line(w == 0 ? "a" : "b", w));
         }
@@ -257,14 +257,14 @@ class CdbServerWritesTest {
                 .isEqualTo(204);
         final Queue<Throwable> failures = new ConcurrentLinkedQueue<>();
         final CountDownLatch sqlDone = new CountDownLatch(8);
-        try (PgServer pg = PgServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))) {
+        try (final PgServer pg = PgServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))) {
             for (int i = 0; i < 8; i++) {
                 final int n = i;
                 Thread.ofVirtual().name("sql-test-" + i).start(() -> {
-                    try (Connection connection = DriverManager.getConnection(
+                    try (final Connection connection = DriverManager.getConnection(
                             "jdbc:postgresql://127.0.0.1:" + pg.port()
                                     + "/qdb?connectTimeout=5&socketTimeout=30", credentials());
-                         Statement statement = connection.createStatement()) {
+                         final Statement statement = connection.createStatement()) {
                         for (int k = 0; k < 5; k++) {
                             final String table = (n + k) % 2 == 0 ? "a" : "b";
                             statement.execute("INSERT INTO " + table + " (s, v, timestamp) VALUES ('q" + (n * 10 + k)

@@ -74,10 +74,10 @@ class ParquetPartitionStoreTest {
     /// Parquet and an attach, and the partitions are listed as Parquet while detached.
     @Test
     void everyValueSurvivesTheRoundTrip(@TempDir final Path root) {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(ALL, false);
             final List<String> before = fill(store, new Random(SEED), 300);
-            try (TableWriter w = store.writer("all", WAIT_MILLIS)) {
+            try (final TableWriter w = store.writer("all", WAIT_MILLIS)) {
                 assertThat(w.changePartitionMembership(PartitionAction.DETACH_PARQUET, new long[] {DAY1, DAY2}))
                         .isEqualTo(2L);
             }
@@ -86,10 +86,10 @@ class ParquetPartitionStoreTest {
                             tuple(true, PartitionInfo.PARQUET), tuple(true, PartitionInfo.PARQUET),
                             tuple(false, PartitionInfo.NATIVE));
             assertThat(parquetFiles(root)).hasSize(2);
-            try (TableReader r = store.reader("all")) {
+            try (final TableReader r = store.reader("all")) {
                 assertThat(r.rowCount()).isEqualTo(100L);
             }
-            try (TableWriter w = store.writer("all", WAIT_MILLIS)) {
+            try (final TableWriter w = store.writer("all", WAIT_MILLIS)) {
                 assertThat(w.changePartitionMembership(PartitionAction.ATTACH, new long[] {DAY1, DAY2})).isEqualTo(2L);
             }
             assertThat(allRows(store)).isEqualTo(before);
@@ -101,24 +101,24 @@ class ParquetPartitionStoreTest {
     @Test
     void aRestartKeepsParquetPartitions(@TempDir final Path root) {
         final List<String> before;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(ALL, false);
             before = fill(store, new Random(SEED + 1), 90);
-            try (TableWriter w = store.writer("all", WAIT_MILLIS)) {
+            try (final TableWriter w = store.writer("all", WAIT_MILLIS)) {
                 w.changePartitionMembership(PartitionAction.DETACH_PARQUET, new long[] {DAY2});
             }
         }
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             assertThat(store.partitionListing("all").partitions()).filteredOn(PartitionInfo::detached)
                     .singleElement().satisfies(p -> {
                         assertThat(p.format()).isEqualTo(PartitionInfo.PARQUET);
                         assertThat(p.rows()).isEqualTo(30L);
                         assertThat(p.diskBytes()).isPositive();
                     });
-            try (TableReader r = store.reader("all")) {
+            try (final TableReader r = store.reader("all")) {
                 assertThat(r.rowCount()).isEqualTo(60L);
             }
-            try (TableWriter w = store.writer("all", WAIT_MILLIS)) {
+            try (final TableWriter w = store.writer("all", WAIT_MILLIS)) {
                 w.changePartitionMembership(PartitionAction.ATTACH, new long[] {DAY2});
             }
             assertThat(allRows(store)).isEqualTo(before);
@@ -128,14 +128,14 @@ class ParquetPartitionStoreTest {
     /// A reader opened before the detach keeps reading the column files; they are deleted once it closes.
     @Test
     void aHeldReaderKeepsTheColumnFilesUntilItCloses(@TempDir final Path root) throws IOException {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(ALL, false);
             final List<String> before = fill(store, new Random(SEED + 2), 60);
             final Path table = root.resolve("all");
             final List<Path> nativeDay1;
-            try (TableReader held = store.reader("all")) {
+            try (final TableReader held = store.reader("all")) {
                 nativeDay1 = folders(table, "2026-11-01");
-                try (TableWriter w = store.writer("all", WAIT_MILLIS)) {
+                try (final TableWriter w = store.writer("all", WAIT_MILLIS)) {
                     w.changePartitionMembership(PartitionAction.DETACH_PARQUET, new long[] {DAY1});
                 }
                 assertThat(nativeDay1).allMatch(Files::isDirectory);
@@ -149,10 +149,10 @@ class ParquetPartitionStoreTest {
     /// no-op, and a plain DETACH does not touch a Parquet partition.
     @Test
     void aNativeDetachedPartitionConvertsInPlace(@TempDir final Path root) {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(ALL, false);
             final List<String> before = fill(store, new Random(SEED + 3), 60);
-            try (TableWriter w = store.writer("all", WAIT_MILLIS)) {
+            try (final TableWriter w = store.writer("all", WAIT_MILLIS)) {
                 assertThat(w.changePartitionMembership(PartitionAction.DETACH, new long[] {DAY1})).isEqualTo(1L);
                 assertThat(w.changePartitionMembership(PartitionAction.DETACH_PARQUET, new long[] {DAY1}))
                         .isEqualTo(1L);
@@ -169,10 +169,10 @@ class ParquetPartitionStoreTest {
     /// back unchanged.
     @Test
     void aColumnAddedWhileDetachedReadsNull(@TempDir final Path root) {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(ALL, false);
             final List<String> before = fill(store, new Random(SEED + 4), 60);
-            try (TableWriter w = store.writer("all", WAIT_MILLIS)) {
+            try (final TableWriter w = store.writer("all", WAIT_MILLIS)) {
                 w.changePartitionMembership(PartitionAction.DETACH_PARQUET, new long[] {DAY1});
                 w.addColumn(new ColumnDef("extra", CdbType.LONG));
                 w.commit();
@@ -190,10 +190,10 @@ class ParquetPartitionStoreTest {
     /// detached, and a write into its range is refused.
     @Test
     void parquetPartitionsKeepTheDetachedRules(@TempDir final Path root) {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(ALL, false);
             fill(store, new Random(SEED + 5), 60);
-            try (TableWriter w = store.writer("all", WAIT_MILLIS)) {
+            try (final TableWriter w = store.writer("all", WAIT_MILLIS)) {
                 w.changePartitionMembership(PartitionAction.DETACH_PARQUET, new long[] {DAY1});
                 assertThatThrownBy(() -> {
                     row(w, new Random(SEED), DAY1 + 5L);
@@ -219,10 +219,10 @@ class ParquetPartitionStoreTest {
     @ValueSource(strings = {"shifted", "spanning", "columns"})
     void aParquetRecordThatDisagreesWithItsFolderIsRefused(final String damage, @TempDir final Path root)
             throws IOException {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(ALL, false);
             fill(store, new Random(SEED + 13), 60);
-            try (TableWriter w = store.writer("all", WAIT_MILLIS)) {
+            try (final TableWriter w = store.writer("all", WAIT_MILLIS)) {
                 w.changePartitionMembership(PartitionAction.DETACH_PARQUET, new long[] {DAY1});
             }
         }
@@ -253,10 +253,10 @@ class ParquetPartitionStoreTest {
     /// TTL drops attached partitions only: a Parquet partition older than the window stays until attached.
     @Test
     void ttlLeavesParquetPartitionsAlone(@TempDir final Path root) {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(ALL, false);
             fill(store, new Random(SEED + 6), 60);
-            try (TableWriter w = store.writer("all", WAIT_MILLIS)) {
+            try (final TableWriter w = store.writer("all", WAIT_MILLIS)) {
                 w.changePartitionMembership(PartitionAction.DETACH_PARQUET, new long[] {DAY1});
                 w.setTtl(Retention.DAY_MICROS);
                 row(w, new Random(SEED), DAY3 + 10L);
@@ -278,7 +278,7 @@ class ParquetPartitionStoreTest {
         final List<String> before;
         final DiskModel disk = new DiskModel(root);
         StoreFiles.recorder = disk;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(ALL, false);
             before = fill(store, new Random(SEED + 7), 90);
             final Runnable saved = store.beforeTxnReplace;
@@ -292,7 +292,7 @@ class ParquetPartitionStoreTest {
                     throw new OutOfMemoryError("injected: Java heap space");
                 };
             }
-            try (TableWriter w = store.writer("all", WAIT_MILLIS)) {
+            try (final TableWriter w = store.writer("all", WAIT_MILLIS)) {
                 assertThatThrownBy(() -> w.changePartitionMembership(PartitionAction.DETACH_PARQUET,
                         new long[] {DAY1, DAY2})).isInstanceOfAny(RuntimeException.class, Error.class);
             } finally {
@@ -305,9 +305,9 @@ class ParquetPartitionStoreTest {
         } finally {
             StoreFiles.recorder = null;
         }
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             assertThat(allRows(store)).isEqualTo(before);
-            try (TableWriter w = store.writer("all", WAIT_MILLIS)) {
+            try (final TableWriter w = store.writer("all", WAIT_MILLIS)) {
                 assertThat(w.changePartitionMembership(PartitionAction.DETACH_PARQUET, new long[] {DAY1, DAY2}))
                         .isEqualTo(2L);
                 w.changePartitionMembership(PartitionAction.ATTACH, new long[] {DAY1, DAY2});
@@ -324,13 +324,13 @@ class ParquetPartitionStoreTest {
         final Path root = Files.createDirectory(scratch.resolve("live"));
         final DiskModel disk = new DiskModel(root);
         StoreFiles.recorder = disk;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(ALL, false);
             final List<String> before = fill(store, new Random(SEED + 8), 90);
             final AtomicInteger parquetForces = new AtomicInteger();
             disk.failForce(p -> p.getFileName().toString().equals(TableFiles.PARQUET_FILE)
                     && parquetForces.incrementAndGet() == 2);
-            try (TableWriter w = store.writer("all", WAIT_MILLIS)) {
+            try (final TableWriter w = store.writer("all", WAIT_MILLIS)) {
                 assertThatThrownBy(() -> w.changePartitionMembership(PartitionAction.DETACH_PARQUET,
                         new long[] {DAY1, DAY2})).isInstanceOf(CdbException.class).hasRootCauseInstanceOf(
                                 IOException.class);
@@ -349,10 +349,10 @@ class ParquetPartitionStoreTest {
     /// An attach that cannot write its column files (a full disk) deletes them and keeps the partition in Parquet.
     @Test
     void aFailedWriteWhileAttachingKeepsTheParquetPartition(@TempDir final Path root) throws IOException {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(ALL, false);
             final List<String> before = fill(store, new Random(SEED + 9), 60);
-            try (TableWriter w = store.writer("all", WAIT_MILLIS)) {
+            try (final TableWriter w = store.writer("all", WAIT_MILLIS)) {
                 w.changePartitionMembership(PartitionAction.DETACH_PARQUET, new long[] {DAY1});
             }
             final Path table = root.resolve("all");
@@ -361,7 +361,7 @@ class ParquetPartitionStoreTest {
             final long next = store.states().iterator().next().current().txn() + 1L;
             final Path blocker = table.resolve(TableFiles.folder(DAY1, PartitionBy.DAY, next));
             Files.writeString(blocker, "not a folder");
-            try (TableWriter w = store.writer("all", WAIT_MILLIS)) {
+            try (final TableWriter w = store.writer("all", WAIT_MILLIS)) {
                 assertThatThrownBy(() -> w.changePartitionMembership(PartitionAction.ATTACH, new long[] {DAY1}))
                         .isInstanceOf(CdbException.class);
             }
@@ -369,7 +369,7 @@ class ParquetPartitionStoreTest {
             assertThat(folders(table, "2026-11-01")).hasSize(txnBefore);
             assertThat(store.partitionListing("all").partitions()).filteredOn(PartitionInfo::detached)
                     .extracting(PartitionInfo::format).containsExactly(PartitionInfo.PARQUET);
-            try (TableWriter w = store.writer("all", WAIT_MILLIS)) {
+            try (final TableWriter w = store.writer("all", WAIT_MILLIS)) {
                 w.changePartitionMembership(PartitionAction.ATTACH, new long[] {DAY1});
             }
             assertThat(allRows(store)).isEqualTo(before);
@@ -382,25 +382,25 @@ class ParquetPartitionStoreTest {
     void anotherStoreImportsAParquetPartition(@TempDir final Path scratch) throws IOException {
         final Path source = Files.createDirectory(scratch.resolve("source"));
         final Path target = Files.createDirectory(scratch.resolve("target"));
-        try (Store from = Store.open(source); Store to = Store.open(target)) {
+        try (final Store from = Store.open(source); final Store to = Store.open(target)) {
             from.create(ALL, false);
             final List<String> before = fill(from, new Random(SEED + 10), 90);
-            try (TableWriter w = from.writer("all", WAIT_MILLIS)) {
+            try (final TableWriter w = from.writer("all", WAIT_MILLIS)) {
                 w.changePartitionMembership(PartitionAction.DETACH_PARQUET, new long[] {DAY1});
             }
             to.create(ALL, false);
-            try (TableReader backup = from.backupReader("all")) {
+            try (final TableReader backup = from.backupReader("all")) {
                 assertThat(backup.partitions()).hasSize(2);
                 assertThat(backup.detachedPartitions()).isEmpty();
                 assertThat(backup.rowCount()).isEqualTo(60L);
                 final ParquetPartition parquet = backup.parquetPartitions().getFirst();
                 assertThat(parquet.rows()).isEqualTo(30L);
-                try (TableWriter w = from.writer("all", WAIT_MILLIS)) {
+                try (final TableWriter w = from.writer("all", WAIT_MILLIS)) {
                     w.changePartitionMembership(PartitionAction.DROP_DETACHED, new long[] {DAY1});
                 }
                 // the reader holds the file past the drop's checkpoint
                 assertThat(parquet.file()).exists();
-                try (TableWriter w = to.writer("all", WAIT_MILLIS)) {
+                try (final TableWriter w = to.writer("all", WAIT_MILLIS)) {
                     final ParquetPartition wrongColumns = new ParquetPartition(parquet.lowerBoundMicros(),
                             parquet.file(), parquet.rows(), parquet.minTimestamp(), parquet.maxTimestamp(),
                             parquet.columns() - 1);
@@ -426,10 +426,10 @@ class ParquetPartitionStoreTest {
                 new ColumnDef("doc", CdbType.JSON)), 0, PartitionBy.DAY, List.of(), 0L);
         final TableDef strict = plain.withColumnSchema(1, plain.columns().get(1)
                 .withSchema(JsonSchema.compile("{\"properties\":{\"id\":{\"type\":\"integer\"}}}"), false));
-        try (Store from = Store.open(Files.createDirectory(scratch.resolve("source")));
-             Store to = Store.open(Files.createDirectory(scratch.resolve("target")))) {
+        try (final Store from = Store.open(Files.createDirectory(scratch.resolve("source")));
+             final Store to = Store.open(Files.createDirectory(scratch.resolve("target")))) {
             from.create(plain, false);
-            try (TableWriter w = from.writer("docs", WAIT_MILLIS)) {
+            try (final TableWriter w = from.writer("docs", WAIT_MILLIS)) {
                 w.newRow(DAY1);
                 w.putText(1, "{\"id\":\"x\"}");
                 w.endRow();
@@ -437,7 +437,8 @@ class ParquetPartitionStoreTest {
                 w.changePartitionMembership(PartitionAction.DETACH_PARQUET, new long[] {DAY1});
             }
             to.create(strict, false);
-            try (TableReader backup = from.backupReader("docs"); TableWriter w = to.writer("docs", WAIT_MILLIS)) {
+            try (final TableReader backup = from.backupReader("docs");
+                 final TableWriter w = to.writer("docs", WAIT_MILLIS)) {
                 final ParquetPartition parquet = backup.parquetPartitions().getFirst();
                 assertThatThrownBy(() -> w.importDetachedParquet(parquet, ParquetPartition.Origin.IMPORTED))
                         .isInstanceOf(CdbException.class).hasMessageContaining("column=doc, violation=");
@@ -453,9 +454,9 @@ class ParquetPartitionStoreTest {
     void aPartitionLargerThanTheBuffersSurvivesTheRoundTrip(@TempDir final Path root) {
         final Random random = new Random(SEED + 13);
         final String[] alphabet = {"a", "ñ", "€", "😀"};
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(ALL, false);
-            try (TableWriter w = store.writer("all", WAIT_MILLIS)) {
+            try (final TableWriter w = store.writer("all", WAIT_MILLIS)) {
                 for (int i = 0; i < 10_000; i++) {
                     w.newRow(DAY1 + i);
                     w.putLong(1, random.nextLong());
@@ -471,7 +472,7 @@ class ParquetPartitionStoreTest {
                 w.commit();
             }
             final List<String> before = allRows(store);
-            try (TableWriter w = store.writer("all", WAIT_MILLIS)) {
+            try (final TableWriter w = store.writer("all", WAIT_MILLIS)) {
                 w.changePartitionMembership(PartitionAction.DETACH_PARQUET, new long[] {DAY1});
                 w.changePartitionMembership(PartitionAction.ATTACH, new long[] {DAY1});
             }
@@ -489,16 +490,16 @@ class ParquetPartitionStoreTest {
         final Path target = Files.createDirectory(scratch.resolve("target"));
         final List<String> before;
         final AtomicBoolean failWrites = new AtomicBoolean();
-        try (Store from = Store.open(source)) {
+        try (final Store from = Store.open(source)) {
             from.create(ALL, false);
             before = new ArrayList<>(fill(from, new Random(SEED + 12), 90).subList(0, 30));
-            try (TableWriter w = from.writer("all", WAIT_MILLIS)) {
+            try (final TableWriter w = from.writer("all", WAIT_MILLIS)) {
                 w.changePartitionMembership(PartitionAction.DETACH_PARQUET, new long[] {DAY1});
             }
             StoreFiles.recorder = new FailingWrites(failWrites);
-            try (Store to = Store.open(target); TableReader backup = from.backupReader("all")) {
+            try (final Store to = Store.open(target); final TableReader backup = from.backupReader("all")) {
                 to.create(ALL, false);
-                try (TableWriter w = to.writer("all", WAIT_MILLIS)) {
+                try (final TableWriter w = to.writer("all", WAIT_MILLIS)) {
                     w.importDetachedParquet(backup.parquetPartitions().getFirst(), ParquetPartition.Origin.IMPORTED);
                     failWrites.set(true);
                     assertThatThrownBy(() -> w.changePartitionMembership(PartitionAction.ATTACH, new long[] {DAY1}))
@@ -508,7 +509,7 @@ class ParquetPartitionStoreTest {
                 assertThat(to.states().iterator().next().poisoned()).isFalse();
                 assertThat(to.partitionListing("all").partitions()).extracting(PartitionInfo::format)
                         .containsExactly(PartitionInfo.PARQUET);
-                try (TableWriter w = to.writer("all", WAIT_MILLIS)) {
+                try (final TableWriter w = to.writer("all", WAIT_MILLIS)) {
                     w.newRow(DAY2);
                     w.putText(0, "after-the-failed-attach");
                     w.endRow();
@@ -518,10 +519,10 @@ class ParquetPartitionStoreTest {
                 StoreFiles.recorder = null;
             }
         }
-        try (Store to = Store.open(target)) {
+        try (final Store to = Store.open(target)) {
             final List<String> fresh = allRows(to);
             assertThat(fresh).hasSize(1).allMatch(row -> row.startsWith("\"after-the-failed-attach\"|"));
-            try (TableWriter w = to.writer("all", WAIT_MILLIS)) {
+            try (final TableWriter w = to.writer("all", WAIT_MILLIS)) {
                 w.changePartitionMembership(PartitionAction.ATTACH, new long[] {DAY1});
             }
             final List<String> expected = new ArrayList<>(before);
@@ -534,7 +535,7 @@ class ParquetPartitionStoreTest {
     /// day, always see a whole snapshot: the first day holds all its rows or none, and no read fails.
     @Test
     void readersAndWritersBesideTheChangeSeeWholeSnapshots(@TempDir final Path root) throws Exception {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(ALL, false);
             fill(store, new Random(SEED + 11), 300);
             final int readers = 4;
@@ -550,7 +551,7 @@ class ParquetPartitionStoreTest {
                     try {
                         start.await(WAIT_MILLIS, TimeUnit.MILLISECONDS);
                         while (!stop.get()) {
-                            try (TableReader r = store.reader("all")) {
+                            try (final TableReader r = store.reader("all")) {
                                 long day1 = 0L;
                                 for (final PartitionReader p : r.partitions()) {
                                     rows(r.def(), p);
@@ -575,7 +576,7 @@ class ParquetPartitionStoreTest {
                 try {
                     start.await(WAIT_MILLIS, TimeUnit.MILLISECONDS);
                     for (int i = 0; i < rounds; i++) {
-                        try (TableWriter w = store.writer("all", WAIT_MILLIS)) {
+                        try (final TableWriter w = store.writer("all", WAIT_MILLIS)) {
                             w.changePartitionMembership(PartitionAction.DETACH_PARQUET, new long[] {DAY1});
                             w.changePartitionMembership(PartitionAction.ATTACH, new long[] {DAY1});
                         }
@@ -593,7 +594,7 @@ class ParquetPartitionStoreTest {
                     start.await(WAIT_MILLIS, TimeUnit.MILLISECONDS);
                     long ts = DAY3 + Retention.DAY_MICROS / 2;
                     while (!stop.get()) {
-                        try (TableWriter w = store.writer("all", WAIT_MILLIS)) {
+                        try (final TableWriter w = store.writer("all", WAIT_MILLIS)) {
                             row(w, random, ts++);
                             w.commit();
                         }
@@ -618,7 +619,7 @@ class ParquetPartitionStoreTest {
 
     // rows / 3 rows a day over DAY1..DAY3, committed; every row of the table, in read order
     private static List<String> fill(final Store store, final Random random, final int rows) {
-        try (TableWriter w = store.writer(ALL.name(), WAIT_MILLIS)) {
+        try (final TableWriter w = store.writer(ALL.name(), WAIT_MILLIS)) {
             final int perDay = rows / 3;
             for (final long day : new long[] {DAY1, DAY2, DAY3}) {
                 for (int i = 0; i < perDay; i++) {
@@ -665,21 +666,21 @@ class ParquetPartitionStoreTest {
     }
 
     private static List<String> allRows(final Store store) {
-        try (TableReader r = store.reader(ALL.name())) {
+        try (final TableReader r = store.reader(ALL.name())) {
             return rows(r);
         }
     }
 
     // the partition folders of table whose name starts with partition
     private static List<Path> folders(final Path table, final String partition) throws IOException {
-        try (Stream<Path> entries = Files.list(table)) {
+        try (final Stream<Path> entries = Files.list(table)) {
             return entries.filter(p -> Files.isDirectory(p) && p.getFileName().toString().startsWith(partition + '.'))
                     .toList();
         }
     }
 
     private static List<Path> parquetFiles(final Path root) {
-        try (Stream<Path> files = Files.walk(root)) {
+        try (final Stream<Path> files = Files.walk(root)) {
             return files.filter(p -> p.getFileName().toString().equals(TableFiles.PARQUET_FILE)).toList();
         } catch (final IOException e) {
             throw new AssertionError("cannot list the store [root=" + root + ']', e);

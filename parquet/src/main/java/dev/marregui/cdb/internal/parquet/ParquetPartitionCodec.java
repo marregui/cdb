@@ -179,7 +179,7 @@ public final class ParquetPartitionCodec implements ParquetFormat {
         final ParquetReadOptions options = ParquetReadOptions.builder(new PlainParquetConfiguration())
                 .withMaxAllocationInBytes(PAGE_BYTES)
                 .build();
-        try (ParquetFileReader reader = ParquetFileReader.open(new LocalInputFile(file), options)) {
+        try (final ParquetFileReader reader = ParquetFileReader.open(new LocalInputFile(file), options)) {
             final MessageType schema = reader.getFileMetaData().getSchema();
             final Map<String, String> metadata = reader.getFileMetaData().getKeyValueMetaData();
             final List<BlockMetaData> blocks = reader.getFooter().getBlocks();
@@ -259,7 +259,7 @@ public final class ParquetPartitionCodec implements ParquetFormat {
         long bytes = 0L;
         PageReadStore next;
         while ((next = reader.readNextRowGroup()) != null) {
-            try (PageReadStore pages = next) {
+            try (final PageReadStore pages = next) {
                 final ColumnReadStoreImpl store = new ColumnReadStoreImpl(pages, NO_RECORDS, projection, createdBy);
                 for (final ColumnDescriptor descriptor : projection.getColumns()) {
                     final ColumnReader column = store.getColumnReader(descriptor);

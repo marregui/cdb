@@ -77,7 +77,7 @@ class RowBlockThreadsTest {
                 while (producersDone.getCount() > 0L || !handoff.isEmpty()) {
                     final Filled filled = handoff.poll(10, TimeUnit.MILLISECONDS);
                     if (filled != null) {
-                        try (RowBlock block = filled.block()) {
+                        try (final RowBlock block = filled.block()) {
                             if (!filled.readsBack(block)) {
                                 torn.incrementAndGet();
                             }

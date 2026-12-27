@@ -36,7 +36,7 @@ class StorageLimitTest {
     /// SELECT still answer.
     @Test
     void showStorageListsTablesThenTheRootAndALimitRefusesRows() {
-        try (Cdb cdb = Cdb.open(root, new CdbOptions(0L, 1L << 20))) {
+        try (final Cdb cdb = Cdb.open(root, new CdbOptions(0L, 1L << 20))) {
             cdb.run("CREATE TABLE b (ts TIMESTAMP, v DOUBLE) TIMESTAMP(ts) PARTITION BY DAY");
             cdb.run("CREATE TABLE a (ts TIMESTAMP, v DOUBLE) TIMESTAMP(ts) PARTITION BY DAY");
             cdb.run("INSERT INTO a SELECT timestamp_sequence('2026-01-01', 1000000), rnd_double()"

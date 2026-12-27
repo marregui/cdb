@@ -43,7 +43,7 @@ class InSubqueryTest {
     /// written-out list does.
     @Test
     void inAndNotInAnswerAsTheWrittenOutList() {
-        try (Cdb cdb = tables()) {
+        try (final Cdb cdb = tables()) {
             assertSameRows(cdb, "l IN (SELECT bl FROM b)", "l IN (2, 4, 2)", "2", "4");
             assertSameRows(cdb, "l NOT IN (SELECT bl FROM b)", "l NOT IN (2, 4, 2)", "1", "3", "");
         }
@@ -53,7 +53,7 @@ class InSubqueryTest {
     /// NULL in the list.
     @Test
     void aNullInTheSetFindsTheNullOperand() {
-        try (Cdb cdb = tables()) {
+        try (final Cdb cdb = tables()) {
             cdb.run("CREATE TABLE n (ts TIMESTAMP, nl LONG) TIMESTAMP(ts) PARTITION BY DAY");
             cdb.run("INSERT INTO n VALUES ('2026-11-16T10:00:00.000000Z', 1), ('2026-11-16T11:00:00.000000Z', NULL)");
             assertSameRows(cdb, "l IN (SELECT nl FROM n)", "l IN (1, NULL)", "1", "");
@@ -64,7 +64,7 @@ class InSubqueryTest {
     /// An empty subquery finds nothing for IN and keeps every row for NOT IN.
     @Test
     void anEmptySubqueryFindsNothing() {
-        try (Cdb cdb = tables()) {
+        try (final Cdb cdb = tables()) {
             assertThat(rows(cdb, "l IN (SELECT bl FROM b WHERE bl > 100)")).isEmpty();
             assertThat(rows(cdb, "l NOT IN (SELECT bl FROM b WHERE bl > 100)"))
                     .containsExactlyInAnyOrder("1", "2", "3", "", "4");
@@ -75,7 +75,7 @@ class InSubqueryTest {
     /// way, -0.0 equal to 0.0, SYMBOL and VARCHAR either way, TIMESTAMP with TIMESTAMP.
     @Test
     void typesWidenAsTheWrittenOutList() {
-        try (Cdb cdb = tables()) {
+        try (final Cdb cdb = tables()) {
             assertSameRows(cdb, "l IN (SELECT bd FROM b)", "l IN (0.0, 4.5, 2.0)", "2");
             assertSameRows(cdb, "d IN (SELECT bl FROM b)", "d IN (2, 4, 2)", "2");
             assertSameRows(cdb, "d IN (SELECT bd FROM b)", "d IN (0.0, 4.5, 2.0)", "2", "3", "4");
@@ -90,7 +90,7 @@ class InSubqueryTest {
     /// was before the change.
     @Test
     void updateAndDeleteChangeTheRowsTheSubquerySelects() {
-        try (Cdb cdb = tables()) {
+        try (final Cdb cdb = tables()) {
             assertThat(cdb.run("UPDATE a SET d = 9.0 WHERE l IN (SELECT bl FROM b)").updateCount()).isEqualTo(2);
             assertThat(rows(cdb, "d = 9.0")).containsExactlyInAnyOrder("2", "4");
             assertThat(cdb.run("DELETE FROM a WHERE l IN (SELECT l FROM a WHERE l > 2)").updateCount()).isEqualTo(2);
@@ -104,18 +104,18 @@ class InSubqueryTest {
     /// set: rows the subquery's table gains after the open are not in it, and a query opened later sees them.
     @Test
     void theSubqueryRunsOnceBeforeTheFirstPage() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             change(store, "CREATE TABLE a (ts TIMESTAMP, k SYMBOL, l LONG, d DOUBLE, s VARCHAR) TIMESTAMP(ts)"
                     + " PARTITION BY DAY");
             change(store, "INSERT INTO a VALUES " + A_ROWS);
             change(store, "CREATE TABLE b (ts TIMESTAMP, bl LONG) TIMESTAMP(ts) PARTITION BY DAY");
             change(store, "INSERT INTO b VALUES ('2026-11-16T10:00:00.000000Z', 2)");
             final Plan query = plan(store, "SELECT l FROM a WHERE l IN (SELECT bl FROM b)");
-            try (Cursor cursor = Executor.open(query, store, NOW)) {
+            try (final Cursor cursor = Executor.open(query, store, NOW)) {
                 change(store, "INSERT INTO b VALUES ('2026-11-16T11:00:00.000000Z', 4)");
                 assertThat(longs(cursor)).containsExactly(2L);
             }
-            try (Cursor cursor = Executor.open(query, store, NOW)) {
+            try (final Cursor cursor = Executor.open(query, store, NOW)) {
                 assertThat(longs(cursor)).containsExactly(2L, 4L);
             }
         }
@@ -125,7 +125,7 @@ class InSubqueryTest {
     /// deletes nothing; one of exactly that many rows runs.
     @Test
     void theSubqueryIsBoundedByTheResultRowLimit() {
-        try (Cdb cdb = tables()) {
+        try (final Cdb cdb = tables()) {
             assertThatThrownBy(() -> rows(cdb, "l IN (SELECT x FROM long_sequence(1000001))"))
                     .isInstanceOf(CdbException.class);
             assertThatThrownBy(() -> cdb.run("DELETE FROM a WHERE l IN (SELECT x FROM long_sequence(1000001))"))
@@ -140,7 +140,7 @@ class InSubqueryTest {
     /// line; it does not run it, so a subquery past the row limit explains.
     @Test
     void explainShowsTheSubqueryAndDoesNotRunIt() {
-        try (Cdb cdb = tables()) {
+        try (final Cdb cdb = tables()) {
             assertThat(cdb.explain("SELECT l FROM a WHERE l IN (SELECT bl FROM b)").split("\n")).containsExactly(
                     "Project [l:LONG=$2] -- per frame on the pool",
                     "  Filter in_query($2, subquery) -- per frame on the pool",
@@ -164,7 +164,7 @@ class InSubqueryTest {
     /// do.
     @Test
     void anOperandHoldingASubqueryRunsItToo() {
-        try (Cdb cdb = tables()) {
+        try (final Cdb cdb = tables()) {
             assertSameRows(cdb, "(l IN (SELECT bl FROM b)) IN (SELECT bl = 2 FROM b)", "(l IN (2, 4)) IN (true, false)",
                     "1", "2", "3", "", "4");
             assertSameRows(cdb, "(l IN (SELECT bl FROM b)) IN (SELECT bl > 10 FROM b)", "(l IN (2, 4)) IN (false)",
@@ -176,7 +176,7 @@ class InSubqueryTest {
     /// (`'2026-11-15'` is that day), which the subquery's texts, known only when it runs, cannot be.
     @Test
     void aTimestampAgainstASubqueryOfTextIsRefused() {
-        try (Cdb cdb = tables()) {
+        try (final Cdb cdb = tables()) {
             assertThatThrownBy(() -> rows(cdb, "ts IN (SELECT bs FROM b)"))
                     .isInstanceOf(CdbException.class)
                     .hasMessage("cannot compare a timestamp with an IN subquery of text; cast its column to TIMESTAMP");

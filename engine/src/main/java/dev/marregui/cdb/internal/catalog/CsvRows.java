@@ -54,7 +54,7 @@ public final class CsvRows implements ExternalRows {
 
     /** The column names of {@code file}, from its first record. */
     public static List<String> header(final ExternalFile file) {
-        try (CsvRecords records = CsvRecords.open(file)) {
+        try (final CsvRecords records = CsvRecords.open(file)) {
             return header(records, file.name());
         } catch (final IOException failure) {
             throw new CdbException("cannot read file [file=" + file.name() + ']', failure);

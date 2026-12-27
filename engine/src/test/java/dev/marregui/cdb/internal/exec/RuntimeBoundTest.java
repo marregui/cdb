@@ -147,7 +147,7 @@ class RuntimeBoundTest {
     @Test
     void anOpenFrameLeavesOutTheRowsOutsideTheBounds() {
         final RuntimeBound bound = new RuntimeBound(0, CdbType.LONG);
-        try (FrameSource source = source(SCAN)) {
+        try (final FrameSource source = source(SCAN)) {
             assertThat(source.bind(bound)).isTrue();
             assertThat(drain(source.open(0)).longs()).containsExactly(0L, 1L, 2L, 3L, 4L, 5L, 6L);
             final var frame = source.open(0);
@@ -165,7 +165,7 @@ class RuntimeBoundTest {
         final Bound above = new Bound.Call(">", List.of(COLUMN_X, new Bound.Constant(1L, CdbType.LONG)),
                 CdbType.BOOLEAN);
         final RuntimeBound bound = new RuntimeBound(0, CdbType.LONG);
-        try (FrameSource source = source(new Plan.Project(new Plan.Filter(SCAN, above), List.of(COLUMN_X), X))) {
+        try (final FrameSource source = source(new Plan.Project(new Plan.Filter(SCAN, above), List.of(COLUMN_X), X))) {
             assertThat(source.bind(bound)).isTrue();
             bound.narrow(Long.MIN_VALUE, 3L);
             assertThat(drain(source.open(0)).longs()).containsExactly(2L, 3L);
@@ -177,7 +177,7 @@ class RuntimeBoundTest {
     void aComputedColumnIsNotBound() {
         final Bound sum = new Bound.Call("+", List.of(COLUMN_X, new Bound.Constant(1L, CdbType.LONG)), CdbType.LONG);
         final RuntimeBound bound = new RuntimeBound(0, CdbType.LONG);
-        try (FrameSource source = source(new Plan.Project(SCAN, List.of(sum), X))) {
+        try (final FrameSource source = source(new Plan.Project(SCAN, List.of(sum), X))) {
             assertThat(source.bind(bound)).isFalse();
             bound.narrow(3L, 3L);
             assertThat(drain(source.open(0)).longs()).containsExactly(1L, 2L, 3L, 4L, 5L, 6L, 7L);

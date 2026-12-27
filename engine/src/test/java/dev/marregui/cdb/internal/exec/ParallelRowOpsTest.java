@@ -229,7 +229,7 @@ class ParallelRowOpsTest {
         }
         final AtomicInteger ran = new AtomicInteger();
         final AtomicInteger releases = new AtomicInteger();
-        try (Cursor cursor = new DistinctCursor(frames(XS, rows, 3, 3, pools[0], frame -> {
+        try (final Cursor cursor = new DistinctCursor(frames(XS, rows, 3, 3, pools[0], frame -> {
             ran.incrementAndGet();
             return DistinctCursor.partial(frame);
         }, releases))) {
@@ -354,7 +354,7 @@ class ParallelRowOpsTest {
         final List<String> counts = new ArrayList<>();
         for (final String sql : List.of("SELECT count() FROM t WHERE ts < '1970-01-01T01:00:00Z'",
                 "SELECT count() FROM t WHERE ts >= '1970-01-01T01:00:00Z'")) {
-            try (Cursor cursor = Executor.open(Planner.plan(Parser.parse(sql), store::def, NOW), store, NOW)) {
+            try (final Cursor cursor = Executor.open(Planner.plan(Parser.parse(sql), store::def, NOW), store, NOW)) {
                 counts.add(String.valueOf(cursor.next().columns[0].getLong(0)));
             }
         }

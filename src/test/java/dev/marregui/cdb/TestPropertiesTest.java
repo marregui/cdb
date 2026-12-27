@@ -57,11 +57,11 @@ class TestPropertiesTest {
     }
 
     private static List<Path> testSources() throws IOException {
-        try (Stream<Path> modules = Files.list(Path.of(""))) {
+        try (final Stream<Path> modules = Files.list(Path.of(""))) {
             final List<Path> sources = modules.map(module -> module.endsWith("src") ? module : module.resolve("src"))
                     .filter(Files::isDirectory).toList();
             assertThat(sources).hasSizeGreaterThanOrEqualTo(4);
-            try (Stream<Path> files = sources.stream().flatMap(TestPropertiesTest::walk)) {
+            try (final Stream<Path> files = sources.stream().flatMap(TestPropertiesTest::walk)) {
                 return files.filter(file -> file.toString().matches(".*src/test.*\\.java")).toList();
             }
         }

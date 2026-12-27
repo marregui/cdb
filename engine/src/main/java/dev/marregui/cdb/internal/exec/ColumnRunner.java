@@ -22,7 +22,7 @@ final class ColumnRunner {
      * since the plan.
      */
     static long dropColumn(final Plan.DropColumn drop, final Store store) {
-        try (TableWriter writer = store.writer(drop.table(), UpdateRunner.WAIT_MILLIS)) {
+        try (final TableWriter writer = store.writer(drop.table(), UpdateRunner.WAIT_MILLIS)) {
             if (writer.def().columnIndex(drop.column()) >= 0) {
                 writer.dropColumn(drop.column());
                 UpdateRunner.commitCheckpoint(writer);
@@ -33,7 +33,7 @@ final class ColumnRunner {
 
     /** Renames the column; answers 0. */
     static long renameColumn(final Plan.RenameColumn rename, final Store store) {
-        try (TableWriter writer = store.writer(rename.table(), UpdateRunner.WAIT_MILLIS)) {
+        try (final TableWriter writer = store.writer(rename.table(), UpdateRunner.WAIT_MILLIS)) {
             final TableDef def = writer.def();
             final int c = def.columnIndex(rename.from());
             if (c >= 0 && c == def.timestampIndex()) {

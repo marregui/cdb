@@ -102,7 +102,7 @@ final class ExternalParquetReader implements ExternalParquet {
 
     @Override
     public ExternalSchema schema(final ExternalFile file) {
-        try (ChannelFile input = new ChannelFile(file.open(), file.name())) {
+        try (final ChannelFile input = new ChannelFile(file.open(), file.name())) {
             final ParquetMetadata footer = footer(file, input);
             final List<Field> fields = new ArrayList<>();
             final Map<String, String> unreadable = new LinkedHashMap<>();
@@ -136,7 +136,7 @@ final class ExternalParquetReader implements ExternalParquet {
 
     private static ParquetMetadata footer(final ExternalFile file, final ChannelFile input) {
         final PageCodecs codecs = new PageCodecs(file.name(), maxLoadBytes());
-        try (ParquetFileReader reader = ParquetFileReader.open(input, options(codecs))) {
+        try (final ParquetFileReader reader = ParquetFileReader.open(input, options(codecs))) {
             return reader.getFooter();
         } catch (final IOException | RuntimeException | OutOfMemoryError failure) {
             throw unreadable(file, failure);

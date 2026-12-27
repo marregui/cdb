@@ -58,7 +58,7 @@ class AsOfFramesCursorTest {
         }
         ddl("CREATE TABLE n (ts TIMESTAMP_NS, s SYMBOL, i LONG) TIMESTAMP(ts) PARTITION BY DAY");
         final StringBuilder nanos = new StringBuilder("INSERT INTO n VALUES ");
-        try (CdbAppender appender = store.appender()) {
+        try (final CdbAppender appender = store.appender()) {
             long i = 0;
             for (int day = 0; day < DAY_ROWS.length; day++) {
                 for (int j = 0; j < DAY_ROWS[day]; j++) {
@@ -140,9 +140,9 @@ class AsOfFramesCursorTest {
     @Test
     void cancelIsSeenBetweenPages() {
         final Plan.AsOfJoin join = join("SELECT * FROM l a ASOF JOIN r b ON (s)");
-        try (QueryPool pool = QueryPool.of(3)) {
+        try (final QueryPool pool = QueryPool.of(3)) {
             final CdbCancel cancel = new CdbCancel();
-            try (Cursor cursor = frames(join, SerialPlans.open(join.right(), store, NOW),
+            try (final Cursor cursor = frames(join, SerialPlans.open(join.right(), store, NOW),
                     new QueryContext(cancel, pool))) {
                 assertThat(cursor.next()).isNotNull();
                 cancel.cancel();
@@ -158,7 +158,7 @@ class AsOfFramesCursorTest {
         final Plan.AsOfJoin join = join("SELECT * FROM l a ASOF JOIN r b ON (s)");
         final Plan.AsOfJoin early = join("SELECT * FROM (SELECT * FROM l WHERE ts < '2026-11-10T00:01') a "
                 + "ASOF JOIN r b ON (s)");
-        try (QueryPool pool = QueryPool.of(3)) {
+        try (final QueryPool pool = QueryPool.of(3)) {
             final QueryContext context = new QueryContext(null, pool);
             final FailingAfterAPage behind = new FailingAfterAPage(SerialPlans.open(early.right(), store, NOW));
             final AsOfFramesCursor cursor = frames(early, behind, context);
@@ -177,10 +177,10 @@ class AsOfFramesCursorTest {
     @Test
     void cancelIsSeenWhileTheRightIsRead() {
         final Plan.AsOfJoin join = join("SELECT * FROM l a ASOF JOIN r b ON (s)");
-        try (QueryPool pool = QueryPool.of(1)) {
+        try (final QueryPool pool = QueryPool.of(1)) {
             final CdbCancel cancel = new CdbCancel();
             final FailingAfterAPage right = new FailingAfterAPage(SerialPlans.open(join.right(), store, NOW));
-            try (Cursor cursor = frames(join, right, new QueryContext(cancel, pool))) {
+            try (final Cursor cursor = frames(join, right, new QueryContext(cancel, pool))) {
                 cancel.cancel();
                 assertThatThrownBy(cursor::next).isInstanceOf(CdbException.class);
             }
@@ -223,7 +223,7 @@ class AsOfFramesCursorTest {
         final Plan plan = ParallelRows.plan(store, sql, NOW);
         final ParallelRows.Answer want = serial(plan);
         for (final int threads : POOLS) {
-            try (QueryPool pool = QueryPool.of(threads)) {
+            try (final QueryPool pool = QueryPool.of(threads)) {
                 final Cursor got = Executor.open(plan, store, NOW, new QueryContext(null, pool));
                 assertThat(ParallelRows.drain(got).differenceFrom(want, false)).as("%s pool=%d", sql, threads).isNull();
             }
@@ -233,7 +233,7 @@ class AsOfFramesCursorTest {
     /// Whether the query's join ended as the merge, its rows checked against it.
     private static boolean joined(final String sql) {
         final Plan.AsOfJoin join = join(sql);
-        try (QueryPool pool = QueryPool.of(3)) {
+        try (final QueryPool pool = QueryPool.of(3)) {
             final AsOfFramesCursor cursor = frames(join, SerialPlans.open(join.right(), store, NOW),
                     new QueryContext(null, pool));
             assertThat(ParallelRows.drain(cursor).differenceFrom(serial(join), false)).as(sql).isNull();
@@ -270,7 +270,7 @@ class AsOfFramesCursorTest {
     }
 
     private static ParallelRows.Answer serialExplain(final String sql) {
-        try (QueryPool pool = QueryPool.of(0)) {
+        try (final QueryPool pool = QueryPool.of(0)) {
             return ParallelRows.drain(Executor.open(ParallelRows.plan(store, sql, NOW), store, NOW,
                     new QueryContext(null, pool)));
         }

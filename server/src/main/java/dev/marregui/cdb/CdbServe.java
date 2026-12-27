@@ -255,7 +255,7 @@ public final class CdbServe {
         if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
             return false;
         }
-        try (DirectoryStream<Path> entries = Files.newDirectoryStream(root)) {
+        try (final DirectoryStream<Path> entries = Files.newDirectoryStream(root)) {
             return !entries.iterator().hasNext();
         } catch (final IOException e) {
             throw new CdbException("cannot list data root [root=" + root + ']', e);

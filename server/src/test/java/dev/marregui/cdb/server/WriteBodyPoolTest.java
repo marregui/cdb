@@ -183,7 +183,7 @@ class WriteBodyPoolTest {
     /// Chunked bodies of no stated length, one exactly a buffer long and one longer: each taken whole.
     @Test
     void chunkedBodiesAtAndPastABufferAreTaken() throws IOException, InterruptedException {
-        try (HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build()) {
+        try (final HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build()) {
             long expected = 0L;
             for (final int size : new int[] {Limits.POOLED_BODY_BYTES, Limits.POOLED_BODY_BYTES + 4_096,
                     3 * Limits.POOLED_BODY_BYTES}) {

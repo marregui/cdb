@@ -65,7 +65,7 @@ final class ReplaceRunner {
                     ranges.nanos() && from[k] != Long.MIN_VALUE ? Timestamps.microsFloor(from[k]) : from[k],
                     to[k] == Long.MAX_VALUE ? to[k] : (ranges.nanos() ? Timestamps.microsFloor(to[k]) : to[k]) + 1);
         }
-        try (TableReader reader = store.freshReader(table)) {
+        try (final TableReader reader = store.freshReader(table)) {
             final TableDef def = reader.def();
             final boolean partitioned = UpdateRunner.isPartitioned(def);
             final List<PartitionReader> partitions = reader.partitions();
@@ -87,7 +87,7 @@ final class ReplaceRunner {
             }
             final Plan.Scan all = UpdateRunner.scanOf(table, def);
             for (final Frames.Frame frame : kept) {
-                try (Cursor scan = new ScanCursor(all, reader, null, frame)) {
+                try (final Cursor scan = new ScanCursor(all, reader, null, frame)) {
                     Page page;
                     while ((page = scan.next()) != null) {
                         ctx.check();

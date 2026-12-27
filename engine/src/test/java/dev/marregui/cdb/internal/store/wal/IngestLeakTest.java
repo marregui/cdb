@@ -42,10 +42,10 @@ class IngestLeakTest {
     @Test
     void liveRowBlockBytesReturnToZeroOnceApplied(@TempDir final Path root) {
         final long before = RowBlock.liveBytes();
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             cdb.run("CREATE TABLE q (ts TIMESTAMP, s SYMBOL, v VARCHAR, n LONG, d DOUBLE, b BOOLEAN) TIMESTAMP(ts)"
                     + " PARTITION BY DAY");
-            try (CdbAppender appender = cdb.appender()) {
+            try (final CdbAppender appender = cdb.appender()) {
                 for (int i = 0; i < INSERTS; i++) {
                     appender.table("ilp").symbol("s", "s" + i % 7).stringColumn("v", i % 5 == 0 ? "é" + i : "v" + i)
                             .longColumn("n", i).doubleColumn("d", i * 0.25).booleanColumn("b", i % 2 == 0)
@@ -89,7 +89,7 @@ class IngestLeakTest {
         final int readers = 2;
         final int rowsEach = 600;
         final long before = RowBlock.liveBytes();
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             cdb.run("CREATE TABLE q (ts TIMESTAMP, s SYMBOL, v VARCHAR, n LONG) TIMESTAMP(ts) PARTITION BY DAY");
             final CyclicBarrier start = new CyclicBarrier(ilpWriters + sqlWriters + readers + 1);
             final CountDownLatch writersDone = new CountDownLatch(ilpWriters + sqlWriters);
@@ -99,7 +99,7 @@ class IngestLeakTest {
             for (int w = 0; w < ilpWriters; w++) {
                 final int writer = w;
                 threads.add(Thread.ofPlatform().name("ingest-leak-test-ilp-" + w).start(() -> {
-                    try (CdbAppender appender = cdb.appender()) {
+                    try (final CdbAppender appender = cdb.appender()) {
                         final Random random = new Random(seed + writer);
                         start.await(10, TimeUnit.SECONDS);
                         int group = 1 + random.nextInt(64);

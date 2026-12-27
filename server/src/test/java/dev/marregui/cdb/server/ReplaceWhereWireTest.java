@@ -58,7 +58,7 @@ class ReplaceWhereWireTest {
     /// `/exec` answers the rows inserted, and `/query` takes the range as parameters; a refusal is a 400 that names it.
     @Test
     void overHttp() throws Exception {
-        try (CdbServer server = CdbServer.start(cdb, BIND); Http http = new Http()) {
+        try (final CdbServer server = CdbServer.start(cdb, BIND); final Http http = new Http()) {
             assertThat(http.exec(server.port(), DAY + "SELECT * FROM src", "").body()).contains("\"updated\":2");
             assertThat(values()).containsExactly(10L, 11L, 2L);
             final String bound = "{\"sql\":\"INSERT INTO t REPLACE WHERE ts >= $1 AND ts < $2 SELECT ts, n + 5 FROM src"
@@ -77,10 +77,10 @@ class ReplaceWhereWireTest {
     /// refusal the connection runs the next statement.
     @Test
     void overThePostgresWire() throws Exception {
-        try (PgServer server = PgServer.start(cdb, BIND)) {
+        try (final PgServer server = PgServer.start(cdb, BIND)) {
             for (final String mode : List.of("", "&preferQueryMode=simple")) {
-                try (Connection connection = connect(server, mode);
-                     Statement statement = connection.createStatement()) {
+                try (final Connection connection = connect(server, mode);
+                     final Statement statement = connection.createStatement()) {
                     assertThat(statement.executeUpdate(DAY + "SELECT * FROM src")).isEqualTo(2);
                     assertThat(values()).containsExactly(10L, 11L, 2L);
                     assertThatThrownBy(() -> statement.executeUpdate(DAY + "SELECT * FROM t"))
@@ -104,22 +104,23 @@ class ReplaceWhereWireTest {
     /// so is a bound that is NULL; describing the statement before its parameters are bound is not.
     @Test
     void aConditionThatIsNoRangeIsRefusedWithParameters() throws Exception {
-        try (PgServer server = PgServer.start(cdb, BIND); Connection connection = connect(server, "")) {
+        try (final PgServer server = PgServer.start(cdb, BIND); final Connection connection = connect(server, "")) {
             for (final String condition : List.of("n = 1 AND n < ?", "n = ?", "ts IN '2026-06-01' AND n = ?")) {
-                try (PreparedStatement insert = connection.prepareStatement("INSERT INTO t REPLACE WHERE " + condition
+                try (final PreparedStatement insert =
+                        connection.prepareStatement("INSERT INTO t REPLACE WHERE " + condition
                         + " SELECT ts, n FROM src WHERE n > 99")) {
                     insert.setLong(1, 1L);
                     assertThatThrownBy(insert::executeUpdate).as(condition).isInstanceOf(SQLException.class)
                             .hasMessageContaining("cannot replace rows by this condition");
                 }
             }
-            try (PreparedStatement insert = connection.prepareStatement("INSERT INTO t REPLACE WHERE n = 1"
+            try (final PreparedStatement insert = connection.prepareStatement("INSERT INTO t REPLACE WHERE n = 1"
                     + " SELECT ts, n FROM src WHERE n > ?")) {
                 insert.setLong(1, 99L);
                 assertThatThrownBy(insert::executeUpdate).isInstanceOf(SQLException.class)
                         .hasMessageContaining("cannot replace rows by this condition");
             }
-            try (PreparedStatement insert = connection.prepareStatement("INSERT INTO t REPLACE WHERE ts >= ?"
+            try (final PreparedStatement insert = connection.prepareStatement("INSERT INTO t REPLACE WHERE ts >= ?"
                     + " SELECT ts, n FROM src WHERE n > 99")) {
                 insert.setTimestamp(1, null);
                 assertThatThrownBy(insert::executeUpdate).isInstanceOf(SQLException.class)
@@ -131,7 +132,7 @@ class ReplaceWhereWireTest {
 
     // the parameters the server describes of the statement before any is bound
     private static int parameters(final Connection connection, final String range) throws SQLException {
-        try (PreparedStatement insert = connection.prepareStatement("INSERT INTO t REPLACE WHERE " + range
+        try (final PreparedStatement insert = connection.prepareStatement("INSERT INTO t REPLACE WHERE " + range
                 + " SELECT ts, n + ? FROM src")) {
             return insert.getParameterMetaData().getParameterCount();
         }
@@ -142,7 +143,7 @@ class ReplaceWhereWireTest {
         final Instant from = Instant.parse("2026-06-01T00:00:00Z");
         final Instant to = Instant.parse("2026-06-01T23:00:00Z");
         final boolean two = range.indexOf('?') != range.lastIndexOf('?');
-        try (PreparedStatement insert = connection.prepareStatement("INSERT INTO t REPLACE WHERE " + range
+        try (final PreparedStatement insert = connection.prepareStatement("INSERT INTO t REPLACE WHERE " + range
                 + " SELECT ts, n + ? FROM src")) {
             for (int run = 1; run <= 8; run++) {
                 if (text) {

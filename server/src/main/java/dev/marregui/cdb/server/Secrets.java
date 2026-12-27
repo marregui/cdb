@@ -112,7 +112,7 @@ public final class Secrets {
     // is mapped, so no file cut under the read can meet a bulk copy
     private static byte[] read(final Path file) throws IOException {
         final ByteBuffer content = ByteBuffer.allocate(FILE_BYTES + 1);
-        try (SeekableByteChannel channel = Files.newByteChannel(file,
+        try (final SeekableByteChannel channel = Files.newByteChannel(file,
                 Set.of(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS))) {
             int read = 0;
             while (read >= 0 && content.hasRemaining()) {

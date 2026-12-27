@@ -104,7 +104,7 @@ class ParallelSortTest {
                 ReferenceCursors.rows(random, 500, 10, 10, true), ReferenceCursors.rows(random, 500, 10, 10, true)};
         for (final int threads : POOLS) {
             final FrameRows rows = new FrameRows(frames, 100, 1);
-            try (QueryPool pool = QueryPool.of(threads)) {
+            try (final QueryPool pool = QueryPool.of(threads)) {
                 final Cursor cursor = rows.sort(pool, List.of(new Plan.SortKey(2, false)), -1);
                 assertThatThrownBy(cursor::next).as("threads=%d", threads).isInstanceOf(CdbException.class);
                 assertThatThrownBy(cursor::next).as("threads=%d, the failure again", threads)
@@ -121,7 +121,7 @@ class ParallelSortTest {
     @Test
     void closedBeforeReadingClosesTheSource() {
         final FrameRows rows = new FrameRows(new Object[][][] {new Object[0][]}, 10, -1);
-        try (QueryPool pool = QueryPool.of(1)) {
+        try (final QueryPool pool = QueryPool.of(1)) {
             rows.sort(pool, List.of(new Plan.SortKey(2, false)), -1).close();
         }
         assertThat(rows.sourceCloses.get()).isEqualTo(1);
@@ -171,12 +171,12 @@ class ParallelSortTest {
     void queriesMatchTheSerialCursorsAtEveryPoolSize() {
         final Random random = ReferenceCursors.random("queriesMatchTheSerialCursorsAtEveryPoolSize");
         final long now = 10_000_000_000_000L;
-        try (Store store = Store.open(root.resolve("db"))) {
+        try (final Store store = Store.open(root.resolve("db"))) {
             final String create = "CREATE TABLE t (ts TIMESTAMP, s SYMBOL, n LONG, d DOUBLE) TIMESTAMP(ts)"
                     + " PARTITION BY HOUR";
             Executor.execute((Plan.Change) Planner.plan(Parser.parse(create), store::def, now), store, now);
             // three hours of 70,000 rows: more than one frame of 65,536 rows per partition
-            try (CdbAppender appender = store.appender()) {
+            try (final CdbAppender appender = store.appender()) {
                 for (int h = 0; h < 3; h++) {
                     for (int r = 0; r < 70_000; r++) {
                         appender.table("t").symbol("s", "s" + random.nextInt(5)).longColumn("n", random.nextInt(50));
@@ -193,7 +193,7 @@ class ParallelSortTest {
                     "SELECT * FROM t ORDER BY n DESC, d", "SELECT * FROM t ORDER BY n DESC, d LIMIT 70"};
             final long[][] limits = {{0, 10}, {65_530, 65_540}, {-5, 0}, {100_000, 140_010}, {0, -209_990}};
             for (final int threads : POOLS) {
-                try (QueryPool pool = QueryPool.of(threads)) {
+                try (final QueryPool pool = QueryPool.of(threads)) {
                     final QueryContext ctx = new QueryContext(null, pool);
                     final List<List<Object>> scan = query(store, "SELECT * FROM t", ctx, now);
                     assertThat(scan).hasSize(210_000);
@@ -265,7 +265,7 @@ class ParallelSortTest {
         for (final int threads : POOLS) {
             final FrameRows rows = new FrameRows(frames, pageSize, -1);
             final RowsFakes.Drained out;
-            try (QueryPool pool = QueryPool.of(threads)) {
+            try (final QueryPool pool = QueryPool.of(threads)) {
                 out = RowsFakes.drain(rows.sort(pool, keys, limit));
             }
             final String what = "threads=" + threads + ", frames=" + frames.length + ", keys=" + keys + ", limit="

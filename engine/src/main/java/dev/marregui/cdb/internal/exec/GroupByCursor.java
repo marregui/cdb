@@ -142,7 +142,7 @@ final class GroupByCursor implements Cursor {
         final VectorFn[] fns = compileKeys(spec.keys(), nowMicros);
         final Vector[] vectors = new Vector[fns.length];
         final AggTable partial = new AggTable(keyTypes, spec.aggs(), nowMicros);
-        try (Cursor rows = source.open(frame)) {
+        try (final Cursor rows = source.open(frame)) {
             Page page;
             while ((page = rows.borrow()) != null) {
                 source.context().check();

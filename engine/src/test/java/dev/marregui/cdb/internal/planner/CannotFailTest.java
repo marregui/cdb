@@ -47,7 +47,7 @@ class CannotFailTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("cannotFail")
     void callThatCannotFailEvaluatesOnEveryRow(final String expr) {
-        try (Store store = store()) {
+        try (final Store store = store()) {
             final String sql = "SELECT " + expr + " FROM t";
             assertThat(Functions.cannotFail(call(store, sql))).as(sql).isTrue();
             assertThat(count(store, sql)).as(sql).isEqualTo(4);
@@ -57,7 +57,7 @@ class CannotFailTest {
     /// A call with a failing path is not one [Functions#cannotFail] answers true for, and these rows make it fail.
     @Test
     void callThatCanFailIsNot() {
-        try (Store store = store()) {
+        try (final Store store = store()) {
             for (final String expr : new String[] {"substring(v, 1, y)", "dateadd(v, 1, ts)"}) {
                 final String sql = "SELECT " + expr + " FROM t";
                 assertThat(Functions.cannotFail(call(store, sql))).as(sql).isFalse();
@@ -89,7 +89,7 @@ class CannotFailTest {
 
     private static int count(final Store store, final String sql) {
         int rows = 0;
-        try (Cursor cursor = Executor.open(Planner.plan(Parser.parse(sql), store::def, NOW), store, NOW)) {
+        try (final Cursor cursor = Executor.open(Planner.plan(Parser.parse(sql), store::def, NOW), store, NOW)) {
             Page page;
             while ((page = cursor.next()) != null) {
                 rows += page.size;

@@ -16,7 +16,7 @@ class MaxTimestampRowTest {
     /// Two rows in one partition, the second at `Long.MAX_VALUE`: a full scan sees both, an UPDATE keeps both.
     @Test
     void aRowAtTheLargestTimestampIsKept() {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             cdb.run("CREATE TABLE t (ts TIMESTAMP, n LONG) TIMESTAMP(ts) PARTITION BY NONE");
             // the appender refuses a designated timestamp from year 10000 on, as QuestDB's ILP does; INSERT does not
             cdb.run("INSERT INTO t VALUES (1700000000000000, 1), (" + Long.MAX_VALUE + ", 2)");

@@ -70,7 +70,7 @@ class PageBytesTest {
         store.create(new TableDef("docs", List.of(
                 new ColumnDef("ts", CdbType.TIMESTAMP),
                 new ColumnDef("doc", CdbType.JSON)), 0, PartitionBy.DAY, List.of(), 0L), false);
-        try (TableWriter writer = store.writer("docs", WAIT_MILLIS)) {
+        try (final TableWriter writer = store.writer("docs", WAIT_MILLIS)) {
             for (int d = 0; d < DOCS; d++) {
                 final StringBuilder doc = new StringBuilder("[");
                 for (int e = 0; e < ELEMENTS; e++) {
@@ -85,7 +85,7 @@ class PageBytesTest {
         store.create(new TableDef("wide", List.of(
                 new ColumnDef("ts", CdbType.TIMESTAMP),
                 new ColumnDef("s", CdbType.VARCHAR)), 0, PartitionBy.DAY, List.of(), 0L), false);
-        try (TableWriter writer = store.writer("wide", WAIT_MILLIS)) {
+        try (final TableWriter writer = store.writer("wide", WAIT_MILLIS)) {
             for (int r = 0; r < 3; r++) {
                 writer.newRow(START_MICROS + r);
                 writer.putText(1, r == 1 ? "w".repeat(Page.TEXT_BYTES + 1) : "short");
@@ -165,7 +165,7 @@ class PageBytesTest {
     @Test
     void aScanLosesNoRowBetweenPages() {
         final List<String> read = new ArrayList<>();
-        try (Cursor rows = cursor("SELECT s FROM t", many)) {
+        try (final Cursor rows = cursor("SELECT s FROM t", many)) {
             for (Page page = rows.next(); page != null; page = rows.next()) {
                 for (int r = 0; r < page.size; r++) {
                     read.add(page.columns[0].textAt(r));
@@ -229,7 +229,7 @@ class PageBytesTest {
         for (final QueryPool pool : List.of(one, many)) {
             final List<Integer> read = new ArrayList<>();
             int pages = 0;
-            try (Cursor rows = cursor(sql, pool)) {
+            try (final Cursor rows = cursor(sql, pool)) {
                 for (Page page = rows.next(); page != null; page = rows.next()) {
                     pages++;
                     assertThat(page.heapBytes()).as("page %d", pages).isLessThan(8L * Page.TEXT_BYTES);
@@ -313,7 +313,7 @@ class PageBytesTest {
                 new ColumnDef("ts", CdbType.TIMESTAMP),
                 new ColumnDef("n", CdbType.LONG),
                 new ColumnDef("s", CdbType.VARCHAR)), 0, PartitionBy.DAY, List.of(), 0L), false);
-        try (TableWriter writer = store.writer("huge", WAIT_MILLIS)) {
+        try (final TableWriter writer = store.writer("huge", WAIT_MILLIS)) {
             for (int r = 0; r < 3; r++) {
                 writer.newRow(START_MICROS + r);
                 writer.putLong(1, r);
@@ -362,7 +362,7 @@ class PageBytesTest {
         store.create(new TableDef(table, List.of(
                 new ColumnDef("ts", CdbType.TIMESTAMP),
                 new ColumnDef("doc", CdbType.JSON)), 0, PartitionBy.DAY, List.of(), 0L), false);
-        try (TableWriter writer = store.writer(table, WAIT_MILLIS)) {
+        try (final TableWriter writer = store.writer(table, WAIT_MILLIS)) {
             for (int d = 0; d < docs; d++) {
                 final StringBuilder doc = new StringBuilder("[");
                 for (int e = 0; e < elements; e++) {
@@ -391,7 +391,7 @@ class PageBytesTest {
                 new ColumnDef("k", CdbType.SYMBOL),
                 new ColumnDef("a", CdbType.DOUBLE_ARRAY),
                 new ColumnDef("c", CdbType.LONG_ARRAY)), 0, PartitionBy.DAY, List.of(), 0L), false);
-        try (TableWriter writer = store.writer("arrays", WAIT_MILLIS)) {
+        try (final TableWriter writer = store.writer("arrays", WAIT_MILLIS)) {
             for (int r = 0; r < ROWS; r++) {
                 final double[] doubles = new double[TEXT_CHARS / Double.BYTES];
                 final long[] longs = new long[TEXT_CHARS / Long.BYTES];
@@ -415,7 +415,7 @@ class PageBytesTest {
                 new ColumnDef("k", CdbType.SYMBOL),
                 new ColumnDef("s", CdbType.VARCHAR),
                 new ColumnDef("v", CdbType.VARCHAR)), 0, PartitionBy.DAY, List.of(), 0L), false);
-        try (TableWriter writer = store.writer(table, WAIT_MILLIS)) {
+        try (final TableWriter writer = store.writer(table, WAIT_MILLIS)) {
             for (int r = 0; r < rows; r++) {
                 writer.newRow(START_MICROS + r * (3 * DAY_MICROS / rows));
                 writer.putLong(1, r);

@@ -29,10 +29,10 @@ class StoreBlockLeakTest {
     @Test
     void queuedCommitsAndTheirReplayLeaveNoBlockMemory(@TempDir final Path root) {
         final long before = RowBlock.liveBytes();
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             create(store);
             store.applierPaused = true;
-            try (TableWriter w = store.writer("m", 1_000L)) {
+            try (final TableWriter w = store.writer("m", 1_000L)) {
                 for (int c = 0; c < COMMITS; c++) {
                     write(w, c);
                     w.commit();
@@ -40,7 +40,7 @@ class StoreBlockLeakTest {
             }
         }
         BlockLeaks.assertNoBlockMemoryHeld(before);
-        try (Store store = Store.open(root); TableReader r = store.reader("m")) {
+        try (final Store store = Store.open(root); final TableReader r = store.reader("m")) {
             assertThat(r.rowCount()).isEqualTo(COMMITS * 3L);
         }
         BlockLeaks.assertNoBlockMemoryHeld(before);
@@ -50,14 +50,14 @@ class StoreBlockLeakTest {
     @Test
     void aWriterClosedWithoutACommitLeavesNoBlockMemory(@TempDir final Path root) {
         final long before = RowBlock.liveBytes();
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             create(store);
-            try (TableWriter w = store.writer("m", 1_000L)) {
+            try (final TableWriter w = store.writer("m", 1_000L)) {
                 write(w, 0);
                 w.commit();
                 write(w, 1);
             }
-            try (TableReader r = store.reader("m")) {
+            try (final TableReader r = store.reader("m")) {
                 assertThat(r.rowCount()).isEqualTo(3L);
             }
         }

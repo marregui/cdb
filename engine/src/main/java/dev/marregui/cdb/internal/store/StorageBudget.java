@@ -347,7 +347,7 @@ final class StorageBudget {
             }
         }
         // the rest of the root: its lock, and the folders of dropped tables not yet deleted
-        try (DirectoryStream<Path> entries = Files.newDirectoryStream(root)) {
+        try (final DirectoryStream<Path> entries = Files.newDirectoryStream(root)) {
             for (final Path entry : entries) {
                 if (!tableDirs.contains(entry)) {
                     total += treeBytes(entry, seen, false);
@@ -385,7 +385,7 @@ final class StorageBudget {
         for (final String folder : named) {
             data += treeBytes(dir.resolve(folder), seen, error != null);
         }
-        try (DirectoryStream<Path> entries = Files.newDirectoryStream(dir)) {
+        try (final DirectoryStream<Path> entries = Files.newDirectoryStream(dir)) {
             for (final Path entry : entries) {
                 final String name = entry.getFileName().toString();
                 if (named.contains(name)) {
@@ -441,7 +441,7 @@ final class StorageBudget {
             return key != null && !seen.add(key) ? 0L : attributes.size();
         }
         long bytes = 0L;
-        try (DirectoryStream<Path> entries = Files.newDirectoryStream(path)) {
+        try (final DirectoryStream<Path> entries = Files.newDirectoryStream(path)) {
             for (final Path entry : entries) {
                 bytes += treeBytes(entry, seen, degradedTable);
             }

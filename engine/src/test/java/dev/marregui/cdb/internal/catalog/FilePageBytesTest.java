@@ -74,11 +74,11 @@ class FilePageBytesTest {
                 CompressionCodecName.ZSTD, WriterVersion.PARQUET_1_0, FileFixture.DEFAULT_ROW_GROUP_BYTES, 2,
                 (group, i) -> group.append("s", i + text));
         final QueryMemory.Budget budget = new QueryMemory.Budget(64L << 20);
-        try (QueryPool pool = QueryPool.of(0)) {
+        try (final QueryPool pool = QueryPool.of(0)) {
             final Plan plan = Planner.planned(Parser.parse("SELECT s FROM read_parquet('packed.parquet')"),
                     store.plannedDefs(), NOW_MICROS).plan();
             QueryMemory.scoped(budget, () -> {
-                try (Cursor rows = Executor.open(plan, store, NOW_MICROS, new QueryContext(null, pool))) {
+                try (final Cursor rows = Executor.open(plan, store, NOW_MICROS, new QueryContext(null, pool))) {
                     assertThat(rows.next()).isNotNull();
                     assertThat(budget.usedBytes()).isGreaterThan(1_900_000L);
                 }
@@ -106,7 +106,8 @@ class FilePageBytesTest {
             final List<Long> read = new ArrayList<>();
             int pages = 0;
             final Plan plan = Planner.planned(Parser.parse(sql), store.plannedDefs(), NOW_MICROS).plan();
-            try (Cursor rows = Executor.open(plan, store, NOW_MICROS, new QueryContext(null, QueryPool.shared()))) {
+            try (final Cursor rows =
+                    Executor.open(plan, store, NOW_MICROS, new QueryContext(null, QueryPool.shared()))) {
                 for (Page page = rows.next(); page != null; page = rows.next()) {
                     assertThat(bytesBeforeTheLastRow(page, 1)).as(sql).isLessThan(Page.TEXT_BYTES);
                     pages++;

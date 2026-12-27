@@ -48,8 +48,8 @@ class RowBlockTest {
     /// value set after the copy does not write over it.
     @Test
     void rowsCopiedTogetherReadAsTheyDid() {
-        try (RowBlock source = new RowBlock("t", COLUMNS, 6);
-                RowBlock target = new RowBlock("t", COLUMNS, 9)) {
+        try (final RowBlock source = new RowBlock("t", COLUMNS, 6);
+                final RowBlock target = new RowBlock("t", COLUMNS, 9)) {
             final String[] values = {"zero", "one", "dos \u00e9\ud83d\ude00", null, "", "five"};
             for (int r = 0; r < values.length; r++) {
                 source.setLong(TS, r, r);
@@ -87,7 +87,7 @@ class RowBlockTest {
         for (int r = 0; r < rows; r++) {
             page.setSymbol(r, dictionary, r % distinct);
         }
-        try (RowBlock block = new RowBlock("t", COLUMNS, pages * rows)) {
+        try (final RowBlock block = new RowBlock("t", COLUMNS, pages * rows)) {
             assertThat(block.takesTexts(V, page, rows)).isTrue();
             for (int p = 0; p < pages; p++) {
                 block.setColumn(V, p * rows, page, rows);
@@ -98,9 +98,10 @@ class RowBlockTest {
             for (int i = 0; i < rows; i++) {
                 picked[i] = (rows - i) * pages - 1;
             }
-            try (RowBlock whole = block.copyOf(new int[] {V}, null);
-                    RowBlock some = new RowBlock("t", List.of(new ColumnDef("v", CdbType.VARCHAR)), rows);
-                    RowBlock source = new RowBlock("t", List.of(new ColumnDef("v", CdbType.VARCHAR)), pages * rows)) {
+            try (final RowBlock whole = block.copyOf(new int[] {V}, null);
+                    final RowBlock some = new RowBlock("t", List.of(new ColumnDef("v", CdbType.VARCHAR)), rows);
+                    final RowBlock source =
+                            new RowBlock("t", List.of(new ColumnDef("v", CdbType.VARCHAR)), pages * rows)) {
                 // a row's start, length and characters are under 32 bytes, the ten values 2 kB
                 assertThat(whole.bytes()).isLessThan(pages * rows * 32L);
                 assertThat(source.takesTexts(0, page, rows)).isTrue();
@@ -129,7 +130,7 @@ class RowBlockTest {
     /// Every type reads back the value set, NULL sentinels and NaN bits included; a text row never set reads NULL.
     @Test
     void everyTypeReadsBackWhatWasSet() {
-        try (RowBlock block = new RowBlock("t", COLUMNS, 4)) {
+        try (final RowBlock block = new RowBlock("t", COLUMNS, 4)) {
             block.setLong(TS, 0, 1_700_000_000_000_000L);
             block.setLong(N, 0, Long.MIN_VALUE);
             block.setLong(N, 1, -7L);
@@ -165,7 +166,7 @@ class RowBlockTest {
     void nonAsciiTextReadsBackWithItsLengths() {
         final String[] values = {"é", "日本語", "😀 smile",
                 String.valueOf((char) 0xE000), "a" + (char) 0x2028 + "b"};
-        try (RowBlock block = new RowBlock("t", COLUMNS, values.length + 1)) {
+        try (final RowBlock block = new RowBlock("t", COLUMNS, values.length + 1)) {
             for (int r = 0; r < values.length; r++) {
                 block.setText(V, r, values[r]);
             }
@@ -189,7 +190,7 @@ class RowBlockTest {
         final long shared = BlockArenas.shared().openArenas();
         final RowBlock copy;
         final RowBlock second;
-        try (RowBlock block = new RowBlock("t", COLUMNS, 4)) {
+        try (final RowBlock block = new RowBlock("t", COLUMNS, 4)) {
             block.setText(S, 0, "kept");
             block.setText(S, 1, null);
             block.setLong(N, 0, 7L);
@@ -227,7 +228,7 @@ class RowBlockTest {
     @Test
     void textGrowsPastItsFirstSegment() {
         final int rows = 10_000;
-        try (RowBlock block = new RowBlock("t", COLUMNS, rows)) {
+        try (final RowBlock block = new RowBlock("t", COLUMNS, rows)) {
             final long initial = block.bytes();
             for (int r = 0; r < rows; r++) {
                 block.setText(V, r, "value-" + r + "-" + "x".repeat(r % 97));
@@ -244,7 +245,8 @@ class RowBlockTest {
     @Test
     void copyRowsCopiesTheSourceColumns() {
         final List<ColumnDef> fewer = COLUMNS.subList(0, V);
-        try (RowBlock source = new RowBlock("t", fewer, 3); RowBlock target = new RowBlock("t", COLUMNS, 8)) {
+        try (final RowBlock source = new RowBlock("t", fewer, 3);
+             final RowBlock target = new RowBlock("t", COLUMNS, 8)) {
             for (int r = 0; r < 3; r++) {
                 source.setLong(TS, r, r);
                 source.setLong(N, r, 10L * r);
@@ -273,7 +275,7 @@ class RowBlockTest {
         final SymbolDictionary names = new NumberedDictionary("name-", 2);
         page.setSymbol(0, names, 0);
         page.setSymbol(1, names, 1);
-        try (RowBlock old = new RowBlock("t", text, 3); RowBlock block = new RowBlock("t", text, 5)) {
+        try (final RowBlock old = new RowBlock("t", text, 3); final RowBlock block = new RowBlock("t", text, 5)) {
             old.setText(0, 0, "a text to be set again, longer than the others");
             old.setText(0, 0, "x");
             assertThat(old.takesTexts(0, page, 2)).isTrue();
@@ -291,7 +293,8 @@ class RowBlockTest {
     /// Of a block with one short and one long text, a copy of the short one's row does not take the long one's bytes.
     @Test
     void copiedRowsLeaveTheOtherRowsBytes() {
-        try (RowBlock source = new RowBlock("t", COLUMNS, 2); RowBlock target = new RowBlock("t", COLUMNS, 2)) {
+        try (final RowBlock source = new RowBlock("t", COLUMNS, 2);
+             final RowBlock target = new RowBlock("t", COLUMNS, 2)) {
             source.setText(V, 0, "x".repeat(1_000_000));
             source.setText(V, 1, "short");
             source.setText(S, 1, null);
@@ -361,12 +364,12 @@ class RowBlockTest {
     /// A block open across an epoch's rotation keeps its values while blocks opened after it come and go.
     @Test
     void aBlockKeepsItsValuesWhileOthersComeAndGo() throws InterruptedException {
-        try (RowBlock held = new RowBlock("t", COLUMNS, 2)) {
+        try (final RowBlock held = new RowBlock("t", COLUMNS, 2)) {
             held.setLong(N, 0, 7L);
             held.setText(V, 0, "held");
             final long until = System.nanoTime() + 3L * BlockArenas.ROTATE_NANOS;
             while (System.nanoTime() - until < 0L) {
-                try (RowBlock other = new RowBlock("t", COLUMNS, 2)) {
+                try (final RowBlock other = new RowBlock("t", COLUMNS, 2)) {
                     other.setText(V, 0, "other");
                 }
                 Thread.sleep(5L);

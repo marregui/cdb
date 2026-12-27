@@ -226,8 +226,8 @@ class WalTimedTest {
     void aFailedCutAfterAFailedWriteLeavesTheUnforcedRecordsInDoubt(@TempDir final Path dir) throws Exception {
         final Path file = dir.resolve(Wal.FILE);
         final Wal wal = Wal.open(dir);
-        try (RowBlock first = rows(1, 10L);
-             RowBlock second = rows(1, 20L)) {
+        try (final RowBlock first = rows(1, 10L);
+             final RowBlock second = rows(1, 20L)) {
             wal.write(1L, false, null, first);
             final IOException writeFailure = new IOException("injected write failure");
             final IOException cutFailure = new IOException("injected cut force failure");
@@ -271,8 +271,8 @@ class WalTimedTest {
     void aForceDuringAFailedCutCoversNothing(@TempDir final Path dir) throws Exception {
         final Path file = dir.resolve(Wal.FILE);
         final Wal wal = Wal.open(dir);
-        try (RowBlock first = rows(1, 10L);
-             RowBlock second = rows(1, 20L)) {
+        try (final RowBlock first = rows(1, 10L);
+             final RowBlock second = rows(1, 20L)) {
             final long seq = wal.write(1L, false, null, first);
             final IOException writeFailure = new IOException("injected write failure");
             final IOException cutFailure = new IOException("injected cut force failure");
@@ -295,8 +295,8 @@ class WalTimedTest {
     void aForceDuringACutCoversItsRecordOnceTheCutHeld(@TempDir final Path dir) throws Exception {
         final Path file = dir.resolve(Wal.FILE);
         final Wal wal = Wal.open(dir);
-        try (RowBlock first = rows(1, 10L);
-             RowBlock second = rows(1, 20L)) {
+        try (final RowBlock first = rows(1, 10L);
+             final RowBlock second = rows(1, 20L)) {
             final long seq = wal.write(1L, false, null, first);
             final IOException writeFailure = new IOException("injected write failure");
             final ForcedDuringCut recorder = new ForcedDuringCut(wal, file, writeFailure, null);
@@ -318,8 +318,8 @@ class WalTimedTest {
     void aFailedRetractLeavesTheUnforcedRecordsInDoubt(@TempDir final Path dir) throws Exception {
         final Path file = dir.resolve(Wal.FILE);
         final Wal wal = Wal.open(dir);
-        try (RowBlock first = rows(1, 10L);
-             RowBlock second = rows(1, 20L)) {
+        try (final RowBlock first = rows(1, 10L);
+             final RowBlock second = rows(1, 20L)) {
             final long seq = wal.write(1L, false, null, first);
             wal.write(2L, false, null, second);
             final IOException cutFailure = new IOException("injected cut force failure");
@@ -343,7 +343,7 @@ class WalTimedTest {
     void aRetractDuringAForceThatFailsIsNotAnswered(@TempDir final Path dir) throws Exception {
         final Path file = dir.resolve(Wal.FILE);
         final Wal wal = Wal.open(dir);
-        try (RowBlock first = rows(1, 10L)) {
+        try (final RowBlock first = rows(1, 10L)) {
             wal.write(1L, false, null, first);
             final IOException forceFailure = new IOException("injected force failure");
             final Thread retracter = Thread.currentThread();

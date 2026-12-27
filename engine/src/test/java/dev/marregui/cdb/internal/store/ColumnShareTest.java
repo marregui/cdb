@@ -49,7 +49,7 @@ class ColumnShareTest {
     /// changed day's other columns keep their files. A JSON value is replaced as a VARCHAR is.
     @Test
     void updateWritesTheMatchedDaysAssignedColumnsAlone() throws IOException {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m");
             final Map<String, Object> before = files("m");
             assertThat(sql(store, "UPDATE m SET l = l * 10, j = '{\"n\": 2}' WHERE ts >= '2026-11-02'"
@@ -68,7 +68,7 @@ class ColumnShareTest {
                         .isNotEqualTo(before.get("2026-11-02/" + written));
             }
         }
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             assertSameRows(store, "m", "e");
         }
     }
@@ -76,7 +76,7 @@ class ColumnShareTest {
     /// A filter on a value, not on time, still skips the days where no row matches.
     @Test
     void updateByValueKeepsTheDaysWithoutAMatch() throws IOException {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m");
             final Map<String, Object> before = files("m");
             assertThat(sql(store, "UPDATE m SET v = 'x' WHERE l = 301")).isEqualTo(1);
@@ -85,7 +85,7 @@ class ColumnShareTest {
             assertThat(folder(after, "2026-11-02")).isEqualTo(folder(before, "2026-11-02"));
             assertThat(folder(after, "2026-11-03")).isNotEqualTo(folder(before, "2026-11-03"));
             assertThat(after.get("2026-11-03/l.d")).isEqualTo(before.get("2026-11-03/l.d"));
-            try (TableReader r = store.reader("m")) {
+            try (final TableReader r = store.reader("m")) {
                 assertThat(rows(r)).filteredOn(row -> row.contains("\"x\"")).hasSize(1)
                         .allMatch(row -> row.contains("|301|"));
             }
@@ -96,13 +96,13 @@ class ColumnShareTest {
     /// day's files stay a leading run of the columns, and the rows read back after a reopen.
     @Test
     void updateOfALaterColumnWritesTheMissingOnesBeforeIt() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m");
             assertThat(sql(store, "ALTER TABLE m ADD COLUMN a LONG")).isZero();
             assertThat(sql(store, "ALTER TABLE m ADD COLUMN b LONG")).isZero();
             assertThat(sql(store, "UPDATE m SET b = 7 WHERE ts < '2026-11-02'")).isEqualTo(4);
         }
-        try (Store store = Store.open(root); TableReader r = store.reader("m")) {
+        try (final Store store = Store.open(root); final TableReader r = store.reader("m")) {
             final List<String> rows = rows(r);
             assertThat(rows).hasSize(12);
             assertThat(rows.subList(0, 4)).allMatch(row -> row.endsWith("|null|7"));
@@ -113,14 +113,14 @@ class ColumnShareTest {
     /// A DELETE of rows of one day rewrites that day alone; the other days keep their folders.
     @Test
     void deleteRewritesTheMatchedDayAlone() throws IOException {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m");
             final Map<String, Object> before = files("m");
             assertThat(sql(store, "DELETE FROM m WHERE l = 201 OR l = 202")).isEqualTo(2);
             final Map<String, Object> after = files("m");
             assertThat(folder(after, "2026-11-01")).isEqualTo(folder(before, "2026-11-01"));
             assertThat(folder(after, "2026-11-03")).isEqualTo(folder(before, "2026-11-03"));
-            try (TableReader r = store.reader("m")) {
+            try (final TableReader r = store.reader("m")) {
                 assertThat(rows(r)).hasSize(10).noneMatch(row -> row.contains("|201|") || row.contains("|202|"));
             }
         }
@@ -130,11 +130,11 @@ class ColumnShareTest {
     /// table order: no partition is probed first, so the result is the one a scan of the whole table gives.
     @Test
     void aConditionWithAGeneratorSeesEachRowOnce() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m");
             // the sequence runs DAY1, DAY1 + 1, ... and meets the first day's four rows, then no other
             assertThat(sql(store, "DELETE FROM m WHERE ts = timestamp_sequence('2026-11-01', 1)")).isEqualTo(4);
-            try (TableReader r = store.reader("m")) {
+            try (final TableReader r = store.reader("m")) {
                 assertThat(rows(r)).hasSize(8).noneMatch(row -> row.contains("|10"));
             }
         }
@@ -145,11 +145,11 @@ class ColumnShareTest {
     /// dropped column added again reads NULL for the old rows.
     @Test
     void dropAndRenameShareEveryKeptFile() throws IOException {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m");
             final Map<String, Object> before = files("m");
             final List<String> rowsBefore;
-            try (TableReader r = store.reader("m")) {
+            try (final TableReader r = store.reader("m")) {
                 rowsBefore = rows(r);
             }
             assertThat(sql(store, "ALTER TABLE m DROP COLUMN v")).isZero();
@@ -162,7 +162,7 @@ class ColumnShareTest {
                 assertThat(after.get(day + "/j.d")).isEqualTo(before.get(day + "/j.d"));
                 assertThat(after).doesNotContainKeys(day + "/v.d", day + "/k.d");
             }
-            try (TableWriter w = store.writer("m", WAIT_MILLIS)) {
+            try (final TableWriter w = store.writer("m", WAIT_MILLIS)) {
                 row(w, "new", 400L, null, DAY3 + 9L);
                 row(w, "k1", 401L, null, DAY3 + 10L);
                 w.commit();
@@ -176,11 +176,11 @@ class ColumnShareTest {
             }
             expected.add("\"new\"|400|null|" + (DAY3 + 9L) + "|null");
             expected.add("\"k1\"|401|null|" + (DAY3 + 10L) + "|null");
-            try (TableReader r = store.reader("m")) {
+            try (final TableReader r = store.reader("m")) {
                 assertThat(rows(r)).containsExactlyElementsOf(expected);
             }
         }
-        try (Store store = Store.open(root); TableReader r = store.reader("m")) {
+        try (final Store store = Store.open(root); final TableReader r = store.reader("m")) {
             assertThat(rows(r)).hasSize(14).anyMatch(row -> row.startsWith("\"k2\"|"))
                     .anyMatch(row -> row.startsWith("\"new\"|400|"));
         }
@@ -190,17 +190,17 @@ class ColumnShareTest {
     /// into the files its snapshot shares with the new version.
     @Test
     void aHeldReaderKeepsItsRowsAcrossAnUpdateInPlaceAndAnAppend() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m");
-            try (TableReader held = store.reader("m")) {
+            try (final TableReader held = store.reader("m")) {
                 final List<String> heldRows = rows(held);
                 assertThat(sql(store, "UPDATE m SET l = 0 WHERE ts >= '2026-11-03'")).isEqualTo(4);
-                try (TableWriter w = store.writer("m", WAIT_MILLIS)) {
+                try (final TableWriter w = store.writer("m", WAIT_MILLIS)) {
                     row(w, "k9", 999L, "late", "{\"n\": 9}", DAY3 + 50L);
                     w.commit();
                 }
                 assertThat(rows(held)).isEqualTo(heldRows);
-                try (TableReader r = store.reader("m")) {
+                try (final TableReader r = store.reader("m")) {
                     final List<String> rows = rows(r);
                     assertThat(rows).hasSize(13);
                     assertThat(rows.subList(8, 12)).allMatch(row -> row.contains("|0|"));
@@ -224,7 +224,7 @@ class ColumnShareTest {
                 new ColumnDef("v", CdbType.VARCHAR),
                 new ColumnDef("j", CdbType.JSON),
                 new ColumnDef("ts", CdbType.TIMESTAMP)), 4, PartitionBy.DAY, List.of(), 0L), false);
-        try (TableWriter w = store.writer(table, WAIT_MILLIS)) {
+        try (final TableWriter w = store.writer(table, WAIT_MILLIS)) {
             final long[] days = {DAY1, DAY2, DAY3};
             for (int d = 0; d < days.length; d++) {
                 for (int i = 0; i < 4; i++) {
@@ -246,7 +246,7 @@ class ColumnShareTest {
     }
 
     private static void assertSameRows(final Store store, final String actual, final String expected) {
-        try (TableReader a = store.reader(actual); TableReader e = store.reader(expected)) {
+        try (final TableReader a = store.reader(actual); final TableReader e = store.reader(expected)) {
             assertThat(rows(a)).containsExactlyElementsOf(rows(e));
         }
     }
@@ -254,12 +254,12 @@ class ColumnShareTest {
     // per "<day>/<file>" of table, the file's inode; per "<day>", its folder's name
     private Map<String, Object> files(final String table) throws IOException {
         final Map<String, Object> files = new TreeMap<>();
-        try (Stream<Path> folders = Files.list(root.resolve(table))) {
+        try (final Stream<Path> folders = Files.list(root.resolve(table))) {
             for (final Path folder : folders.filter(Files::isDirectory).toList()) {
                 final String name = folder.getFileName().toString();
                 final String day = name.substring(0, name.indexOf('.'));
                 files.put(day, name);
-                try (Stream<Path> entries = Files.list(folder)) {
+                try (final Stream<Path> entries = Files.list(folder)) {
                     for (final Path file : entries.toList()) {
                         files.put(day + '/' + file.getFileName(), Files.getAttribute(file, "unix:ino"));
                     }

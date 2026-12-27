@@ -18,7 +18,7 @@ class DesignatedTimestampTest {
     /// name `ts`; a projection without it and an aggregate name none.
     @Test
     void theDesignatedColumnIsNamedNotTheFirstTimestamp() {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             cdb.run("CREATE TABLE x (a TIMESTAMP, ts TIMESTAMP, v LONG) TIMESTAMP(ts) PARTITION BY DAY");
             cdb.run("INSERT INTO x VALUES ('2026-11-15T00:00:00Z', '2026-11-15T01:00:00Z', 1)");
 
@@ -53,7 +53,7 @@ class DesignatedTimestampTest {
     /// first key that is another selected TIMESTAMP column becomes the named one; any other first key names none.
     @Test
     void orderByNamesTheFirstKeyWhenItIsATimestamp() {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             cdb.run("CREATE TABLE x (a TIMESTAMP, ts TIMESTAMP, v LONG) TIMESTAMP(ts) PARTITION BY DAY");
             cdb.run("INSERT INTO x VALUES ('2026-11-15T00:00:00Z', '2026-11-15T01:00:00Z', 1)");
 

@@ -34,11 +34,11 @@ class DestructiveStressTest {
     void readersSeeWholeSnapshotsAcrossEverySerialChange(@TempDir final Path root) throws Exception {
         final SplittableRandom random = DestructiveSchedules.random("readersSeeWholeSnapshotsAcrossEverySerialChange");
         final Model end;
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             end = DestructiveSchedules.serial(new LocalTarget(cdb), random, DestructiveSchedules.SERIAL_OPS);
             assertEnd(cdb, end);
         }
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             assertEnd(cdb, end);
         }
     }
@@ -50,7 +50,7 @@ class DestructiveStressTest {
     @Test
     void contendedChangesLoseNoProtectedRow(@TempDir final Path root) throws Exception {
         final SplittableRandom random = DestructiveSchedules.random("contendedChangesLoseNoProtectedRow");
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             DestructiveSchedules.contended(new LocalTarget(cdb), random);
         }
     }
@@ -63,7 +63,7 @@ class DestructiveStressTest {
     @Test
     void truncatesAndDropsRaceWritersAndReaders(@TempDir final Path root) throws Exception {
         final SplittableRandom random = DestructiveSchedules.random("truncatesAndDropsRaceWritersAndReaders");
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             DestructiveSchedules.dropping(new LocalTarget(cdb), random);
         }
     }
@@ -88,7 +88,7 @@ class DestructiveStressTest {
 
         @Override
         public void append(final long batch, final long cls, final int day) throws Refused {
-            try (CdbAppender appender = cdb.appender()) {
+            try (final CdbAppender appender = cdb.appender()) {
                 for (int n = 0; n < DestructiveSchedules.ROWS; n++) {
                     appender.table(DestructiveSchedules.TABLE).longColumn("b", batch).longColumn("c",
                             cls).longColumn("n", n)
