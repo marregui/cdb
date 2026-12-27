@@ -108,8 +108,12 @@ it, and an open after a crash uses it when `_txn` is still older than the change
 | yes: no new row belongs before a committed one, every column has its files, and no failed commit left bytes there | they are written past the committed end of the same files; the new `Version` has a higher row count |
 | no | `PartitionRewrite` writes a new folder, named after the partition and the transaction |
 
-The rows of a commit to one partition are read where the writer collected them. Only a commit to several partitions
-copies them first, partition by partition.
+The rows of a commit are read where the writer collected them, also when they go to several partitions.
+
+An `INSERT` lends its query's threads to a commit that goes straight to the files, as `WriteFrames`. The files of new
+partitions, one for each column, are then written side by side. The commit's own thread adds new texts to the
+dictionaries before that, so nothing the threads read changes under them. A failed file fails the commit once no part of
+it runs.
 
 A reader is safe both ways: no byte below the row count of its version changes.
 
@@ -144,7 +148,8 @@ the log.
 The applier does not do this work, because a force can take seconds and every table would wait. It *hands* the table to
 `Checkpointer`, whose own thread takes one table after another. Each table is handed over once until its checkpoint
 ends. When the lock stays busy for 100 ms, the table goes to the end of the line. Direct commits and the close call
-`Checkpoint` on their own threads.
+`Checkpoint` on their own threads. The direct commit of an `INSERT` shares the forces out to its query's threads: first
+all files, then all new folders, and nothing that names them before both are done.
 
 The log is cut only when it holds no record newer than the checkpoint. On a busy table that moment may not come, and the
 log grows. Past 64 MiB the checkpointer therefore holds the log's monitor while it applies the queue and checkpoints:
@@ -206,7 +211,7 @@ A `SymbolTable` keeps every text of its column in the heap, and the next open mu
 too many texts would stop opening. `SymbolBudget` counts what all the dictionaries hold, by an estimate per text, and is
 full at a quarter of the maximum heap.
 
-`DefaultWriter.newRow` asks it once, at the first row of a transaction. When it is full, `endRow` looks up each symbol of
+`DefaultWriter` asks it once, at the first row or page of a transaction. When it is full, `endRow` looks up each symbol of
 each row and refuses the row that brings a new one, before anything is logged. A text that is missing may belong to a
 commit that is answered and not applied yet, so the writer waits for the applier and looks again. Only the row is
 refused: a group of `/write` requests is committed again without the request that sent it. `ParquetInflate` checks the

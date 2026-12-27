@@ -59,6 +59,28 @@ public final class Executor {
     }
 
     /**
+     * {@link #open(Plan, Store, long, QueryContext)} for a caller that reads every row and takes a text by its
+     * {@code symbolKey}: a VARCHAR column that comes straight from a file may be carried as keys of the file's
+     * dictionaries, another one in each block of rows. A SYMBOL column that is only a VARCHAR one renamed so may come
+     * as VARCHAR, and the other way round: {@link Cursor#fields} says which.
+     */
+    static Cursor openWhole(final Plan plan, final Store store, final long nowMicros, final QueryContext ctx) {
+        final Plan ran = runSubqueries(uncast(plan), store, nowMicros, ctx);
+        final ColumnUse use = ColumnUse.analyse(ran);
+        if (ran instanceof final Plan.FileScan s) {
+            final boolean[] keyed = new boolean[s.fields().size()];
+            for (int i = 0; i < keyed.length; i++) {
+                keyed[i] = s.fields().get(i).type() == CdbType.VARCHAR;
+            }
+            return FileCursor.whole(s, use.fileScans().get(s), keyed, ctx);
+        }
+        if (ran instanceof final Plan.Project p && p.child() instanceof final Plan.FileScan s) {
+            return over(FileCursor.whole(s, use.fileScans().get(s), keyed(p, s), ctx), c -> project(p, c, nowMicros));
+        }
+        return build(ran, store, nowMicros, use, ctx);
+    }
+
+    /**
      * {@code plan} with the IN subquery of each of its filters run and replaced by the set of its values
      * ({@link InSet}), which every frame's compiled filter shares; {@code plan} itself when it has none. A subquery
      * runs in {@code ctx}, and runs its own subqueries first; past {@link #IN_SUBQUERY_MAX_ROWS} rows it fails. A
@@ -231,6 +253,87 @@ public final class Executor {
     ) {
         return new ExchangeCursor(FrameSource.of(segment, store, nowMicros, reads, new QueryContext(null,
                 QueryPool.of(0))));
+    }
+
+    // the VARCHAR columns of scan that p passes on and computes nothing from: only the plan's reader takes keys
+    private static boolean[] keyed(final Plan.Project p, final Plan.FileScan scan) {
+        final boolean[] keyed = new boolean[scan.fields().size()];
+        final List<Bound> computed = new ArrayList<>();
+        for (final Bound expr : p.exprs()) {
+            if (expr instanceof Bound.Column(final int index, final CdbType type)) {
+                keyed[index] = type == CdbType.VARCHAR;
+            } else {
+                computed.add(expr);
+            }
+        }
+        final boolean[] read = ColumnUse.analyse(new Plan.Project(scan, computed, p.fields())).fileScans().get(scan);
+        for (int i = 0; i < keyed.length; i++) {
+            keyed[i] &= !read[i];
+        }
+        return keyed;
+    }
+
+    // plan, its root's casts of a SYMBOL or VARCHAR column to the other left out, as both hold the same texts, and a
+    // projection below a root that then only passes columns on, each once, merged into it where every value it
+    // computes is still computed, in its order: any may refuse a row, and the first to do so names the refusal
+    private static Plan uncast(final Plan plan) {
+        if (!(plan instanceof Plan.Project(final Plan child, final List<Bound> exprs, final List<Field> fields))) {
+            return plan;
+        }
+        final List<Bound> values = new ArrayList<>(exprs.size());
+        final List<Field> given = new ArrayList<>(exprs.size());
+        final boolean[] taken = new boolean[child.fields().size()];
+        boolean passes = true;
+        for (int i = 0; i < exprs.size(); i++) {
+            final Bound value = uncast(exprs.get(i));
+            values.add(value);
+            given.add(value == exprs.get(i) ? fields.get(i) : new Field(fields.get(i).name(), value.type()));
+            if (value instanceof Bound.Column(final int index, final CdbType type) && !taken[index]
+                    && type == given.getLast().type()) {
+                taken[index] = true;
+            } else {
+                passes = false;
+            }
+        }
+        if (!passes || !(child instanceof final Plan.Project inner) || !computesAll(values, inner.exprs())) {
+            return new Plan.Project(child, List.copyOf(values), List.copyOf(given));
+        }
+        for (int i = 0; i < values.size(); i++) {
+            values.set(i, inner.exprs().get(((Bound.Column) values.get(i)).index()));
+        }
+        return uncast(new Plan.Project(inner.child(), List.copyOf(values), List.copyOf(given)));
+    }
+
+    // whether the columns taken take every computed value of exprs, in the order of exprs
+    private static boolean computesAll(final List<Bound> taken, final List<Bound> exprs) {
+        int next = 0;
+        for (final Bound value : taken) {
+            final int index = ((Bound.Column) value).index();
+            if (isComputed(exprs.get(index))) {
+                while (!isComputed(exprs.get(next))) {
+                    next++;
+                }
+                if (index != next) {
+                    return false;
+                }
+                next++;
+            }
+        }
+        while (next < exprs.size() && !isComputed(exprs.get(next))) {
+            next++;
+        }
+        return next == exprs.size();
+    }
+
+    private static boolean isComputed(final Bound value) {
+        return !(value instanceof Bound.Column || value instanceof Bound.Constant);
+    }
+
+    private static Bound uncast(final Bound value) {
+        return value instanceof Bound.Call(final String function, final List<Bound> args, final CdbType to)
+                && "cast".equals(function) && (to == CdbType.SYMBOL || to == CdbType.VARCHAR)
+                && args.getFirst() instanceof final Bound.Column column
+                && (column.type() == CdbType.SYMBOL || column.type() == CdbType.VARCHAR) ? column : value;
     }
 
     private static Cursor build(
@@ -465,7 +568,8 @@ public final class Executor {
                  Plan.Join _, Plan.AsOfJoin _, Plan.JsonEach _, Plan.Window _ -> {
                 final ColumnUse use = ColumnUse.analyse(plan);
                 use.fileScans().forEach((scan, read) ->
-                        notes.put(scan, "reads " + names(scan.fields(), read) + ", serial"));
+                        notes.put(scan, "reads " + names(scan.fields(), read)
+                                + ("read_parquet".equals(scan.function()) ? ", row groups on the pool" : ", serial")));
                 noteQuery(plan, use.scans(), notes);
             }
         }

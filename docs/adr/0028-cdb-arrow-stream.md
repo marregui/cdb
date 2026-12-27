@@ -32,7 +32,7 @@ tools share one layout for columns in memory, Apache Arrow, and Arrow has a stre
 - Some plans keep more, because their rows are complete only at the end or come in larger pieces. A sort, a window
   function, a `GROUP BY` or `SAMPLE BY`, `DISTINCT`, `LATEST ON`, a set operation and a `LIMIT` of the last rows keep
   their rows or groups, a join the rows of one side, and an `IN` subquery its values, for as long as the client reads.
-  `read_parquet` keeps the row group it reads. A single value longer than 1 MiB is held and sent whole, in one batch.
+  `read_parquet` keeps the row group it reads and those read ahead. A single value longer than 1 MiB is held and sent whole, in one batch.
   All of these count in the query memory too, and what a plan keeps is refused when that is short, not left to run the
   heap out.
 - A failure in the middle cannot carry its reason to the client, which learns only that the answer is not whole. The

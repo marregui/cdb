@@ -24,7 +24,7 @@ final class TextColumn extends VariableColumn {
     private static final ValueLayout.OfInt INT_LE = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
 
     private SymbolDictionary dictionary;
-    private int[] keys; // null for VARCHAR
+    private int[] keys; // null for a column that takes no dictionary keys: VARCHAR, unless Vector.ofKeyed made it
 
     TextColumn(final int capacity, final boolean symbol) {
         this(capacity, symbol, false, false);

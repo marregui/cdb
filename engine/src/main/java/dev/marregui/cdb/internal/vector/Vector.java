@@ -45,7 +45,8 @@ public final class Vector {
     // texts, arrays or binaries, for what does not depend on what the bytes mean; null for a fixed-width type
     private final VariableColumn variable;
 
-    private Vector(final CdbType type, final int capacity, final boolean full, final boolean kept) {
+    private Vector(final CdbType type, final int capacity, final boolean full, final boolean kept,
+            final boolean keyed) {
         this.type = type;
         longs = switch (type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> new long[capacity];
@@ -54,7 +55,7 @@ public final class Vector {
         };
         doubles = type == CdbType.DOUBLE ? new double[capacity] : null;
         booleans = type == CdbType.BOOLEAN ? new boolean[capacity] : null;
-        texts = type.isText() ? new TextColumn(capacity, type == CdbType.SYMBOL, full, kept) : null;
+        texts = type.isText() ? new TextColumn(capacity, keyed, full, kept) : null;
         arrays = type.isArray() ? new ArrayColumn(type, capacity, full, kept) : null;
         binaries = type == CdbType.BINARY ? new BinaryColumn(capacity, full, kept) : null;
         variable = texts != null ? texts : arrays != null ? arrays : binaries;
@@ -79,12 +80,24 @@ public final class Vector {
 
     /** A vector of {@code type} for up to {@code capacity} values. */
     public static Vector of(final CdbType type, final int capacity) {
-        return new Vector(type, capacity, false, false);
+        return new Vector(type, capacity, false, false, type == CdbType.SYMBOL);
+    }
+
+    /**
+     * {@link #of} for a text {@code type} whose values may be set by {@link #setSymbol} and carried as keys, as a
+     * SYMBOL's are: the VARCHAR column of a file that stores its texts in a dictionary. Only for a reader of
+     * {@link #symbolKey}: others take a VARCHAR value with no {@link #utf8} for NULL.
+     */
+    public static Vector ofKeyed(final CdbType type, final int capacity) {
+        if (!type.isText()) {
+            throw new IllegalArgumentException("refuse keys for a type that is not text [type=" + type + ']');
+        }
+        return new Vector(type, capacity, false, false, true);
     }
 
     /** {@link #of}, for a vector whose owner keeps it and counts its {@link #heapBytes} in the query's memory. */
     public static Vector ofKept(final CdbType type, final int capacity) {
-        return new Vector(type, capacity, false, true);
+        return new Vector(type, capacity, false, true, type == CdbType.SYMBOL);
     }
 
     /**
@@ -92,7 +105,7 @@ public final class Vector {
      * grown from a few: for a vector that is filled, as a page a scan lends.
      */
     static Vector ofFull(final CdbType type, final int capacity) {
-        return new Vector(type, capacity, true, false);
+        return new Vector(type, capacity, true, false, type == CdbType.SYMBOL);
     }
 
     /** The number of values the vector has room for. */
@@ -157,6 +170,25 @@ public final class Vector {
             final SymbolDictionary dictionary
     ) {
         texts.readSymbols(at, src, offset, n, dictionary);
+    }
+
+    /**
+     * Copies the first {@code n} values, of a fixed-width type, to {@code dst} from byte {@code offset} on in the
+     * machine's byte order: a UUID its high half, then its low one, a BOOLEAN one byte, 1 for true.
+     */
+    public void copyTo(final MemorySegment dst, final long offset, final int n) {
+        switch (type) {
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> MemorySegment.copy(longs, 0, dst, ValueLayout.JAVA_LONG, offset, n);
+            case UUID -> MemorySegment.copy(longs, 0, dst, ValueLayout.JAVA_LONG, offset, 2 * n);
+            case DOUBLE -> MemorySegment.copy(doubles, 0, dst, ValueLayout.JAVA_DOUBLE, offset, n);
+            case BOOLEAN -> {
+                for (int i = 0; i < n; i++) {
+                    dst.set(ValueLayout.JAVA_BYTE, offset + i, booleans[i] ? (byte) 1 : (byte) 0);
+                }
+            }
+            case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw new IllegalArgumentException(
+                    "refuse bulk copy of values that vary in length [type=" + type + ']');
+        }
     }
 
     /** Empties the vector for a refill: variable-length bytes let go, the dictionary unbound, the arrays kept. */

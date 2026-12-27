@@ -40,6 +40,8 @@ public final class PartitionRewrite {
     // committed rows read at a time: of one timestamp, their keys, to find those the new rows replace; of a SYMBOL
     // column, their values, interned again: a sizing hint
     private static final int CHUNK_ROWS = 1024;
+    // rows that lie one after another in the block from which one bulk copy is made of them: a sizing hint
+    private static final int BULK_ROWS = 8;
     private static final VarHandle LONGS = MethodHandles.byteArrayViewVarHandle(long[].class,
             ByteOrder.LITTLE_ENDIAN);
     private static final VarHandle INTS = MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.LITTLE_ENDIAN);
@@ -51,6 +53,8 @@ public final class PartitionRewrite {
     private final RowBlock rows;
     private final int[] order;
     private final int[] keys;
+    // the dictionary key of each row of rows, for the one SYMBOL column written; null to intern the values
+    private final int[] symbolKeys;
     private final int ts;
     private final long[] one = new long[1];
     private final String[] texts = new String[CHUNK_ROWS];
@@ -67,13 +71,14 @@ public final class PartitionRewrite {
     private String[][] keyTexts;
 
     private PartitionRewrite(final TableDef def, final List<SymbolTable> symbols, final Version old,
-            final RowBlock rows, final int[] order, final int[] keys) {
+            final RowBlock rows, final int[] order, final int[] keys, final int[] symbolKeys) {
         this.symbols = symbols;
         this.old = old;
         this.oldRows = old == null ? 0L : old.rowCount();
         this.rows = rows;
         this.order = order;
         this.keys = keys;
+        this.symbolKeys = symbolKeys;
         this.ts = def.timestampIndex();
     }
 
@@ -90,21 +95,34 @@ public final class PartitionRewrite {
             throw new CdbException("refuse partition over capacity [table=" + def.name() + ", rows="
                     + (oldRows + order.length) + ']', -1);
         }
-        final PartitionRewrite rewrite = new PartitionRewrite(def, symbols, old, rows, order, keys);
+        final PartitionRewrite rewrite = new PartitionRewrite(def, symbols, old, rows, order, keys, null);
         rewrite.plan();
-        // a folder of this name is an orphan of a commit that crashed before naming it in _txn
-        StoreFiles.deleteFolder(dir);
-        StoreFiles.createFolder(dir);
+        createFolder(dir);
         final List<ColumnDef> columns = def.columns();
         for (int c = 0; c < columns.size(); c++) {
-            final Path dataFile = dir.resolve(columns.get(c).name() + ".d");
-            if (rows.types[c].isVariable()) {
-                rewrite.variable(c, dataFile, dir.resolve(columns.get(c).name() + ".i"));
-            } else {
-                rewrite.fixed(c, dataFile);
-            }
+            rewrite.column(c, dir, columns.get(c).name());
         }
         return (int) rewrite.mergedRows;
+    }
+
+    /** Makes {@code dir} an empty folder: one of this name is an orphan of a commit that crashed before naming it. */
+    public static void createFolder(final Path dir) throws IOException {
+        StoreFiles.deleteFolder(dir);
+        StoreFiles.createFolder(dir);
+    }
+
+    /**
+     * Writes the files of column {@code c} of a new partition into its folder {@code dir}, which exists, from the rows
+     * {@code order} of {@code rows}: with every column written once, the folder {@link #write} gives. A SYMBOL column
+     * is written by {@code symbolKeys}, its dictionary key per row of {@code rows}. Reads the block only, so the
+     * columns of a commit are written on several threads at once. On a throw the files are left as far as they got.
+     */
+    public static void writeColumn(final Path dir, final TableDef def, final RowBlock rows, final int[] order,
+            final int c, final int[] symbolKeys) throws IOException {
+        final PartitionRewrite rewrite =
+                new PartitionRewrite(def, List.of(), null, rows, order, new int[0], symbolKeys);
+        rewrite.plan();
+        rewrite.column(c, dir, def.columns().get(c).name());
     }
 
     /**
@@ -119,15 +137,19 @@ public final class PartitionRewrite {
         for (int r = 0; r < order.length; r++) {
             order[r] = r;
         }
-        final PartitionRewrite rewrite = new PartitionRewrite(def, symbols, null, rows, order, new int[0]);
+        final PartitionRewrite rewrite = new PartitionRewrite(def, symbols, null, rows, order, new int[0],
+                null);
         rewrite.plan();
         for (final int c : columns) {
-            final String name = def.columns().get(c).name();
-            if (rows.types[c].isVariable()) {
-                rewrite.variable(c, dir.resolve(name + ".d"), dir.resolve(name + ".i"));
-            } else {
-                rewrite.fixed(c, dir.resolve(name + ".d"));
-            }
+            rewrite.column(c, dir, def.columns().get(c).name());
+        }
+    }
+
+    private void column(final int c, final Path dir, final String name) throws IOException {
+        if (rows.types[c].isVariable()) {
+            variable(c, dir.resolve(name + ".d"), dir.resolve(name + ".i"));
+        } else {
+            fixed(c, dir.resolve(name + ".d"));
         }
     }
 
@@ -369,13 +391,14 @@ public final class PartitionRewrite {
     private void fixed(final int c, final Path file) throws IOException {
         final CdbType type = rows.types[c];
         final int width = TableFiles.width(type);
-        final SymbolKeys symbolKeys = type == CdbType.SYMBOL ? new SymbolKeys(symbols.get(c), rows, c) : null;
+        final SymbolKeys interned = type == CdbType.SYMBOL && symbolKeys == null
+                ? new SymbolKeys(symbols.get(c), rows, c) : null;
         data.open(file, mergedRows * width);
         for (int s = 0; s < runCount; s += 2) {
             final long a = runs[s];
             final long b = runs[s + 1];
             if (a < 0L) {
-                newFixed(c, type, (int) ~a, (int) b, symbolKeys);
+                newFixed(c, type, (int) ~a, (int) b, interned);
             } else if (!filed(c)) {
                 nullFixed(type, b - a);
             } else if (type == CdbType.SYMBOL) {
@@ -392,8 +415,41 @@ public final class PartitionRewrite {
             final CdbType type,
             final int from,
             final int to,
-            final SymbolKeys symbolKeys
+            final SymbolKeys interned
     ) throws IOException {
+        if (type == CdbType.SYMBOL) {
+            for (int pos = from; pos < to; pos++) {
+                data.putInt(interned == null ? symbolKeys[order[pos]] : interned.key(order[pos]));
+            }
+            return;
+        }
+        int pos = from;
+        while (pos < to) {
+            int end = pos + 1;
+            while (end < to && order[end] == order[end - 1] + 1) {
+                end++;
+            }
+            if (end - pos < BULK_ROWS) {
+                scattered(c, type, pos, end);
+            } else {
+                consecutive(c, TableFiles.width(type), order[pos], end - pos);
+            }
+            pos = end;
+        }
+    }
+
+    // rows [row, row + n) of the block, of a column whose values take width bytes
+    private void consecutive(final int c, final int width, final int row, final int n) throws IOException {
+        int done = 0;
+        while (done < n) {
+            final int count = Math.min(n - done, data.room(width) / width);
+            rows.copyFixed(c, row + done, count, data.bytes(), data.at());
+            data.advance(count * width);
+            done += count;
+        }
+    }
+
+    private void scattered(final int c, final CdbType type, final int from, final int to) throws IOException {
         for (int pos = from; pos < to; pos++) {
             final int r = order[pos];
             switch (type) {
@@ -404,8 +460,7 @@ public final class PartitionRewrite {
                 }
                 case DOUBLE -> data.putLong(Double.doubleToRawLongBits(rows.getDouble(c, r)));
                 case BOOLEAN -> data.putByte(rows.getBoolean(c, r) ? (byte) 1 : (byte) 0);
-                case SYMBOL -> data.putInt(symbolKeys.key(r));
-                case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw new IllegalArgumentException(
+                case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw new IllegalArgumentException(
                         "refuse variable-length value as fixed width [column=" + c + ']');
             }
         }
@@ -495,9 +550,11 @@ public final class PartitionRewrite {
     }
 
     // the new rows order[from, to) of variable-length column c, the first starting at out; returns where the next
-    // starts
+    // starts. Values that lie one after another in the block are copied at once
     private long newValues(final int c, final int from, final int to, final long out) throws IOException {
         long end = out;
+        long runFrom = 0L;
+        long runTo = 0L;
         for (int pos = from; pos < to; pos++) {
             final int r = order[pos];
             final int length = rows.valueLength(c, r);
@@ -507,15 +564,26 @@ public final class PartitionRewrite {
             }
             end += length;
             index.putLong(end);
-            int done = 0;
-            while (done < length) {
-                final int n = Math.min(length - done, data.room());
-                rows.copyValue(c, r, done, data.bytes(), data.at(), n);
-                data.advance(n);
-                done += n;
+            final long start = rows.valueStart(c, r);
+            if (start != runTo) {
+                blockBytes(c, runFrom, runTo);
+                runFrom = start;
             }
+            runTo = start + length;
         }
+        blockBytes(c, runFrom, runTo);
         return end;
+    }
+
+    // the bytes [from, to) of variable-length column c of the block
+    private void blockBytes(final int c, final long from, final long to) throws IOException {
+        long at = from;
+        while (at < to) {
+            final int n = (int) Math.min(to - at, data.room());
+            rows.copyBytes(c, at, data.bytes(), data.at(), n);
+            data.advance(n);
+            at += n;
+        }
     }
 
     // the committed rows [from, to) of variable-length column c, the first starting at out; returns where the next
@@ -569,7 +637,12 @@ public final class PartitionRewrite {
 
         // the room left in the buffer, written to the file first when it is full: never 0
         int room() throws IOException {
-            if (used == buffer.length) {
+            return room(1);
+        }
+
+        // the room left, at least least bytes, no more than the file is long
+        int room(final int least) throws IOException {
+            if (buffer.length - used < least) {
                 flush();
             }
             return buffer.length - used;

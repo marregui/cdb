@@ -115,8 +115,8 @@ the new text into the array, publishes the array, and raises `size` last, so a r
 text below it. A reader that has a text and wants its key, for a constant in a condition, probes the same hash table: the
 writer puts a key into its slot after the text is in the array, and publishes a larger table once every key is in it.
 
-The rows of a commit do not each ask it. `SymbolKeys` finds a row's key by the bytes of its text, and asks the table
-once per distinct text, at the first row that has it. The keys are the ones the table would give asked row by row.
+The rows of a commit do not each ask it. `SymbolKeys` finds a row's key by the bytes of its text, or by their
+place when rows of the block share one copy of a text, and asks the table once per distinct text, at the first row that has it. The keys are the ones the table would give asked row by row.
 
 New texts reach the file when a checkpoint calls `sync`, in pieces of about 64 MiB, forced. `_txn` then notes how many
 bytes count. On open the file is cut to that length. A file that is *shorter* has lost texts that rows refer to, and is
@@ -215,7 +215,7 @@ readers that make room could wait for each other.
 | `Mappings` | Counts the mapped files of the whole store and unmaps unused versions at the limit. |
 | `SymbolTable` | The dictionary of one symbol column: text to key, key to text, and its file. |
 | `SymbolBudget` | Counts what the dictionaries of a store hold of the heap, and says when they are full. |
-| `SymbolKeys` | The keys of one symbol column of a commit's rows, found by bytes; asks the `SymbolTable` once per text. |
+| `SymbolKeys` | The keys of one symbol column of a commit's rows, found by bytes or by the place of a shared text; asks the `SymbolTable` once per text. |
 | `Dedup` | The order of a commit's new rows and which of them a later one replaces. Knows only the `RowBlock`. |
 | `PartitionRewrite` | Merges those rows with the old version into a new folder. |
 | `Retention` | Where a partition starts and ends, and whether the TTL has passed. |

@@ -2,9 +2,11 @@ package dev.marregui.cdb.internal.store;
 
 import dev.marregui.cdb.internal.json.JsonSchema;
 import dev.marregui.cdb.internal.store.partition.ParquetPartition;
+import dev.marregui.cdb.internal.store.partition.WriteFrames;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionAction;
 import dev.marregui.cdb.internal.store.schema.TableDef;
+import dev.marregui.cdb.internal.vector.Page;
 
 /**
  * The one writer of a table: rows appended in any timestamp order, invisible to readers until {@link #commit()}, which
@@ -172,8 +174,27 @@ public interface TableWriter extends AutoCloseable {
         throw new UnsupportedOperationException("Parquet partition imports are unsupported");
     }
 
+    /**
+     * Appends every row of {@code page}, {@code columns[i]} the table's column that {@code page.columns[i]} fills and
+     * the others NULL, with the rows, refusals and pending state that {@link #newRow}, a put per value and
+     * {@link #endRow} give. The page is read, not kept. False, with nothing appended, when these rows need the calls
+     * per row, whose refusal names the row's value: the caller then makes them. Correct as a default for a writer that
+     * takes rows only.
+     */
+    default boolean putPage(final Page page, final int[] columns) {
+        return false;
+    }
+
     /** Publishes every pending change as one transaction. */
     void commit();
+
+    /**
+     * {@link #commit()}, the files it writes shared out by {@code frames} where they are independent. Correct as a
+     * default for a writer that writes them one after another.
+     */
+    default void commit(final WriteFrames frames) {
+        commit();
+    }
 
     /** Drops every change since the last commit. */
     void rollback();

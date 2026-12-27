@@ -9,6 +9,9 @@ import org.junit.jupiter.api.Test;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
+import dev.marregui.cdb.internal.vector.NumberedDictionary;
+import dev.marregui.cdb.internal.vector.SymbolDictionary;
+import dev.marregui.cdb.internal.vector.Vector;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -67,6 +70,58 @@ class RowBlockTest {
                 assertThat(target.getLong(TS, r + 2)).isEqualTo(r);
                 assertThat(target.textAt(S, r + 2)).isEqualTo(values[r]);
                 assertThat(target.textAt(V, r + 2)).isEqualTo(source.textAt(V, r));
+            }
+        }
+    }
+
+    /// Rows of one value by its number hold its text once, also when another page repeats it, and copies of the rows,
+    /// together or picked, hold it once too; a value set over a shared one leaves the other rows' alone.
+    @Test
+    void rowsOfOneValueShareItsText() {
+        final int rows = 1_000;
+        final int distinct = 10;
+        final int pages = 4;
+        // 200 characters and a number: 200 kB a page if each row held its own
+        final SymbolDictionary dictionary = new NumberedDictionary("x".repeat(200), distinct);
+        final Vector page = Vector.ofKeyed(CdbType.VARCHAR, rows);
+        for (int r = 0; r < rows; r++) {
+            page.setSymbol(r, dictionary, r % distinct);
+        }
+        try (RowBlock block = new RowBlock("t", COLUMNS, pages * rows)) {
+            assertThat(block.takesTexts(V, page, rows)).isTrue();
+            for (int p = 0; p < pages; p++) {
+                block.setColumn(V, p * rows, page, rows);
+            }
+            block.size = pages * rows;
+            block.setText(V, distinct, "its own");
+            final int[] picked = new int[rows];
+            for (int i = 0; i < rows; i++) {
+                picked[i] = (rows - i) * pages - 1;
+            }
+            try (RowBlock whole = block.copyOf(new int[] {V}, null);
+                    RowBlock some = new RowBlock("t", List.of(new ColumnDef("v", CdbType.VARCHAR)), rows);
+                    RowBlock source = new RowBlock("t", List.of(new ColumnDef("v", CdbType.VARCHAR)), pages * rows)) {
+                // a row's start, length and characters are under 32 bytes, the ten values 2 kB
+                assertThat(whole.bytes()).isLessThan(pages * rows * 32L);
+                assertThat(source.takesTexts(0, page, rows)).isTrue();
+                for (int p = 0; p < pages; p++) {
+                    source.setColumn(0, p * rows, page, rows);
+                }
+                some.copyRows(source, picked, rows);
+                for (int r = 0; r < pages * rows; r++) {
+                    final String value = r == distinct ? "its own" : dictionary.valueOf(r % distinct);
+                    assertThat(block.textAt(V, r)).isEqualTo(value);
+                    assertThat(whole.textAt(V, r)).isEqualTo(value);
+                    if (r != distinct) {
+                        assertThat(block.isShared(V, r)).isTrue();
+                        assertThat(block.valueStart(V, r)).isEqualTo(block.valueStart(V, distinct * 2 + r % distinct));
+                    }
+                }
+                for (int i = 0; i < rows; i++) {
+                    assertThat(some.textAt(0, i)).isEqualTo(source.textAt(0, picked[i]));
+                    // the picked rows' values repeat every five
+                    assertThat(some.valueStart(0, i)).isEqualTo(some.valueStart(0, i % 5));
+                }
             }
         }
     }
@@ -206,6 +261,44 @@ class RowBlockTest {
                 assertThat(target.textAt(S, 5 + r)).isEqualTo(r == 1 ? null : "s" + r);
                 assertThat(target.textAt(V, 5 + r)).isNull();
             }
+        }
+    }
+
+    /// A block that took over less than all the bytes of another stores the texts of a dictionary again, as they do
+    /// not lie where the other had them.
+    @Test
+    void aBlockThatCopiedLessThanAllStoresItsTextsAgain() {
+        final List<ColumnDef> text = COLUMNS.subList(V, V + 1);
+        final Vector page = Vector.ofKeyed(CdbType.VARCHAR, 2);
+        final SymbolDictionary names = new NumberedDictionary("name-", 2);
+        page.setSymbol(0, names, 0);
+        page.setSymbol(1, names, 1);
+        try (RowBlock old = new RowBlock("t", text, 3); RowBlock block = new RowBlock("t", text, 5)) {
+            old.setText(0, 0, "a text to be set again, longer than the others");
+            old.setText(0, 0, "x");
+            assertThat(old.takesTexts(0, page, 2)).isTrue();
+            old.setColumn(0, 1, page, 2);
+            old.size = 3;
+            block.copyRows(old, 0, 0, 3);
+            block.takeStored(old);
+            assertThat(block.takesTexts(0, page, 2)).isTrue();
+            block.setColumn(0, 3, page, 2);
+            assertThat(block.textAt(0, 3)).isEqualTo("name-0");
+            assertThat(block.textAt(0, 4)).isEqualTo("name-1");
+        }
+    }
+
+    /// Of a block with one short and one long text, a copy of the short one's row does not take the long one's bytes.
+    @Test
+    void copiedRowsLeaveTheOtherRowsBytes() {
+        try (RowBlock source = new RowBlock("t", COLUMNS, 2); RowBlock target = new RowBlock("t", COLUMNS, 2)) {
+            source.setText(V, 0, "x".repeat(1_000_000));
+            source.setText(V, 1, "short");
+            source.setText(S, 1, null);
+            source.size = 2;
+            target.copyRows(source, new int[] {1}, 1);
+            assertThat(target.textAt(V, 0)).isEqualTo("short");
+            assertThat(target.bytes()).isLessThan(100_000L);
         }
     }
 

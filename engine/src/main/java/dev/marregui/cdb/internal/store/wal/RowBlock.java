@@ -16,7 +16,10 @@ import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.json.Json;
 import dev.marregui.cdb.internal.json.JsonSchema;
+import dev.marregui.cdb.internal.store.files.Growth;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
+import dev.marregui.cdb.internal.vector.SymbolDictionary;
+import dev.marregui.cdb.internal.vector.Vector;
 
 /**
  * The rows of a commit held in native memory by column while a commit merges them, NULL as in {@link CdbType}; {@link
@@ -27,8 +30,9 @@ import dev.marregui.cdb.internal.store.schema.ColumnDef;
  * bytes given back, which the epoch hands to its next block. Fixed-width columns are one segment each; a column whose
  * values vary in length (SYMBOL, VARCHAR, JSON, BINARY and the array types) holds their bytes, UTF-8, as given or
  * little-endian elements, in one segment that grows by doubling, the outgrown one given back, and per row their start
- * and byte length ({@code -1} for NULL), and for text their UTF-16 length. Not safe for concurrent use: one thread uses
- * a block at a time, and none while another closes it.
+ * and byte length ({@code -1} for NULL), and for text their UTF-16 length. Rows filled from a vector's dictionary keys
+ * ({@link #setColumn}) share one copy of each value's bytes ({@link #isShared}). Not safe for concurrent use: one
+ * thread writes a block, several may read it between writes, and none while another closes it.
  * <p>
  * A segment the epoch reuses is not zeroed: a row not yet set reads NULL in a variable-length column, and in a
  * fixed-width column whatever bytes the segment's last block left, so its writer sets every column of each row before
@@ -42,6 +46,8 @@ public final class RowBlock implements AutoCloseable {
     // a segment whose arena is closed: every access throws IllegalStateException, as the block's own arena's did
     private static final MemorySegment CLOSED = closedSegment();
     private static final int NULL_LENGTH = -1;
+    // the sign bit of a text's UTF-16 length, set when other rows may have the same start
+    private static final int SHARED = Integer.MIN_VALUE;
     // the first segment of a variable-length column, per row of capacity; grown by doubling from there
     private static final long VALUE_BYTES_PER_ROW = 8L;
     // the most elements whose bytes fit the byte array of a vector: every JVM allocates Integer.MAX_VALUE - 8 bytes
@@ -53,7 +59,8 @@ public final class RowBlock implements AutoCloseable {
 
     public final CdbType[] types;
     /**
-     * The rows set so far, at most the capacity: only the writer that fills the block sets it, before it hands it on.
+     * The rows set so far, at most the capacity: only the writer that fills the block sets it, before it hands it on;
+     * {@link #clear} empties the block.
      */
     public int size;
     private final String tag;
@@ -61,12 +68,15 @@ public final class RowBlock implements AutoCloseable {
     private final BlockArenas.Epoch epoch;
     // per column: the values of a fixed-width column, the bytes of the values of a variable-length one
     private final MemorySegment[] values;
-    // per variable-length column, per row: start in values (long), byte length (int); of text, UTF-16 length (int)
+    // per variable-length column, per row: start in values (long), byte length (int); of text, UTF-16 length (int),
+    // with SHARED
     private final MemorySegment[] starts;
     private final MemorySegment[] lengths;
     private final MemorySegment[] chars;
     // per variable-length column: the bytes of values used
     private final long[] used;
+    // per text column: the values of the last dictionary its rows were set from, null when none was
+    private final StoredTexts[] stored;
     // the writer's scanner for setJson, made at its first JSON value
     private Json json;
     private long bytes;
@@ -109,6 +119,7 @@ public final class RowBlock implements AutoCloseable {
         lengths = new MemorySegment[n];
         chars = new MemorySegment[n];
         used = new long[n];
+        stored = new StoredTexts[n];
         for (final MemorySegment[] segments : List.of(values, starts, lengths, chars)) {
             Arrays.fill(segments, CLOSED);
         }
@@ -200,7 +211,20 @@ public final class RowBlock implements AutoCloseable {
 
     /** The UTF-16 length of text value {@code row} of {@code column}, as {@link String#length()}; 0 when set NULL. */
     public int textChars(final int column, final int row) {
-        return chars[column].getAtIndex(ValueLayout.JAVA_INT, row);
+        return chars[column].getAtIndex(ValueLayout.JAVA_INT, row) & ~SHARED;
+    }
+
+    /** True when other rows may hold text value {@code row} of {@code column} by the same {@link #valueStart}. */
+    public boolean isShared(final int column, final int row) {
+        return (chars[column].getAtIndex(ValueLayout.JAVA_INT, row) & SHARED) != 0;
+    }
+
+    /**
+     * Where value {@code row} of the variable-length {@code column}, not NULL, starts among the column's bytes: two
+     * values that have bytes and one start are one value.
+     */
+    public long valueStart(final int column, final int row) {
+        return starts[column].getAtIndex(ValueLayout.JAVA_LONG, row);
     }
 
     /** Copies the bytes of value {@code row} of the variable-length {@code column}, not NULL, to {@code dst}. */
@@ -210,14 +234,9 @@ public final class RowBlock implements AutoCloseable {
         MemorySegment.copy(values[column], ValueLayout.JAVA_BYTE, start, dst, at, length);
     }
 
-    /**
-     * Copies the bytes {@code [from, from + n)} of value {@code row} of the variable-length {@code column}, not NULL,
-     * to {@code dst} at {@code at}.
-     */
-    public void copyValue(final int column, final int row, final int from, final byte[] dst, final int at,
-            final int n) {
-        final long start = starts[column].getAtIndex(ValueLayout.JAVA_LONG, row);
-        MemorySegment.copy(values[column], ValueLayout.JAVA_BYTE, start + from, dst, at, n);
+    /** Copies {@code n} bytes of variable-length {@code column}, from {@link #valueStart} on, to {@code dst}. */
+    public void copyBytes(final int column, final long start, final byte[] dst, final int at, final int n) {
+        MemorySegment.copy(values[column], ValueLayout.JAVA_BYTE, start, dst, at, n);
     }
 
     /** True when text values {@code a} and {@code b} of {@code column} are equal, both NULL included. */
@@ -231,21 +250,93 @@ public final class RowBlock implements AutoCloseable {
         }
         final long sa = starts[column].getAtIndex(ValueLayout.JAVA_LONG, a);
         final long sb = starts[column].getAtIndex(ValueLayout.JAVA_LONG, b);
+        if (sa == sb) {
+            return true;
+        }
         return MemorySegment.mismatch(values[column], sa, sa + length, values[column], sb, sb + length) < 0L;
     }
 
-    /** A hash of text value {@code row} of {@code column} over its UTF-8 bytes; 0 for NULL. */
+    /** A hash of text value {@code row} of {@code column}, equal for equal values of the column; 0 for NULL. */
     public int textHash(final int column, final int row) {
         final int length = lengths[column].getAtIndex(ValueLayout.JAVA_INT, row);
         if (length == NULL_LENGTH) {
             return 0;
         }
         final long start = starts[column].getAtIndex(ValueLayout.JAVA_LONG, row);
+        final MemorySegment utf8 = values[column];
+        final long end = start + length;
         int h = 1;
-        for (long i = start; i < start + length; i++) {
-            h = 31 * h + values[column].get(ValueLayout.JAVA_BYTE, i);
+        long i = start;
+        // four bytes at a time: a commit hashes the text of every row
+        for (; i <= end - Integer.BYTES; i += Integer.BYTES) {
+            h = 31 * (h ^ h >>> 15) + utf8.get(ValueLayout.JAVA_INT_UNALIGNED, i);
+        }
+        for (; i < end; i++) {
+            h = 31 * h + utf8.get(ValueLayout.JAVA_BYTE, i);
         }
         return h;
+    }
+
+    /**
+     * Whether {@link #setColumn} may set the first {@code n} values of {@code v}, SYMBOL or VARCHAR, in SYMBOL or
+     * VARCHAR {@code column}: false when one may hold an unpaired surrogate, which a text column refuses. The values
+     * {@code v} holds by key are stored here, once per value of a dictionary, for the rows to share.
+     */
+    public boolean takesTexts(final int column, final Vector v, final int n) {
+        for (int i = 0; i < n; i++) {
+            final int key = v.symbolKey(i);
+            if (key >= 0) {
+                if (!store(column, v.symbolDictionary(), key)) {
+                    return false;
+                }
+                continue;
+            }
+            final byte[] utf8 = v.utf8(i);
+            if (utf8 == null) {
+                continue;
+            }
+            final int end = v.utf8Start(i) + v.utf8Length(i);
+            for (int b = v.utf8Start(i); b < end; b++) {
+                // the first byte of a surrogate, which a vector holds in three bytes, among others
+                if (utf8[b] == (byte) 0xED) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Sets rows from {@code row} on of {@code column} to the first {@code n} values of {@code v}, a vector of the
+     * column's type or of the other of SYMBOL and VARCHAR; of these, one {@link #takesTexts} just took.
+     */
+    public void setColumn(final int column, final int row, final Vector v, final int n) {
+        switch (types[column]) {
+            case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE -> v.copyTo(values[column], (long) row * Long.BYTES, n);
+            case UUID -> v.copyTo(values[column], (long) row * Uuids.BYTES, n);
+            case BOOLEAN -> v.copyTo(values[column], row, n);
+            case SYMBOL, VARCHAR -> setTexts(column, row, v, n);
+            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> {
+                for (int i = 0; i < n; i++) {
+                    setArray(column, row + i, v.arrayBytes(i));
+                }
+            }
+            case JSON -> throw new IllegalArgumentException("refuse unchecked JSON [tag=" + tag + ']');
+        }
+    }
+
+    /**
+     * Copies {@code n} values from {@code row} on of fixed-width {@code column} to {@code dst} at {@code at}, each
+     * little-endian as a file holds it: a UUID its high half, then its low one, a BOOLEAN one byte.
+     */
+    public void copyFixed(final int column, final int row, final int n, final byte[] dst, final int at) {
+        if (types[column] == CdbType.BOOLEAN) {
+            MemorySegment.copy(values[column], ValueLayout.JAVA_BYTE, row, dst, at, n);
+            return;
+        }
+        final long halves = types[column] == CdbType.UUID ? 2L : 1L;
+        MemorySegment.copy(values[column], ValueLayout.JAVA_LONG, row * halves * Long.BYTES, MemorySegment.ofArray(dst),
+                LONG_LE, at, n * halves);
     }
 
     /**
@@ -319,6 +410,51 @@ public final class RowBlock implements AutoCloseable {
             case SYMBOL, VARCHAR, JSON -> setText(column, row, null);
             case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> setArray(column, row, null);
         }
+    }
+
+    // the texts of v, those it holds by key by the start of the one copy stored
+    private void setTexts(final int column, final int row, final Vector v, final int n) {
+        final StoredTexts texts = stored[column];
+        for (int i = 0; i < n; i++) {
+            final int key = v.symbolKey(i);
+            if (key >= 0) {
+                final int slot = texts.slot(key);
+                starts[column].setAtIndex(ValueLayout.JAVA_LONG, row + i, texts.starts[slot]);
+                lengths[column].setAtIndex(ValueLayout.JAVA_INT, row + i, texts.lengths[slot]);
+                chars[column].setAtIndex(ValueLayout.JAVA_INT, row + i, texts.chars[slot] | SHARED);
+                continue;
+            }
+            final byte[] utf8 = v.utf8(i);
+            if (utf8 == null) {
+                setText(column, row + i, null, 0);
+            } else {
+                setText(column, row + i, utf8, v.utf8Start(i), v.utf8Length(i));
+            }
+        }
+    }
+
+    // makes sure the block holds the value of key, a key of dictionary, for rows of column to share; false when a text
+    // column refuses the value
+    private boolean store(final int column, final SymbolDictionary dictionary, final int key) {
+        StoredTexts texts = stored[column];
+        if (texts == null || texts.dictionary != dictionary) {
+            texts = new StoredTexts(dictionary);
+            stored[column] = texts;
+        }
+        final int slot = texts.slot(key);
+        if (texts.keys[slot] == key) {
+            return true;
+        }
+        final String value = dictionary.valueOf(key);
+        if (Json.invalidUtf16(value) != Json.VALID) {
+            return false;
+        }
+        final byte[] utf8 = value.getBytes(StandardCharsets.UTF_8);
+        final long start = room(column, utf8.length);
+        MemorySegment.copy(utf8, 0, values[column], ValueLayout.JAVA_BYTE, start, utf8.length);
+        used[column] = start + utf8.length;
+        texts.put(slot, key, start, utf8.length, value.length());
+        return true;
     }
 
     private void setUtf8(final int column, final int row, final byte[] utf8, final int chars) {
@@ -418,11 +554,6 @@ public final class RowBlock implements AutoCloseable {
         return elements * Long.BYTES;
     }
 
-    /** Copies row {@code from} of {@code source}, of the same columns, to row {@code to} of this block. */
-    public void copyRow(final RowBlock source, final int from, final int to) {
-        copyRows(source, from, to, 1);
-    }
-
     /**
      * Copies rows {@code [from, from + n)} of {@code source} to rows from {@code to}; the columns of {@code source}
      * are the first of this block's, the others left as they are.
@@ -436,6 +567,55 @@ public final class RowBlock implements AutoCloseable {
         for (int c = 0; c < columns; c++) {
             copyColumn(source, c, from, to, n);
         }
+    }
+
+    /**
+     * Copies the first {@code n} of the rows {@code rows} of {@code source}, a block of the same columns, to this
+     * block's first rows. Values shared in {@code source} stay shared where that takes fewer bytes.
+     */
+    public void copyRows(final RowBlock source, final int[] rows, final int n) {
+        for (int c = 0; c < types.length; c++) {
+            if (!isVariable(c)) {
+                for (int i = 0; i < n; i++) {
+                    copyColumn(source, c, rows[i], i, 1);
+                }
+                continue;
+            }
+            long total = 0L;
+            for (int i = 0; i < n; i++) {
+                total += Math.max(0, source.valueLength(c, rows[i]));
+            }
+            final boolean whole = source.used[c] <= total;
+            final long at = whole ? copyBytes(source, c) : room(c, total);
+            for (int i = 0; i < n; i++) {
+                if (whole) {
+                    copyStarts(source, c, rows[i], i, 1, at);
+                } else {
+                    copyRuns(source, c, rows[i], i, 1);
+                }
+            }
+        }
+    }
+
+    /**
+     * Goes on where {@code old} stops, a block about to be closed whose rows were all copied here: rows set from the
+     * dictionary its last rows were set from share the values it stored.
+     */
+    public void takeStored(final RowBlock old) {
+        for (int c = 0; c < old.types.length; c++) {
+            // a column copied whole has its values where old had them
+            if (used[c] == old.used[c]) {
+                stored[c] = old.stored[c];
+            }
+        }
+        Arrays.fill(old.stored, null);
+    }
+
+    /** Lets go of every row and its values, the memory kept for the next ones. */
+    public void clear() {
+        size = 0;
+        Arrays.fill(used, 0L);
+        Arrays.fill(stored, null);
     }
 
     /**
@@ -492,14 +672,50 @@ public final class RowBlock implements AutoCloseable {
         }
     }
 
-    // the values of variable-length column c, those that lie one after another in source copied at once
+    // the values of variable-length column c: all the bytes source holds when the rows, some of them sharing a value,
+    // come to as many, else a copy for each row. So a copy never takes more bytes than its source
     private void copyValues(final RowBlock source, final int c, final int from, final int to, final int n) {
         long total = 0L;
         for (int i = 0; i < n; i++) {
             total += Math.max(0, source.lengths[c].getAtIndex(ValueLayout.JAVA_INT, from + i));
         }
+        if (source.used[c] <= total) {
+            copyStarts(source, c, from, to, n, copyBytes(source, c));
+            return;
+        }
+        room(c, total);
+        copyRuns(source, c, from, to, n);
+    }
+
+    // appends every byte source holds in variable-length column c; returns where the first one went
+    private long copyBytes(final RowBlock source, final int c) {
+        final long at = room(c, source.used[c]);
+        MemorySegment.copy(source.values[c], 0L, values[c], at, source.used[c]);
+        used[c] = at + source.used[c];
+        return at;
+    }
+
+    // n values of column c, whose bytes copyBytes put at
+    private void copyStarts(final RowBlock source, final int c, final int from, final int to, final int n,
+            final long at) {
+        MemorySegment.copy(source.lengths[c], (long) from * Integer.BYTES, lengths[c], (long) to * Integer.BYTES,
+                (long) n * Integer.BYTES);
+        if (types[c].isText()) {
+            MemorySegment.copy(source.chars[c], (long) from * Integer.BYTES, chars[c], (long) to * Integer.BYTES,
+                    (long) n * Integer.BYTES);
+        }
+        for (int i = 0; i < n; i++) {
+            // of a NULL no value anyone reads
+            starts[c].setAtIndex(ValueLayout.JAVA_LONG, to + i,
+                    source.starts[c].getAtIndex(ValueLayout.JAVA_LONG, from + i) + at);
+        }
+    }
+
+    // n values of column c, a copy for each row in the room made for them, those that lie one after another in source
+    // copied at once
+    private void copyRuns(final RowBlock source, final int c, final int from, final int to, final int n) {
         final boolean isText = types[c].isText();
-        long at = room(c, total);
+        long at = used[c];
         // the run of source bytes [runFrom, runTo) not yet copied, which goes to runAt
         long runFrom = 0L;
         long runTo = 0L;
@@ -509,7 +725,7 @@ public final class RowBlock implements AutoCloseable {
             lengths[c].setAtIndex(ValueLayout.JAVA_INT, to + i, length);
             if (isText) {
                 chars[c].setAtIndex(ValueLayout.JAVA_INT, to + i,
-                        length == NULL_LENGTH ? 0 : source.chars[c].getAtIndex(ValueLayout.JAVA_INT, from + i));
+                        length == NULL_LENGTH ? 0 : source.textChars(c, from + i));
             }
             if (length == NULL_LENGTH) {
                 continue;
@@ -604,6 +820,75 @@ public final class RowBlock implements AutoCloseable {
             segments[c] = CLOSED;
             if (segment != CLOSED) {
                 epoch.free(segment);
+            }
+        }
+    }
+
+    /**
+     * The values of one dictionary whose bytes a column holds once, by key: open addressing, a power of two of slots,
+     * at most half of them taken.
+     */
+    private static final class StoredTexts {
+
+        // a sizing hint
+        private static final int INITIAL_SLOTS = 64;
+        private static final int FREE = -1;
+
+        private final SymbolDictionary dictionary;
+        private int[] keys = new int[INITIAL_SLOTS];
+        private long[] starts = new long[INITIAL_SLOTS];
+        private int[] lengths = new int[INITIAL_SLOTS];
+        private int[] chars = new int[INITIAL_SLOTS];
+        private int count;
+
+        StoredTexts(final SymbolDictionary dictionary) {
+            this.dictionary = dictionary;
+            Arrays.fill(keys, FREE);
+        }
+
+        // the slot that holds key, else the free one it goes to
+        private int slot(final int key) {
+            final int mask = keys.length - 1;
+            final int hash = key * 0x9E3779B9;
+            int slot = (hash ^ hash >>> 16) & mask;
+            while (keys[slot] != key && keys[slot] != FREE) {
+                slot = (slot + 1) & mask;
+            }
+            return slot;
+        }
+
+        // key, not held, at the slot found for it
+        private void put(final int slot, final int key, final long start, final int length, final int utf16Length) {
+            keys[slot] = key;
+            starts[slot] = start;
+            lengths[slot] = length;
+            chars[slot] = utf16Length;
+            count++;
+            if (count > keys.length / 2) {
+                grow();
+            }
+        }
+
+        private void grow() {
+            final int[] oldKeys = keys;
+            final long[] oldStarts = starts;
+            final int[] oldLengths = lengths;
+            final int[] oldChars = chars;
+            final int slots = Growth.doubled(oldKeys.length, "text slots");
+            final int[] grown = new int[slots];
+            Arrays.fill(grown, FREE);
+            starts = new long[slots];
+            lengths = new int[slots];
+            chars = new int[slots];
+            keys = grown;
+            for (int i = 0; i < oldKeys.length; i++) {
+                if (oldKeys[i] != FREE) {
+                    final int slot = slot(oldKeys[i]);
+                    keys[slot] = oldKeys[i];
+                    starts[slot] = oldStarts[i];
+                    lengths[slot] = oldLengths[i];
+                    chars[slot] = oldChars[i];
+                }
             }
         }
     }

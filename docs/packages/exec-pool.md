@@ -5,7 +5,8 @@
 **In one paragraph.** This package lets one query use several cores. An operator that reads a table cuts its input into
 *frames*, slices of the scan, and hands the pool a function that works out one frame's partial answer. The pool's
 worker threads and the query's own thread share the frames between them, and the operator takes the partial answers in
-frame order, whatever order they were finished in. The operators of `internal.exec` call it. It uses the query's memory
+frame order, whatever order they were finished in. The operators of `internal.exec` call it. `ParquetFrames`
+in `internal.catalog` reads row groups on it, and an `INSERT` writes and forces the files of its commit. It uses the query's memory
 account in `internal.vector`, the caller's `CdbCancel`, and nothing else of the engine.
 
 ## 1. What it does

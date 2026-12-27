@@ -79,9 +79,12 @@ class ReadyMetricsTest {
             assertThat(http.post(server.port(), "/write", "t x=1i 1000000000\n").statusCode()).isEqualTo(400);
 
             final String write = "cdb_http_requests_total{path=\"/write\",status=\"400\"} 1\n";
+            final String refusing = "cdb_storage_accepts_rows 0\n";
             HttpResponse<String> metrics = http.get(server.port(), "/metrics");
             final long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(COUNTED_SECONDS);
-            while (!metrics.body().contains(write) && System.nanoTime() - deadlineNanos < 0L) {
+            // the refusal asks the storage walker for a new measure, which the gauge shows once taken
+            while (!(metrics.body().contains(write) && metrics.body().contains(refusing))
+                    && System.nanoTime() - deadlineNanos < 0L) {
                 LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(5L));
                 metrics = http.get(server.port(), "/metrics");
             }
@@ -93,7 +96,7 @@ class ReadyMetricsTest {
                     "cdb_http_requests_total{path=\"/exec\",status=\"200\"} 1\n",
                     "cdb_http_requests_total{path=\"/exec\",status=\"400\"} 1\n",
                     "cdb_tables 1\n", "cdb_tables_suspended 0\n", "cdb_storage_limit_bytes 1\n",
-                    "cdb_storage_accepts_rows 0\n", "cdb_storage_refusals_total{reason=\"limit\"} 1\n");
+                    refusing, "cdb_storage_refusals_total{reason=\"limit\"} 1\n");
             assertThat(http.get(server.port(), "/ready").body()).isEqualTo("{\"status\":\"degraded\"}");
         }
     }
