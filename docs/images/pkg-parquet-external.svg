@@ -27,10 +27,10 @@
 <text x="576" y="160" font-size="14" fill="#E7C55A">the sizes</text>
 <text x="576" y="186" font-size="13" fill="#E8E8E8">does it fit?</text>
 <text x="576" y="210" font-size="13" fill="#9AA0A6">the chosen columns' bytes, half</text>
-<text x="576" y="228" font-size="13" fill="#9AA0A6">the heap</text>
+<text x="576" y="228" font-size="13" fill="#9AA0A6">the heap for all groups at once</text>
 <polyline points="680,248 680,270" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
 <rect x="560" y="274" width="240" height="38" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
-<text x="576" y="298" font-size="13" fill="#E07A6E">no: CdbException</text>
+<text x="576" y="298" font-size="13" fill="#E07A6E">no: CdbException; if ahead, later</text>
 <polyline points="800,180 816,180" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
 <rect x="820" y="134" width="240" height="114" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
 <text x="836" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">startGroup</text>
@@ -38,7 +38,7 @@
 <text x="836" y="210" font-size="13" fill="#9AA0A6">counted in its QueryMemory</text>
 <polyline points="940,248 940,270" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
 <rect x="820" y="274" width="240" height="38" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>
-<text x="836" y="298" font-size="13" fill="#E07A6E">no: over its memory, refused</text>
+<text x="836" y="298" font-size="13" fill="#E07A6E">no: refused; if ahead, later</text>
 <text x="40" y="350" font-size="13" fill="#9AA0A6" letter-spacing="2">read(page)</text>
 <rect x="40" y="366" width="300" height="124" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
 <text x="56" y="392" font-size="14" fill="#6FAEE8">the row group, packed</text>
@@ -53,8 +53,8 @@
 <rect x="760" y="366" width="300" height="124" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
 <text x="776" y="392" font-size="14" fill="#7FC28A" font-family="Menlo, Consolas, monospace">Page</text>
 <text x="776" y="416" font-size="13" fill="#9AA0A6">cdb's columns of values, filled by</text>
-<text x="776" y="436" font-size="13" fill="#9AA0A6">FileColumn and ListValues; texts and</text>
-<text x="776" y="456" font-size="13" fill="#9AA0A6">lists are sized before they are read</text>
+<text x="776" y="436" font-size="13" fill="#9AA0A6">FixedValues, TextValues, ListValues;</text>
+<text x="776" y="456" font-size="13" fill="#9AA0A6">texts and lists are sized first</text>
 <polyline points="340,428 396,428" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
 <polyline points="700,428 756,428" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
 <rect x="40" y="520" width="1020" height="84" rx="8" fill="#2B1C1A" stroke="#E07A6E" stroke-width="1.2"/>

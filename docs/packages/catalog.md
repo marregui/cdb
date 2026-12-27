@@ -15,7 +15,7 @@ and `Executor` in `internal.exec` opens it. The rows come from the `Store` and f
 |---|---|
 | knows every table function but `read_csv` and `read_parquet` by name, its columns and its number of arguments | the texts `SHOW TABLES` and so on, which become these functions: `Parser` and the planner |
 | turns the state of the store into rows | gathering that state: `Store.reader`, `walStatus`, `storageUsage`, `partitionListing` |
-| reads the files of a query one after the other | which files a pattern means, and their columns when planning: `FileSources` in `internal.planner` |
+| reads the files of a query in order, the row groups of Parquet files ahead on the query's pool | which files a pattern means, and their columns when planning: `FileSources` in `internal.planner` |
 | splits a CSV file into records and fields, and reads each value as its column's type | the bytes of a Parquet file: the reader behind `ParquetFormats` |
 | notices a file that changes while it is read | the check itself: `ExternalFile` in `internal.store.files` |
 

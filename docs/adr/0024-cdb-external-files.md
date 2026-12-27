@@ -32,7 +32,7 @@ server's disk.
 
 - A file is not part of a snapshot. cdb compares its size, time and identity while it reads, and a change ends the
   statement.
-- A file scan runs on one thread, so a query over a large file is slower than over the same rows in a table.
+- A scan of CSV files runs on one thread, so a query over a large one is slower than over the same rows in a table.
 - Text skips row groups only for a comparison with an ASCII constant, as Parquet orders text by bytes and cdb by
   UTF-16 units.
 - aircompressor uses `sun.misc.Unsafe`. JDK 25 prints a warning the first time a Snappy or Zstandard file is read, and a
