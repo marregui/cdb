@@ -63,7 +63,10 @@ expect(answers.get('Turbines running').first >= 22, 'more than two turbines stan
 const gain = answers.get('Gain from firmware 2.0').first;
 expect(gain > 6 && gain < 8, 'firmware 2.0 gains ' + gain + ' %, the farm is made with 7 %');
 const column = (title, name) => answers.get(title).columns.find(column => column.name === name).values;
-expect(column('Which gearbox fails next?', 'limit in').every(minutes => minutes > -5 && minutes < 120), 'a gearbox reaches its limit at a wrong time');
+// a gearbox at its limit of 95 degrees is there already: how long ago, the panel can only guess
+const limits = column('Which gearbox fails next?', 'limit in');
+const warm = column('Which gearbox fails next?', 'gearbox');
+expect(limits.every((minutes, i) => warm[i] >= 95 || minutes > 0 && minutes < 120), 'a gearbox reaches its limit at a wrong time: ' + limits);
 const likeness = column('How far ahead does T01 see?', 'likeness');
 const ahead = column('How far ahead does T01 see?', 'later')[likeness.indexOf(Math.max(...likeness))];
 expect(ahead === 34 || ahead === 35, 'the weather takes ' + ahead + ' minutes, the farm is made with 34.5');
