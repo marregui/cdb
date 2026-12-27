@@ -571,6 +571,7 @@ public final class Store implements AutoCloseable {
     }
 
     /** The committed attached partitions in time order. The newest attached partition is active. */
+    @TestOnly
     public List<PartitionInfo> partitions(final String table) {
         checkOpen();
         return partitionListing(state(table), false).partitions();
@@ -1014,6 +1015,11 @@ public final class Store implements AutoCloseable {
      * still replace its table's {@code _txn}, an apply still holding a table's apply lock past it may still write its
      * files, and a log force or a retired folder deletion may still be in flight. The close then fails naming what
      * it waited for and keeps the root's lock. A later close waits again, closes what is left and releases the lock.
+     *
+     * <p>It waits in five stages, each for at most 10 s of its own: the applier with the checkpointer, the storage
+     * walk, the log force, the tables, the folder deletions. A later stage can only finish the work with time of its
+     * own. The waits add up to 50 s at most, 30 s without a storage limit and a log force interval, whose stages are
+     * then not there.
      */
     @Override
     public void close() {

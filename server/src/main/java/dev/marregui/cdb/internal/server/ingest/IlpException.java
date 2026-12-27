@@ -1,5 +1,7 @@
 package dev.marregui.cdb.internal.server.ingest;
 
+import org.jetbrains.annotations.TestOnly;
+
 /**
  * A {@code /write} body refused: a malformed line, a value out of range, or a row the store did not take. Carries the
  * line, counted from 1, and the offset in it, counted from 0, of the offending character (-1 when it has none).
@@ -27,6 +29,7 @@ public final class IlpException extends RuntimeException {
         return line;
     }
 
+    @TestOnly
     int offset() {
         return offset;
     }

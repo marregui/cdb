@@ -3,21 +3,14 @@ package dev.marregui.cdb.internal.store;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.Comparator;
 import java.util.HashSet;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.concurrent.TimeUnit;
-import java.util.stream.Stream;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -33,6 +26,9 @@ import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 import dev.marregui.cdb.internal.store.wal.Wal;
 
+import static dev.marregui.cdb.internal.store.PowerCuts.delete;
+import static dev.marregui.cdb.internal.store.PowerCuts.fingerprint;
+import static dev.marregui.cdb.internal.store.PowerCuts.mix;
 import static dev.marregui.cdb.internal.store.StoreRows.micros;
 import static dev.marregui.cdb.internal.store.StoreRows.timestamps;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -219,15 +215,6 @@ class StoreTimedPowerCutTest {
         return mix(SEED * 1_000_003L + k * 3L + i);
     }
 
-    /// SplitMix64's finaliser: neighbouring inputs give unrelated seeds, so each cut's mix of unforced writes differs
-    /// (`java.util.Random`'s first draws barely move between seeds that differ by a few).
-    private static long mix(final long x) {
-        long z = x + 0x9E3779B97F4A7C15L;
-        z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
-        z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
-        return z ^ (z >>> 31);
-    }
-
     // checks the image of cut point k unless verified holds an equal one checked against the same bounds: the check
     // costs tens of milliseconds, most of it forces, and many cut points leave the image as the last one left it.
     // False when a log without a salt refused a stale image, which tolerateUnsalted allows
@@ -303,25 +290,6 @@ class StoreTimedPowerCutTest {
             }
         }
         return false;
-    }
-
-    // the image's names, kinds and bytes
-    private static String fingerprint(final SortedMap<String, byte[]> image) {
-        final MessageDigest digest;
-        try {
-            digest = MessageDigest.getInstance("SHA-256");
-        } catch (final NoSuchAlgorithmException e) {
-            throw new IllegalStateException("cannot hash an image [algorithm=SHA-256]", e);
-        }
-        for (final Map.Entry<String, byte[]> entry : image.entrySet()) {
-            final byte[] bytes = entry.getValue();
-            digest.update((entry.getKey() + (bytes == null ? "/" : ":" + bytes.length) + '\n')
-                    .getBytes(StandardCharsets.UTF_8));
-            if (bytes != null) {
-                digest.update(bytes);
-            }
-        }
-        return HexFormat.of().formatHex(digest.digest());
     }
 
     private static String message(final String what, final TimedRun answers, final String kind, final int k,
@@ -468,15 +436,5 @@ class StoreTimedPowerCutTest {
         e.putText(1, random.nextInt(8) == 0 ? null : "e" + random.nextInt(1_000));
         e.putText(2, KEYS[random.nextInt(KEYS.length)]);
         e.endRow();
-    }
-
-    private static void delete(final Path path) throws IOException {
-        final List<Path> paths;
-        try (final Stream<Path> walk = Files.walk(path)) {
-            paths = walk.sorted(Comparator.reverseOrder()).toList();
-        }
-        for (final Path each : paths) {
-            Files.delete(each);
-        }
     }
 }

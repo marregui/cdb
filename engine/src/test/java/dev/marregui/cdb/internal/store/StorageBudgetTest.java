@@ -297,7 +297,7 @@ class StorageBudgetTest {
                 try {
                     insert(store, "m", DAY1 + Retention.DAY_MICROS + batch * 1_000_000L, 1_000);
                     answered += 1_000;
-                } catch (final CdbException e) {
+                } catch (final CdbException _) {
                     refusedAt = store.queuedDiskBytes();
                 }
             }
@@ -795,7 +795,7 @@ class StorageBudgetTest {
             seed(store, "m", 1, 10);
             store.applierPaused = true;
             final AtomicLong duringLogWrite = new AtomicLong(-1L);
-            StoreFiles.recorder = new Recording() {
+            StoreFiles.recorder = new SilentRecorder() {
                 @Override
                 public void wrote(final Path file, final long position, final ByteBuffer bytes) {
                     if (file.getFileName().toString().equals("_wal")) {
@@ -943,7 +943,7 @@ class StorageBudgetTest {
         try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
             store.directRows = 20;
             final AtomicLong measures = new AtomicLong();
-            StoreFiles.recorder = new Recording() {
+            StoreFiles.recorder = new SilentRecorder() {
                 @Override
                 public void wrote(final Path file, final long position, final ByteBuffer bytes) {
                     if (file.startsWith(root.resolve("m")) && measures.getAndIncrement() == 0L) {
@@ -1083,7 +1083,7 @@ class StorageBudgetTest {
                     w.endRow();
                 }
                 final AtomicBoolean failed = new AtomicBoolean();
-                StoreFiles.recorder = new Recording() {
+                StoreFiles.recorder = new SilentRecorder() {
                     @Override
                     public void wrote(final Path file, final long position, final ByteBuffer bytes) {
                         if (file.startsWith(root.resolve("u")) && failed.compareAndSet(false, true)) {
@@ -1553,41 +1553,9 @@ class StorageBudgetTest {
         return Long.parseLong(folder.substring(folder.indexOf('.') + 1));
     }
 
-    /// A recorder that sees nothing; a test overrides the operation it watches or fails.
-    private static class Recording implements StoreFiles.Recorder {
-
-        @Override
-        public void created(final Path path) {
-        }
-
-        @Override
-        public void wrote(final Path file, final long position, final ByteBuffer bytes) {
-        }
-
-        @Override
-        public void truncated(final Path file, final long size) {
-        }
-
-        @Override
-        public void forcing(final Path file) {
-        }
-
-        @Override
-        public void folderForcing(final Path folder) {
-        }
-
-        @Override
-        public void moved(final Path from, final Path to) {
-        }
-
-        @Override
-        public void deleted(final Path path) {
-        }
-    }
-
     /// A recorder that fails every write under one table's folder to a file whose name ends with a suffix, as a full
     /// disk fails it: an `Error`, as the applier suspends a table after one.
-    private static final class FailingWrites extends Recording {
+    private static final class FailingWrites extends SilentRecorder {
 
         private final Path folder;
         private final String suffix;

@@ -132,7 +132,7 @@ public final class StoreFiles {
         }
     }
 
-    /** The whole of {@code file} as UTF-8 text, read from a mapping byte by byte. */
+    /** The whole of {@code file} as UTF-8 text, read from a mapping. */
     public static String readText(final Path file) throws IOException {
         try (final Arena arena = Arena.ofConfined()) {
             final MemorySegment segment = map(file, arena);
@@ -141,9 +141,7 @@ public final class StoreFiles {
                 throw new IOException("refuse text file over 2 GB [file=" + file + ", bytes=" + size + ']');
             }
             final byte[] bytes = new byte[(int) size];
-            for (int i = 0; i < bytes.length; i++) {
-                bytes[i] = segment.get(ValueLayout.JAVA_BYTE, i);
-            }
+            MemorySegment.copy(segment, ValueLayout.JAVA_BYTE, 0L, bytes, 0, bytes.length);
             return new String(bytes, StandardCharsets.UTF_8);
         }
     }

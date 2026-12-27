@@ -12,6 +12,8 @@ class ValueListGrowthTest {
 
     private static final int HALF = 1 << 30;
 
+    /// A group's first list holds 8 values and a full one doubles; from 2^30 values it still grows, to a length an
+    /// int holds.
     @Test
     void growsByDoublingToTheLargestLength() {
         assertThat(Values.room((long[]) null, 1L)).hasSize(8);
@@ -19,6 +21,7 @@ class ValueListGrowthTest {
         assertThat(Values.grownCapacity(HALF, HALF + 1L)).isBetween(HALF + 1, Integer.MAX_VALUE);
     }
 
+    /// A merge to 2^31 values is refused for either kind of list, and for a group that has no list yet.
     @Test
     void refusesMoreValuesThanAnArrayHolds() {
         final long merged = 2L * HALF;

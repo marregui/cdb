@@ -593,7 +593,7 @@ public final class CommitQueue implements AutoCloseable {
         /** Waits until {@code batch} is done, committing it and what else is queued when no committer runs. */
         void await(final Batch batch) {
             boolean interrupted = false;
-            final long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAIT_MILLIS);
+            final long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAIT_MILLIS);
             lock.lock();
             try {
                 while (!batch.done) {
@@ -601,14 +601,14 @@ public final class CommitQueue implements AutoCloseable {
                         commitGroup();
                         continue;
                     }
-                    final long remaining = batch.taken ? TAKEN_POLL_NANOS : deadline - System.nanoTime();
-                    if (remaining <= 0L) {
+                    final long remainingNanos = batch.taken ? TAKEN_POLL_NANOS : deadlineNanos - System.nanoTime();
+                    if (remainingNanos <= 0L) {
                         refuse(batch, "refuse write after waiting for its commit [table=" + batch.rowTables[0]
                                 + ", waitMillis=" + WAIT_MILLIS + ']');
                         continue;
                     }
                     try {
-                        changed.awaitNanos(remaining);
+                        changed.awaitNanos(remainingNanos);
                     } catch (final InterruptedException _) {
                         interrupted = true;
                         if (!batch.taken) {
@@ -637,7 +637,7 @@ public final class CommitQueue implements AutoCloseable {
             }
             committing = true;
             lock.unlock();
-            final long start = System.nanoTime();
+            final long startNanos = System.nanoTime();
             try {
                 commit(group);
             } finally {
@@ -649,7 +649,7 @@ public final class CommitQueue implements AutoCloseable {
                 changed.signalAll();
             }
             final int groupRows = rows;
-            final long tookMicros = (System.nanoTime() - start) / 1_000L;
+            final long tookMicros = (System.nanoTime() - startNanos) / 1_000L;
             LOG.log(Level.DEBUG, () -> "committed rows [table=" + key + ", batches=" + group.size() + ", rows="
                     + groupRows + ", tookMicros=" + tookMicros + ']');
         }

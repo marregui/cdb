@@ -504,7 +504,7 @@ final class Binder {
     private static double parseDouble(final String text, final int pos) {
         try {
             return Double.parseDouble(text);
-        } catch (final NumberFormatException e) {
+        } catch (final NumberFormatException _) {
             throw unreadable(text, CdbType.DOUBLE, pos);
         }
     }

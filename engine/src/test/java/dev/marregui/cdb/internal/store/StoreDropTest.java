@@ -12,8 +12,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.locks.LockSupport;
-import java.util.function.BooleanSupplier;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -32,6 +30,7 @@ import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 import dev.marregui.cdb.internal.store.wal.Wal;
 
+import static dev.marregui.cdb.internal.store.Eventually.assertEventually;
 import static dev.marregui.cdb.internal.store.StoreRows.micros;
 import static dev.marregui.cdb.internal.store.StoreRows.timestamps;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -64,8 +63,6 @@ class StoreDropTest {
     // a lag-0 read the applier will not serve gives up after this: long enough for its turn to have run, as
     // StoreApplyTest's
     private static final long SHORT_WAIT_NANOS = TimeUnit.MILLISECONDS.toNanos(200L);
-    // how long a condition the applier brings about may take on a loaded machine, as StoreApplyTest's
-    private static final long EVENTUALLY_NANOS = TimeUnit.SECONDS.toNanos(30L);
 
     /// A drop of a table that is not there answers false and changes nothing.
     @Test
@@ -475,7 +472,7 @@ class StoreDropTest {
     private static void awaitDeletionResume(final CountDownLatch resume) {
         try {
             resume.await(HELD_WAIT_MILLIS, TimeUnit.MILLISECONDS);
-        } catch (final InterruptedException e) {
+        } catch (final InterruptedException _) {
             Thread.currentThread().interrupt();
         }
     }
@@ -1096,26 +1093,12 @@ class StoreDropTest {
             });
             assertEventually(() -> waiter.getState() == Thread.State.TIMED_WAITING, "second waits for the writer");
         }
-        final Duration join = Duration.ofNanos(EVENTUALLY_NANOS);
+        final Duration join = Duration.ofNanos(Eventually.EVENTUALLY_NANOS);
         assertThat(drop.join(join)).as("drop ended").isTrue();
         assertThat(waiter.join(join)).as("second ended").isTrue();
         assertThat(dropFailure.get()).isNull();
         assertThat(dropped.get()).isTrue();
         return secondFailure.get();
-    }
-
-    // polls `condition` with a doubling back-off until it holds or EVENTUALLY_NANOS pass
-    private static void assertEventually(final BooleanSupplier condition, final String what) {
-        final long start = System.nanoTime();
-        long backoffNanos = TimeUnit.MICROSECONDS.toNanos(100L);
-        while (!condition.getAsBoolean()) {
-            if (System.nanoTime() - start - EVENTUALLY_NANOS > 0L) {
-                fail("condition not reached [what=" + what + ", waitMillis="
-                        + TimeUnit.NANOSECONDS.toMillis(EVENTUALLY_NANOS) + ']');
-            }
-            LockSupport.parkNanos(backoffNanos);
-            backoffNanos = Math.min(2L * backoffNanos, TimeUnit.MILLISECONDS.toNanos(50L));
-        }
     }
 
     // whether the applier suspended the store's one table

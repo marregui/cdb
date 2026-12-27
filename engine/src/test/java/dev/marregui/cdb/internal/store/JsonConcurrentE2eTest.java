@@ -7,7 +7,6 @@ import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -205,27 +204,16 @@ class JsonConcurrentE2eTest {
     }
 
     /// Stops after the new definition is renamed and before the transaction that publishes it.
-    private record DefinitionPause(Path definition, CountDownLatch checkpoint, CountDownLatch release)
-            implements StoreFiles.Recorder {
+    private static final class DefinitionPause extends SilentRecorder {
 
-        @Override
-        public void created(final Path path) {
-        }
+        private final CountDownLatch checkpoint;
+        private final Path definition;
+        private final CountDownLatch release;
 
-        @Override
-        public void wrote(final Path path, final long position, final ByteBuffer bytes) {
-        }
-
-        @Override
-        public void truncated(final Path path, final long size) {
-        }
-
-        @Override
-        public void forcing(final Path path) {
-        }
-
-        @Override
-        public void folderForcing(final Path path) {
+        private DefinitionPause(final Path definition, final CountDownLatch checkpoint, final CountDownLatch release) {
+            this.definition = definition;
+            this.checkpoint = checkpoint;
+            this.release = release;
         }
 
         @Override
@@ -242,10 +230,6 @@ class JsonConcurrentE2eTest {
                     throw new AssertionError(e);
                 }
             }
-        }
-
-        @Override
-        public void deleted(final Path path) {
         }
     }
 }

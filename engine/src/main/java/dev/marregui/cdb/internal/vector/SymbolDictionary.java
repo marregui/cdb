@@ -24,6 +24,19 @@ public interface SymbolDictionary {
         return Hashing.text(valueOf(key));
     }
 
+    /**
+     * A number that orders keys with the NULL key -1 first, then the keys from 0 up, then every other int: with the
+     * largest rank of many keys, one compare with {@link #lastRank} tells whether all are sound.
+     */
+    static int rank(final int key) {
+        return key + 1 + Integer.MIN_VALUE;
+    }
+
+    /** The largest {@link #rank} of NULL's key and the first {@code size} keys given. */
+    static int lastRank(final int size) {
+        return size + Integer.MIN_VALUE;
+    }
+
     /** The key of {@code value} without adding it: -1 when the dictionary does not hold it, or for null. */
     int keyOf(String value);
 }

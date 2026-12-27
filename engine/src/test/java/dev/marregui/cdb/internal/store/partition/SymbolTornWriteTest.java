@@ -1,7 +1,6 @@
 package dev.marregui.cdb.internal.store.partition;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -11,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.internal.store.SilentRecorder;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -91,7 +91,7 @@ class SymbolTornWriteTest {
     }
 
     /// Fails the second force of one file, as a device that refuses it would; every other operation passes.
-    private static final class FailingForce implements StoreFiles.Recorder {
+    private static final class FailingForce extends SilentRecorder {
 
         private final Path file;
         private final AtomicInteger forces;
@@ -102,34 +102,10 @@ class SymbolTornWriteTest {
         }
 
         @Override
-        public void created(final Path path) {
-        }
-
-        @Override
-        public void wrote(final Path path, final long position, final ByteBuffer bytes) {
-        }
-
-        @Override
-        public void truncated(final Path path, final long size) {
-        }
-
-        @Override
         public void forcing(final Path path) throws IOException {
             if (path.equals(file) && forces.getAndIncrement() == 1) {
                 throw new IOException("refuse force of the symbol file [file=" + path + ']');
             }
-        }
-
-        @Override
-        public void folderForcing(final Path folder) {
-        }
-
-        @Override
-        public void moved(final Path from, final Path to) {
-        }
-
-        @Override
-        public void deleted(final Path path) {
         }
     }
 }

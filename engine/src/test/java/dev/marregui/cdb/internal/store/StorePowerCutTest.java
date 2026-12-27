@@ -1,15 +1,10 @@
 package dev.marregui.cdb.internal.store;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -17,7 +12,6 @@ import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.function.IntFunction;
-import java.util.stream.Stream;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -33,6 +27,11 @@ import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 
+import static dev.marregui.cdb.internal.store.PowerCuts.answered;
+import static dev.marregui.cdb.internal.store.PowerCuts.delete;
+import static dev.marregui.cdb.internal.store.PowerCuts.difference;
+import static dev.marregui.cdb.internal.store.PowerCuts.fingerprint;
+import static dev.marregui.cdb.internal.store.PowerCuts.mix;
 import static dev.marregui.cdb.internal.store.StoreRows.micros;
 import static dev.marregui.cdb.internal.store.StoreRows.rows;
 import static dev.marregui.cdb.internal.store.StoreRows.timestamps;
@@ -178,15 +177,6 @@ class StorePowerCutTest {
         assertThat(recoveryOperations).as("recoveries that wrote anything").isPositive();
     }
 
-    /// SplitMix64's finaliser: neighbouring inputs give unrelated seeds, so each cut's mix of unforced writes differs
-    /// (`java.util.Random`'s first draws barely move between seeds that differ by a few).
-    private static long mix(final long x) {
-        long z = x + 0x9E3779B97F4A7C15L;
-        z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
-        z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
-        return z ^ (z >>> 31);
-    }
-
     private static void strictCuts(final String kind, final IntFunction<DiskModel> cutAt)
             throws IOException {
         final int n = model.operations();
@@ -200,7 +190,7 @@ class StorePowerCutTest {
     // costs tens of milliseconds, most of it forces, and many cut points leave the image as the last one left it
     private static void verify(final Set<String> verified, final String kind, final int k,
             final SortedMap<String, byte[]> image, final long seed) throws IOException {
-        if (!verified.add(answered(k) + ":" + fingerprint(image))) {
+        if (!verified.add(answered(ANSWERED_AT, k) + ":" + fingerprint(image))) {
             return;
         }
         final Path target = dir.resolve(kind + "-" + k + "-" + verified.size());
@@ -251,82 +241,13 @@ class StorePowerCutTest {
 
     // answer j, the last one given by operation k, and answer j + 1, the one in flight
     private static List<Map<String, List<String>>> allowed(final int k) {
-        final int j = answered(k);
+        final int j = answered(ANSWERED_AT, k);
         return j + 1 < ANSWERED.size() ? List.of(ANSWERED.get(j), ANSWERED.get(j + 1)) : List.of(ANSWERED.get(j));
-    }
-
-    // the last answer given by operation k
-    private static int answered(final int k) {
-        int j = 0;
-        while (j + 1 < ANSWERED_AT.size() && ANSWERED_AT.get(j + 1) <= k) {
-            j++;
-        }
-        return j;
-    }
-
-    // the image's names, kinds and bytes
-    private static String fingerprint(final SortedMap<String, byte[]> image) {
-        final MessageDigest digest;
-        try {
-            digest = MessageDigest.getInstance("SHA-256");
-        } catch (final NoSuchAlgorithmException e) {
-            throw new IllegalStateException("cannot hash an image [algorithm=SHA-256]", e);
-        }
-        for (final Map.Entry<String, byte[]> entry : image.entrySet()) {
-            final byte[] bytes = entry.getValue();
-            digest.update((entry.getKey() + (bytes == null ? "/" : ":" + bytes.length) + '\n')
-                    .getBytes(StandardCharsets.UTF_8));
-            if (bytes != null) {
-                digest.update(bytes);
-            }
-        }
-        return HexFormat.of().formatHex(digest.digest());
     }
 
     private static String message(final String what, final String kind, final int k, final long seed) {
         return what + " [kind=" + kind + ", k=" + k + ", op=" + model.describe(k - 1) + ", seed=" + SEED
                 + ", imageSeed=" + seed + ']';
-    }
-
-    // the first difference from each allowed state, for a failure message
-    private static String difference(final Map<String, List<String>> actual,
-            final List<Map<String, List<String>>> allowed) {
-        final List<String> differences = new ArrayList<>();
-        for (final Map<String, List<String>> expected : allowed) {
-            differences.add(firstDifference(actual, expected));
-        }
-        return String.join("; or ", differences);
-    }
-
-    private static String firstDifference(final Map<String, List<String>> actual,
-            final Map<String, List<String>> expected) {
-        for (final Map.Entry<String, List<String>> table : expected.entrySet()) {
-            final List<String> found = actual.get(table.getKey());
-            if (found == null) {
-                return "table " + table.getKey() + " missing";
-            }
-            final List<String> wanted = table.getValue();
-            if (!found.getFirst().equals(wanted.getFirst())) {
-                return "table " + table.getKey() + " reads [" + found.getFirst() + "], expected [" + wanted.getFirst()
-                        + ']';
-            }
-            if (found.size() != wanted.size()) {
-                return "table " + table.getKey() + " has " + (found.size() - 1) + " rows, expected "
-                        + (wanted.size() - 1);
-            }
-            for (int i = 1; i < wanted.size(); i++) {
-                if (!found.get(i).equals(wanted.get(i))) {
-                    return "table " + table.getKey() + " row " + i + " reads [" + found.get(i) + "], expected ["
-                            + wanted.get(i) + ']';
-                }
-            }
-        }
-        for (final String table : actual.keySet()) {
-            if (!expected.containsKey(table)) {
-                return "table " + table + " not expected";
-            }
-        }
-        return "no difference";
     }
 
     // each table: its definition, then its rows sorted
@@ -513,15 +434,5 @@ class StorePowerCutTest {
         ArraySamples.put(e, 4, ArraySamples.next(random, CdbType.LONG_ARRAY));
         ArraySamples.put(e, 5, ArraySamples.next(random, CdbType.BINARY));
         e.endRow();
-    }
-
-    private static void delete(final Path path) throws IOException {
-        final List<Path> paths;
-        try (final Stream<Path> walk = Files.walk(path)) {
-            paths = walk.sorted(Comparator.reverseOrder()).toList();
-        }
-        for (final Path each : paths) {
-            Files.delete(each);
-        }
     }
 }

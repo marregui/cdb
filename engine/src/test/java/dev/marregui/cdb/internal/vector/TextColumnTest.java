@@ -1,6 +1,8 @@
 package dev.marregui.cdb.internal.vector;
 
 import java.lang.foreign.MemorySegment;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -11,7 +13,10 @@ import java.util.Objects;
 import java.util.Random;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
+import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.exec.ReferenceCursors;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -129,6 +134,23 @@ class TextColumnTest {
         assertThat(column.symbolDictionary()).isSameAs(first);
         assertThat(column.textAt(1)).isEqualTo("y");
         assertThat(column.textEquals(0, column, 2)).isTrue();
+    }
+
+    /// A bulk read of keys takes -1 as NULL and each key below the size it is told; it answers false for the next one
+    /// and for one below -1. So in a SYMBOL column, which keeps the keys, and in a VARCHAR one, which copies the texts.
+    @ParameterizedTest
+    @EnumSource(names = {"SYMBOL", "VARCHAR"})
+    void aBulkReadRefusesAKeyNeverGiven(final CdbType type) {
+        final SymbolDictionary dictionary = new NumberedDictionary("v", 5);
+        final Vector read = Vector.of(type, 3);
+
+        assertThat(read.readSymbols(0, littleEndian(2, -1, 0), 0L, 3, dictionary, 3)).isTrue();
+        assertThat(new String[] {read.textAt(0), read.textAt(1), read.textAt(2)})
+                .containsExactly(dictionary.valueOf(2), null, dictionary.valueOf(0));
+        for (final int key : new int[] {3, 4, -2, Integer.MIN_VALUE, Integer.MAX_VALUE}) {
+            assertThat(Vector.of(type, 3).readSymbols(0, littleEndian(0, key, 1), 0L, 3, dictionary, 3))
+                    .as("key %d", key).isFalse();
+        }
     }
 
     /// A VARCHAR column holds a key it is given as the value's bytes.
@@ -575,6 +597,14 @@ class TextColumnTest {
             out.appendCodePoint(codePoint(random));
         }
         return out.toString();
+    }
+
+    private static MemorySegment littleEndian(final int... keys) {
+        final ByteBuffer bytes = ByteBuffer.allocate(keys.length * Integer.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+        for (final int key : keys) {
+            bytes.putInt(key);
+        }
+        return MemorySegment.ofArray(bytes.array());
     }
 
     /// A dictionary that gives dense keys from 0 and counts how often a value is resolved.

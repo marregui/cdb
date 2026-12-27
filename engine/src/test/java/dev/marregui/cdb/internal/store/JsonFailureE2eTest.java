@@ -9,7 +9,6 @@ import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
@@ -296,26 +295,12 @@ class JsonFailureE2eTest {
     }
 
     /// Blocks on the real rename. The parent waits for this marker before it kills the child.
-    private record CrashPause(Path file) implements StoreFiles.Recorder {
+    private static final class CrashPause extends SilentRecorder {
 
-        @Override
-        public void created(final Path path) {
-        }
+        private final Path file;
 
-        @Override
-        public void wrote(final Path path, final long position, final ByteBuffer bytes) {
-        }
-
-        @Override
-        public void truncated(final Path path, final long size) {
-        }
-
-        @Override
-        public void forcing(final Path path) {
-        }
-
-        @Override
-        public void folderForcing(final Path path) {
+        private CrashPause(final Path file) {
+            this.file = file;
         }
 
         @Override
@@ -330,10 +315,6 @@ class JsonFailureE2eTest {
                 throw new AssertionError("child survived its checkpoint stop point [file=" + file + ", waitSeconds="
                         + ORPHAN_SECONDS + ']');
             }
-        }
-
-        @Override
-        public void deleted(final Path path) {
         }
     }
 }

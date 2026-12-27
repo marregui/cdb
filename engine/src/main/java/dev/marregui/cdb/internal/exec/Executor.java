@@ -465,6 +465,7 @@ public final class Executor {
      * subqueries of an {@code UPDATE} or {@code DELETE} run first, each once, on snapshots they take before the
      * statement takes the table's writer: a commit between the two is not in the subquery's set.
      */
+    @TestOnly
     public static long execute(final Plan.Change plan, final Store store, final long nowMicros) {
         return execute(plan, store, nowMicros, QueryContext.uncancellable());
     }

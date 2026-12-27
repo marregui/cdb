@@ -31,6 +31,7 @@ import dev.marregui.cdb.internal.store.schema.PartitionAction;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 
+import static dev.marregui.cdb.internal.store.PowerCuts.answered;
 import static dev.marregui.cdb.internal.store.StoreRows.micros;
 import static dev.marregui.cdb.internal.store.StoreRows.rows;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -140,7 +141,7 @@ class ParquetPartitionPowerCutTest {
             final String opened;
             try (Store store = Store.open(target)) {
                 opened = state(store);
-                final int j = answered(k);
+                final int j = answered(ANSWERED_AT, k);
                 final List<String> allowed = j + 1 < ANSWERED.size()
                         ? List.of(ANSWERED.get(j), ANSWERED.get(j + 1)) : List.of(ANSWERED.get(j));
                 assertThat(allowed).as(kind + " image at k=" + k + " op=" + model.describe(Math.max(0, k - 1))
@@ -169,15 +170,6 @@ class ParquetPartitionPowerCutTest {
         } finally {
             delete(target);
         }
-    }
-
-    // the last answer given by operation k
-    private static int answered(final int k) {
-        int j = 0;
-        while (j + 1 < ANSWERED_AT.size() && ANSWERED_AT.get(j + 1) <= k) {
-            j++;
-        }
-        return j;
     }
 
     private static void answer(final Store store) {

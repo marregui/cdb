@@ -87,7 +87,7 @@ class PageBorrowTest {
     /// A `next` after a `borrow` gives a page the caller owns: the filter's following call does not rewrite it.
     @Test
     void aNextAfterABorrowGivesAnOwnedPage() {
-        try (FilterCursor cursor = new FilterCursor(scan(false), where(v -> true))) {
+        try (FilterCursor cursor = new FilterCursor(scan(false), where(_ -> true))) {
             assertThat(cursor.borrow().columns[0].getLong(0)).isZero();
             final Page owned = cursor.next();
             assertThat(owned.size).isEqualTo(Page.CAPACITY);

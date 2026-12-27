@@ -18,7 +18,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
@@ -31,7 +30,6 @@ import javax.net.ssl.SSLSocket;
 import org.jetbrains.annotations.TestOnly;
 
 import dev.marregui.cdb.Cdb;
-import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.internal.server.wire.Limits;
 import dev.marregui.cdb.internal.server.wire.Metrics;
@@ -82,7 +80,7 @@ public final class PgServer implements AutoCloseable {
     private final Semaphore cancelPermits = new Semaphore(MAX_CANCEL_CONNECTIONS);
     private final Cdb cdb;
     private final ExecutorService connections;
-    private final ScheduledThreadPoolExecutor deadlines;
+    private final QueryDeadlines deadlines;
     private final int idleTimeoutMillis;
     // the secret key of each session's BackendKeyData, which a cancel request must repeat
     private final SecureRandom keys = new SecureRandom();
@@ -95,7 +93,6 @@ public final class PgServer implements AutoCloseable {
     private final int port;
     // how long a started connection's client may take nothing of what is sent to it
     private final long responseWriteMillis;
-    private final Set<CdbCancel> queries = ConcurrentHashMap.newKeySet();
     private final AtomicInteger sessions = new AtomicInteger();
     private final ServerSocket socket;
     private final int startupTimeoutMillis;
@@ -103,7 +100,7 @@ public final class PgServer implements AutoCloseable {
     private final SSLContext tls;
     // Consecutive thread allocation failures, counted only by the listener.
     private long failedAdmissions;
-    // Written by close, read by the listener, connection admission and statement deadline registration.
+    // Written by close, read by the listener and connection admission.
     private volatile boolean closed;
 
     private PgServer(
@@ -129,10 +126,7 @@ public final class PgServer implements AutoCloseable {
                 ? Thread.ofPlatform().daemon().name("cdb-pg-session-" + port + '-', 1).factory()
                 : connectionFactory;
         connections = Executors.newThreadPerTaskExecutor(factory);
-        deadlines = new ScheduledThreadPoolExecutor(1,
-                Thread.ofPlatform().daemon().name("cdb-pg-deadline-" + port).factory());
-        deadlines.setRemoveOnCancelPolicy(true);
-        deadlines.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+        deadlines = new QueryDeadlines("cdb-pg-deadline-" + port);
     }
 
     /** Serves {@code cdb} on {@code address} until {@link #close()}, to any client, as the owner. */
@@ -169,6 +163,7 @@ public final class PgServer implements AutoCloseable {
     }
 
     // the timeouts and the bounds are the tests' to shorten
+    @TestOnly
     static PgServer start(
             final Cdb cdb,
             final InetSocketAddress address,
@@ -182,6 +177,7 @@ public final class PgServer implements AutoCloseable {
     }
 
     // the same with the time a client may take nothing of its answers
+    @TestOnly
     static PgServer start(
             final Cdb cdb,
             final InetSocketAddress address,
@@ -255,7 +251,7 @@ public final class PgServer implements AutoCloseable {
             throw e;
         }
         try {
-            server.deadlines.prestartCoreThread();
+            server.deadlines.scheduler().prestartCoreThread();
             policy.metrics().servePg();
             server.acceptor.execute(server::accept);
         } catch (final RuntimeException | Error e) {
@@ -285,8 +281,7 @@ public final class PgServer implements AutoCloseable {
         closeListener(socket);
         acceptor.shutdown();
         connections.shutdown();
-        deadlines.shutdown();
-        queries.forEach(CdbCancel::cancel);
+        deadlines.cancelAll();
         for (final Socket connection : closing) {
             quietly(connection);
         }
@@ -296,7 +291,7 @@ public final class PgServer implements AutoCloseable {
             final boolean accepted = acceptor.awaitTermination(drainNanos, TimeUnit.NANOSECONDS);
             final boolean drained = connections.awaitTermination(
                     Math.max(0L, drainNanos - (System.nanoTime() - startNanos)), TimeUnit.NANOSECONDS);
-            final boolean stopped = deadlines.awaitTermination(
+            final boolean stopped = deadlines.scheduler().awaitTermination(
                     Math.max(0L, drainNanos - (System.nanoTime() - startNanos)), TimeUnit.NANOSECONDS);
             if (!accepted || !drained || !stopped) {
                 LOG.log(Level.WARNING, "pg threads still running at close [port=" + port
@@ -308,7 +303,7 @@ public final class PgServer implements AutoCloseable {
             // a session past the drain is left to end by itself, its query cancelled and its socket closed: an
             // interrupt during a log force would close the log's channel and fail the table's commits
             acceptor.shutdownNow();
-            deadlines.shutdownNow();
+            deadlines.scheduler().shutdownNow();
         }
         LOG.log(Level.INFO, "stopped serving cdb over pg wire [port=" + port + ']');
     }
@@ -430,7 +425,7 @@ public final class PgServer implements AutoCloseable {
             connection.setSoTimeout(timeoutMillis);
             final DataInputStream in = new DataInputStream(new BufferedInputStream(connection.getInputStream()));
             final PgSession session = new PgSession(cdb, in, new PgOutput(connection.getOutputStream()), id,
-                    cancelOnly ? 0 : keys.nextInt(), policy, this::cancel, this::watch,
+                    cancelOnly ? 0 : keys.nextInt(), policy, this::cancel, deadlines::watch,
                     tls == null ? null : () -> secure(connection));
             final long startNanos = System.nanoTime();
             final Runnable started = startupDeadline(connection, id, timeoutMillis);
@@ -486,37 +481,12 @@ public final class PgServer implements AutoCloseable {
         }
     }
 
-    // Register before checking close. A statement either sees close here or its cancel is in the shutdown sweep.
-    private Runnable watch(final CdbCancel cancel, final long deadlineMillis) {
-        queries.add(cancel);
-        if (closed) {
-            cancel.cancel();
-            queries.remove(cancel);
-            return () -> { };
-        }
-        final ScheduledFuture<?> deadline;
-        try {
-            deadline = deadlines.schedule(cancel::cancel, deadlineMillis, TimeUnit.MILLISECONDS);
-        } catch (final RuntimeException | Error e) {
-            cancel.cancel();
-            queries.remove(cancel);
-            if (!(e instanceof RejectedExecutionException)) {
-                throw e;
-            }
-            return () -> { };
-        }
-        return () -> {
-            deadline.cancel(false);
-            queries.remove(cancel);
-        };
-    }
-
     // the startup's deadline, from the connection's start: the socket's timeout bounds each read only, so a client
     // trickling its startup packet and password a byte at a time would hold its place for as many reads as it has
     // bytes. Each connection has at most two scheduled deadlines: its startup's, then a statement's and its writes'.
     private Runnable startupDeadline(final Socket connection, final int id, final int timeoutMillis) {
         try {
-            final ScheduledFuture<?> deadline = deadlines.schedule(() -> {
+            final ScheduledFuture<?> deadline = deadlines.scheduler().schedule(() -> {
                 quietly(connection);
                 LOG.log(Level.DEBUG, () -> "close pg connection past its startup deadline [session=" + id
                         + ", startupTimeoutMillis=" + timeoutMillis + ']');
@@ -537,7 +507,7 @@ public final class PgServer implements AutoCloseable {
         final long limitNanos = TimeUnit.MILLISECONDS.toNanos(responseWriteMillis);
         final long periodNanos = Math.max(1L, limitNanos / 4L);
         try {
-            final ScheduledFuture<?> deadline = deadlines.scheduleWithFixedDelay(() -> {
+            final ScheduledFuture<?> deadline = deadlines.scheduler().scheduleWithFixedDelay(() -> {
                 if (session.stalledNanos() >= limitNanos && !connection.isClosed()) {
                     quietly(connection);
                     LOG.log(Level.DEBUG, () -> "close pg connection that stopped reading [session=" + id

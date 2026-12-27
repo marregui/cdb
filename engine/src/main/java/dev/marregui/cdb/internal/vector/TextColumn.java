@@ -195,38 +195,47 @@ final class TextColumn extends VariableColumn {
     }
 
     /** {@link Vector#readSymbols}. */
-    void readSymbols(
+    boolean readSymbols(
             final int at,
             final MemorySegment src,
             final long offset,
             final int n,
-            final SymbolDictionary symbols
+            final SymbolDictionary symbols,
+            final int size
     ) {
         if (n <= 0) {
-            return;
+            return true;
         }
+        final int lastRank = SymbolDictionary.lastRank(size);
         if (keys == null || dictionary != null && dictionary != symbols) {
             for (int k = 0; k < n; k++) {
                 final int key = src.get(INT_LE, offset + (long) k * Integer.BYTES);
+                if (SymbolDictionary.rank(key) > lastRank) {
+                    return false;
+                }
                 if (key < 0) {
                     setNull(at + k);
                 } else {
                     setSymbol(at + k, symbols, key);
                 }
             }
-            return;
+            return true;
         }
         ensure(at + n - 1);
         dictionary = symbols;
         MemorySegment.copy(src, INT_LE, offset, keys, at, n);
+        int most = Integer.MIN_VALUE;
         for (int i = at, end = at + n; i < end; i++) {
-            final boolean isNull = keys[i] < 0;
+            final int key = keys[i];
+            most = Math.max(most, SymbolDictionary.rank(key));
+            final boolean isNull = key < 0;
             if (isNull) {
                 keys[i] = Vector.NO_KEY;
             }
             starts[i] = 0;
             lengths[i] = isNull ? NULL_LENGTH : 0;
         }
+        return most <= lastRank;
     }
 
     /** The dictionary of {@link #symbolKey}'s keys, null until the first keyed {@link #setSymbol}. */

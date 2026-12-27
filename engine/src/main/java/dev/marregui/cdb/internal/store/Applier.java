@@ -109,7 +109,7 @@ final class Applier {
         try {
             join(thread, deadlineNanos);
             join(checkpointer.thread(), deadlineNanos);
-        } catch (final InterruptedException e) {
+        } catch (final InterruptedException _) {
             Thread.currentThread().interrupt();
         }
     }

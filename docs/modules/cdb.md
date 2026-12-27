@@ -368,10 +368,11 @@ A writer takes locks in one fixed order, so two writers cannot deadlock:
 | `cdb-pg-deadline-<port>` | platform | One scheduler for PostgreSQL startup and statement deadlines, and for closing a client that takes nothing of what is sent to it or does not finish a large message. |
 | `cdb-serve-shutdown` | platform | The shutdown hook of `CdbServe`: holds the exit until the store has closed. |
 
-In cdb's own code, only `CdbServe`, `CdbServer`, `PgServer`, `Applier`, `Checkpointer`, `QueryPool`, `LogForcer` and
-`StorageBudget` create threads. A test checks cdb's own bytecode ([ADR 0004](../adr/0004-cdb-threads.md)). Every 10 s
-the applier releases the mapped files of each version no read used for 60 s, so a version's files are released 60 to 70
-s after its last read ([ADR 0007](../adr/0007-cdb-heap-reduction.md)).
+In cdb's own code, only `CdbServe`, `CdbServer`, `PgServer`, `QueryDeadlines`, `Applier`, `Checkpointer`, `QueryPool`,
+`LogForcer` and `StorageBudget` create threads. A test checks cdb's own bytecode
+([ADR 0004](../adr/0004-cdb-threads.md)). Every 10 s the applier releases the mapped files of each version no read used
+for 60 s, so a version's files are released 60 to 70 s after its last read
+([ADR 0007](../adr/0007-cdb-heap-reduction.md)).
 
 ## 6. The server
 
@@ -463,7 +464,7 @@ test prints: `CDB_ASOF_SEED0=7` is `-Dcdb.asof.seed0=7`. One rule in `build.grad
 | `CorpusParseTest` | A corpus of query shapes parses; skipped unless `CDB_CORPUS` names the corpus. | |
 | `CdbLayersTest` | A class uses only its own package and those below it, and the public packages' signatures name no internal type. | |
 | `CdbArchitectureTest` | Only the nine operators of section 3 call `Cursor.borrow()`. | |
-| `CdbThreadConfinementTest` | Only the eight classes named in section 5 create threads. | |
+| `CdbThreadConfinementTest` | Only the nine classes named in section 5 create threads. | |
 
 Each package has its own suites beside these: one per cursor in `internal.exec`, the parser in `internal.sql`, the
 planner in `internal.planner`. Helpers that two modules' tests share are the engine's test fixtures

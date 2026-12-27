@@ -114,6 +114,7 @@ final class SortCursor implements Cursor {
      * The merge of {@link #parallel}, over {@code frames} frames read by {@code open} and run as one job by
      * {@code submit}; {@code closeSource} releases what the frames read, after the job is closed.
      */
+    @TestOnly
     static Cursor merged(
             final List<Field> fields,
             final List<Plan.SortKey> keys,

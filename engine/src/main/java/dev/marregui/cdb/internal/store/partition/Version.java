@@ -27,6 +27,7 @@ import dev.marregui.cdb.internal.store.files.TableFiles;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.Compare;
 import dev.marregui.cdb.internal.store.schema.TableDef;
+import dev.marregui.cdb.internal.vector.SymbolDictionary;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
@@ -78,6 +79,8 @@ public final class Version implements PartitionReader {
     private final Path[] indexFiles;
     private final long[] dataLength;
     private final SymbolTable[] symbols;
+    // per SYMBOL column, the keys its dictionary had given when this version was opened, its rows' keys all among them
+    private final int[] keySizes;
     private final Mappings mappings;
     private final long rowCount;
     private final long lowerBound;
@@ -92,6 +95,8 @@ public final class Version implements PartitionReader {
     private final AtomicIntegerArray nulls;
     // per column, the rows below which a SYMBOL column is known to hold no NULL, from the version appended to
     private final long[] nullFreeRows;
+    // per SYMBOL column, the rows from the first whose keys are known to be sound; reader threads write and read it
+    private final AtomicLongArray soundKeyRows;
     private final Object lock = new Object();
     // null until the first read, which makes it under the lock; reader threads and releases read it. Kept from then on
     private volatile Pins pins;
@@ -128,6 +133,10 @@ public final class Version implements PartitionReader {
         this.indexFiles = indexFiles;
         this.dataLength = dataLength;
         this.symbols = symbols;
+        this.keySizes = new int[symbols.length];
+        for (int c = 0; c < symbols.length; c++) {
+            keySizes[c] = symbols[c] == null ? 0 : symbols[c].size();
+        }
         this.mappings = mappings;
         this.rowCount = rowCount;
         this.lowerBound = lowerBound;
@@ -140,6 +149,7 @@ public final class Version implements PartitionReader {
         this.probes = new AtomicReferenceArray<>(types.length);
         this.nulls = new AtomicIntegerArray(types.length);
         this.nullFreeRows = new long[types.length];
+        this.soundKeyRows = new AtomicLongArray(types.length);
         if (appendedTo != null) {
             carry(appendedTo);
         }
@@ -397,6 +407,26 @@ public final class Version implements PartitionReader {
         }
     }
 
+    /** Whether the keys of SYMBOL column {@code column} are those of {@code dictionary}, so that they can be copied. */
+    boolean hasKeysOf(final int column, final SymbolTable dictionary) {
+        return symbols[column] == dictionary;
+    }
+
+    /**
+     * Copies the keys of rows {@code [from, from + n)} of SYMBOL column {@code column} into {@code dst} at {@code at},
+     * as they lie in the file, each checked as {@link #read} checks it. The column has its files in this version.
+     */
+    void copyKeys(final int column, final long from, final int n, final byte[] dst, final int at) {
+        final Mapped m = acquire(column, CdbType.SYMBOL);
+        try {
+            final MemorySegment keys = filed(m, column).data();
+            checkKeys(column, keys, from, n);
+            MemorySegment.copy(keys, ValueLayout.JAVA_BYTE, from * Integer.BYTES, dst, at, n * Integer.BYTES);
+        } finally {
+            release();
+        }
+    }
+
     /**
      * The end, in variable-length column {@code column}'s data file, of row {@code row}'s value, where the next row's
      * starts: 0 for row -1. The column has its files in this version.
@@ -545,6 +575,7 @@ public final class Version implements PartitionReader {
             }
             final MemorySegment segment = m.data();
             if (types[column] == CdbType.SYMBOL) {
+                checkKeys(column, segment, from, n);
                 final String[] values = symbols[column].values();
                 long at = from * Integer.BYTES;
                 for (int i = 0; i < n; i++, at += Integer.BYTES) {
@@ -591,7 +622,12 @@ public final class Version implements PartitionReader {
                         dst.setBoolean(at + i, segment.get(ValueLayout.JAVA_BYTE, from + i) != 0);
                     }
                 }
-                case SYMBOL -> dst.readSymbols(at, segment, from * Integer.BYTES, n, symbols[column]);
+                case SYMBOL -> {
+                    if (!dst.readSymbols(at, segment, from * Integer.BYTES, n, symbols[column],
+                            keySizes[column])) {
+                        throw corruptKeys(column, segment, from, n);
+                    }
+                }
                 case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> {
                     final int unit = TableFiles.unit(types[column]);
                     final MemorySegment ends = m.index();
@@ -669,7 +705,9 @@ public final class Version implements PartitionReader {
                 case SYMBOL -> {
                     final SymbolTable dictionary = symbols[column];
                     for (int k = 0; k < n; k++) {
-                        setSymbol(dst, at + k, dictionary, segment.get(INT_LE, rows[from + k] * Integer.BYTES));
+                        final long row = rows[from + k];
+                        final int key = checkedKey(column, row, segment.get(INT_LE, row * Integer.BYTES));
+                        setSymbol(dst, at + k, dictionary, key);
                     }
                 }
                 case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> {
@@ -822,6 +860,7 @@ public final class Version implements PartitionReader {
             final Probe probe = probe(column, constant);
             // one small method per loop: an uncommon trap in one discards only its own compiled code, not the others'
             if (types[column] == CdbType.SYMBOL) {
+                checkColumnKeys(column, segment);
                 return count == n
                         ? symbolChunk(segment, from, n, sel, probe.key(), keepEqual, keepOther)
                         : symbolSurvivors(segment, from, sel, count, probe.key(), keepEqual, keepOther);
@@ -1012,6 +1051,7 @@ public final class Version implements PartitionReader {
     }
 
     @Override
+    @TestOnly
     public void booleansAt(final int column, final long from, final int[] sel, final int count,
             final boolean[] dst) {
         final Mapped m = acquire(column, CdbType.BOOLEAN, CdbType.BOOLEAN);
@@ -1030,6 +1070,7 @@ public final class Version implements PartitionReader {
     }
 
     @Override
+    @TestOnly
     public void textsAt(final int column, final long from, final int[] sel, final int count, final String[] dst) {
         final Mapped m = acquire(column, CdbType.SYMBOL, CdbType.VARCHAR);
         try {
@@ -1041,7 +1082,8 @@ public final class Version implements PartitionReader {
             if (types[column] == CdbType.SYMBOL) {
                 final String[] values = symbols[column].values();
                 for (int i = 0; i < count; i++) {
-                    final int key = segment.get(INT_LE, (from + sel[i]) * Integer.BYTES);
+                    final long row = from + sel[i];
+                    final int key = checkedKey(column, row, segment.get(INT_LE, row * Integer.BYTES));
                     dst[i] = key < 0 ? null : values[key];
                 }
                 return;
@@ -1319,8 +1361,8 @@ public final class Version implements PartitionReader {
         return zones.compareAndSet(column, null, empty) ? empty : zones.get(column);
     }
 
-    // called by the constructor, before the version is published: the zone maps and NULL answers of old, the version
-    // appended to, for each column this version reads from the same file as the same type
+    // called by the constructor, before the version is published: the zone maps, key checks and NULL answers of old,
+    // the version appended to, for each column this version reads from the same file as the same type
     private void carry(final Version old) {
         if (!old.dir.equals(dir) || old.rowCount > rowCount) {
             return;
@@ -1333,6 +1375,7 @@ public final class Version implements PartitionReader {
             if (zoneMap != null) {
                 zones.set(c, ZoneMap.carrying(zoneMap, rowCount));
             }
+            soundKeyRows.set(c, old.soundKeyRows.get(c));
             final int known = old.nulls.get(c);
             if (known == NULL_SOME) {
                 nulls.set(c, NULL_SOME);
@@ -1386,6 +1429,58 @@ public final class Version implements PartitionReader {
         for (int i = 0; i < n; i++) {
             start = checkedEnd(column, from + i, ends.get(LONG_LE, (from + i) * Long.BYTES), start, segment, unit);
         }
+    }
+
+    /**
+     * {@link #checkKeys} of every row of SYMBOL column {@code column}, once in the life of the version and from the
+     * rows the version appended to did not cover: what compares keys alone, and so reads no value, asks it first.
+     */
+    private void checkColumnKeys(final int column, final MemorySegment segment) {
+        final long sound = soundKeyRows.get(column);
+        if (sound < rowCount) {
+            checkKeys(column, segment, sound, Math.toIntExact(rowCount - sound));
+            soundKeyRows.set(column, rowCount);
+        }
+    }
+
+    /** {@link #checkedKey} of rows {@code [from, from + n)} of SYMBOL column {@code column}. */
+    private void checkKeys(final int column, final MemorySegment segment, final long from, final int n) {
+        final long first = from * Integer.BYTES;
+        int most = Integer.MIN_VALUE;
+        for (int i = 0; i < n; i++) {
+            most = Math.max(most, SymbolDictionary.rank(segment.get(INT_LE, first + (long) i * Integer.BYTES)));
+        }
+        if (most > SymbolDictionary.lastRank(keySizes[column])) {
+            throw corruptKeys(column, segment, from, n);
+        }
+    }
+
+    // the refusal of rows [from, from + n) of a SYMBOL column, one of whose keys is damaged: it names the first
+    private CdbException corruptKeys(final int column, final MemorySegment segment, final long from, final int n) {
+        long row = from;
+        while (row < from + n - 1L && SymbolDictionary.rank(segment.get(INT_LE, row * Integer.BYTES))
+                <= SymbolDictionary.lastRank(keySizes[column])) {
+            row++;
+        }
+        return corruptKey(column, row, segment.get(INT_LE, row * Integer.BYTES));
+    }
+
+    private CdbException corruptKey(final int column, final long row, final int key) {
+        return new CdbException("refuse corrupt SYMBOL key [file=" + dataFiles[column] + ", row=" + row + ", key=" + key
+                + ", keys=" + keySizes[column] + ']', -1);
+    }
+
+    /**
+     * {@code key}, that of row {@code row} of a SYMBOL column, checked to be -1 for NULL or one the dictionary had
+     * given when this version was opened, which every key of its rows is: any other is damage, which would read as
+     * NULL, as a value added since, or as an index out of an array. A damaged key that is another sound one is not
+     * seen, nor is one an append in place to this partition gives a value later.
+     */
+    private int checkedKey(final int column, final long row, final int key) {
+        if (SymbolDictionary.rank(key) > SymbolDictionary.lastRank(keySizes[column])) {
+            throw corruptKey(column, row, key);
+        }
+        return key;
     }
 
     // m, the mapping a copy of a rewrite acquired: refused when the column has no files here
@@ -1585,8 +1680,9 @@ public final class Version implements PartitionReader {
     }
 
     /**
-     * {@link #equalBytes(MemorySegment, long, byte[], long)} with the tail word computed here; for tests and one-offs.
+     * {@link #equalBytes(MemorySegment, long, byte[], long)} with the tail word computed here.
      */
+    @TestOnly
     static boolean equalBytes(final MemorySegment data, final long start, final byte[] bytes) {
         return equalBytes(data, start, bytes, tailWord(bytes));
     }

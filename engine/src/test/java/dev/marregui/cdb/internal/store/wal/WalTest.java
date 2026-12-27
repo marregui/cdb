@@ -23,6 +23,7 @@ import org.junit.jupiter.api.io.TempDir;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Uuids;
+import dev.marregui.cdb.internal.store.SilentRecorder;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
@@ -65,7 +66,7 @@ class WalTest {
     void openCreatesTheHeaderForcedWithItsFolder(@TempDir final Path dir) throws IOException {
         final Path file = dir.resolve(Wal.FILE);
         final List<String> forced = new ArrayList<>();
-        StoreFiles.recorder = new Recording() {
+        StoreFiles.recorder = new SilentRecorder() {
             @Override
             public void forcing(final Path path) {
                 forced.add("file " + path.getFileName());
@@ -248,7 +249,7 @@ class WalTest {
         final byte[] image = Files.readAllBytes(file);
         image[(int) whole + Wal.FRAME] ^= 1;
         Files.write(file, image);
-        StoreFiles.recorder = new Recording() {
+        StoreFiles.recorder = new SilentRecorder() {
             @Override
             public void wrote(final Path path, final long position, final ByteBuffer bytes) throws IOException {
                 if (path.getFileName().toString().startsWith(Wal.CUT_FILE)) {
@@ -382,7 +383,7 @@ class WalTest {
         wal.append(1L, false, null, sample(DEF, 2));
         final long before = wal.bytes();
         final int[] failures = {1};
-        StoreFiles.recorder = new Recording() {
+        StoreFiles.recorder = new SilentRecorder() {
             @Override
             public void forcing(final Path path) throws IOException {
                 if (path.equals(file) && failures[0]-- > 0) {
@@ -408,7 +409,7 @@ class WalTest {
         final Wal wal = Wal.open(dir);
         wal.append(1L, false, null, sample(DEF, 2));
         final long before = wal.bytes();
-        StoreFiles.recorder = new Recording() {
+        StoreFiles.recorder = new SilentRecorder() {
             @Override
             public void forcing(final Path path) throws IOException {
                 throw new IOException("injected force failure");
@@ -434,7 +435,7 @@ class WalTest {
             final long before = wal.bytes();
             final IOException writeFailure = new IOException("injected write failure");
             final AtomicBoolean armed = new AtomicBoolean(true);
-            StoreFiles.recorder = new Recording() {
+            StoreFiles.recorder = new SilentRecorder() {
                 @Override
                 public void wrote(final Path path, final long position, final ByteBuffer bytes) throws IOException {
                     if (path.equals(file) && armed.getAndSet(false)) {
@@ -448,7 +449,7 @@ class WalTest {
             wal.append(2L, false, null, second);
             final IOException forceFailure = new IOException("injected force failure");
             final AtomicBoolean forceArmed = new AtomicBoolean(true);
-            StoreFiles.recorder = new Recording() {
+            StoreFiles.recorder = new SilentRecorder() {
                 @Override
                 public void forcing(final Path path) throws IOException {
                     if (path.equals(file) && forceArmed.getAndSet(false)) {
@@ -485,7 +486,7 @@ class WalTest {
             wal.append(1L, false, null, first);
             final AtomicBoolean forceArmed = new AtomicBoolean(true);
             final AtomicBoolean writeArmed = new AtomicBoolean(true);
-            StoreFiles.recorder = new Recording() {
+            StoreFiles.recorder = new SilentRecorder() {
                 @Override
                 public void forcing(final Path path) throws IOException {
                     if (path.equals(file) && forceArmed.getAndSet(false)) {
@@ -708,37 +709,5 @@ class WalTest {
         wal.append(4L, false, null, sample(DEF, 1));
         assertThat(wal.records()).isEqualTo(1);
         assertThat(blocks.scan(Wal.open(dir), 3L, DEF)).extracting(Wal.Entry::txn).containsExactly(4L);
-    }
-
-    /// A recorder that records nothing; a test overrides the operations it fails or watches.
-    private static class Recording implements StoreFiles.Recorder {
-
-        @Override
-        public void created(final Path path) {
-        }
-
-        @Override
-        public void wrote(final Path file, final long position, final ByteBuffer bytes) throws IOException {
-        }
-
-        @Override
-        public void truncated(final Path file, final long size) {
-        }
-
-        @Override
-        public void forcing(final Path file) throws IOException {
-        }
-
-        @Override
-        public void folderForcing(final Path folder) throws IOException {
-        }
-
-        @Override
-        public void moved(final Path from, final Path to) {
-        }
-
-        @Override
-        public void deleted(final Path path) {
-        }
     }
 }

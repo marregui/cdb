@@ -38,7 +38,7 @@ public final class PartitionRewrite {
     // entry never straddles two writes
     private static final int BUFFER_BYTES = 1 << 20;
     // committed rows read at a time: of one timestamp, their keys, to find those the new rows replace; of a SYMBOL
-    // column, their values, interned again: a sizing hint
+    // column whose dictionary is no longer the table's, their values, interned again: a sizing hint
     private static final int CHUNK_ROWS = 1024;
     // rows that lie one after another in the block from which one bulk copy is made of them: a sizing hint
     private static final int BULK_ROWS = 8;
@@ -484,9 +484,21 @@ public final class PartitionRewrite {
         }
     }
 
-    // the committed SYMBOL rows [from, to) of column c, each value interned again in the table's dictionary
+    // the committed SYMBOL rows [from, to) of column c: their keys as they lie when they are of the table's dictionary,
+    // else each value interned again in it: a column change opens every version again with the table's dictionaries, so
+    // the second is for a version no change has reached
     private void oldSymbols(final int c, final long from, final long to) throws IOException {
         final SymbolTable table = symbols.get(c);
+        if (old.hasKeysOf(c, table)) {
+            long at = from;
+            while (at < to) {
+                final int n = (int) Math.min(to - at, data.room(Integer.BYTES) / Integer.BYTES);
+                old.copyKeys(c, at, n, data.bytes(), data.at());
+                data.advance(n * Integer.BYTES);
+                at += n;
+            }
+            return;
+        }
         for (long at = from; at < to; at += CHUNK_ROWS) {
             final int n = (int) Math.min(CHUNK_ROWS, to - at);
             old.texts(c, at, n, texts);

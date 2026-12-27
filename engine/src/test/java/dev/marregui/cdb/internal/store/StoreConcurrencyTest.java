@@ -13,6 +13,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
@@ -206,7 +207,7 @@ class StoreConcurrencyTest {
             // The waiter parks in the lease's timed wait. The bound is on a hang, not on speed.
             final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10L);
             while (waiter.getState() != Thread.State.TIMED_WAITING && System.nanoTime() - deadline < 0L) {
-                Thread.onSpinWait();
+                LockSupport.parkNanos(TimeUnit.MICROSECONDS.toNanos(100L));
             }
             assertThat(waiter.getState()).isEqualTo(Thread.State.TIMED_WAITING);
             held.close();

@@ -9,8 +9,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.locks.LockSupport;
-import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
@@ -27,11 +25,11 @@ import dev.marregui.cdb.internal.store.schema.TableDef;
 import dev.marregui.cdb.internal.store.wal.Wal;
 import dev.marregui.cdb.internal.store.wal.WalStatus;
 
+import static dev.marregui.cdb.internal.store.Eventually.assertEventually;
 import static dev.marregui.cdb.internal.store.StoreRows.micros;
 import static dev.marregui.cdb.internal.store.StoreRows.rows;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.assertj.core.api.Assertions.fail;
 
 /// A store opened with a log force interval answers a commit once its record is written, and its log forcer thread
 /// forces each table's log within the interval:
@@ -58,8 +56,6 @@ class StoreTimedForceTest {
     private static final long TS = micros("2026-11-01T00:00:00Z");
     // no other writer exists in these tests: a wait this long is a leak
     private static final long WAIT_MILLIS = 1_000L;
-    // the bound of a wait for the forcer thread to act: far past any interval here, so only a hang reaches it
-    private static final long EVENTUALLY_NANOS = TimeUnit.SECONDS.toNanos(30L);
     // an interval no test waits out: a force before it is the durable waiter's or the close's
     private static final long LONG_INTERVAL_MILLIS = 60_000L;
     // the most a force may come past its deadline on a loaded machine before the test calls it lost
@@ -282,20 +278,6 @@ class StoreTimedForceTest {
             assertThat(store.forcer()).isNull();
         }
         assertThatThrownBy(() -> new CdbOptions(-1L)).isInstanceOf(IllegalArgumentException.class);
-    }
-
-    // polls `condition` with a doubling back-off until it holds or EVENTUALLY_NANOS pass
-    private static void assertEventually(final BooleanSupplier condition, final String what) {
-        final long start = System.nanoTime();
-        long backoffNanos = TimeUnit.MICROSECONDS.toNanos(100L);
-        while (!condition.getAsBoolean()) {
-            if (System.nanoTime() - start - EVENTUALLY_NANOS > 0L) {
-                fail("condition not reached [what=" + what + ", waitMillis="
-                        + TimeUnit.NANOSECONDS.toMillis(EVENTUALLY_NANOS) + ']');
-            }
-            LockSupport.parkNanos(backoffNanos);
-            backoffNanos = Math.min(2L * backoffNanos, TimeUnit.MILLISECONDS.toNanos(50L));
-        }
     }
 
     private static TableState state(final Store store, final String table) {

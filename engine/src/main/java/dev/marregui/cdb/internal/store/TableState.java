@@ -1131,7 +1131,7 @@ final class TableState {
             while (writerOpen && remainingNanos > 0L) {
                 remainingNanos = writerFree.awaitNanos(remainingNanos);
             }
-        } catch (final InterruptedException e) {
+        } catch (final InterruptedException _) {
             Thread.currentThread().interrupt();
         }
         return !writerOpen;

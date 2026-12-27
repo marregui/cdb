@@ -12,6 +12,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import dev.marregui.cdb.internal.store.SilentRecorder;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// [StoreFiles#replaceText] writes its `.tmp` without deleting it first when none is there, and still replaces a
@@ -59,7 +61,7 @@ class StoreFilesReplaceTest {
     // installs a recorder that lists each operation by the file names it names
     private static List<String> record() {
         final List<String> ops = new ArrayList<>();
-        StoreFiles.recorder = new StoreFiles.Recorder() {
+        StoreFiles.recorder = new SilentRecorder() {
             @Override
             public void created(final Path path) {
                 ops.add("created " + path.getFileName());
