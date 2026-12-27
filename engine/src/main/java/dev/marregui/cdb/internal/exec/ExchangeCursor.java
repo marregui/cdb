@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.function.Function;
 
 import dev.marregui.cdb.internal.exec.pool.Job;
+import dev.marregui.cdb.internal.exec.pool.QueryContext;
 import dev.marregui.cdb.internal.exec.pool.QueryPool;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
@@ -21,13 +22,13 @@ import dev.marregui.cdb.internal.vector.Page;
  * the job and the source and is thrown by this call and every later one. The pages handed out are the caller's
  * ({@link Page}).</p>
  */
-public final class ExchangeCursor implements Cursor {
+public final class ExchangeCursor implements FramedCursor {
 
     // the pages of the frames read ahead are counted from when a worker reads them until they are handed out; a frame
     // that finds no room is read here instead, a page at a time
     private final AheadPages ahead = new AheadPages();
     private final List<Field> fields;
-    // what each frame's rows go through before they are read, on the thread that reads the frame
+    // what each frame's rows go through before they are read, on the thread that reads the frame; null for nothing
     private final Function<Cursor, Cursor> perFrame;
     private final FrameSource source;
     // submitted at the first next, so a cursor never read costs the pool nothing
@@ -43,7 +44,7 @@ public final class ExchangeCursor implements Cursor {
 
     /** The rows of {@code source}; the cursor owns the source. */
     public ExchangeCursor(final FrameSource source) {
-        this(source, source.fields(), Function.identity());
+        this(source, source.fields(), null);
     }
 
     /**
@@ -59,6 +60,16 @@ public final class ExchangeCursor implements Cursor {
     @Override
     public List<Field> fields() {
         return fields;
+    }
+
+    @Override
+    public QueryContext context() {
+        return source.context();
+    }
+
+    @Override
+    public FrameInput frames() {
+        return perFrame == null ? source : new StagedFrames(source, perFrame);
     }
 
     @Override
@@ -136,7 +147,7 @@ public final class ExchangeCursor implements Cursor {
     }
 
     private Cursor open(final int f) {
-        return Executor.over(source.open(f), perFrame);
+        return frames().open(f);
     }
 
     /** Frame {@code f}'s pages through the segment, on any thread; null when there is no room for them. */

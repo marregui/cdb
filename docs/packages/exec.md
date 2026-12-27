@@ -64,12 +64,20 @@ that number either.
 `ScanCursor`, then a `FilterCursor` or `ProjectCursor` per step. Each tree compiles its own expressions, because a
 compiled expression reuses its memory and two threads must not share it.
 
+A join over a segment can hand its frames on as well. `FramedCursor.frames()` reads the right side, then gives the
+joined rows frame by frame, through any filters and projections above the join (`FrameStageCursor`). `GROUP BY` and a
+second join take them, so a frame is scanned, joined and aggregated by one worker and no joined page waits for the
+query's thread. When an ASOF join ends as the serial merge, `frames()` gives null and the rows come through `next()`.
+The partial tables count as read ahead: a key of the right side can give every frame every group. When one finds no
+room, the query's thread works out that frame itself, to the same bits. A join over a join with
+no `GROUP BY` above streams its left side.
+
 What sits on top of a segment decides what a frame gives back:
 
 | Above the segment | A frame gives back | The query's thread then |
 |---|---|---|
 | nothing more, or `LIMIT`, `UNION ALL`, or an operator that is serial | its pages | hands them out in frame order (`ExchangeCursor`) |
-| `GROUP BY`, `SAMPLE BY` | an `AggTable` | merges the tables in frame order |
+| `GROUP BY` (over a join's frames too), `SAMPLE BY` | an `AggTable` | merges the tables in frame order |
 | `DISTINCT`, `UNION`, `EXCEPT`, `INTERSECT` | its distinct rows | removes duplicates again, in frame order |
 | `LATEST ON` | the newest row of each key | picks the newest of those |
 | `ORDER BY` | its rows, sorted | merges the sorted lists with a heap |
@@ -229,8 +237,9 @@ right side first into an `AsOfTable`: per key, its rows in time order. The left'
 table on the pool, each through an `AsOfProbeCursor`, and leave in frame order. The pages and the table are
 counted as pages read ahead, of which a streamed query has 2 MiB. When there is no room for them, when the
 right has more than 65,536 rows (`MOST_RIGHT_ROWS`), or when it fails or has too many keys, the pages read so far go to
-`AsOfJoinCursor`, which reads the rest. So a `LIMIT` never waits for a large right side. An aggregate above still reads the joined pages on one thread, so the last digits of a double
-sum stay the same.
+`AsOfJoinCursor`, which reads the rest. So a `LIMIT` never waits for a large right side. A `GROUP BY`
+above takes the joined frames when the first way runs, and reads the merge's pages on one thread otherwise, so the last
+digits of a double sum may differ between the two.
 
 `AsOfJoinCursor` walks both inputs together in time order, on one thread. For each key it remembers the last
 right row not after the left row's time. Every left row gives exactly one row. Up to 1,000,000 keys are remembered, and

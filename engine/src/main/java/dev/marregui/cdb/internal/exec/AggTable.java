@@ -34,6 +34,8 @@ final class AggTable {
     private static final int SETTLE_SHARES = 256;
 
     private final Accumulator[] accumulators;
+    // counts the table among what is read ahead of the query, null when the query holds it
+    private final AheadPages ahead;
     // the first argument of each aggregate, null for count()
     private final VectorFn[] args;
     // the group of each row of the page last added, written only when its runs are short
@@ -44,17 +46,32 @@ final class AggTable {
     // the group and the first row of each run of the page last added; runStarts ends with the page's size
     private final int[] runGroups = new int[Page.CAPACITY];
     private final int[] runStarts = new int[Page.CAPACITY + 1];
+    // what is counted in ahead, and whether it once had no room for more
+    private long aheadBytes;
+    private boolean refused;
 
     AggTable(final List<CdbType> keyTypes, final List<Bound.Agg> aggs, final long nowMicros) {
-        this(keyTypes, aggs, nowMicros, true);
+        this(keyTypes, aggs, nowMicros, true, null);
+    }
+
+    /** A partial counted in {@code ahead}: once there is no room for it, {@link #isRefused()}, and it is dropped. */
+    AggTable(
+            final List<CdbType> keyTypes,
+            final List<Bound.Agg> aggs,
+            final long nowMicros,
+            final AheadPages ahead
+    ) {
+        this(keyTypes, aggs, nowMicros, true, ahead);
     }
 
     private AggTable(
             final List<CdbType> keyTypes,
             final List<Bound.Agg> aggs,
             final long nowMicros,
-            final boolean cacheBuckets
+            final boolean cacheBuckets,
+            final AheadPages ahead
     ) {
+        this.ahead = ahead;
         keys = new AggKeys(keyTypes, cacheBuckets);
         accumulators = new Accumulator[aggs.size()];
         args = new VectorFn[aggs.size()];
@@ -68,7 +85,7 @@ final class AggTable {
     /** A table that finds the groups of a LONG or TIMESTAMP key then a SYMBOL key by hash only, without a cache. */
     @TestOnly
     static AggTable hashedOnly(final List<CdbType> keyTypes, final List<Bound.Agg> aggs, final long nowMicros) {
-        return new AggTable(keyTypes, aggs, nowMicros, false);
+        return new AggTable(keyTypes, aggs, nowMicros, false, null);
     }
 
     /**
@@ -160,7 +177,7 @@ final class AggTable {
                 accumulator.addAll(groupOfRow, value, rows);
             }
         }
-        holding.set(heapBytes());
+        count(heapBytes());
     }
 
     /** Makes sure group 0 exists, so a table without keys answers one row for no input. */
@@ -223,36 +240,52 @@ final class AggTable {
                 accumulator.merge(into[g], from, g);
             }
             // being merged from may have made it larger
-            partial.holding.set(partial.heapBytes());
+            partial.count(partial.heapBytes());
         }
         holding.set(heapBytes());
     }
 
     /** Merges partials in frame order so group order and floating-point rounding do not depend on worker timing. */
-    void mergeFrames(final FrameSource source, final IntFunction<AggTable> work) {
-        try (final Job<AggTable> job = source.submit(work)) {
+    void mergeFrames(final FrameInput source, final IntFunction<AggTable> work) {
+        mergeFrames(source, work, work);
+    }
+
+    /**
+     * {@link #mergeFrames(FrameInput, IntFunction)} where {@code work} may give null for a frame it had no room for:
+     * {@code again} then makes the partial on the calling thread, and it is merged in its turn, to the same bits.
+     */
+    void mergeFrames(
+            final FrameInput source,
+            final IntFunction<AggTable> work,
+            final IntFunction<AggTable> again
+    ) {
+        final QueryContext ctx = source.context();
+        try (final Job<AggTable> job = ctx.pool().submit(source.frames(), work, ctx)) {
             for (int frame = 0; frame < job.frames(); frame++) {
-                final AggTable partial = job.await(frame);
-                if (partial.groups() > 0) {
-                    merge(partial, source.context());
+                final AggTable made = job.await(frame);
+                final AggTable partial = made == null ? again.apply(frame) : made;
+                try {
+                    if (partial.groups() > 0) {
+                        merge(partial, ctx);
+                    }
+                } finally {
+                    partial.release();
                 }
-                partial.release();
             }
         }
-        settle(source);
+        settle(ctx);
     }
 
     /**
      * Works out the results that take a pass over their group's values, the percentiles', on the pool's threads, a
      * share of the groups a job's frame; the others are worked out as they are written.
      */
-    private void settle(final FrameSource source) {
+    private void settle(final QueryContext ctx) {
         final int groups = keys.size();
         // a single group too: the array its values are joined in is counted here
         if (groups == 0) {
             return;
         }
-        final QueryContext ctx = source.context();
         for (final Accumulator accumulator : accumulators) {
             // the pool's threads, and this one, which runs a share the pool has not started
             final long settleBytes = accumulator.openSettle(groups, ctx.pool().threads() + 1);
@@ -280,6 +313,28 @@ final class AggTable {
     /** Stops counting the table: it is let go. */
     void release() {
         holding.release();
+        if (ahead != null) {
+            ahead.remove(aheadBytes);
+            aheadBytes = 0L;
+        }
+    }
+
+    /** True once {@code ahead} had no room for the table. */
+    boolean isRefused() {
+        return refused;
+    }
+
+    private void count(final long bytes) {
+        if (ahead == null) {
+            holding.set(bytes);
+        } else if (bytes <= aheadBytes || ahead.addPartial(bytes - aheadBytes)) {
+            if (bytes < aheadBytes) {
+                ahead.remove(aheadBytes - bytes);
+            }
+            aheadBytes = bytes;
+        } else {
+            refused = true;
+        }
     }
 
     private long heapBytes() {

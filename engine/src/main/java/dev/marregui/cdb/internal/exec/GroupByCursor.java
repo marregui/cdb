@@ -19,18 +19,23 @@ import dev.marregui.cdb.internal.vector.Vector;
  */
 final class GroupByCursor implements Cursor {
 
-    // the input of the serial operator, null over frames
+    // counts the partials of a join's frames: a key of its right side may give each of them every group, which would
+    // take the table's memory once per thread. A scan's partials are the query's own
+    private final AheadPages ahead = new AheadPages();
     private final Cursor child;
     private final List<Field> fields;
+    // child when its frames may be aggregated apart, else null
+    private final FramedCursor framed;
     private final VectorFn[] keyFns;
     private final List<CdbType> keyTypes;
     private final Vector[] keyVectors;
     private final long nowMicros;
-    // the input over frames, null for the serial operator
-    private final FrameSource source;
     private final Plan.Aggregate spec;
     private final AggTable table;
     private boolean closed;
+    // set by a worker that finds no room for a partial, cleared by the consumer once it has made one itself, read by
+    // the workers: a frame they come to while it is set is left to the consumer. It saves work; no result depends on it
+    private volatile boolean crowded;
     private int emitted;
     private boolean read;
 
@@ -38,15 +43,15 @@ final class GroupByCursor implements Cursor {
         this(child, null, spec, nowMicros);
     }
 
-    // exactly one of child and source is not null; a failure closes it
+    // framed is child or null; a failure closes the child
     private GroupByCursor(
             final Cursor child,
-            final FrameSource source,
+            final FramedCursor framed,
             final Plan.Aggregate spec,
             final long nowMicros
     ) {
         this.child = child;
-        this.source = source;
+        this.framed = framed;
         this.spec = spec;
         this.nowMicros = nowMicros;
         try {
@@ -62,17 +67,18 @@ final class GroupByCursor implements Cursor {
                 table.addEmptyGroup();
             }
         } catch (final RuntimeException e) {
-            closeInput();
+            child.close();
             throw e;
         }
     }
 
     /**
-     * GROUP BY over {@code source}'s frames: a partial aggregate table per frame, merged in frame order. The answer is
-     * the serial operator's, the same bits whatever the pool's size. Owns and closes the source.
+     * GROUP BY over {@code child}'s frames: a partial aggregate table per frame, merged in frame order, the same bits
+     * whatever the pool's size. A child that gives no frames is read as the serial operator reads it. Owns and closes
+     * the child.
      */
-    static Cursor parallel(final FrameSource source, final Plan.Aggregate spec, final long nowMicros) {
-        return new GroupByCursor(null, source, spec, nowMicros);
+    static Cursor parallel(final FramedCursor child, final Plan.Aggregate spec, final long nowMicros) {
+        return new GroupByCursor(child, child, spec, nowMicros);
     }
 
     @Override
@@ -109,7 +115,7 @@ final class GroupByCursor implements Cursor {
         if (!closed) {
             closed = true;
             table.release();
-            closeInput();
+            child.close();
         }
     }
 
@@ -120,6 +126,13 @@ final class GroupByCursor implements Cursor {
         into.add(page, vectors);
     }
 
+    // the partial of a frame the workers left, after which they try again
+    private AggTable alone(final FrameInput input, final int frame) {
+        final AggTable partial = partial(input, frame, null);
+        crowded = false;
+        return partial;
+    }
+
     private static VectorFn[] compileKeys(final List<Bound> keys, final long nowMicros) {
         final VectorFn[] fns = new VectorFn[keys.size()];
         for (int k = 0; k < fns.length; k++) {
@@ -128,39 +141,54 @@ final class GroupByCursor implements Cursor {
         return fns;
     }
 
-    private void closeInput() {
-        if (source != null) {
-            source.close();
-        } else {
-            child.close();
-        }
-    }
-
     // a frame's partial, on a pool worker or the consuming thread: its key functions and table are its own, as a
-    // compiled function reuses its output vector
-    private AggTable partial(final int frame) {
+    // compiled function reuses its output vector. Counted in `counted`, and null when that has no room for it; held by
+    // the query when `counted` is null
+    private AggTable partial(final FrameInput input, final int frame, final AheadPages counted) {
         final VectorFn[] fns = compileKeys(spec.keys(), nowMicros);
         final Vector[] vectors = new Vector[fns.length];
-        final AggTable partial = new AggTable(keyTypes, spec.aggs(), nowMicros);
-        try (final Cursor rows = source.open(frame)) {
+        final AggTable partial = new AggTable(keyTypes, spec.aggs(), nowMicros, counted);
+        boolean given = false;
+        try (final Cursor rows = input.open(frame)) {
             Page page;
             while ((page = rows.borrow()) != null) {
-                source.context().check();
+                input.context().check();
                 add(page, fns, vectors, partial);
+                if (partial.isRefused()) {
+                    crowded = true;
+                    return null;
+                }
+            }
+            given = true;
+            return partial;
+        } finally {
+            if (!given) {
+                partial.release();
             }
         }
-        return partial;
     }
 
     private void readAll() {
         read = true;
-        if (source == null) {
+        final FrameInput input = framed == null ? null : framed.frames();
+        if (input == null) {
             Page page;
             while ((page = child.borrow()) != null) {
                 add(page, keyFns, keyVectors, table);
             }
             return;
         }
-        table.mergeFrames(source, this::partial);
+        if (framed instanceof ExchangeCursor) {
+            table.mergeFrames(input, frame -> partial(input, frame, null));
+        } else {
+            try {
+                table.mergeFrames(input, frame -> crowded ? null : partial(input, frame, ahead),
+                        frame -> alone(input, frame));
+            } finally {
+                ahead.release();
+            }
+        }
+        // the groups are complete: what a join below holds is let go before the first of them leaves
+        child.close();
     }
 }

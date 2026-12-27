@@ -157,11 +157,10 @@ final class JoinCursor implements Cursor {
     }
 
     /**
-     * A join over {@code source}'s frames: the right input read once on the consumer and shared read-only, each left
-     * frame joined on the pool by a cursor of its own, rows out in left frame order. The answer is the serial
-     * operator's, the same bits whatever the pool's size; pages end at frame ends, so a page before the last may be
-     * short. Owns and closes the source and {@code right}.
+     * A join over {@code source}'s frames, as {@link #parallel(FramedCursor, Cursor, String, Bound, long, List)}. Owns
+     * and closes the source and {@code right}.
      */
+    @TestOnly
     static Cursor parallel(
             final FrameSource source,
             final Cursor right,
@@ -170,17 +169,34 @@ final class JoinCursor implements Cursor {
             final long nowMicros,
             final List<Field> fields
     ) {
+        return parallel(new ExchangeCursor(source), right, kind, on, nowMicros, fields);
+    }
+
+    /**
+     * A join over {@code left}'s frames: the right input read once on the consumer and shared read-only, each left
+     * frame joined on the pool by a cursor of its own, rows out in left frame order. The answer is the serial
+     * operator's, the same bits whatever the pool's size; pages end at frame ends, so a page before the last may be
+     * short. A left that gives no frames is joined on the consumer. Owns and closes both sides.
+     */
+    static Cursor parallel(
+            final FramedCursor left,
+            final Cursor right,
+            final String kind,
+            final Bound on,
+            final long nowMicros,
+            final List<Field> fields
+    ) {
         try {
-            final Keys keys = keys(source.fields(), right.fields(), on);
+            final Keys keys = keys(left.fields(), right.fields(), on);
             if (keys == null && on != null) {
                 // compiled here only so a condition that cannot run fails as the serial join's does, before a frame
                 Functions.compile(on, nowMicros);
             }
             final boolean leftJoin = kind(kind) == Kind.LEFT;
-            checkWidths(fields, source.fields().size(), right.fields().size());
-            return new FrameJoin(source, right, kind, leftJoin, keys == null ? on : null, keys, nowMicros, fields);
+            checkWidths(fields, left.fields().size(), right.fields().size());
+            return new FrameJoin(left, right, kind, leftJoin, keys == null ? on : null, keys, nowMicros, fields);
         } catch (final RuntimeException e) {
-            FrameJoin.close(null, right, source);
+            FrameJoin.close(null, right, left);
             throw e;
         }
     }
@@ -523,16 +539,17 @@ final class JoinCursor implements Cursor {
     }
 
     /**
-     * The join over a segment's frames. The first {@link #next()} builds the right on the consumer; then each left
+     * The join over a left side's frames. The first {@link #next()} builds the right on the consumer; then each left
      * frame is joined by a {@link JoinCursor} of its own over the shared {@link Table}, on the pool, and at most
      * {@link #FRAME_ROWS} of its rows are kept until the consumer reaches the frame, and no more bytes of them than
      * {@link AheadPages} has room for. A frame that joins to more is dropped by its worker and joined again by the
      * consumer when its turn comes, a page at a time: a join that multiplies rows (a cross join, a key many right rows
      * share) holds no more than the bound per frame, and a consumer that stops early (a LIMIT above) stops it. Frames
      * are submitted one job each, a bounded window ahead of the one being emitted. Every page out checks the query's
-     * cancel. Used by one consumer thread.
+     * cancel. An operator that takes {@link #frames()} joins and reads each frame in one go instead, and nothing is
+     * kept. Used by one consumer thread.
      */
-    static final class FrameJoin implements Cursor {
+    static final class FrameJoin implements FramedCursor {
 
         /**
          * Frames joined ahead of the one being emitted, per pool thread: the exchange's read-ahead bound, two per
@@ -550,7 +567,7 @@ final class JoinCursor implements Cursor {
 
         // the pages of the frames joined ahead are counted from when a worker joins them until they are handed out
         private final AheadPages aheadPages = new AheadPages();
-        private final FrameSource source;
+        private final FramedCursor left;
         private final Cursor right;
         private final String kind;
         private final boolean leftJoin;
@@ -563,6 +580,8 @@ final class JoinCursor implements Cursor {
         /** The frames submitted and not yet emitted, in frame order. */
         private final ArrayDeque<Job<Output>> jobs = new ArrayDeque<>();
         private Table table;
+        /** The left's frames, null until the right is built and when the left gives none. */
+        private FrameInput input;
         private List<Page> pages;
         private int emitted;
         /** The frame the consumer joins itself, a page at a time, when its job gave up at the bound; else null. */
@@ -573,7 +592,7 @@ final class JoinCursor implements Cursor {
         private boolean closed;
 
         FrameJoin(
-                final FrameSource source,
+                final FramedCursor left,
                 final Cursor right,
                 final String kind,
                 final boolean leftJoin,
@@ -582,7 +601,7 @@ final class JoinCursor implements Cursor {
                 final long nowMicros,
                 final List<Field> fields
         ) {
-            this.source = source;
+            this.left = left;
             this.right = right;
             this.kind = kind;
             this.leftJoin = leftJoin;
@@ -590,11 +609,11 @@ final class JoinCursor implements Cursor {
             this.keys = keys;
             this.nowMicros = nowMicros;
             this.fields = fields;
-            ahead = AHEAD_PER_THREAD * Math.max(1, source.context().pool().threads());
+            ahead = AHEAD_PER_THREAD * Math.max(1, left.context().pool().threads());
         }
 
-        /** Closes {@code first} when not null, then {@code right}, then the source; a failure skips no other close. */
-        static void close(final Cursor first, final Cursor right, final FrameSource source) {
+        /** Closes {@code first} unless null, then {@code right}, then {@code left}; a failure skips no other close. */
+        static void close(final Cursor first, final Cursor right, final Cursor left) {
             RuntimeException failure = null;
             if (first != null) {
                 try {
@@ -609,7 +628,7 @@ final class JoinCursor implements Cursor {
                 failure = merge(failure, e);
             }
             try {
-                source.close();
+                left.close();
             } catch (final RuntimeException e) {
                 failure = merge(failure, e);
             }
@@ -632,22 +651,35 @@ final class JoinCursor implements Cursor {
         }
 
         @Override
+        public QueryContext context() {
+            return left.context();
+        }
+
+        @Override
+        public FrameInput frames() {
+            start(true);
+            if (input == null) {
+                return null;
+            }
+            // complete before the first frame is submitted, which publishes it to the workers; frames only read it
+            final Table built = table;
+            return new StagedFrames(input, rows -> join(built, rows));
+        }
+
+        @Override
         public Page next() {
             while (!done) {
                 if (table == null) {
-                    table = build(right, keys, source.fields().size(), nowMicros);
-                    if (table.rows().rowCount() == 0 && !leftJoin) {
-                        // as the serial join: an inner or cross join with an empty right reads no left row
-                        close();
+                    // a left that is a join streams: its frames joined ahead of the rows read would join in vain past
+                    // the bounds of both joins, and a LIMIT above needs few of them
+                    start(left instanceof ExchangeCursor);
+                    if (done) {
                         return null;
-                    }
-                    if (keys != null && !leftJoin && keys.left() instanceof Bound.Column(final int column, _)) {
-                        boundLeft(column, table);
                     }
                     submit();
                 }
                 if (streaming != null) {
-                    source.context().check();
+                    left.context().check();
                     final Page out = streaming.next();
                     if (out != null) {
                         return out;
@@ -656,7 +688,7 @@ final class JoinCursor implements Cursor {
                     streaming = null;
                     finished.close();
                 } else if (pages != null && emitted < pages.size()) {
-                    source.context().check();
+                    left.context().check();
                     final Page out = pages.get(emitted);
                     pages.set(emitted++, null);
                     aheadPages.remove(out.heapBytes());
@@ -676,7 +708,8 @@ final class JoinCursor implements Cursor {
                     pages = output.pages();
                     emitted = 0;
                     if (pages == null) {
-                        streaming = frame(table, output.frame());
+                        final Table built = table;
+                        streaming = Executor.over(input.open(output.frame()), in -> join(built, in));
                     }
                     submit();
                 }
@@ -684,7 +717,7 @@ final class JoinCursor implements Cursor {
             return null;
         }
 
-        /** Stops the frames in flight and waits for them, then closes the right and the source; idempotent. */
+        /** Stops the frames in flight and waits for them, then closes both sides; idempotent. */
         @Override
         public void close() {
             if (closed) {
@@ -692,7 +725,7 @@ final class JoinCursor implements Cursor {
             }
             closed = true;
             done = true;
-            // every frame stopped before the source: a frame reads the source's snapshot
+            // every frame stopped before the left: a frame reads its snapshot
             try {
                 Job<Output> job;
                 while ((job = jobs.pollFirst()) != null) {
@@ -708,7 +741,7 @@ final class JoinCursor implements Cursor {
                 table.release();
                 table = null;
             }
-            close(frame, right, source);
+            close(frame, right, left);
         }
 
         /** The most pages one frame held at once, on its worker or for the consumer. */
@@ -718,11 +751,31 @@ final class JoinCursor implements Cursor {
         }
 
         /**
+         * Builds the right, then takes the left's frames when {@code byFrame}, or the left itself as the one input when
+         * not or when it gives none.
+         */
+        private void start(final boolean byFrame) {
+            table = build(right, keys, left.fields().size(), nowMicros);
+            if (table.rows().rowCount() == 0 && !leftJoin) {
+                // as the serial join: an inner or cross join with an empty right reads no left row
+                close();
+                return;
+            }
+            input = byFrame ? left.frames() : null;
+            if (input == null) {
+                streaming = join(table, left);
+            } else if (input instanceof final FrameSource source && keys != null && !leftJoin
+                    && keys.left() instanceof Bound.Column(final int column, _)) {
+                boundLeft(source, column, table);
+            }
+        }
+
+        /**
          * Lets the left's scans leave out the keys outside the right's lowest and highest, which match no row of an
          * inner join. A NULL key still comes through, as NULL matches NULL; with only NULL keys on the right, no other
          * key does. DOUBLE keys are not bounded, nor is a key the left computes.
          */
-        private void boundLeft(final int column, final Table built) {
+        private static void boundLeft(final FrameSource source, final int column, final Table built) {
             final CdbType type = source.fields().get(column).type();
             if (type == CdbType.DOUBLE || !RuntimeBound.supports(type)) {
                 return;
@@ -748,30 +801,32 @@ final class JoinCursor implements Cursor {
 
         /** Submits frames until the window ahead is full or every frame is submitted. */
         private void submit() {
-            final QueryContext ctx = source.context();
+            if (input == null) {
+                return;
+            }
+            final QueryContext ctx = left.context();
             // the table is complete before the first submit, and the pool's hand-off of a job publishes it to the
             // worker that runs the frame; frames only read it
             final Table built = table;
-            while (jobs.size() < ahead && submitted < source.frames()) {
+            while (jobs.size() < ahead && submitted < input.frames()) {
                 final int frame = submitted++;
-                jobs.addLast(ctx.pool().submit(1, _ -> join(built, frame), ctx));
+                jobs.addLast(ctx.pool().submit(1, _ -> pages(built, frame), ctx));
             }
         }
 
-        /** Frame {@code frame}'s rows joined to {@code built}, a page at a time, on the calling thread. */
-        private Cursor frame(final Table built, final int frame) {
+        /** {@code rows} of the left joined to {@code built}, a page at a time, on the calling thread. */
+        private Cursor join(final Table built, final Cursor rows) {
             final VectorFn compiled = on == null ? null : Functions.compile(on, nowMicros);
-            return new JoinCursor(source.open(frame), null, built, kind, compiled, keys, nowMicros, fields,
-                    source.context());
+            return new JoinCursor(rows, null, built, kind, compiled, keys, nowMicros, fields, left.context());
         }
 
         /** Frame {@code frame}'s rows joined to {@code built}, on any thread; no pages past a bound. */
-        private Output join(final Table built, final int frame) {
-            final QueryContext ctx = source.context();
+        private Output pages(final Table built, final int frame) {
+            final QueryContext ctx = left.context();
             final List<Page> out = new ArrayList<>();
             long bytes = 0L;
             int rows = 0;
-            try (final Cursor cursor = frame(built, frame)) {
+            try (final Cursor cursor = Executor.over(input.open(frame), in -> join(built, in))) {
                 Page page;
                 while ((page = cursor.next()) != null) {
                     ctx.check();
