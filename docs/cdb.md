@@ -835,7 +835,8 @@ does the heavy work later.
 
 1. A commit arrives: an `INSERT`, or a batch of line-protocol rows.
 2. cdb appends one record to the table's log, the file `_wal`.
-3. cdb forces that record to the disk.
+3. cdb forces that record to the disk. Small records go into space the log laid out before, 64 KiB at a time, so the
+   file keeps its length and the disk has less to write.
 4. cdb answers. From here on, the commit survives a crash.
 5. Later, a background thread, the applier, moves logged commits into the column files, sorted and deduplicated.
 6. A checkpoint forces the column files, replaces `_txn`, and cuts the log short.
@@ -1113,8 +1114,9 @@ NULL       |   10000387 |             0 |    320055 |    10320442 |  1073741824 
 
 `data_bytes` counts the partitions the table's committed state names, attached and detached, and its own small
 files. `version_bytes` counts older partition versions, kept while a query still reads them or until the next
-checkpoint. `log_bytes` counts the table's log and its `_wal.cut`. Here `clicks` has its rows in its log, not yet checkpointed into
-partitions. A file that two versions share through a hard link ([§5.3](#53-partitions)) counts once, in the newer
+checkpoint. `log_bytes` counts the records in the table's log and its `_wal.cut`. It leaves out the space the log laid
+out for the next commits, up to 64 KiB of disk for a table with commits in its log, and so does the storage limit.
+Here `clicks` has its rows in its log, not yet checkpointed into partitions. A file that two versions share through a hard link ([§5.3](#53-partitions)) counts once, in the newer
 version. `limit_bytes` is 0 when no limit is set. The same listing is the table function `storage()`.
 For a table whose startup recovery failed, `state` is `degraded` and `error` gives the cause.
 Its disk breakdown uses the partition folders named by the visible checkpoint. If the checkpoint rename could
@@ -1187,7 +1189,7 @@ The server's own log is its standard output and standard error: send them to a f
 request paths and never the text of a query.
 
 Watch that log for the warning `cut log after its last whole record`, which cdb writes when it opens a table. After a
-kill or a power cut it is expected: the crash interrupted a write. After a clean stop the log holds no records, so the
+kill or a power cut it can appear: the crash interrupted a write. After a clean stop the log holds no records, so the
 warning means that something damaged the file: check the disk ([§6](#6-how-a-write-becomes-durable)).
 
 ### 8.1 A probe: `GET /ready`

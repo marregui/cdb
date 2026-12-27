@@ -97,7 +97,7 @@ class WalTest {
         wal.append(3L, true, null, empty);
         wal.append(4L, false, null, sample(WIDER, 1));
         assertThat(wal.records()).isEqualTo(4);
-        assertThat(wal.bytes()).isEqualTo(Files.size(dir.resolve(Wal.FILE)));
+        assertThat(wal.bytes()).isEqualTo(LogFrames.end(dir.resolve(Wal.FILE)));
 
         final Wal reopened = Wal.open(dir);
         final List<Wal.Entry> entries = blocks.scan(reopened, 0L, DEF);
@@ -123,7 +123,7 @@ class WalTest {
         wal.append(1L, false, null, sample(DEF, 3));
         final long whole = wal.bytes();
         wal.append(2L, false, WIDER, sample(WIDER, 3));
-        final byte[] image = Files.readAllBytes(file);
+        final byte[] image = LogFrames.trim(file);
         for (int cut = (int) whole; cut < image.length; cut++) {
             Files.write(file, Arrays.copyOf(image, cut));
             final Wal torn = Wal.open(dir);
@@ -180,10 +180,12 @@ class WalTest {
             logger.removeHandler(capture);
         }
         assertThat(lines).containsExactly("cut log after its last whole record [file=" + file + ", keptBytes=" + whole
-                + ", cutBytes=" + (image.length - whole) + ", records=1, copy=" + dir.resolve(Wal.CUT_FILE) + ']');
+                + ", cutBytes=" + (wal.bytes() - whole) + ", records=1, copy=" + dir.resolve(Wal.CUT_FILE)
+                + ']');
     }
 
-    /// What a cut drops is in a file beside the log, byte for byte, and a later cut's takes its place.
+    /// The records a cut drops are in a file beside the log, byte for byte and without the space after them, and a
+    /// later cut's take their place.
     @Test
     void whatACutDropsIsKeptBesideTheLog(@TempDir final Path dir) throws IOException {
         final Path file = dir.resolve(Wal.FILE);
@@ -193,6 +195,7 @@ class WalTest {
         final int whole = (int) wal.bytes();
         wal.append(2L, false, null, sample(DEF, 1));
         wal.append(3L, false, null, sample(DEF, 1));
+        final int written = (int) wal.bytes();
         final byte[] image = Files.readAllBytes(file);
         // the first record ends whole, the frame after it is damaged; then the damage is in the first record
         for (final int kept : new int[] {whole, Wal.HEADER}) {
@@ -204,7 +207,7 @@ class WalTest {
             blocks.scan(cut, 0L, DEF);
             assertThat(cut.cutRecords()).isTrue();
             assertThat(Files.size(file)).isEqualTo(kept);
-            assertThat(Files.readAllBytes(copy)).isEqualTo(Arrays.copyOfRange(damaged, kept, damaged.length));
+            assertThat(Files.readAllBytes(copy)).isEqualTo(Arrays.copyOfRange(damaged, kept, written));
         }
         try (final Stream<Path> files = Files.list(dir)) {
             assertThat(files).containsExactlyInAnyOrder(file, copy);
@@ -221,7 +224,7 @@ class WalTest {
         final Path file = dir.resolve(Wal.FILE);
         final Wal wal = Wal.open(dir);
         wal.append(1L, false, null, sample(DEF, 1));
-        final byte[] image = Files.readAllBytes(file);
+        final byte[] image = LogFrames.trim(file);
         final byte[] shortTail = Arrays.copyOf(image, image.length + Wal.FRAME - 1);
         Arrays.fill(shortTail, image.length, shortTail.length, (byte) 1);
         for (final byte[] log : List.of(Arrays.copyOf(image, image.length + 100_000), shortTail)) {
@@ -273,7 +276,7 @@ class WalTest {
         wal.append(1L, false, null, sample(DEF, 2));
         final long whole = wal.bytes();
         wal.append(2L, true, null, sample(DEF, 3));
-        final byte[] image = Files.readAllBytes(file);
+        final byte[] image = LogFrames.trim(file);
         for (int at = (int) whole; at < image.length; at++) {
             for (int bit = 0; bit < Byte.SIZE; bit++) {
                 final byte[] damaged = image.clone();
@@ -294,7 +297,8 @@ class WalTest {
         final Wal wal = Wal.open(dir);
         wal.append(7L, false, null, sample(DEF, 1));
         final long whole = wal.bytes();
-        // a log opened without its scan knows no last record, so it appends 9 after 7 as given
+        // a log opened without its scan knows no last record, so it appends 9 after 7 as given, at the file's end
+        LogFrames.trim(file);
         Wal.open(dir).append(9L, false, null, sample(DEF, 1));
         final long size = Files.size(file);
         assertThatThrownBy(() -> blocks.scan(Wal.open(dir), 6L, DEF))
@@ -376,7 +380,7 @@ class WalTest {
         final Path file = dir.resolve(Wal.FILE);
         final Wal wal = Wal.open(dir);
         wal.append(1L, false, null, sample(DEF, 2));
-        final long before = Files.size(file);
+        final long before = wal.bytes();
         final int[] failures = {1};
         StoreFiles.recorder = new Recording() {
             @Override
@@ -403,7 +407,7 @@ class WalTest {
         final Path file = dir.resolve(Wal.FILE);
         final Wal wal = Wal.open(dir);
         wal.append(1L, false, null, sample(DEF, 2));
-        final long before = Files.size(file);
+        final long before = wal.bytes();
         StoreFiles.recorder = new Recording() {
             @Override
             public void forcing(final Path path) throws IOException {
@@ -427,7 +431,7 @@ class WalTest {
              RowBlock second = sample(DEF, 2);
              RowBlock third = sample(DEF, 2)) {
             wal.append(1L, false, null, first);
-            final long before = Files.size(file);
+            final long before = wal.bytes();
             final IOException writeFailure = new IOException("injected write failure");
             final AtomicBoolean armed = new AtomicBoolean(true);
             StoreFiles.recorder = new Recording() {
@@ -470,8 +474,8 @@ class WalTest {
         }
     }
 
-    /// A reset whose truncate holds and whose force fails leaves the file shorter than the log's own count; a failed
-    /// write after it is cut back to the file's real end, so the refused record is not on the disk to be replayed.
+    /// A reset whose truncate holds and whose force fails leaves the file shorter than the log's own count; a record
+    /// whose write fails after it is cut back to the file's real end, so it is not on the disk to be replayed.
     @Test
     void aFailedWriteAfterAFailedResetIsCutToTheFileEnd(@TempDir final Path dir) throws IOException {
         final Path file = dir.resolve(Wal.FILE);
@@ -491,7 +495,7 @@ class WalTest {
 
                 @Override
                 public void wrote(final Path path, final long position, final ByteBuffer bytes) throws IOException {
-                    if (path.equals(file) && !forceArmed.get() && writeArmed.getAndSet(false)) {
+                    if (path.equals(file) && position > 0L && writeArmed.getAndSet(false)) {
                         throw new IOException("injected write failure");
                     }
                 }

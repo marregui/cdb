@@ -39,8 +39,8 @@
 <text x="436" y="532" font-size="13" fill="#E8E8E8">shares native memory between blocks</text>
 <rect x="860" y="134" width="200" height="94" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
 <text x="876" y="160" font-size="14" fill="#7FC28A">the file _wal</text>
-<text x="876" y="184" font-size="13" fill="#E8E8E8">a header, then one</text>
-<text x="876" y="206" font-size="13" fill="#E8E8E8">frame per commit</text>
+<text x="876" y="184" font-size="13" fill="#E8E8E8">a header, one frame per</text>
+<text x="876" y="206" font-size="13" fill="#E8E8E8">commit, then free space</text>
 <rect x="860" y="442" width="200" height="112" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
 <text x="876" y="468" font-size="14" fill="#7FC28A">native memory</text>
 <text x="876" y="492" font-size="13" fill="#E8E8E8">chunks of 1 MiB,</text>

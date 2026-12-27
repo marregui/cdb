@@ -38,9 +38,9 @@ forces and a per-request flag for traffic that must wait for the disk.
 - Requests that must survive a power cut ask for it per request; the rest of a client's traffic takes the timed force.
 - A cdb build before this record cannot open a log of format 2.
 - Known limits, measured against the power-cut model (`DiskModel`'s stale image), not fixed in task 166: a retract
-  gives its txn back under the same salt, and a scan's cut of a torn tail at open keeps the salt, so a stale disk
-  block holding the frame cut could pass its CRC after a later power cut; the forcer's figures are not yet in
-  `wal_tables()`.
+  gives its txn back under the same salt, so a stale disk block holding the frame cut could pass its CRC after a later
+  power cut; the forcer's figures are not yet in `wal_tables()`. A scan's cut at open kept the salt too, until
+  [0033](0033-cdb-log-space-laid-out.md): now the first commit after an open gives the log a new one first.
 
 ## 4. Alternatives not taken
 

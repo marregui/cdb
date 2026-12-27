@@ -166,7 +166,7 @@ interrupt before and put it back after.
 |---|---|
 | `StoreFiles` | Every operation that changes, maps or locks a file of the data root. Static methods, no state but the test's recorder. |
 | `StoreFiles.Recorder` | What a test implements to see each change, or to fail one. |
-| `StoreFiles.ForceFailed` | Says that `appendTellingForce` failed from the force on, not before it: the bytes may be on the device. |
+| `StoreFiles.ForceFailed` | Says that `writeTellingForce` failed from the force on, not before it: the bytes may be on the device. |
 | `TableFiles` | The text of `_meta`, `_meta.prev` and `_txn`, the names of folders, the width of each type. Does no I/O. |
 | `ExternalFiles` | The files folder of `--files-dir`: finds the files a path names and refuses paths that leave it. |
 | `ExternalFile` | One file found there, with the size, time and key it had. Opens it only when they still match. |

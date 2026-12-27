@@ -51,6 +51,7 @@ import dev.marregui.cdb.internal.store.schema.PartitionAction;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 import dev.marregui.cdb.internal.store.wal.BlockLeaks;
+import dev.marregui.cdb.internal.store.wal.LogFrames;
 import dev.marregui.cdb.internal.store.wal.RowBlock;
 import dev.marregui.cdb.internal.store.wal.Wal;
 import dev.marregui.cdb.server.CdbServer;
@@ -415,7 +416,8 @@ class StoreTxnFolderForceTest {
         final Path folder = recovered.resolve("m");
         final Path txn = folder.resolve(TableFiles.TXN);
         final Path wal = folder.resolve(Wal.FILE);
-        final long walBytes = Files.size(wal);
+        // the records: the scan cuts the space after them before the replay fails
+        final long walBytes = LogFrames.end(wal);
         final AtomicBoolean moved = new AtomicBoolean();
         recoveryDisk.afterMove(path -> {
             if (txn.equals(path)) {

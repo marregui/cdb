@@ -81,6 +81,8 @@ class GeneratedStoreTest {
             rows.setText(1, 0, "{\"v\":4,\"w\":40}");
             rows.setLong(2, 0, 4L);
             rows.size = 1;
+            // a record goes after the last one the scan found
+            wal.scan(0L, table()).forEach(entry -> entry.rows().close());
             wal.append(3L, true, null, rows);
         } finally {
             wal.close();

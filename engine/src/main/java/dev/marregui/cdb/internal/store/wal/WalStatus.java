@@ -25,7 +25,7 @@ package dev.marregui.cdb.internal.store.wal;
  * @param applyMicros     every batch's duration, summed
  * @param checkpoints     checkpoints since the store opened
  * @param checkpointTxn   the transaction the durable {@code _txn} names
- * @param logBytes        the log file's length
+ * @param logBytes        the bytes of the log's header and records, without the space laid out after them
  * @param memoryPressure  0 below half the store's queued budget, 1 above it, 2 from a commit's wait for the applier
  *                        until the queue falls under half the budget again
  * @param lastError       the last startup replay, apply or checkpoint failure, null when none

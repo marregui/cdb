@@ -3,10 +3,11 @@
 ![A commit's rows wait in a RowBlock in native memory while Wal writes their record to the file _wal; the applier and the checkpoint empty both](../images/pkg-store-wal-map.svg)
 
 **In one paragraph.** This package keeps a commit safe between the moment it is answered and the moment its rows are in
-the column files. `Wal` writes one record per commit to the end of one file, forces it, and reads the records back after
-a crash. `RowBlock` holds the rows of a commit column by column, outside the Java heap, and `BlockArenas` shares that
-memory between blocks. The writer, the applier, the checkpoint, the timed force and the open of `internal.store` call
-it. It calls `StoreFiles` for every change to the file and `TableFiles` for the text of a definition.
+the column files. `Wal` writes one record per commit after the last one in a file, forces it, and reads the records
+back after a crash. `RowBlock` holds the rows of a commit column by column, outside the Java heap, and `BlockArenas`
+shares that memory between blocks. The writer, the applier, the checkpoint, the timed force and the open of
+`internal.store` call it. It calls `StoreFiles` for every change to the file and `TableFiles` for the text of a
+definition.
 
 ## 1. What it does
 
@@ -42,11 +43,21 @@ It was written under another salt, so its checksum does not match, and it is not
 
 `encode` refuses a record of more than 2 GB before it writes anything.
 
+The file is longer than its records. A record of at most 8 KiB (`AHEAD_FRAME`) that runs past the end of the file
+writes 64 KiB of zeros (`AHEAD`) after itself, and the records after it land inside the file. That is for the force.
+When a file has grown, the disk must take the record and the file's new length, on Linux two writes one after the
+other. When it has not, the record is enough. A longer record lays nothing out, as it would soon use the space up.
+
+Nothing but the length of the file says how much space there is. `frame` puts a record at the end of the last one,
+`bytes()`, and asks the file for its length. No record starts with a zero, as its length comes first, so a scan ends
+where the space begins.
+
 ### 2.2 Writing and forcing
 
 There are two ways into the log.
 
-- `append` writes the frame and forces it before it returns. The caller holds the log's monitor all the time.
+- `append` writes the frame and forces it before it returns. The caller holds the log's monitor all the time. The force
+  leaves out the file's modification time, which nothing here reads (`StoreFiles.forceData`).
 - `write` only writes, and returns a *sequence number*. A later `force` makes it durable.
 
 ![Commits 14 to 16 are in a running force while 17 and 18 are written behind it, and what each waiter is told](../images/pkg-store-wal-force.svg)
@@ -64,9 +75,10 @@ and false when the time is up.
 
 The two failures are not alike, and the log keeps them apart.
 
-**A failed write leaves no trace.** `frame` remembers the end of the file before it writes. If the write fails, it cuts
-the file back to that end and forces the cut. Then it throws `Wal.Undone`: the commit did not happen, and the table goes
-on. If the cut fails too, or a force of this log has failed, the commit is in doubt and the table takes no more commits.
+**A failed write leaves no trace.** `frame` remembers the end of the last record before it writes. If the write fails,
+of the record or of the space after it, it cuts the file back to that end and forces the cut. Then it throws
+`Wal.Undone`: the commit did not happen, and the table goes on. If the cut fails too, or a force of this log has
+failed, the commit is in doubt and the table takes no more commits.
 
 **A failed force leaves a doubt.** The operating system may drop the pages it could not write and forget the error. The
 next force would then succeed without them. So the first failure is kept for good. Every record past `forcedSeq` is *in
@@ -86,6 +98,16 @@ back to its header, unless a newer record is in it; then it returns false and th
 3. count every record written so far as durable, as the checkpoint has them,
 4. force the header.
 
+If step 4 fails, nobody knows which salt the disk holds. A record written under the other one would be cut at the next
+open, so this counts as a failed force: the table takes no more commits until it is opened again. If step 2 fails, `cut`
+reads the header back. The new one is whole: it goes on. The old one is there: the commit that asked for the cut is
+refused, and the next one tries again. Anything else counts as a failed force too. If step 1 cut the file and its force
+failed, the table goes on, and the next commit starts with step 2.
+
+A log that was opened may have old frames behind its end too: a crash can stop a cut before its new header, and a scan
+cuts frames without one. Nothing in the file tells. So the first commit after an open also runs `cut` first, when no
+record is in the log. An open by itself writes nothing, and a table can be read on a full disk.
+
 A busy table may never have a moment without a newer record. `holdingAppends` runs a piece of work under the log's
 monitor, so nobody can append meanwhile. The checkpointer uses it as its last resort.
 
@@ -98,12 +120,13 @@ the header itself; no record can follow such a header. Version 1 of the log, wit
 decoded into `Wal.Entry` records, each with a block of rows. Two kinds of trouble get two answers:
 
 - **A frame that is not whole**, by its length or its checksum, ends the scan. Everything from there is cut off and the
-  cut is forced. This is the usual end of a log after a power cut. Damage in an older record looks the same, and there
-  the cut loses commits that were answered as durable. So the scan logs a warning, `cut log after its last whole
-  record`, with the bytes and records it kept and the bytes it cut. When the bytes hold at least a frame's header and are
-  not all zeros, `keepCut` first copies them to `_wal.cut` beside the log, forced, in place of an earlier copy. The
-  warning names the file and `cutRecords()` answers true. A copy that fails is logged, and the cut goes on. The table is
-  not refused: with the timed force, a power cut alone can leave a whole record after a broken one.
+  cut is forced. If only zeros follow, that is the space laid out, and nothing more is said. Otherwise it is the usual
+  end of a log after a power cut. Damage in an older record looks the same, and there the cut loses commits that were
+  answered as durable. So the scan logs a warning, `cut log after its last whole record`, with the bytes and records it
+  kept and the bytes it cut, without the space after them. When these are at least as long as a frame's header,
+  `keepCut` first copies them to `_wal.cut` beside the log, forced, in place of an earlier copy. The warning names the
+  file and `cutRecords()` answers true. A copy that fails is logged, and the cut goes on. The table is not refused:
+  with the timed force, a power cut alone can leave a whole record after a broken one.
 - **A whole frame that makes no sense** is refused and nothing is cut: a commit number that is not the next one, columns
   that do not fit the definition, a boolean that is neither 0 nor 1. The checksum shows that these bytes are the ones
   written, so a cut would throw away a commit.
@@ -193,6 +216,7 @@ of the others.
 | log another type of value | `Wal.encode`, `Wal.decode`, `RowBlock` | `WalTest`: `everyTypeAndEntryKindRoundTrips` |
 | change the form of a record | the class comment of `Wal`, its `VERSION`, `Wal.open` | `WalTest`, `WalWindowTest`, `CompatTest` |
 | change what a scan cuts and what it refuses | `Wal.scanInto` | `WalTest`, `StorePowerCutTest`, `StoreTimedPowerCutTest` |
+| change the space laid out after the records | `Wal.frame`, `AHEAD`, `AHEAD_FRAME` | `WalSpaceTest`, `StoreLogSpaceTest`, the power-cut tests |
 | change what a failed force does | `Wal.failed`, `Wal.awaitForced` | `WalTimedTest`, `WalChannelTest`, `StoreWalFailureTest` |
 | change when the log is emptied | `Checkpoint` in `internal.store`, then `Wal.cut` | `StoreWalTest`, `WalTimedTest` |
 | change how rows lie in memory | `RowBlock.room`, `copyValues`, `allocateColumn` | `RowBlockTest`, `RowBlockReuseTest`, `RowBlockThreadsTest` |

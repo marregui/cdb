@@ -320,7 +320,8 @@ final class StorageBudget {
             for (final Version version : snapshot.orderedVersions()) {
                 named.add(version.folder);
             }
-            final StorageUsage.Table usage = walkTable(state.dir, named, snapshot.def().name(), null, seen);
+            final StorageUsage.Table usage = walkTable(state.dir, named, snapshot.def().name(),
+                    state.wal.usedBytes(), null, seen);
             tables.add(usage);
             total += usage.totalBytes();
         }
@@ -329,11 +330,11 @@ final class StorageBudget {
             try {
                 if (table.checkpointed() == null) {
                     // The disk usage is measurable even when the checkpoint cannot classify its files.
-                    total += treeBytes(table.dir(), seen, true);
+                    total += treeBytes(table.dir(), seen, true) - space(table.dir().resolve(WAL), table.logBytes());
                     tables.add(unknownTableUsage(table));
                 } else {
                     final StorageUsage.Table usage = walkTable(table.dir(), table.checkpointed(), table.def().name(),
-                            table.reason(), seen);
+                            table.logBytes(), table.reason(), seen);
                     tables.add(usage);
                     total += usage.totalBytes();
                 }
@@ -374,6 +375,7 @@ final class StorageBudget {
             final Path dir,
             final Set<String> named,
             final String table,
+            final long logBytes,
             final String error,
             final Set<Object> seen
     ) {
@@ -390,7 +392,11 @@ final class StorageBudget {
                     continue;
                 }
                 final long bytes = treeBytes(entry, seen, error != null);
-                if (WAL.equals(name) || Wal.CUT_FILE.equals(name)) {
+                if (WAL.equals(name)) {
+                    // by its own count: without the space laid out after its records, which admit does not count, and
+                    // with a record admitted that is not in the file yet
+                    log += logBytes == Long.MIN_VALUE ? bytes : logBytes;
+                } else if (Wal.CUT_FILE.equals(name)) {
                     log += bytes;
                 } else if (Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)) {
                     versions += bytes;
@@ -404,6 +410,15 @@ final class StorageBudget {
             throw new CdbException("cannot measure table folder [dir=" + dir + ']', e);
         }
         return new StorageUsage.Table(table, data, versions, log, error);
+    }
+
+    // the bytes of a degraded table's log after its records, 0 when unknown
+    private static long space(final Path log, final long logBytes) {
+        try {
+            return logBytes == Long.MIN_VALUE ? 0L : Math.max(0L, Files.size(log) - logBytes);
+        } catch (final IOException _) {
+            return 0L;
+        }
     }
 
     // Unreadable files outside degraded tables count nothing, including special directories such as lost+found.

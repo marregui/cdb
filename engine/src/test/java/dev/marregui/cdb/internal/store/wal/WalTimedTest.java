@@ -487,7 +487,7 @@ class WalTimedTest {
         final Wal written = Wal.open(source);
         written.append(1L, false, null, rows(2, 10L));
         written.append(2L, false, null, rows(3, 20L));
-        Files.write(file, formatOne(Files.readAllBytes(source.resolve(Wal.FILE))));
+        Files.write(file, formatOne(LogFrames.trim(source.resolve(Wal.FILE))));
         final long size = Files.size(file);
 
         final Wal wal = Wal.open(dir);
@@ -518,12 +518,12 @@ class WalTimedTest {
         final Wal wal = Wal.open(dir);
         wal.append(1L, false, null, rows(2, 10L));
         wal.append(2L, false, null, rows(2, 20L));
-        final byte[] previous = Files.readAllBytes(file);
+        final byte[] previous = LogFrames.trim(file);
         assertThat(blocks.scan(Wal.open(dir), 0L, DEF)).as("the old frames are whole").extracting(Wal.Entry::txn)
                 .containsExactly(1L, 2L);
         wal.reset();
         wal.append(3L, false, null, rows(2, 30L));
-        final byte[] current = Files.readAllBytes(file);
+        final byte[] current = LogFrames.trim(file);
         assertThat(Arrays.copyOfRange(current, FORMAT_1_HEADER, Wal.HEADER)).as("salt after the cut")
                 .isNotEqualTo(Arrays.copyOfRange(previous, FORMAT_1_HEADER, Wal.HEADER));
         final ByteBuffer frame = ByteBuffer.wrap(current, Wal.HEADER, current.length - Wal.HEADER)
