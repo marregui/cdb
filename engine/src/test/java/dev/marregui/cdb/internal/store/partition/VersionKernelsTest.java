@@ -85,7 +85,7 @@ class VersionKernelsTest {
     @Test
     void fixedWidthReadsEqualTheDefault() throws IOException {
         for (final int rows : ROWS) {
-            try (Fixture f = fixture(rows, 0, false)) {
+            try (final Fixture f = fixture(rows, 0, false)) {
                 for (final long[] w : windows(rows)) {
                     final int n = (int) w[1];
                     for (final int c : new int[] {TS, L, LATE_L, BEYOND}) {
@@ -112,7 +112,7 @@ class VersionKernelsTest {
     @Test
     void textReadsEqualTheExpectedValues() throws IOException {
         for (final int rows : ROWS) {
-            try (Fixture f = fixture(rows, 0, false)) {
+            try (final Fixture f = fixture(rows, 0, false)) {
                 for (final long[] w : windows(rows)) {
                     final int n = (int) w[1];
                     for (final int c : new int[] {S, V, LATE_S, LATE_V, BEYOND}) {
@@ -130,7 +130,7 @@ class VersionKernelsTest {
     @Test
     void rowAtOrAfterEqualsTheDefault() throws IOException {
         for (final int rows : ROWS) {
-            try (Fixture f = fixture(rows, 0, false)) {
+            try (final Fixture f = fixture(rows, 0, false)) {
                 for (final long micros : f.longConstants(TS)) {
                     for (final int c : new int[] {TS, LATE_L, BEYOND}) {
                         assertThat(f.version.rowAtOrAfter(c, micros))
@@ -148,7 +148,7 @@ class VersionKernelsTest {
     @Test
     void refineLongOverEveryRowEqualsTheDefault() throws IOException {
         for (final int rows : ROWS) {
-            try (Fixture f = fixture(rows, 0, false)) {
+            try (final Fixture f = fixture(rows, 0, false)) {
                 for (final int c : new int[] {TS, L, LATE_L, BEYOND}) {
                     for (final long constant : f.longConstants(c == TS ? TS : L)) {
                         for (final Compare op : Compare.values()) {
@@ -174,7 +174,7 @@ class VersionKernelsTest {
     @Test
     void refineDoubleOverEveryRowEqualsTheDefault() throws IOException {
         for (final int rows : ROWS) {
-            try (Fixture f = fixture(rows, 0, false)) {
+            try (final Fixture f = fixture(rows, 0, false)) {
                 for (final int c : new int[] {D, LATE_D, BEYOND}) {
                     for (final double constant : f.doubleConstants()) {
                         for (final Compare op : Compare.values()) {
@@ -218,7 +218,7 @@ class VersionKernelsTest {
     @Tag(REFINE)
     void refineLongEqualsTheWholeWindowWithinTheSurvivors() throws IOException {
         for (final int rows : ROWS) {
-            try (Fixture f = fixture(rows, 0, false)) {
+            try (final Fixture f = fixture(rows, 0, false)) {
                 for (final int c : new int[] {TS, L, LATE_L, BEYOND}) {
                     final List<Long> constants = f.longConstants(c == TS ? TS : L);
                     if (rows > MID_BLOCK_1) {
@@ -242,7 +242,7 @@ class VersionKernelsTest {
     @Tag(REFINE)
     void refineDoubleEqualsTheWholeWindowWithinTheSurvivors() throws IOException {
         for (final int rows : ROWS) {
-            try (Fixture f = fixture(rows, 0, false)) {
+            try (final Fixture f = fixture(rows, 0, false)) {
                 final List<Double> constants = f.doubleConstants();
                 if (rows > MID_BLOCK_1) {
                     constants.add(f.data.d[MID_BLOCK_1]);
@@ -266,7 +266,7 @@ class VersionKernelsTest {
     @Tag(REFINE)
     void refineTextEqualsTheWholeWindowWithinTheSurvivors() throws IOException {
         for (final int rows : ROWS) {
-            try (Fixture f = fixture(rows, 0, false)) {
+            try (final Fixture f = fixture(rows, 0, false)) {
                 for (final int c : new int[] {S, V, LATE_S, LATE_V, BEYOND}) {
                     for (final String constant : f.textConstants(c == S || c == LATE_S ? S : V)) {
                         for (final Compare op : Compare.values()) {
@@ -284,7 +284,7 @@ class VersionKernelsTest {
     @Test
     @Tag(REFINE)
     void refineReadsTheZoneMapOfTheBlocksItMeets() throws IOException {
-        try (Fixture f = fixture(9_000, 0, false)) {
+        try (final Fixture f = fixture(9_000, 0, false)) {
             final int[] sel = {1, ZoneMap.BLOCK_ROWS * 2 + 5};
             f.version.refineLong(L, 0L, 9_000, sel, sel.length, Compare.GT, 0L);
             assertThat(f.version.zoneBlocksBuilt(L)).isEqualTo(2);
@@ -343,7 +343,7 @@ class VersionKernelsTest {
     @Test
     void fixedWidthGathersEqualTheDefault() throws IOException {
         for (final int rows : ROWS) {
-            try (Fixture f = fixture(rows, 0, false)) {
+            try (final Fixture f = fixture(rows, 0, false)) {
                 for (final long[] w : windows(rows)) {
                     final int[] sel = selection((int) w[1]);
                     final int count = sel.length;
@@ -377,7 +377,7 @@ class VersionKernelsTest {
     @Test
     void textGathersEqualTheDefault() throws IOException {
         for (final int rows : ROWS) {
-            try (Fixture f = fixture(rows, 0, false)) {
+            try (final Fixture f = fixture(rows, 0, false)) {
                 for (final long[] w : windows(rows)) {
                     final int[] sel = selection((int) w[1]);
                     for (final int c : new int[] {S, V, LATE_S, LATE_V, BEYOND}) {
@@ -397,7 +397,7 @@ class VersionKernelsTest {
     @Test
     void aFileLongerThanItsRowsReadsByTheRowCount() throws IOException {
         for (final int rows : ROWS) {
-            try (Fixture f = fixture(rows, 1 + random.nextInt(4_096), false)) {
+            try (final Fixture f = fixture(rows, 1 + random.nextInt(4_096), false)) {
                 for (final long[] w : windows(rows)) {
                     final int n = (int) w[1];
                     final long[] longs = new long[n];
@@ -433,7 +433,7 @@ class VersionKernelsTest {
     /// SYMBOL values are the dictionary's own Strings.
     @Test
     void lowCardinalityTextIsShared() throws IOException {
-        try (Fixture f = fixture(9_000, 0, false)) {
+        try (final Fixture f = fixture(9_000, 0, false)) {
             final String[] first = new String[9_000];
             final String[] second = new String[9_000];
             f.version.texts(V, 0L, 9_000, first);
@@ -458,7 +458,7 @@ class VersionKernelsTest {
     /// refines as the default does past the bound.
     @Test
     void highCardinalityTextEqualsTheDefaultPastTheBound() throws IOException {
-        try (Fixture f = fixture(9_000, 0, true)) {
+        try (final Fixture f = fixture(9_000, 0, true)) {
             final String[] actual = new String[9_000];
             f.version.texts(V, 0L, 9_000, actual);
             assertThat(actual).containsExactly(f.expectedTexts(V, 0L, 9_000));
@@ -478,7 +478,7 @@ class VersionKernelsTest {
     /// A read of a column as another type is refused by an override as by the default.
     @Test
     void aReadAsAnotherTypeIsRefusedAsByTheDefault() throws IOException {
-        try (Fixture f = fixture(10, 0, false)) {
+        try (final Fixture f = fixture(10, 0, false)) {
             final int[] sel = every(10);
             assertThatThrownBy(() -> f.version.refineLong(D, 0L, 10, sel, 10, Compare.EQ, 1L))
                     .isInstanceOf(IllegalArgumentException.class);
@@ -497,7 +497,7 @@ class VersionKernelsTest {
 
     private void assertRefineTextOverEveryRowEqualsTheDefault(final int column) throws IOException {
         for (final int rows : ROWS) {
-            try (Fixture f = fixture(rows, 0, false)) {
+            try (final Fixture f = fixture(rows, 0, false)) {
                 for (final int c : new int[] {column, column == S ? LATE_S : LATE_V, BEYOND}) {
                     for (final String constant : f.textConstants(column)) {
                         for (final Compare op : Compare.values()) {

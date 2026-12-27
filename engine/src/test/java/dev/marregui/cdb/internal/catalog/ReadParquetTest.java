@@ -648,7 +648,7 @@ class ReadParquetTest {
     void onlyTheColumnsUsedAreDecoded() throws IOException {
         final Path file = files.resolve("c.parquet");
         FileFixture.parquet(file, GROUPS, 1_000, ReadParquetTest::fillGroup);
-        try (ParquetFileReader reader = ParquetFileReader.open(new LocalInputFile(file))) {
+        try (final ParquetFileReader reader = ParquetFileReader.open(new LocalInputFile(file))) {
             final BlockMetaData block = reader.getFooter().getBlocks().getFirst();
             FileFixture.overwrite(file, block.getColumns().get(2).getStartingPos(),
                     block.getColumns().get(2).getTotalSize());
@@ -768,7 +768,7 @@ class ReadParquetTest {
     }
 
     private static List<Path> parquetFiles(final Path folder) throws IOException {
-        try (Stream<Path> found = Files.walk(folder)) {
+        try (final Stream<Path> found = Files.walk(folder)) {
             return found.filter(path -> path.toString().endsWith(".parquet")).sorted().toList();
         }
     }
@@ -778,7 +778,7 @@ class ReadParquetTest {
     }
 
     private static void spoilAllButTheLastRowGroup(final Path file) throws IOException {
-        try (ParquetFileReader reader = ParquetFileReader.open(new LocalInputFile(file))) {
+        try (final ParquetFileReader reader = ParquetFileReader.open(new LocalInputFile(file))) {
             final List<BlockMetaData> blocks = reader.getFooter().getBlocks();
             assertThat(blocks).hasSizeGreaterThan(2);
             final long from = blocks.getFirst().getStartingPos();

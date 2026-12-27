@@ -69,7 +69,7 @@ class FileAccessTest {
     /// Without a files folder both functions are refused, and the message names the option.
     @Test
     void withoutAFolderBothAreRefused() {
-        try (Cdb cdb = Cdb.open(dir.resolve("other"))) {
+        try (final Cdb cdb = Cdb.open(dir.resolve("other"))) {
             for (final String sql : List.of(CSV, PARQUET)) {
                 assertThatThrownBy(() -> cdb.run(sql)).isInstanceOf(CdbException.class)
                         .hasMessageContaining("--files-dir");
@@ -107,7 +107,7 @@ class FileAccessTest {
         Files.createSymbolicLink(files.resolve("link.csv"), Path.of("sub", "one.csv"));
         Files.createSymbolicLink(files.resolve("again"), sub);
         for (final String path : List.of("sub/one.csv", "link.csv", "again/one.csv", "sub/*.csv", "again/o*")) {
-            try (Cursor rows = cursor("SELECT * FROM read_csv('" + path + "')", null)) {
+            try (final Cursor rows = cursor("SELECT * FROM read_csv('" + path + "')", null)) {
                 assertThat(rows.next().columns[0].textAt(0)).as(path).isEqualTo("inside");
             }
         }
@@ -122,7 +122,7 @@ class FileAccessTest {
     void anErrorNamesTheMatchedFile() throws IOException {
         Files.writeString(Files.createDirectory(files.resolve("d")).resolve("bad.txt"), "a,b\n1\n");
         for (final String path : List.of("d/*.txt", "d/*.txt/", "d//*.txt")) {
-            try (Cursor rows = cursor("SELECT * FROM read_csv('" + path + "')", null)) {
+            try (final Cursor rows = cursor("SELECT * FROM read_csv('" + path + "')", null)) {
                 assertThatThrownBy(rows::next).as(path).hasMessageContaining("file=d/bad.txt,");
             }
         }
@@ -132,7 +132,7 @@ class FileAccessTest {
     @Test
     void aLinkPutInAFilesPlaceIsNotFollowed() throws IOException {
         Files.writeString(dir.resolve("secret.csv"), "n\n1\n");
-        try (Cursor rows = cursor(CSV, null)) {
+        try (final Cursor rows = cursor(CSV, null)) {
             Files.delete(files.resolve("n.csv"));
             Files.createSymbolicLink(files.resolve("n.csv"), dir.resolve("secret.csv"));
             assertThatThrownBy(rows::next).isInstanceOf(CdbException.class).hasMessageContaining("file=n.csv");
@@ -143,7 +143,7 @@ class FileAccessTest {
     /// A pipe put in a file's place after the statement was planned is refused: opening it would wait for a writer.
     @Test
     void aPipePutInAFilesPlaceIsNotOpened() throws IOException, InterruptedException {
-        try (Cursor rows = cursor(CSV, null)) {
+        try (final Cursor rows = cursor(CSV, null)) {
             Files.delete(files.resolve("n.csv"));
             final Process made = new ProcessBuilder("mkfifo", files.resolve("n.csv").toString()).start();
             assertThat(made.waitFor(30L, TimeUnit.SECONDS)).isTrue();
@@ -167,7 +167,7 @@ class FileAccessTest {
         assertThatThrownBy(() -> ScopedValue.where(Store.READ_CANCEL, cancel).call(() -> plan(sql)))
                 .isInstanceOfSatisfying(CdbException.class, e -> assertThat(e.isCancellation()).isTrue());
         store.close();
-        try (Cdb cdb = Cdb.open(dir.resolve("other"), new CdbOptions(0L, 0L, files))) {
+        try (final Cdb cdb = Cdb.open(dir.resolve("other"), new CdbOptions(0L, 0L, files))) {
             assertThatThrownBy(() -> cdb.run(sql, 0L, 0, cancel))
                     .isInstanceOfSatisfying(CdbException.class, e -> assertThat(e.isCancellation()).isTrue());
         }
@@ -194,7 +194,7 @@ class FileAccessTest {
     @ParameterizedTest
     @ValueSource(strings = {CSV, PARQUET})
     void theFileIsClosedAtTheEnd(final String sql) {
-        try (Cursor rows = cursor(sql, null)) {
+        try (final Cursor rows = cursor(sql, null)) {
             assertThat(rows.next()).isNotNull();
             assertThat(store.externalFiles().openFiles()).isOne();
             while (rows.next() != null) {
@@ -208,7 +208,7 @@ class FileAccessTest {
     @ParameterizedTest
     @ValueSource(strings = {CSV, PARQUET})
     void theFileIsClosedWhenTheReaderStopsEarly(final String sql) {
-        try (Cursor rows = cursor(sql + " LIMIT 1", null)) {
+        try (final Cursor rows = cursor(sql + " LIMIT 1", null)) {
             assertThat(rows.next().size).isOne();
         }
         assertThat(store.externalFiles().openFiles()).isZero();
@@ -225,7 +225,7 @@ class FileAccessTest {
     @ValueSource(strings = {CSV, PARQUET})
     void theFileIsClosedOnCancel(final String sql) {
         final CdbCancel cancel = new CdbCancel();
-        try (Cursor rows = cursor(sql, cancel)) {
+        try (final Cursor rows = cursor(sql, cancel)) {
             rows.next();
             assertThat(store.externalFiles().openFiles()).isOne();
             cancel.cancel();
@@ -239,7 +239,7 @@ class FileAccessTest {
     void theFileIsClosedOnAnError() throws IOException {
         Files.writeString(files.resolve("n.csv"), "wrong\n", StandardOpenOption.APPEND);
         for (final String sql : List.of(CSV, "SELECT sum(n) FROM read_csv('n.csv', 'n LONG')")) {
-            try (Cursor rows = cursor(sql, null)) {
+            try (final Cursor rows = cursor(sql, null)) {
                 assertThatThrownBy(() -> drain(rows)).isInstanceOf(CdbException.class)
                         .hasMessageContaining("line=" + (ROWS + 2));
                 assertThat(store.externalFiles().openFiles()).isZero();
@@ -275,7 +275,7 @@ class FileAccessTest {
 
     private void assertChanged(final String sql, final String message, final Change change) {
         final Path file = files.resolve(sql.equals(CSV) ? "n.csv" : "n.parquet");
-        try (Cursor rows = cursor(sql, null)) {
+        try (final Cursor rows = cursor(sql, null)) {
             assertThat(rows.next()).isNotNull();
             change.apply(file);
             assertThatThrownBy(() -> drain(rows)).isInstanceOf(CdbException.class).hasMessageContaining(message);

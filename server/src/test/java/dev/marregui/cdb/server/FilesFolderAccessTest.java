@@ -45,8 +45,9 @@ class FilesFolderAccessTest {
         Files.createSymbolicLink(globbed.resolve("b.csv"), dir.resolve("x"));
         Files.createSymbolicLink(files.resolve("out.csv"), dir.resolve("x"));
         final Secrets secrets = Secrets.load(auth);
-        try (Cdb cdb = CdbServe.open(options("--files-dir", files.toString(), "--auth-dir", auth.toString()));
-                CdbServer server = CdbServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0),
+        try (final Cdb cdb = CdbServe.open(options("--files-dir", files.toString(), "--auth-dir", auth.toString()));
+                final CdbServer server =
+                        CdbServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0),
                         secrets)) {
             for (final String name : List.of(Secrets.OWNER_FILE, Secrets.READ_ONLY_FILE)) {
                 final String secret = Files.readString(auth.resolve(name), StandardCharsets.US_ASCII).strip();
@@ -95,12 +96,13 @@ class FilesFolderAccessTest {
         for (int i = 0; i < 2_000; i++) {
             Files.writeString(files.resolve(i + ".csv"), "s\n");
         }
-        try (Cdb cdb = CdbServe.open(options("--files-dir", files.toString()));
-                PgServer server = PgServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), null,
+        try (final Cdb cdb = CdbServe.open(options("--files-dir", files.toString()));
+                final PgServer server =
+                        PgServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), null,
                         3_000, 10_000, 1L, 10);
-                Connection connection = DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + server.port()
+                final Connection connection = DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + server.port()
                         + "/cdb?user=u");
-                PreparedStatement query = connection.prepareStatement("SELECT * FROM read_csv('*.csv')")) {
+                final PreparedStatement query = connection.prepareStatement("SELECT * FROM read_csv('*.csv')")) {
             for (final Executable run : List.<Executable>of(query::getMetaData, query::executeQuery)) {
                 assertThatThrownBy(run::execute).isInstanceOfSatisfying(SQLException.class,
                         cancelled -> {

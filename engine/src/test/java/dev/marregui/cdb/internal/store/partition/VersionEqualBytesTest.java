@@ -17,7 +17,7 @@ class VersionEqualBytesTest {
     /// off.
     @Test
     void comparesATextEndingAtTheLastByteOfTheData() {
-        try (Arena arena = Arena.ofConfined()) {
+        try (final Arena arena = Arena.ofConfined()) {
             for (int length = 1; length <= 15; length++) {
                 final MemorySegment data = arena.allocate(length + 2L);
                 final byte[] bytes = new byte[length];
@@ -36,7 +36,7 @@ class VersionEqualBytesTest {
     /// Equal bytes compare equal and one flipped bit anywhere compares unequal, at lengths 0 to 24 and offsets 0 to 7.
     @Test
     void agreesWithArraysEqualsAtEveryLengthOffsetAndDifference() {
-        try (Arena arena = Arena.ofConfined()) {
+        try (final Arena arena = Arena.ofConfined()) {
             final MemorySegment data = arena.allocate(64L);
             for (int length = 0; length <= 24; length++) {
                 for (int offset = 0; offset < 8; offset++) {

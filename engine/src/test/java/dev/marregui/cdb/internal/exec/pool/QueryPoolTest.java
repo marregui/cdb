@@ -54,8 +54,8 @@ class QueryPoolTest {
     void partialsComeInFrameOrderAtEveryPoolSize(final int threads) {
         final int frames = 500;
         final Set<String> runners = ConcurrentHashMap.newKeySet();
-        try (QueryPool pool = QueryPool.of(threads);
-             Job<Long> job = pool.submit(frames, f -> {
+        try (final QueryPool pool = QueryPool.of(threads);
+             final Job<Long> job = pool.submit(frames, f -> {
                  runners.add(Thread.currentThread().getName());
                  spin(4 * (frames - f));
                  return f * 31L + 7L;
@@ -76,15 +76,15 @@ class QueryPoolTest {
         final CountDownLatch held = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
         final List<String> runners = new CopyOnWriteArrayList<>();
-        try (QueryPool pool = QueryPool.of(1);
-             Job<String> blocker = pool.submit(1, _ -> {
+        try (final QueryPool pool = QueryPool.of(1);
+             final Job<String> blocker = pool.submit(1, _ -> {
                  held.countDown();
                  awaitLatch(release);
                  return Thread.currentThread().getName();
              }, context(pool, null))) {
             try {
                 assertThat(held.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue();
-                try (Job<Integer> job = pool.submit(3, f -> {
+                try (final Job<Integer> job = pool.submit(3, f -> {
                     runners.add(Thread.currentThread().getName());
                     return f;
                 }, context(pool, null))) {
@@ -107,8 +107,8 @@ class QueryPoolTest {
     void theFirstFailureOnTheAwaiterIsThrownByEveryAwait(final boolean error) {
         final Throwable failure = failure(error);
         final AtomicInteger started = new AtomicInteger();
-        try (QueryPool pool = QueryPool.of(0);
-             Job<Integer> job = pool.submit(10, f -> {
+        try (final QueryPool pool = QueryPool.of(0);
+             final Job<Integer> job = pool.submit(10, f -> {
                  started.incrementAndGet();
                  if (f == 3) {
                      throw unchecked(failure);
@@ -135,8 +135,8 @@ class QueryPoolTest {
         final CountDownLatch first = new CountDownLatch(1);
         final CountDownLatch fail = new CountDownLatch(1);
         final CountDownLatch another = new CountDownLatch(1);
-        try (QueryPool pool = QueryPool.of(1);
-             Job<Integer> job = pool.submit(1_000, f -> {
+        try (final QueryPool pool = QueryPool.of(1);
+             final Job<Integer> job = pool.submit(1_000, f -> {
                  if (f == 0) {
                      first.countDown();
                      awaitLatch(fail);
@@ -168,8 +168,8 @@ class QueryPoolTest {
         final AtomicInteger ran = new AtomicInteger();
         final AtomicReference<String> nextRunner = new AtomicReference<>();
         final CdbCancel cancel = new CdbCancel();
-        try (QueryPool pool = QueryPool.of(1);
-             Job<Integer> blocker = pool.submit(1, f -> {
+        try (final QueryPool pool = QueryPool.of(1);
+             final Job<Integer> blocker = pool.submit(1, f -> {
                  held.countDown();
                  awaitLatch(release);
                  return f;
@@ -180,11 +180,11 @@ class QueryPoolTest {
                 release.countDown();
                 throw e;
             }
-            try (Job<Integer> cancelled = pool.submit(100, f -> {
+            try (final Job<Integer> cancelled = pool.submit(100, f -> {
                 ran.incrementAndGet();
                 return f;
             }, context(pool, cancel));
-                 Job<Integer> next = pool.submit(1, f -> {
+                 final Job<Integer> next = pool.submit(1, f -> {
                      nextRunner.set(Thread.currentThread().getName());
                      nextRan.countDown();
                      return f;
@@ -211,7 +211,7 @@ class QueryPoolTest {
         final CountDownLatch closed = new CountDownLatch(1);
         final AtomicInteger ended = new AtomicInteger();
         final AtomicInteger endedAtClose = new AtomicInteger(-1);
-        try (QueryPool pool = QueryPool.of(3)) {
+        try (final QueryPool pool = QueryPool.of(3)) {
             final Job<Integer> job = pool.submit(3, f -> {
                 started.countDown();
                 awaitLatch(gate);
@@ -244,7 +244,7 @@ class QueryPoolTest {
         final CountDownLatch gate = new CountDownLatch(1);
         final AtomicInteger started = new AtomicInteger();
         final AtomicBoolean closeReturned = new AtomicBoolean();
-        try (QueryPool pool = QueryPool.of(1)) {
+        try (final QueryPool pool = QueryPool.of(1)) {
             final Job<Integer> job = pool.submit(10, f -> {
                 started.incrementAndGet();
                 if (f == 0) {
@@ -275,7 +275,7 @@ class QueryPoolTest {
     /// An await after the job's close is refused, and a second close returns.
     @Test
     void anAwaitAfterCloseIsRefused() {
-        try (QueryPool pool = QueryPool.of(0)) {
+        try (final QueryPool pool = QueryPool.of(0)) {
             final Job<Integer> job = pool.submit(2, f -> f, context(pool, null));
             assertThat(job.await(0)).isZero();
             job.close();
@@ -293,8 +293,8 @@ class QueryPoolTest {
         final RuntimeException late = new IllegalStateException("frame 7 failed");
         final RuntimeException early = new IllegalStateException("frame 2 failed");
         final CountDownLatch lateFailed = new CountDownLatch(1);
-        try (QueryPool pool = QueryPool.of(threads);
-             Job<Integer> job = pool.submit(10, f -> {
+        try (final QueryPool pool = QueryPool.of(threads);
+             final Job<Integer> job = pool.submit(10, f -> {
                  if (f == 7) {
                      lateFailed.countDown();
                      throw late;
@@ -311,8 +311,8 @@ class QueryPoolTest {
             assertThatThrownBy(() -> job.await(3)).isSameAs(early);
         }
         // with the failure at 7 alone, frames 0 to 6 answer
-        try (QueryPool pool = QueryPool.of(threads);
-             Job<Integer> job = pool.submit(10, f -> {
+        try (final QueryPool pool = QueryPool.of(threads);
+             final Job<Integer> job = pool.submit(10, f -> {
                  if (f == 7) {
                      lateFailed.countDown();
                      throw late;
@@ -330,9 +330,9 @@ class QueryPoolTest {
     /// the awaiting worker rather than wait for the pool.
     @Test
     void aFrameThatAwaitsANestedJobOnAPoolOfOneEnds() {
-        try (QueryPool pool = QueryPool.of(1);
-             Job<Integer> outer = pool.submit(4, f -> {
-                 try (Job<Integer> inner = pool.submit(3, g -> f * 10 + g, context(pool, null))) {
+        try (final QueryPool pool = QueryPool.of(1);
+             final Job<Integer> outer = pool.submit(4, f -> {
+                 try (final Job<Integer> inner = pool.submit(3, g -> f * 10 + g, context(pool, null))) {
                      return inner.await(0) + inner.await(1) + inner.await(2);
                  }
              }, context(pool, null))) {
@@ -348,7 +348,7 @@ class QueryPoolTest {
         final Set<String> runners = ConcurrentHashMap.newKeySet();
         final QueryPool pool = QueryPool.of(2);
         pool.close();
-        try (Job<Integer> job = pool.submit(5, f -> {
+        try (final Job<Integer> job = pool.submit(5, f -> {
             runners.add(Thread.currentThread().getName());
             return f;
         }, context(pool, null))) {
@@ -365,8 +365,8 @@ class QueryPoolTest {
     void workersRunAtMostTheWindowPastTheAwaitedFrame() {
         final int threads = 3;
         final AtomicInteger highest = new AtomicInteger(-1);
-        try (QueryPool pool = QueryPool.of(threads);
-             Job<Integer> job = pool.submit(100, f -> {
+        try (final QueryPool pool = QueryPool.of(threads);
+             final Job<Integer> job = pool.submit(100, f -> {
                  highest.accumulateAndGet(f, Math::max);
                  return f;
              }, context(pool, null))) {
@@ -387,8 +387,8 @@ class QueryPoolTest {
         final CdbCancel cancel = new CdbCancel();
         final AtomicReference<CdbException> thrown = new AtomicReference<>();
         final AtomicBoolean interruptKept = new AtomicBoolean();
-        try (QueryPool pool = QueryPool.of(1);
-             Job<Integer> job = pool.submit(1, f -> {
+        try (final QueryPool pool = QueryPool.of(1);
+             final Job<Integer> job = pool.submit(1, f -> {
                  first.countDown();
                  awaitLatch(gate);
                  return f;
@@ -436,15 +436,16 @@ class QueryPoolTest {
     void workersStartAtTheFirstSubmitAreNamedAndEndAtClose() {
         final Set<Thread> before = Set.copyOf(Thread.getAllStackTraces().keySet());
         final List<Thread> workers;
-        try (QueryPool none = QueryPool.of(0); Job<Integer> job = none.submit(4, f -> f, context(none, null))) {
+        try (final QueryPool none = QueryPool.of(0);
+             final Job<Integer> job = none.submit(4, f -> f, context(none, null))) {
             for (int f = 0; f < 4; f++) {
                 assertThat(job.await(f)).isEqualTo(f);
             }
             assertThat(newWorkers(before)).isEmpty();
         }
-        try (QueryPool pool = QueryPool.of(3)) {
+        try (final QueryPool pool = QueryPool.of(3)) {
             assertThat(newWorkers(before)).isEmpty();
-            try (Job<Integer> job = pool.submit(8, f -> f, context(pool, null))) {
+            try (final Job<Integer> job = pool.submit(8, f -> f, context(pool, null))) {
                 for (int f = 0; f < 8; f++) {
                     assertThat(job.await(f)).isEqualTo(f);
                 }
@@ -474,7 +475,7 @@ class QueryPoolTest {
         final AtomicInteger repeated = new AtomicInteger();
         final Queue<Throwable> failures = new ConcurrentLinkedQueue<>();
         final List<Thread> threads = new ArrayList<>();
-        try (QueryPool pool = QueryPool.of(3)) {
+        try (final QueryPool pool = QueryPool.of(3)) {
             for (int c = 0; c < consumers; c++) {
                 final int id = c;
                 final Random random = new Random(SEED + id);
@@ -489,7 +490,7 @@ class QueryPoolTest {
                             }
                             final AtomicIntegerArray runs = new AtomicIntegerArray(frames);
                             final int base = (id * rounds + r) * 64;
-                            try (Job<Integer> job = pool.submit(frames, f -> {
+                            try (final Job<Integer> job = pool.submit(frames, f -> {
                                 runs.incrementAndGet(f);
                                 spin(spins[f]);
                                 return base + f;

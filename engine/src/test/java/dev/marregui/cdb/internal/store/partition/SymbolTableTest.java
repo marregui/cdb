@@ -30,7 +30,7 @@ class SymbolTableTest {
     /// by several threads at once.
     @Test
     void hashOfIsTheTextsAcrossGrowth(@TempDir final Path dir) throws Exception {
-        try (SymbolTable table = SymbolTable.open(dir.resolve("s.sym"))) {
+        try (final SymbolTable table = SymbolTable.open(dir.resolve("s.sym"))) {
             final AtomicInteger wrong = new AtomicInteger();
             for (int size = 0; size < 5_000; size += 500) {
                 for (int i = size; i < size + 500; i++) {

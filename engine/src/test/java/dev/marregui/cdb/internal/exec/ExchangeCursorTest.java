@@ -142,7 +142,7 @@ class ExchangeCursorTest {
         final Plan newest = new Plan.Project(scan(Long.MIN_VALUE, Long.MAX_VALUE, List.of(), true), List.of(COLUMN_X),
                 X);
         for (final int threads : POOL_SIZES) {
-            try (QueryPool pool = QueryPool.of(threads)) {
+            try (final QueryPool pool = QueryPool.of(threads)) {
                 assertThat(exchange(x, parts, 3, pool).longs()).as("threads %d", threads).isEqualTo(range(0, 9));
                 assertThat(exchange(newest, parts, 3, pool).longs()).as("threads %d", threads)
                         .isEqualTo(range(0, 9).reversed());
@@ -187,7 +187,7 @@ class ExchangeCursorTest {
                     .rows();
             final int frameRows = frameSizes[random.nextInt(frameSizes.length)];
             for (final int threads : POOL_SIZES) {
-                try (QueryPool pool = QueryPool.of(threads)) {
+                try (final QueryPool pool = QueryPool.of(threads)) {
                     assertThat(exchange(segment, parts, frameRows, pool).rows())
                             .as("seed %d round %d frameRows %d threads %d", seed, round, frameRows, threads)
                             .isEqualTo(expected);
@@ -201,7 +201,7 @@ class ExchangeCursorTest {
     @Test
     void anEarlyCloseGivesBackThePagesReadAhead() {
         final QueryMemory.Budget budget = new QueryMemory.Budget(1L << 30);
-        try (QueryPool pool = QueryPool.of(3)) {
+        try (final QueryPool pool = QueryPool.of(3)) {
             QueryMemory.scoped(budget, () -> {
                 final RowsFakes.FakeReader reader = new RowsFakes.FakeReader(table(), List.of(partition(0, 20_000)));
                 final Cursor cursor = new ExchangeCursor(FrameSource.of(scan(Long.MIN_VALUE, Long.MAX_VALUE, List.of(),
@@ -222,7 +222,7 @@ class ExchangeCursorTest {
     void closeBeforeTheEndReleasesTheReaderOnce() {
         for (final int threads : POOL_SIZES) {
             final RowsFakes.FakeReader reader = new RowsFakes.FakeReader(table(), List.of(partition(0, 9)));
-            try (QueryPool pool = QueryPool.of(threads)) {
+            try (final QueryPool pool = QueryPool.of(threads)) {
                 final ExchangeCursor exchange = new ExchangeCursor(FrameSource.of(scan(Long.MIN_VALUE,
                         Long.MAX_VALUE, List.of(), false), reader, 3, new QueryContext(null, pool)));
                 assertThat(exchange.next()).isNotNull();
@@ -242,8 +242,8 @@ class ExchangeCursorTest {
             final RowsFakes.FakeReader reader = new RowsFakes.FakeReader(table(), List.of(failingFrom(6)));
             final Plan x = new Plan.Project(scan(Long.MIN_VALUE, Long.MAX_VALUE, List.of(), false),
                     List.of(COLUMN_X), X);
-            try (QueryPool pool = QueryPool.of(threads);
-                 ExchangeCursor exchange = new ExchangeCursor(FrameSource.of(x, reader, 3,
+            try (final QueryPool pool = QueryPool.of(threads);
+                 final ExchangeCursor exchange = new ExchangeCursor(FrameSource.of(x, reader, 3,
                          new QueryContext(null, pool)))) {
                 final List<Page> read = new ArrayList<>();
                 read.add(exchange.next());
@@ -263,8 +263,8 @@ class ExchangeCursorTest {
     void aCancelStopsTheExchange() {
         final RowsFakes.FakeReader reader = new RowsFakes.FakeReader(table(), List.of(partition(0, 9)));
         final CdbCancel cancel = new CdbCancel();
-        try (QueryPool pool = QueryPool.of(0);
-             ExchangeCursor exchange = new ExchangeCursor(FrameSource.of(scan(Long.MIN_VALUE, Long.MAX_VALUE,
+        try (final QueryPool pool = QueryPool.of(0);
+             final ExchangeCursor exchange = new ExchangeCursor(FrameSource.of(scan(Long.MIN_VALUE, Long.MAX_VALUE,
                      List.of(), false), reader, 3, new QueryContext(cancel, pool)))) {
             assertThat(exchange.next()).isNotNull();
             cancel.cancel();

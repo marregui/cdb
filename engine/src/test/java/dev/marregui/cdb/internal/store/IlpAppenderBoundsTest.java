@@ -26,8 +26,8 @@ class IlpAppenderBoundsTest {
     /// microsecond of year 9999 are written.
     @Test
     void refusesADesignatedTimestampOutsideQuestDbsRange(@TempDir final Path root) {
-        try (Store store = Store.open(root)) {
-            try (CdbAppender appender = store.appender()) {
+        try (final Store store = Store.open(root)) {
+            try (final CdbAppender appender = store.appender()) {
                 appender.table("m").longColumn("n", 1L).at(0L);
                 assertThatThrownBy(() -> appender.table("m").longColumn("n", 2L).at(-5L))
                         .isInstanceOf(CdbException.class);
@@ -35,7 +35,7 @@ class IlpAppenderBoundsTest {
                         .isInstanceOf(CdbException.class);
                 appender.table("m").longColumn("n", 4L).at(YEAR_10000_MICROS - 1L);
             }
-            try (TableReader r = store.reader("m")) {
+            try (final TableReader r = store.reader("m")) {
                 assertThat(rows(r)).containsExactly("1|0", "4|" + (YEAR_10000_MICROS - 1L));
             }
         }
@@ -46,8 +46,8 @@ class IlpAppenderBoundsTest {
     @Test
     void castsIntegerToTimestampAndBooleanToNumbers(@TempDir final Path root) {
         final long t = micros("2026-11-01T10:00:00Z");
-        try (Store store = Store.open(root)) {
-            try (CdbAppender appender = store.appender()) {
+        try (final Store store = Store.open(root)) {
+            try (final CdbAppender appender = store.appender()) {
                 appender.table("m").timestampColumn("at", t).longColumn("n", 7L).doubleColumn("d", 0.5).at(t);
                 appender.table("m").longColumn("at", t + 5L).booleanColumn("n", true).booleanColumn("d", true)
                         .at(t + 1L);
@@ -55,7 +55,7 @@ class IlpAppenderBoundsTest {
                 assertThatThrownBy(() -> appender.table("m").stringColumn("n", "x").at(t + 3L))
                         .isInstanceOf(CdbException.class);
             }
-            try (TableReader r = store.reader("m")) {
+            try (final TableReader r = store.reader("m")) {
                 assertThat(rows(r)).containsExactly(
                         t + "|7|0.5|" + t,
                         (t + 5L) + "|1|1.0|" + (t + 1L),

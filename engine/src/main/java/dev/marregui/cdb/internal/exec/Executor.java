@@ -210,7 +210,7 @@ public final class Executor {
             // the operand may hold an IN subquery of its own
             final Bound operand = runSubqueries(args.getFirst(), store, nowMicros, ctx);
             final InSet set;
-            try (Cursor rows = open(query.plan(), store, nowMicros, ctx)) {
+            try (final Cursor rows = open(query.plan(), store, nowMicros, ctx)) {
                 set = InSet.read(rows, operand.type(), nowMicros, IN_SUBQUERY_MAX_ROWS, query.pos());
             }
             return new Bound.Call(function, List.of(operand, new Bound.Constant(set, valueType)), type);

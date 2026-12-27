@@ -48,7 +48,7 @@ class PageBorrowTest {
     @Test
     void aPageKeptPastItsLoanReadsPoison() {
         assumeTrue(Page.class.desiredAssertionStatus(), "poison is for -ea runs");
-        try (ScanCursor cursor = scan(false)) {
+        try (final ScanCursor cursor = scan(false)) {
             final Page first = cursor.borrow();
             assertThat(first.columns[0].getLong(0)).isZero();
             final Page second = cursor.borrow();
@@ -64,7 +64,7 @@ class PageBorrowTest {
     @Test
     void theScanRefillsOnePage() {
         assumeFalse(Page.class.desiredAssertionStatus(), "the refill runs with -da for Page");
-        try (ScanCursor cursor = scan(false)) {
+        try (final ScanCursor cursor = scan(false)) {
             final Page first = cursor.borrow();
             final Page second = cursor.borrow();
             assertThat(second).isSameAs(first);
@@ -87,7 +87,7 @@ class PageBorrowTest {
     /// A `next` after a `borrow` gives a page the caller owns: the filter's following call does not rewrite it.
     @Test
     void aNextAfterABorrowGivesAnOwnedPage() {
-        try (FilterCursor cursor = new FilterCursor(scan(false), where(_ -> true))) {
+        try (final FilterCursor cursor = new FilterCursor(scan(false), where(_ -> true))) {
             assertThat(cursor.borrow().columns[0].getLong(0)).isZero();
             final Page owned = cursor.next();
             assertThat(owned.size).isEqualTo(Page.CAPACITY);

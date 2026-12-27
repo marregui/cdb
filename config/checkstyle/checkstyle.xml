@@ -57,12 +57,18 @@
         <!-- G-10.2: final on locals, enhanced-for variables, single-type catch parameters and method and constructor
              parameters never reassigned; a parameter that is reassigned, and the parameters of a method without a body,
              are not reported (FinalParameters, used until 2.0.1, reported every parameter without final). Left to
-             review, because FinalLocalVariable does not report them (Checkstyle 14.3.0): fields, try-with-resources
-             variables, multi-catch parameters, basic-for initialisers, an unnamed (_) enhanced-for variable and an
-             unnamed (_) local. -->
+             review, because FinalLocalVariable does not report them (Checkstyle 14.3.0): fields, multi-catch
+             parameters, basic-for initialisers, an unnamed (_) enhanced-for variable and an unnamed (_) local.
+             Try-with-resources variables, which it does not report either, are the next module's. -->
         <module name="FinalLocalVariable">
             <property name="validateEnhancedForLoopVariable" value="true"/>
             <property name="tokens" value="VARIABLE_DEF,PARAMETER_DEF"/>
+        </module>
+        <!-- G-10.2: final on a variable a try-with-resources declares; cdb's own, not in the standard's file -->
+        <module name="MatchXpath">
+            <property name="id" value="G-10.2-resource"/>
+            <property name="query" value="//RESOURCE[IDENT and TYPE and not(MODIFIERS/FINAL)]"/>
+            <message key="matchxpath.match" value="try-with-resources variable is not final (G-10.2)"/>
         </module>
         <!-- G-10.2: a local declared without an initialiser and assigned later stays bare -->
         <module name="SuppressionXpathSingleFilter">

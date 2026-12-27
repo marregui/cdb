@@ -56,7 +56,7 @@ class SymbolBudgetTest {
     @Test
     void sqlRefusesNewValuesAlone(@TempDir final Path root) {
         final long liveBefore = RowBlock.liveBytes();
-        try (Store store = seeded(root)) {
+        try (final Store store = seeded(root)) {
             assertRefused(store, () -> sql(store, "INSERT INTO m VALUES ('2026-11-01T01', 'new', 2)"));
             assertRefused(store, () -> sql(store, "INSERT INTO m VALUES ('2026-11-01T01', 'a', 2),"
                     + " ('2026-11-01T01', 'new', 3)"));
@@ -76,8 +76,8 @@ class SymbolBudgetTest {
     /// before and after it are committed by the flush they share.
     @Test
     void anAppenderDropsTheRefusedRowAlone(@TempDir final Path root) {
-        try (Store store = seeded(root)) {
-            try (CdbAppender appender = store.appender()) {
+        try (final Store store = seeded(root)) {
+            try (final CdbAppender appender = store.appender()) {
                 appender.table("m").symbol("s", "a").longColumn("n", 5L).at(DAY1 + 5L);
                 assertRefused(store, () -> appender.table("m").symbol("s", "new").longColumn("n", 6L).at(DAY1 + 6L));
                 assertThatThrownBy(() -> appender.table("m").symbol("added", "new").longColumn("n", 6L).at(DAY1 + 6L))
@@ -94,7 +94,7 @@ class SymbolBudgetTest {
     /// waits for the applier, then goes in.
     @Test
     void aValueAnsweredButNotAppliedIsKnown(@TempDir final Path root) throws Exception {
-        try (Store store = seeded(root)) {
+        try (final Store store = seeded(root)) {
             store.symbolBudget.limitBytes(Long.MAX_VALUE);
             store.applierPaused = true;
             sql(store, "INSERT INTO m VALUES ('2026-11-02', 'late', 2)");
@@ -124,20 +124,20 @@ class SymbolBudgetTest {
     /// detached; under the bound it attaches.
     @Test
     void anAttachOfForeignParquetIsRefused(@TempDir final Path scratch) {
-        try (Store from = seeded(scratch.resolve("from")); Store to = seeded(scratch.resolve("to"))) {
+        try (final Store from = seeded(scratch.resolve("from")); final Store to = seeded(scratch.resolve("to"))) {
             from.symbolBudget.limitBytes(Long.MAX_VALUE);
             sql(from, "INSERT INTO m VALUES ('2026-11-02', 'foreign', 2)");
             final long day2 = DAY1 + Retention.DAY_MICROS;
-            try (TableWriter w = from.writer("m", WAIT_MILLIS)) {
+            try (final TableWriter w = from.writer("m", WAIT_MILLIS)) {
                 w.changePartitionMembership(PartitionAction.DETACH_PARQUET, new long[] {day2});
             }
-            try (TableReader source = from.backupReader("m"); TableWriter w = to.writer("m", WAIT_MILLIS)) {
+            try (final TableReader source = from.backupReader("m"); final TableWriter w = to.writer("m", WAIT_MILLIS)) {
                 w.importDetachedParquet(source.parquetPartitions().getFirst(), ParquetPartition.Origin.CDB);
                 assertRefused(to, () -> w.changePartitionMembership(PartitionAction.ATTACH, new long[] {day2}));
             }
             assertThat(read(to, "m")).hasSize(2);
             to.symbolBudget.limitBytes(Long.MAX_VALUE);
-            try (TableWriter w = to.writer("m", WAIT_MILLIS)) {
+            try (final TableWriter w = to.writer("m", WAIT_MILLIS)) {
                 w.changePartitionMembership(PartitionAction.ATTACH, new long[] {day2});
             }
             assertThat(read(to, "m")).hasSize(3).endsWith(day2 + "|\"foreign\"|2");
@@ -148,14 +148,14 @@ class SymbolBudgetTest {
     /// the next new value is refused.
     @Test
     void anAttachBegunUnderTheBoundIsWhole(@TempDir final Path scratch) {
-        try (Store from = seeded(scratch.resolve("from")); Store to = seeded(scratch.resolve("to"))) {
+        try (final Store from = seeded(scratch.resolve("from")); final Store to = seeded(scratch.resolve("to"))) {
             from.symbolBudget.limitBytes(Long.MAX_VALUE);
             sql(from, "INSERT INTO m SELECT '2026-11-02'::TIMESTAMP, 'id' || x, x FROM long_sequence(100)");
             final long day2 = DAY1 + Retention.DAY_MICROS;
-            try (TableWriter w = from.writer("m", WAIT_MILLIS)) {
+            try (final TableWriter w = from.writer("m", WAIT_MILLIS)) {
                 w.changePartitionMembership(PartitionAction.DETACH_PARQUET, new long[] {day2});
             }
-            try (TableReader source = from.backupReader("m"); TableWriter w = to.writer("m", WAIT_MILLIS)) {
+            try (final TableReader source = from.backupReader("m"); final TableWriter w = to.writer("m", WAIT_MILLIS)) {
                 w.importDetachedParquet(source.parquetPartitions().getFirst(), ParquetPartition.Origin.CDB);
                 to.symbolBudget.limitBytes(to.symbolBudget.usedBytes() + 1L);
                 w.changePartitionMembership(PartitionAction.ATTACH, new long[] {day2});
@@ -170,14 +170,14 @@ class SymbolBudgetTest {
     /// not after a wait each.
     @Test
     void oneWaitForTheApplierIsEnough(@TempDir final Path root) {
-        try (Store store = seeded(root)) {
+        try (final Store store = seeded(root)) {
             store.readWaitNanos = TimeUnit.MILLISECONDS.toNanos(500L);
             store.symbolBudget.limitBytes(Long.MAX_VALUE);
             store.applierPaused = true;
             sql(store, "INSERT INTO m VALUES ('2026-11-02', 'late', 2)");
             store.symbolBudget.limitBytes(NOTHING);
             final long startNanos = System.nanoTime();
-            try (CdbAppender appender = store.appender()) {
+            try (final CdbAppender appender = store.appender()) {
                 for (int i = 0; i < 20; i++) {
                     final String value = "new" + i;
                     assertThatThrownBy(() -> appender.table("m").symbol("s", value).longColumn("n", 6L).at(DAY1))
@@ -193,7 +193,7 @@ class SymbolBudgetTest {
     /// An Error in a rename leaves the values counted once, and dropping the table gives them back.
     @Test
     void anErrorInARenameCountsTheValuesOnce(@TempDir final Path root) {
-        try (Store store = seeded(root)) {
+        try (final Store store = seeded(root)) {
             final long one = store.symbolBudget.usedBytes();
             StoreFiles.recorder = new SilentRecorder() {
                 @Override
@@ -217,7 +217,7 @@ class SymbolBudgetTest {
     /// column, then the table, takes back what each held.
     @Test
     void droppedColumnsAndTablesGiveTheirBytesBack(@TempDir final Path root) {
-        try (Store store = seeded(root)) {
+        try (final Store store = seeded(root)) {
             final long one = store.symbolBudget.usedBytes();
             assertThat(one).isPositive();
             sql(store, "ALTER TABLE m RENAME COLUMN s TO t");
@@ -240,7 +240,7 @@ class SymbolBudgetTest {
     void whatAReplayBringsCounts(@TempDir final Path scratch) throws Exception {
         final Path live = scratch.resolve("live");
         final Path copy = scratch.resolve("copy");
-        try (Store store = seeded(live)) {
+        try (final Store store = seeded(live)) {
             store.symbolBudget.limitBytes(Long.MAX_VALUE);
             store.applierPaused = true;
             sql(store, "INSERT INTO m VALUES ('2026-11-02', 'logged', 2)");
@@ -248,7 +248,7 @@ class SymbolBudgetTest {
             store.applierPaused = false;
         }
         assertThat(Files.size(copy.resolve("m").resolve("_wal"))).isPositive();
-        try (Store store = Store.open(copy)) {
+        try (final Store store = Store.open(copy)) {
             store.symbolBudget.limitBytes(NOTHING);
             assertThat(read(store, "m")).hasSize(3);
             assertThat(store.symbolBudget.full()).isTrue();
@@ -263,7 +263,7 @@ class SymbolBudgetTest {
         final long liveBefore = RowBlock.liveBytes();
         final Path copy = logged(scratch);
         StoreFiles.recorder = failing(copy, new OutOfMemoryError("injected"));
-        try (Store store = Store.open(copy)) {
+        try (final Store store = Store.open(copy)) {
             StoreFiles.recorder = null;
             assertThatThrownBy(() -> read(store, "m")).isInstanceOf(CdbException.class)
                     .hasStackTraceContaining("a larger heap may open it [table=m, maxHeapBytes=");
@@ -272,7 +272,7 @@ class SymbolBudgetTest {
             assertThat(store.symbolBudget.usedBytes()).isPositive();
             assertThat(store.health().degraded()).isTrue();
         }
-        try (Store store = Store.open(copy)) {
+        try (final Store store = Store.open(copy)) {
             assertThat(read(store, "m")).hasSize(1);
             assertThat(store.health().degraded()).isFalse();
         }
@@ -286,7 +286,7 @@ class SymbolBudgetTest {
         StoreFiles.recorder = failing(copy, new StackOverflowError("injected"));
         assertThatThrownBy(() -> Store.open(copy).close()).isInstanceOf(StackOverflowError.class);
         StoreFiles.recorder = null;
-        try (Store store = Store.open(copy)) {
+        try (final Store store = Store.open(copy)) {
             assertThat(read(store, "m")).hasSize(1);
         }
     }
@@ -295,7 +295,7 @@ class SymbolBudgetTest {
     private static Path logged(final Path scratch) throws Exception {
         final Path live = scratch.resolve("live");
         final Path copy = scratch.resolve("copy");
-        try (Store store = Store.open(live)) {
+        try (final Store store = Store.open(live)) {
             for (final String table : List.of("healthy", "m")) {
                 sql(store, "CREATE TABLE " + table
                         + " (ts TIMESTAMP, s SYMBOL, n LONG) TIMESTAMP(ts) PARTITION BY DAY");
@@ -311,7 +311,7 @@ class SymbolBudgetTest {
 
     // the files of a store as they are now, as a killed process leaves them
     static void copyTree(final Path from, final Path to) throws IOException {
-        try (Stream<Path> paths = Files.walk(from)) {
+        try (final Stream<Path> paths = Files.walk(from)) {
             for (final Path path : paths.filter(p -> !p.endsWith("_lock")).toList()) {
                 Files.copy(path, to.resolve(from.relativize(path)));
             }
@@ -346,7 +346,7 @@ class SymbolBudgetTest {
     }
 
     private static List<String> read(final Store store, final String table) {
-        try (TableReader reader = store.reader(table)) {
+        try (final TableReader reader = store.reader(table)) {
             return rows(reader);
         }
     }

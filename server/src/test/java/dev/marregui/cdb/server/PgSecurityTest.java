@@ -82,15 +82,15 @@ class PgSecurityTest {
     @Test
     void theOwnerSecretRunsEveryStatement() throws Exception {
         server = PgServer.start(cdb, loopback(), Secrets.load(auth));
-        try (Connection connection = connect("", OWNER);
-             Statement statement = connection.createStatement()) {
+        try (final Connection connection = connect("", OWNER);
+             final Statement statement = connection.createStatement()) {
             statement.execute("create table t (ts TIMESTAMP, n LONG) timestamp(ts) partition by DAY");
             assertThat(statement.executeUpdate("insert into t values ('2026-11-18T10:00:00.000000Z', 1)"))
                     .isEqualTo(1);
             assertThat(count(statement, "t")).isEqualTo(1);
         }
-        try (Connection connection = connect("?preferQueryMode=simple", OWNER);
-             Statement statement = connection.createStatement()) {
+        try (final Connection connection = connect("?preferQueryMode=simple", OWNER);
+             final Statement statement = connection.createStatement()) {
             statement.execute("insert into t values ('2026-11-18T11:00:00.000000Z', 2)");
             assertThat(count(statement, "t")).isEqualTo(2);
         }
@@ -101,14 +101,14 @@ class PgSecurityTest {
     @Test
     void theReadOnlySecretRunsQueriesOnly() throws Exception {
         server = PgServer.start(cdb, loopback(), Secrets.load(auth));
-        try (Connection owner = connect("", OWNER);
-             Statement statement = owner.createStatement()) {
+        try (final Connection owner = connect("", OWNER);
+             final Statement statement = owner.createStatement()) {
             statement.execute("create table t (ts TIMESTAMP, n LONG) timestamp(ts) partition by DAY");
             statement.execute("insert into t values ('2026-11-18T10:00:00.000000Z', 1)");
         }
         for (final String mode : List.of("", "?preferQueryMode=simple")) {
-            try (Connection reader = connect(mode, READ_ONLY);
-                 Statement statement = reader.createStatement()) {
+            try (final Connection reader = connect(mode, READ_ONLY);
+                 final Statement statement = reader.createStatement()) {
                 assertThat(count(statement, "t")).isEqualTo(1);
                 assertThat(sqlState(() -> statement.execute("create table u (n LONG)"))).isEqualTo("42501");
                 assertThat(sqlState(() -> statement.executeUpdate(
@@ -129,9 +129,9 @@ class PgSecurityTest {
         for (final String password : List.of("quest", "", OWNER.toUpperCase(Locale.ROOT))) {
             assertThat(sqlState(() -> connect("", password).close())).isEqualTo("28P01");
         }
-        try (Connection connection = connect("", OWNER);
-             Statement statement = connection.createStatement();
-             ResultSet rows = statement.executeQuery("select 1 x from long_sequence(1)")) {
+        try (final Connection connection = connect("", OWNER);
+             final Statement statement = connection.createStatement();
+             final ResultSet rows = statement.executeQuery("select 1 x from long_sequence(1)")) {
             assertThat(rows.next()).isTrue();
         }
     }
@@ -143,13 +143,13 @@ class PgSecurityTest {
         server = PgServer.start(cdb, loopback(), null, PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS,
                 SHORT_DEADLINE_MILLIS, Limits.MAX_ROWS);
         for (final String mode : List.of("", "?preferQueryMode=simple")) {
-            try (Connection connection = connect(mode, "quest");
-                 Statement statement = connection.createStatement()) {
+            try (final Connection connection = connect(mode, "quest");
+                 final Statement statement = connection.createStatement()) {
                 final long startNanos = System.nanoTime();
                 assertThat(sqlState(() -> statement.executeQuery(LONG_QUERY).close())).isEqualTo("57014");
                 final long tookMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
                 assertThat(tookMillis).isGreaterThanOrEqualTo(SHORT_DEADLINE_MILLIS).isLessThan(10_000L);
-                try (ResultSet rows = statement.executeQuery("select 1 x from long_sequence(1)")) {
+                try (final ResultSet rows = statement.executeQuery("select 1 x from long_sequence(1)")) {
                     assertThat(rows.next()).isTrue();
                 }
             }
@@ -163,10 +163,10 @@ class PgSecurityTest {
         server = PgServer.start(cdb, loopback(), null, PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS,
                 Limits.QUERY_DEADLINE_MILLIS, SMALL_MAX_ROWS);
         for (final String mode : List.of("", "?preferQueryMode=simple")) {
-            try (Connection connection = connect(mode, "quest");
-                 Statement statement = connection.createStatement()) {
+            try (final Connection connection = connect(mode, "quest");
+                 final Statement statement = connection.createStatement()) {
                 int rows = 0;
-                try (ResultSet result = statement.executeQuery(
+                try (final ResultSet result = statement.executeQuery(
                         "select x from long_sequence(" + SMALL_MAX_ROWS + ')')) {
                     while (result.next()) {
                         rows++;
@@ -211,8 +211,8 @@ class PgSecurityTest {
             server = PgServer.start(cdb, loopback(), Secrets.load(auth), PgServer.STARTUP_TIMEOUT_MILLIS,
                     PgServer.IDLE_TIMEOUT_MILLIS, SHORT_DEADLINE_MILLIS, SMALL_MAX_ROWS);
             for (final String mode : List.of("", "?preferQueryMode=simple")) {
-                try (Connection connection = connect(mode, OWNER);
-                     Statement statement = connection.createStatement()) {
+                try (final Connection connection = connect(mode, OWNER);
+                     final Statement statement = connection.createStatement()) {
                     statement.executeQuery("select '" + MARKER + "' m from long_sequence(1)").close();
                     sqlState(() -> statement.execute("select from where '" + MARKER + '\''));
                     sqlState(() -> statement.executeQuery("select '" + MARKER
@@ -220,8 +220,8 @@ class PgSecurityTest {
                     sqlState(() -> statement.executeQuery("select max(x), '" + MARKER
                             + "' m from long_sequence(200000000000)").close());
                 }
-                try (Connection connection = connect(mode, READ_ONLY);
-                     Statement statement = connection.createStatement()) {
+                try (final Connection connection = connect(mode, READ_ONLY);
+                     final Statement statement = connection.createStatement()) {
                     sqlState(() -> statement.execute("create table " + MARKER + " (n LONG)"));
                 }
             }
@@ -250,7 +250,7 @@ class PgSecurityTest {
     }
 
     private static long count(final Statement statement, final String table) throws SQLException {
-        try (ResultSet rows = statement.executeQuery("select count() from " + table)) {
+        try (final ResultSet rows = statement.executeQuery("select count() from " + table)) {
             assertThat(rows.next()).isTrue();
             return rows.getLong(1);
         }

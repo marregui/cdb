@@ -21,7 +21,7 @@ final class AlterRunner {
         if (add.columns().isEmpty()) {
             return 0;
         }
-        try (TableWriter writer = store.writer(add.table(), UpdateRunner.WAIT_MILLIS)) {
+        try (final TableWriter writer = store.writer(add.table(), UpdateRunner.WAIT_MILLIS)) {
             final int before = writer.def().columns().size();
             boolean generated = false;
             for (final ColumnDef column : add.columns()) {
@@ -58,7 +58,7 @@ final class AlterRunner {
 
     /** Sets the TTL and commits, which drops the partitions the new TTL expires. Returns 0, the rows changed. */
     static long setTtl(final Plan.SetTtl set, final Store store) {
-        try (TableWriter writer = store.writer(set.table(), UpdateRunner.WAIT_MILLIS)) {
+        try (final TableWriter writer = store.writer(set.table(), UpdateRunner.WAIT_MILLIS)) {
             writer.setTtl(set.ttlMicrosOrMonths());
             UpdateRunner.commitCheckpoint(writer);
         }

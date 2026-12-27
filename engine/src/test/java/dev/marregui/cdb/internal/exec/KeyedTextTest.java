@@ -90,7 +90,7 @@ class KeyedTextTest {
         "INSERT INTO t SELECT m, s, mixed FROM (SELECT mixed, s, n + 0 AS m FROM read_parquet('t.parquet'))",
     })
     void anInsertReadsTextsWithKeys(final String sql) {
-        try (Cdb cdb = Cdb.open(dir.resolve("insert"), new CdbOptions(0L, 0L, files))) {
+        try (final Cdb cdb = Cdb.open(dir.resolve("insert"), new CdbOptions(0L, 0L, files))) {
             cdb.run("CREATE TABLE t (n LONG, s SYMBOL, v VARCHAR)");
             cdb.run(sql);
             assertThat(cdb.run("SELECT count(*) FROM t WHERE v IS NOT NULL").getLong(0, 0)).isEqualTo(ROWS);
@@ -98,7 +98,7 @@ class KeyedTextTest {
                     .isEqualTo(texts().stream().filter(t -> t == null).count());
         }
         final Plan.Insert insert;
-        try (Store tables = Store.open(dir.resolve("insert"), new CdbOptions(0L, 0L, files))) {
+        try (final Store tables = Store.open(dir.resolve("insert"), new CdbOptions(0L, 0L, files))) {
             insert = (Plan.Insert) Planner.planned(Parser.parse(sql), tables.plannedDefs(), NOW_MICROS).plan();
         }
         assertThat(read(insert.sources().getFirst(), true, 1))
@@ -112,7 +112,7 @@ class KeyedTextTest {
         FileFixture.parquet(files.resolve("empty.parquet"),
                 "message t { required int64 n; required binary s (STRING); }", 40_000,
                 (group, i) -> group.append("n", (long) i).append("s", names[i % 4]));
-        try (Cdb cdb = Cdb.open(dir.resolve("insert"), new CdbOptions(0L, 0L, files))) {
+        try (final Cdb cdb = Cdb.open(dir.resolve("insert"), new CdbOptions(0L, 0L, files))) {
             cdb.run("CREATE TABLE t (n LONG, s SYMBOL)");
             cdb.run("INSERT INTO t SELECT n, s FROM read_parquet('empty.parquet')");
             assertThat(cdb.run("SELECT count() FROM t WHERE s = 'a'").getLong(0, 0)).isEqualTo(10_000L);
@@ -187,7 +187,7 @@ class KeyedTextTest {
         final QueryContext ctx = new QueryContext(null, QueryPool.shared());
         final List<String> texts = new ArrayList<>(ROWS);
         long keyed = 0L;
-        try (Cursor rows = whole ? Executor.openWhole(plan, store, NOW_MICROS, ctx)
+        try (final Cursor rows = whole ? Executor.openWhole(plan, store, NOW_MICROS, ctx)
                 : Executor.open(plan, store, NOW_MICROS, ctx)) {
             for (Page page = rows.next(); page != null; page = rows.next()) {
                 final Vector text = page.columns[column];

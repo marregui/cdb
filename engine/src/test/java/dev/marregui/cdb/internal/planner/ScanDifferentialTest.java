@@ -52,7 +52,7 @@ class ScanDifferentialTest {
     /// Every row of `plan` run on `store`, each cell as its raw value (NULL as its sentinel).
     private static List<List<Object>> rows(final Plan plan, final Store store) {
         final List<List<Object>> out = new ArrayList<>();
-        try (Cursor cursor = Executor.open(plan, store, NOW)) {
+        try (final Cursor cursor = Executor.open(plan, store, NOW)) {
             Page page;
             while ((page = cursor.next()) != null) {
                 for (int r = 0; r < page.size; r++) {
@@ -205,7 +205,7 @@ class ScanDifferentialTest {
         int queries = 0;
         int withTerms = 0;
         int answered = 0;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             for (int t = 0; t < TABLES; t++) {
                 final boolean unique = t % 2 == 0;
                 final String name = "r" + t;

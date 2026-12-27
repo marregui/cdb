@@ -75,7 +75,7 @@ class ParallelJoinWindowTest {
         ddl("CREATE TABLE r (ts TIMESTAMP, k LONG, w LONG, name VARCHAR) TIMESTAMP(ts) PARTITION BY DAY");
         ddl("CREATE TABLE c (ts TIMESTAMP, w LONG) TIMESTAMP(ts) PARTITION BY DAY");
         ddl("CREATE TABLE e (ts TIMESTAMP, k LONG, name VARCHAR) TIMESTAMP(ts) PARTITION BY DAY");
-        try (CdbAppender appender = store.appender()) {
+        try (final CdbAppender appender = store.appender()) {
             long i = 0;
             for (int day = 0; day < DAY_ROWS.length; day++) {
                 for (int j = 0; j < DAY_ROWS[day]; j++) {
@@ -127,7 +127,7 @@ class ParallelJoinWindowTest {
     void theLeftTableSpansSeveralFrames() {
         final Plan.Join join = join("SELECT * FROM l JOIN r ON l.k = r.k");
         assertThat(join.left()).isInstanceOf(Plan.Scan.class);
-        try (TableReader reader = store.reader("l")) {
+        try (final TableReader reader = store.reader("l")) {
             final List<Long> sizes = new ArrayList<>();
             for (final Frames.Frame frame : Frames.of((Plan.Scan) join.left(), reader)) {
                 sizes.add(frame.toRow() - frame.fromRow());
@@ -175,11 +175,12 @@ class ParallelJoinWindowTest {
         for (final int threads : POOLS) {
             final RowsFakes.FakeReader reader = new RowsFakes.FakeReader(RowsFakes.table(),
                     List.of(RowsFakes.partition(0, FAN_LEFT_ROWS)));
-            try (QueryPool pool = QueryPool.of(threads);
-                 Cursor want = JoinCursor.open(new ScanCursor(FAN_SCAN, new RowsFakes.FakeReader(RowsFakes.table(),
+            try (final QueryPool pool = QueryPool.of(threads);
+                 final Cursor want =
+                         JoinCursor.open(new ScanCursor(FAN_SCAN, new RowsFakes.FakeReader(RowsFakes.table(),
                          List.of(RowsFakes.partition(0, FAN_LEFT_ROWS)))), RowsFakes.longs(FAN_RIGHT_ROWS, 64),
                          "cross", null, NOW, FAN_FIELDS, serialContext());
-                 JoinCursor.FrameJoin got = fanOut(reader, new QueryContext(null, pool))) {
+                 final JoinCursor.FrameJoin got = fanOut(reader, new QueryContext(null, pool))) {
                 assertThat(sameRows(got, want)).as("pool=%d", threads)
                         .isEqualTo((long) FAN_LEFT_ROWS * FAN_RIGHT_ROWS);
                 assertThat(got.mostPagesHeld()).as("pool=%d", threads)
@@ -199,12 +200,14 @@ class ParallelJoinWindowTest {
         for (int i = 0; i < left; i++) {
             ((String[]) rows.columns()[3])[i] = i + "x".repeat(8_000);
         }
-        try (QueryPool pool = QueryPool.of(3)) {
+        try (final QueryPool pool = QueryPool.of(3)) {
             QueryMemory.scoped(new QueryMemory.Budget(1L << 30), () -> {
-                try (Cursor want = JoinCursor.open(new ScanCursor(FAN_SCAN, new RowsFakes.FakeReader(RowsFakes.table(),
+                try (final Cursor want =
+                        JoinCursor.open(new ScanCursor(FAN_SCAN, new RowsFakes.FakeReader(RowsFakes.table(),
                         List.of(rows))), RowsFakes.longs(right, 64), "cross", null, NOW, FAN_FIELDS,
                         serialContext());
-                     JoinCursor.FrameJoin got = (JoinCursor.FrameJoin) JoinCursor.parallel(FrameSource.of(FAN_SCAN,
+                     final JoinCursor.FrameJoin got =
+                             (JoinCursor.FrameJoin) JoinCursor.parallel(FrameSource.of(FAN_SCAN,
                              new RowsFakes.FakeReader(RowsFakes.table(), List.of(rows)), FAN_FRAME_ROWS,
                              new QueryContext(null, pool)), RowsFakes.longs(right, 64), "cross", null, NOW,
                              FAN_FIELDS)) {
@@ -226,8 +229,8 @@ class ParallelJoinWindowTest {
                     List.of(RowsFakes.partition(0, FAN_LEFT_ROWS)));
             final RowsFakes.ListCursor right = RowsFakes.longs(FAN_RIGHT_ROWS, 64);
             final CdbCancel cancel = new CdbCancel();
-            try (QueryPool pool = QueryPool.of(threads);
-                 Cursor join = JoinCursor.parallel(FrameSource.of(FAN_SCAN, reader, FAN_FRAME_ROWS,
+            try (final QueryPool pool = QueryPool.of(threads);
+                 final Cursor join = JoinCursor.parallel(FrameSource.of(FAN_SCAN, reader, FAN_FRAME_ROWS,
                          new QueryContext(cancel, pool)), right, "cross", null, NOW, FAN_FIELDS)) {
                 assertThat(join.next()).isNotNull();
                 cancel.cancel();
@@ -246,7 +249,7 @@ class ParallelJoinWindowTest {
             final RowsFakes.FakeReader reader = new RowsFakes.FakeReader(RowsFakes.table(),
                     List.of(RowsFakes.partition(0, FAN_LEFT_ROWS)));
             final RowsFakes.ListCursor right = RowsFakes.longs(FAN_RIGHT_ROWS, 64);
-            try (QueryPool pool = QueryPool.of(threads)) {
+            try (final QueryPool pool = QueryPool.of(threads)) {
                 final Cursor join = JoinCursor.parallel(FrameSource.of(FAN_SCAN, reader, FAN_FRAME_ROWS,
                         new QueryContext(null, pool)), right, "cross", null, NOW, FAN_FIELDS);
                 assertThat(join.next()).isNotNull();
@@ -371,7 +374,7 @@ class ParallelJoinWindowTest {
         final List<List<Object>> want = new ArrayList<>();
         final long rows = drain(serialJoin(join), want);
         for (final int threads : POOLS) {
-            try (QueryPool pool = QueryPool.of(threads)) {
+            try (final QueryPool pool = QueryPool.of(threads)) {
                 final List<List<Object>> got = new ArrayList<>();
                 assertThat(drain(Executor.open(join, store, NOW, new QueryContext(null, pool)), got))
                         .as("%s pool=%d", sql, threads).isEqualTo(rows);
@@ -388,7 +391,7 @@ class ParallelJoinWindowTest {
         final long rows = drain(serialWindow(window), want);
         assertThat(rows).as(sql).isPositive();
         for (final int threads : POOLS) {
-            try (QueryPool pool = QueryPool.of(threads)) {
+            try (final QueryPool pool = QueryPool.of(threads)) {
                 final List<List<Object>> got = new ArrayList<>();
                 assertThat(drain(Executor.open(window, store, NOW, new QueryContext(null, pool)), got))
                         .as("%s pool=%d", sql, threads).isEqualTo(rows);

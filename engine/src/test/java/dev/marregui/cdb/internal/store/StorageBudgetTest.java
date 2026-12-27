@@ -134,10 +134,10 @@ class StorageBudgetTest {
     /// table folder's distinct files.
     @Test
     void usageCountsASharedFileOnceInTheNewerVersion() throws IOException {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 3, 1_000);
             store.checkpoint("m");
-            try (TableReader held = store.reader("m")) {
+            try (final TableReader held = store.reader("m")) {
                 assertThat(sql(store, "UPDATE m SET l = l + 1 WHERE ts < '2026-11-02'")).isEqualTo(1_000);
                 store.checkpoint("m");
                 final StorageUsage usage = store.storageUsage();
@@ -159,12 +159,12 @@ class StorageBudgetTest {
     @Test
     void aLimitRefusesRowsButNotWhatFreesSpace() throws IOException {
         final long limit;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 4, 2_000);
             store.checkpoint("m");
             limit = store.storageUsage().totalBytes() + 4_096;
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
             final long logBytes = Files.size(root.resolve("m").resolve("_wal"));
             assertThatThrownBy(() -> insert(store, "m", DAY1 + 5 * Retention.DAY_MICROS, 1_000))
                     .isInstanceOf(CdbException.class).hasMessageContaining(LIMIT);
@@ -186,17 +186,17 @@ class StorageBudgetTest {
     @Test
     void aLimitRefusesAnUpdateWhoseNewFilesWouldPassIt() {
         final long limit;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 2, 2_000);
             store.checkpoint("m");
             limit = store.storageUsage().totalBytes() + 1_024;
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
             assertThatThrownBy(() -> sql(store, "UPDATE m SET l = -1 WHERE ts < '2026-11-02'"))
                     .isInstanceOf(CdbException.class).hasMessageContaining(LIMIT);
             assertThat(sql(store, "UPDATE m SET l = -1 WHERE l = -1")).isZero();
         }
-        try (Store store = Store.open(root); TableReader r = store.reader("m")) {
+        try (final Store store = Store.open(root); final TableReader r = store.reader("m")) {
             assertThat(rows(r)).hasSize(4_000).noneMatch(row -> row.contains("|-1|"));
         }
     }
@@ -205,7 +205,7 @@ class StorageBudgetTest {
     /// and once space is back, commits are taken again.
     @Test
     void littleFreeSpaceRefusesACommitAndKeepsTheTableWorking() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 1, 100);
             final StorageBudget budget = store.budget();
             budget.reserveBytes = 1_024L;
@@ -224,7 +224,7 @@ class StorageBudgetTest {
     /// reserve takes no rows and counts each refusal; space back, the store is healthy and the count stays.
     @Test
     void healthTellsTheBacklogAndAFullDisk() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 1, 10);
             store.applierPaused = true;
             insert(store, "m", DAY1 + Retention.DAY_MICROS, 100);
@@ -260,17 +260,17 @@ class StorageBudgetTest {
     @Test
     void healthTellsTheStorageLimit() {
         final long used;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 1, 100);
             store.checkpoint("m");
             used = store.storageUsage().totalBytes();
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, PLENTY))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, PLENTY))) {
             assertThat(store.health().storageLimitBytes()).isEqualTo(PLENTY);
             assertThat(store.health().usedBytes()).isPositive();
             assertThat(store.health().acceptsRows()).isTrue();
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, used / 2L))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, used / 2L))) {
             assertThat(store.health().acceptsRows()).isFalse();
             assertThatThrownBy(() -> insert(store, "m", DAY1 + Retention.DAY_MICROS, 1))
                     .isInstanceOf(CdbException.class).hasMessageContaining(LIMIT);
@@ -284,7 +284,7 @@ class StorageBudgetTest {
     /// were answered does not stop their apply: the applier is never refused, and every answered row becomes readable.
     @Test
     void queuedCommitsCountAgainstFreeSpaceAndAreAlwaysApplied() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 1, 10);
             final StorageBudget budget = store.budget();
             final long free = 4L << 20;
@@ -314,7 +314,7 @@ class StorageBudgetTest {
     /// partition's last one, which is appended, is taken with the same free space.
     @Test
     void aLateRowNeedsFreeSpaceForItsPartitionWrittenAnew() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 1, 50_000);
             store.checkpoint("m");
             final StorageBudget budget = store.budget();
@@ -333,7 +333,7 @@ class StorageBudgetTest {
     /// partition, and is refused without it.
     @Test
     void everyRowThatRewritesItsPartitionNeedsSpaceForIt() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(new TableDef("d", List.of(
                     new ColumnDef("l", CdbType.LONG),
                     new ColumnDef("v", CdbType.VARCHAR),
@@ -364,7 +364,7 @@ class StorageBudgetTest {
     @Test
     void anUpdateOfATableWithoutPartitionsIsCheckedByItsSize() {
         final long limit;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(new TableDef("u", List.of(
                     new ColumnDef("l", CdbType.LONG),
                     new ColumnDef("v", CdbType.VARCHAR),
@@ -373,10 +373,10 @@ class StorageBudgetTest {
             store.checkpoint("u");
             limit = store.storageUsage().totalBytes() + 4_096;
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
             assertThatThrownBy(() -> sql(store, "UPDATE u SET l = -1"))
                     .isInstanceOf(CdbException.class).hasMessageContaining(LIMIT);
-            try (TableReader r = store.reader("u")) {
+            try (final TableReader r = store.reader("u")) {
                 assertThat(rows(r)).hasSize(4_000).noneMatch(row -> row.contains("|-1|"));
             }
         }
@@ -387,14 +387,14 @@ class StorageBudgetTest {
     @Test
     void aLimitRefusesAParquetAttachButNotANativeOne() {
         final long limit;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 2, 2_000);
             store.checkpoint("m");
             assertThat(sql(store, "ALTER TABLE m DETACH PARTITION LIST '2026-11-01' TO PARQUET")).isEqualTo(1);
             assertThat(sql(store, "ALTER TABLE m DETACH PARTITION LIST '2026-11-02'")).isEqualTo(1);
             limit = store.storageUsage().totalBytes() + 1_024;
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
             assertThatThrownBy(() -> sql(store, "ALTER TABLE m ATTACH PARTITION LIST '2026-11-01'"))
                     .isInstanceOf(CdbException.class).hasMessageContaining(LIMIT);
             assertThat(sql(store, "ALTER TABLE m ATTACH PARTITION LIST '2026-11-02'")).isEqualTo(1);
@@ -407,7 +407,7 @@ class StorageBudgetTest {
     /// room for both it goes in.
     @Test
     void aLoggedInsertNeedsRoomForItsTextTwiceInUtf8() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 1, 10);
             final StorageBudget budget = store.budget();
             budget.reserveBytes = 1_024L;
@@ -444,7 +444,7 @@ class StorageBudgetTest {
     /// whose partitions each fit the free space, but not together, is refused, and the values stay as they were.
     @Test
     void aPartitionedUpdateIsCheckedByAllItsPartitionsTogether() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 6, 2_000);
             store.checkpoint("m");
             final StorageBudget budget = store.budget();
@@ -464,7 +464,7 @@ class StorageBudgetTest {
     @Test
     void anUpdateOfATableWithoutPartitionsIsCheckedByItsNewValues() {
         final long limit;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(new TableDef("u", List.of(
                     new ColumnDef("l", CdbType.LONG),
                     new ColumnDef("v", CdbType.VARCHAR),
@@ -476,10 +476,10 @@ class StorageBudgetTest {
             limit = 3 * total;
             assertThat(4_000L * 500L).isGreaterThan(2 * total);
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
             assertThatThrownBy(() -> sql(store, "UPDATE u SET v = '" + "x".repeat(500) + "'"))
                     .isInstanceOf(CdbException.class).hasMessageContaining(LIMIT);
-            try (TableReader r = store.reader("u")) {
+            try (final TableReader r = store.reader("u")) {
                 assertThat(rows(r)).hasSize(4_000).noneMatch(row -> row.contains("xxxx"));
             }
         }
@@ -492,7 +492,7 @@ class StorageBudgetTest {
     void aParquetAttachIsCheckedByItsDecodedSize() {
         final long limit;
         final long total;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(new TableDef("p", List.of(
                     new ColumnDef("l", CdbType.LONG),
                     new ColumnDef("v", CdbType.VARCHAR),
@@ -505,12 +505,12 @@ class StorageBudgetTest {
             // the 1,000,000 bytes of text decoded do not fit; the Parquet file and 8 bytes a value would
             limit = total + 300_000;
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
             assertThatThrownBy(() -> sql(store, "ALTER TABLE p ATTACH PARTITION LIST '2026-11-01'"))
                     .isInstanceOf(CdbException.class).hasMessageContaining(LIMIT);
             assertThat(count(store, "p")).isEqualTo(10);
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, total + 4_000_000))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, total + 4_000_000))) {
             assertThat(sql(store, "ALTER TABLE p ATTACH PARTITION LIST '2026-11-01'")).isEqualTo(1);
             assertThat(count(store, "p")).isEqualTo(2_010);
         }
@@ -560,7 +560,7 @@ class StorageBudgetTest {
     void aParquetAttachCountsTheSlotsOfItsNulls(final String type, final boolean fits) {
         final int attached = 200_000;
         final long limit;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             sql(store, "CREATE TABLE p (ts TIMESTAMP, a " + type + ", b " + type + ", c " + type
                     + ") TIMESTAMP(ts) PARTITION BY DAY");
             sql(store, "INSERT INTO p (ts) SELECT x FROM long_sequence(" + attached + ")");
@@ -570,7 +570,7 @@ class StorageBudgetTest {
             // the LONGs take 6,400,000 bytes attached, the UUIDs 11,200,000
             limit = store.storageUsage().totalBytes() + 9_000_000L;
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
             final String attach = "ALTER TABLE p ATTACH PARTITION LIST '1970-01-01'";
             if (fits) {
                 assertThat(sql(store, attach)).isEqualTo(1);
@@ -580,7 +580,7 @@ class StorageBudgetTest {
             }
             assertThat(count(store, "p")).isEqualTo(fits ? attached + 1 : 1);
         }
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             assertThat(store.storageUsage().totalBytes()).isLessThanOrEqualTo(limit);
         }
     }
@@ -590,12 +590,12 @@ class StorageBudgetTest {
     @Test
     void landedBytesCountUntilTheNextWalk() {
         final long limit;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 1, 100);
             store.checkpoint("m");
             limit = store.storageUsage().totalBytes() + 100_000;
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
             final StorageBudget budget = store.budget();
             budget.landed(60_000L);
             assertThatThrownBy(() -> budget.admit("m", 60_000L, 0L, () -> 0L))
@@ -607,7 +607,7 @@ class StorageBudgetTest {
     /// free space once is taken directly, where the same rows logged are refused.
     @Test
     void aDirectCommitNeedsRoomForItsRowsOnce() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 1, 10);
             final StorageBudget budget = store.budget();
             budget.reserveBytes = 1_024L;
@@ -626,7 +626,7 @@ class StorageBudgetTest {
     /// partition lacks: it is checked by all of them, and refused when they do not fit, though the column it sets does.
     @Test
     void anUpdateOfAnAddedColumnNeedsRoomForTheColumnsItFills() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 1, 2_000);
             store.checkpoint("m");
             for (int a = 1; a <= 10; a++) {
@@ -647,7 +647,7 @@ class StorageBudgetTest {
     /// NULL in every row: the free space must hold them too, not only the partition's files.
     @Test
     void aLateRowNeedsRoomForTheColumnsItsPartitionLacks() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 1, 50_000);
             store.checkpoint("m");
             final long partition = store.storageUsage().tables().getFirst().dataBytes();
@@ -671,13 +671,13 @@ class StorageBudgetTest {
     @Test
     void aQueuedRewriteCountsAfterTheRootIsMeasured() {
         final long limit;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 1, 50_000);
             store.checkpoint("m");
             // room for the partition written anew, plus 200,000 bytes
             limit = 2 * store.storageUsage().totalBytes() + 200_000;
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
             store.applierPaused = true;
             insert(store, "m", DAY1 + 10 * 1_000_000L, 1);
             assertThat(store.storageUsage().totalBytes()).isLessThan(limit / 2 + 100_000);
@@ -694,13 +694,13 @@ class StorageBudgetTest {
     @Test
     void aQueuedApplyCountsOnce() {
         final long limit;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 1, 50_000);
             store.checkpoint("m");
             // room for the partition written anew, plus 200,000 bytes
             limit = 2 * store.storageUsage().totalBytes() + 200_000;
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
             store.applierPaused = true;
             insert(store, "m", DAY1 + 10 * 1_000_000L, 1);
             // 1,000 rows logged: about 70,000 bytes, beside the queued partition
@@ -714,7 +714,7 @@ class StorageBudgetTest {
     /// the store's queued bytes drop to 0 once the applier gives up on the table.
     @Test
     void aSuspendedTablesQueueNoLongerCounts() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 1, 10);
             store.checkpoint("m");
             final Path folder = root.resolve("m");
@@ -750,7 +750,7 @@ class StorageBudgetTest {
     /// 1,000 distinct symbols that fit the free space at 4 bytes plus their text are refused at 8 plus their text.
     @Test
     void aNewSymbolNeedsRoomForItsKeyAndDictionaryEntry() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(new TableDef("s", List.of(
                     new ColumnDef("k", CdbType.SYMBOL),
                     new ColumnDef("ts", CdbType.TIMESTAMP)), 1, PartitionBy.DAY, List.of(), 0L), false);
@@ -771,12 +771,12 @@ class StorageBudgetTest {
     @Test
     void anApplyCountsBetweenItsCheckAndItsQueue() {
         final long limit;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 1, 100);
             store.checkpoint("m");
             limit = store.storageUsage().totalBytes() + 100_000;
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
             final StorageBudget budget = store.budget();
             budget.admit("a", 0L, 60_000L, () -> 0L);
             assertThatThrownBy(() -> budget.admit("b", 60_000L, 0L, () -> 0L))
@@ -791,7 +791,7 @@ class StorageBudgetTest {
     /// nothing is left applying.
     @Test
     void aLoggedCommitLeavesNothingApplying() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 1, 10);
             store.applierPaused = true;
             final AtomicLong duringLogWrite = new AtomicLong(-1L);
@@ -827,12 +827,12 @@ class StorageBudgetTest {
     @Test
     void aCheckSeesAnApplyThatMovesToTheQueueWhileItReads() {
         final long limit;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 1, 100);
             store.checkpoint("m");
             limit = store.storageUsage().totalBytes() + 100_000;
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
             final StorageBudget budget = store.budget();
             budget.admit("a", 0L, 60_000L, () -> 0L);
             // the queue is read empty, then commit a is queued and leaves the applying count
@@ -850,7 +850,7 @@ class StorageBudgetTest {
     @Test
     void aTruncateThenFewerLongerRowsIsCheckedByTheRowsItAppends() {
         final long limit;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(new TableDef("u", List.of(
                     new ColumnDef("l", CdbType.LONG),
                     new ColumnDef("v", CdbType.VARCHAR),
@@ -860,10 +860,10 @@ class StorageBudgetTest {
             // room for 100 of the 999 texts of 1,000 bytes
             limit = store.storageUsage().totalBytes() + 100_000;
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
             final String text = "x".repeat(1_000);
             assertThatThrownBy(() -> {
-                try (TableWriter w = store.writer("u", WAIT_MILLIS)) {
+                try (final TableWriter w = store.writer("u", WAIT_MILLIS)) {
                     w.truncate();
                     for (int i = 0; i < 999; i++) {
                         w.newRow(DAY1 + i * 1_000_000L);
@@ -883,15 +883,15 @@ class StorageBudgetTest {
     @Test
     void aPartitionDropThenAppendIsCheckedByTheRowsItAppends() {
         final long limit;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 2, 100);
             store.checkpoint("m");
             limit = store.storageUsage().totalBytes() + 100_000;
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
             final String text = "x".repeat(1_000);
             assertThatThrownBy(() -> {
-                try (TableWriter w = store.writer("m", WAIT_MILLIS)) {
+                try (final TableWriter w = store.writer("m", WAIT_MILLIS)) {
                     w.dropPartitions(DAY1, DAY1 + Retention.DAY_MICROS);
                     for (int i = 0; i < 1_000; i++) {
                         w.newRow(DAY1 + 8 * Retention.DAY_MICROS + i * 1_000_000L);
@@ -911,7 +911,7 @@ class StorageBudgetTest {
     @Test
     void aDeleteThatKeepsRowsRunsAtTheLimit() {
         final long limit;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 4, 2_000);
             store.create(new TableDef("u", List.of(
                     new ColumnDef("l", CdbType.LONG),
@@ -922,7 +922,7 @@ class StorageBudgetTest {
             store.checkpoint("u");
             limit = store.storageUsage().totalBytes() + 4_096;
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
             assertThat(sql(store, "DELETE FROM m WHERE l = 0")).isEqualTo(4);
             assertThat(sql(store, "DELETE FROM u WHERE l = 0")).isEqualTo(1);
             assertThat(count(store, "m")).isEqualTo(7_996);
@@ -935,12 +935,12 @@ class StorageBudgetTest {
     @Test
     void aDirectWriteThatLandsDuringAMeasureStaysCounted() {
         final long limit;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 1, 10);
             store.checkpoint("m");
             limit = store.storageUsage().totalBytes() + 10_000_000L;
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
             store.directRows = 20;
             final AtomicLong measures = new AtomicLong();
             StoreFiles.recorder = new SilentRecorder() {
@@ -971,7 +971,7 @@ class StorageBudgetTest {
         final long limit;
         final long total;
         final String text = "x".repeat(500);
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(new TableDef("p", List.of(
                     new ColumnDef("l", CdbType.LONG),
                     new ColumnDef("v", CdbType.VARCHAR),
@@ -985,12 +985,12 @@ class StorageBudgetTest {
             // the 1,000,000 bytes of text decoded do not fit; the file, its footer and 8 bytes a value would
             limit = total + 300_000;
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
             assertThatThrownBy(() -> sql(store, "ALTER TABLE p ATTACH PARTITION LIST '2026-11-01'"))
                     .isInstanceOf(CdbException.class).hasMessageContaining(LIMIT);
             assertThat(count(store, "p")).isEqualTo(10);
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, total + 4_000_000))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, total + 4_000_000))) {
             assertThat(sql(store, "ALTER TABLE p ATTACH PARTITION LIST '2026-11-01'")).isEqualTo(1);
             assertThat(count(store, "p")).isEqualTo(2_010);
         }
@@ -1000,13 +1000,13 @@ class StorageBudgetTest {
     /// decoded size is read from its footer: a symbol repeated in every row counts once, as the table keeps it once.
     @Test
     void aSymbolInACdbParquetPartitionCountsByItsDictionary() throws IOException {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(new TableDef("s", List.of(
                     new ColumnDef("s", CdbType.SYMBOL),
                     new ColumnDef("v", CdbType.VARCHAR),
                     new ColumnDef("ts", CdbType.TIMESTAMP)), 2, PartitionBy.DAY, List.of(), 0L), false);
             final String symbol = "y".repeat(100);
-            try (TableWriter w = store.writer("s", WAIT_MILLIS)) {
+            try (final TableWriter w = store.writer("s", WAIT_MILLIS)) {
                 for (int i = 0; i < 2_000; i++) {
                     w.newRow(DAY1 + i * 1_000_000L);
                     w.putText(0, symbol);
@@ -1027,7 +1027,7 @@ class StorageBudgetTest {
     @Test
     void aDeleteMarkEndsWithTheCommitAfterIt() {
         final long limit;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(new TableDef("u", List.of(
                     new ColumnDef("l", CdbType.LONG),
                     new ColumnDef("v", CdbType.VARCHAR),
@@ -1036,9 +1036,9 @@ class StorageBudgetTest {
             store.checkpoint("u");
             limit = store.storageUsage().totalBytes() + 100_000;
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
             final String text = "x".repeat(1_000);
-            try (TableWriter w = store.writer("u", WAIT_MILLIS)) {
+            try (final TableWriter w = store.writer("u", WAIT_MILLIS)) {
                 w.markDelete();
                 w.newRow(DAY1 + 2_000 * 1_000_000L);
                 w.putLong(0, -1L);
@@ -1063,7 +1063,7 @@ class StorageBudgetTest {
     @Test
     void aFailedDeleteKeepsItsMarkForTheRetry() {
         final long limit;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(new TableDef("u", List.of(
                     new ColumnDef("l", CdbType.LONG),
                     new ColumnDef("v", CdbType.VARCHAR),
@@ -1072,8 +1072,8 @@ class StorageBudgetTest {
             store.checkpoint("u");
             limit = store.storageUsage().totalBytes() + 4_096;
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
-            try (TableWriter w = store.writer("u", WAIT_MILLIS)) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
+            try (final TableWriter w = store.writer("u", WAIT_MILLIS)) {
                 w.markDelete();
                 w.truncate();
                 for (int i = 1; i < 2_000; i++) {
@@ -1107,14 +1107,14 @@ class StorageBudgetTest {
     @Test
     void aDeleteMarkEndsWithAPartitionMembershipChange() {
         final long limit;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 2, 100);
             store.checkpoint("m");
             limit = store.storageUsage().totalBytes() + 100_000;
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
             final String text = "x".repeat(1_000);
-            try (TableWriter w = store.writer("m", WAIT_MILLIS)) {
+            try (final TableWriter w = store.writer("m", WAIT_MILLIS)) {
                 w.markDelete();
                 assertThat(w.changePartitionMembership(PartitionAction.DETACH,
                         new long[] {DAY1 + Retention.DAY_MICROS})).isEqualTo(1L);
@@ -1136,14 +1136,14 @@ class StorageBudgetTest {
     @Test
     void aDeleteMarkEndsWithAMembershipChangeThatMovesNothing() {
         final long limit;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 2, 100);
             store.checkpoint("m");
             limit = store.storageUsage().totalBytes() + 100_000;
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
             final String text = "x".repeat(1_000);
-            try (TableWriter w = store.writer("m", WAIT_MILLIS)) {
+            try (final TableWriter w = store.writer("m", WAIT_MILLIS)) {
                 w.markDelete();
                 assertThat(w.changePartitionMembership(PartitionAction.DETACH,
                         new long[] {DAY1 + 7 * Retention.DAY_MICROS})).isZero();
@@ -1165,13 +1165,13 @@ class StorageBudgetTest {
     @Test
     void aRefusedMembershipChangeKeepsAPendingDeleteMark() {
         final long limit;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 2, 2_000);
             store.checkpoint("m");
             limit = store.storageUsage().totalBytes() + 4_096;
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
-            try (TableWriter w = store.writer("m", WAIT_MILLIS)) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
+            try (final TableWriter w = store.writer("m", WAIT_MILLIS)) {
                 w.markDelete();
                 w.dropPartition(DAY1);
                 for (int i = 1; i < 2_000; i++) {
@@ -1193,14 +1193,14 @@ class StorageBudgetTest {
     @Test
     void aDeleteMarkEndsWithARefusedMembershipChange() {
         final long limit;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 2, 100);
             store.checkpoint("m");
             limit = store.storageUsage().totalBytes() + 100_000;
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
             final String text = "x".repeat(1_000);
-            try (TableWriter w = store.writer("m", WAIT_MILLIS)) {
+            try (final TableWriter w = store.writer("m", WAIT_MILLIS)) {
                 w.markDelete();
                 assertThatThrownBy(() -> w.changePartitionMembership(PartitionAction.DROP, new long[] {DAY1}))
                         .isInstanceOf(CdbException.class);
@@ -1222,13 +1222,13 @@ class StorageBudgetTest {
     @Test
     void aRefusedImportKeepsAPendingDeleteMark() {
         final long limit;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 2, 2_000);
             store.checkpoint("m");
             limit = store.storageUsage().totalBytes() + 4_096;
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
-            try (TableWriter w = store.writer("m", WAIT_MILLIS)) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
+            try (final TableWriter w = store.writer("m", WAIT_MILLIS)) {
                 w.markDelete();
                 w.dropPartition(DAY1);
                 for (int i = 1; i < 2_000; i++) {
@@ -1250,13 +1250,13 @@ class StorageBudgetTest {
     @Test
     void aRefusedMembershipChangeKeepsTheMarkOfPendingRows() {
         final long limit;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 2, 2_000);
             store.checkpoint("m");
             limit = store.storageUsage().totalBytes() + 4_096;
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
-            try (TableWriter w = store.writer("m", WAIT_MILLIS)) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
+            try (final TableWriter w = store.writer("m", WAIT_MILLIS)) {
                 w.markDelete();
                 for (int i = 1; i < 2_000; i++) {
                     w.newRow(DAY1 + 2 * Retention.DAY_MICROS + i * 1_000_000L);
@@ -1278,14 +1278,14 @@ class StorageBudgetTest {
     @Test
     void aDeleteMarkEndsWithAnImport() {
         final long limit;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 2, 100);
             store.checkpoint("m");
             limit = store.storageUsage().totalBytes() + 100_000;
         }
-        try (Store store = Store.open(root, new CdbOptions(0L, limit))) {
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
             final String text = "x".repeat(1_000);
-            try (TableWriter w = store.writer("m", WAIT_MILLIS)) {
+            try (final TableWriter w = store.writer("m", WAIT_MILLIS)) {
                 w.markDelete();
                 assertThatThrownBy(() -> w.importDetachedParquet(null, ParquetPartition.Origin.CDB))
                         .isInstanceOf(CdbException.class);
@@ -1306,14 +1306,15 @@ class StorageBudgetTest {
     /// refused, and the replacement then commits as it would have.
     @Test
     void aMembershipChangeIsRefusedWhileAReplacementIsPending() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 2, 10);
             store.checkpoint("m");
             seed(store, "n", 0, 0);
             insert(store, "n", DAY1 + 5 * Retention.DAY_MICROS, 10);
             store.checkpoint("n");
             assertThat(sql(store, "ALTER TABLE n DETACH PARTITION LIST '2026-11-06' TO PARQUET")).isEqualTo(1);
-            try (TableReader backup = store.backupReader("n"); TableWriter w = store.writer("m", WAIT_MILLIS)) {
+            try (final TableReader backup = store.backupReader("n");
+                 final TableWriter w = store.writer("m", WAIT_MILLIS)) {
                 final ParquetPartition parquet = backup.parquetPartitions().getFirst();
                 for (int i = 0; i < 10; i++) {
                     w.newRow(DAY1 + i * 1_000_000L);
@@ -1336,18 +1337,18 @@ class StorageBudgetTest {
     /// import needs room for the file, and is refused when the free space cannot hold it.
     @Test
     void aParquetImportNeedsRoomForItsFile() throws IOException {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             seed(store, "m", 2, 2_000);
             seed(store, "n", 0, 0);
             store.checkpoint("m");
             assertThat(sql(store, "ALTER TABLE m DETACH PARTITION LIST '2026-11-01' TO PARQUET")).isEqualTo(1);
-            try (TableReader backup = store.backupReader("m")) {
+            try (final TableReader backup = store.backupReader("m")) {
                 final ParquetPartition parquet = backup.parquetPartitions().getFirst();
                 final long size = Files.size(parquet.file());
                 final StorageBudget budget = store.budget();
                 budget.reserveBytes = 1_024L;
                 budget.usableBytes = () -> 1_024L + size / 2;
-                try (TableWriter w = store.writer("n", WAIT_MILLIS)) {
+                try (final TableWriter w = store.writer("n", WAIT_MILLIS)) {
                     assertThatThrownBy(() -> w.importDetachedParquet(parquet, ParquetPartition.Origin.CDB))
                             .isInstanceOf(CdbException.class)
                             .hasMessageContaining("refuse write, the disk is nearly full");
@@ -1360,7 +1361,7 @@ class StorageBudgetTest {
 
     // the one Parquet file under dir
     private static Path parquetFile(final Path dir) throws IOException {
-        try (Stream<Path> files = Files.walk(dir)) {
+        try (final Stream<Path> files = Files.walk(dir)) {
             final List<Path> found = files.filter(f -> f.getFileName().toString().endsWith(".parquet")).toList();
             assertThat(found).hasSize(1);
             return found.getFirst();
@@ -1373,13 +1374,13 @@ class StorageBudgetTest {
             throws IOException {
         final MessageType schema;
         final Map<String, String> metadata;
-        try (ParquetFileReader reader = ParquetFileReader.open(new LocalInputFile(file))) {
+        try (final ParquetFileReader reader = ParquetFileReader.open(new LocalInputFile(file))) {
             schema = reader.getFileMetaData().getSchema();
             metadata = reader.getFileMetaData().getKeyValueMetaData();
         }
         final Path copy = file.resolveSibling(file.getFileName() + ".copy");
         final SimpleGroupFactory groups = new SimpleGroupFactory(schema);
-        try (ParquetWriter<Group> writer = ExampleParquetWriter.builder(new LocalOutputFile(copy))
+        try (final ParquetWriter<Group> writer = ExampleParquetWriter.builder(new LocalOutputFile(copy))
                 .withConf(new PlainParquetConfiguration())
                 .withType(schema)
                 .withExtraMetaData(metadata)
@@ -1417,7 +1418,7 @@ class StorageBudgetTest {
 
     // rows rows from fromMicros, one a second, in one commit
     private static void insert(final Store store, final String table, final long fromMicros, final int rows) {
-        try (TableWriter w = store.writer(table, WAIT_MILLIS)) {
+        try (final TableWriter w = store.writer(table, WAIT_MILLIS)) {
             for (int i = 0; i < rows; i++) {
                 w.newRow(fromMicros + i * 1_000_000L);
                 w.putLong(0, i);
@@ -1448,7 +1449,7 @@ class StorageBudgetTest {
             final int rows,
             final String text
     ) {
-        try (TableWriter w = store.writer(table, WAIT_MILLIS)) {
+        try (final TableWriter w = store.writer(table, WAIT_MILLIS)) {
             for (int i = 0; i < rows; i++) {
                 w.newRow(fromMicros + i * 1_000_000L);
                 w.putLong(0, i);
@@ -1461,7 +1462,7 @@ class StorageBudgetTest {
 
     // rows rows of distinct 8-character symbols from DAY1, one a second, in one commit
     private static void insertSymbols(final Store store, final String table, final int rows) {
-        try (TableWriter w = store.writer(table, WAIT_MILLIS)) {
+        try (final TableWriter w = store.writer(table, WAIT_MILLIS)) {
             for (int i = 0; i < rows; i++) {
                 w.newRow(DAY1 + i * 1_000_000L);
                 w.putText(0, String.format("k%07d", i));
@@ -1490,7 +1491,7 @@ class StorageBudgetTest {
     }
 
     private static long count(final Store store, final String table) {
-        try (TableReader r = store.reader(table)) {
+        try (final TableReader r = store.reader(table)) {
             return r.rowCount();
         }
     }
@@ -1505,7 +1506,7 @@ class StorageBudgetTest {
     private static long distinctBytes(final Path dir) throws IOException {
         final Set<Object> seen = new HashSet<>();
         long bytes = 0L;
-        try (Stream<Path> files = Files.walk(dir)) {
+        try (final Stream<Path> files = Files.walk(dir)) {
             for (final Path file : files.toList()) {
                 final BasicFileAttributes a = Files.readAttributes(file, BasicFileAttributes.class,
                         LinkOption.NOFOLLOW_LINKS);
@@ -1520,7 +1521,7 @@ class StorageBudgetTest {
     // the bytes of the files in the older of day 1's two version folders that the newer one does not link
     private static long unsharedBytesOfOldestDay1(final Path dir) throws IOException {
         final Map<String, Path> day1 = new HashMap<>();
-        try (Stream<Path> folders = Files.list(dir)) {
+        try (final Stream<Path> folders = Files.list(dir)) {
             for (final Path folder : folders.filter(Files::isDirectory).toList()) {
                 final String name = folder.getFileName().toString();
                 if (name.startsWith("2026-11-01.")) {
@@ -1532,13 +1533,13 @@ class StorageBudgetTest {
         final List<String> names = day1.keySet().stream()
                 .sorted((a, b) -> Long.compare(txn(a), txn(b))).toList();
         final Set<Object> newer = new HashSet<>();
-        try (Stream<Path> files = Files.list(day1.get(names.get(1)))) {
+        try (final Stream<Path> files = Files.list(day1.get(names.get(1)))) {
             for (final Path file : files.toList()) {
                 newer.add(Files.readAttributes(file, BasicFileAttributes.class).fileKey());
             }
         }
         long bytes = 0L;
-        try (Stream<Path> files = Files.list(day1.get(names.get(0)))) {
+        try (final Stream<Path> files = Files.list(day1.get(names.get(0)))) {
             for (final Path file : files.toList()) {
                 final BasicFileAttributes a = Files.readAttributes(file, BasicFileAttributes.class);
                 if (!newer.contains(a.fileKey())) {

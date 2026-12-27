@@ -166,7 +166,7 @@ class JoinCursorTest {
             }
             return none;
         };
-        try (JoinCursor join = new JoinCursor(left(20), right(10 * Page.CAPACITY), "inner", on, BOTH,
+        try (final JoinCursor join = new JoinCursor(left(20), right(10 * Page.CAPACITY), "inner", on, BOTH,
                 new QueryContext(cancel, QueryPool.shared()))) {
             assertThatThrownBy(join::next).isInstanceOf(CdbException.class).hasMessage(
                     CdbException.queryCancelled().getMessage());
@@ -194,7 +194,7 @@ class JoinCursorTest {
         }
         final CdbCancel cancel = new CdbCancel();
         cancel.cancel();
-        try (JoinCursor join = JoinCursor.open(RowsFakes.cursor(LEFT, 1, 1, _ -> new Object[] {0L, 0L}),
+        try (final JoinCursor join = JoinCursor.open(RowsFakes.cursor(LEFT, 1, 1, _ -> new Object[] {0L, 0L}),
                 RowsFakes.cursor(RIGHT, rows, rows, r -> new Object[] {keys[r], "r"}), "inner", equal(0, 2), 0, BOTH,
                 new QueryContext(cancel, QueryPool.shared()))) {
             assertThatThrownBy(join::next).as("hash seed=%d", Hashing.seed()).isInstanceOf(CdbException.class)

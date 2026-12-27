@@ -73,7 +73,7 @@ class LongSumTest {
     /// over a time bucket, over a window, element by element. `sum(x::double)` answers.
     @Test
     void everyFormOfTheQueryFails() {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             cdb.run("CREATE TABLE t (ts TIMESTAMP, g LONG, v LONG) TIMESTAMP(ts) PARTITION BY HOUR");
             cdb.run("INSERT INTO t SELECT CAST(x * 3600000000 AS TIMESTAMP), x % 2, 9223372036854775807"
                     + " FROM long_sequence(4)");
@@ -91,7 +91,7 @@ class LongSumTest {
     /// A total that fits is answered though its first rows leave the range, over partitions read as their own frames.
     @Test
     void aPartialSumPastTheRangeIsNoError() {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             cdb.run("CREATE TABLE t (ts TIMESTAMP, v LONG) TIMESTAMP(ts) PARTITION BY HOUR");
             cdb.run("INSERT INTO t SELECT CAST(x * 3600000000 AS TIMESTAMP),"
                     + " CASE WHEN x <= 2 THEN 9223372036854775807 ELSE -9223372036854775807 END FROM long_sequence(4)");

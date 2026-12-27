@@ -42,7 +42,7 @@ final class SymbolHeapChild {
     }
 
     private static void backUp(final Path root, final String folder) {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             try {
                 cdb.run("INSERT INTO " + LARGE + " (s, timestamp) VALUES ('new', 0)");
                 throw new IllegalStateException("took a new symbol past the bound");
@@ -54,7 +54,7 @@ final class SymbolHeapChild {
     }
 
     private static void run(final Path root) {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             final CdbResult storage = cdb.run("SELECT state, error FROM storage() WHERE table_name = '" + LARGE + '\'');
             System.out.println(STATE + storage.getText(0, 0) + ' ' + storage.getText(0, 1));
             try {

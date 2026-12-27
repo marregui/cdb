@@ -46,7 +46,7 @@ class FullHeapTest {
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xmx64m", "-XX:+UseSerialGC",
                 "-Djdk.httpserver.maxConnections=" + CONNECTIONS, "-cp", System.getProperty("java.class.path"),
                 FullHeapTest.class.getName()).redirectErrorStream(true).redirectOutput(output.toFile()).start();
-        try (Http http = new Http()) {
+        try (final Http http = new Http()) {
             final int port = port(child, output);
             for (int i = 0; i < 2 * CONNECTIONS; i++) {
                 try {

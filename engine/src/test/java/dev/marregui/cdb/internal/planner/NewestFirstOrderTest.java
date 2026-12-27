@@ -69,7 +69,7 @@ class NewestFirstOrderTest {
                 new ColumnDef("k", CdbType.LONG), new ColumnDef("s", CdbType.SYMBOL)), 0, PartitionBy.DAY,
                 List.of(), 0L), false);
         final long stepMicros = 3 * DAY_MICROS / TIED_ROWS;
-        try (TableWriter writer = store.writer("t", WAIT_MILLIS)) {
+        try (final TableWriter writer = store.writer("t", WAIT_MILLIS)) {
             for (int r = 0; r < TIED_ROWS; r++) {
                 writer.newRow(START_MICROS + r / 3 * stepMicros);
                 writer.putLong(1, r);
@@ -80,7 +80,7 @@ class NewestFirstOrderTest {
         }
         store.create(new TableDef("big", List.of(new ColumnDef("ts", CdbType.TIMESTAMP),
                 new ColumnDef("v", CdbType.LONG)), 0, PartitionBy.DAY, List.of(), 0L), false);
-        try (TableWriter writer = store.writer("big", WAIT_MILLIS)) {
+        try (final TableWriter writer = store.writer("big", WAIT_MILLIS)) {
             for (int r = 0; r < BIG_ROWS; r++) {
                 writer.newRow(START_MICROS + r * 50_000L);
                 writer.putLong(1, r);
@@ -214,7 +214,7 @@ class NewestFirstOrderTest {
     /// Every row of `plan` run on `pool`, each cell as its raw value (NULL as its sentinel).
     private static List<List<Object>> rows(final Plan plan, final QueryPool pool) {
         final List<List<Object>> out = new ArrayList<>();
-        try (Cursor cursor = Executor.open(plan, store, NOW_MICROS, new QueryContext(null, pool))) {
+        try (final Cursor cursor = Executor.open(plan, store, NOW_MICROS, new QueryContext(null, pool))) {
             Page page;
             while ((page = cursor.next()) != null) {
                 for (int r = 0; r < page.size; r++) {

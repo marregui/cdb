@@ -659,7 +659,7 @@ public final class CommitQueue implements AutoCloseable {
         // commit wrote, whose requests wait for its force once the group is done and the table's writer let go
         private void commit(final List<Batch> group) {
             final CdbAppender flushed;
-            try (CdbAppender appender = appenders.get()) {
+            try (final CdbAppender appender = appenders.get()) {
                 replayAll(appender, group);
                 appender.flush();
                 flushed = appender;

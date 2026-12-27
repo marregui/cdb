@@ -46,7 +46,7 @@ class JoinKeyBoundTest {
                     + " (ts TIMESTAMP, k LONG, d DOUBLE, i LONG) TIMESTAMP(ts) PARTITION BY DAY"), store::def, NOW),
                     store, NOW);
         }
-        try (CdbAppender appender = store.appender()) {
+        try (final CdbAppender appender = store.appender()) {
             for (int i = 0; i < LEFT_ROWS; i++) {
                 final CdbAppender row = appender.table("l").longColumn("i", i);
                 if (!random.percent(2)) {
@@ -90,7 +90,7 @@ class JoinKeyBoundTest {
             final ParallelRows.Answer want = ParallelRows.drain(SerialPlans.open(plan, store, NOW));
             assertThat(want.rows()).as(sql).isPositive();
             for (final int threads : POOLS) {
-                try (QueryPool pool = QueryPool.of(threads)) {
+                try (final QueryPool pool = QueryPool.of(threads)) {
                     final Cursor got = Executor.open(plan, store, NOW, new QueryContext(null, pool));
                     assertThat(ParallelRows.drain(got).differenceFrom(want, false)).as("%s pool=%d", sql, threads)
                             .isNull();
@@ -113,15 +113,16 @@ class JoinKeyBoundTest {
             plan = p.child();
         }
         final Plan.Join join = (Plan.Join) plan;
-        try (QueryPool pool = QueryPool.of(0)) {
+        try (final QueryPool pool = QueryPool.of(0)) {
             final FrameSource source = FrameSource.of(join.left(), store, NOW, ColumnUse.of(join),
                     new QueryContext(null, pool));
-            try (Cursor cursor = JoinCursor.parallel(source, SerialPlans.open(join.right(), store, NOW), join.kind(),
+            try (final Cursor cursor =
+                    JoinCursor.parallel(source, SerialPlans.open(join.right(), store, NOW), join.kind(),
                     join.on(), NOW, join.fields())) {
                 assertThat(cursor.next()).isNotNull();
                 int rows = 0;
                 for (int f = 0; f < source.frames(); f++) {
-                    try (Cursor frame = source.open(f)) {
+                    try (final Cursor frame = source.open(f)) {
                         for (Page page = frame.next(); page != null; page = frame.next()) {
                             rows += page.size;
                         }

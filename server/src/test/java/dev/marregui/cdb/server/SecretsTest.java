@@ -41,7 +41,7 @@ class SecretsTest {
         final Secrets made = Secrets.load(folder);
 
         assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(folder))).isEqualTo("rwx------");
-        try (Stream<Path> files = Files.list(folder)) {
+        try (final Stream<Path> files = Files.list(folder)) {
             assertThat(files.map(file -> file.getFileName().toString()).toList())
                     .containsExactlyInAnyOrder(Secrets.OWNER_FILE, Secrets.READ_ONLY_FILE);
         }
@@ -152,7 +152,7 @@ class SecretsTest {
             assertThat(secrets.roleOf(owner)).isEqualTo(Role.OWNER);
             assertThat(secrets.roleOf(readOnly)).isEqualTo(Role.READ_ONLY);
         });
-        try (Stream<Path> files = Files.list(folder)) {
+        try (final Stream<Path> files = Files.list(folder)) {
             assertThat(files.count()).isEqualTo(2L);
         }
     }

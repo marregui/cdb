@@ -57,7 +57,7 @@ class PartitionAndWalListingsTest {
         if (instants.length == 0) {
             return;
         }
-        try (TableWriter writer = store.writer(name, 1000)) {
+        try (final TableWriter writer = store.writer(name, 1000)) {
             for (final String instant : instants) {
                 writer.newRow(micros(instant));
                 writer.endRow();

@@ -56,20 +56,21 @@ class PgMetricsTest {
     /// rows are fetched in three parts counts once; and the histogram holds as many as the statuses together.
     @Test
     void statementsCountOnceByStatus(@TempDir final Path root) throws IOException, InterruptedException, SQLException {
-        try (Cdb cdb = Cdb.open(root);
-             CdbServer server = CdbServer.start(cdb, LOOPBACK);
-             PgServer pg = PgServer.start(cdb, LOOPBACK, null, null, server);
-             Http http = new Http()) {
+        try (final Cdb cdb = Cdb.open(root);
+             final CdbServer server = CdbServer.start(cdb, LOOPBACK);
+             final PgServer pg = PgServer.start(cdb, LOOPBACK, null, null, server);
+             final Http http = new Http()) {
             assertThat(statuses(metrics(http, server))).isEqualTo(
                     Map.of("53200", 0L, "54000", 0L, "55P03", 0L, "57014", 0L));
 
             // the driver's SET on connecting, BEGIN, the query and COMMIT
-            try (Connection connection = connect(pg, "extended")) {
+            try (final Connection connection = connect(pg, "extended")) {
                 connection.setAutoCommit(false);
-                try (PreparedStatement statement = connection.prepareStatement("select x from long_sequence(5)")) {
+                try (final PreparedStatement statement =
+                        connection.prepareStatement("select x from long_sequence(5)")) {
                     statement.setFetchSize(2);
                     int rows = 0;
-                    try (ResultSet result = statement.executeQuery()) {
+                    try (final ResultSet result = statement.executeQuery()) {
                         while (result.next()) {
                             rows++;
                         }
@@ -79,7 +80,8 @@ class PgMetricsTest {
                 connection.commit();
             }
             // the driver's SET, two statements in one message, SHOW, the cancelled one and the error
-            try (Connection connection = connect(pg, "simple"); Statement statement = connection.createStatement()) {
+            try (final Connection connection = connect(pg, "simple");
+                 final Statement statement = connection.createStatement()) {
                 statement.execute("create table t (x long); insert into t values (1)");
                 statement.execute("show transaction isolation level");
                 statement.setQueryTimeout(1);
@@ -106,11 +108,11 @@ class PgMetricsTest {
     /// leave one statement cut, not one answered.
     @Test
     void anAnswerNotSentWholeIsCut(@TempDir final Path root) throws IOException, InterruptedException {
-        try (Cdb cdb = Cdb.open(root);
-             CdbServer server = CdbServer.start(cdb, LOOPBACK);
-             PgServer pg = PgServer.start(cdb, LOOPBACK, null, null, server);
-             Http http = new Http();
-             Clients clients = new Clients(pg.port())) {
+        try (final Cdb cdb = Cdb.open(root);
+             final CdbServer server = CdbServer.start(cdb, LOOPBACK);
+             final PgServer pg = PgServer.start(cdb, LOOPBACK, null, null, server);
+             final Http http = new Http();
+             final Clients clients = new Clients(pg.port())) {
             final Client reader = clients.open();
             reader.startup();
             reader.send('Q', LARGE + '\0');
@@ -136,11 +138,11 @@ class PgMetricsTest {
     @Test
     void aStatementRefusedBeforeItRunsCounts(@TempDir final Path root)
             throws IOException, InterruptedException, SQLException {
-        try (Cdb cdb = Cdb.open(root);
-             CdbServer server = CdbServer.start(cdb, LOOPBACK);
-             PgServer pg = PgServer.start(cdb, LOOPBACK, null, null, server);
-             Http http = new Http();
-             Clients clients = new Clients(pg.port())) {
+        try (final Cdb cdb = Cdb.open(root);
+             final CdbServer server = CdbServer.start(cdb, LOOPBACK);
+             final PgServer pg = PgServer.start(cdb, LOOPBACK, null, null, server);
+             final Http http = new Http();
+             final Clients clients = new Clients(pg.port())) {
             final Client client = clients.open();
             client.startup();
             // a Parse without its parameter count, then a Bind of an unknown statement
@@ -159,7 +161,8 @@ class PgMetricsTest {
             assertThat(statuses(text)).isEqualTo(raw);
             assertThat(text).contains("cdb_pg_statement_duration_seconds_count 4\n");
 
-            try (Connection connection = connect(pg, "extended"); Statement statement = connection.createStatement()) {
+            try (final Connection connection = connect(pg, "extended");
+                 final Statement statement = connection.createStatement()) {
                 assertThatThrownBy(() -> statement.execute("select nope")).isInstanceOfSatisfying(SQLException.class,
                         e -> assertThat(e.getSQLState()).isEqualTo("42000"));
             }
@@ -172,11 +175,11 @@ class PgMetricsTest {
     /// an error, and each counts once with its SQLSTATE.
     @Test
     void aStatementThatCannotBeReadCounts(@TempDir final Path root) throws IOException, InterruptedException {
-        try (Cdb cdb = Cdb.open(root);
-             CdbServer server = CdbServer.start(cdb, LOOPBACK);
-             PgServer pg = PgServer.start(cdb, LOOPBACK, null, null, server);
-             Http http = new Http();
-             Clients clients = new Clients(pg.port())) {
+        try (final Cdb cdb = Cdb.open(root);
+             final CdbServer server = CdbServer.start(cdb, LOOPBACK);
+             final PgServer pg = PgServer.start(cdb, LOOPBACK, null, null, server);
+             final Http http = new Http();
+             final Clients clients = new Clients(pg.port())) {
             assertThat(counted(http, server, clients, client -> {
                 client.send('Q', "select 1");
                 assertThat(client.untilReady()).isEqualTo("EZ");
@@ -204,11 +207,11 @@ class PgMetricsTest {
     /// one of a session statement at each, as it runs at each.
     @Test
     void whatIsPassedOverDoesNotCount(@TempDir final Path root) throws IOException, InterruptedException {
-        try (Cdb cdb = Cdb.open(root);
-             CdbServer server = CdbServer.start(cdb, LOOPBACK);
-             PgServer pg = PgServer.start(cdb, LOOPBACK, null, null, server);
-             Http http = new Http();
-             Clients clients = new Clients(pg.port())) {
+        try (final Cdb cdb = Cdb.open(root);
+             final CdbServer server = CdbServer.start(cdb, LOOPBACK);
+             final PgServer pg = PgServer.start(cdb, LOOPBACK, null, null, server);
+             final Http http = new Http();
+             final Clients clients = new Clients(pg.port())) {
             assertThat(counted(http, server, clients, client -> {
                 client.send('Q', "select 1; select nope; select 2\0");
                 client.untilReady();
@@ -235,11 +238,11 @@ class PgMetricsTest {
     /// it: only that one is cut, over both protocols.
     @Test
     void anAnswerSentBeforeTheDropIsNotCut(@TempDir final Path root) throws IOException, InterruptedException {
-        try (Cdb cdb = Cdb.open(root);
-             CdbServer server = CdbServer.start(cdb, LOOPBACK);
-             PgServer pg = PgServer.start(cdb, LOOPBACK, null, null, server);
-             Http http = new Http();
-             Clients clients = new Clients(pg.port())) {
+        try (final Cdb cdb = Cdb.open(root);
+             final CdbServer server = CdbServer.start(cdb, LOOPBACK);
+             final PgServer pg = PgServer.start(cdb, LOOPBACK, null, null, server);
+             final Http http = new Http();
+             final Clients clients = new Clients(pg.port())) {
             assertThat(counted(http, server, clients, client -> {
                 client.send('Q', "create table t (x long); " + LARGE + '\0');
                 assertThat(client.next()).isEqualTo('C');
@@ -262,11 +265,11 @@ class PgMetricsTest {
     /// nothing more. The portal outlives its Sync inside a transaction, whose BEGIN is the other statement counted.
     @Test
     void aDropAmongLaterRowsDoesNotCount(@TempDir final Path root) throws IOException, InterruptedException {
-        try (Cdb cdb = Cdb.open(root);
-             CdbServer server = CdbServer.start(cdb, LOOPBACK);
-             PgServer pg = PgServer.start(cdb, LOOPBACK, null, null, server);
-             Http http = new Http();
-             Clients clients = new Clients(pg.port())) {
+        try (final Cdb cdb = Cdb.open(root);
+             final CdbServer server = CdbServer.start(cdb, LOOPBACK);
+             final PgServer pg = PgServer.start(cdb, LOOPBACK, null, null, server);
+             final Http http = new Http();
+             final Clients clients = new Clients(pg.port())) {
             assertThat(counted(http, server, clients, client -> {
                 client.send('Q', "begin\0");
                 assertThat(client.untilReady()).isEqualTo("CZ");
@@ -285,11 +288,11 @@ class PgMetricsTest {
     /// and counts nothing.
     @Test
     void anEmptyStatementIsAnsweredAndDoesNotCount(@TempDir final Path root) throws IOException, InterruptedException {
-        try (Cdb cdb = Cdb.open(root);
-             CdbServer server = CdbServer.start(cdb, LOOPBACK);
-             PgServer pg = PgServer.start(cdb, LOOPBACK, null, null, server);
-             Http http = new Http();
-             Clients clients = new Clients(pg.port())) {
+        try (final Cdb cdb = Cdb.open(root);
+             final CdbServer server = CdbServer.start(cdb, LOOPBACK);
+             final PgServer pg = PgServer.start(cdb, LOOPBACK, null, null, server);
+             final Http http = new Http();
+             final Clients clients = new Clients(pg.port())) {
             for (final String sql : List.of("", " ; ", "-- a note")) {
                 assertThat(counted(http, server, clients, client -> {
                     client.send('Q', sql + '\0');
@@ -311,7 +314,8 @@ class PgMetricsTest {
     void aSendCountsInTheTimeOfAStatementSentAlone(@TempDir final Path root) throws IOException, InterruptedException {
         // far more than two statements answered without the store take
         final long sendMillis = 500L;
-        try (Cdb cdb = Cdb.open(root); CdbServer server = CdbServer.start(cdb, LOOPBACK); Http http = new Http()) {
+        try (final Cdb cdb = Cdb.open(root); final CdbServer server = CdbServer.start(cdb, LOOPBACK);
+             final Http http = new Http()) {
             final Metrics metrics = server.metrics();
             metrics.servePg();
             final String sum = "cdb_pg_statement_duration_seconds_sum";
@@ -331,11 +335,11 @@ class PgMetricsTest {
     /// session holds; the rest wait for its Sync.
     @Test
     void answersAreSentAndCountedWithoutASync(@TempDir final Path root) throws IOException, InterruptedException {
-        try (Cdb cdb = Cdb.open(root);
-             CdbServer server = CdbServer.start(cdb, LOOPBACK);
-             PgServer pg = PgServer.start(cdb, LOOPBACK, null, null, server);
-             Http http = new Http();
-             Clients clients = new Clients(pg.port())) {
+        try (final Cdb cdb = Cdb.open(root);
+             final CdbServer server = CdbServer.start(cdb, LOOPBACK);
+             final PgServer pg = PgServer.start(cdb, LOOPBACK, null, null, server);
+             final Http http = new Http();
+             final Clients clients = new Clients(pg.port())) {
             final Client client = clients.open();
             client.startup();
             // answers of a few bytes each, so all of them together do not fill the buffer that is sent when full
@@ -366,11 +370,11 @@ class PgMetricsTest {
     @Test
     void connectionsCountOpenAndRefused(@TempDir final Path root) throws IOException, InterruptedException {
         final String refused = "cdb_pg_connections_refused_total";
-        try (Cdb cdb = Cdb.open(root);
-             CdbServer server = CdbServer.start(cdb, LOOPBACK);
-             PgServer pg = PgServer.start(cdb, LOOPBACK, null, null, server);
-             Http http = new Http()) {
-            try (Clients clients = new Clients(pg.port())) {
+        try (final Cdb cdb = Cdb.open(root);
+             final CdbServer server = CdbServer.start(cdb, LOOPBACK);
+             final PgServer pg = PgServer.start(cdb, LOOPBACK, null, null, server);
+             final Http http = new Http()) {
+            try (final Clients clients = new Clients(pg.port())) {
                 for (int i = 0; i < PgServer.MAX_CONNECTIONS; i++) {
                     clients.open().startup();
                 }
@@ -412,10 +416,10 @@ class PgMetricsTest {
     /// Without a PostgreSQL wire counting in it, the HTTP server shows none of the wire's families: no false zeros.
     @Test
     void aServerWithoutTheWireDoesNotShowIt(@TempDir final Path root) throws IOException, InterruptedException {
-        try (Cdb cdb = Cdb.open(root);
-             CdbServer server = CdbServer.start(cdb, LOOPBACK);
-             PgServer _ = PgServer.start(cdb, LOOPBACK);
-             Http http = new Http()) {
+        try (final Cdb cdb = Cdb.open(root);
+             final CdbServer server = CdbServer.start(cdb, LOOPBACK);
+             final PgServer _ = PgServer.start(cdb, LOOPBACK);
+             final Http http = new Http()) {
             assertThat(metrics(http, server)).contains("cdb_http_overload_total").doesNotContain("cdb_pg_");
         }
     }

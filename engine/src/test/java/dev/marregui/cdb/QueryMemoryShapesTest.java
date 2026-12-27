@@ -22,7 +22,7 @@ class QueryMemoryShapesTest {
     /// Two rows a day, 200 days, 100 numbers computed for each: 320 KB of values, a page of 800 KB for each day.
     @Test
     void anAnswerOfAFewRowsADay() {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             cdb.run("CREATE TABLE y (ts TIMESTAMP, id LONG) TIMESTAMP(ts) PARTITION BY DAY");
             cdb.run("INSERT INTO y SELECT timestamp_sequence('2026-01-01', 43200000000), x FROM long_sequence(400)");
             final StringBuilder sql = new StringBuilder("SELECT ts");
@@ -36,7 +36,7 @@ class QueryMemoryShapesTest {
     /// The first row of each 1,024 is new: a page for a row.
     @Test
     void aDistinctOfAFewRowsAPage() {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             cdb.run("CREATE TABLE k (ts TIMESTAMP, id LONG) TIMESTAMP(ts) PARTITION BY DAY");
             cdb.run("INSERT INTO k SELECT timestamp_sequence('2026-01-01', 100000), x - 1 FROM long_sequence(800000)");
             final StringBuilder sql = new StringBuilder("SELECT DISTINCT id / 1024 k");
@@ -50,7 +50,7 @@ class QueryMemoryShapesTest {
     /// 100 rows, one of 8 MiB of text that a window repeats in each.
     @Test
     void aWindowOfFewLongTexts() {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             big(cdb);
             held(cdb, 32 * MIB, "SELECT max(length(v)) FROM (SELECT first_value(s) OVER (ORDER BY id) v FROM big)");
         }
@@ -59,7 +59,7 @@ class QueryMemoryShapesTest {
     /// The same text a join repeats.
     @Test
     void aJoinOfFewLongTexts() {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             big(cdb);
             held(cdb, 32 * MIB, "SELECT max(length(v)) FROM (SELECT a.s v, b.id FROM big a CROSS JOIN big b"
                     + " WHERE a.id = 0)");
@@ -69,7 +69,7 @@ class QueryMemoryShapesTest {
     /// The same text FILL(PREV) repeats in 1,000 buckets.
     @Test
     void aFillOfALongText() {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             cdb.run("CREATE TABLE two (ts TIMESTAMP, s VARCHAR) TIMESTAMP(ts) PARTITION BY DAY");
             cdb.run("INSERT INTO two VALUES ('2026-01-01T00:00:00Z', '" + "a".repeat(1 << 20) + "')");
             cdb.run("INSERT INTO two VALUES ('2026-01-01T00:16:40Z', 'b')");
@@ -80,7 +80,7 @@ class QueryMemoryShapesTest {
     /// Ten rows of 1,100 characters while another query holds the budget: the page they are read in is not kept.
     @Test
     void aSmallQueryOverTextsRunsWhileTheBudgetIsHeld() throws InterruptedException {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             texts(cdb, 1_100, 5_000, 1);
             final QueryMemory.Budget budget = new QueryMemory.Budget(64 * MIB);
             final int[] rows = new int[1];
@@ -98,7 +98,7 @@ class QueryMemoryShapesTest {
     /// Frames read ahead with long texts, on a budget that holds the texts of a few: every run answers every row.
     @Test
     void aProjectionOfLongTextsAnswersEachTime() {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             texts(cdb, 10_000, 13_000, 86);
             final QueryMemory.Budget budget = new QueryMemory.Budget(100 * MIB);
             for (int round = 0; round < 20; round++) {
@@ -110,7 +110,7 @@ class QueryMemoryShapesTest {
     /// Six texts of 20 KB in each of 1,000 rows, 120 MB in one page: under the budget, so it answers.
     @Test
     void severalLongTextsInARowAnswer() {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             texts(cdb, 20_000, 1_000, 1);
             final StringBuilder inner = new StringBuilder("SELECT id");
             final StringBuilder outer = new StringBuilder("SELECT max(id)");
@@ -127,7 +127,7 @@ class QueryMemoryShapesTest {
     /// that holds them, with its room to grow, is over it.
     @Test
     void aPageUnderTheBudgetIsRead() {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             cdb.run("CREATE TABLE p (ts TIMESTAMP, id LONG, s VARCHAR) TIMESTAMP(ts) PARTITION BY DAY");
             for (int at = 0; at < 1024; at += 128) {
                 cdb.run("INSERT INTO p SELECT timestamp_sequence('2026-01-01', 1000) + " + at * 1000 + ", " + at

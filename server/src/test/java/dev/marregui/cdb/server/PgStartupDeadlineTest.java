@@ -34,11 +34,11 @@ class PgStartupDeadlineTest {
     /// before the 10 s the trickle would last, where a per-read timeout keeps it open throughout.
     @Test
     void aTrickledStartupIsClosedAtTheDeadline(@TempDir final Path root) throws IOException, InterruptedException {
-        try (Cdb cdb = Cdb.open(root);
-                PgServer server = PgServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0),
+        try (final Cdb cdb = Cdb.open(root);
+                final PgServer server = PgServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0),
                         null, STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS, Limits.QUERY_DEADLINE_MILLIS,
                         Limits.MAX_ROWS);
-                Socket client = new Socket(InetAddress.getLoopbackAddress(), server.port())) {
+                final Socket client = new Socket(InetAddress.getLoopbackAddress(), server.port())) {
             client.setSoTimeout((int) GAP_MILLIS);
             final DataOutputStream out = new DataOutputStream(client.getOutputStream());
             out.writeInt(1_000);

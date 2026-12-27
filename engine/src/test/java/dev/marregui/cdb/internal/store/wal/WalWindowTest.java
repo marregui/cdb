@@ -161,7 +161,7 @@ class WalWindowTest {
         try {
             while (wal.bytes() < target) {
                 txn++;
-                try (RowBlock block = rows(DEF, txn, txn == large ? WINDOW_PLUS_ROWS : LONG_LOG_ROWS)) {
+                try (final RowBlock block = rows(DEF, txn, txn == large ? WINDOW_PLUS_ROWS : LONG_LOG_ROWS)) {
                     wal.write(txn, false, null, block);
                 }
             }
@@ -205,7 +205,7 @@ class WalWindowTest {
                     def = logged;
                 }
                 final int rows = txn % 7L == 0L ? LARGE_ROWS : (int) (txn % 4L);
-                try (RowBlock block = rows(def, txn, rows)) {
+                try (final RowBlock block = rows(def, txn, rows)) {
                     wal.append(txn, txn == 9L, logged, block);
                 }
             }
@@ -216,7 +216,7 @@ class WalWindowTest {
     }
 
     private static void append(final Wal wal, final long txn, final int n) throws IOException {
-        try (RowBlock block = rows(DEF, txn, n)) {
+        try (final RowBlock block = rows(DEF, txn, n)) {
             wal.append(txn, false, null, block);
         }
     }

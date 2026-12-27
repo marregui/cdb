@@ -111,7 +111,7 @@ class OperatorMemoryTest {
             final AggTable table = table(List.of(TS), List.of(COUNT));
             final long tableBytes = QueryMemory.current().heldBytes();
             table.release();
-            try (Cursor cursor = sampled(List.of())) {
+            try (final Cursor cursor = sampled(List.of())) {
                 assertThat(cursor.next()).isNotNull();
                 assertThat(QueryMemory.current().heldBytes()).isEqualTo(tableBytes + (long) Integer.BYTES * ROWS);
             }

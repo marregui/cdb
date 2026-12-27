@@ -854,7 +854,7 @@ class StoreTxnFolderForceTest {
     }
 
     private static List<String> rows(final Path root) {
-        try (Store store = Store.open(root); TableReader r = store.reader("m")) {
+        try (final Store store = Store.open(root); final TableReader r = store.reader("m")) {
             return StoreRows.rows(r);
         }
     }
@@ -863,10 +863,10 @@ class StoreTxnFolderForceTest {
     /// and after a reopen every row of both reads back.
     private static List<String> commitWithUnreadableFolder(final Path root, final double[] late) {
         final Path table = root.resolve("m");
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.directRows = 0;
             store.create(table(), false);
-            try (TableWriter w = store.writer("m", 1_000L)) {
+            try (final TableWriter w = store.writer("m", 1_000L)) {
                 row(w, DAY1 + 10L, 1.0, "one");
                 row(w, DAY1 + 20L, 2.0, "two");
                 w.commit();

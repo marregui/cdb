@@ -29,9 +29,9 @@ class CdbServerIntegrationTest {
     /// Create, write, read back, update and a refused query, end to end.
     @Test
     void servesTheKitsRoundTrip() throws IOException, InterruptedException {
-        try (Cdb cdb = openOrSkip(root);
-             CdbServer server = CdbServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
-             Http http = new Http()) {
+        try (final Cdb cdb = openOrSkip(root);
+             final CdbServer server = CdbServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+             final Http http = new Http()) {
             final int port = server.port();
 
             final HttpResponse<String> created = http.exec(port, "CREATE TABLE IF NOT EXISTS probe (ts TIMESTAMP,"

@@ -102,7 +102,7 @@ class DurableWriteTest {
             waiting.countDown();
             return forced.await(timeoutMillis, TimeUnit.MILLISECONDS);
         };
-        try (ExecutorService client = Executors.newVirtualThreadPerTaskExecutor()) {
+        try (final ExecutorService client = Executors.newVirtualThreadPerTaskExecutor()) {
             final Future<HttpResponse<String>> answer =
                     client.submit(() -> http.post(server.port(), "/write?durable=true", LINE));
             assertThat(waiting.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)).as("the request waits for the force")
@@ -126,7 +126,7 @@ class DurableWriteTest {
             waiting.countDown();
             return forced.await(timeoutMillis, TimeUnit.MILLISECONDS);
         };
-        try (ExecutorService client = Executors.newVirtualThreadPerTaskExecutor()) {
+        try (final ExecutorService client = Executors.newVirtualThreadPerTaskExecutor()) {
             final Future<HttpResponse<String>> durable =
                     client.submit(() -> http.post(server.port(), "/write?durable=true", LINE));
             assertThat(waiting.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)).as("the durable request waits").isTrue();
@@ -144,9 +144,9 @@ class DurableWriteTest {
     /// thread forced the table's log, long before its interval.
     @Test
     void durableWriteForcesATimedStore() throws IOException, InterruptedException {
-        try (LogForces forces = new LogForces();
-             Cdb cdb = Cdb.open(root, new CdbOptions(LOG_FORCE_MILLIS));
-             CdbServer timed = CdbServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))) {
+        try (final LogForces forces = new LogForces();
+             final Cdb cdb = Cdb.open(root, new CdbOptions(LOG_FORCE_MILLIS));
+             final CdbServer timed = CdbServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))) {
             assertThat(http.post(timed.port(), "/write?durable=true", LINE).statusCode()).isEqualTo(204);
             assertThat(forces.awaitForce()).as("the durable write's log forced").isTrue();
         }
@@ -251,13 +251,13 @@ class DurableWriteTest {
     /// off again, and a bad value fails the statement only.
     @Test
     void durableSessionInsertsOverTheWire() throws SQLException, InterruptedException {
-        try (LogForces forces = new LogForces();
-             Cdb cdb = Cdb.open(root, new CdbOptions(LOG_FORCE_MILLIS));
-             PgServer pg = PgServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
-             Connection connection = DriverManager.getConnection(
+        try (final LogForces forces = new LogForces();
+             final Cdb cdb = Cdb.open(root, new CdbOptions(LOG_FORCE_MILLIS));
+             final PgServer pg = PgServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+             final Connection connection = DriverManager.getConnection(
                      "jdbc:postgresql://127.0.0.1:" + pg.port() + "/qdb?connectTimeout=5&socketTimeout=30",
                      credentials());
-             Statement statement = connection.createStatement()) {
+             final Statement statement = connection.createStatement()) {
             statement.execute("CREATE TABLE t (ts TIMESTAMP, x LONG) TIMESTAMP(ts) PARTITION BY DAY");
             statement.execute("SET cdb.durable = on");
             assertThat(statement.executeUpdate("INSERT INTO t (ts, x) VALUES ('2026-11-16T10:00:00.000000Z', 1)"))
@@ -267,7 +267,7 @@ class DurableWriteTest {
             assertThat(statement.executeUpdate("INSERT INTO t (ts, x) VALUES ('2026-11-16T10:00:01.000000Z', 2)"))
                     .isEqualTo(1);
             assertThatThrownBy(() -> statement.execute("SET cdb.durable = maybe")).isInstanceOf(SQLException.class);
-            try (ResultSet rows = statement.executeQuery("SELECT count() FROM t")) {
+            try (final ResultSet rows = statement.executeQuery("SELECT count() FROM t")) {
                 assertThat(rows.next()).isTrue();
                 assertThat(rows.getLong(1)).isEqualTo(2L);
             }
@@ -311,11 +311,12 @@ class DurableWriteTest {
     @Test
     void serveOpensTheStoreAndPoolItsOptionsName() {
         final Path timed = root.resolve("serve-timed");
-        try (Cdb _ = CdbServe.open(CdbServe.parse(new String[] {timed.toString(), "0", "--log-force-ms", "60000"}))) {
+        try (final Cdb _ =
+                CdbServe.open(CdbServe.parse(new String[] {timed.toString(), "0", "--log-force-ms", "60000"}))) {
             assertThat(logForceThreadRuns(timed)).isTrue();
         }
         final Path untimed = root.resolve("serve-untimed");
-        try (Cdb _ = CdbServe.open(CdbServe.parse(new String[] {untimed.toString(), "0"}))) {
+        try (final Cdb _ = CdbServe.open(CdbServe.parse(new String[] {untimed.toString(), "0"}))) {
             assertThat(logForceThreadRuns(untimed)).isFalse();
         }
         final int running = QueryPool.shared().threads();
@@ -324,7 +325,7 @@ class DurableWriteTest {
             resized.toString(), "0", "--query-threads", Integer.toString(running + 1)})))
                 .isInstanceOf(IllegalStateException.class);
         assertThat(resized).doesNotExist();
-        try (Cdb _ = CdbServe.open(CdbServe.parse(new String[] {
+        try (final Cdb _ = CdbServe.open(CdbServe.parse(new String[] {
             resized.toString(), "0", "--query-threads", Integer.toString(running)}))) {
             assertThat(QueryPool.shared().threads()).isEqualTo(running);
         }

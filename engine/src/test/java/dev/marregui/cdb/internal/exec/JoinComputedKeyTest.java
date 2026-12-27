@@ -52,7 +52,7 @@ class JoinComputedKeyTest {
                     + " (ts TIMESTAMP, i LONG, k LONG, d DOUBLE, s SYMBOL, x VARCHAR) TIMESTAMP(ts) PARTITION BY DAY"),
                     store::def, NOW), store, NOW);
         }
-        try (CdbAppender appender = store.appender()) {
+        try (final CdbAppender appender = store.appender()) {
             for (final String table : List.of("l", "r")) {
                 final int rows = "l".equals(table) ? LEFT_ROWS : RIGHT_ROWS;
                 for (int i = 0; i < rows; i++) {
@@ -124,7 +124,7 @@ class JoinComputedKeyTest {
         assertThat(want.rows()).as(sql).isGreaterThanOrEqualTo(atLeast);
         assertThat(ParallelRows.drain(SerialPlans.open(plan, store, NOW)).differenceFrom(want, false)).as(sql).isNull();
         for (final int threads : POOLS) {
-            try (QueryPool pool = QueryPool.of(threads)) {
+            try (final QueryPool pool = QueryPool.of(threads)) {
                 final Cursor got = Executor.open(plan, store, NOW, new QueryContext(null, pool));
                 assertThat(ParallelRows.drain(got).differenceFrom(want, false)).as("%s pool=%d", sql, threads)
                         .isNull();

@@ -94,7 +94,7 @@ class JsonWireTest {
         final HttpResponse<String> answer = client.post(http.port(), "/write?precision=n", refused);
 
         final IlpException refusedAlone;
-        try (CdbAppender appender = cdb.appender()) {
+        try (final CdbAppender appender = cdb.appender()) {
             refusedAlone = catchThrowableOfType(IlpException.class,
                     () -> IlpParser.parse(refused, appender, Precision.NANOS, 0L));
             appender.discard();
@@ -126,9 +126,9 @@ class JsonWireTest {
     void pgDescribesJsonAsOid114() throws SQLException {
         cdb.run("insert into fp values ('{\"a\": [1, \"b\"]}', 'q', '2023-11-14T22:13:20.000000Z'),"
                 + " (null, 'r', '2023-11-14T22:13:21.000000Z')");
-        try (Connection connection = connect();
-             Statement statement = connection.createStatement();
-             ResultSet rows = statement.executeQuery("select payload, payload ->> 'a' a from fp")) {
+        try (final Connection connection = connect();
+             final Statement statement = connection.createStatement();
+             final ResultSet rows = statement.executeQuery("select payload, payload ->> 'a' a from fp")) {
             final ResultSetMetaData meta = rows.getMetaData();
             assertThat(meta.getColumnTypeName(1)).isEqualTo("json");
             assertThat(meta.getColumnType(1)).isEqualTo(Types.OTHER);
@@ -154,12 +154,12 @@ class JsonWireTest {
     void pgDescribesJsonEachColumns(final String mode) throws SQLException {
         final String sql = "select * from json_each(? columns(n long, s varchar, d double, b boolean, t timestamp,"
                 + " j json)) where n > ?";
-        try (Connection connection = connect("?preferQueryMode=" + mode);
-             PreparedStatement read = connection.prepareStatement(sql)) {
+        try (final Connection connection = connect("?preferQueryMode=" + mode);
+             final PreparedStatement read = connection.prepareStatement(sql)) {
             read.setString(1, "[{\"n\":1},{\"n\":2,\"s\":\"it's\",\"d\":1.5,\"b\":true,\"t\":\"2026-06-01\",\"j\":[1]},"
                     + "{\"n\":3}]");
             read.setLong(2, 1L);
-            try (ResultSet rows = read.executeQuery()) {
+            try (final ResultSet rows = read.executeQuery()) {
                 final ResultSetMetaData meta = rows.getMetaData();
                 final List<String> described = new ArrayList<>();
                 for (int c = 1; c <= meta.getColumnCount(); c++) {
@@ -186,8 +186,8 @@ class JsonWireTest {
     /// is refused with an error and writes nothing.
     @Test
     void pgChecksBoundTextsIntoJson() throws SQLException {
-        try (Connection connection = connect();
-             PreparedStatement insert = connection.prepareStatement(
+        try (final Connection connection = connect();
+             final PreparedStatement insert = connection.prepareStatement(
                      "insert into fp values (?, 'q', '2023-11-14T22:13:20.000000Z')")) {
             insert.setString(1, "{\"ok\":true}");
             assertThat(insert.executeUpdate()).isEqualTo(1);

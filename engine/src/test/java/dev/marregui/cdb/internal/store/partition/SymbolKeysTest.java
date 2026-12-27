@@ -24,9 +24,9 @@ class SymbolKeysTest {
     /// values than the first slots hold keep their keys: the same keys, and the same dictionary, as one intern a row.
     @Test
     void keysAreTheDictionarysOwn(@TempDir final Path dir) {
-        try (RowBlock block = new RowBlock("t", List.of(new ColumnDef("s", CdbType.SYMBOL)), ROWS);
-                SymbolTable expected = SymbolTable.open(dir.resolve("expected.sym"));
-                SymbolTable actual = SymbolTable.open(dir.resolve("actual.sym"))) {
+        try (final RowBlock block = new RowBlock("t", List.of(new ColumnDef("s", CdbType.SYMBOL)), ROWS);
+                final SymbolTable expected = SymbolTable.open(dir.resolve("expected.sym"));
+                final SymbolTable actual = SymbolTable.open(dir.resolve("actual.sym"))) {
             expected.intern("sensor-3");
             actual.intern("sensor-3");
             for (int r = 0; r < ROWS; r++) {
@@ -56,9 +56,9 @@ class SymbolKeysTest {
                 shared.setSymbol(r, dictionary, r * 31 % 700);
             }
         }
-        try (RowBlock block = new RowBlock("t", List.of(new ColumnDef("s", CdbType.SYMBOL)), 2 * ROWS);
-                SymbolTable expected = SymbolTable.open(dir.resolve("expected.sym"));
-                SymbolTable actual = SymbolTable.open(dir.resolve("actual.sym"))) {
+        try (final RowBlock block = new RowBlock("t", List.of(new ColumnDef("s", CdbType.SYMBOL)), 2 * ROWS);
+                final SymbolTable expected = SymbolTable.open(dir.resolve("expected.sym"));
+                final SymbolTable actual = SymbolTable.open(dir.resolve("actual.sym"))) {
             assertThat(block.takesTexts(0, shared, ROWS)).isTrue();
             block.setColumn(0, 0, shared, ROWS);
             for (int r = ROWS; r < 2 * ROWS; r++) {

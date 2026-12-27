@@ -79,7 +79,7 @@ class AggSymbolKeyTest {
         counts = new LinkedHashMap<>();
         run("CREATE TABLE t (ts TIMESTAMP, k SYMBOL, v VARCHAR, x LONG) TIMESTAMP(ts) PARTITION BY DAY");
         final Random random = new Random(SEED);
-        try (CdbAppender appender = store.appender()) {
+        try (final CdbAppender appender = store.appender()) {
             String key = KEYS[0];
             for (int day = 0; day < 3; day++) {
                 for (int i = 0; i < ROWS_PER_DAY; i++) {
@@ -269,7 +269,7 @@ class AggSymbolKeyTest {
     private static List<List<Object>> rows(final String sql, final QueryPool pool) {
         final Plan plan = Planner.plan(Parser.parse(sql), store::def, NOW);
         final List<List<Object>> out = new ArrayList<>();
-        try (Cursor cursor = Executor.open(plan, store, NOW, new QueryContext(null, pool))) {
+        try (final Cursor cursor = Executor.open(plan, store, NOW, new QueryContext(null, pool))) {
             Page page;
             while ((page = cursor.next()) != null) {
                 for (int r = 0; r < page.size; r++) {

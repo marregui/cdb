@@ -77,10 +77,10 @@ class ParquetPartitionPowerCutTest {
         ANSWERED_PARQUET.add(0);
         final Random random = new Random(SEED);
         StoreFiles.recorder = model;
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(M, false);
             answer(store);
-            try (TableWriter w = store.writer(M.name(), WAIT_MILLIS)) {
+            try (final TableWriter w = store.writer(M.name(), WAIT_MILLIS)) {
                 for (final long day : new long[] {DAY1, DAY2, DAY3}) {
                     for (int i = 0; i < 4; i++) {
                         row(w, random, day + random.nextLong(Retention.DAY_MICROS));
@@ -139,7 +139,7 @@ class ParquetPartitionPowerCutTest {
         DiskModel.write(target, image);
         try {
             final String opened;
-            try (Store store = Store.open(target)) {
+            try (final Store store = Store.open(target)) {
                 opened = state(store);
                 final int j = answered(ANSWERED_AT, k);
                 final List<String> allowed = j + 1 < ANSWERED.size()
@@ -150,7 +150,7 @@ class ParquetPartitionPowerCutTest {
                     return;
                 }
                 // the image takes a further change, which a reopen keeps
-                try (TableWriter w = store.writer(M.name(), WAIT_MILLIS)) {
+                try (final TableWriter w = store.writer(M.name(), WAIT_MILLIS)) {
                     final List<PartitionInfo> partitions = store.partitionListing(M.name()).partitions();
                     final long[] attached = partitions.stream().filter(p -> !p.detached())
                             .mapToLong(p -> Retention.floor(p.minTimestampMicros(), PartitionBy.DAY)).toArray();
@@ -161,10 +161,10 @@ class ParquetPartitionPowerCutTest {
                 }
             }
             final String changed;
-            try (Store store = Store.open(target)) {
+            try (final Store store = Store.open(target)) {
                 changed = state(store);
             }
-            try (Store store = Store.open(target)) {
+            try (final Store store = Store.open(target)) {
                 assertThat(state(store)).as(kind + " reopen at k=" + k).isEqualTo(changed);
             }
         } finally {
@@ -175,7 +175,7 @@ class ParquetPartitionPowerCutTest {
     private static void answer(final Store store) {
         ANSWERED_AT.add(model.operations());
         ANSWERED.add(state(store));
-        try (TableReader reader = store.backupReader(M.name())) {
+        try (final TableReader reader = store.backupReader(M.name())) {
             ANSWERED_PARQUET.add(reader.parquetPartitions().size());
         }
     }
@@ -186,7 +186,7 @@ class ParquetPartitionPowerCutTest {
             return "";
         }
         final StringBuilder out = new StringBuilder();
-        try (TableReader reader = store.backupReader(M.name())) {
+        try (final TableReader reader = store.backupReader(M.name())) {
             final List<String> attached = new ArrayList<>(rows(reader));
             for (final PartitionReader p : reader.detachedPartitions()) {
                 out.append("detached=").append(p.lowerBound()).append(' ');
@@ -204,7 +204,8 @@ class ParquetPartitionPowerCutTest {
     // every row of a Parquet partition, read through the codec as the store reads it to attach
     private static List<String> parquetRows(final TableDef def, final ParquetPartition p) {
         final List<String> out = new ArrayList<>();
-        try (ParquetFormat.Rows rows = ParquetFormats.installed().open(p.file(), def, p.lowerBoundMicros(), p.rows(),
+        try (final ParquetFormat.Rows rows =
+                ParquetFormats.installed().open(p.file(), def, p.lowerBoundMicros(), p.rows(),
                 p.minTimestamp(), p.maxTimestamp(), ParquetPartition.Origin.CDB)) {
             while (rows.next()) {
                 out.add("p:" + rows.textValue(0) + '|' + rows.longValue(1) + '|' + rows.textValue(2) + '|'
@@ -229,7 +230,7 @@ class ParquetPartitionPowerCutTest {
     }
 
     private static void delete(final Path target) throws IOException {
-        try (Stream<Path> paths = Files.walk(target)) {
+        try (final Stream<Path> paths = Files.walk(target)) {
             for (final Path p : paths.sorted(Comparator.reverseOrder()).toList()) {
                 Files.delete(p);
             }

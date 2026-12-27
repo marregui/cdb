@@ -27,7 +27,7 @@ class ScanTermKeptTest {
     /// A LIKE with a constant pattern that compiles cannot fail on a row, so the term keeps the scan term.
     @Test
     void likeTermKeepsTheSymbolScanTerm() {
-        try (Store store = store()) {
+        try (final Store store = store()) {
             assertThat(terms(store, "SELECT count() FROM t WHERE sym = 's07' AND name LIKE 'o%'"))
                     .containsExactly(SYM_S07);
         }
@@ -36,7 +36,7 @@ class ScanTermKeptTest {
     /// An escape inside a constant pattern compiles, as LIKE itself decides, so the term keeps the scan term too.
     @Test
     void escapedLikeTermKeepsTheSymbolScanTerm() {
-        try (Store store = store()) {
+        try (final Store store = store()) {
             assertThat(terms(store, "SELECT count() FROM t WHERE sym = 's07' AND name LIKE 'o\\_%'"))
                     .containsExactly(SYM_S07);
         }
@@ -45,7 +45,7 @@ class ScanTermKeptTest {
     /// Arithmetic, `abs` and a cast of a DOUBLE cannot fail on a row, so each term keeps the scan term.
     @Test
     void arithmeticTermKeepsTheSymbolScanTerm() {
-        try (Store store = store()) {
+        try (final Store store = store()) {
             assertThat(terms(store, "SELECT count() FROM t WHERE sym = 's07' AND v * 2 > 1"))
                     .containsExactly(SYM_S07);
             assertThat(terms(store, "SELECT count() FROM t WHERE sym = 's07' AND abs(v) > 0.5"))
@@ -59,7 +59,7 @@ class ScanTermKeptTest {
     /// under a join does a calendar unit keep a term above it.
     @Test
     void monthWindowKeepsTheSymbolScanTerm() {
-        try (Store store = store()) {
+        try (final Store store = store()) {
             assertThat(terms(store, "SELECT count() FROM t WHERE sym = 's07' AND ts > dateadd('M', -1, now())"))
                     .containsExactly(SYM_S07);
         }

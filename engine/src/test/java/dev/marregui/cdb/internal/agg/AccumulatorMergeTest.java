@@ -299,7 +299,7 @@ class AccumulatorMergeTest {
             assertThat(together).as(c.name).isGreaterThan(Long.BYTES * LONG_ROWS / 4);
             assertThat(merged.openSettle(input.groups, 100)).as(c.name).isEqualTo(together);
             assertThat(merged.openSettle(input.groups, 1)).as(c.name).isLessThan(together);
-            try (ExecutorService threads = Executors.newFixedThreadPool(3)) {
+            try (final ExecutorService threads = Executors.newFixedThreadPool(3)) {
                 final List<Future<?>> done = new ArrayList<>();
                 for (int g = 0; g < input.groups; g++) {
                     final int group = g;

@@ -62,7 +62,7 @@ class FrameSourceTest {
     private static List<List<Long>> frames(final Plan plan, final List<PartitionReader> parts) {
         final RowsFakes.FakeReader reader = new RowsFakes.FakeReader(table(), parts);
         final List<List<Long>> out = new ArrayList<>();
-        try (FrameSource source = source(plan, reader)) {
+        try (final FrameSource source = source(plan, reader)) {
             for (int f = 0; f < source.frames(); f++) {
                 out.add(drain(source.open(f)).longs());
             }
@@ -125,7 +125,7 @@ class FrameSourceTest {
         assertThat(frames(all(false), List.of())).containsExactly(List.of());
         assertThat(frames(scan(100, 200, List.of(), false), twoPartitions())).containsExactly(List.of());
         final RowsFakes.FakeReader reader = new RowsFakes.FakeReader(table(), twoPartitions());
-        try (FrameSource source = source(all(false), reader)) {
+        try (final FrameSource source = source(all(false), reader)) {
             assertThatThrownBy(() -> source.open(4)).isInstanceOf(IndexOutOfBoundsException.class);
             assertThatThrownBy(() -> source.open(-1)).isInstanceOf(IndexOutOfBoundsException.class);
         }
@@ -147,7 +147,7 @@ class FrameSourceTest {
         final int rows = 64 * Page.CAPACITY;
         final Plan doubled = new Plan.Project(all(false), List.of(call("*", CdbType.LONG, COLUMN_X, constant(2))), X);
         final RowsFakes.FakeReader reader = new RowsFakes.FakeReader(table(), List.of(partition(0, 2 * rows)));
-        try (FrameSource source = FrameSource.of(doubled, reader, rows, QueryContext.uncancellable())) {
+        try (final FrameSource source = FrameSource.of(doubled, reader, rows, QueryContext.uncancellable())) {
             assertThat(source.frames()).isEqualTo(2);
             final CyclicBarrier start = new CyclicBarrier(2);
             final CountDownLatch done = new CountDownLatch(2);

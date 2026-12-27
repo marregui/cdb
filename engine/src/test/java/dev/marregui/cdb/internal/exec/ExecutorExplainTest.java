@@ -32,7 +32,7 @@ class ExecutorExplainTest {
     /// A query's EXPLAIN rows are the lines of its explained text, in order, under the one column `QUERY PLAN`.
     @Test
     void explainRowsAreTheLinesOfTheText() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             run(store, "CREATE TABLE t (ts TIMESTAMP, s SYMBOL, v LONG) TIMESTAMP(ts) PARTITION BY DAY");
             run(store, "INSERT INTO t VALUES ('2026-11-15T10:00:00.000000Z', 'a', 1)");
             final Plan inner = plan(store, "SELECT s, sum(v) FROM t WHERE v > 0");
@@ -50,9 +50,10 @@ class ExecutorExplainTest {
     /// The cursor's one field is the plan's `QUERY PLAN` VARCHAR.
     @Test
     void explainCursorHasTheQueryPlanField() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             run(store, "CREATE TABLE t (ts TIMESTAMP, v LONG) TIMESTAMP(ts) PARTITION BY DAY");
-            try (Cursor cursor = Executor.open(new Plan.Explain(plan(store, "SELECT v FROM t"), QUERY_PLAN), store,
+            try (final Cursor cursor =
+                    Executor.open(new Plan.Explain(plan(store, "SELECT v FROM t"), QUERY_PLAN), store,
                     NOW)) {
                 assertThat(cursor.fields()).isEqualTo(QUERY_PLAN);
             }
@@ -62,14 +63,14 @@ class ExecutorExplainTest {
     /// A text of more lines than a page holds comes back over several pages, every line once and in order.
     @Test
     void aLongPlanSpansPages() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             run(store, "CREATE TABLE t (ts TIMESTAMP, v LONG) TIMESTAMP(ts) PARTITION BY DAY");
             // a balanced tree of UNION ALLs, so the text is long and the plan shallow, as a plan from SQL is
             final Plan inner = unions(plan(store, "SELECT v FROM t"), Page.CAPACITY);
             final Plan explain = new Plan.Explain(inner, QUERY_PLAN);
             final List<Integer> sizes = new ArrayList<>();
             final List<String> lines = new ArrayList<>();
-            try (Cursor cursor = Executor.open(explain, store, NOW)) {
+            try (final Cursor cursor = Executor.open(explain, store, NOW)) {
                 Page page;
                 while ((page = cursor.next()) != null) {
                     sizes.add(page.size);
@@ -92,7 +93,7 @@ class ExecutorExplainTest {
     /// EXPLAIN of an UPDATE shows the change and leaves the table as it was.
     @Test
     void explainOfAChangeDoesNotRunIt() {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             run(store, "CREATE TABLE t (ts TIMESTAMP, v LONG) TIMESTAMP(ts) PARTITION BY DAY");
             run(store, "INSERT INTO t VALUES ('2026-11-15T10:00:00.000000Z', 1)");
             final Plan update = plan(store, "UPDATE t SET v = 2");
@@ -112,7 +113,7 @@ class ExecutorExplainTest {
     /// The rows of `plan`'s one column, each as its text (a LONG as its decimal).
     private static List<String> lines(final Plan plan, final Store store) {
         final List<String> out = new ArrayList<>();
-        try (Cursor cursor = Executor.open(plan, store, NOW)) {
+        try (final Cursor cursor = Executor.open(plan, store, NOW)) {
             Page page;
             while ((page = cursor.next()) != null) {
                 for (int r = 0; r < page.size; r++) {

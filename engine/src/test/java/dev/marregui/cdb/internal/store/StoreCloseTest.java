@@ -125,7 +125,7 @@ class StoreCloseTest {
             }
         }
         try (final Store reopened = Store.open(root);
-             TableReader r = reopened.reader("t")) {
+             final TableReader r = reopened.reader("t")) {
             assertThat(r.rowCount()).isEqualTo(1L);
         }
     }
@@ -152,7 +152,7 @@ class StoreCloseTest {
             }
         }
         try (final Store reopened = Store.open(root);
-             TableReader r = reopened.reader("t")) {
+             final TableReader r = reopened.reader("t")) {
             assertThat(r.rowCount()).isZero();
         }
     }

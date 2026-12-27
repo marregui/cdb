@@ -138,7 +138,7 @@ class TimedWriterTest {
     @Test
     void anAppenderKeepsATicketAnInDoubtCommitDoesNotCover(@TempDir final Path root) {
         try (final Store store = open(root);
-             CdbAppender appender = store.appender()) {
+             final CdbAppender appender = store.appender()) {
             appender.table("t").longColumn("n", 1L).at(TS);
             appender.flush();
             store.directRows = 1;
@@ -155,7 +155,7 @@ class TimedWriterTest {
     @Test
     void aCheckpointThatHeldSettlesTheKeptTicket(@TempDir final Path root) throws Exception {
         try (final Store store = open(root);
-             CdbAppender appender = store.appender()) {
+             final CdbAppender appender = store.appender()) {
             appender.table("t").longColumn("n", 1L).at(TS);
             appender.flush();
             store.directRows = 1;
@@ -172,7 +172,7 @@ class TimedWriterTest {
     @Test
     void anAppenderWaitsForEveryTableItFlushed(@TempDir final Path root) throws Exception {
         try (final Store store = open(root);
-             CdbAppender appender = store.appender()) {
+             final CdbAppender appender = store.appender()) {
             appender.table("a").longColumn("n", 1L).at(TS);
             appender.table("b").longColumn("n", 2L).at(TS);
             appender.flush();
@@ -197,7 +197,7 @@ class TimedWriterTest {
     @Test
     void aTimedOutWaitKeepsItsTicket(@TempDir final Path root) throws Exception {
         try (final Store store = open(root);
-             CdbAppender appender = store.appender()) {
+             final CdbAppender appender = store.appender()) {
             appender.table("t").longColumn("n", 1L).at(TS);
             appender.flush();
             final int before = forces.of("t");
@@ -219,7 +219,7 @@ class TimedWriterTest {
     @Test
     void aFailedWaitKeepsTheRest(@TempDir final Path root) {
         try (final Store store = open(root);
-             CdbAppender appender = store.appender()) {
+             final CdbAppender appender = store.appender()) {
             appender.table("a").longColumn("n", 1L).at(TS);
             appender.table("b").longColumn("n", 2L).at(TS);
             appender.flush();
@@ -260,7 +260,7 @@ class TimedWriterTest {
     @Test
     void aFailedForcePutsTheCommitInDoubt(@TempDir final Path root) {
         try (final Store store = open(root);
-             CdbAppender appender = store.appender()) {
+             final CdbAppender appender = store.appender()) {
             appender.table("t").longColumn("n", 1L).at(TS);
             appender.flush();
             forces.failing.set(true);
@@ -320,7 +320,7 @@ class TimedWriterTest {
             }
         }
         try (final Store reopened = Store.open(root);
-             TableReader r = reopened.reader("t")) {
+             final TableReader r = reopened.reader("t")) {
             assertThat(r.rowCount()).isEqualTo(1L);
         }
     }
@@ -330,7 +330,7 @@ class TimedWriterTest {
     @Test
     void theForcePerCommitIsUnchanged(@TempDir final Path root) throws Exception {
         try (final Store store = Store.open(root, CdbOptions.DEFAULT);
-             CdbAppender appender = store.appender()) {
+             final CdbAppender appender = store.appender()) {
             assertThat(store.forcer()).isNull();
             store.create(T, false);
             final int before = forces.of("t");

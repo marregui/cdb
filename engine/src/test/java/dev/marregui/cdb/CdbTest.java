@@ -22,7 +22,7 @@ class CdbTest {
     /// `LIMIT -n` keeps the last n rows, as QuestDB's `select x from long_sequence(5) limit -2` gives 4 and 5.
     @Test
     void negativeLimitKeepsTheLastRows() {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             final CdbResult result = cdb.run("SELECT x FROM long_sequence(5) LIMIT -2");
             assertThat(result.rowCount()).isEqualTo(2);
             assertThat(result.getLong(0, 0)).isEqualTo(4);
@@ -33,7 +33,7 @@ class CdbTest {
     /// `floor` cuts a column into bands that group, and `ceil` answers beside it; a NULL stays NULL.
     @Test
     void floorCutsAColumnIntoBands() {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             cdb.run("CREATE TABLE r (ts TIMESTAMP, wind DOUBLE) TIMESTAMP(ts) PARTITION BY DAY");
             cdb.run("INSERT INTO r VALUES (1, 7.2), (2, 7.9), (3, 8.0), (4, NULL), (5, -0.4)");
             final CdbResult bands = cdb.run("SELECT floor(wind) AS band, count() AS n, max(ceil(wind)) AS top FROM r"
@@ -52,9 +52,9 @@ class CdbTest {
     /// rewrite it, and the old version folder goes.
     @Test
     void aQueryThatFailsToBuildReleasesItsReader() throws IOException {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             cdb.run("CREATE TABLE t (ts TIMESTAMP, n LONG) TIMESTAMP(ts) PARTITION BY DAY");
-            try (CdbAppender appender = cdb.appender()) {
+            try (final CdbAppender appender = cdb.appender()) {
                 appender.table("t").longColumn("n", 1).at(1_700_000_000_000_000L);
                 appender.flush();
             }
@@ -68,7 +68,7 @@ class CdbTest {
     }
 
     private List<String> partitionFolders() throws IOException {
-        try (Stream<Path> entries = Files.list(root.resolve("t"))) {
+        try (final Stream<Path> entries = Files.list(root.resolve("t"))) {
             return entries.filter(Files::isDirectory).map(p -> p.getFileName().toString()).sorted().toList();
         }
     }

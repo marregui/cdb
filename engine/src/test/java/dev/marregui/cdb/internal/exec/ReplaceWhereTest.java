@@ -66,7 +66,7 @@ class ReplaceWhereTest {
             final String query = query(random, range, own);
             final String as = "round " + round + ": REPLACE WHERE " + range.sql() + ' ' + query + " over" + columns
                     + dedup;
-            try (Cdb cdb = Cdb.open(store)) {
+            try (final Cdb cdb = Cdb.open(store)) {
                 cdb.run("CREATE TABLE a" + columns + dedup);
                 cdb.run("CREATE TABLE b" + columns + dedup);
                 cdb.run("CREATE TABLE src" + columns);
@@ -79,7 +79,7 @@ class ReplaceWhereTest {
             }
             // the close wrote the log into the partitions: every row has a file of its own by now
             final Map<String, Object> before = files(store.resolve("a"), range, partition);
-            try (Cdb cdb = Cdb.open(store)) {
+            try (final Cdb cdb = Cdb.open(store)) {
                 cdb.run("DELETE FROM b WHERE " + range.sql());
                 // b first: the query may read a, which still holds its rows
                 final long inserted = cdb.run("INSERT INTO b (ts, k, v, doc) " + query).updateCount();
@@ -96,7 +96,7 @@ class ReplaceWhereTest {
                     assertThat(files(store.resolve("a"), range, partition)).as(as).containsAllEntriesOf(before);
                 }
             }
-            try (Cdb cdb = Cdb.open(store)) {
+            try (final Cdb cdb = Cdb.open(store)) {
                 assertThat(sorted(cdb, "a")).as("reopened, " + as).isEqualTo(sorted(cdb, "b"));
             }
         }
@@ -110,7 +110,7 @@ class ReplaceWhereTest {
     /// rows, the days beside it kept.
     @Test
     void rebuildsADayOfAnAggregate() {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             cdb.run("CREATE TABLE raw (ts TIMESTAMP, device SYMBOL, rpm LONG)" + BY_DAY);
             cdb.run("CREATE TABLE hourly (ts TIMESTAMP, device SYMBOL, rpm DOUBLE)" + BY_DAY);
             cdb.run("INSERT INTO raw VALUES ('2026-06-01T10:05:00.000000Z', 'a', 10), "
@@ -131,7 +131,7 @@ class ReplaceWhereTest {
     /// `VALUES`, a column list, a query without rows, a range without rows, one before 1970 and one open at an end.
     @Test
     void takesEveryKindOfSource() {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             seed(cdb);
             assertThat(run(cdb, "REPLACE WHERE ts IN '2026-06-01' VALUES ('2026-06-01T05:00:00.000000Z', 'x', 9)"))
                     .isEqualTo(1);
@@ -154,7 +154,7 @@ class ReplaceWhereTest {
     /// takes, and lets in the rows it takes.
     @Test
     void theLargestTimestampIsAnInstant() {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             final String max = "9223372036854775807";
             final String before = "9223372036854775806";
             cdb.run("CREATE TABLE e (ts TIMESTAMP, n LONG) TIMESTAMP(ts)");
@@ -189,7 +189,7 @@ class ReplaceWhereTest {
     /// `replace` stays the text function and the name of a column and of a table.
     @Test
     void replaceStaysAName() {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             cdb.run("CREATE TABLE replace (ts TIMESTAMP, replace VARCHAR)" + BY_DAY);
             cdb.run("INSERT INTO replace VALUES ('2026-06-01T00:00:00.000000Z', 'ab')");
             cdb.run("INSERT INTO replace (ts, replace) REPLACE WHERE ts IN '2026-06-01' "
@@ -202,7 +202,7 @@ class ReplaceWhereTest {
     /// table without a designated timestamp and a statement cut short.
     @Test
     void refusesAConditionThatIsNoRange() {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             seed(cdb);
             final String allowed = "cannot replace rows by this condition: only IN with intervals, BETWEEN, =, <, <=, >"
                     + " and >= between the designated timestamp and constants or now(), joined by AND and OR"
@@ -236,7 +236,7 @@ class ReplaceWhereTest {
     /// A row outside the range or with a NULL timestamp, from `VALUES` or late in a query, refuses the statement.
     @Test
     void refusesARowOutsideTheRange() {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             seed(cdb);
             final String outside = "cannot replace rows by a row outside the range [table=t, column=ts, timestamp=";
             final String day = "INSERT INTO t REPLACE WHERE ts IN '2026-06-01' ";
@@ -257,7 +257,7 @@ class ReplaceWhereTest {
     /// A range that touches a detached partition refuses the statement by the partition's name; one beside it runs.
     @Test
     void refusesADetachedPartition() {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             seed(cdb);
             cdb.run("ALTER TABLE t DETACH PARTITION LIST '2026-06-02'");
             refused(cdb, "INSERT INTO t REPLACE WHERE ts >= '2026-06-01T12:00:00.000000Z' AND ts < "
@@ -274,7 +274,7 @@ class ReplaceWhereTest {
     /// table as it was, though the rows of the range were already set to go.
     @Test
     void refusesWhatAnInsertRefuses() {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             cdb.run("CREATE TABLE d (ts TIMESTAMP, doc JSON SCHEMA ({\"type\":\"object\",\"required\":[\"v\"]}), "
                     + "v LONG GENERATED ALWAYS AS (doc ->> 'v') STORED)" + BY_DAY);
             cdb.run("INSERT INTO d VALUES ('2026-06-01T01:00:00.000000Z', '{\"v\":1}'), "
@@ -300,13 +300,13 @@ class ReplaceWhereTest {
     @Test
     void holdsTheStorageLimit() {
         final long used;
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             seed(cdb);
         }
-        try (Cdb cdb = Cdb.open(root, new CdbOptions(0L, PLENTY))) {
+        try (final Cdb cdb = Cdb.open(root, new CdbOptions(0L, PLENTY))) {
             used = cdb.health().usedBytes();
         }
-        try (Cdb cdb = Cdb.open(root, new CdbOptions(0L, used / 2L))) {
+        try (final Cdb cdb = Cdb.open(root, new CdbOptions(0L, used / 2L))) {
             final List<String> before = sorted(cdb, "t");
             assertThatThrownBy(() -> run(cdb,
                     "REPLACE WHERE ts IN '2026-06-01' VALUES ('2026-06-01T05:00:00.000000Z', 'x', 9)"))
@@ -323,7 +323,7 @@ class ReplaceWhereTest {
     void commitsAndReadersBesideItSeeWholeStates() throws InterruptedException {
         // enough commits to overlap many rebuilds, few enough for a second or two
         final int commits = 300;
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             cdb.run("CREATE TABLE t (ts TIMESTAMP, n LONG, gen LONG)" + BY_DAY);
             final AtomicReference<Throwable> failure = new AtomicReference<>();
             final AtomicBoolean written = new AtomicBoolean();
@@ -374,7 +374,7 @@ class ReplaceWhereTest {
     /// `EXPLAIN` names the ranges in UTC, overlapping ones as one, and changes nothing.
     @Test
     void explainNamesTheRanges() {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             seed(cdb);
             assertThat(cdb.explain("INSERT INTO t REPLACE WHERE ts IN ('2026-06-01', '2026-06-01T12', '2026-06-03') "
                     + "SELECT * FROM t")).contains("replacing [2026-06-01T00:00:00")
@@ -488,11 +488,11 @@ class ReplaceWhereTest {
             }
             final String date = date(day);
             final List<Path> folders;
-            try (Stream<Path> entries = Files.list(table)) {
+            try (final Stream<Path> entries = Files.list(table)) {
                 folders = entries.filter(p -> p.getFileName().toString().startsWith(date)).toList();
             }
             for (final Path folder : folders) {
-                try (Stream<Path> entries = Files.walk(folder)) {
+                try (final Stream<Path> entries = Files.walk(folder)) {
                     for (final Path file : entries.filter(Files::isRegularFile).toList()) {
                         files.put(table.relativize(file).toString(), Files.getAttribute(file, "unix:ino"));
                     }

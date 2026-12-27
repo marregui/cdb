@@ -61,7 +61,7 @@ class StoreErrorTest {
     @ValueSource(booleans = {false, true})
     void aFailureAfterTheRecordLeavesNoCommit(final boolean error, @TempDir final Path root) {
         final long liveBefore = RowBlock.liveBytes();
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(M, false);
             commit(store, M, 1.0, TS);
             store.beforeEnqueue = () -> {
@@ -77,7 +77,7 @@ class StoreErrorTest {
             assertThat(read(store, M)).hasSize(2);
         }
         assertThat(RowBlock.liveBytes()).isEqualTo(liveBefore);
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             assertThat(read(store, M)).hasSize(2).noneMatch(row -> row.startsWith("2.0"));
         }
     }
@@ -85,9 +85,9 @@ class StoreErrorTest {
     /// A commit that fails before the first byte of its record is written refuses itself alone.
     @Test
     void aFailureBeforeTheRecordRefusesThatCommitAlone(@TempDir final Path root) {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(M, false);
-            try (TableWriter writer = store.writer(M.name(), WAIT_MILLIS)) {
+            try (final TableWriter writer = store.writer(M.name(), WAIT_MILLIS)) {
                 writer.newRow(TS);
                 writer.putDouble(0, 1.0);
                 writer.endRow();
@@ -100,7 +100,7 @@ class StoreErrorTest {
             commit(store, M, 2.0, TS + 1L);
             assertThat(read(store, M)).hasSize(1);
         }
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             assertThat(read(store, M)).hasSize(1);
         }
     }
@@ -109,7 +109,7 @@ class StoreErrorTest {
     /// finds the answered commits alone.
     @Test
     void anErrorAfterTheRecordsBytesLeavesNoRecord(@TempDir final Path root) {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(M, false);
             commit(store, M, 1.0, TS);
             StoreFiles.recorder = new SilentRecorder() {
@@ -124,7 +124,7 @@ class StoreErrorTest {
             assertThatThrownBy(() -> commit(store, M, 2.0, TS + 1L)).isInstanceOf(OutOfMemoryError.class);
             assertThatThrownBy(() -> commit(store, M, 3.0, TS + 2L)).isInstanceOf(CdbException.class);
         }
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             assertThat(read(store, M)).hasSize(1);
         }
     }
@@ -133,7 +133,7 @@ class StoreErrorTest {
     @Test
     void anErrorDuringCreateLeavesNoTable(@TempDir final Path root) {
         final AtomicBoolean failing = new AtomicBoolean(true);
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             StoreFiles.recorder = new SilentRecorder() {
                 @Override
                 public void folderForcing(final Path folder) {
@@ -153,7 +153,7 @@ class StoreErrorTest {
     @Test
     void theForcerOutlivesAFailureItCannotReport(@TempDir final Path root) {
         final AtomicInteger forces = new AtomicInteger();
-        try (Store store = Store.open(root, new CdbOptions(LONG_INTERVAL_MILLIS))) {
+        try (final Store store = Store.open(root, new CdbOptions(LONG_INTERVAL_MILLIS))) {
             store.create(M, false);
             store.create(N, false);
             final LogForcer forcer = store.forcer();
@@ -175,7 +175,7 @@ class StoreErrorTest {
     /// An apply whose failure cannot be described does not end the applier: it goes on applying the other table.
     @Test
     void theApplierOutlivesAFailureItCannotReport(@TempDir final Path root) {
-        try (Store store = Store.open(root)) {
+        try (final Store store = Store.open(root)) {
             store.create(M, false);
             store.create(N, false);
             final Path broken = root.resolve(M.name());
@@ -222,7 +222,7 @@ class StoreErrorTest {
     }
 
     private static void commit(final Store store, final TableDef def, final double value, final long ts) {
-        try (TableWriter writer = store.writer(def.name(), WAIT_MILLIS)) {
+        try (final TableWriter writer = store.writer(def.name(), WAIT_MILLIS)) {
             writer.newRow(ts);
             writer.putDouble(0, value);
             writer.endRow();
@@ -231,7 +231,7 @@ class StoreErrorTest {
     }
 
     private static List<String> read(final Store store, final TableDef def) {
-        try (TableReader reader = store.reader(def.name())) {
+        try (final TableReader reader = store.reader(def.name())) {
             return rows(reader);
         }
     }

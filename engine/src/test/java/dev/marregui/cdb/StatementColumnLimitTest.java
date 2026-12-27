@@ -20,7 +20,7 @@ class StatementColumnLimitTest {
     /// A select of as many columns as the limit is planned.
     @Test
     void aStatementAtTheLimitIsPlanned(@TempDir final Path root) {
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             assertThat(cdb.run("explain select " + list("1", LIMIT)).rowCount()).isPositive();
         }
     }
@@ -38,7 +38,7 @@ class StatementColumnLimitTest {
         for (int i = 1; i <= tables; i++) {
             joined.append(" cross join w t").append(i);
         }
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             cdb.run(create.append(')').toString());
             assertThatThrownBy(() -> cdb.run("select count(*) from " + joined)).isInstanceOf(CdbException.class)
                     .hasMessageContaining("refuse statement over the column limit");
@@ -61,7 +61,7 @@ class StatementColumnLimitTest {
     void aStatementPastTheLimitIsRefused(final String statement, @TempDir final Path root) {
         final String sql = statement.replace("#", list(statement.contains("long_sequence(1) order")
                 || statement.contains("long_sequence(1) group") ? "x + 1" : "1", LIMIT / 2));
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             assertThatThrownBy(() -> cdb.run(sql)).isInstanceOf(CdbException.class)
                     .hasMessageContaining("refuse statement over the column limit")
                     .hasMessageContaining("limit=" + LIMIT);
@@ -75,7 +75,7 @@ class StatementColumnLimitTest {
         for (int i = 1; i <= LIMIT; i++) {
             sums.append(", sum(x + ").append(i).append(')');
         }
-        try (Cdb cdb = Cdb.open(root)) {
+        try (final Cdb cdb = Cdb.open(root)) {
             assertThatThrownBy(() -> cdb.run("select coalesce(" + sums + ") from long_sequence(1)"))
                     .isInstanceOf(CdbException.class).hasMessageContaining("refuse statement over the column limit");
         }

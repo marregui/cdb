@@ -22,13 +22,13 @@ class IlpAppenderWriterTest {
     @Test
     void refusesLaterRowsOfATableWhoseWriterWasNotHandedOver(@TempDir final Path root) {
         final long t = micros("2026-11-01T10:00:00Z");
-        try (Store store = Store.open(root)) {
-            try (CdbAppender appender = store.appender()) {
+        try (final Store store = Store.open(root)) {
+            try (final CdbAppender appender = store.appender()) {
                 appender.table("held").longColumn("n", 1L).at(t);
                 appender.table("free").longColumn("n", 1L).at(t);
             }
-            try (TableWriter holder = store.writer("held", 0L);
-                 CdbAppender appender = new IlpAppender(store, 20L)) {
+            try (final TableWriter holder = store.writer("held", 0L);
+                 final CdbAppender appender = new IlpAppender(store, 20L)) {
                 final CdbException first = catchThrowableOfType(CdbException.class,
                         () -> appender.table("held").longColumn("n", 2L).at(t + 1L));
                 final long start = System.nanoTime();
@@ -43,7 +43,7 @@ class IlpAppenderWriterTest {
                 appender.flush();
                 assertThat(holder.def().name()).isEqualTo("held");
             }
-            try (TableReader reader = store.reader("free")) {
+            try (final TableReader reader = store.reader("free")) {
                 assertThat(StoreRows.rows(reader)).hasSize(2);
             }
         }

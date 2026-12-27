@@ -36,7 +36,7 @@ class CdbExplainTest {
     /// projection over the scan runs per frame.
     @Test
     void aScanReadsOnlyWhatIsUsed() {
-        try (Cdb cdb = open()) {
+        try (final Cdb cdb = open()) {
             assertThat(cdb.explain("SELECT v FROM t WHERE s = 'a'")).isEqualTo(
                     "Project [v:LONG=$2] -- per frame on the pool\n"
                             + "  Scan t [0, 1, 2, 3, 4] [-inf, +inf) terms [$1 = 'a'] -- reads [v], selects on [s],"
@@ -47,7 +47,7 @@ class CdbExplainTest {
     /// A term on a UUID column shows the whole value, that of the smallest high half too.
     @Test
     void aUuidTermIsTheValue() {
-        try (Cdb cdb = open()) {
+        try (final Cdb cdb = open()) {
             cdb.run("CREATE TABLE k (id UUID)");
             for (final String id : List.of("11111111-2222-3333-4444-555555555555",
                     "80000000-0000-0000-0000-000000000001")) {
@@ -61,7 +61,7 @@ class CdbExplainTest {
     /// generator's values keep their serial order.
     @Test
     void parallelOrSerial() {
-        try (Cdb cdb = open()) {
+        try (final Cdb cdb = open()) {
             assertThat(cdb.explain("SELECT s, sum(v) FROM t")).isEqualTo("""
                     Aggregate keys=[s:SYMBOL=$1] aggs=[sum(v):LONG=sum($2)] -- parallel over frames
                       Scan t [0, 1, 2, 3, 4] [-inf, +inf) -- reads [s, v], frames on the pool
@@ -76,7 +76,7 @@ class CdbExplainTest {
     /// A sort with a limit over every column reads its key column first and the others for the kept rows only.
     @Test
     void aSortReadsLate() {
-        try (Cdb cdb = open()) {
+        try (final Cdb cdb = open()) {
             assertThat(cdb.explain("SELECT * FROM t ORDER BY v LIMIT 3").lines()).element(1).isEqualTo(
                     "  Sort [$2] -- parallel over frames, read late: the columns the keys and the filter do not"
                             + " need are read for the kept rows only");
@@ -86,7 +86,7 @@ class CdbExplainTest {
     /// A join reads its right side whole first and streams its left side.
     @Test
     void aJoinBuildsItsRightSide() {
-        try (Cdb cdb = open()) {
+        try (final Cdb cdb = open()) {
             assertThat(cdb.explain("SELECT t.v, u.w FROM t JOIN u ON t.s = u.s").lines()).element(1).isEqualTo(
                     "  Join inner on =($1, $6) -- parallel over frames, by hash, build side right: read whole first,"
                             + " the left streams");
@@ -97,7 +97,7 @@ class CdbExplainTest {
     /// pair for any other condition, and nothing for a cross join, which has none.
     @Test
     void aJoinSaysHowItFindsItsPairs() {
-        try (Cdb cdb = open()) {
+        try (final Cdb cdb = open()) {
             for (final String on : List.of("t.v = u.w", "t.v + 1 = u.w", "round(t.d, 0) = round(u.w * 0.5, 0)",
                     "dateadd('m', 5, u.ts) = t.ts", "lower(t.x) = u.s")) {
                 assertThat(join(cdb, "JOIN u ON " + on)).as(on).contains(", by hash, build side right");
@@ -113,7 +113,7 @@ class CdbExplainTest {
     /// Explaining a change plans it and leaves the table as it was; the change itself carries no note.
     @Test
     void explainingAChangeDoesNotRunIt() {
-        try (Cdb cdb = open()) {
+        try (final Cdb cdb = open()) {
             assertThat(cdb.explain("UPDATE t SET v = 2")).isEqualTo("Update t set $2=2\n");
             assertThat(cdb.explain("INSERT INTO u SELECT ts, s, v FROM t").lines()).first()
                     .isEqualTo("Insert u [0, 1, 2]");
@@ -128,7 +128,7 @@ class CdbExplainTest {
     /// TIMESTAMP_NS can hold, which a `case` or a `coalesce` would convert, ends no query that has nothing to pair.
     @Test
     void aKeyThatCanFailIsNotComputedForAnEmptySide() {
-        try (Cdb cdb = open()) {
+        try (final Cdb cdb = open()) {
             cdb.run("CREATE TABLE far (k LONG, t TIMESTAMP, n TIMESTAMP_NS)");
             cdb.run("CREATE TABLE none (k LONG, t TIMESTAMP, n TIMESTAMP_NS)");
             cdb.run("INSERT INTO far VALUES (1, '3000-01-01T00:00:00.000000Z', NULL)");

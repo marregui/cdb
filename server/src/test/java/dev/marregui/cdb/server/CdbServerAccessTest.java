@@ -191,7 +191,7 @@ class CdbServerAccessTest {
     /// Without secrets every client is served with no `Authorization`, and the host and origin checks still hold.
     @Test
     void withoutSecretsHostAndOriginStillHold() throws IOException {
-        try (CdbServer open = CdbServer.start(backend, loopback())) {
+        try (final CdbServer open = CdbServer.start(backend, loopback())) {
             final String host = "127.0.0.1:" + open.port();
             assertThat(Raw.exec(open.port(), host, "update t set x = 1", Map.of()).status()).isEqualTo(200);
             assertThat(Raw.exec(open.port(), "rebound.example:" + open.port(), "select 1", Map.of()).status())
@@ -304,7 +304,7 @@ class CdbServerAccessTest {
         /// `method target` with `headers` and `body`, then the answer.
         static Answer send(final int port, final String method, final String target,
                 final Map<String, String> headers, final byte[] body) throws IOException {
-            try (Socket socket = open(port)) {
+            try (final Socket socket = open(port)) {
                 final OutputStream out = socket.getOutputStream();
                 head(out, method, target, headers, body.length);
                 out.write(body);

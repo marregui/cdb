@@ -30,7 +30,7 @@ class ReadyMetricsTest {
     @Test
     void readyFollowsTheStore(@TempDir final Path root) throws IOException, InterruptedException {
         final Cdb cdb = Cdb.open(root);
-        try (CdbServer server = CdbServer.start(cdb, loopback()); Http http = new Http()) {
+        try (final CdbServer server = CdbServer.start(cdb, loopback()); final Http http = new Http()) {
             final HttpResponse<String> ready = http.get(server.port(), "/ready");
             assertThat(ready.statusCode()).isEqualTo(200);
             assertThat(ready.body()).isEqualTo("{\"status\":\"ready\"}");
@@ -51,7 +51,7 @@ class ReadyMetricsTest {
     @Test
     void readyTellsADegradedStore() throws IOException, InterruptedException {
         final Fixed backend = new Fixed();
-        try (CdbServer server = CdbServer.start(backend, loopback()); Http http = new Http()) {
+        try (final CdbServer server = CdbServer.start(backend, loopback()); final Http http = new Http()) {
             backend.health = health(1, true);
             final HttpResponse<String> suspended = http.get(server.port(), "/ready");
             backend.health = health(0, false);
@@ -71,9 +71,9 @@ class ReadyMetricsTest {
     /// a store that takes no rows, and as degraded.
     @Test
     void metricsCountRequestsAndRefusals(@TempDir final Path root) throws IOException, InterruptedException {
-        try (Cdb cdb = Cdb.open(root, new CdbOptions(0L, 1L));
-             CdbServer server = CdbServer.start(cdb, loopback());
-             Http http = new Http()) {
+        try (final Cdb cdb = Cdb.open(root, new CdbOptions(0L, 1L));
+             final CdbServer server = CdbServer.start(cdb, loopback());
+             final Http http = new Http()) {
             assertThat(http.exec(server.port(), "create table t (x long)", "").statusCode()).isEqualTo(200);
             assertThat(http.exec(server.port(), "select nope", "").statusCode()).isEqualTo(400);
             assertThat(http.post(server.port(), "/write", "t x=1i 1000000000\n").statusCode()).isEqualTo(400);

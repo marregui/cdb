@@ -183,7 +183,7 @@ class StoreLincheckTest {
         }
 
         private void append(final long v, final long dayMicros) {
-            try (CdbAppender appender = cdb.appender()) {
+            try (final CdbAppender appender = cdb.appender()) {
                 appender.table(table).longColumn("v", v).at(dayMicros + offset.incrementAndGet());
                 appender.flush();
             }

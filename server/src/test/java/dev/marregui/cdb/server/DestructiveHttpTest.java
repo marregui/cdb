@@ -35,9 +35,10 @@ class DestructiveHttpTest {
     @Test
     void readersSeeWholeSnapshotsOverHttp(@TempDir final Path root) throws Exception {
         final SplittableRandom random = DestructiveSchedules.random("readersSeeWholeSnapshotsOverHttp");
-        try (Cdb cdb = Cdb.open(root);
-                CdbServer server = CdbServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
-                Http http = new Http()) {
+        try (final Cdb cdb = Cdb.open(root);
+                final CdbServer server =
+                        CdbServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+                final Http http = new Http()) {
             final Target target = new HttpTarget(http, server.port());
             final Model end = DestructiveSchedules.serial(target, random, DestructiveSchedules.SERIAL_OPS);
             if (end.present()) {
@@ -53,9 +54,10 @@ class DestructiveHttpTest {
     @Test
     void contendedChangesLoseNoProtectedRowOverHttp(@TempDir final Path root) throws Exception {
         final SplittableRandom random = DestructiveSchedules.random("contendedChangesLoseNoProtectedRowOverHttp");
-        try (Cdb cdb = Cdb.open(root);
-                CdbServer server = CdbServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
-                Http http = new Http()) {
+        try (final Cdb cdb = Cdb.open(root);
+                final CdbServer server =
+                        CdbServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+                final Http http = new Http()) {
             DestructiveSchedules.contended(new HttpTarget(http, server.port()), random);
         }
     }
@@ -66,9 +68,10 @@ class DestructiveHttpTest {
     @Test
     void truncatesAndDropsRaceWritersAndReadersOverHttp(@TempDir final Path root) throws Exception {
         final SplittableRandom random = DestructiveSchedules.random("truncatesAndDropsRaceWritersAndReadersOverHttp");
-        try (Cdb cdb = Cdb.open(root);
-                CdbServer server = CdbServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
-                Http http = new Http()) {
+        try (final Cdb cdb = Cdb.open(root);
+                final CdbServer server =
+                        CdbServer.start(cdb, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+                final Http http = new Http()) {
             DestructiveSchedules.dropping(new HttpTarget(http, server.port()), random);
         }
     }
