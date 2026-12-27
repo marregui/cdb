@@ -69,7 +69,7 @@ gets it, so that the other half shows what the same wind gives without it.
 | Gearbox temperature of every turbine | Who is in trouble? | The weather crosses the farm in diagonal bands. A bright streak along one row is not weather: that gearbox overheats and trips. |
 | Did the new firmware pay off? | Was the upgrade worth it? | Half of the turbines were upgraded, one by one. [`ASOF JOIN`](../../docs/cdb-sql.md#71-asof-join-the-state-at-each-rows-time) gives each reading the firmware its turbine ran at that moment. |
 | Which gearbox fails next? | Who trips within the hour? | Each turbine is compared with what is normal at its wind, a median over a million readings. |
-| T24, the next half hour | What will it give? | The wind that passes `T01` now reaches `T24` about 34 minutes later. What `T24` gave at that wind over the last 12 hours is the forecast. |
+| T24, the next half hour | What will it give? | The wind that passes `T01` now reaches `T24` about 34 minutes later. What `T24` gave at that wind over the last 12 hours is the forecast. A wind outside those 12 hours counts as the nearest one in them. |
 | How far ahead does T01 see? | How do we know how long the wind takes? | One join pairs each minute at `T01` with 61 later ones at `T24`. A likeness of 1 is a perfect match, and the best one is the travel time. |
 | Energy lost | What do trips and old firmware cost? | Each reading is compared with the power curve of the turbines that did better. |
 | What the turbines say | What happened, and when? | Each event is a JSON document, checked against a schema when it was written and taken apart in SQL. |
