@@ -35,7 +35,7 @@ class CdbThreadConfinementTest {
     // a class and its nested classes, by binary name prefix
     private static final Set<String> OWNERS = Set.of(
             "dev/marregui/cdb/CdbServe",
-            "dev/marregui/cdb/server/CdbServer",
+            "dev/marregui/cdb/server/Admission",
             "dev/marregui/cdb/server/PgServer",
             "dev/marregui/cdb/server/QueryDeadlines",
             "dev/marregui/cdb/internal/store/Applier",
