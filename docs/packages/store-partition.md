@@ -218,6 +218,7 @@ readers that make room could wait for each other.
 | `SymbolKeys` | The keys of one symbol column of a commit's rows, found by bytes or by the place of a shared text; asks the `SymbolTable` once per text. |
 | `Dedup` | The order of a commit's new rows and which of them a later one replaces. Knows only the `RowBlock`. |
 | `PartitionRewrite` | Merges those rows with the old version into a new folder. |
+| `WriteFrames` | Who writes and forces the files of a commit: the calling thread, or the threads that an `INSERT` lends. |
 | `Retention` | Where a partition starts and ends, and whether the TTL has passed. |
 | `ParquetFormat` | What the Parquet module offers for cdb's own partitions: write one, open one. Its nested `Rows` gives the values in order. |
 | `ParquetFormats` | Finds the module's `ParquetFormat` on the classpath, once, or refuses. |
