@@ -870,7 +870,7 @@ class StoreWalTest {
                 });
                 try {
                     joined.set(read.await(10L, TimeUnit.SECONDS));
-                } catch (final InterruptedException e) {
+                } catch (final InterruptedException _) {
                     Thread.currentThread().interrupt();
                 }
             };
@@ -1060,7 +1060,7 @@ class StoreWalTest {
             final long four = Files.size(wal);
             assertThat(four).isGreaterThan(HEADER_BYTES);
             final AtomicBoolean armed = new AtomicBoolean(true);
-            StoreFiles.recorder = new Quiet() {
+            StoreFiles.recorder = new SilentRecorder() {
                 @Override
                 public void forcing(final Path file) throws IOException {
                     if (file.getFileName().toString().endsWith(".d") && armed.getAndSet(false)) {
@@ -1134,7 +1134,7 @@ class StoreWalTest {
                 write(w, List.of(row(DAY1, "a")));
                 w.commit();
                 before = read(store, "m");
-                StoreFiles.recorder = new Quiet() {
+                StoreFiles.recorder = new SilentRecorder() {
                     @Override
                     public void forcing(final Path file) throws IOException {
                         if (file.getFileName().toString().equals(Wal.FILE) && armed.getAndSet(false)) {
@@ -1178,7 +1178,7 @@ class StoreWalTest {
                 write(w, List.of(row(DAY1, "a")));
                 w.commit();
                 final List<String> before = read(store, "m");
-                StoreFiles.recorder = new Quiet() {
+                StoreFiles.recorder = new SilentRecorder() {
                     @Override
                     public void wrote(final Path file, final long position, final ByteBuffer bytes)
                             throws IOException {
@@ -1222,7 +1222,7 @@ class StoreWalTest {
                 write(w, List.of(row(DAY1, "a")));
                 w.commit();
                 before = read(store, "m");
-                StoreFiles.recorder = new Quiet() {
+                StoreFiles.recorder = new SilentRecorder() {
                     @Override
                     public void forcing(final Path file) throws IOException {
                         if (file.getFileName().toString().equals(Wal.FILE) && armed.getAndSet(false)) {
@@ -1258,7 +1258,7 @@ class StoreWalTest {
             try (final TableWriter w = store.writer("m", 1_000L)) {
                 write(w, List.of(row(DAY1, "a")));
                 w.commit();
-                StoreFiles.recorder = new Quiet() {
+                StoreFiles.recorder = new SilentRecorder() {
                     @Override
                     public void forcing(final Path file) throws IOException {
                         if (file.getFileName().toString().endsWith(".d") && armed.getAndSet(false)) {
@@ -1313,7 +1313,7 @@ class StoreWalTest {
             commit(store, "m", List.of(row(DAY1, "a")));
             commit(store, "m", List.of(row(DAY1 + 1L, "b")));
             final AtomicBoolean armed = new AtomicBoolean(true);
-            StoreFiles.recorder = new Quiet() {
+            StoreFiles.recorder = new SilentRecorder() {
                 @Override
                 public void moved(final Path from, final Path to) {
                     if (to.getFileName().toString().equals(TableFiles.TXN) && armed.getAndSet(false)) {
@@ -1352,7 +1352,7 @@ class StoreWalTest {
             store.create(table("m", List.of()), false);
             final AtomicBoolean armed = new AtomicBoolean(true);
             try (final TableWriter w = store.writer("m", 1_000L)) {
-                StoreFiles.recorder = new Quiet() {
+                StoreFiles.recorder = new SilentRecorder() {
                     @Override
                     public void forcing(final Path file) throws IOException {
                         if (file.getFileName().toString().endsWith(".d") && armed.getAndSet(false)) {
@@ -1442,7 +1442,7 @@ class StoreWalTest {
     void creatingATableForcesTheRoot(@TempDir final Path root) {
         final List<Path> forced = new ArrayList<>();
         try (final Store store = Store.open(root)) {
-            StoreFiles.recorder = new Quiet() {
+            StoreFiles.recorder = new SilentRecorder() {
                 @Override
                 public void folderForcing(final Path folder) {
                     forced.add(folder);
@@ -1467,7 +1467,7 @@ class StoreWalTest {
         try (final Store store = Store.open(root)) {
             store.create(table("m", List.of()), false);
             commit(store, "m", List.of(row(DAY1, "a")));
-            StoreFiles.recorder = new Quiet() {
+            StoreFiles.recorder = new SilentRecorder() {
                 @Override
                 public void folderForcing(final Path folder) {
                     events.add("force " + folder);
@@ -1598,37 +1598,5 @@ class StoreWalTest {
 
     /// One row of the tests' tables; `extra` goes to the column the differential adds.
     private record Row(long ts, String sensor, double value, String note, long n, boolean flag, long extra) {
-    }
-
-    /// A recorder that sees nothing; a test overrides the operation it fails or watches.
-    private static class Quiet implements StoreFiles.Recorder {
-
-        @Override
-        public void created(final Path path) {
-        }
-
-        @Override
-        public void wrote(final Path file, final long position, final ByteBuffer bytes) throws IOException {
-        }
-
-        @Override
-        public void truncated(final Path file, final long size) {
-        }
-
-        @Override
-        public void forcing(final Path file) throws IOException {
-        }
-
-        @Override
-        public void folderForcing(final Path folder) throws IOException {
-        }
-
-        @Override
-        public void moved(final Path from, final Path to) {
-        }
-
-        @Override
-        public void deleted(final Path path) {
-        }
     }
 }

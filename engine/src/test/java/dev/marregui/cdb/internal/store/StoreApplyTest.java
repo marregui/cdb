@@ -21,8 +21,6 @@ import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.locks.LockSupport;
-import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
@@ -44,11 +42,11 @@ import dev.marregui.cdb.internal.store.wal.Wal;
 import dev.marregui.cdb.internal.store.wal.WalStatus;
 import dev.marregui.cdb.server.PgServer;
 
+import static dev.marregui.cdb.internal.store.Eventually.assertEventually;
 import static dev.marregui.cdb.internal.store.StoreRows.micros;
 import static dev.marregui.cdb.internal.store.StoreRows.rows;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.assertj.core.api.Assertions.fail;
 
 /// The store's applier writes the commits its logs answered into the column files and publishes them, on its own
 /// thread:
@@ -72,8 +70,6 @@ class StoreApplyTest {
     private static final long TS = micros("2026-11-01T00:00:00Z");
     // no other writer exists in these tests: a wait this long is a leak
     private static final long WAIT_MILLIS = 1_000L;
-    // the bound of a wait for the applier thread to act: ten times the store's own read wait would be a hang
-    private static final long EVENTUALLY_NANOS = TimeUnit.SECONDS.toNanos(30L);
     // a lag-0 read the paused applier cannot serve gives up after this
     private static final long SHORT_WAIT_NANOS = TimeUnit.MILLISECONDS.toNanos(200L);
 
@@ -764,20 +760,6 @@ class StoreApplyTest {
             store.applier().applyAllHeld(state, false);
         } finally {
             state.applyLock.unlock();
-        }
-    }
-
-    // polls `condition` with a doubling back-off until it holds or EVENTUALLY_NANOS pass
-    private static void assertEventually(final BooleanSupplier condition, final String what) {
-        final long start = System.nanoTime();
-        long backoffNanos = TimeUnit.MICROSECONDS.toNanos(100L);
-        while (!condition.getAsBoolean()) {
-            if (System.nanoTime() - start - EVENTUALLY_NANOS > 0L) {
-                fail("condition not reached [what=" + what + ", waitMillis="
-                        + TimeUnit.NANOSECONDS.toMillis(EVENTUALLY_NANOS) + ']');
-            }
-            LockSupport.parkNanos(backoffNanos);
-            backoffNanos = Math.min(2L * backoffNanos, TimeUnit.MILLISECONDS.toNanos(50L));
         }
     }
 

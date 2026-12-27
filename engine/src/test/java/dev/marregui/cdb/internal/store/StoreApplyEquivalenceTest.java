@@ -16,6 +16,7 @@ import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 import dev.marregui.cdb.internal.store.wal.WalStatus;
 
+import static dev.marregui.cdb.internal.store.PowerCuts.mix;
 import static dev.marregui.cdb.internal.store.StoreRows.micros;
 import static dev.marregui.cdb.internal.store.StoreRows.rows;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -97,7 +98,7 @@ class StoreApplyEquivalenceTest {
                 assertThat(read(store, T)).as("one batch, table t [%s]", as).isEqualTo(expectedT);
                 assertThat(read(store, P)).as("one batch, table p [%s]", as).isEqualTo(expectedP);
                 // the counters move right after the publish that woke the read, one write each: wait for the last the
-                // assertions read, bounded by 30 s, StoreApplyTest's bound for the applier thread to act
+                // assertions read, bounded by 30 s, Eventually's bound for the applier thread to act
                 final long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(30L);
                 while (store.walStatus().stream().anyMatch(st -> st.appliedTxns() < workload.size())) {
                     if (System.nanoTime() - deadlineNanos > 0L) {
@@ -139,15 +140,6 @@ class StoreApplyEquivalenceTest {
             kept += expectedT.size();
         }
         assertThat(kept).as("rows kept of those written, across the workloads [seed=%d]", SEED).isLessThan(written);
-    }
-
-    /// SplitMix64's finaliser: neighbouring inputs give unrelated seeds, so each workload differs
-    /// (`java.util.Random`'s first draws barely move between seeds that differ by a few).
-    private static long mix(final long x) {
-        long z = x + 0x9E3779B97F4A7C15L;
-        z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
-        z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
-        return z ^ (z >>> 31);
     }
 
     /// 30 to 59 commits of 1 to 6 rows over about four days: timestamps on a minute grid, a third of them up to a

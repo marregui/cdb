@@ -10,8 +10,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.locks.LockSupport;
-import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 
 import org.assertj.core.api.AbstractThrowableAssert;
@@ -30,11 +28,11 @@ import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 
+import static dev.marregui.cdb.internal.store.Eventually.assertEventually;
 import static dev.marregui.cdb.internal.store.StoreRows.micros;
 import static dev.marregui.cdb.internal.store.StoreRows.rows;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.assertj.core.api.Assertions.fail;
 
 /// A rewrite that fails part way, after its folder holds a file, deletes the folder before the failure leaves the
 /// commit: no half-written version stays on the disk while the store runs, and the reopened store holds only the
@@ -49,8 +47,6 @@ class PartitionRewriteFailureTest {
     private static final long TS = micros("2026-11-01T00:00:00Z");
     // no other writer exists in these tests: a wait this long is a leak
     private static final long WAIT_MILLIS = 1_000L;
-    // the applier takes a logged commit within its schedule's seconds; bounded well above
-    private static final long EVENTUALLY_NANOS = TimeUnit.SECONDS.toNanos(30L);
     // the rows from which a commit is written at once and not logged, the store's own bound
     private static final int DIRECT_ROWS = 100_000;
     // how long a part goes on after another failed: a delete that does not wait for it falls inside, an open and a
@@ -215,20 +211,6 @@ class PartitionRewriteFailureTest {
         }
     }
 
-    // polls condition with a doubling back-off until it holds or EVENTUALLY_NANOS pass
-    private static void assertEventually(final BooleanSupplier condition, final String what) {
-        final long start = System.nanoTime();
-        long backoffNanos = TimeUnit.MICROSECONDS.toNanos(100L);
-        while (!condition.getAsBoolean()) {
-            if (System.nanoTime() - start - EVENTUALLY_NANOS > 0L) {
-                fail("condition not reached [what=" + what + ", waitMillis="
-                        + TimeUnit.NANOSECONDS.toMillis(EVENTUALLY_NANOS) + ']');
-            }
-            LockSupport.parkNanos(backoffNanos);
-            backoffNanos = Math.min(2L * backoffNanos, TimeUnit.MILLISECONDS.toNanos(50L));
-        }
-    }
-
     /// What the injected write failure throws, and what the commit then throws.
     enum Failure {
 
@@ -245,7 +227,7 @@ class PartitionRewriteFailureTest {
     }
 
     /// A recorder that fails the second write into a file of `folder`, once a file of the rewrite is on the disk.
-    private static class FailSecondWrite implements StoreFiles.Recorder {
+    private static class FailSecondWrite extends SilentRecorder {
 
         final AtomicInteger writes = new AtomicInteger();
         private final Path folder;
@@ -257,10 +239,6 @@ class PartitionRewriteFailureTest {
         }
 
         @Override
-        public void created(final Path path) {
-        }
-
-        @Override
         public void wrote(final Path file, final long position, final ByteBuffer bytes) {
             if (folder.equals(file.getParent()) && writes.incrementAndGet() == 2) {
                 switch (failure) {
@@ -269,26 +247,6 @@ class PartitionRewriteFailureTest {
                     case ERROR -> throw new OutOfMemoryError("injected");
                 }
             }
-        }
-
-        @Override
-        public void truncated(final Path file, final long size) {
-        }
-
-        @Override
-        public void forcing(final Path file) {
-        }
-
-        @Override
-        public void folderForcing(final Path path) {
-        }
-
-        @Override
-        public void moved(final Path from, final Path to) {
-        }
-
-        @Override
-        public void deleted(final Path path) {
         }
     }
 

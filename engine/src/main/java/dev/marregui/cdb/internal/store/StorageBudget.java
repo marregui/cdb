@@ -142,7 +142,7 @@ final class StorageBudget {
         if (walker.isAlive() && Thread.currentThread() != walker) {
             try {
                 walker.join(JOIN_MILLIS);
-            } catch (final InterruptedException e) {
+            } catch (final InterruptedException _) {
                 Thread.currentThread().interrupt();
             }
         }

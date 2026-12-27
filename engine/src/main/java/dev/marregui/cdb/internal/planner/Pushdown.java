@@ -138,16 +138,9 @@ final class Pushdown {
      * time range prunes its scan and a dropped row's document is not walked; the rest stay above.
      */
     private static Plan jsonEach(final Planner planner, final Plan.JsonEach each, final Bound predicate) {
-        final List<Bound> terms = new ArrayList<>();
-        conjuncts(predicate, terms);
-        final int width = each.child().fields().size();
         final List<Bound> below = new ArrayList<>();
         final List<Bound> above = new ArrayList<>();
-        for (final Bound t : terms) {
-            final int[] span = {Integer.MAX_VALUE, -1};
-            Bound.columns(t, span);
-            (span[1] >= 0 && span[1] < width && safe(t, true) ? below : above).add(t);
-        }
+        split(predicate, each.child().fields().size(), below, above);
         if (below.isEmpty()) {
             return new Plan.Filter(each, predicate);
         }
@@ -162,16 +155,9 @@ final class Pushdown {
      * to the last left row's time. The rest stay above.
      */
     private static Plan asOfJoin(final Planner planner, final Plan.AsOfJoin join, final Bound predicate) {
-        final List<Bound> terms = new ArrayList<>();
-        conjuncts(predicate, terms);
-        final int width = join.left().fields().size();
         final List<Bound> below = new ArrayList<>();
         final List<Bound> above = new ArrayList<>();
-        for (final Bound t : terms) {
-            final int[] span = {Integer.MAX_VALUE, -1};
-            Bound.columns(t, span);
-            (span[1] >= 0 && span[1] < width && safe(t, true) ? below : above).add(t);
-        }
+        split(predicate, join.left().fields().size(), below, above);
         if (below.isEmpty()) {
             return new Plan.Filter(join, predicate);
         }
@@ -179,6 +165,25 @@ final class Pushdown {
         final Plan pushed = new Plan.AsOfJoin(left, join.right(), join.leftTimestamp(), join.rightTimestamp(),
                 join.keys(), join.toleranceMicros(), join.fields());
         return above.isEmpty() ? pushed : new Plan.Filter(pushed, and(above));
+    }
+
+    /**
+     * Adds each top-level AND term of {@code predicate} that cannot fail and reads only columns below {@code width}, at
+     * least one, to {@code below}, and every other term to {@code above}.
+     */
+    private static void split(
+            final Bound predicate,
+            final int width,
+            final List<Bound> below,
+            final List<Bound> above
+    ) {
+        final List<Bound> terms = new ArrayList<>();
+        conjuncts(predicate, terms);
+        for (final Bound t : terms) {
+            final int[] span = {Integer.MAX_VALUE, -1};
+            Bound.columns(t, span);
+            (span[1] >= 0 && span[1] < width && safe(t, true) ? below : above).add(t);
+        }
     }
 
     /**

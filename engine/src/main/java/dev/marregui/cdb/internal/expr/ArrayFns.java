@@ -291,7 +291,7 @@ final class ArrayFns {
             for (int i = 1; i < Page.CAPACITY; i++) {
                 out.copy(out, 0, i);
             }
-            return page -> out;
+            return _ -> out;
         }
         final Vector[] elements = new Vector[n];
         return page -> {

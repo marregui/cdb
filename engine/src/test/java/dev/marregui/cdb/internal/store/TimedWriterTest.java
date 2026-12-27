@@ -1,7 +1,6 @@
 package dev.marregui.cdb.internal.store;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -370,7 +369,7 @@ class TimedWriterTest {
     /// Counts the forces of each table's log, by its table folder's name; fails them while `failing` is set and holds
     /// them back while `holding` is set, until `release`; fails the folder force after the next rename of a `_txn`
     /// once `failTxnFolder` is set. Every other operation passes unseen.
-    private static final class LogForces implements StoreFiles.Recorder {
+    private static final class LogForces extends SilentRecorder {
 
         final AtomicBoolean failing = new AtomicBoolean();
         final AtomicInteger failed = new AtomicInteger();
@@ -396,18 +395,6 @@ class TimedWriterTest {
                 n += count.get();
             }
             return n;
-        }
-
-        @Override
-        public void created(final Path path) {
-        }
-
-        @Override
-        public void wrote(final Path file, final long position, final ByteBuffer bytes) {
-        }
-
-        @Override
-        public void truncated(final Path file, final long size) {
         }
 
         @Override
@@ -441,10 +428,6 @@ class TimedWriterTest {
             if (to.getFileName().toString().equals(TableFiles.TXN) && failTxnFolder.compareAndSet(true, false)) {
                 failNextFolder.set(true);
             }
-        }
-
-        @Override
-        public void deleted(final Path path) {
         }
 
         // the forcing thread waits for the test's release, bounded: a test that never releases fails, not hangs

@@ -689,10 +689,12 @@ class ParquetPartitionStoreTest {
     private enum Fault {IO, RUNTIME, ERROR}
 
     /// Fails every write while its flag is set, as a full disk would; sees nothing else.
-    private record FailingWrites(AtomicBoolean on) implements StoreFiles.Recorder {
+    private static final class FailingWrites extends SilentRecorder {
 
-        @Override
-        public void created(final Path path) {
+        private final AtomicBoolean on;
+
+        private FailingWrites(final AtomicBoolean on) {
+            this.on = on;
         }
 
         @Override
@@ -700,26 +702,6 @@ class ParquetPartitionStoreTest {
             if (on.get()) {
                 throw new UncheckedIOException(new IOException("injected: no space left [file=" + file + ']'));
             }
-        }
-
-        @Override
-        public void truncated(final Path file, final long size) {
-        }
-
-        @Override
-        public void forcing(final Path file) {
-        }
-
-        @Override
-        public void folderForcing(final Path folder) {
-        }
-
-        @Override
-        public void moved(final Path from, final Path to) {
-        }
-
-        @Override
-        public void deleted(final Path path) {
         }
     }
 }

@@ -20,15 +20,11 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -299,7 +295,7 @@ public final class CdbServer implements AutoCloseable {
                     guarded(exchange -> handle(exchange, open, _ -> ready(backend, exchange))));
             server.createContext("/metrics",
                     guarded(exchange -> handle(exchange, gate, _ -> metrics(backend, metrics, exchange))));
-            requests.deadlines.prestartCoreThread();
+            requests.deadlines.scheduler().prestartCoreThread();
             server.start();
             LOG.log(Level.INFO, "serving cdb [address=" + server.getAddress() + ']');
             return new CdbServer(server, admission, commits, bodies, metrics);
@@ -882,7 +878,7 @@ public final class CdbServer implements AutoCloseable {
     ) {
         // under a query's deadline, as a statement sent to /exec runs
         final CdbCancel cancel = new CdbCancel();
-        final Runnable ended = admission.watch(cancel, bounds.queryDeadlineMillis());
+        final Runnable ended = admission.deadlines.watch(cancel, bounds.queryDeadlineMillis());
         try {
             if (create) {
                 backend.run("CREATE TABLE IF NOT EXISTS \"" + table + "\" (\"" + document
@@ -1304,7 +1300,7 @@ public final class CdbServer implements AutoCloseable {
             if (!cancel.cancelled()) {
                 startNanos = System.nanoTime();
             }
-            ended = admission.watch(cancel, millis);
+            ended = admission.deadlines.watch(cancel, millis);
         }
     }
 
@@ -1566,10 +1562,11 @@ public final class CdbServer implements AutoCloseable {
         /** How often a stream that waits for a place looks whether the server stops: a stop is not to wait for it. */
         private static final long STREAM_POLL_MILLIS = 10L;
 
-        private final ScheduledThreadPoolExecutor deadlines;
+        // an admitted request has at most one query deadline at a time: a stream ends its own before each page it
+        // sends and schedules the next after it
+        private final QueryDeadlines deadlines;
         private final Metrics metrics;
         private final Semaphore permits = new Semaphore(Limits.MAX_REQUESTS);
-        private final Set<CdbCancel> queries = ConcurrentHashMap.newKeySet();
         private final ExecutorService threads =
                 Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("cdb-http-", 0).factory());
         private final long responseWriteMillis;
@@ -1581,10 +1578,7 @@ public final class CdbServer implements AutoCloseable {
         private Admission(final int port, final long responseWriteMillis, final Metrics metrics) {
             this.metrics = metrics;
             this.responseWriteMillis = responseWriteMillis;
-            deadlines = new ScheduledThreadPoolExecutor(1,
-                    Thread.ofPlatform().daemon().name("cdb-http-deadline-" + port).factory());
-            deadlines.setRemoveOnCancelPolicy(true);
-            deadlines.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+            deadlines = new QueryDeadlines("cdb-http-deadline-" + port);
         }
 
         @Override
@@ -1596,7 +1590,8 @@ public final class CdbServer implements AutoCloseable {
             }
             try {
                 threads.execute(() -> {
-                    final Request request = new Request(new ResponseBound(deadlines, responseWriteMillis), permits);
+                    final Request request = new Request(
+                            new ResponseBound(deadlines.scheduler(), responseWriteMillis), permits);
                     // the JDK's server reads the request's head and answers some requests itself (no such path, a
                     // malformed head) before or without calling handle, which ends this bound
                     request.response.start();
@@ -1642,41 +1637,14 @@ public final class CdbServer implements AutoCloseable {
             return true;
         }
 
-        /**
-         * Cancels {@code cancel} once {@code deadlineMillis} pass, unless the returned action, the query's end, runs
-         * first. One platform scheduler sets the flag even if queries occupy every carrier. An admitted request has
-         * at most one deadline at a time: a stream ends its own before each page it sends and schedules the next after
-         * it. Registration precedes scheduling so close can cancel every active query:
-         * a registration after scheduler shutdown is rejected and cancels its own query.
-         */
-        Runnable watch(final CdbCancel cancel, final long deadlineMillis) {
-            queries.add(cancel);
-            final ScheduledFuture<?> deadline;
-            try {
-                deadline = deadlines.schedule(cancel::cancel, deadlineMillis, TimeUnit.MILLISECONDS);
-            } catch (final RuntimeException | Error e) {
-                cancel.cancel();
-                queries.remove(cancel);
-                if (!(e instanceof RejectedExecutionException)) {
-                    throw e;
-                }
-                return () -> { };
-            }
-            return () -> {
-                deadline.cancel(false);
-                queries.remove(cancel);
-            };
-        }
-
         void close() {
             threads.shutdown();
-            deadlines.shutdown();
-            queries.forEach(CdbCancel::cancel);
+            deadlines.cancelAll();
             final long drainNanos = TimeUnit.MILLISECONDS.toNanos(DRAIN_MILLIS);
             final long startNanos = System.nanoTime();
             try {
                 final boolean drained = threads.awaitTermination(drainNanos, TimeUnit.NANOSECONDS);
-                final boolean stopped = deadlines.awaitTermination(
+                final boolean stopped = deadlines.scheduler().awaitTermination(
                         Math.max(0L, drainNanos - (System.nanoTime() - startNanos)), TimeUnit.NANOSECONDS);
                 if (!drained || !stopped) {
                     LOG.log(Level.WARNING, "requests still running at close [waitedMillis=" + DRAIN_MILLIS + ']');
@@ -1686,7 +1654,7 @@ public final class CdbServer implements AutoCloseable {
             } finally {
                 // a request past the drain is left to end by itself, its query cancelled: an interrupt during a log
                 // force would close the log's channel and fail the table's commits
-                deadlines.shutdownNow();
+                deadlines.scheduler().shutdownNow();
             }
         }
     }

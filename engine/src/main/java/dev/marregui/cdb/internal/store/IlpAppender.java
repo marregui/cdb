@@ -256,9 +256,11 @@ final class IlpAppender implements CdbAppender {
             final ToLongFunction<String> timestampText
     ) {
         final int[] columns = new int[fields];
+        int next = 0;
         for (int f = 0; f < fields; f++) {
-            final int column = column(writer, f, kind);
+            final int column = column(writer, f, next, kind);
             columns[f] = column;
+            next = column + 1;
             final CdbType type = writer.def().columns().get(column).type();
             if (type == CdbType.TIMESTAMP_NS && types[f] == CdbType.TIMESTAMP) {
                 longs[f] = Timestamps.nanosExact(longs[f]);
@@ -639,9 +641,15 @@ final class IlpAppender implements CdbAppender {
         return last;
     }
 
-    /** The column of field {@code f}, added to the table when missing; a field of a type it cannot take fails. */
-    private int column(final TableWriter writer, final int f, final IngestKind kind) {
-        final int c = writer.def().columnIndex(names[f]);
+    /**
+     * The column of field {@code f}, added to the table when missing; a field of a type it cannot take fails. Column
+     * {@code next} is tried first: a sender names a row's fields in the table's order more often than not, and a search
+     * from the first column for each would cost the square of the row's width.
+     */
+    private int column(final TableWriter writer, final int f, final int next, final IngestKind kind) {
+        final List<ColumnDef> known = writer.def().columns();
+        final int c = next < known.size() && known.get(next).name().equalsIgnoreCase(names[f])
+                ? next : writer.def().columnIndex(names[f]);
         if (c < 0) {
             return writer.addColumn(new ColumnDef(names[f], types[f]));
         }

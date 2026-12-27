@@ -7,6 +7,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+import org.jetbrains.annotations.TestOnly;
+
 import dev.marregui.cdb.internal.store.Store;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
@@ -17,6 +19,8 @@ import dev.marregui.cdb.internal.vector.Vector;
 /**
  * The rows of one statement, by column, in the pages the query produced: no copy and no row object. Immutable once
  * returned; read from any thread. A statement that changes the store has no columns and its {@link #updateCount()}.
+ * <p>
+ * Each accessor reads the column types its comment names; one of another type is refused with a {@link CdbException}.
  */
 public final class CdbResult {
 
@@ -43,6 +47,7 @@ public final class CdbResult {
     }
 
     /** Drains {@code cursor} up to {@code maxRows} rows (no bound when not positive), then closes it. */
+    @TestOnly
     static CdbResult drain(final Cursor cursor, final int maxRows) {
         return drain(cursor, 0L, maxRows, null);
     }
@@ -51,7 +56,7 @@ public final class CdbResult {
      * Drains {@code cursor} as {@link #drain(Cursor, int)} does after skipping its first {@code offset} rows, and
      * throws a {@link CdbException} once {@code cancel} is cancelled, checked before each page; {@code cancel} may be
      * null. {@code maxRows} counts the rows kept after the skipped ones. The query's memory then holds the pages kept
-     * and nothing else its operators held.
+     * and nothing else its operators held. A result of more rows than an int counts is refused.
      */
     static CdbResult drain(final Cursor cursor, final long offset, final int maxRows, final CdbCancel cancel) {
         final QueryMemory memory = QueryMemory.current();
@@ -60,7 +65,13 @@ public final class CdbResult {
         final CdbResult result;
         try (cursor) {
             final List<Page> pages = new ArrayList<>();
+            final long[] rows = new long[1];
             final boolean truncated = CdbResult.<RuntimeException>each(cursor, offset, maxRows, cancel, page -> {
+                rows[0] += page.size;
+                if (rows[0] > Integer.MAX_VALUE) {
+                    throw new CdbException("refuse result over capacity, bound its rows or stream it [maxRows="
+                            + Integer.MAX_VALUE + ']', -1);
+                }
                 final Page own = page.trimmed();
                 kept.add(own.heapBytes());
                 pages.add(own);
@@ -203,6 +214,14 @@ public final class CdbResult {
         return truncated;
     }
 
+    // refuses a read of a column whose type the accessor does not take: its values lie elsewhere or mean another thing
+    private void require(final int column, final boolean fits, final String accessor) {
+        if (!fits) {
+            throw new CdbException("refuse read of a column of another type [column=" + columnName(column) + ", type="
+                    + type(column) + ", accessor=" + accessor + ']', -1);
+        }
+    }
+
     public boolean isNull(final int row, final int column) {
         final int p = pageOf(row);
         return pages.get(p).columns[column].isNull(row - starts[p]);
@@ -210,23 +229,28 @@ public final class CdbResult {
 
     /** LONG, TIMESTAMP (microseconds) and TIMESTAMP_NS (nanoseconds); {@link Long#MIN_VALUE} for NULL. */
     public long getLong(final int row, final int column) {
+        require(column, type(column) == CdbType.LONG || type(column).isTimestamp(), "getLong");
         final int p = pageOf(row);
         return pages.get(p).columns[column].getLong(row - starts[p]);
     }
 
     /** DOUBLE; NaN for NULL. */
     public double getDouble(final int row, final int column) {
+        require(column, type(column) == CdbType.DOUBLE, "getDouble");
         final int p = pageOf(row);
         return pages.get(p).columns[column].getDouble(row - starts[p]);
     }
 
+    /** BOOLEAN; false for NULL. */
     public boolean getBoolean(final int row, final int column) {
+        require(column, type(column) == CdbType.BOOLEAN, "getBoolean");
         final int p = pageOf(row);
         return pages.get(p).columns[column].getBoolean(row - starts[p]);
     }
 
     /** UUID; null for NULL. */
     public UUID getUuid(final int row, final int column) {
+        require(column, type(column) == CdbType.UUID, "getUuid");
         final int p = pageOf(row);
         final Vector values = pages.get(p).columns[column];
         final int i = row - starts[p];
@@ -235,36 +259,42 @@ public final class CdbResult {
 
     /** The high half of a UUID, {@link Long#MIN_VALUE} in it and in the low one for NULL. */
     public long getUuidHigh(final int row, final int column) {
+        require(column, type(column) == CdbType.UUID, "getUuidHigh");
         final int p = pageOf(row);
         return pages.get(p).columns[column].uuidHigh(row - starts[p]);
     }
 
     /** See {@link #getUuidHigh}. */
     public long getUuidLow(final int row, final int column) {
+        require(column, type(column) == CdbType.UUID, "getUuidLow");
         final int p = pageOf(row);
         return pages.get(p).columns[column].uuidLow(row - starts[p]);
     }
 
     /** BINARY: a copy of the bytes, null for NULL. */
     public byte[] getBinary(final int row, final int column) {
+        require(column, type(column) == CdbType.BINARY, "getBinary");
         final int p = pageOf(row);
         return pages.get(p).columns[column].arrayBytes(row - starts[p]);
     }
 
     /** DOUBLE[]: a copy of the elements, NaN for a NULL one; null for a NULL array. */
     public double[] getDoubleArray(final int row, final int column) {
+        require(column, type(column) == CdbType.DOUBLE_ARRAY, "getDoubleArray");
         final int p = pageOf(row);
         return pages.get(p).columns[column].doubleArrayAt(row - starts[p]);
     }
 
     /** LONG[]: a copy of the elements, {@link Long#MIN_VALUE} for a NULL one; null for a NULL array. */
     public long[] getLongArray(final int row, final int column) {
+        require(column, type(column) == CdbType.LONG_ARRAY, "getLongArray");
         final int p = pageOf(row);
         return pages.get(p).columns[column].longArrayAt(row - starts[p]);
     }
 
     /** SYMBOL, VARCHAR and JSON; null for NULL. */
     public String getText(final int row, final int column) {
+        require(column, type(column).isText(), "getText");
         final int p = pageOf(row);
         return pages.get(p).columns[column].textAt(row - starts[p]);
     }
@@ -274,6 +304,7 @@ public final class CdbResult {
      * unpaired surrogate as {@code ?}, as {@link String#getBytes(java.nio.charset.Charset)} writes it.
      */
     public void writeText(final int row, final int column, final OutputStream out) throws IOException {
+        require(column, type(column).isText(), "writeText");
         final int p = pageOf(row);
         final int i = row - starts[p];
         final Vector texts = pages.get(p).columns[column];

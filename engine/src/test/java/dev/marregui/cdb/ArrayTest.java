@@ -333,7 +333,7 @@ class ArrayTest {
     /// `INSERT`, an `UPDATE` and a comparison. A text column keeps the text.
     @Test
     void aClientsTextIsAnArrayWhereOneIsWanted() {
-        final WireTexts reader = (text, type) -> text.startsWith("{")
+        final WireTexts reader = (text, _) -> text.startsWith("{")
                 ? '[' + text.substring(1, text.length() - 1) + ']' : null;
         cdb.run("ALTER TABLE t ADD COLUMN s VARCHAR");
         ScopedValue.where(Parser.WIRE_TEXTS, reader).run(() -> {

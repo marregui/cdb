@@ -1,7 +1,6 @@
 package dev.marregui.cdb.internal.store;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -128,35 +127,17 @@ class InsertForceTest {
     }
 
     /// Runs `force` for each file as it is forced, and leaves the rest of the disk alone.
-    private record Forcing(Force force) implements StoreFiles.Recorder {
+    private static final class Forcing extends SilentRecorder {
 
-        @Override
-        public void created(final Path path) {
-        }
+        private final Force force;
 
-        @Override
-        public void deleted(final Path path) {
-        }
-
-        @Override
-        public void folderForcing(final Path folder) {
+        private Forcing(final Force force) {
+            this.force = force;
         }
 
         @Override
         public void forcing(final Path file) throws IOException {
             force.accept(file);
-        }
-
-        @Override
-        public void moved(final Path from, final Path to) {
-        }
-
-        @Override
-        public void truncated(final Path file, final long size) {
-        }
-
-        @Override
-        public void wrote(final Path file, final long position, final ByteBuffer bytes) {
         }
     }
 

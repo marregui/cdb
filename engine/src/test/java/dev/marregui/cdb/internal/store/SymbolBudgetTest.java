@@ -7,6 +7,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Stream;
 
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
@@ -110,7 +111,7 @@ class SymbolBudgetTest {
             // the insert waits for the applier, or ended: refused
             while (insert.getState() != Thread.State.TIMED_WAITING && insert.isAlive()) {
                 assertThat(System.nanoTime() - startNanos).isLessThan(TimeUnit.SECONDS.toNanos(5L));
-                Thread.onSpinWait();
+                LockSupport.parkNanos(TimeUnit.MICROSECONDS.toNanos(100L));
             }
             store.applierPaused = false;
             assertThat(insert.join(Duration.ofSeconds(20L))).isTrue();

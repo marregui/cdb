@@ -204,12 +204,13 @@ and waits as long. Neither closes the database: whoever opened it does that, aft
 | Class | Role |
 |---|---|
 | `CdbServer` | The HTTP side: the listener, the seven endpoints, statuses, body budget and close. |
-| `CdbServer.Admission` | The executor of the JDK's server: request and stream permits, running queries, the timer thread. |
+| `CdbServer.Admission` | The executor of the JDK's server: request and stream permits. |
 | `CdbServer.Gate` | What a request must show: the secrets, and the `Host` rule. `CdbServer.admit` makes a `Role` of it, or refuses. |
 | `CdbServer.Backend` | What the endpoints need of a database. `CdbBackend` gives it from a `Cdb`; tests give their own. |
 | `CdbServer.ArrowAnswer` | Takes the pages of a streamed query and sends them as Arrow batches, with the deadline between them. |
 | `CdbServer.BodyBuffers` | The pool of 256 KiB buffers for write bodies. |
 | `CdbServer.RefusingAppender` | The appender of the second parse, which throws the store's refusal at the refused row. |
+| `QueryDeadlines` | One server's running queries and its timer thread: cancels each at its deadline, and all at close. |
 | `PgServer` | The PostgreSQL side's listener: places, threads, start-up, idle and write times, cancel by key, close. |
 | `PgSession` | One PostgreSQL connection: start-up, messages, statements and portals, errors as SQLSTATE. |
 | `Secrets` | The two secrets of an access folder, and the `Role` each one gives. |
@@ -226,7 +227,7 @@ and waits as long. Neither closes the database: whoever opened it does that, aft
 | answer another `SET` or `SHOW` of a driver | `PgSql.local` in `server.wire` | `PgServerTest` |
 | change an SQLSTATE | `PgSession.refusal`, `PgSession.messages` and the codes at the top of the class | `PgSecurityTest`, `QueryMemoryServerTest` |
 | change who gets in | `CdbServer.admit`, `Secrets`, `Tls` | `CdbServerAccessTest`, `SecretsTest`, `TlsTest` |
-| change places, deadlines or close | `Admission`, `PgServer.admit`, `PgServer.watch`, `PgServer.writeDeadline` | `PgCancelSchedulerTest`, `PgCancelCapacityTest`, `PgServerLifecycleTest`, `PgStartupDeadlineTest`, `PgProtocolTest` |
+| change places, deadlines or close | `Admission`, `PgServer.admit`, `QueryDeadlines`, `PgServer.writeDeadline` | `PgCancelSchedulerTest`, `PgCancelCapacityTest`, `PgServerLifecycleTest`, `PgStartupDeadlineTest`, `PgProtocolTest` |
 | change what a session may keep | `PgSession.keep`, `PgSession.dropPortals`, `PgSession.hasShare` | `PgProtocolTest`, `QueryMemoryServerTest` |
 
 ## Where next

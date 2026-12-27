@@ -106,10 +106,6 @@ public final class JsonValue {
         return kind == Kind.ABSENT;
     }
 
-    public boolean isNumber() {
-        return kind == Kind.NUMBER;
-    }
-
     /**
      * 0 when the two present values are equal, the sign of their difference for two numbers, {@link #DIFFERENT}
      * otherwise.

@@ -27,6 +27,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbAppender;
@@ -182,6 +184,26 @@ class DurableWriteTest {
         assertThat(answer.statusCode()).isEqualTo(500);
         assertWrittenOutcome(answer.body(), "commit in doubt [table=t, error=commit in doubt [table=t]]");
         assertThat(backend.rows()).isEqualTo(1);
+    }
+
+    /// In a write to two tables, a force that failed outweighs a wait that ran out before or after it: the answer is
+    /// 500 for the table whose force failed, as its rows may be lost.
+    @ParameterizedTest
+    @CsvSource({"1, t", "2, u"})
+    void aFailedForceOutweighsAWaitThatRanOut(final int failing, final String table)
+            throws IOException, InterruptedException {
+        backend.durability = _ -> {
+            if (backend.waits.get() == failing) {
+                throw new CdbException("force failed", -1);
+            }
+            return false;
+        };
+        final HttpResponse<String> answer =
+                http.post(server.port(), "/write?durable=true", LINE + "u x=1i 1000000000\n");
+        assertThat(answer.statusCode()).isEqualTo(500);
+        assertWrittenOutcome(answer.body(), "commit in doubt [table=" + table + ", error=force failed]");
+        assertThat(backend.waits.get()).isEqualTo(2);
+        assertThat(backend.rows()).isEqualTo(2);
     }
 
     private static void assertWrittenOutcome(final String body, final String message) {

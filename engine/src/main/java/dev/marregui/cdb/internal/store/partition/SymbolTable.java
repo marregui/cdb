@@ -129,9 +129,7 @@ public final class SymbolTable implements SymbolDictionary, AutoCloseable {
                         break;
                     }
                     final byte[] utf8 = new byte[length];
-                    for (int i = 0; i < length; i++) {
-                        utf8[i] = segment.get(ValueLayout.JAVA_BYTE, valid + Integer.BYTES + i);
-                    }
+                    MemorySegment.copy(segment, ValueLayout.JAVA_BYTE, valid + Integer.BYTES, utf8, 0, length);
                     if (count == values.length) {
                         values = Arrays.copyOf(values, Growth.doubled(count, "symbols"));
                     }
@@ -192,6 +190,7 @@ public final class SymbolTable implements SymbolDictionary, AutoCloseable {
     }
 
     /** The value of {@code key}; null for -1. */
+    @TestOnly
     String value(final int key) {
         if (key < 0) {
             return null;

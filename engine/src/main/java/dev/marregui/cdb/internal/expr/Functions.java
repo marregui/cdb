@@ -289,7 +289,7 @@ public final class Functions {
             for (int i = 0; i < Page.CAPACITY; i++) {
                 v.setNull(i);
             }
-            return page -> v;
+            return _ -> v;
         }
         switch (k.type()) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> v.setLong(0, (Long) value);
@@ -306,6 +306,6 @@ public final class Functions {
         for (int i = 1; i < Page.CAPACITY; i++) {
             v.copy(v, 0, i);
         }
-        return page -> v;
+        return _ -> v;
     }
 }

@@ -299,6 +299,7 @@ class ParallelGroupByTest {
                 }
             });
             final long start = System.nanoTime();
+            // spins, not parks: a frame can end within a park, and the cancel must land inside one
             while (done.getCount() > 0 && !inFrame() && System.nanoTime() - start < WAIT.toNanos()) {
                 Thread.onSpinWait();
             }

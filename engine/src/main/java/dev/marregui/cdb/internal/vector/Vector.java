@@ -160,16 +160,18 @@ public final class Vector {
     /**
      * Copies {@code n} little-endian int keys of {@code dictionary} from byte {@code offset} of {@code src} to indexes
      * {@code at} on, a negative key as NULL: as {@link #setSymbol} per value, in one bulk copy when the vector's
-     * dictionary is {@code dictionary} or not yet bound.
+     * dictionary is {@code dictionary} or not yet bound. False when a key is neither -1 nor below {@code size}, the
+     * keys {@code dictionary} had given when they were written: the values copied are then of no use.
      */
-    public void readSymbols(
+    public boolean readSymbols(
             final int at,
             final MemorySegment src,
             final long offset,
             final int n,
-            final SymbolDictionary dictionary
+            final SymbolDictionary dictionary,
+            final int size
     ) {
-        texts.readSymbols(at, src, offset, n, dictionary);
+        return texts.readSymbols(at, src, offset, n, dictionary, size);
     }
 
     /**

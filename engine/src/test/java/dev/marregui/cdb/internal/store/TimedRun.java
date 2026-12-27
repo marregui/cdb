@@ -118,7 +118,7 @@ final class TimedRun {
     /// Per table, the states a power cut after the first `k` operations may read: from the last durable one, or with
     /// `kill` (a process kill, which loses no answered commit) the last answered one, to the one in flight.
     Map<String, Set<List<String>>> allowed(final int k, final boolean kill) {
-        final int j = answered(k);
+        final int j = PowerCuts.answered(answeredAt, k);
         final int last = Math.min(j + 1, answered.size() - 1);
         final Map<String, Set<List<String>>> allowed = new TreeMap<>();
         for (final Map.Entry<String, int[]> table : heldAt().entrySet()) {
@@ -133,21 +133,12 @@ final class TimedRun {
 
     /// The bounds of [#allowed] as text: equal for two cut points whose allowed states are the same.
     String bounds(final int k, final boolean kill) {
-        final int j = answered(k);
+        final int j = PowerCuts.answered(answeredAt, k);
         final StringBuilder bounds = new StringBuilder().append(j);
         for (final int[] at : heldAt().values()) {
             bounds.append(',').append(kill ? j : durable(at, j, k));
         }
         return bounds.toString();
-    }
-
-    // the last answer given by operation k
-    private int answered(final int k) {
-        int j = 0;
-        while (j + 1 < answeredAt.size() && answeredAt.get(j + 1) <= k) {
-            j++;
-        }
-        return j;
     }
 
     // the last answer at or before j whose state is durable after k operations; answer 0's is durable from the start

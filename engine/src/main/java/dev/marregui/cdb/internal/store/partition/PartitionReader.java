@@ -2,6 +2,8 @@ package dev.marregui.cdb.internal.store.partition;
 
 import java.nio.charset.StandardCharsets;
 
+import org.jetbrains.annotations.TestOnly;
+
 import dev.marregui.cdb.internal.store.schema.Compare;
 import dev.marregui.cdb.internal.vector.Vector;
 
@@ -274,6 +276,7 @@ public interface PartitionReader {
     }
 
     /** {@link #longsAt} for {@link #booleans}. */
+    @TestOnly
     default void booleansAt(final int column, final long from, final int[] sel, final int count,
             final boolean[] dst) {
         final boolean[] one = new boolean[1];
@@ -284,6 +287,7 @@ public interface PartitionReader {
     }
 
     /** {@link #longsAt} for {@link #texts}. */
+    @TestOnly
     default void textsAt(final int column, final long from, final int[] sel, final int count, final String[] dst) {
         final String[] one = new String[1];
         for (int i = 0; i < count; i++) {

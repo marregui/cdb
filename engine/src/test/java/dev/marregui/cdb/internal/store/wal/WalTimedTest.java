@@ -417,7 +417,7 @@ class WalTimedTest {
             holding.countDown();
             try {
                 release.await(WAIT_SECONDS, TimeUnit.SECONDS);
-            } catch (final InterruptedException e) {
+            } catch (final InterruptedException _) {
                 Thread.currentThread().interrupt();
             }
         }));

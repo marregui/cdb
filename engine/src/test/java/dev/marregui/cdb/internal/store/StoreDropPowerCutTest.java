@@ -1,22 +1,16 @@
 package dev.marregui.cdb.internal.store;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
-import java.util.stream.Stream;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -32,10 +26,16 @@ import dev.marregui.cdb.internal.store.schema.PartitionAction;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 
+import static dev.marregui.cdb.internal.store.PowerCuts.answered;
+import static dev.marregui.cdb.internal.store.PowerCuts.delete;
+import static dev.marregui.cdb.internal.store.PowerCuts.difference;
+import static dev.marregui.cdb.internal.store.PowerCuts.fingerprint;
+import static dev.marregui.cdb.internal.store.PowerCuts.mix;
 import static dev.marregui.cdb.internal.store.StoreRows.micros;
 import static dev.marregui.cdb.internal.store.StoreRows.rows;
 import static dev.marregui.cdb.internal.store.StoreRows.timestamps;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.fail;
 
 /// A power cut during a partition membership change or a table drop leaves a disk that opens to a state some
 /// commit answered: a table whole or gone, never half-dropped, and a dropped row never back. One seeded workload runs
@@ -119,18 +119,10 @@ class StoreDropPowerCutTest {
         assertThat(ANSWERED.getLast()).containsKeys("m", "g");
     }
 
-    /// SplitMix64's finaliser: neighbouring inputs give unrelated seeds.
-    private static long mix(final long x) {
-        long z = x + 0x9E3779B97F4A7C15L;
-        z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
-        z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
-        return z ^ (z >>> 31);
-    }
-
     // checks the image of cut point k unless verified holds an equal one checked against the same answers
     private static void verify(final Set<String> verified, final String kind, final int k,
             final SortedMap<String, byte[]> image, final long seed) throws IOException {
-        if (!verified.add(answered(k) + ":" + fingerprint(image))) {
+        if (!verified.add(answered(ANSWERED_AT, k) + ":" + fingerprint(image))) {
             return;
         }
         final Path target = dir.resolve(kind + "-" + k + "-" + verified.size());
@@ -146,7 +138,11 @@ class StoreDropPowerCutTest {
     private static void check(final String kind, final int k, final Path image, final long seed) {
         final Map<String, List<String>> probed;
         try (final Store store = open(image)) {
-            assertThat(allowed(k)).as(message("image reads no answered state", kind, k, seed)).contains(state(store));
+            final Map<String, List<String>> actual = state(store);
+            final List<Map<String, List<String>>> allowed = allowed(k);
+            if (!allowed.contains(actual)) {
+                fail(message("image reads no answered state", kind, k, seed) + ": " + difference(actual, allowed));
+            }
             store.create(M, true);
             final long newest;
             final long before;
@@ -177,36 +173,8 @@ class StoreDropPowerCutTest {
 
     // answer j, the last one given by operation k, and answer j + 1, the one in flight
     private static List<Map<String, List<String>>> allowed(final int k) {
-        final int j = answered(k);
+        final int j = answered(ANSWERED_AT, k);
         return j + 1 < ANSWERED.size() ? List.of(ANSWERED.get(j), ANSWERED.get(j + 1)) : List.of(ANSWERED.get(j));
-    }
-
-    // the last answer given by operation k
-    private static int answered(final int k) {
-        int j = 0;
-        while (j + 1 < ANSWERED_AT.size() && ANSWERED_AT.get(j + 1) <= k) {
-            j++;
-        }
-        return j;
-    }
-
-    // the image's names, kinds and bytes
-    private static String fingerprint(final SortedMap<String, byte[]> image) {
-        final MessageDigest digest;
-        try {
-            digest = MessageDigest.getInstance("SHA-256");
-        } catch (final NoSuchAlgorithmException e) {
-            throw new IllegalStateException("cannot hash an image [algorithm=SHA-256]", e);
-        }
-        for (final Map.Entry<String, byte[]> entry : image.entrySet()) {
-            final byte[] bytes = entry.getValue();
-            digest.update((entry.getKey() + (bytes == null ? "/" : ":" + bytes.length) + '\n')
-                    .getBytes(StandardCharsets.UTF_8));
-            if (bytes != null) {
-                digest.update(bytes);
-            }
-        }
-        return HexFormat.of().formatHex(digest.digest());
     }
 
     private static String message(final String what, final String kind, final int k, final long seed) {
@@ -339,15 +307,5 @@ class StoreDropPowerCutTest {
         }
         m.putText(2, "v" + random.nextInt(1_000));
         m.endRow();
-    }
-
-    private static void delete(final Path path) throws IOException {
-        final List<Path> paths;
-        try (final Stream<Path> walk = Files.walk(path)) {
-            paths = walk.sorted(Comparator.reverseOrder()).toList();
-        }
-        for (final Path each : paths) {
-            Files.delete(each);
-        }
     }
 }

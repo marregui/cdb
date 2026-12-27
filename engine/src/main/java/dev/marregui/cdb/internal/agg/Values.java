@@ -10,7 +10,7 @@ import dev.marregui.cdb.internal.vector.Vector;
 
 /**
  * A growable column of one type, by index: the keys of a group table, the stored value of a group. NULL is the type's
- * sentinel, as in a {@link Vector}. The static helpers hash, compare and test values of a vector the same way.
+ * sentinel, as in a {@link Vector}. The static helpers hash and test values of a vector the same way.
  */
 public final class Values {
 
@@ -50,18 +50,6 @@ public final class Values {
         allocate(INITIAL_CAPACITY);
     }
 
-    /** Values {@code a} and {@code b} of {@code v} compared: NULLs first, then ascending; BOOLEAN false first. */
-    public static int compare(final Vector v, final int a, final int b) {
-        return switch (v.type) {
-            case LONG, TIMESTAMP, TIMESTAMP_NS -> Long.compare(v.getLong(a), v.getLong(b));
-            case DOUBLE -> compareDoubles(v.getDouble(a), v.getDouble(b));
-            case BOOLEAN -> Boolean.compare(v.getBoolean(a), v.getBoolean(b));
-            case SYMBOL, VARCHAR, JSON -> compareTexts(v, a, b);
-            case UUID -> compareUuids(v, a, b);
-            case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Vector.arrayRefused("order by", v.type, -1);
-        };
-    }
-
     /** NaN (DOUBLE's NULL) first, then ascending. */
     public static int compareDoubles(final double a, final double b) {
         final boolean nanA = Double.isNaN(a);
@@ -78,25 +66,6 @@ public final class Values {
             return Boolean.compare(b == null, a == null);
         }
         return a.compareTo(b);
-    }
-
-    // the order of compareTexts(String, String), read through the vector's text accessors
-    private static int compareTexts(final Vector v, final int a, final int b) {
-        final boolean nullA = v.isNull(a);
-        final boolean nullB = v.isNull(b);
-        if (nullA || nullB) {
-            return Boolean.compare(nullB, nullA);
-        }
-        return v.textCompare(a, v, b);
-    }
-
-    private static int compareUuids(final Vector v, final int a, final int b) {
-        final boolean nullA = v.isNull(a);
-        final boolean nullB = v.isNull(b);
-        if (nullA || nullB) {
-            return Boolean.compare(nullB, nullA);
-        }
-        return Uuids.compare(v.uuidHigh(a), v.uuidLow(a), v.uuidHigh(b), v.uuidLow(b));
     }
 
     /** The heap an array of {@code length} LONG or DOUBLE values takes. */
