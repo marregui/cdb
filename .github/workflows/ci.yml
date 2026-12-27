@@ -68,7 +68,7 @@ jobs:
           java-version: 25
       - uses: gradle/actions/setup-gradle@v4
       - run: ./gradlew shadowJar -Pversion=0.0.0-ci
-      - run: docker build --quiet --tag cdb:rehearsal .
+      - run: docker build --progress=plain --tag cdb:rehearsal .
       - run: tools/release/rehearse.sh build/libs/cdb-0.0.0-ci.jar cdb:rehearsal
         env:
           GH_TOKEN: ${{ github.token }}
