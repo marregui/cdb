@@ -79,12 +79,15 @@ for a cell by row and column: `getLong(row, column)`, `getText(row, column)`. Th
 first row of each page and one more entry, the total. `pageOf(row)` first guesses `row / 1024`, which is right while
 every page is full. Else it searches `starts` by halves.
 
-Three things about reading a result:
+Five things about reading a result:
 
 - **NULL is a value of the type.** `isNull(row, column)` tells you. `Long.MIN_VALUE` stands for a NULL whole number or
   time, `NaN` for a NULL decimal, and a text, UUID or array is `null`.
 - **`truncated()`** is true when `run` left out rows because of `maxRows`. A batch of a stream always says false.
 - **`updateCount()`** is the number of rows a change touched, and -1 for a query.
+- **Each accessor reads its own types.** `getLong` takes a LONG or a time, `getText` a SYMBOL, VARCHAR or JSON. On a
+  column of another type it throws `refuse read of a column of another type`.
+- **A result has at most 2,147,483,647 rows.** `run` refuses a larger one: give `maxRows`, or use `stream`.
 
 `offset` and `maxRows` are applied here, page by page: whole pages are dropped or kept, and only the first and the
 last one are cut.

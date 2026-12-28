@@ -21,7 +21,7 @@ sub-folder. Rows sit in timestamp order, so "the last hour" is a short walk, not
 
 | File | Holds |
 |---|---|
-| `_meta` | The table's definition: columns, types, the designated timestamp, the partition unit, and any JSON schemas. |
+| `_meta` | The table's definition: columns, types, JSON schemas and generated columns, the designated timestamp, the partition unit, the TTL, the dedup keys and whether partitions are compressed. |
 | `_txn` | The last checkpoint: each partition's folder, row count and membership. Replaced by a rename, never edited. |
 | `_wal` | The write-ahead log: every commit since that checkpoint. |
 | `_wal.cut` | What the last open cut off the log as unreadable, when that may have held commits; only for someone to look at. |
@@ -98,9 +98,9 @@ table, and `CdbLayersTest` checks it. How each works inside is on a page of its 
 | `internal.store.schema` | A table's definition | `TableDef`, `ColumnDef`, `Generated`, `PartitionBy` |
 | `internal.store.files` | The files' formats, writes and forces | `TableFiles`, `StoreFiles`, `StoreDiagnostics`, `ExternalFiles` (the files folder), `ExternalFile` |
 | `internal.store.wal` | The log and the rows it holds until they are applied | `Wal`, `RowBlock`, `BlockArenas` |
-| `internal.store.partition` | One partition: reading it, rewriting it, keeping it as Parquet | `Version`, `PartitionReader`, `PartitionRewrite`, `Dedup`, `Mappings`, `SymbolTable`, `ZoneMap`, `Retention`, `ParquetFormat`, `ParquetInflate`, `ExternalParquet`, `ExternalRows`, `ExternalSchema` |
+| `internal.store.partition` | One partition: reading it, rewriting it, keeping it as Parquet | `Version`, `PartitionReader`, `PartitionRewrite`, `Dedup`, `Mappings`, `SymbolTable`, `ZoneMap`, `ColumnPacker`, `PackedColumn`, `Retention`, `ParquetFormat`, `ParquetInflate`, `ExternalParquet`, `ExternalRows`, `ExternalSchema` |
 | `internal.parquet` | The Parquet file of a detached partition, and the Parquet files of `read_parquet` (module `parquet`) | `ParquetPartitionCodec`, `ExternalParquetReader`, `FileGroups`, `GroupRows`, `FileColumn`, `ListValues`, `PageCodecs` |
-| `internal.store` | Snapshots, commits and the threads behind them, which share the locks of section 5 | `Store`, `TableState`, `DefaultWriter`, `GeneratedColumns`, `Applier`, `ApplySchedule`, `Checkpointer`, `Checkpoint`, `LogForcer`, `IlpAppender`, `StorageBudget` |
+| `internal.store` | Snapshots, commits and the threads behind them, which share the locks of section 5 | `Store`, `TableState`, `DefaultWriter`, `GeneratedColumns`, `Applier`, `ApplySchedule`, `Checkpointer`, `Checkpoint`, `Compressor`, `LogForcer`, `IlpAppender`, `StorageBudget` |
 | `internal.sql` | Text to a syntax tree | `Lexer`, `Parser`, `Ast`, `SqlJson` (where a JSON value starts in a statement) |
 | `internal.plan` | The plan tree | `Plan`, `Bound`, `ColumnUse`, `PlanText` |
 | `internal.expr` | Expressions and functions, with their type rules | `Functions`, `ScalarFunctions`, `Signatures`, `Arithmetic`, `Comparison`, `Logic`, `Cast`, `InSet`, `Like`, `TimeFns`, `DateFormat`, `TextFns`, `BinaryFns`, `JsonFns`, `GeneratorFns` |
@@ -379,8 +379,8 @@ A writer takes locks in one fixed order, so two writers cannot deadlock:
 | `cdb-pg-deadline-<port>` | platform | One scheduler for PostgreSQL startup and statement deadlines, and for closing a client that takes nothing of what is sent to it or does not finish a large message. |
 | `cdb-serve-shutdown` | platform | The shutdown hook of `CdbServe`: holds the exit until the store has closed. |
 
-In cdb's own code, only `CdbServe`, `Admission`, `PgServer`, `QueryDeadlines`, `Applier`, `Checkpointer`, `QueryPool`,
-`LogForcer` and `StorageBudget` create threads. A test checks cdb's own bytecode
+In cdb's own code, only `CdbServe`, `Admission`, `PgServer`, `QueryDeadlines`, `Applier`, `Checkpointer`, `Compressor`,
+`QueryPool`, `LogForcer` and `StorageBudget` create threads. A test checks cdb's own bytecode
 ([ADR 0004](../adr/0004-cdb-threads.md)). Every 10 s the applier releases the mapped files of each version no read used
 for 60 s, so a version's files are released 60 to 70 s after its last read
 ([ADR 0007](../adr/0007-cdb-heap-reduction.md)).
@@ -466,7 +466,8 @@ test prints: `CDB_ASOF_SEED0=7` is `-Dcdb.asof.seed0=7`. One rule in `build.grad
 | `LargeFilesTest` | A process with a 64 MiB heap aggregates a Parquet and a CSV file larger than it. | |
 | `StoreLincheckTest` | Appends, `DELETE`, `TRUNCATE`, `DROP PARTITION`, `DROP TABLE`, `DROP COLUMN`, `RENAME COLUMN` and `count()` are linearizable (Lincheck). | |
 | `ParallelEquivalenceTest` | Pools of 0, 1, 3 and 11 workers give the same answers. | `CDB_PARALLEL_SEED0`, `CDB_PARALLEL_SEED1` |
-| `SqlDifferentialTest` | Generated statements of every query kind answer as DuckDB does; `CDB_SQL_STATEMENTS` raises their number, 4,000 by default. `SqlTimeLoopsTest` checks `SAMPLE BY`, `LATEST ON` and `NULL` against plain loops, `SqlQuestDbRulesTest` keeps the answers cdb shares with QuestDB and not with DuckDB. | `CDB_SQL_SEED0`, `CDB_SQL_SEED1` |
+| `SqlDifferentialTest` | Generated statements of every query kind answer as DuckDB does; `CDB_SQL_STATEMENTS` raises their number, 4,000 by default. `SqlTimeLoopsTest` checks `SAMPLE BY`, `LATEST ON` and `NULL` against plain loops, `SqlQuestDbRulesTest` keeps the answers in which cdb differs from DuckDB on purpose. | `CDB_SQL_SEED0`, `CDB_SQL_SEED1` |
+| `CompressedPartitionPowerCutTest` | A power cut at any point of a change to compressed partitions opens to a state some commit answered. | |
 | `AnswerDigestTest` | Answers pinned by SHA-256 on pools of 1, 2 and 11 workers. | |
 | `PageBorrowTest`, task `testPageReuse` | A page kept past its loan reads poison; the task runs again with the lender refilling one page. | |
 | `PgProtocolTest` | Malformed and oversized PostgreSQL messages are refused, and the session stays usable. | |
@@ -475,7 +476,7 @@ test prints: `CDB_ASOF_SEED0=7` is `-Dcdb.asof.seed0=7`. One rule in `build.grad
 | `CorpusParseTest` | A corpus of query shapes parses; skipped unless `CDB_CORPUS` names the corpus. | |
 | `CdbLayersTest` | A class uses only its own package and those below it, and the public packages' signatures name no internal type. | |
 | `CdbArchitectureTest` | Only the nine operators of section 3 call `Cursor.borrow()`. | |
-| `CdbThreadConfinementTest` | Only the nine classes named in section 5 create threads. | |
+| `CdbThreadConfinementTest` | Only the ten classes named in section 5 create threads. | |
 
 Each package has its own suites beside these: one per cursor in `internal.exec`, the parser in `internal.sql`, the
 planner in `internal.planner`. Helpers that two modules' tests share are the engine's test fixtures

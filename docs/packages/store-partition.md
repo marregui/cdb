@@ -182,12 +182,12 @@ one, Parquet is refused with a message that names `cdb-parquet`.
 
 `ColumnPacker` writes a column of numbers, times or symbol keys as one file `<column>.z`, and `PackedColumn` reads it. The
 file has a header, a list with one entry per block of 4,096 rows, and the blocks. An entry says where its block starts,
-which *form* it has, its smallest value and its largest code.
+which *form* it has, its smallest value, its unit (for a `DOUBLE` the decimal places) and its largest code.
 
 | Form | A row takes | Its value |
 |---|---|---|
 | `SAME` | nothing | the smallest one |
-| `BYTE`, `SHORT`, `INT` | 1, 2 or 4 bytes, a code | a number or time: smallest + unit · code. A `DOUBLE`: (smallest + code) / 10^places. A symbol: smallest key + code |
+| `BYTE`, `SHORT`, `INT` | 1, 2 or 4 bytes, a code | a number or time: smallest + unit · code. A `DOUBLE`: (smallest + code) / 10^places. A symbol: smallest key + code, never `INT` |
 | `FLOAT` | 4 bytes | the `DOUBLE` that is this float exactly |
 | `PLAIN` | 8 bytes, 4 for a key | itself |
 

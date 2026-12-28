@@ -62,9 +62,8 @@ What a listing asks the store decides how much it costs:
 Two cases need care, and `tables()` shows both. A table that did not open correctly is listed from its last known
 definition, with `suspended` true and no row count. A table dropped while the listing runs is left out.
 
-`tables()` and `wal_tables()` have the columns that QuestDB gives them, so tools made for QuestDB can ask cdb.
-`wal_apply_stats()` is cdb's own. A column of `tables()` for something cdb does not measure is 0, false, NULL or
-QuestDB's default.
+`tables()` and `wal_tables()` have more columns than cdb needs, so that tools which expect those names can ask cdb.
+A column of `tables()` for something cdb does not measure is 0, false, NULL or a fixed default.
 
 ### 2.3 A sequence
 

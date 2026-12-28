@@ -30,7 +30,7 @@
 <text x="346" y="422" font-size="13" fill="#E8E8E8">where inline JSON starts</text>
 <rect x="610" y="134" width="200" height="98" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
 <text x="626" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Ast</text>
-<text x="626" y="184" font-size="13" fill="#E8E8E8">records: 15 kinds of</text>
+<text x="626" y="184" font-size="13" fill="#E8E8E8">records: 16 kinds of</text>
 <text x="626" y="204" font-size="13" fill="#E8E8E8">statement, 13 of term</text>
 <rect x="850" y="134" width="210" height="98" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
 <text x="866" y="160" font-size="14" fill="#AEB6C1">planner</text>

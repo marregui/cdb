@@ -34,6 +34,8 @@ answers without the platform.
 - **JSON is checked, not just stored.** Give a column a [JSON Schema](docs/json.md), and a document that breaks it is
   refused with the path that failed.
 - **An answered write is on the disk.** That is the default, not an option to find later.
+- **Old data takes less room.** Turn [compression](docs/cdb.md#55-compressed-partitions) on for a table, and cdb shrinks
+  the days it has finished writing. Wind farm readings take a quarter of the space, and your queries stay as they are.
 - **There is little to operate.** You need JDK 25, a jar and a folder. Old data can expire by itself, or be archived as
   Parquet.
 
@@ -187,7 +189,7 @@ Every option is in [the guide](docs/cdb.md).
   probe, and [`/metrics`](docs/cdb.md#82-metrics-get-metrics) answers Prometheus.
 - **Errors say what happened.** A refused statement names what is wrong and where. If cdb cannot confirm that a write
   reached the disk, it tells you so.
-- **It is tested as a database should be.** More than 2,800 tests run on Linux and macOS for every change, with crash,
+- **It is tested as a database should be.** More than 3,500 tests run on Linux and macOS for every change, with crash,
   concurrency and randomised runs among them.
 
 [comando](https://github.com/marregui/comando) embeds cdb and keeps its own metrics in it.
@@ -207,6 +209,7 @@ Every option is in [the guide](docs/cdb.md).
 | Page | Answers |
 |---|---|
 | [The guide](docs/cdb.md) | how to run cdb, reach it, secure it, keep and back up its data |
+| [Upgrading cdb](docs/upgrading.md) | how to move to a newer release, and back |
 | [cdb SQL](docs/cdb-sql.md) | the language, taught from the first query, then the full reference |
 | [cdb from Python](docs/python.md) | how to read results of any size into pandas, Polars and DuckDB |
 | [JSON in cdb](docs/json.md) | write and query JSON, validate documents, work with arrays |

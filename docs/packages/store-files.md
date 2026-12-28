@@ -48,7 +48,7 @@ at the answer. `Checkpoint` calls the two halves apart, because it must note bet
 
 `TableFiles` turns records into text and text into records. It opens no file.
 
-**`_meta`** says what the table *is*: its columns, time column, partitioning, TTL and dedup keys. Its first line is a
+**`_meta`** says what the table *is*: its columns, time column, partitioning, TTL, dedup keys and compression. Its first line is a
 format number. `encodeMeta` picks the lowest number, from 2 up, that has every type the columns use: JSON with a schema
 needs 3, `TIMESTAMP_NS` 4, `UUID` 5, arrays 6, generated columns 7, `BINARY` 8 and a table with compression 9. So an older cdb can still open a
 table that uses nothing new, and refuses one it would misread.
@@ -62,7 +62,8 @@ no tab. An engine that does not know a line refuses the file.
 `decodeMeta` and `decodeTxn` refuse what they do not know: another format, an unknown key, a partition of zero rows. A
 wrong guess here would misread every row after it.
 
-When a commit changes the definition, the old `_meta` is kept as `_meta.prev` with a line `txn=<n>`. A `_txn` older than
+When a commit drops or renames a column, or changes a JSON schema, the old `_meta` is kept as `_meta.prev` with a line
+`txn=<n>`. A `_txn` older than
 `n` belongs to that old definition. After a crash between the two replacements, the open pairs them this way.
 
 ### 2.3 Names on the disk

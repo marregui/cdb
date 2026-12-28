@@ -152,7 +152,7 @@ statements are parsed at once without a lock. The tree is never changed after it
 |---|---|
 | `Parser` | The grammar: one method per rule, from `statement()` to `primary()`. `parse(sql)` is the entrance, `nameText(name)` the way back for names. |
 | `Lexer` | Cuts the text into tokens. Used by `Parser` only. |
-| `Ast` | The tree: 15 kinds of statement, query bodies, what stands in `FROM`, and 13 kinds of expression. |
+| `Ast` | The tree: 16 kinds of statement, query bodies, what stands in `FROM`, and 13 kinds of expression. |
 | `WireTexts` | What a wire knows about a statement's texts, asked by the parser and the planner. |
 | `SqlJson` | Finds where a piece of JSON starts and ends inside SQL, and tells an array's bracket from a JSON one. Shared with the PostgreSQL port. |
 

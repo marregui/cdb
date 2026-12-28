@@ -147,7 +147,7 @@ came.
 An infinite DOUBLE is a value like any other. Between an infinity and a finite number `percentile_cont` gives that
 infinity. Between the two infinities there is no number, and the answer is NULL.
 
-The approximate ones over a LONG answer as QuestDB's histogram does, with `precision` digits. They keep all values
+The approximate ones over a LONG answer as a histogram with `precision` digits does. They keep all values
 all the same, so they are no cheaper than the exact ones.
 
 ### 2.7 Keys and kept values

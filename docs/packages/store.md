@@ -215,11 +215,11 @@ two folders hold the same table name, and when the folder of a dropped table can
 file and takes the table out of the catalog. From there a crash cannot bring the table back. Readers go on with their
 snapshots, and the last one to close deletes the folder.
 
-**Close.** `Store.close` stops the three threads and the storage walker, then takes each table's lease, applies its
-queue, checkpoints and closes it. The tables share a limit of 10 s. The other four stages have 10 s each as well: the
-applier with the checkpointer, the storage walk, the log force and, last, the folder deletions. So the waits of a close
-add up to 50 s at most, and to 30 s without a storage limit and a log force interval. If a table is still busy, or a
-force still runs, `close` throws and keeps the lock on the root, so no other process opens files still being written. A
+**Close.** `Store.close` stops the store's threads, then takes each table's lease, applies its queue, checkpoints and
+closes it. The tables share a limit of 10 s. The other five stages have 10 s each as well: the applier with the
+checkpointer, the storage walk, the compressor, the log force and, last, the folder deletions. So the waits of a close
+add up to 60 s at most, and to 40 s without a storage limit and a log force interval. If a table is still busy, or a
+compression or a force still runs, `close` throws and keeps the lock on the root, so no other process opens files still being written. A
 second `close` finishes the work.
 
 ### 2.10 Room for symbols

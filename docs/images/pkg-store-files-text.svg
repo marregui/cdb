@@ -8,7 +8,7 @@
 <text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">_meta: WHAT THE TABLE IS</text>
 <rect x="40" y="134" width="1020" height="226" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
 <text x="56" y="162" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">format=2</text>
-<text x="330" y="162" font-size="13" fill="#9AA0A6">the layout's version: the lowest of 2 to 7 that the columns allow</text>
+<text x="330" y="162" font-size="13" fill="#9AA0A6">the layout's version: the lowest of 2 to 9 that has all the table uses</text>
 <text x="56" y="184" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">name=rooms</text>
 <text x="330" y="184" font-size="13" fill="#9AA0A6"></text>
 <text x="56" y="206" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">partitionBy=DAY</text>
@@ -42,5 +42,5 @@
 <text x="640" y="588" font-size="13" fill="#9AA0A6"></text>
 <text x="56" y="612" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">@sym=1:1835</text>
 <text x="640" y="612" font-size="13" fill="#9AA0A6">column 1's dictionary: its first 1,835 bytes count</text>
-<text x="40" y="666" font-size="13" fill="#9AA0A6">The fields of a partition line are set apart by one tab. A detached day kept as column files starts with @detached= instead.</text>
+<text x="40" y="666" font-size="13" fill="#9AA0A6">The fields of a partition line are set apart by one tab. A detached day kept as column files starts with @detached= instead, a compressed one with @packed= before the rest.</text>
 </svg>

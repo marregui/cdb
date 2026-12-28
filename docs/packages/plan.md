@@ -12,7 +12,7 @@ builds the trees. `internal.exec` runs them, and `internal.expr` compiles the ex
 
 | Its duty | What it leaves to others |
 |---|---|
-| names every step the engine can do, 17 for queries and 13 for changes | choosing the steps: `Planner`, `SelectPlanner`, `Ddl` in `internal.planner` |
+| names every step the engine can do, 17 for queries and 14 for changes | choosing the steps: `Planner`, `SelectPlanner`, `Ddl` in `internal.planner` |
 | carries all that a step needs, so that nobody looks at the SQL text again | names, types and the meaning of the text: `Binder` in `internal.planner` |
 | says which columns each scan must read (`ColumnUse`) | reading them, and choosing threads: `Executor` and its cursors |
 | prints a plan (`PlanText`) | the notes after `--` in `EXPLAIN`: `Executor.explain` |
@@ -70,8 +70,8 @@ So a filter made of nothing but text terms disappears from the plan.
 ### 2.3 The nodes of a change
 
 `Plan.Change` is its own sealed family: `CreateTable`, `Insert`, `Update`, `Delete`, `Truncate`, `DropPartitions`,
-`DropTable`, `AddColumns`, `DropColumn`, `RenameColumn`, `SetTtl`, `SetJsonSchema` and `Backup`. A change answers no
-columns. The type alone tells `Cdb` whether a statement may be streamed and which method of the executor runs it.
+`DropTable`, `AddColumns`, `DropColumn`, `RenameColumn`, `SetTtl`, `SetCompression`, `SetJsonSchema` and `Backup`. A
+change answers no columns. The type alone tells `Cdb` whether a statement may be streamed and which method of the executor runs it.
 
 `Insert` holds one source for each row of `VALUES`, or one query. With `REPLACE WHERE` it also holds the time ranges
 it replaces, a `TimeRanges`: sorted, not touching, both ends included. `TimeRanges.holds` finds a time in them by

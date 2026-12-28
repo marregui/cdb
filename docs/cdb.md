@@ -173,12 +173,12 @@ try (Cdb cdb = Cdb.open(Path.of("/Users/you/data/lab"))) {
 | `open(root, new CdbOptions(logForceMillis, storageLimitBytes, filesDir))` | the same with a storage limit (`0` for none) and the files folder (`null` for none), as `--storage-limit` and `--files-dir` |
 | `run(sql)`, `run(sql, maxRows)` | runs one statement; a query keeps at most `maxRows` rows when it is positive |
 | `run(sql, offset, maxRows, cancel)` | skips the first `offset` query rows and checks `CdbCancel` during query execution, including a change's source queries |
-| `run(sql, maxRows, maxLagMillis)` | lets this query's reads lag by up to `maxLagMillis` ms |
+| `run(sql, maxRows, maxLagMillis)`, `run(sql, maxRows, maxLagMillis, cancel)` | lets this query's reads lag by up to `maxLagMillis` ms |
 | `readMaxLagMillis(ms)` | the default lag of every read, as `--read-max-lag-ms` |
 | `stream(sql, offset, maxRows, cancel, batches)` | hands a query's rows to `batches` page by page, as they are found, and keeps none; refuses a statement that changes the store |
 | `describe(sql)` | the columns `sql` would answer, without running it |
 | `explain(sql)` | the plan as text, as `EXPLAIN` answers it |
-| `appender()` | a line-protocol writer: `table(…)`, `symbol(…)`, `doubleColumn(…)`, `at(micros)`, then `flush()` |
+| `appender()` | a line-protocol writer: `table(…)`, `symbol(…)`, then `stringColumn`, `longColumn`, `doubleColumn`, `booleanColumn` or `timestampColumn(name, value)`, `at(micros)`, then `flush()`; `awaitDurable(timeoutMillis)` waits until the flushed rows are on the disk, and answers false when the time runs out |
 | `tables()` | the tables' names, sorted |
 | `health()` | a `CdbHealth`: suspended tables, the logs' backlog, free space and refusals, without measuring the data root ([§8.2](#82-metrics-get-metrics)) |
 | `close()` | checkpoints every table and lets the folder go |
@@ -193,6 +193,9 @@ without making an object. Both add a `UUID` column when the table lacks one.
 Use `doubleArrayColumn(name, values)` for a `double[]` and `longArrayColumn(name, values)` for a `long[]`. Both add the
 column, `DOUBLE[]` or `LONG[]`, when the table lacks it, and copy the values before they return.
 `binaryColumn(name, bytes)` does the same for a `byte[]` and a `BINARY` column.
+
+A change that throws `CommitInDoubtException` is written, but the disk did not confirm it. Look at the table before you repeat it: a
+repeat can double the rows. The exception can also be the cause of another `CdbException`.
 
 A SQL change waiting for a table's writer lease checks for cancellation before taking the lease. An INSERT checks
 while reading its sources and immediately before starting its commit.
@@ -336,7 +339,7 @@ curl -X POST "http://127.0.0.1:9000/write?precision=s" -H "Authorization: Bearer
 
 `[]` and an array of only `null` go into a column of either type, and make a `DOUBLE[]` column when it is missing. An
 infinite element is a number too large for a `DOUBLE`, such as `1e999`. cdb reads the text form alone: a client that
-writes arrays in QuestDB's binary form is refused with a message that names the text form.
+writes arrays in the line protocol's binary form is refused with a message that names the text form.
 
 A table that cdb creates this way gets a time column named `timestamp` and `PARTITION BY DAY`. An explicit
 `precision=n` gives each new table in the request a `TIMESTAMP_NS` designation. With no explicit precision or
@@ -941,8 +944,8 @@ wait. When the message says `suspended=true`, cdb gave up on the table and waiti
 [§8.2](#82-metrics-get-metrics) says what to do.
 
 With `--log-force-ms N`, a crash of the cdb process still loses nothing. A power cut can lose the answered writes
-of about the last `N` ms. One write can insist on the disk anyway: `durable=true` on `/write`, or
-`SET cdb.durable = on`.
+of about the last `N` ms. One write can insist on the disk anyway: `durable=true` on `/write`,
+`SET cdb.durable = on`, or `awaitDurable(timeoutMillis)` on an embedded appender after its `flush()`.
 
 Readers and writers do not wait for each other. Any number of readers run at once, each on a fixed snapshot of the
 table. One writer at a time changes a table.
@@ -1344,6 +1347,7 @@ silence.
 | Distinct rows in memory (`UNION`, `EXCEPT`, `INTERSECT`) | 1,000,000 | `cannot hold more distinct rows in memory [limit=1000000]` |
 | Rows an `IN` subquery returns | 1,000,000 | `cannot run an IN subquery past its rows [limit=1000000]` |
 | Distinct right-side keys retained by a keyed `ASOF JOIN` | 1,000,000 | `ASOF join key limit reached [limit=1000000]` |
+| Rows `SAMPLE BY … FILL` makes: the buckets from the first to the last, times the keys | 10,000,000 | `cannot fill this many buckets [limit=10000000, …]` |
 | Body of one `/write` or `/ingest` | 16 MiB | the request is refused |
 | Shared body budget for `/write`, `/ingest`, `/query` and `/arrow` | 64 MiB | HTTP `503` after 5 s of waiting |
 | PostgreSQL wire messages over 64 KiB, together: twice the length of each, until it is answered | 64 MiB | SQLSTATE `53200` after 5 s of waiting |
@@ -1359,9 +1363,11 @@ silence.
 | Time a PostgreSQL wire client takes nothing of the answer sent to it | 120 s | cdb closes the connection, within 150 s. The buffers between them hide a slow client: one that reads less than about 5 KB a second can be closed too; fetch such an answer in parts |
 | Time a PostgreSQL wire client takes to send a message over 64 KiB | 120 s | cdb closes the connection, within 150 s |
 | Prepared statements on one connection | 1,024 | the statement is refused |
+| Parameters of one statement on the PostgreSQL wire | 65,535 | `refuse parameter over the limit` |
 | Prepared statements and portals on one PostgreSQL wire connection, together: the characters of their texts, and 4 bytes for a parameter's type, 16 for its place, and 128 and its bytes for one sent without a type | 33,554,432 | SQLSTATE `54000`; close some of them |
 | The same of all PostgreSQL wire connections together | a quarter of the Java heap, at least 33,554,432 | SQLSTATE `53200` |
 | A statement's text with its parameters in it | 16,777,216 characters | HTTP `400`; PostgreSQL wire SQLSTATE `42000` |
+| Nesting of expressions, operator chains and subqueries | 256 levels | the statement is refused |
 | Tables in one data root | 1,000 | `CREATE TABLE` is refused |
 | Columns in one table | 1,024 | the statement is refused |
 | Columns in one statement: those of every `SELECT` in it, with their group keys, sort expressions, aggregates and window functions, and those each join adds | 16,384 | the statement is refused |

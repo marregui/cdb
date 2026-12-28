@@ -57,10 +57,14 @@
 <text x="326" y="484" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Retention</text>
 <text x="326" y="508" font-size="13" fill="#E8E8E8">when a partition</text>
 <text x="326" y="530" font-size="13" fill="#E8E8E8">expires</text>
-<rect x="540" y="458" width="390" height="94" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<rect x="540" y="458" width="180" height="94" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
 <text x="556" y="484" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Mappings</text>
-<text x="556" y="508" font-size="13" fill="#E8E8E8">counts the mapped files of the whole store,</text>
-<text x="556" y="530" font-size="13" fill="#E8E8E8">releases unused versions at the limit</text>
+<text x="556" y="508" font-size="13" fill="#E8E8E8">counts mapped files,</text>
+<text x="556" y="530" font-size="13" fill="#E8E8E8">releases unused ones</text>
+<rect x="770" y="458" width="160" height="94" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
+<text x="786" y="484" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">PackedColumn</text>
+<text x="786" y="508" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">ColumnPacker</text>
+<text x="786" y="530" font-size="13" fill="#E8E8E8">compressed columns</text>
 <rect x="310" y="598" width="620" height="138" rx="8" fill="#1E1E1E" stroke="#AEB6C1" stroke-width="1.2"/>
 <text x="326" y="624" font-size="13" fill="#E7C55A" font-family="Menlo, Consolas, monospace">ParquetFormats</text>
 <text x="490" y="624" font-size="13" fill="#E8E8E8">finds the Parquet module, which implements the next two</text>

@@ -4,7 +4,7 @@
 
 **In one paragraph.** This package says what a table is, without touching any row. A `TableDef` has the table's name,
 its columns in order, which of them holds the time, how the table is cut into partitions, which columns make a row
-unique, and how long rows are kept. A `ColumnDef` describes one column. The planner makes a definition from `CREATE
+unique, how long rows are kept, and whether old partitions are compressed. A `ColumnDef` describes one column. The planner makes a definition from `CREATE
 TABLE`, and `internal.store` keeps it with the table and writes it to the disk. Everything that needs to know a
 table's shape reads it. The package calls almost nothing: `CdbType` and `Timestamps` above it, and `JsonSchema` and
 `JsonPath` of `internal.json`.
@@ -36,8 +36,9 @@ table's shape reads it. The package calls almost nothing: `CdbType` and `Timesta
 | `partitionBy` | how long a partition is: an hour, a day, a week, a month, a year, or no partitions |
 | `dedupKeys` | the names of the columns that together make a row unique; empty when rows may repeat |
 | `ttlMicrosOrMonths` | how long rows are kept: 0 for ever, above 0 in microseconds, below 0 in months |
+| `compressed` | whether the store compresses closed partitions by itself: `COMPRESSION ON` |
 
-The last one uses the sign because a month has no fixed length. `TTL 3 MONTHS` is `-3`, and the store counts calendar
+`ttlMicrosOrMonths` uses the sign because a month has no fixed length. `TTL 3 MONTHS` is `-3`, and the store counts calendar
 months with it. `TTL 7 DAYS` is a number of microseconds.
 
 `withColumn`, `withoutColumn` and the others do not change a definition. They answer a new one. Lists are copied when
@@ -71,7 +72,7 @@ the source of a generated column. Each change must keep all three right.
 | `withoutColumn` | the timestamp's place moves down by one when an earlier column goes |
 | `withColumnRenamed` | the dedup keys and the sources of generated columns take the new name |
 | `withColumnSchema` | the column keeps its place, with the new schema |
-| `withTtlMicrosOrMonths` | nothing refers to it |
+| `withTtlMicrosOrMonths`, `withCompressed` | nothing refers to them |
 
 For example, take a table `ev` with a JSON column `doc`, a column `name` generated from it, and the dedup keys `ts`
 and `sym`. Rename `doc` to `body`, and the generated column reads `json_extract(body, '$.name')`. Rename `sym` to
@@ -93,7 +94,7 @@ table or a column is made. Users find them in [cdb, limits](../cdb.md#9-limits).
 
 ### 2.5 On the disk
 
-![Each component of a TableDef has a line in the _meta file of the table's folder](../images/pkg-store-schema-meta.svg)
+![The components of a TableDef and their lines in the _meta file of the table's folder](../images/pkg-store-schema-meta.svg)
 
 `TableFiles` in `internal.store.files` writes a definition as lines of text, `key=value`, to a file `_meta` in the
 table's folder. This is a real one, after the column `qty` was renamed to `amount` and `note` was dropped:
@@ -114,7 +115,8 @@ col=doc:JSON
 ```
 
 `format` is the lowest number that has all that the columns need. A table without newer column types therefore keeps
-an older number, and a cdb that knows no newer one can read it.
+an older number, and a cdb that knows no newer one can read it. A table with `COMPRESSION ON` has one line more,
+`compressed=true` after `dedup`, and format 9.
 
 A column change writes the new `_meta` first and the table's new state, `_txn`, second. When it drops or renames a
 column, or changes a JSON schema, the old text is kept in `_meta.prev` until `_txn` holds. If the process dies in

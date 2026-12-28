@@ -6,15 +6,15 @@
 column by column and compressed. It has two jobs. It writes one partition of a cdb table to a Parquet file and reads it
 back, and it reads Parquet files that other programs wrote. It is a module of its own, `parquet`, and the engine does
 not depend on it: the engine has the interface `ParquetFormat` in `internal.store.partition` and looks for an
-implementation when the process starts to need one. The store, the backup and the planner of the engine call it through
-that interface.
+implementation when the process starts to need one. The store, the backup, the catalog and the planner of the engine call
+it through that interface.
 
 ## 1. What it does
 
 | Its duty | What it leaves to others |
 |---|---|
 | writes a partition to a file and proves that the file has the same values | when a partition is converted, and publishing the file: `internal.store` |
-| opens such a file, checks it, and reads it row by row | unpacking it to cdb's own column files for a query: `ParquetInflate` in `internal.store` |
+| opens such a file, checks it, and reads it row by row | unpacking it to cdb's own column files for a query: `ParquetInflate` in `internal.store.partition` |
 | says how many bytes a file takes once decoded | the budget of the disk: `internal.store` |
 | lists the columns of any Parquet file, and reads its rows as pages | which files a query may read: `internal.catalog` |
 | skips row groups that cannot match a filter | what the filter is: `FileTerms`, behind `GroupFilter` |

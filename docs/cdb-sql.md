@@ -368,7 +368,7 @@ Two columns with the same name get a suffix in the answer: `ts` and `ts_2`. cdb 
 > million steps. The fast way has two phases. *Build*: read one table whole and file its rows in a hash table by the
 > join key. *Probe*: stream the other table and look each row's key up in one step. The work grows with the sum of
 > the two sizes, not their product. cdb uses a hash join when `ON` is one `=` with one table on each side: two columns
-> of one type, or expressions such as `round(r.wind, 0) = c.band` that cannot fail on any row. Texts count as one type,
+> of one type other than `JSON`, or expressions such as `round(r.wind, 0) = c.band` that cannot fail on any row. Texts count as one type,
 > `SYMBOL` or `VARCHAR`. A `LONG` with a `DOUBLE` does not: write `k * 1.0 = d`. cdb compares pair by pair otherwise,
 > for a second condition after `AND` too. `EXPLAIN` says which: `by hash` or `every pair tested`, and which side it
 > builds: `build side right: read whole first, the left streams`. That side is held in memory, with its keys when they
@@ -737,22 +737,14 @@ id                                    status
 |---|---|
 | Text beside a `UUID` | a text compared with a `UUID`, or written to a `UUID` column, is read as a `UUID`; in `coalesce`, `CASE` and the default of `lag` and `lead`, cast it: `'…'::UUID`. `NULL` needs no cast |
 | Text that is no `UUID` | an `INSERT`, an `UPDATE` or a comparison fails and names the text. A cast of a constant, `'abc'::UUID`, fails too; a cast of a column's text gives `NULL` ([section 14.4](#144-types-and-casts)) |
-| `NULL` | cdb reserves `80000000-0000-0000-8000-000000000000` for it, as QuestDB does. That value reads back as `NULL`. The nil UUID (all `0`) and the max UUID (all `f`) are ordinary values |
+| A `UUID` into a `VARCHAR` column | needs a cast: `id::VARCHAR` |
+| `NULL` | cdb reserves `80000000-0000-0000-8000-000000000000` for it. That value reads back as `NULL`. The nil UUID (all `0`) and the max UUID (all `f`) are ordinary values |
 | Order | the order of the text, for `<`, `BETWEEN`, `ORDER BY`, `min` and `max`; `NULL` comes first |
 | Works as | a key of `GROUP BY`, `DISTINCT`, a join, `ASOF JOIN`, `LATEST ON`, `PARTITION BY` in a window, a set operator and `DEDUP UPSERT KEYS`; an argument of `count`, `min`, `max`, `first`, `last`, `lag`, `lead`, `first_value` and `last_value` |
 | Refused | arithmetic, `LIKE`, `sum`, `avg`, a cast to or from a type other than text, and a `UUID` as the designated timestamp |
 | `rnd_uuid4()` | a random `UUID` of version 4, a new one each row. It is practice data, not a secret: the generator can be predicted |
 
 `SAMPLE BY` fills a `UUID` with `PREV` or `NULL`. `LINEAR` or a constant leaves it `NULL`.
-
-QuestDB differs in four ways. The last two are as read from its source.
-
-| | QuestDB | cdb |
-|---|---|---|
-| A `UUID` written into a `VARCHAR` column | converts it | wants `id::VARCHAR` |
-| `to_uuid(lo, hi)` | has it | does not |
-| Text beside a `UUID` in `CASE` and `coalesce` | reads it as a `UUID` | wants `'…'::UUID` |
-| A comparison with text that is no `UUID` | answers "not equal" | fails the statement and names the text |
 
 #### Array columns
 
@@ -866,8 +858,7 @@ parameter of a PostgreSQL client needs no cast in `VALUES` and in `SET`
 | `SAMPLE BY` | fills an array with `PREV` or `NULL`. `LINEAR` or a constant leaves it `NULL` |
 | Refused | `<`, `<=`, `>`, `>=`, `BETWEEN`, `IN`, `ORDER BY`, `GROUP BY`, `DISTINCT`, `min`, `max`, a key of `SAMPLE BY`, `PARTITION BY` in `LATEST ON` and in a window, a key of `DEDUP UPSERT KEYS`, the designated timestamp, `%` and `-a`. An array is no join key. The message names the type |
 
-QuestDB has `DOUBLE[]` and most of these functions.
-[ADR 0026](adr/0026-cdb-arrays.md) lists where cdb differs, and why.
+Why arrays work this way: [ADR 0026](adr/0026-cdb-arrays.md).
 
 #### Binary columns
 
@@ -944,6 +935,8 @@ Without `DEDUP`, both rows stay.
 
 cdb accepts `WAL` and `BYPASS WAL` after `TTL` and `COMPRESSION` and before `DEDUP`. Both use cdb's normal commit path.
 A `SYMBOL` column accepts `CAPACITY n`, `CACHE` or `NOCACHE`, and `INDEX [CAPACITY n]` in that order.
+The symbol capacity goes from 2 to 1,073,741,824, and to 33,554,432 without `NOCACHE`. The index capacity goes from 2
+to 8,388,608. cdb rounds both up to a power of two.
 
 ### 11.2 Partitions and TTL
 
@@ -1348,9 +1341,7 @@ FileScan read_parquet[weather/2026-06-01.parquet] terms [$0 >= 1780315200000000]
 A row that the `WHERE` skips is not always converted, so an error in it can go unreported. A file that is changed,
 replaced or removed while a statement reads it ends the statement with an error that names the file.
 
-**Compared with QuestDB.** `read_parquet` has QuestDB's name and also reads from one folder that the server's
-configuration names. `read_csv` is cdb's own: QuestDB imports a CSV file with `COPY`, which cdb does not have. To
-import one here, write
+**Import a file.** cdb has no `COPY`. To import a CSV file, write
 `INSERT INTO cities SELECT city, country, population FROM read_csv('cities.csv', 'population LONG')`.
 
 Why files are read this way: [ADR 0024](adr/0024-cdb-external-files.md).
@@ -1655,7 +1646,7 @@ For JSON paths, lambda operators, optional steps and how the functions handle mi
 | `json_object_agg(name, x)` | the group as one JSON object, a member per row in time order; a `NULL` name fails |
 | `percentile_cont(x, p)` | the value below which the share `p` (0 to 1) of the values lies, interpolated |
 | `percentile_disc(x, p)` | the same, answered with a value that occurs |
-| `approx_percentile(x, p)`, `approx_percentile(x, p, precision)` | a percentile; exact over a `DOUBLE` column |
+| `approx_percentile(x, p)`, `approx_percentile(x, p, precision)` | a percentile; exact over a `DOUBLE` column. Over a `LONG` it is right to `precision` significant digits, 0 to 5, 1 when left out, and a negative value fails |
 | `approx_median(x)` | the middle value |
 | `stddev(x)`, `stddev_samp(x)` | sample standard deviation |
 | `stddev_pop(x)` | population standard deviation |
@@ -1711,6 +1702,7 @@ cdb refuses these with a clear error. Each has a way round.
 | Rows an `IN (SELECT …)` subquery answers | 1,000,000 |
 | Groups of one `GROUP BY`, `DISTINCT` or set operation | 1,000,000 |
 | Keys an `ASOF JOIN` holds from its right side | 1,000,000 |
+| Buckets a `SAMPLE BY … FILL` lays out, times its keys | 10,000,000 |
 | Entries `json_schema_errors` answers for one document | 100, or as many as reach 16,384 characters |
 
 Over HTTP and the PostgreSQL wire, the server adds two limits of its own: 1,000,000 rows for one result and 60 s
