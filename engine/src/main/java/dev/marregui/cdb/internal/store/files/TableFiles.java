@@ -28,11 +28,14 @@ import dev.marregui.cdb.internal.store.schema.TableDef;
  * names, comma-separated) and one {@code col=<name>:<TYPE>} per column; from format 2 a SYMBOL column adds
  * {@code :capacity=<n>}, then {@code :nocache} when its dictionary is not cached and
  * {@code :index=<block capacity>} when it is indexed. A generated column, only in format 7, ends with
- * {@code :generated=<text|json>,<source column>,<Base64 of its path>}. Format 1 is still read, its SYMBOL columns
+ * {@code :generated=<text|json>,<source column>,<Base64 of its path>}. A table whose partitions the store compresses
+ * by itself has a line {@code compressed=true}, only in format 9. Format 1 is still read, its SYMBOL columns
  * taking cdb's defaults. {@code _txn}: the transaction number, then one
  * {@code <folder>\t<rows>\t<columns>} line per partition. The checkpoint writes attached partitions in time order,
  * then detached partitions in time order. The third field counts the leading columns with files and defaults to
- * -1 when absent. A detached entry has an {@code @detached=} prefix, which older readers refuse. A detached
+ * -1 when absent. A detached entry has an {@code @detached=} prefix, which older readers refuse. A
+ * partition whose column files are compressed has an {@code @packed=} prefix, before the detached one if both, so
+ * that a release that cannot read those files refuses the table rather than miss them. A detached
  * partition kept as Parquet has an {@code @parquet=} prefix and two more fields, its smallest and largest designated
  * timestamps, as its folder holds only {@link #PARQUET_FILE}.
  * A commit that drops or renames a column writes {@code _meta.prev} before it replaces {@code _meta}. It contains
@@ -55,6 +58,9 @@ public final class TableFiles {
     private static final String SYM = "@sym=";
     private static final String DETACHED = "@detached=";
     private static final String PARQUET = "@parquet=";
+    private static final String PACKED = "@packed=";
+    /** What the compressed file of a column is named after the column, in the place of {@code .d}. */
+    public static final String PACKED_SUFFIX = ".z";
     /** The one file of a detached partition kept as Parquet. */
     public static final String PARQUET_FILE = "data.parquet";
     /** The lowest format written: one every release opens. */
@@ -65,6 +71,8 @@ public final class TableFiles {
     private static final int ARRAY_FORMAT = 6;
     private static final int GENERATED_FORMAT = 7;
     private static final int BINARY_FORMAT = 8;
+    private static final int COMPRESSED_FORMAT = 9;
+    private static final int NEWEST_FORMAT = COMPRESSED_FORMAT;
     // the last option of a generated column, then how its lookup gives the value
     private static final String GENERATED = "generated=";
     private static final String AS_TEXT = "text";
@@ -79,10 +87,17 @@ public final class TableFiles {
     /**
      * One partition named by {@code _txn}: its version folder, row count and the leading columns of the definition
      * with files in it, -1 when the line was written without them. A Parquet entry is detached and carries the range
-     * of its designated timestamps, which its folder's file holds but the store does not read at open.
+     * of its designated timestamps, which its folder's file holds but the store does not read at open. A packed one
+     * has compressed column files, and is not a Parquet one.
      */
     public record Entry(String folder, long rows, int columns, boolean detached, boolean parquet, long minTimestamp,
-            long maxTimestamp) {
+            long maxTimestamp, boolean packed) {
+
+        /** An entry in Parquet or plain column files. */
+        public Entry(final String folder, final long rows, final int columns, final boolean detached,
+                final boolean parquet, final long minTimestamp, final long maxTimestamp) {
+            this(folder, rows, columns, detached, parquet, minTimestamp, maxTimestamp, false);
+        }
 
         public Entry(final String folder, final long rows, final int columns) {
             this(folder, rows, columns, false);
@@ -134,6 +149,9 @@ public final class TableFiles {
         sb.append("timestamp=").append(def.timestampIndex()).append('\n');
         sb.append("ttl=").append(def.ttlMicrosOrMonths()).append('\n');
         sb.append("dedup=").append(String.join(",", def.dedupKeys())).append('\n');
+        if (def.compressed()) {
+            sb.append("compressed=true\n");
+        }
         for (final ColumnDef column : def.columns()) {
             sb.append("col=").append(column.name()).append(':').append(column.type().name());
             if (column.type() == CdbType.SYMBOL) {
@@ -166,6 +184,7 @@ public final class TableFiles {
         int timestamp = -1;
         long ttlMicrosOrMonths = 0L;
         List<String> dedup = List.of();
+        boolean compressed = false;
         final List<ColumnDef> columns = new ArrayList<>();
         int format = 0;
         try {
@@ -182,9 +201,9 @@ public final class TableFiles {
                 switch (key) {
                     case "format" -> {
                         format = Integer.parseInt(value);
-                        if (format < PREVIOUS_FORMAT || format > BINARY_FORMAT) {
+                        if (format < PREVIOUS_FORMAT || format > NEWEST_FORMAT) {
                             throw new CdbException("refuse table of unknown format [file=" + source + ", format="
-                                    + value + ", supported=" + PREVIOUS_FORMAT + ".." + BINARY_FORMAT + ']', -1);
+                                    + value + ", supported=" + PREVIOUS_FORMAT + ".." + NEWEST_FORMAT + ']', -1);
                         }
                     }
                     case "name" -> name = value;
@@ -192,6 +211,12 @@ public final class TableFiles {
                     case "timestamp" -> timestamp = Integer.parseInt(value);
                     case "ttl" -> ttlMicrosOrMonths = Long.parseLong(value);
                     case "dedup" -> dedup = value.isEmpty() ? List.of() : List.of(value.split(","));
+                    case "compressed" -> {
+                        if (format < COMPRESSED_FORMAT || !value.equals("true")) {
+                            throw corrupt(source, line);
+                        }
+                        compressed = true;
+                    }
                     case "col" -> columns.add(column(value, format, source, line, name));
                     default -> throw corrupt(source, line);
                 }
@@ -203,7 +228,8 @@ public final class TableFiles {
             throw new CdbException("cannot read table definition [file=" + source
                     + ", missing=format|name|partitionBy]", -1);
         }
-        final TableDef def = new TableDef(name, columns, timestamp, partitionBy, dedup, ttlMicrosOrMonths);
+        final TableDef def = new TableDef(name, columns, timestamp, partitionBy, dedup, ttlMicrosOrMonths,
+                compressed);
         for (final ColumnDef column : columns) {
             if (column.generated() != null) {
                 checkSource(def, column, source);
@@ -220,9 +246,9 @@ public final class TableFiles {
         }
     }
 
-    /** The format {@code _meta} is written in for {@code def}: the lowest that has all its columns. */
+    /** The format {@code _meta} is written in for {@code def}: the lowest that has all it declares. */
     public static int format(final TableDef def) {
-        int format = FORMAT;
+        int format = def.compressed() ? COMPRESSED_FORMAT : FORMAT;
         for (final ColumnDef column : def.columns()) {
             format = Math.max(format, column.generated() != null ? GENERATED_FORMAT
                     : column.schema() != null ? JSON_SCHEMA_FORMAT : leastFormat(column.type()));
@@ -239,6 +265,9 @@ public final class TableFiles {
                         .append(entry.columns()).append('\t').append(entry.minTimestamp()).append('\t')
                         .append(entry.maxTimestamp()).append('\n');
                 continue;
+            }
+            if (entry.packed()) {
+                sb.append(PACKED);
             }
             if (entry.detached()) {
                 sb.append(DETACHED);
@@ -313,11 +342,13 @@ public final class TableFiles {
                     partitions.add(parquetEntry(lines[i], source));
                     continue;
                 }
-                final boolean detached = lines[i].startsWith(DETACHED);
-                if (!detached && lines[i].startsWith("@")) {
+                final boolean packed = lines[i].startsWith(PACKED);
+                final int name = packed ? PACKED.length() : 0;
+                final boolean detached = lines[i].startsWith(DETACHED, name);
+                final int start = detached ? name + DETACHED.length() : name;
+                if (lines[i].startsWith("@", start)) {
                     throw corrupt(source, lines[i]);
                 }
-                final int start = detached ? DETACHED.length() : 0;
                 final int tab = lines[i].indexOf('\t');
                 if (tab <= start) {
                     throw corrupt(source, lines[i]);
@@ -329,7 +360,8 @@ public final class TableFiles {
                 if (rows <= 0L || second >= 0 && columnCount < 0) {
                     throw corrupt(source, lines[i]);
                 }
-                partitions.add(new Entry(lines[i].substring(start, tab), rows, columnCount, detached));
+                partitions.add(new Entry(lines[i].substring(start, tab), rows, columnCount, detached, false,
+                        Long.MIN_VALUE, Long.MIN_VALUE, packed));
             }
             if (columns < 0) {
                 if (!symbols.isEmpty()) {

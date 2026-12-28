@@ -123,7 +123,7 @@ between, the next open finds the older `_txn` and puts the old definition back.
 ### 2.6 The small types
 
 `PartitionBy` cuts time in UTC. `PartitionAction` lists what `ALTER TABLE … PARTITION` can do: drop, detach, attach,
-drop a detached one, and detach as Parquet. `Compare` is one of the six comparisons, from `EQ` to `GE`. A plan's scan
+drop a detached one, detach as Parquet, compress and decompress. `Compare` is one of the six comparisons, from `EQ` to `GE`. A plan's scan
 terms and the readers of the column files both need it, and `holds(order)` turns the result of a Java comparison
 (negative, zero, positive) into yes or no.
 
@@ -149,7 +149,7 @@ one is the store's question: it publishes a new `TableDef` together with the fil
 | `ColumnDef` | The definition of a column: name, type, SYMBOL settings, JSON schema, generated or not. |
 | `Generated` | What a generated column is computed from: the JSON column, the path, as text or as JSON. |
 | `PartitionBy` | The length of a partition: `NONE`, `HOUR`, `DAY`, `WEEK`, `MONTH`, `YEAR`. |
-| `PartitionAction` | What a statement may do to a partition: `DROP`, `DETACH`, `ATTACH`, `DROP_DETACHED`, `DETACH_PARQUET`. |
+| `PartitionAction` | What a statement may do to a partition: `DROP`, `DETACH`, `ATTACH`, `DROP_DETACHED`, `DETACH_PARQUET`, `COMPRESS`, `DECOMPRESS`. |
 | `Compare` | The six comparisons, for scan terms and column readers. |
 
 ## 4. Where to change what

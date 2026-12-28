@@ -224,6 +224,46 @@ final class TextColumn extends VariableColumn {
         ensure(at + n - 1);
         dictionary = symbols;
         MemorySegment.copy(src, INT_LE, offset, keys, at, n);
+        return settle(at, n, lastRank);
+    }
+
+    /** {@link Vector#readSymbols(int, ColumnSource, long, int, SymbolDictionary, int)}. */
+    boolean readSymbols(
+            final int at,
+            final ColumnSource src,
+            final long from,
+            final int n,
+            final SymbolDictionary symbols,
+            final int size
+    ) {
+        if (n <= 0) {
+            return true;
+        }
+        final int lastRank = SymbolDictionary.lastRank(size);
+        if (keys == null || dictionary != null && dictionary != symbols) {
+            final int[] read = new int[n];
+            src.keys(from, n, read, 0);
+            for (int k = 0; k < n; k++) {
+                if (SymbolDictionary.rank(read[k]) > lastRank) {
+                    return false;
+                }
+                if (read[k] < 0) {
+                    setNull(at + k);
+                } else {
+                    setSymbol(at + k, symbols, read[k]);
+                }
+            }
+            return true;
+        }
+        ensure(at + n - 1);
+        dictionary = symbols;
+        src.keys(from, n, keys, at);
+        return settle(at, n, lastRank);
+    }
+
+    // values [at, at + n), whose keys were just written: held as keys, a negative one as NULL; false when one of them
+    // ranks above lastRank
+    private boolean settle(final int at, final int n, final int lastRank) {
         int most = Integer.MIN_VALUE;
         for (int i = at, end = at + n; i < end; i++) {
             final int key = keys[i];

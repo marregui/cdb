@@ -27,10 +27,12 @@ sub-folder. Rows sit in timestamp order, so "the last hour" is a short walk, not
 | `_wal.cut` | What the last open cut off the log as unreadable, when that may have held commits; only for someone to look at. |
 | `<column>.sym` | The dictionary of a `SYMBOL` column: each distinct text once. |
 | `<partition>.<txn>/<column>.d` | The values: 8 bytes for `LONG`, `TIMESTAMP`, `TIMESTAMP_NS`, `DOUBLE`; 16 for `UUID`, the high half first; 1 for `BOOLEAN`; a 4-byte key for `SYMBOL`. |
+| `<partition>.<txn>/<column>.z` | In a compressed partition, in the place of the `.d` file of a number, a time or a `SYMBOL`: blocks of 4,096 rows, each value in 0, 1, 2 or 4 bytes ([store.partition, section 2.9](../packages/store-partition.md#29-compressed-columns)). |
 | `<partition>.<txn>/<column>.i` | For `VARCHAR` and `JSON`: 8-byte end offsets into the `.d` file, which holds the UTF-8 text. For `DOUBLE[]` and `LONG[]`: the same offsets, in bytes, into a `.d` file of 8-byte elements. For `BINARY`: the same offsets into the bytes. |
 | `<partition>.<txn>/data.parquet` | A detached partition kept as Parquet: the folder's only file, GZIP pages with checksums, cdb's column types in the file's key-value metadata. |
 
-A detached partition keeps its version folder, and `_txn` names it in an `@detached=` entry. A detached partition kept
+A detached partition keeps its version folder, and `_txn` names it in an `@detached=` entry. A compressed partition's
+entry begins with `@packed=`, before `@detached=` if it has both. A detached partition kept
 as Parquet is named in an `@parquet=` entry instead, with its row count, its column count and its smallest and largest
 timestamps in the designated column's unit. A Parquet `TIMESTAMP_NS` column is `INT64` with logical type
 `TIMESTAMP(NANOS)`, a `UUID` column is `FIXED_LEN_BYTE_ARRAY(16)` with logical type `UUID`, its bytes in the order of
@@ -136,10 +138,11 @@ format 6 or later.
 A `BINARY` is stored as a text is, with a unit of 1 byte and no UTF-8 check. It is neither `isText()` nor `isArray()`,
 so code that asks only those two passes it by: ask `isVariable()` to move a value, and `Vector.isKeyType` before
 ordering or hashing one. `BinaryColumn` holds the values of a vector and `BinaryFns` the functions. A
-`BINARY` column needs `_meta` format 8. A table is written in the lowest format that has all its columns.
+`BINARY` column needs `_meta` format 8. A table is written in the lowest format that has all it declares; one with
+`COMPRESSION ON` needs format 9.
 
 `JSON` is stored, read and compared as `VARCHAR` (`CdbType.isVarchar()`). The schema lives once per column in `_meta`
-formats 3 to 8, with a marker for pending history validation. cdb still reads definitions in formats 1 and 2. Schema
+formats 3 to 9, with a marker for pending history validation. cdb still reads definitions in formats 1 and 2. Schema
 rules compile when a definition is created or loaded. The row writer checks JSON grammar and, for new values, the
 compiled rules before copying the bytes into the pending row block. WAL replay restores values admitted under the
 definition in force at the time.
@@ -267,6 +270,13 @@ of `_txn`. A failure before that rename deletes the new folders. A reader that a
 folders until it releases them, and a new snapshot leaves detached partitions out. Until then the disk holds both
 forms of every converted partition; how much space to keep free is in [cdb §7.2](../cdb.md#72-remove-data-yourself).
 
+`COMPRESS PARTITION` and `DECOMPRESS PARTITION` take the same path: new folders written by `ColumnPacker`, forced, and
+named by one replacement of `_txn`. For a table with `COMPRESSION ON` the `Compressor` thread does it without a
+statement. It writes the compressed files of a closed partition from a snapshot, into a folder no transaction names, and
+forces them. Then it takes the writer, checks that the partition is still the one it read, links the files into a new
+version folder and checkpoints. So a commit waits for the change of names and not for the compression
+([ADR 0034](../adr/0034-cdb-compressed-partitions.md)).
+
 The applier is one thread per store. It takes each table's queued commits in log order, up to 100,000 rows a
 batch. Its pause between rounds adapts between 100 ms and 5 s. Queued rows wait in native memory (`RowBlock`,
 `BlockArenas`); once the queued commits pass an estimated 64 MiB, a new commit waits up to 10 s for the applier.
@@ -358,6 +368,7 @@ A writer takes locks in one fixed order, so two writers cannot deadlock:
 |---|---|---|
 | `cdb-applier-<root>` | platform | Writes logged commits into the column files, hands a table due for a checkpoint to the checkpointer. |
 | `cdb-checkpointer-<root>` | platform | Checkpoints the tables the applier hands it, one after another. |
+| `cdb-compressor-<root>` | platform | Compresses closed partitions of the tables with `COMPRESSION ON`. |
 | `cdb-query-<n>` | platform | Runs the frames of parallel queries. |
 | `cdb-log-force-<root>` | platform | Forces the log on a timer, when that option is on. |
 | `cdb-storage-<root>` | platform | Measures the data root every 10 s and after a refusal, when a storage limit is set. |

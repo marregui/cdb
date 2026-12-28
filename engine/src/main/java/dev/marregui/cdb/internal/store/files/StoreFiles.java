@@ -397,6 +397,15 @@ public final class StoreFiles {
         }
     }
 
+    /** {@link #force(Path)} of every file in {@code folder}. */
+    public static void forceFiles(final Path folder) throws IOException {
+        try (final DirectoryStream<Path> files = Files.newDirectoryStream(folder)) {
+            for (final Path file : files) {
+                force(file);
+            }
+        }
+    }
+
     /**
      * A channel on the existing {@code file} for {@link #force(FileChannel, Path)}, kept open by an owner that forces
      * the file often, so no force opens it; the owner closes it. An interrupt during a force through it closes it.

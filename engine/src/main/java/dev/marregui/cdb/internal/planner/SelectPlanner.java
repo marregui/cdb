@@ -151,7 +151,7 @@ final class SelectPlanner {
                  Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _, Plan.Join _, Plan.AsOfJoin _,
                  Plan.JsonEach _, Plan.Window _,
                  Plan.CreateTable _, Plan.Update _,
-                 Plan.Insert _, Plan.AddColumns _, Plan.SetTtl _, Plan.SetJsonSchema _,
+                 Plan.Insert _, Plan.AddColumns _, Plan.SetTtl _, Plan.SetCompression _, Plan.SetJsonSchema _,
                  Plan.DropTable _, Plan.Truncate _, Plan.DropPartitions _, Plan.Delete _,
                  Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _, Plan.Explain _ -> null;
         };
@@ -559,7 +559,8 @@ final class SelectPlanner {
                  Plan.Distinct _, Plan.Sort _,
                  Plan.Limit _, Plan.SetOp _, Plan.Join _, Plan.AsOfJoin _, Plan.JsonEach _, Plan.Window _,
                  Plan.CreateTable _,
-                 Plan.Update _, Plan.Insert _, Plan.AddColumns _, Plan.SetTtl _, Plan.SetJsonSchema _,
+                 Plan.Update _, Plan.Insert _, Plan.AddColumns _, Plan.SetTtl _, Plan.SetCompression _,
+                 Plan.SetJsonSchema _,
                  Plan.DropTable _, Plan.Truncate _, Plan.DropPartitions _, Plan.Delete _,
                  Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _, Plan.Explain _ -> null;
         };

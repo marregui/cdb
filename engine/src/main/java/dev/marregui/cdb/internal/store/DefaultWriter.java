@@ -6,6 +6,7 @@ import java.lang.invoke.VarHandle;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -25,6 +26,7 @@ import dev.marregui.cdb.internal.store.files.Growth;
 import dev.marregui.cdb.internal.store.files.StoreDiagnostics;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.files.TableFiles;
+import dev.marregui.cdb.internal.store.partition.ColumnPacker;
 import dev.marregui.cdb.internal.store.partition.Dedup;
 import dev.marregui.cdb.internal.store.partition.ParquetFormat;
 import dev.marregui.cdb.internal.store.partition.ParquetFormats;
@@ -195,6 +197,12 @@ final class DefaultWriter implements TableWriter {
     public void setTtl(final long ttlMicrosOrMonths) {
         checkOpen();
         def = def.withTtlMicrosOrMonths(ttlMicrosOrMonths);
+    }
+
+    @Override
+    public void setCompressed(final boolean compressed) {
+        checkOpen();
+        def = def.withCompressed(compressed);
     }
 
     /**
@@ -1013,6 +1021,9 @@ final class DefaultWriter implements TableWriter {
         final List<Version> detached = new ArrayList<>(current.detached());
         final long txn = current.txn() + 1L;
         final List<Version> moved = new ArrayList<>();
+        if (action == PartitionAction.COMPRESS || action == PartitionAction.DECOMPRESS) {
+            return changeFormatHeld(action, starts, current);
+        }
         if (action == PartitionAction.DETACH_PARQUET) {
             // attached ones move; native detached ones are converted where they are
             take(attached, starts, moved, false);
@@ -1068,13 +1079,142 @@ final class DefaultWriter implements TableWriter {
         return moved.size();
     }
 
-    // checkpoints next, a change of partition membership, and publishes it; the detached ranges follow the rename
+    /**
+     * Commits the partitions at {@code starts} compressed, or as plain column files again, each where it was; those
+     * that are so already, or are kept as Parquet, are left out. Returns the number changed.
+     */
+    private long changeFormatHeld(final PartitionAction action, final long[] starts,
+            final TableState.Snapshot current) {
+        final boolean compress = action == PartitionAction.COMPRESS;
+        final long txn = current.txn() + 1L;
+        final List<Version> attached = new ArrayList<>(current.partitions());
+        final List<Version> detached = new ArrayList<>(current.detached());
+        long bytes = 0L;
+        int changing = 0;
+        for (final Version v : current.orderedVersions()) {
+            if (changesFormat(v, compress, starts)) {
+                changing++;
+                bytes += v.plainBytes();
+            }
+        }
+        if (changing == 0) {
+            return 0L;
+        }
+        // plain files take more than those they replace; compressed ones less, so writing them is not refused for want
+        // of the room it makes
+        final long growth = compress ? 0L : bytes;
+        if (growth > 0L) {
+            store.admitGrowth(def.name(), 0L, growth);
+        }
+        final List<Path> written = new ArrayList<>(changing);
+        try {
+            for (final List<Version> versions : List.of(attached, detached)) {
+                for (int i = 0; i < versions.size(); i++) {
+                    final Version v = versions.get(i);
+                    if (changesFormat(v, compress, starts)) {
+                        final Path dir = newFolder(v.lowerBound(), txn, written);
+                        if (compress) {
+                            ColumnPacker.compress(dir, def, v);
+                        } else {
+                            ColumnPacker.decompress(dir, def, v);
+                        }
+                        versions.set(i, open(dir, v, compress));
+                    }
+                }
+            }
+            stage(written);
+            commitMembership(new TableState.Snapshot(txn, def, attached, detached), "partition change");
+        } catch (final IOException e) {
+            final CdbException failure = new CdbException("cannot convert partitions [table=" + def.name()
+                    + ", action=" + action + ", txn=" + txn + ", error=" + e.getMessage() + ']', e);
+            unstage(txn, written, failure);
+            logFailure("partition " + action, txn, failure);
+            throw failure;
+        } catch (final RuntimeException | Error e) {
+            unstage(txn, written, e);
+            logFailure("partition " + action, txn, e);
+            throw e;
+        } finally {
+            store.landed(growth);
+            store.applyQueued(growth);
+        }
+        LOG.log(System.Logger.Level.INFO, "changed partition format [table=" + def.name() + ", action=" + action
+                + ", count=" + changing + ", plainBytes=" + bytes + ", txn=" + txn + ']');
+        return changing;
+    }
+
+    /**
+     * Commits the partition {@code v}, attached and not the newest, as the compressed files in {@code prepared}, made
+     * from it and forced, which the new version shares; false, nothing changed, when the table no longer has {@code v}
+     * there, or is no longer defined with compression. A {@code _txn} that cannot be written leaves the table as it
+     * was, taking commits: no statement asked for this one. The writer has nothing pending.
+     */
+    boolean adoptCompressed(final Version v, final Path prepared) throws IOException {
+        checkOpen();
+        if (state.poisoned() || state.suspended()) {
+            throw state.failedCommit();
+        }
+        if (!def.compressed()) {
+            return false;
+        }
+        state.applyLock.lock();
+        try {
+            applyBeforeCheckpoint();
+            final TableState.Snapshot current = committed();
+            final List<Version> attached = new ArrayList<>(current.partitions());
+            final int at = attached.indexOf(v);
+            if (at < 0 || at == attached.size() - 1) {
+                return false;
+            }
+            final long txn = current.txn() + 1L;
+            final List<Path> written = new ArrayList<>(1);
+            try {
+                final Path dir = newFolder(v.lowerBound(), txn, written);
+                try (final DirectoryStream<Path> files = Files.newDirectoryStream(prepared)) {
+                    for (final Path file : files) {
+                        StoreFiles.link(file, dir.resolve(file.getFileName()));
+                    }
+                }
+                attached.set(at, open(dir, v, true));
+                stage(written);
+                commitMembership(new TableState.Snapshot(txn, def, attached, current.detached()),
+                        "partition compression", true);
+            } catch (final IOException | RuntimeException | Error e) {
+                unstage(txn, written, e);
+                throw e;
+            }
+            LOG.log(System.Logger.Level.INFO, "compressed partition [table=" + def.name() + ", folder="
+                    + attached.get(at).folder + ", rows=" + v.rowCount() + ", plainBytes=" + v.plainBytes()
+                    + ", bytes=" + attached.get(at).mappedBytes() + ", txn=" + txn + ']');
+            return true;
+        } finally {
+            state.applyLock.unlock();
+        }
+    }
+
+    private static boolean changesFormat(final Version v, final boolean compress, final long[] starts) {
+        return !v.isParquet() && v.packed != compress && Arrays.binarySearch(starts, v.lowerBound()) >= 0;
+    }
+
+    // the version in dir that holds old's rows, compressed or not
+    private Version open(final Path dir, final Version old, final boolean packed) {
+        return packed
+                ? Version.openPacked(dir, def, old.rowCount(), state.symbols(), -1, state.mappings)
+                : Version.open(dir, def, old.rowCount(), state.symbols(), state.mappings);
+    }
+
     private void commitMembership(final TableState.Snapshot next, final String operation) {
+        commitMembership(next, operation, false);
+    }
+
+    // checkpoints next, a change of partition membership, and publishes it; the detached ranges follow the rename.
+    // background: no statement asked for it, as directCheckpoint takes it
+    private void commitMembership(final TableState.Snapshot next, final String operation, final boolean background) {
         final long txn = next.txn();
         final long[] nextDetachedStarts = partitionStarts(next.detached());
         final IOException failedForce;
         try {
-            failedForce = directCheckpoint(next, operation, WriteFrames.SERIAL);
+            failedForce = directCheckpoint(next, operation, WriteFrames.SERIAL, background);
         } catch (final IOException e) {
             throw commitFailure("cannot commit partition membership", txn, e);
         } catch (final Error e) {
@@ -1644,7 +1784,7 @@ final class DefaultWriter implements TableWriter {
             state.wrote(written, true);
             state.wrote(appended, false);
             snapshot = new TableState.Snapshot(txn, def, next, current.detached());
-            failedForce = direct ? directCheckpoint(snapshot, "commit", frames) : null;
+            failedForce = direct ? directCheckpoint(snapshot, "commit", frames, false) : null;
         } catch (final IOException | RuntimeException e) {
             final CdbException failure = commitFailure(txn, e);
             if (!direct || !state.checkpointMoved(txn)) {
@@ -1715,7 +1855,6 @@ final class DefaultWriter implements TableWriter {
      * the folder being made before it leaves; those made before are in {@code written}, for the caller to drop.
      */
     private void relink(final long txn, final List<Version> next, final List<Version> written) throws IOException {
-        final List<ColumnDef> before = committedDef.columns();
         final List<ColumnDef> after = def.columns();
         for (int i = 0; i < next.size(); i++) {
             final Version old = next.get(i);
@@ -1727,10 +1866,10 @@ final class DefaultWriter implements TableWriter {
                 StoreFiles.createFolder(dir);
                 for (int n = 0; n < after.size(); n++) {
                     if (sources[n] < old.fileColumns) {
-                        linkColumn(old.dir, before.get(sources[n]), dir, after.get(n));
+                        old.linkColumn(sources[n], dir, after.get(n).name());
                     }
                 }
-                v = Version.open(dir, def, old.rowCount(), state.symbols(), state.mappings);
+                v = open(dir, old, old.packed);
             } catch (final IOException | RuntimeException | Error e) {
                 deleteFailed(dir, e);
                 throw e;
@@ -1772,26 +1911,20 @@ final class DefaultWriter implements TableWriter {
                 StoreFiles.createFolder(dir);
                 for (int c = 0; c < old.fileColumns; c++) {
                     if (!write[c]) {
-                        linkColumn(old.dir, columns.get(c), dir, columns.get(c));
+                        old.linkColumn(c, dir, columns.get(c).name());
                     }
                 }
                 PartitionRewrite.writeColumns(dir, def, state.symbols(), replacement.rows(), writes);
-                v = Version.open(dir, def, old.rowCount(), state.symbols(), state.mappings);
+                if (old.packed) {
+                    ColumnPacker.compressInPlace(def, open(dir, old, true), writes);
+                }
+                v = open(dir, old, old.packed);
             } catch (final IOException | RuntimeException | Error e) {
                 deleteFailed(dir, e);
                 throw e;
             }
             written.add(v);
             next.set(at, v);
-        }
-    }
-
-    // the files of column from in folder source, named for column to in folder target
-    private static void linkColumn(final Path source, final ColumnDef from, final Path target, final ColumnDef to)
-            throws IOException {
-        StoreFiles.link(source.resolve(from.name() + ".d"), target.resolve(to.name() + ".d"));
-        if (from.type().isVariable()) {
-            StoreFiles.link(source.resolve(from.name() + ".i"), target.resolve(to.name() + ".i"));
         }
     }
 
@@ -2018,7 +2151,7 @@ final class DefaultWriter implements TableWriter {
             // a dropped partition is not written anew: the rows in its range start a new one
             if (hit[i] && !dropped(partitions.get(i).lowerBound())
                     && (!store.appendInPlace || !appendable(partitions.get(i), earliest[i], ts, keyCount))) {
-                bytes += partitions.get(i).mappedBytes() + missingBytes(partitions.get(i));
+                bytes += partitions.get(i).plainBytes() + missingBytes(partitions.get(i));
             }
         }
         return bytes;
@@ -2166,12 +2299,14 @@ final class DefaultWriter implements TableWriter {
      * The checkpoint of a direct commit: a failed disk operation refuses the table's further commits, as one after a
      * logged commit does (a later checkpoint would force again the files of the commits still in the log), and is
      * thrown for the commit's cleanup. Once the rename has succeeded, publish the snapshot even if checkpoint
-     * completion fails. Returns the folder force failure after the rename, or null once the rename is durable.
+     * completion fails. Returns the folder force failure after the rename, or null once the rename is durable. One in
+     * the {@code background}, which no statement asked for, refuses no commit when only {@code _txn} was not written.
      */
     private IOException directCheckpoint(
             final TableState.Snapshot snapshot,
             final String operation,
-            final WriteFrames frames
+            final WriteFrames frames,
+            final boolean background
     ) throws IOException {
         final IOException failedForce;
         try {
@@ -2181,7 +2316,9 @@ final class DefaultWriter implements TableWriter {
                 state.poison(failedForce.toString(), failedForce);
             }
         } catch (final IOException e) {
-            state.poison(e.toString(), e);
+            if (!background || !state.checkpointForced()) {
+                state.poison(e.toString(), e);
+            }
             throw e;
         } catch (final RuntimeException | Error e) {
             if (state.checkpointMoved(snapshot.txn())) {

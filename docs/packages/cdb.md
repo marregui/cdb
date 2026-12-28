@@ -132,7 +132,7 @@ the size of the query pool and of the query memory, and opens the `Cdb`. The ord
 the store could use them. The ports open after the store.
 
 `main` then waits. When the process is told to stop, the thread `cdb-serve-shutdown` wakes `main`, which closes the
-PostgreSQL port, the HTTP port and the store, in this order. The thread waits up to 65 seconds for that, because the
+PostgreSQL port, the HTTP port and the store, in this order. The thread waits up to 75 seconds for that, because the
 process ends when the thread does. `CdbServe.StopLog` keeps the log open for the same time, so that what the ports and
 the store say while they close is not lost.
 

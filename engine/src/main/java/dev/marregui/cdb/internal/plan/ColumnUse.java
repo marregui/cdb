@@ -138,7 +138,7 @@ public final class ColumnUse {
             case Plan.Window(final Plan child, final List<Bound.WindowCall> _, final List<Field> _) ->
                     visit(child, all(child.fields().size()));
             case Plan.Source _, Plan.CreateTable _, Plan.Update _, Plan.Insert _, Plan.AddColumns _,
-                 Plan.SetTtl _, Plan.SetJsonSchema _, Plan.DropTable _, Plan.Truncate _,
+                 Plan.SetTtl _, Plan.SetCompression _, Plan.SetJsonSchema _, Plan.DropTable _, Plan.Truncate _,
                  Plan.DropPartitions _, Plan.Delete _,
                  Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _, Plan.Explain _ -> {
                 // no scan below, or a change whose runner reads what it needs itself

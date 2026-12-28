@@ -619,14 +619,15 @@ public final class Parser {
             partitionBy = upper(expect(Lexer.Kind.WORD, "partition unit").text());
         }
         final String ttl = acceptWord("ttl") ? ttl() : null;
+        final boolean compression = acceptWord("compression") && onOrOff();
         if (acceptWord("bypass")) {
             expectWord("wal");
         } else {
             acceptWord("wal");
         }
         final List<String> dedupKeys = acceptWord("dedup") ? dedupKeys() : List.of();
-        return new Ast.CreateTable(name, ifNotExists, List.copyOf(columns), timestamp, partitionBy, ttl, dedupKeys,
-                pos);
+        return new Ast.CreateTable(name, ifNotExists, List.copyOf(columns), timestamp, partitionBy, ttl, compression,
+                dedupKeys, pos);
     }
 
     /** A column's name, type and options, then an optional {@code GENERATED ALWAYS AS (expression) STORED}. */
@@ -702,6 +703,16 @@ public final class Parser {
         final Lexer.Token count = expect(Lexer.Kind.NUMBER, "ttl count");
         final Lexer.Token unit = expect(Lexer.Kind.WORD, "ttl unit");
         return sql.substring(count.start(), unit.end());
+    }
+
+    private boolean onOrOff() {
+        if (acceptWord("on")) {
+            return true;
+        }
+        if (!acceptWord("off")) {
+            throw unexpected("ON or OFF");
+        }
+        return false;
     }
 
     private List<String> dedupKeys() {
@@ -788,7 +799,12 @@ public final class Parser {
         expectWord("table");
         final String table = name();
         if (acceptWord("set")) {
-            expectWord("ttl");
+            if (acceptWord("compression")) {
+                return new Ast.SetCompression(table, onOrOff(), pos);
+            }
+            if (!acceptWord("ttl")) {
+                throw unexpected("TTL or COMPRESSION");
+            }
             return new Ast.AlterTable(table, List.of(), ttl(), pos);
         }
         if (acceptWord("alter")) {
@@ -813,6 +829,14 @@ public final class Parser {
             final String from = name();
             expectWord("to");
             return new Ast.RenameColumn(table, from, name(), pos);
+        }
+        if (acceptWord("compress")) {
+            expectWord("partition");
+            return partitionNames(table, pos, PartitionAction.COMPRESS);
+        }
+        if (acceptWord("decompress")) {
+            expectWord("partition");
+            return partitionNames(table, pos, PartitionAction.DECOMPRESS);
         }
         if (acceptWord("detach")) {
             expectWord("partition");

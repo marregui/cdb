@@ -145,9 +145,29 @@ final class Ddl {
         }
         final long ttlMicrosOrMonths = create.ttl() == null ? 0
                 : ttlMicrosOrMonths(create.ttl(), create.name(), partitionBy, pos);
-        return new Plan.CreateTable(
-                new TableDef(create.name(), columns, timestamp, partitionBy, keys, ttlMicrosOrMonths),
-                create.ifNotExists());
+        if (create.compression()) {
+            checkCompression(create.name(), partitionBy, pos);
+        }
+        return new Plan.CreateTable(new TableDef(create.name(), columns, timestamp, partitionBy, keys,
+                ttlMicrosOrMonths, create.compression()), create.ifNotExists());
+    }
+
+    /** {@code ALTER TABLE SET COMPRESSION}: only a partitioned table has partitions the store can compress. */
+    static Plan.SetCompression setCompression(final Ast.SetCompression set, final Function<String, TableDef> tables) {
+        final TableDef def = tables.apply(set.table());
+        if (def == null) {
+            throw new CdbException("cannot find table [table=" + set.table() + ']', set.pos());
+        }
+        if (set.on()) {
+            checkCompression(def.name(), def.partitionBy(), set.pos());
+        }
+        return new Plan.SetCompression(def.name(), set.on());
+    }
+
+    private static void checkCompression(final String table, final PartitionBy partitionBy, final int pos) {
+        if (partitionBy == PartitionBy.NONE) {
+            throw new CdbException("cannot set compression on a non-partitioned table [table=" + table + ']', pos);
+        }
     }
 
     /**
@@ -396,6 +416,8 @@ final class Ddl {
                 case DETACH, DETACH_PARQUET -> "detach partitions";
                 case ATTACH -> "attach partitions";
                 case DROP_DETACHED -> "drop detached partitions";
+                case COMPRESS -> "compress partitions";
+                case DECOMPRESS -> "decompress partitions";
             };
             final String reason = ts < 0 ? "without designated timestamp" : "not partitioned";
             throw new CdbException("cannot " + operation + " of a table " + reason + " [table=" + def.name() + ']',

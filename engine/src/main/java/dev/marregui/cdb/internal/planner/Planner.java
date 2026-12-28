@@ -84,7 +84,8 @@ public final class Planner {
     ) {
         final boolean parameters = Parser.DESCRIBE_PARAMETER_END.isBound();
         return switch (statement) {
-            case Ast.CreateTable _, Ast.Update _, Ast.Insert _, Ast.AlterTable _, Ast.SetJsonSchema _,
+            case Ast.CreateTable _, Ast.Update _, Ast.Insert _, Ast.AlterTable _, Ast.SetCompression _,
+                 Ast.SetJsonSchema _,
                  Ast.DropTable _, Ast.Truncate _, Ast.DropPartition _, Ast.Delete _, Ast.DropColumn _,
                  Ast.RenameColumn _, Ast.Backup _ -> List.of();
             case Ast.Explain _ when parameters -> EXPLAIN_FIELDS;
@@ -134,6 +135,7 @@ public final class Planner {
             case Ast.Show show -> planner.show(show);
             case Ast.Insert insert -> planner.insert(insert);
             case Ast.AlterTable alter -> Ddl.alterTable(alter, tables);
+            case Ast.SetCompression set -> Ddl.setCompression(set, tables);
             case Ast.SetJsonSchema set -> Ddl.setJsonSchema(set, tables);
             case Ast.DropTable drop -> Ddl.dropTable(drop, tables, false);
             case Ast.Truncate truncate -> Ddl.truncate(truncate, tables);

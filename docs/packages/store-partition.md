@@ -36,7 +36,9 @@ How days and columns divide a table is drawn in [cdb, section 5](../cdb.md#53-pa
 A column of fixed width has one file, `<column>.d`: value after value, 8 bytes each, 16 for a UUID, 1 for a boolean. A
 symbol column holds 4-byte keys. A column of texts, JSON, arrays or bytes has two. `<column>.d` holds the bytes of all
 values one after another, and `<column>.i` holds for each row the 8-byte offset where its value ends. A NULL is stored
-as the bitwise complement of that offset, which is negative, so the next value still knows where it starts.
+as the bitwise complement of that offset, which is negative, so the next value still knows where it starts. A compressed
+partition can have `<column>.z` in the place of the `.d` file of a number, a time or a symbol
+([2.9](#29-compressed-columns)).
 
 `Version.open` maps nothing. It checks that every file is long enough for the row count and reads the first and the last
 timestamp. A folder may lack its *last* columns: they were added to the table later, and their rows are NULL. A missing
@@ -176,7 +178,37 @@ one, Parquet is refused with a message that names `cdb-parquet`.
   `ExternalSchema` and an `ExternalRows`. `CsvRows` in the catalog is an `ExternalRows` as well, so the operator that
   reads a file does not care which kind it is.
 
-### 2.9 Threads and locks
+### 2.9 Compressed columns
+
+`ColumnPacker` writes a column of numbers, times or symbol keys as one file `<column>.z`, and `PackedColumn` reads it. The
+file has a header, a list with one entry per block of 4,096 rows, and the blocks. An entry says where its block starts,
+which *form* it has, its smallest value and its largest code.
+
+| Form | A row takes | Its value |
+|---|---|---|
+| `SAME` | nothing | the smallest one |
+| `BYTE`, `SHORT`, `INT` | 1, 2 or 4 bytes, a code | a number or time: smallest + unit · code. A `DOUBLE`: (smallest + code) / 10^places. A symbol: smallest key + code |
+| `FLOAT` | 4 bytes | the `DOUBLE` that is this float exactly |
+| `PLAIN` | 8 bytes, 4 for a key | itself |
+
+With NULLs in the block, code 0 is NULL. The packer takes the narrowest form that gives back *every bit* of every value,
+tried on each one, and keeps the plain file if the column would shrink by less than an eighth.
+
+- **A read** decodes a run of rows straight into the arrays of a `Vector`, which gets them through the interface
+  `ColumnSource`. Any row can be read alone, since all codes of a block are equally wide.
+- **A filter** first looks at the block's entry, which serves as its zone map. If that does not settle the block, the
+  constant is turned into a code by a binary search, and codes are compared. No value is computed.
+- **Damage.** The header and the entries have a CRC, checked when the column is mapped. Each symbol key is checked
+  against the dictionary, as in a plain file. A flipped bit in a number's code gives another number, as it does there.
+
+`Version.packed` says whether a folder may hold such files. The store sets it from `_txn`. A `Version` never finds it out
+from the files, so a missing `.d` file in a plain partition is still a missing file.
+
+> **Learn: codes instead of values.** Say how far each house is from the start of the street, not its place on the globe.
+> The numbers get short, and you can still tell which house comes first. That is why cdb can compare codes: the order of
+> the codes is the order of the values.
+
+### 2.10 Threads and locks
 
 | State | Guarded by |
 |---|---|
@@ -191,7 +223,7 @@ one, Parquet is refused with a message that names `cdb-parquet`.
 `roomLock` is taken before a version's lock, and never while a thread holds a pin or a version's lock. Otherwise two
 readers that make room could wait for each other.
 
-### 2.10 What must stay true
+### 2.11 What must stay true
 
 - A committed byte of a column file never changes. Mapped readers and carried zone maps depend on it.
 - A read writes the time before it takes its pin away. A release that sees no pin then also sees the time.
@@ -202,6 +234,7 @@ readers that make room could wait for each other.
 - Zone maps are carried only for an append in place, and only for full blocks.
 - A key of a dictionary keeps its text for ever, and a key is on the disk before a `_txn` names rows that use it.
 - `Mappings.reserve` is called without a pin.
+- A packed file is never appended to. A partition with one is written anew, plain, by the first row that reaches it.
 - Reads go by the row count. A file may be longer.
 
 ## 3. The classes
@@ -211,6 +244,8 @@ readers that make room could wait for each other.
 | `PartitionReader` | The interface of one partition for a query: rows, pre-filters, the seek by timestamp. Has slow default forms, so a test needs few methods. |
 | `Version` | The only one in the engine: one folder, mapped when read. Also what a rewrite copies from and what a snapshot lists. |
 | `ZoneMap` | Smallest and largest value per 4,096 rows of a number, time or UUID column, and what follows from them for a condition. |
+| `PackedColumn` | The file of one compressed column: reads runs and single rows, and filters on codes. |
+| `ColumnPacker` | Writes the files of a compressed partition from a `Version`, and plain ones from a compressed one. |
 | `TextCache` | Up to 1,024 short texts of one text column, for code that reads `String`s; a query's result does not use it. |
 | `Mappings` | Counts the mapped files of the whole store and unmaps unused versions at the limit. |
 | `SymbolTable` | The dictionary of one symbol column: text to key, key to text, and its file. |
@@ -242,6 +277,7 @@ readers that make room could wait for each other.
 | change the dictionary's file | `SymbolTable.open`, `sync` | `SymbolTableTest`, `SymbolTornWriteTest`, `SymbolSyncFailureTest` |
 | change when a partition expires | `Retention.expired` | `RetentionTest` |
 | change what is checked at open | `Version.open` | `MissingFileReadTest`, `CorruptArrayTest` |
+| add a form of block | `ColumnPacker.block`, `PackedColumn`, with a new version number in the header | `PackedColumnTest`, `PackedVersionKernelsTest` |
 | change partitions kept as Parquet | `ParquetFormat`, `ParquetInflate` | `ParquetPartitionStoreTest`, `ParquetPartitionPowerCutTest` |
 
 ## Where next
@@ -250,4 +286,5 @@ readers that make room could wait for each other.
 - [store.wal](store-wal.md): where the rows wait before they are merged.
 - [What a query touches](../cdb.md#54-what-a-query-touches): the same ideas from the user's side.
 - [ADR 0015](../adr/0015-cdb-detached-parquet.md): why detached partitions can be Parquet.
+- [ADR 0034](../adr/0034-cdb-compressed-partitions.md): why partitions are compressed this way.
 - [ADR 0016](../adr/0016-cdb-shares-unchanged-column-files.md): why a column change writes no row.

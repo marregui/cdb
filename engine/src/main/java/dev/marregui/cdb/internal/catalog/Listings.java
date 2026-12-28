@@ -550,6 +550,9 @@ final class Listings {
                     sb.append('S');
                 }
             }
+            if (def.compressed()) {
+                sb.append(" COMPRESSION ON");
+            }
             if (!isWal(def)) {
                 sb.append(" BYPASS WAL");
             }

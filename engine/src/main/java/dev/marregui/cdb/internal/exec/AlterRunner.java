@@ -64,4 +64,13 @@ final class AlterRunner {
         }
         return 0;
     }
+
+    /** Sets whether the store compresses the table's partitions by itself, and commits. Returns 0, the rows changed. */
+    static long setCompression(final Plan.SetCompression set, final Store store) {
+        try (final TableWriter writer = store.writer(set.table(), UpdateRunner.WAIT_MILLIS)) {
+            writer.setCompressed(set.on());
+            UpdateRunner.commitCheckpoint(writer);
+        }
+        return 0;
+    }
 }

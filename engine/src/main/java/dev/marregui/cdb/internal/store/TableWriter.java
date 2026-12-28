@@ -33,6 +33,14 @@ public interface TableWriter extends AutoCloseable {
     void setTtl(long ttlMicrosOrMonths);
 
     /**
+     * Sets whether the store compresses the table's partitions by itself, as {@link TableDef#compressed} says; the
+     * commit stores it, and changes no partition.
+     */
+    default void setCompressed(final boolean compressed) {
+        throw new UnsupportedOperationException("compression is unsupported");
+    }
+
+    /**
      * Drops the column {@code name} as the table names it (any case), not the designated timestamp nor one a generated
      * column reads: from the next commit, one direct transaction, the table has no such column; a reader holding an
      * older snapshot reads it on.

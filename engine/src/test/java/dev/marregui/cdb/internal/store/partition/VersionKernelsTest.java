@@ -70,7 +70,7 @@ class VersionKernelsTest {
 
     @TempDir
     private Path dir;
-    private Random random;
+    Random random;
 
     /// A fresh generator per test, from the replay seed or a new one, printed.
     @BeforeEach
@@ -567,13 +567,19 @@ class VersionKernelsTest {
         return Arrays.copyOf(sel, count);
     }
 
-    private Fixture fixture(final int rows, final int junk, final boolean highCardinality) throws IOException {
+    Fixture fixture(final int rows, final int junk, final boolean highCardinality) throws IOException {
         final Path folder = dir.resolve("v" + rows + '_' + junk + '_' + highCardinality);
         final Data data = new Data(rows);
         final List<SymbolTable> symbols = new ArrayList<>();
         writeVersion(folder, rows, junk, highCardinality, symbols, data);
-        final Version version = Version.open(folder, DEF, rows, symbols);
+        final Version version = open(folder, DEF, rows, symbols);
         return new Fixture(version, new Defaults(version), data, symbols, random);
+    }
+
+    /// The version of the files just written into `folder`: a subclass reads the same values from other files.
+    Version open(final Path folder, final TableDef def, final int rows, final List<SymbolTable> symbols)
+            throws IOException {
+        return Version.open(folder, def, rows, symbols);
     }
 
     private void writeVersion(final Path folder, final int rows, final int junk, final boolean highCardinality,
@@ -623,7 +629,7 @@ class VersionKernelsTest {
         write(folder.resolve("v.d"), vd.toByteArray(), junk);
     }
 
-    private long longValue(final int row) {
+    long longValue(final int row) {
         return switch (random.nextInt(500)) {
             case 0 -> Long.MAX_VALUE;
             case 1 -> Long.MIN_VALUE + 1L;
@@ -631,7 +637,7 @@ class VersionKernelsTest {
         };
     }
 
-    private double doubleValue(final int row) {
+    double doubleValue(final int row) {
         return switch (random.nextInt(200)) {
             case 0 -> -0.0;
             case 1 -> 0.0;
@@ -682,7 +688,7 @@ class VersionKernelsTest {
     }
 
     /// The values written, by column.
-    private static final class Data {
+    static final class Data {
 
         final long[] ts;
         final long[] l;
@@ -702,7 +708,7 @@ class VersionKernelsTest {
     }
 
     /// A version, the default-only adapter over it and the data both must read back.
-    private record Fixture(Version version, Defaults defaults, Data data, List<SymbolTable> symbols, Random random)
+    record Fixture(Version version, Defaults defaults, Data data, List<SymbolTable> symbols, Random random)
             implements AutoCloseable {
 
         long[] expectedLongs(final int column, final long from, final int n) {
@@ -800,7 +806,7 @@ class VersionKernelsTest {
     }
 
     /// Reads through the version's four column reads only, so every other method runs the interface's default body.
-    private record Defaults(PartitionReader reader) implements PartitionReader {
+    record Defaults(PartitionReader reader) implements PartitionReader {
 
         @Override
         public long lowerBound() {

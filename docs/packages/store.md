@@ -1,6 +1,6 @@
 # The package `internal.store`
 
-![The Store hands out readers, writers and appenders; four classes with a thread each work on the tables behind them](../images/pkg-store-map.svg)
+![The Store hands out readers, writers and appenders; five classes with a thread each work on the tables behind them](../images/pkg-store-map.svg)
 
 **In one paragraph.** This package turns rows into committed tables and committed tables into snapshots. It owns one
 data root: the folders of its tables, the lock on them, and the threads that move commits from the log into the column
@@ -172,7 +172,22 @@ the lock. Unmapping always comes before deleting.
 Reading keeps files mapped, and that costs too. Every 10 s the applier calls `Store.sweepIdle`, which unmaps the files
 of versions no read used for 60 s. The next read maps them again.
 
-### 2.7 A read
+### 2.7 Compression by itself
+
+`Compressor` looks at the tables every 10 s. In one defined with compression it notes each partition that is attached,
+not the newest and still plain, with the time it first saw that `Version`. Every commit that touches a partition makes a
+new `Version`, so 60 s with the same one mean that the partition is quiet.
+
+1. It holds the snapshot, and with it the files.
+2. `ColumnPacker.compress` writes the small files into the folder `<partition>.0`. No commit has transaction 0, and an
+   open deletes a folder no `_txn` names. The files are forced.
+3. `DefaultWriter.adoptCompressed` runs with the lease and the `applyLock`. If the published list no longer has the
+   `Version` that was read, nothing happens. Else it links the files into a new version folder and checkpoints.
+4. The folder `<partition>.0` is deleted, whatever happened.
+
+Steps 1 and 2 take no lock, however large the partition is.
+
+### 2.8 A read
 
 `Store.reader` returns the published snapshot at once when nothing is queued, or when the queued commits are younger
 than the lag the reader allows. The dials are in [cdb, section 6.1](../cdb.md#61-two-dials-how-safe-how-fresh).
@@ -185,7 +200,7 @@ writer. `backupReader` does the same and also lists the detached partitions.
 A statement is planned before it reads. When a column was dropped or renamed in between, `Store.reader` throws
 `DefinitionChanged` rather than read the wrong column.
 
-### 2.8 Open, drop, close
+### 2.9 Open, drop, close
 
 **Open.** `Store.open` takes an exclusive lock on the file `_lock`, so two processes cannot write one root. It reads the
 checkpoint of every table before it changes any file. Then, for each table, it deletes folders no checkpoint names, cuts
@@ -207,7 +222,7 @@ add up to 50 s at most, and to 30 s without a storage limit and a log force inte
 force still runs, `close` throws and keeps the lock on the root, so no other process opens files still being written. A
 second `close` finishes the work.
 
-### 2.9 Room for symbols
+### 2.10 Room for symbols
 
 A `SymbolTable` keeps every text of its column in the heap, and the next open must load it whole. So a store that takes
 too many texts would stop opening. `SymbolBudget` counts what all the dictionaries hold, by an estimate per text, and is
@@ -223,7 +238,7 @@ Transactions that began below the limit can pass it. A replay and an open add te
 rows were answered. A dictionary gives its bytes back in `close`: when its table or column is dropped, or when a column
 change that made it fails.
 
-### 2.10 Room on the disk
+### 2.11 Room on the disk
 
 `StorageBudget.admit` answers before a commit writes anything. Free space must hold what is being applied, what is
 queued, this commit with the partitions it rewrites, and a reserve of 64 MiB. With a storage limit, the size of the root
@@ -231,7 +246,7 @@ counts too. A thread measures it every 10 s and after a refusal by that limit. B
 the bytes it has admitted. The applier is never refused. Neither is a commit that only drops, nor the rewrite of a
 `DELETE`, as both free space. For the user's side see [cdb, section 7.6](../cdb.md#76-disk-space).
 
-### 2.11 Threads and locks
+### 2.12 Threads and locks
 
 A thread that needs several locks takes them in this order. It never waits for one further up while it holds one further
 down.
@@ -251,6 +266,7 @@ log in `LogForcer` is taken last, and no force runs under it.
 |---|---|---|
 | `cdb-applier-<root>` | always | at close, before the tables |
 | `cdb-checkpointer-<root>` | always | with the applier; what is still in its line is left to the close |
+| `cdb-compressor-<root>` | always | at close, before the tables; it stops at the next block it packs |
 | `cdb-log-force-<root>` | with a timed force | at close, after one last round over the logs |
 | `cdb-storage-<root>` | with a storage limit | at close |
 
@@ -259,7 +275,7 @@ log in `LogForcer` is taken last, and no force runs under it.
 > will also get the spoon. Programs have the same trouble with locks, and the same cure. All code takes them in one
 > fixed order.
 
-### 2.12 What must stay true
+### 2.13 What must stay true
 
 - `_txn` names only what is already forced. That is why the forces in `Checkpoint` come in that order.
 - No committed byte is changed. Appends go past the end, and all else goes to a new folder.
@@ -286,12 +302,13 @@ log in `LogForcer` is taken last, and no force runs under it.
 | `Applier` | The thread that moves logged commits into the column files. Also counts the queued bytes and slows writers. |
 | `ApplySchedule` | The interval of one table's applies, 100 ms to 5 s. Arithmetic only, no thread and no clock. |
 | `Checkpointer` | The thread and the line of tables that wait for a checkpoint. `Applier` decides when one is due, `Checkpoint` how. |
+| `Compressor` | The thread that compresses closed partitions of the tables defined with compression. |
 | `Checkpoint` | The steps of one checkpoint, on whichever thread calls it. Decides how, not when. |
 | `LogForcer` | The thread of the timed force: one deadline per log. A durable waiter moves the deadline of its log to now. |
 | `ForceTicket` | What a commit leaves behind: `await` returns when the commit is durable. |
 | `StorageBudget` | Admits or refuses a write by free space and by the storage limit, and measures the root. |
 | `StorageUsage` | The answer to `SHOW STORAGE`: bytes in total and per table. |
-| `PartitionInfo` | One line of the partition listing, its format `NATIVE` or `PARQUET`. |
+| `PartitionInfo` | One line of the partition listing, its format `NATIVE`, `COMPRESSED` or `PARQUET`. |
 
 ## 4. Where to change what
 
@@ -304,6 +321,7 @@ log in `LogForcer` is taken last, and no force runs under it.
 | change how rows reach a partition | `DefaultWriter.writePartitions`, `appendable` | `StoreAppendTest`, `StoreApplyEquivalenceTest`, `BoundedRewriteTest` |
 | change a snapshot's life | `TableState.publish`, `letGo`, `recordCheckpoint` | `StoreConcurrencyTest`, `StoreLincheckTest`, `StoreDropPowerCutTest` |
 | change the timed force | `LogForcer`, the nested `Ticket` of `DefaultWriter` | `StoreTimedForceTest`, `TimedWriterTest`, `StoreTimedPowerCutTest` |
+| change when a partition is compressed | `Compressor.serve`, `DefaultWriter.adoptCompressed` | `CompressedPartitionTest`, `CompressedPartitionPowerCutTest` |
 | change a column operation | `DefaultWriter.writeColumnChange`, `relink` | `StoreColumnChangeTest`, `ColumnShareTest`, `ColumnChangePowerCutTest` |
 | change drop or close | `Store.dropTable`, `Store.close` | `StoreDropTest`, `StoreCloseTest`, `StoreCloseBoundTest` |
 | change what is refused for lack of room | `DefaultWriter.admit`, `StorageBudget.admit` | `StorageBudgetTest` |
@@ -316,3 +334,4 @@ log in `LogForcer` is taken last, and no force runs under it.
 - [How a write becomes durable](../cdb.md#6-how-a-write-becomes-durable): what a user is promised.
 - [ADR 0003](../adr/0003-cdb-applies-commits-from-its-log.md): why commits are applied after the answer.
 - [ADR 0030](../adr/0030-cdb-checkpointer.md): why checkpoints have a thread of their own.
+- [ADR 0034](../adr/0034-cdb-compressed-partitions.md): what is compressed, when, and why it is off at first.

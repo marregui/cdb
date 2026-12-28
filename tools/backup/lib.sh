@@ -44,8 +44,8 @@ stop_server() {
         fi
         # This is the only background job. Job control also checks ownership when sending the signal.
         kill -TERM %+ 2>/dev/null || :
-        # Allow 70 seconds for cdb's 65-second shutdown hook.
-        for ((attempt=0; attempt<700; attempt++)); do
+        # Allow 80 seconds for cdb's 75-second shutdown hook.
+        for ((attempt=0; attempt<800; attempt++)); do
             kill -0 %+ 2>/dev/null || break
             sleep .1
         done

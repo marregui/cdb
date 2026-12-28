@@ -66,7 +66,7 @@ shell, as user `65532`. Mount a folder at `/data` and map the ports to loopback:
 
 ```sh
 mkdir -p cdb-data
-docker run -d --name cdb --stop-timeout 70 --user "$(id -u):$(id -g)" -p 127.0.0.1:9000:9000 \
+docker run -d --name cdb --stop-timeout 80 --user "$(id -u):$(id -g)" -p 127.0.0.1:9000:9000 \
   -p 127.0.0.1:8812:8812 -v "$PWD/cdb-data:/data" ghcr.io/marregui/cdb:latest
 ```
 
@@ -95,8 +95,8 @@ cdb serving [root=/Users/you/data/lab, address=127.0.0.1, port=9000, pgPort=8812
 ```
 
 Stop it with Ctrl+C or a `TERM` signal. cdb ends its connections, writes the tables' checkpoints and exits. That
-is quick on an idle server and can take up to 65 s on a busy one, so give a service manager or a container at
-least 70 s before it kills the process. A kill loses no answered write; the next start replays the log, and takes
+is quick on an idle server and can take up to 75 s on a busy one, so give a service manager or a container at
+least 80 s before it kills the process. A kill loses no answered write; the next start replays the log, and takes
 longer for it.
 
 The examples on this page use ports `9000` and `8812`. When another process already holds one of them, such as
@@ -775,6 +775,7 @@ must:
 | Statement | Writes |
 |---|---|
 | `UPDATE` | the assigned columns, and the generated columns that read one of them, of each partition that holds a matching row; other partitions keep their folders |
+| `COMPRESS`, `DECOMPRESS PARTITION LIST` | the columns that change their form, of each partition named ([§5.5](#55-compressed-partitions)) |
 | `ADD COLUMN` of a generated column | that column, in every partition |
 | `DELETE` | each partition that holds a matching row, whole; other partitions keep their folders |
 | `INSERT … REPLACE WHERE` | the partitions the new rows go to, and those the range cuts, whole; a partition wholly in the range is dropped, one outside it keeps its folder |
@@ -820,7 +821,47 @@ that a query touches as little as you expect.
 > ask for ranges of time. So cdb keeps no tree. It sorts rows by time and cuts them into folders by day. It finds
 > the start of a range by halving the day's timestamps until it lands. Dropping a day is deleting a folder.
 
-### 5.5 Data roots from earlier releases
+### 5.5 Compressed partitions
+
+Measurements repeat themselves. A temperature has one or two decimals, a clock ticks at the same pace, and a day has a
+handful of rooms. A plain column file spends 8 bytes on each number all the same. A compressed one keeps, for each 4,096
+rows, the smallest value and how far each row is above it, which mostly fits in one or two bytes.
+
+```sql
+ALTER TABLE rooms SET COMPRESSION ON
+```
+
+From then on cdb compresses each partition by itself, once a newer one follows it and nothing has reached it for a
+minute. The newest partition stays plain, so a save costs what it did. Queries need no change, and every value comes back
+exactly as you wrote it.
+
+What it does to 6.2 million readings of a wind farm, three days in hourly partitions, on an Apple M2 Max:
+
+| | Plain | Compressed |
+|---|--:|--:|
+| on disk | 324 MB | 75 MB |
+| output and wind over all of it, a point every 5 minutes | 3.5 ms | 3.8 ms |
+| the temperature of 24 gearboxes over a day, a point a minute | 16 ms | 16 ms |
+| what the new firmware gained, over every reading | 96 ms | 94 ms |
+| the dashboard's 14 questions, all at once | 188 ms | 186 ms |
+
+| Question | Answer |
+|---|---|
+| Which columns | `LONG`, `TIMESTAMP`, `TIMESTAMP_NS`, `DOUBLE` and `SYMBOL`. Texts, JSON, UUIDs, arrays, bytes and booleans stay as they are |
+| Which numbers gain | those of a few digits and those that lie close together: 21.5, counters, times. Numbers that use every digit, such as `rnd_double()`, gain nothing, and cdb keeps their plain file |
+| Which partitions are compressed | `SELECT name, format, diskSize FROM table_partitions('rooms')`. `format` is `compressed`, or `native` for a plain one; `diskSize` is in bytes |
+| One partition, now | `ALTER TABLE rooms COMPRESS PARTITION LIST '2026-11-18'`. Other writes to the table wait until it ends, about a tenth of a second for a million rows. When cdb compresses by itself, they do not wait |
+| A row that arrives late | is saved as ever. Its partition is written anew, plain, and compressed again a minute later |
+| `UPDATE` | the partition stays compressed. After a `DELETE` it is plain until cdb compresses it again |
+| Disk space | cdb writes the small files before it deletes the large ones, so it needs room for both for a moment |
+| Backup | It holds the rows, in plain files, and the setting. A restored table compresses itself again |
+| Going back | First `ALTER TABLE rooms SET COMPRESSION OFF`, so that no more are compressed. Then `ALTER TABLE rooms DECOMPRESS PARTITION LIST '2026-11-18'` writes plain files again. An older cdb needs both, for every table: [the steps](upgrading.md#4-go-back-to-an-older-release) |
+
+Compression is off until you ask for it, because an older cdb cannot open a data root that uses it
+([Upgrading cdb §3](upgrading.md#3-table-formats)). Why it is done this way:
+[compressed partitions](adr/0034-cdb-compressed-partitions.md).
+
+### 5.6 Data roots from earlier releases
 
 cdb opens every data root written by an earlier release, from 1.0.0 on, with no migration. An older release may refuse
 a root, or a backup, that a newer one wrote. [Upgrading cdb](upgrading.md) says what cdb checks on start, which feature
@@ -967,7 +1008,7 @@ the table is available again. If two folders hold the same table name, cdb refus
 
 A plain `DETACH` keeps the partition's column files. `DETACH … TO PARQUET` keeps it as one local, GZIP-compressed
 Parquet file. It also converts partitions previously detached in column files. `ATTACH` and
-`DROP DETACHED PARTITION` take either format. Other Parquet readers can open the archive file
+`DROP DETACHED PARTITION` take any format. Other Parquet readers can open the archive file
 ([§5.3](#53-partitions)).
 
 A conversion writes the new form of every partition it names before its one checkpoint, and a query already
@@ -1092,13 +1133,13 @@ changes nothing, and reads go on.
   `refuse write, the disk is nearly full [table=rooms, freeBytes=74162176, neededBytes=76708864]`.
 - **A storage limit**, when you set one: `--storage-limit 50G`, or `new CdbOptions(0, limitBytes)` in a program.
   An `INSERT`, a line-protocol or JSON write, an `UPDATE`, an `ADD COLUMN` of a
-  [generated column](json.md#3-keep-a-value-of-a-document-in-its-own-column) and an `ATTACH PARTITION` of a Parquet
-  partition are refused when the data root, the commits waiting in the log and what the statement writes would pass it:
+  [generated column](json.md#3-keep-a-value-of-a-document-in-its-own-column), an `ATTACH PARTITION` of a Parquet
+  partition and a `DECOMPRESS PARTITION` are refused when the data root, the commits waiting in the log and what the statement writes would pass it:
   `refuse write, the storage limit is reached [table=rooms, usedBytes=…, queuedBytes=…, bytes=…, limitBytes=…]`.
 
-`SELECT`, `DELETE`, `TRUNCATE`, `DROP TABLE`, `DROP PARTITION`, `SET TTL`, `DETACH`, an `ATTACH` of a partition
-detached in column files, `DROP COLUMN`, `RENAME COLUMN`, `ADD COLUMN` of any other column and `CREATE TABLE` are never
-refused, so you can always make room. A `DELETE` or a `DETACH … TO PARQUET`
+`SELECT`, `DELETE`, `TRUNCATE`, `DROP TABLE`, `DROP PARTITION`, `SET TTL`, `COMPRESS PARTITION`, `SET COMPRESSION`,
+`DETACH`, an `ATTACH` of a partition detached in column files, `DROP COLUMN`, `RENAME COLUMN`, `ADD COLUMN` of any other column and `CREATE TABLE` are never
+refused, so you can always make room. A `DELETE`, a `COMPRESS PARTITION` or a `DETACH … TO PARQUET`
 writes the partitions it changes anew before it removes the old ones ([§7.2](#72-remove-data-yourself)), so it needs
 free space for them while it runs.
 
