@@ -778,7 +778,7 @@ final class Binder {
         final Bound operand = checked instanceof Bound.Call(final String _, final List<Bound> args, final CdbType _)
                 ? args.getFirst()
                 : subject;
-        final Bound rows = new Bound.Constant(new Bound.Subquery(query.plan(), in.pos()), valueType);
+        final Bound rows = new Bound.Constant(new Bound.Subquery(planner.shared(query.plan()), in.pos()), valueType);
         return negate(new Bound.Call("in_query", List.of(operand, rows), CdbType.BOOLEAN), in.not());
     }
 

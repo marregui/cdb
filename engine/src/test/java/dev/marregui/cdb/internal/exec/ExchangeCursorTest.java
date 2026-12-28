@@ -78,7 +78,7 @@ class ExchangeCursorTest {
             case Plan.Source _, Plan.FileScan _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _,
                  Plan.Distinct _, Plan.Sort _,
                  Plan.Limit _, Plan.SetOp _, Plan.Join _, Plan.AsOfJoin _, Plan.JsonEach _, Plan.Window _,
-                 Plan.Explain _, Plan.Change _ ->
+                 Plan.Shared _, Plan.Explain _, Plan.Change _ ->
                     throw new IllegalArgumentException("not a segment [plan=" + plan + ']');
         };
     }

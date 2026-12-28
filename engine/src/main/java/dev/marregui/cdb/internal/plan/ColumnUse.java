@@ -135,6 +135,8 @@ public final class ColumnUse {
                 mark(array, need);
                 visit(child, need);
             }
+            // each use visits the child, whose masks then hold what any of them reads
+            case Plan.Shared(final String _, final Plan child) -> visit(child, used);
             case Plan.Window(final Plan child, final List<Bound.WindowCall> _, final List<Field> _) ->
                     visit(child, all(child.fields().size()));
             case Plan.Source _, Plan.CreateTable _, Plan.Update _, Plan.Insert _, Plan.AddColumns _,

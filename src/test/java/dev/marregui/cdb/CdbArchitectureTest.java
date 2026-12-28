@@ -20,7 +20,8 @@ class CdbArchitectureTest {
 
     // the operators that may borrow: each reads a lent page whole, or copies what it keeps, before its next call
     private static final List<String> BORROWERS = Stream.of("DistinctCursor", "EachRows", "FilterCursor",
-            "GroupByCursor", "JsonEachCursor", "LatestOnCursor", "ProjectCursor", "SampleByCursor", "SortCursor")
+            "GroupByCursor", "JoinCursor", "JsonEachCursor", "LatestOnCursor", "ProjectCursor", "SampleByCursor",
+            "SharedRows", "SortCursor")
             .map(name -> "dev.marregui.cdb.internal.exec." + name)
             .toList();
     private static final DescribedPredicate<JavaClass> BORROWER = DescribedPredicate.describe(

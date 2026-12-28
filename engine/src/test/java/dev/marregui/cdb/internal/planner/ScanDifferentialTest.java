@@ -88,6 +88,7 @@ class ScanDifferentialTest {
             case Plan.Sort(final Plan child, final List<Plan.SortKey> keys, final long _) ->
                     new Plan.Sort(plain(child), keys, -1);
             case Plan.Limit(final Plan child, final long lo, final long hi) -> new Plan.Limit(plain(child), lo, hi);
+            case Plan.Shared(final String name, final Plan child) -> new Plan.Shared(name, plain(child));
             case Plan.Window(final Plan child, final List<Bound.WindowCall> calls, final List<?> _) ->
                     new Plan.Window(plain(child), calls, plan.fields());
             case Plan.Source _, Plan.FileScan _, Plan.Aggregate _, Plan.SampleBy _, Plan.Distinct _, Plan.SetOp _,
@@ -109,6 +110,7 @@ class ScanDifferentialTest {
             case Plan.LatestOn(final Plan child, final int _, final int[] _, final boolean _) -> termCount(child);
             case Plan.Sort(final Plan child, final List<Plan.SortKey> _, final long _) -> termCount(child);
             case Plan.Limit(final Plan child, final long _, final long _) -> termCount(child);
+            case Plan.Shared(final String _, final Plan child) -> termCount(child);
             case Plan.Window(final Plan child, final List<Bound.WindowCall> _, final List<?> _) -> termCount(child);
             case Plan.Source _, Plan.FileScan _, Plan.Aggregate _, Plan.SampleBy _, Plan.Distinct _, Plan.SetOp _,
                  Plan.Join _,

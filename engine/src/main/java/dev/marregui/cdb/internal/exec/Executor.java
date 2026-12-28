@@ -15,7 +15,6 @@ import dev.marregui.cdb.internal.catalog.FileCursor;
 import dev.marregui.cdb.internal.exec.pool.QueryContext;
 import dev.marregui.cdb.internal.exec.pool.QueryPool;
 import dev.marregui.cdb.internal.expr.Functions;
-import dev.marregui.cdb.internal.expr.InSet;
 import dev.marregui.cdb.internal.expr.VectorFn;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.plan.ColumnUse;
@@ -54,8 +53,8 @@ public final class Executor {
      * the cursor is returned, and its scalar subqueries are given {@code ctx}.
      */
     public static Cursor open(final Plan plan, final Store store, final long nowMicros, final QueryContext ctx) {
-        final Plan ran = runSubqueries(plan, store, nowMicros, ctx);
-        return build(ran, store, nowMicros, ColumnUse.analyse(ran), ctx);
+        final Plan ran = new Subqueries(store, nowMicros, ctx).run(plan);
+        return build(ran, store, nowMicros, ColumnUse.analyse(ran), new IdentityHashMap<>(), ctx);
     }
 
     /**
@@ -65,7 +64,7 @@ public final class Executor {
      * as VARCHAR, and the other way round: {@link Cursor#fields} says which.
      */
     static Cursor openWhole(final Plan plan, final Store store, final long nowMicros, final QueryContext ctx) {
-        final Plan ran = runSubqueries(uncast(plan), store, nowMicros, ctx);
+        final Plan ran = new Subqueries(store, nowMicros, ctx).run(uncast(plan));
         final ColumnUse use = ColumnUse.analyse(ran);
         if (ran instanceof final Plan.FileScan s) {
             final boolean[] keyed = new boolean[s.fields().size()];
@@ -77,167 +76,7 @@ public final class Executor {
         if (ran instanceof final Plan.Project p && p.child() instanceof final Plan.FileScan s) {
             return over(FileCursor.whole(s, use.fileScans().get(s), keyed(p, s), ctx), c -> project(p, c, nowMicros));
         }
-        return build(ran, store, nowMicros, use, ctx);
-    }
-
-    /**
-     * {@code plan} with the IN subquery of each of its filters run and replaced by the set of its values
-     * ({@link InSet}), which every frame's compiled filter shares; {@code plan} itself when it has none. A subquery
-     * runs in {@code ctx}, and runs its own subqueries first; past {@link #IN_SUBQUERY_MAX_ROWS} rows it fails. A
-     * scalar subquery over a row's JSON, in any expression, is given {@code ctx} ({@link EachRows}).
-     */
-    private static Plan runSubqueries(
-            final Plan plan,
-            final Store store,
-            final long nowMicros,
-            final QueryContext ctx
-    ) {
-        return switch (plan) {
-            case Plan.Scan _, Plan.Source _, Plan.FileScan _, Plan.Explain _, Plan.Change _ -> plan;
-            case Plan.Filter(final Plan child, final Bound predicate) -> {
-                final Plan c = runSubqueries(child, store, nowMicros, ctx);
-                final Bound p = runSubqueries(predicate, store, nowMicros, ctx);
-                yield c == child && p == predicate ? plan : new Plan.Filter(c, p);
-            }
-            case Plan.Project(final Plan child, final List<Bound> exprs, final List<Field> fields) -> {
-                final Plan c = runSubqueries(child, store, nowMicros, ctx);
-                final List<Bound> e = runSubqueries(exprs, store, nowMicros, ctx);
-                yield c == child && e == exprs ? plan : new Plan.Project(c, e, fields);
-            }
-            case Plan.Aggregate(final Plan child, final List<Bound> keys, final List<Bound.Agg> aggs,
-                                final List<Field> fields) -> {
-                final Plan c = runSubqueries(child, store, nowMicros, ctx);
-                final List<Bound> k = runSubqueries(keys, store, nowMicros, ctx);
-                final List<Bound.Agg> a = runSubqueries(aggs, store, nowMicros, ctx);
-                yield c == child && k == keys && a == aggs ? plan : new Plan.Aggregate(c, k, a, fields);
-            }
-            case Plan.SampleBy(final Plan child, final int timestampColumn, final long count, final String unit,
-                               final List<Bound> keys, final List<Bound.Agg> aggs, final List<String> fill,
-                               final List<Field> fields) -> {
-                final Plan c = runSubqueries(child, store, nowMicros, ctx);
-                final List<Bound> k = runSubqueries(keys, store, nowMicros, ctx);
-                final List<Bound.Agg> a = runSubqueries(aggs, store, nowMicros, ctx);
-                yield c == child && k == keys && a == aggs ? plan
-                        : new Plan.SampleBy(c, timestampColumn, count, unit, k, a, fill, fields);
-            }
-            case Plan.LatestOn(final Plan child, final int timestampColumn, final int[] partitionColumns,
-                               final boolean newestFirst) -> {
-                final Plan c = runSubqueries(child, store, nowMicros, ctx);
-                yield c == child ? plan : new Plan.LatestOn(c, timestampColumn, partitionColumns, newestFirst);
-            }
-            case Plan.Distinct(final Plan child) -> {
-                final Plan c = runSubqueries(child, store, nowMicros, ctx);
-                yield c == child ? plan : new Plan.Distinct(c);
-            }
-            case Plan.Sort(final Plan child, final List<Plan.SortKey> keys, final long limit) -> {
-                final Plan c = runSubqueries(child, store, nowMicros, ctx);
-                yield c == child ? plan : new Plan.Sort(c, keys, limit);
-            }
-            case Plan.Limit(final Plan child, final long lo, final long hi) -> {
-                final Plan c = runSubqueries(child, store, nowMicros, ctx);
-                yield c == child ? plan : new Plan.Limit(c, lo, hi);
-            }
-            case Plan.SetOp(final String op, final Plan left, final Plan right) -> {
-                final Plan l = runSubqueries(left, store, nowMicros, ctx);
-                final Plan r = runSubqueries(right, store, nowMicros, ctx);
-                yield l == left && r == right ? plan : new Plan.SetOp(op, l, r);
-            }
-            case Plan.Join(final Plan left, final Plan right, final String kind, final Bound on,
-                           final List<Field> fields) -> {
-                final Plan l = runSubqueries(left, store, nowMicros, ctx);
-                final Plan r = runSubqueries(right, store, nowMicros, ctx);
-                final Bound o = on == null ? null : runSubqueries(on, store, nowMicros, ctx);
-                yield l == left && r == right && o == on ? plan : new Plan.Join(l, r, kind, o, fields);
-            }
-            case Plan.AsOfJoin(final Plan left, final Plan right, final int leftTimestamp, final int rightTimestamp,
-                               final List<Plan.AsOfKey> keys, final long toleranceMicros, final List<Field> fields) -> {
-                final Plan l = runSubqueries(left, store, nowMicros, ctx);
-                final Plan r = runSubqueries(right, store, nowMicros, ctx);
-                yield l == left && r == right ? plan
-                        : new Plan.AsOfJoin(l, r, leftTimestamp, rightTimestamp, keys, toleranceMicros, fields);
-            }
-            case Plan.JsonEach(final Plan child, final Bound array, final boolean outer, final List<Field> fields) -> {
-                final Plan c = runSubqueries(child, store, nowMicros, ctx);
-                final Bound a = runSubqueries(array, store, nowMicros, ctx);
-                yield c == child && a == array ? plan : new Plan.JsonEach(c, a, outer, fields);
-            }
-            case Plan.Window(final Plan child, final List<Bound.WindowCall> calls, final List<Field> fields) -> {
-                final Plan c = runSubqueries(child, store, nowMicros, ctx);
-                final List<Bound.WindowCall> w = runSubqueries(calls, store, nowMicros, ctx);
-                yield c == child && w == calls ? plan : new Plan.Window(c, w, fields);
-            }
-        };
-    }
-
-    /**
-     * {@code b} with each {@code in_query} call's subquery run into its set and each {@code each_query} call's given
-     * {@code ctx}; {@code b} itself when it has neither.
-     */
-    private static Bound runSubqueries(final Bound b, final Store store, final long nowMicros, final QueryContext ctx) {
-        return switch (b) {
-            case Bound.Column _ -> b;
-            case Bound.Constant(final Object value, final CdbType type) -> value instanceof Bound.EachQuery(
-                    final Plan rows, final List<Bound.Agg> aggs, final Bound result
-            ) ? new Bound.Constant(new EachRows(new Bound.EachQuery(runSubqueries(rows, store, nowMicros, ctx),
-                    runSubqueries(aggs, store, nowMicros, ctx), runSubqueries(result, store, nowMicros, ctx)), ctx),
-                    type) : b;
-            case Bound.Call call -> runSubqueries(call, store, nowMicros, ctx);
-            case Bound.Agg(final String function, final List<Bound> args, final boolean distinct,
-                           final CdbType type) -> {
-                final List<Bound> ran = runSubqueries(args, store, nowMicros, ctx);
-                yield ran == args ? b : new Bound.Agg(function, ran, distinct, type);
-            }
-            case Bound.WindowCall(final String function, final List<Bound> args, final List<Bound> partitionBy,
-                                  final List<Plan.SortKey> orderBy, final CdbType type) -> {
-                final List<Bound> a = runSubqueries(args, store, nowMicros, ctx);
-                final List<Bound> p = runSubqueries(partitionBy, store, nowMicros, ctx);
-                yield a == args && p == partitionBy ? b : new Bound.WindowCall(function, a, p, orderBy, type);
-            }
-        };
-    }
-
-    private static Bound runSubqueries(
-            final Bound.Call call,
-            final Store store,
-            final long nowMicros,
-            final QueryContext ctx
-    ) {
-        final String function = call.function();
-        final List<Bound> args = call.args();
-        final CdbType type = call.type();
-        if ("in_query".equals(function)
-                && args.getLast() instanceof Bound.Constant(final Bound.Subquery query, final CdbType valueType)) {
-            // the operand may hold an IN subquery of its own
-            final Bound operand = runSubqueries(args.getFirst(), store, nowMicros, ctx);
-            final InSet set;
-            try (final Cursor rows = open(query.plan(), store, nowMicros, ctx)) {
-                set = InSet.read(rows, operand.type(), nowMicros, IN_SUBQUERY_MAX_ROWS, query.pos());
-            }
-            return new Bound.Call(function, List.of(operand, new Bound.Constant(set, valueType)), type);
-        }
-        final List<Bound> ran = runSubqueries(args, store, nowMicros, ctx);
-        return ran == args ? call : new Bound.Call(function, ran, type);
-    }
-
-    /** {@code bs} with each one's subqueries run; {@code bs} itself when none had any. */
-    private static <B extends Bound> List<B> runSubqueries(
-            final List<B> bs,
-            final Store store,
-            final long nowMicros,
-            final QueryContext ctx
-    ) {
-        List<B> out = null;
-        for (int i = 0; i < bs.size(); i++) {
-            @SuppressWarnings("unchecked") // runSubqueries(Bound) returns the kind of Bound it is given
-            final B ran = (B) runSubqueries((Bound) bs.get(i), store, nowMicros, ctx);
-            if (ran != bs.get(i) && out == null) {
-                out = new ArrayList<>(bs);
-            }
-            if (out != null) {
-                out.set(i, ran);
-            }
-        }
-        return out == null ? bs : List.copyOf(out);
+        return build(ran, store, nowMicros, use, new IdentityHashMap<>(), ctx);
     }
 
     /**
@@ -341,6 +180,7 @@ public final class Executor {
             final Store store,
             final long nowMicros,
             final ColumnUse use,
+            final Map<Plan.Shared, SharedRows> shared,
             final QueryContext ctx
     ) {
         final Map<Plan.Scan, boolean[]> reads = use.scans();
@@ -350,47 +190,51 @@ public final class Executor {
             case Plan.Project p when FrameSource.isSegment(p) -> exchange(p, store, nowMicros, reads, ctx);
             case Plan.Source s -> Catalog.open(s, store, ctx);
             case Plan.FileScan s -> new FileCursor(s, use.fileScans().get(s), ctx);
-            case Plan.Filter f -> over(build(f.child(), store, nowMicros, use, ctx),
+            case Plan.Filter f -> over(build(f.child(), store, nowMicros, use, shared, ctx),
                     c -> stage(f, c, rows -> filter(f, rows, nowMicros)));
-            case Plan.Project p -> over(build(p.child(), store, nowMicros, use, ctx),
+            case Plan.Project p -> over(build(p.child(), store, nowMicros, use, shared, ctx),
                     c -> stage(p, c, rows -> project(p, rows, nowMicros)));
-            case Plan.Aggregate a -> over(build(a.child(), store, nowMicros, use, ctx),
+            case Plan.Aggregate a -> over(build(a.child(), store, nowMicros, use, shared, ctx),
                     c -> overFrames(splittable(a.keys(), a.aggs()), a.child())
                             ? GroupByCursor.parallel((FramedCursor) c, a, nowMicros)
                             : new GroupByCursor(c, a, nowMicros));
-            case Plan.SampleBy s -> parallel(s.child(), splittable(s.keys(), s.aggs()), store, nowMicros, use, ctx,
+            case Plan.SampleBy s -> parallel(s.child(), splittable(s.keys(), s.aggs()), store, nowMicros, use, shared,
+                    ctx,
                     src -> SampleByCursor.parallel(src, s, nowMicros),
                     c -> new SampleByCursor(c, s, nowMicros, ctx));
-            case Plan.LatestOn l -> parallel(l.child(), true, store, nowMicros, use, ctx,
+            case Plan.LatestOn l -> parallel(l.child(), true, store, nowMicros, use, shared, ctx,
                     src -> LatestOnCursor.newestFirst(src, l),
                     c -> new LatestOnCursor(c, l, ctx));
-            case Plan.Distinct d -> parallel(d.child(), true, store, nowMicros, use, ctx,
+            case Plan.Distinct d -> parallel(d.child(), true, store, nowMicros, use, shared, ctx,
                     DistinctCursor::parallel,
                     DistinctCursor::new);
             case Plan.Sort s when LateReadCursor.applies(s, reads) ->
                     LateReadCursor.open(s, store, nowMicros, reads, ctx);
-            case Plan.Sort s -> parallel(s.child(), true, store, nowMicros, use, ctx,
+            case Plan.Sort s -> parallel(s.child(), true, store, nowMicros, use, shared, ctx,
                     src -> SortCursor.parallel(src, s.keys(), s.limit()),
                     c -> new SortCursor(c, s.keys(), s.limit(), ctx));
-            case Plan.Limit l -> parallel(l.child(), true, store, nowMicros, use, ctx,
+            case Plan.Limit l -> parallel(l.child(), true, store, nowMicros, use, shared, ctx,
                     src -> LimitCursor.parallel(src, l.lo(), l.hi()),
                     c -> new LimitCursor(c, l.lo(), l.hi()));
-            case Plan.SetOp s -> over(build(s.right(), store, nowMicros, use, ctx),
-                    r -> parallel(s.left(), true, store, nowMicros, use, ctx,
+            case Plan.SetOp s -> over(build(s.right(), store, nowMicros, use, shared, ctx),
+                    r -> parallel(s.left(), true, store, nowMicros, use, shared, ctx,
                             src -> SetOpCursor.parallel(s.op(), src, r),
                             l -> new SetOpCursor(s.op(), l, r)));
-            case Plan.Join j -> over(build(j.right(), store, nowMicros, use, ctx),
-                    r -> over(build(j.left(), store, nowMicros, use, ctx),
+            case Plan.Join j -> over(build(j.right(), store, nowMicros, use, shared, ctx),
+                    r -> over(build(j.left(), store, nowMicros, use, shared, ctx),
                             l -> overFrames(splittable(j), j.left())
                                     ? JoinCursor.parallel((FramedCursor) l, r, j.kind(), j.on(), nowMicros, j.fields())
                                     : JoinCursor.open(l, r, j.kind(), j.on(), nowMicros, j.fields(), ctx)));
-            case Plan.AsOfJoin j -> over(build(j.right(), store, nowMicros, use, ctx),
-                    r -> parallel(j.left(), true, store, nowMicros, use, ctx,
+            case Plan.AsOfJoin j -> over(build(j.right(), store, nowMicros, use, shared, ctx),
+                    r -> parallel(j.left(), true, store, nowMicros, use, shared, ctx,
                             src -> new AsOfFramesCursor(src, r, j, use.asOfOutput(j)),
                             l -> new AsOfJoinCursor(l, r, j, use.asOfOutput(j), ctx)));
-            case Plan.JsonEach e -> over(build(e.child(), store, nowMicros, use, ctx),
+            case Plan.JsonEach e -> over(build(e.child(), store, nowMicros, use, shared, ctx),
                     c -> new JsonEachCursor(c, e, nowMicros, ctx));
-            case Plan.Window w -> parallel(w.child(), Functions.splittable(w.calls()), store, nowMicros, use, ctx,
+            case Plan.Shared s -> over(build(s.child(), store, nowMicros, use, shared, ctx),
+                    c -> shared.computeIfAbsent(s, _ -> new SharedRows(ctx)).reader(c));
+            case Plan.Window w -> parallel(w.child(), Functions.splittable(w.calls()), store, nowMicros, use, shared,
+                    ctx,
                     src -> WindowCursor.parallel(src, w, nowMicros),
                     c -> new WindowCursor(c, w, nowMicros, ctx));
             case Plan.CreateTable _ -> throw new CdbException("cannot query a CREATE TABLE", -1);
@@ -432,6 +276,7 @@ public final class Executor {
             final Store store,
             final long nowMicros,
             final ColumnUse use,
+            final Map<Plan.Shared, SharedRows> shared,
             final QueryContext ctx,
             final Function<FrameSource, Cursor> perFrame,
             final Function<Cursor, Cursor> serial
@@ -449,7 +294,7 @@ public final class Executor {
                 throw e;
             }
         }
-        return over(build(child, store, nowMicros, use, ctx), serial);
+        return over(build(child, store, nowMicros, use, shared, ctx), serial);
     }
 
     /**
@@ -478,6 +323,7 @@ public final class Executor {
             case Plan.Project p -> Functions.rowLocal(p.exprs()) && isFramed(p.child());
             case Plan.Join j -> overFrames(splittable(j), j.left());
             case Plan.AsOfJoin j -> perFrame(true, j.left());
+            case Plan.Shared s -> overFrames(true, s.child());
             case Plan.Scan _, Plan.Source _, Plan.FileScan _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _,
                  Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _, Plan.JsonEach _, Plan.Window _,
                  Plan.Explain _, Plan.Change _ -> false;
@@ -518,7 +364,7 @@ public final class Executor {
             final QueryContext ctx
     ) {
         ctx.check();
-        final Plan.Change ran = runSubqueries(plan, store, nowMicros, ctx);
+        final Plan.Change ran = new Subqueries(store, nowMicros, ctx).run(plan);
         ctx.check();
         return switch (ran) {
             case Plan.CreateTable c -> {
@@ -538,30 +384,6 @@ public final class Executor {
             case Plan.DropColumn d -> ColumnRunner.dropColumn(d, store);
             case Plan.RenameColumn r -> ColumnRunner.renameColumn(r, store);
             case Plan.Backup b -> BackupRunner.run(b, store, ParquetPartition.Origin.CDB, ctx::check);
-        };
-    }
-
-    /**
-     * {@code change} with the IN subqueries of an {@code UPDATE}'s or {@code DELETE}'s expressions run and their scalar
-     * subqueries given {@code ctx}.
-     */
-    private static Plan.Change runSubqueries(
-            final Plan.Change change,
-            final Store store,
-            final long nowMicros,
-            final QueryContext ctx
-    ) {
-        return switch (change) {
-            case Plan.Update(final String table, final int[] columns, final List<Bound> values, final Bound where) ->
-                    new Plan.Update(table, columns, runSubqueries(values, store, nowMicros, ctx),
-                            where == null ? null : runSubqueries(where, store, nowMicros, ctx));
-            case Plan.Delete(final String table, final Bound where) ->
-                    where == null ? change : new Plan.Delete(table, runSubqueries(where, store, nowMicros, ctx));
-            case Plan.CreateTable _, Plan.Insert _, Plan.AddColumns _, Plan.SetTtl _, Plan.SetCompression _,
-                 Plan.SetJsonSchema _,
-                 Plan.DropTable _,
-                 Plan.Truncate _, Plan.DropPartitions _, Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _ ->
-                    change;
         };
     }
 
@@ -605,7 +427,7 @@ public final class Executor {
             }
             case Plan.Scan _, Plan.Source _, Plan.FileScan _, Plan.Filter _, Plan.Project _, Plan.Aggregate _,
                  Plan.SampleBy _, Plan.LatestOn _, Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _,
-                 Plan.Join _, Plan.AsOfJoin _, Plan.JsonEach _, Plan.Window _ -> {
+                 Plan.Join _, Plan.AsOfJoin _, Plan.JsonEach _, Plan.Shared _, Plan.Window _ -> {
                 final ColumnUse use = ColumnUse.analyse(plan);
                 use.fileScans().forEach((scan, read) ->
                         notes.put(scan, "reads " + names(scan.fields(), read)
@@ -681,6 +503,10 @@ public final class Executor {
                 notes.put(e, "serial");
                 noteQuery(e.child(), reads, notes);
             }
+            case Plan.Shared s -> {
+                noteOverFrames(s, s.child(), true, "", reads, notes);
+                notes.put(s, "run once, its rows kept for its other uses while they have room");
+            }
             case Plan.Window w -> noteOperator(w, w.child(), Functions.splittable(w.calls()), "", reads, notes);
             case Plan.Explain _, Plan.Change _ -> {
                 // a statement, never below a query
@@ -733,7 +559,7 @@ public final class Executor {
         }
         notes.put(operator, "parallel over frames" + more);
         Plan below = child;
-        while (!(below instanceof Plan.Join || below instanceof Plan.AsOfJoin)) {
+        while (below instanceof Plan.Filter || below instanceof Plan.Project) {
             notes.put(below, "per frame on the pool");
             below = below instanceof final Plan.Filter f ? f.child() : ((Plan.Project) below).child();
         }

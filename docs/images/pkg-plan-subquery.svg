@@ -44,7 +44,7 @@
 <polyline points="832,318 832,342" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
 <polyline points="978,318 978,342" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
 <rect x="400" y="166" width="300" height="122" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
-<text x="416" y="192" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">runSubqueries</text>
+<text x="416" y="192" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Subqueries</text>
 <text x="416" y="216" font-size="13" fill="#E8E8E8">runs the inner plan once, before the</text>
 <text x="416" y="236" font-size="13" fill="#E8E8E8">first row, and builds the tree again</text>
 <text x="416" y="256" font-size="13" fill="#E8E8E8">with the set in the plan's place</text>

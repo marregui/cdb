@@ -56,6 +56,7 @@ So when you add a node, the build fails at every such `switch` that does not han
 | `Aggregate`, `SampleBy`, `LatestOn`, `Distinct` | many rows to one: per group, per stretch of time, the newest, the different ones |
 | `Sort`, `Limit`, `Window` | order, a cut, and values that look at neighbour rows |
 | `Join`, `AsOfJoin`, `SetOp` | two inputs: by a condition, by time, or one after the other |
+| `Shared` | a `WITH` query that the statement reads more than once: one node with several parents, so the plan is no longer a tree there |
 | `Explain` | a plan that is printed and not run |
 
 `Scan` carries more than a table's name, because the cheapest row is one that is never read:
@@ -91,6 +92,7 @@ my child":
 | `Project` | the columns its expressions read, all of them, used above or not |
 | `Aggregate`, `SampleBy` | the columns of its keys and aggregates, `SampleBy` also its time; nothing of the parent |
 | `Limit` | what the parent needs |
+| `Shared` | what any of its parents needs |
 | `Join`, `AsOfJoin` | what the parent and the condition need, split at the width of the left side |
 | `Distinct`, `SetOp`, `Window` | everything |
 
@@ -165,7 +167,7 @@ them without a lock. `ColumnUse` is made and filled by the thread that opens the
 | let a scan skip more | `Plan.ScanTerm`, and the planner that makes the terms | `ScanTermsTest`, `ScanTermKeptTest`, `ScanDifferentialTest` |
 | read fewer columns | `ColumnUse.visit` | `CdbExplainTest`, `JoinPushdownTest` |
 | change what `EXPLAIN` prints | `PlanText` for the node, `Executor.explain` for the note | `ExecutorExplainTest`, `CdbExplainTest` |
-| change how an `IN` subquery is carried | `Bound.Subquery`, `Executor.runSubqueries` | `BinderInSubqueryTest`, `InSubqueryTest` |
+| change how an `IN` subquery is carried | `Bound.Subquery`, `Subqueries` in `internal.exec` | `BinderInSubqueryTest`, `InSubqueryTest` |
 | add a kind of change | a record in `Plan.Change`, then `Executor.execute` | `DestructivePlanTest`, `AlterTest` |
 
 ## Where next

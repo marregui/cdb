@@ -32,7 +32,7 @@ cores with `internal.exec.pool`.
 
 `Executor.open` starts a query in three steps.
 
-1. **Subqueries of `IN` first.** `runSubqueries` runs each one once and replaces it by the set of its values. A set
+1. **Subqueries of `IN` first.** `Subqueries` runs each one once and replaces it by the set of its values. A set
    takes at most 1,000,000 rows (`IN_SUBQUERY_MAX_ROWS`).
 2. **Which columns are needed.** `ColumnUse.analyse` walks the plan. A scan then reads only the columns marked there.
 3. **One cursor per plan node.** `build` is one `switch` over the node types. It builds the children, then the node.
@@ -87,6 +87,19 @@ What sits on top of a segment decides what a frame gives back:
 the query's memory (`AheadPages`). When there is no room for more, the frame gives up its pages, and the query's thread
 reads that frame itself when its turn comes. A query short of memory gets slower, not refused, for this part.
 
+**A `WITH` query read more than once** is one `Plan.Shared` node with several parents. `build` makes a cursor for each
+use as always, and puts a reader of one `SharedRows` before each. The first reader runs its cursor and keeps what it
+reads; the others read that and leave their own cursors unread.
+
+- Read as frames, the rows are kept frame by frame. All readers share the frames of the first, on its snapshot, and a
+  frame that was not kept is computed again.
+- Read page after page, they are kept as a whole. A reader that starts before the first has ended, or after the pages
+  found no room, reads its own cursor from the start. A reader that takes frames gets the kept pages in frames of 64.
+
+What is kept counts as read ahead, up to an eighth of the memory budget, or a thirty-second when the rows are streamed
+to a client that may be slow (`QueryMemory.mostKeptBytes`), so it never refuses a query. It is let go when the last
+reader closes.
+
 ### 2.3 Whose page is it
 
 ![next gives a page away and borrow lends one that the next call refills; a caller that keeps rows needs next or a copy](../images/pkg-exec-page.svg)
@@ -98,7 +111,7 @@ document that `json_each` repeats does not count to that. A cursor gives a page 
 - `borrow()`: the page is lent until the next call. A scan of millions of rows can then fill the same page over and
   over instead of making a new one each time.
 
-A caller of `borrow()` that keeps a reference reads wrong rows later, with no error. So only nine classes may call it,
+A caller of `borrow()` that keeps a reference reads wrong rows later, with no error. So only eleven classes may call it,
 and `CdbArchitectureTest` holds the list. The reasons are in [ADR 0009](../adr/0009-cdb-page-borrow.md).
 
 `FilterCursor` packs the rows it keeps into full pages, so a filter that keeps 1 row in 100 does not hand on a hundred
@@ -330,6 +343,7 @@ The package creates no thread and takes no lock of its own. A cursor belongs to 
 | a join's right table | finished before the job starts, then only read |
 | a window's input pages and the arrays of results | the input is only read; each task writes the rows of its own partition |
 | the bytes read ahead (`AheadPages`) | one atomic counter |
+| the kept frames of a `SharedRows` | a frame's pages are set once, through an atomic array, and then only read |
 | a table being changed | the store's lease: one writer at a time |
 
 A query, an `INSERT` and a backup ask for a cancel at every page or frame, through `QueryContext.check()`. `SortCursor`
@@ -354,12 +368,14 @@ it was.
 | Class | Role |
 |---|---|
 | `Executor` | the entry: a plan to a tree of cursors, to a runner, or to the text of `EXPLAIN` |
+| `Subqueries` | runs the `IN` subqueries of a plan before its cursors are built |
 | `Frames` | cuts a scan into frames of at most 65,536 rows inside one partition |
 | `FrameSource` | one snapshot and its frames; opens a frame's scan, filters and projections |
 | `FrameInput` | rows cut in frames, each read on any thread; a `FrameSource` is one, `StagedFrames` another |
 | `StagedFrames` | the frames of another input, each through one more step, such as a filter or a projection |
 | `FramedCursor` | a cursor whose rows the operator above may take frame by frame (`frames()`) |
 | `FrameStageCursor` | a filter or a projection over a `FramedCursor`: on each frame, or on the query's thread |
+| `SharedRows` | the rows of a `WITH` query read more than once, kept from the first use for the others |
 | `ScanCursor` | reads a table: selects by terms, then copies the columns needed |
 | `ExchangeCursor` | hands out the pages of parallel frames in frame order |
 | `AheadPages` | counts the bytes of pages read before their turn |
@@ -400,9 +416,9 @@ it was.
 
 ## 4. Where to change what
 
-Most tests are in the same package; `CdbArchitectureTest` and `QueryMemoryLimitTest` are in `dev.marregui.cdb`. Two are
-worth a run after any change here: `ParallelEquivalenceTest` compares the parallel with the serial answer, and
-`SqlDifferentialTest` compares random queries with the answers of DuckDB.
+Most tests are in the same package; `CdbArchitectureTest`, `QueryMemoryLimitTest` and `SharedWithTest` are in
+`dev.marregui.cdb`. Two are worth a run after any change here: `ParallelEquivalenceTest` compares the parallel with the
+serial answer, and `SqlDifferentialTest` compares random queries with the answers of DuckDB.
 
 | To do this | Start here | The tests that hold it |
 |---|---|---|
@@ -414,6 +430,7 @@ worth a run after any change here: `ParallelEquivalenceTest` compares the parall
 | add a bucket unit or a fill | `AggBuckets`, `SampleByCursor.layOutFill` | `AggBucketsTest`, `SampleByCursorTest`, `SampleByRunsTest` |
 | change an order or a limit | `SortCursor`, `LateReadCursor.applies` | `SortCursorTest`, `SortCursorTopKTest`, `LateReadSortTest`, `RuntimeBoundTest`, `ParallelSortTest` |
 | change a join | `JoinCursor`, `AsOfJoinCursor`, `AsOfFramesCursor` | `JoinCursorTest`, `JoinKeyBoundTest`, `ParallelJoinWindowTest`, `AsOfJoinTest`, `AsOfFramesCursorTest` |
+| change what a repeated `WITH` query keeps | `SharedRows`; `Sharing` in `internal.planner` for which are shared | `SharedRowsTest`, `SharedWithTest` |
 | change `LATEST ON` | `LatestOnCursor.newestFirst` | `LatestOnCursorDifferentialTest`, `LatestOnEarlyStopTest` |
 | add a window function | `WindowCursor` | `WindowCursorTest`, `WindowValueFunctionsTest`, `WindowNullOrderTest` |
 | change what a rewrite touches | `UpdateRunner.rewritePartitions`, `ReplaceRunner.keep` | `RowsUpdateTest`, `DeleteRunnerTest`, `ReplaceWhereTest` |

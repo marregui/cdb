@@ -222,7 +222,8 @@ final class JoinCursor implements Cursor {
         }
         while (true) {
             if (page == null) {
-                page = left.next();
+                // the packer copies a row's values out, and the page is done before the next one is asked for
+                page = left.borrow();
                 if (page == null) {
                     return finish();
                 }

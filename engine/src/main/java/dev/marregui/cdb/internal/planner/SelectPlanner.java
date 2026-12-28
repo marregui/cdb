@@ -149,7 +149,7 @@ final class SelectPlanner {
             }
             case Plan.Source _, Plan.FileScan _, Plan.Project _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _,
                  Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _, Plan.Join _, Plan.AsOfJoin _,
-                 Plan.JsonEach _, Plan.Window _,
+                 Plan.JsonEach _, Plan.Window _, Plan.Shared _,
                  Plan.CreateTable _, Plan.Update _,
                  Plan.Insert _, Plan.AddColumns _, Plan.SetTtl _, Plan.SetCompression _, Plan.SetJsonSchema _,
                  Plan.DropTable _, Plan.Truncate _, Plan.DropPartitions _, Plan.Delete _,
@@ -558,7 +558,7 @@ final class SelectPlanner {
             case Plan.Source _, Plan.FileScan _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _,
                  Plan.Distinct _, Plan.Sort _,
                  Plan.Limit _, Plan.SetOp _, Plan.Join _, Plan.AsOfJoin _, Plan.JsonEach _, Plan.Window _,
-                 Plan.CreateTable _,
+                 Plan.Shared _, Plan.CreateTable _,
                  Plan.Update _, Plan.Insert _, Plan.AddColumns _, Plan.SetTtl _, Plan.SetCompression _,
                  Plan.SetJsonSchema _,
                  Plan.DropTable _, Plan.Truncate _, Plan.DropPartitions _, Plan.Delete _,

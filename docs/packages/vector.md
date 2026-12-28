@@ -121,7 +121,7 @@ write over it. The lender calls `Page.relend`, which empties the page and hands 
 million rows can so run in one page.
 
 A kept loan is a nasty bug: the answer is wrong, and only sometimes. Two things guard against it. `CdbArchitectureTest`
-names the operators that may call `borrow`, nine classes of `internal.exec`. And when Java runs with assertions (`-ea`),
+names the operators that may call `borrow`, eleven classes of `internal.exec`. And when Java runs with assertions (`-ea`),
 as in the tests, `relend` does not reuse the page. It fills it with *poison* and hands out a fresh one. A number, a time
 or a SYMBOL gets a value no real page gives; a BOOLEAN becomes true, a text, an array or a `BINARY` empty. An operator
 that kept the page then reads wrong values every time, not only sometimes.
@@ -158,7 +158,8 @@ Three cases bend the rules:
 
 - **Reading ahead** never refuses. `addAhead` answers false when the budget is full or the query's pages read ahead
   would pass a quarter of it, or 2 MiB for a query that streams its rows if that is less. The pages all queries read
-  ahead share that quarter too. The reader stops, and the page is read later.
+  ahead share that quarter too. The reader stops, and the page is read later. The rows of a `WITH` query kept for its
+  next use count here as well (`addPartial`), up to `mostKeptBytes`.
 - **Sending** gives up the place in line. From the first row handed to a receiver, `startSending` stops the query from
   being the oldest for others, because a slow receiver could keep them out for as long as it likes. When it needs memory
   itself, it stands in line again.

@@ -570,6 +570,7 @@ class JoinPushdownTest {
             case Plan.Project(final Plan child, final List<?> _, final List<?> _) -> moved(child);
             case Plan.Aggregate(final Plan child, final List<?> _, final List<?> _, final List<?> _) -> moved(child);
             case Plan.Sort(final Plan child, final List<?> _, final long _) -> moved(child);
+            case Plan.Shared(final String _, final Plan child) -> moved(child);
             case Plan.Join(final Plan left, final Plan right, final String _, final Bound _, final List<?> _) ->
                     narrowed(left) || narrowed(right) || moved(left) || moved(right);
             case Plan.Scan _, Plan.Source _, Plan.SampleBy _, Plan.LatestOn _, Plan.Distinct _, Plan.Limit _,

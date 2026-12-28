@@ -380,6 +380,7 @@ class ParallelGroupByTest {
             case Plan.Sort s -> node(s.child());
             case Plan.Limit l -> node(l.child());
             case Plan.Filter f -> node(f.child());
+            case Plan.Shared s -> node(s.child());
             case Plan.Scan _, Plan.Source _, Plan.LatestOn _, Plan.Window _, Plan.Distinct _, Plan.SetOp _,
                  Plan.Join _, Plan.AsOfJoin _, Plan.JsonEach _, Plan.CreateTable _, Plan.Update _, Plan.Insert _,
                  Plan.AddColumns _,

@@ -202,6 +202,10 @@ public final class PlanText {
                 put(sink, array);
                 child(sink, plan, child, depth, notes);
             }
+            case Plan.Shared(final String name, final Plan child) -> {
+                sink.append("Shared ").append(name);
+                child(sink, plan, child, depth, notes);
+            }
             case Plan.Window(final Plan child, final List<Bound.WindowCall> calls, final List<Field> fields) -> {
                 sink.append("Window ");
                 named(sink, List.copyOf(calls), fields, fields.size() - calls.size());

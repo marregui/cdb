@@ -22,7 +22,7 @@
 <text x="40" y="372" font-size="13" fill="#9AA0A6" letter-spacing="2">CURSORS · THEY READ</text>
 <rect x="40" y="388" width="340" height="108" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
 <text x="56" y="412" font-size="14" fill="#E7C55A">read a table</text>
-<text x="56" y="436" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">Frames · FrameSource</text>
+<text x="56" y="436" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">Frames · FrameSource · SharedRows</text>
 <text x="56" y="458" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">ScanCursor</text>
 <text x="56" y="480" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">ExchangeCursor · AheadPages</text>
 <rect x="400" y="388" width="320" height="108" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
