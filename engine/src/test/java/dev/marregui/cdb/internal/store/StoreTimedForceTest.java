@@ -254,9 +254,9 @@ class StoreTimedForceTest {
             forcer.urgent(state);
             assertEventually(state::poisoned, "the table poisoned");
             assertThatThrownBy(() -> commit(store, M, 2.0, TS + 1L)).isInstanceOf(CdbException.class);
-            final WalStatus status = status(store);
-            assertThat(status.suspended()).isTrue();
-            assertThat(status.lastError()).isNotNull();
+            // the forcer refuses commits first and records the cause after
+            assertEventually(() -> status(store).lastError() != null, "the cause recorded");
+            assertThat(status(store).suspended()).isTrue();
             forcer.dirty(state);
             forcer.urgent(state);
             assertThat(forcer.status(state).forces()).isZero();
