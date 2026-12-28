@@ -52,6 +52,10 @@ The store copies numbers, times, UUIDs and symbol keys in bulk: `Version.read` c
 `readUuids` or `readSymbols`, which copy a run of values out of a mapped file into the array. It sets BOOLEANs, texts,
 arrays and bytes one by one.
 
+A [compressed column](store-partition.md) is not laid out as an array, so there is nothing to copy. It implements
+`ColumnSource`, whose methods `longs`, `doubles` and `keys` write a run of values straight into the vector's array, and
+`readLongs`, `readDoubles` and `readSymbols` take one in place of a mapped file.
+
 `Vector.sum` adds a range of DOUBLEs in eight sums side by side, which a processor can do at once. The order of adding
 is then another one, and so may be the last digits ([agg](agg.md), 2.4).
 
@@ -78,6 +82,8 @@ Three rules keep that array small:
 A SYMBOL value is usually no text at all but an `int` key into the column's `SymbolDictionary`. The first keyed value
 binds the vector to its dictionary. A value from another dictionary is then stored as text beside the keys. Two values
 compare by key only when both have one and both come from the same dictionary. Otherwise their texts are compared.
+A VARCHAR column read from a file that keeps its texts in a dictionary may carry keys too (`Vector.ofKeyed`), but only
+for a reader that asks for `symbolKey`.
 
 `TextColumn` compares and hashes the UTF-8 bytes without making a `String`, and gives the same order as
 `String.compareTo`. Every hash in the operators' tables of user values comes from `Hashing`: 64 bits, mixed so that any
@@ -204,6 +210,7 @@ A query that waits for memory holds no lock of its account while it sleeps. A ca
 | `Page` | Up to 1,024 rows by column. `isFull`, `rowsTaken`, `trimmed`, `relend`, `poison`. |
 | `Vector` | One column's values in the storage of its type; NULL rules, bulk reads, copies, comparison of texts. |
 | `Field` | A column's name and type. |
+| `ColumnSource` | A column that decodes runs of its values into a vector's arrays. The store's compressed columns implement it. |
 | `Hashing` | The one hash of user values: of a number, a UUID, a text, and of several together. |
 | `VariableColumn` | The bytes of a column whose values differ in length: sharing, growing, compacting. |
 | `TextColumn` | The texts of a SYMBOL, VARCHAR or JSON vector: keys or UTF-8, equality, order, hash. |

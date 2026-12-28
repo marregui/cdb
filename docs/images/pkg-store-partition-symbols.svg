@@ -66,6 +66,6 @@
 <text x="636" y="438" font-size="13" fill="#E8E8E8">an array read, from any thread, no lock</text>
 <text x="636" y="460" font-size="13" fill="#E8E8E8">the writer stores the text, then publishes the array, then size</text>
 <text x="636" y="482" font-size="13" fill="#E8E8E8">a snapshot's rows hold only keys below the size it can see</text>
-<text x="636" y="504" font-size="13" fill="#9AA0A6">a constant's key is found once per column: keyOf walks the values,</text>
+<text x="636" y="504" font-size="13" fill="#9AA0A6">a constant's key is found once per column: keyOf probes the hash table,</text>
 <text x="636" y="526" font-size="13" fill="#9AA0A6">and Version keeps the last answer</text>
 </svg>

@@ -37,6 +37,8 @@
 <text x="540" y="260" font-size="13" fill="#9AA0A6">names of columns</text>
 <text x="376" y="284" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">ttlMicrosOrMonths</text>
 <text x="540" y="284" font-size="13" fill="#9AA0A6">0 for none</text>
+<text x="376" y="306" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">compressed</text>
+<text x="540" y="306" font-size="13" fill="#9AA0A6">COMPRESSION ON</text>
 <rect x="360" y="356" width="180" height="98" rx="8" fill="#1E1E1E" stroke="#E7C55A" stroke-width="1.2"/>
 <text x="376" y="382" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">ColumnDef</text>
 <text x="376" y="406" font-size="13" fill="#E8E8E8">one column: name,</text>

@@ -226,9 +226,10 @@ loop, and every 1,024 steps along the chains.
 A left join fills the right columns with NULL where no row matches. An inner or cross join with an empty right side ends
 at once and reads no left row.
 
-In parallel (`FrameJoin`) the frames share the finished table and only read it. In an inner hash join on a LONG or
-timestamp key, the lowest and the highest right key bound the left's scan (`RuntimeBound`), so it skips the blocks
-whose keys all lie outside; rows with a NULL key still come through, as NULL matches NULL. A join can make far more rows than it
+In parallel (`FrameJoin`) the frames share the finished table and only read it. In an inner hash join whose left
+key is a plain LONG or timestamp column of a scan, the lowest and the highest right key bound that scan (`RuntimeBound`),
+so it skips the blocks whose keys all lie outside. A key that the left computes, or a left that is itself a join, is not
+bounded. Rows with a NULL key still come through, as NULL matches NULL. A join can make far more rows than it
 reads, so a worker keeps at most 65,536 result rows per frame. Past that, or without memory to read ahead, the frame is
 joined again by the query's thread, page by page.
 
@@ -302,8 +303,8 @@ column. It refuses a detached partition in the range, and `check` refuses a new 
 range, which would be there twice after a second run ([ADR 0029](../adr/0029-cdb-replace-where.md)).
 
 `ColumnRunner` drops or renames a column without writing a row: each partition gets a new version that shares the
-files. `AlterRunner` adds columns, changes a TTL or a JSON schema. `DropRunner` empties or drops a table
-or its partitions.
+files. `AlterRunner` adds columns, changes a TTL or a JSON schema, and turns compression on or off. `DropRunner` empties
+or drops a table or its partitions, and detaches, attaches, compresses or decompresses partitions.
 
 **How long an answer waits for the disk.** With the scoped value `InsertRunner.DURABLE` bound, an insert waits up to
 10 s until the disk has its rows. It gives the writer back before it waits, so the next insert is not held up. When
@@ -355,6 +356,10 @@ it was.
 | `Executor` | the entry: a plan to a tree of cursors, to a runner, or to the text of `EXPLAIN` |
 | `Frames` | cuts a scan into frames of at most 65,536 rows inside one partition |
 | `FrameSource` | one snapshot and its frames; opens a frame's scan, filters and projections |
+| `FrameInput` | rows cut in frames, each read on any thread; a `FrameSource` is one, `StagedFrames` another |
+| `StagedFrames` | the frames of another input, each through one more step, such as a filter or a projection |
+| `FramedCursor` | a cursor whose rows the operator above may take frame by frame (`frames()`) |
+| `FrameStageCursor` | a filter or a projection over a `FramedCursor`: on each frame, or on the query's thread |
 | `ScanCursor` | reads a table: selects by terms, then copies the columns needed |
 | `ExchangeCursor` | hands out the pages of parallel frames in frame order |
 | `AheadPages` | counts the bytes of pages read before their turn |
@@ -388,9 +393,9 @@ it was.
 | `UpdateRunner` | `UPDATE`, and the rewrite and row copying the other runners share |
 | `DeleteRunner` | `DELETE` |
 | `ReplaceRunner` | takes out the rows of a `REPLACE WHERE` range |
-| `AlterRunner` | adds columns, sets a TTL or a JSON schema |
+| `AlterRunner` | adds columns, sets a TTL, compression or a JSON schema |
 | `ColumnRunner` | drops or renames a column by sharing files |
-| `DropRunner` | `TRUNCATE`, `DROP TABLE`, `DROP PARTITION`, and detaching and attaching partitions |
+| `DropRunner` | `TRUNCATE`, `DROP TABLE`, `DROP PARTITION`, and detaching, attaching, compressing and decompressing partitions |
 | `BackupRunner` | copies a data root to a new folder, for a backup and for a restore |
 
 ## 4. Where to change what

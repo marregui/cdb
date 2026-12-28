@@ -1,6 +1,6 @@
 # The package `internal.server.wire`
 
-![The fourteen classes in three groups: what reads a request, what writes an answer, and what bounds and counts them](../images/pkg-server-wire-map.svg)
+![The fifteen classes in three groups: what reads a request, what writes an answer, and what bounds and counts them](../images/pkg-server-wire-map.svg)
 
 **In one paragraph.** This package knows the formats that go over the network and nothing of sockets or requests. It
 turns the text and parameters of a client into one SQL statement that cdb can run, and rows into JSON, Arrow or
