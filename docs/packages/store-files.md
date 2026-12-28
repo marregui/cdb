@@ -50,13 +50,13 @@ at the answer. `Checkpoint` calls the two halves apart, because it must note bet
 
 **`_meta`** says what the table *is*: its columns, time column, partitioning, TTL and dedup keys. Its first line is a
 format number. `encodeMeta` picks the lowest number, from 2 up, that has every type the columns use: JSON with a schema
-needs 3, `TIMESTAMP_NS` 4, `UUID` 5, arrays 6, generated columns 7 and `BINARY` 8. So an older cdb can still open a
+needs 3, `TIMESTAMP_NS` 4, `UUID` 5, arrays 6, generated columns 7, `BINARY` 8 and a table with compression 9. So an older cdb can still open a
 table that uses nothing new, and refuses one it would misread.
 
 **`_txn`** says what the last checkpoint *reached*: the number of the last commit in the column files, and one line per
 partition with its folder, its rows and how many of its columns have files. The lines that begin with `@` came later:
-detached partitions, partitions kept as Parquet, the number of columns, the TTL, and how many bytes of each symbol
-dictionary count. `@detached=` and `@parquet=` begin a partition's line, with tabs between its fields; the others hold
+detached partitions, partitions kept as Parquet, compressed ones, the number of columns, the TTL, and how many bytes of each symbol
+dictionary count. `@detached=`, `@parquet=` and `@packed=` begin a partition's line, with tabs between its fields; the others hold
 no tab. An engine that does not know a line refuses the file.
 
 `decodeMeta` and `decodeTxn` refuse what they do not know: another format, an unknown key, a partition of zero rows. A

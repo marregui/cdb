@@ -12,7 +12,8 @@ import dev.marregui.cdb.Timestamps;
  * and its retention ({@code ttlMicrosOrMonths}: 0 for none, a positive span in microseconds, or a negative count of
  * calendar months). An attached partition expires when its end falls before the TTL cutoff. A newest timestamp
  * in the future makes the cutoff count back from the current time. A {@code columnUnitTimestamp} is in the designated
- * column's unit: microseconds, or nanoseconds for a TIMESTAMP_NS column.
+ * column's unit: microseconds, or nanoseconds for a TIMESTAMP_NS column. {@code compressed} has the store compress
+ * each partition by itself once newer ones follow it; it says nothing of the partitions there are.
  */
 public record TableDef(
         String name,
@@ -20,7 +21,8 @@ public record TableDef(
         int timestampIndex,
         PartitionBy partitionBy,
         List<String> dedupKeys,
-        long ttlMicrosOrMonths
+        long ttlMicrosOrMonths,
+        boolean compressed
 ) {
 
     /** The most columns a table has: 1,024. Not measured; set so a client cannot grow one row without end. */
@@ -33,6 +35,12 @@ public record TableDef(
     public TableDef {
         columns = List.copyOf(columns);
         dedupKeys = List.copyOf(dedupKeys);
+    }
+
+    /** A table whose partitions the store does not compress by itself. */
+    public TableDef(final String name, final List<ColumnDef> columns, final int timestampIndex,
+            final PartitionBy partitionBy, final List<String> dedupKeys, final long ttlMicrosOrMonths) {
+        this(name, columns, timestampIndex, partitionBy, dedupKeys, ttlMicrosOrMonths, false);
     }
 
     /** The index of the column named {@code column}, matched without regard to case. Returns -1 if absent. */
@@ -69,7 +77,7 @@ public record TableDef(
     public TableDef withColumn(final ColumnDef column) {
         final List<ColumnDef> more = new ArrayList<>(columns);
         more.add(column);
-        return new TableDef(name, more, timestampIndex, partitionBy, dedupKeys, ttlMicrosOrMonths);
+        return new TableDef(name, more, timestampIndex, partitionBy, dedupKeys, ttlMicrosOrMonths, compressed);
     }
 
     /**
@@ -80,7 +88,7 @@ public record TableDef(
         final List<ColumnDef> fewer = new ArrayList<>(columns);
         fewer.remove(c);
         return new TableDef(name, fewer, timestampIndex > c ? timestampIndex - 1 : timestampIndex, partitionBy,
-                dedupKeys, ttlMicrosOrMonths);
+                dedupKeys, ttlMicrosOrMonths, compressed);
     }
 
     /**
@@ -101,17 +109,22 @@ public record TableDef(
         for (final String key : dedupKeys) {
             keys.add(key.equalsIgnoreCase(old.name()) ? to : key);
         }
-        return new TableDef(name, renamed, timestampIndex, partitionBy, keys, ttlMicrosOrMonths);
+        return new TableDef(name, renamed, timestampIndex, partitionBy, keys, ttlMicrosOrMonths, compressed);
     }
 
     public TableDef withColumnSchema(final int c, final ColumnDef column) {
         final List<ColumnDef> changed = new ArrayList<>(columns);
         changed.set(c, column);
-        return new TableDef(name, changed, timestampIndex, partitionBy, dedupKeys, ttlMicrosOrMonths);
+        return new TableDef(name, changed, timestampIndex, partitionBy, dedupKeys, ttlMicrosOrMonths, compressed);
+    }
+
+    /** The same table, its partitions compressed by the store itself or not. */
+    public TableDef withCompressed(final boolean compressed) {
+        return new TableDef(name, columns, timestampIndex, partitionBy, dedupKeys, ttlMicrosOrMonths, compressed);
     }
 
     /** The same table with its TTL set to {@code ttlMicrosOrMonths}, as {@link #ttlMicrosOrMonths} holds it. */
     public TableDef withTtlMicrosOrMonths(final long ttlMicrosOrMonths) {
-        return new TableDef(name, columns, timestampIndex, partitionBy, dedupKeys, ttlMicrosOrMonths);
+        return new TableDef(name, columns, timestampIndex, partitionBy, dedupKeys, ttlMicrosOrMonths, compressed);
     }
 }

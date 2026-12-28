@@ -266,6 +266,10 @@ public sealed interface Plan {
     record SetTtl(String table, long ttlMicrosOrMonths) implements Change {
     }
 
+    /** {@code ALTER TABLE SET COMPRESSION}: {@code on} as {@link TableDef#compressed} holds it. */
+    record SetCompression(String table, boolean on) implements Change {
+    }
+
     /**
      * Applies against the planned {@code column} definition. A null schema drops it, a pending schema checks new
      * writes, and VALIDATE reuses the current schema with the pending flag cleared so the commit checks history.

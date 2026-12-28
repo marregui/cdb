@@ -251,6 +251,8 @@ public final class Store implements AutoCloseable {
     private Applier applier;
     // started after the applier when options are timed; null before, and for a store that forces each commit
     private LogForcer forcer;
+    // started after the applier; null before
+    private Compressor compressor;
     // the disk the root takes and the check of statements that grow it; set by open before any table loads
     private StorageBudget budget;
     // the folder SQL reads files from; set by open before the store is published, null when it has none
@@ -295,6 +297,8 @@ public final class Store implements AutoCloseable {
             store.applier = new Applier(store, name);
             store.applier.start();
             store.budget.start();
+            store.compressor = new Compressor(store, name);
+            store.compressor.start();
             if (options.isTimed()) {
                 store.forcer = new LogForcer(name, options.logForceMillis());
                 store.forcer.start();
@@ -602,7 +606,8 @@ public final class Store implements AutoCloseable {
                 out.add(new PartitionInfo(TableFiles.partitionName(v.lowerBound(), partitionBy),
                         def.timestampMicros(v.minTimestamp()), def.timestampMicros(v.maxTimestamp()),
                         v.rowCount(), v.mappedBytes(), v == active, detached.contains(v),
-                        v.isParquet() ? PartitionInfo.PARQUET : PartitionInfo.NATIVE));
+                        v.isParquet() ? PartitionInfo.PARQUET
+                                : v.packed ? PartitionInfo.COMPRESSED : PartitionInfo.NATIVE));
             }
             return new PartitionListing(snapshot.def(), out);
         } finally {
@@ -915,6 +920,12 @@ public final class Store implements AutoCloseable {
         return options;
     }
 
+    /** The store's compressor. */
+    @TestOnly
+    Compressor compressor() {
+        return compressor;
+    }
+
     /** The store's applier. */
     Applier applier() {
         return applier;
@@ -1016,10 +1027,10 @@ public final class Store implements AutoCloseable {
      * files, and a log force or a retired folder deletion may still be in flight. The close then fails naming what
      * it waited for and keeps the root's lock. A later close waits again, closes what is left and releases the lock.
      *
-     * <p>It waits in five stages, each for at most 10 s of its own: the applier with the checkpointer, the storage
-     * walk, the log force, the tables, the folder deletions. A later stage can only finish the work with time of its
-     * own. The waits add up to 50 s at most, 30 s without a storage limit and a log force interval, whose stages are
-     * then not there.
+     * <p>It waits in six stages, each for at most 10 s of its own: the applier with the checkpointer, the storage
+     * walk, the compressor, the log force, the tables, the folder deletions. A later stage can only finish the work
+     * with time of its own. The waits add up to 60 s at most, 40 s without a storage limit and a log force interval,
+     * whose stages are then not there.
      */
     @Override
     public void close() {
@@ -1036,6 +1047,14 @@ public final class Store implements AutoCloseable {
                 if (budget != null) {
                     budget.stop();
                 }
+                if (compressor != null) {
+                    compressor.stop();
+                }
+            }
+            // it reads a table's files and writes beside them, so no table is closed under it
+            if (compressor != null && !compressor.join()) {
+                throw new CdbException("cannot close store, compression still running, root lock kept [root=" + root
+                        + ']', -1);
             }
             // a last force of every dirty log; a commit of a writer still open is forced on its own thread. A force
             // still running past the wait may use any table's log, so no table is closed under it
@@ -1661,7 +1680,10 @@ public final class Store implements AutoCloseable {
                 }
                 cutToCommitted(partition, def, entry.rows());
                 final List<Version> target = entry.detached() ? detached : versions;
-                target.add(Version.open(partition, def, entry.rows(), state.symbols(), entry.columns(),
+                target.add(entry.packed()
+                        ? Version.openPacked(partition, def, entry.rows(), state.symbols(), entry.columns(),
+                        state.mappings)
+                        : Version.open(partition, def, entry.rows(), state.symbols(), entry.columns(),
                         state.mappings));
             }
             state.init(new TableState.Snapshot(txn.number(), def, versions, detached));
@@ -1752,6 +1774,9 @@ public final class Store implements AutoCloseable {
                 }
                 for (final ColumnDef column : def.columns()) {
                     checkNativeColumnFile(path.resolve(column.name() + ".d"));
+                    if (entry.packed()) {
+                        checkNativeColumnFile(path.resolve(column.name() + TableFiles.PACKED_SUFFIX));
+                    }
                     if (column.type().isVariable()) {
                         checkNativeColumnFile(path.resolve(column.name() + ".i"));
                     }
@@ -1948,7 +1973,7 @@ public final class Store implements AutoCloseable {
                     + ", columns=" + txn.columns() + ", defined=" + stored.columns().size() + ']', -1);
         }
         return new TableDef(stored.name(), stored.columns().subList(0, txn.columns()), stored.timestampIndex(),
-                stored.partitionBy(), stored.dedupKeys(), txn.ttlMicrosOrMonths());
+                stored.partitionBy(), stored.dedupKeys(), txn.ttlMicrosOrMonths(), stored.compressed());
     }
 
     /**

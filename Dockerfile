@@ -3,7 +3,7 @@
 # Every release publishes it as ghcr.io/marregui/cdb:<version>.
 #   docker build -t cdb .
 #   mkdir -p cdb-data
-#   docker run -d --stop-timeout 70 --user "$(id -u):$(id -g)" -p 127.0.0.1:9000:9000 -p 127.0.0.1:8812:8812 \
+#   docker run -d --stop-timeout 80 --user "$(id -u):$(id -g)" -p 127.0.0.1:9000:9000 -p 127.0.0.1:8812:8812 \
 #     -v "$PWD/cdb-data:/data" cdb
 # The data lives in /data/db and the two secrets in /data/auth (cdb writes them on its first start; every client
 # presents one). A PKCS12 keystore at /data/tls/keystore.p12, its password in /data/tls/keystore.password, turns TLS

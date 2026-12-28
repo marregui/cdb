@@ -27,7 +27,7 @@ final class Node implements AutoCloseable {
     private static final Pattern COUNT = Pattern.compile("\"count\":(\\d+)");
     /** {@code /ready} does no work, so it answers in milliseconds; after a miss it is asked again. */
     private static final Duration READY_TIMEOUT = Duration.ofSeconds(5);
-    /** The script waits up to 20 s for a start and 70 s for a stop; a restore copies the backup between the two. */
+    /** The script waits up to 20 s for a start and 80 s for a stop; a restore copies the backup between the two. */
     private static final Duration SCRIPT_TIMEOUT = Duration.ofSeconds(300);
 
     private final BufferedReader answers;

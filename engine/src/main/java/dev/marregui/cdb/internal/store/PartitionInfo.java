@@ -3,8 +3,9 @@ package dev.marregui.cdb.internal.store;
 /**
  * One committed partition listed by {@link Store#partitionListing(String)}. The name depends on its partition unit
  * ({@code 2026-11-01} by day). It carries the range of its rows' designated timestamps, the row count, the bytes
- * of its files, whether it is detached and its storage format: {@link #NATIVE} column files, or {@link #PARQUET} for
- * a detached partition kept as one Parquet file. The newest attached partition is active. Timestamps are
+ * of its files, whether it is detached and its storage format: {@link #NATIVE} column files,
+ * {@link #COMPRESSED} ones, or {@link #PARQUET} for a detached partition kept as one Parquet file.
+ * The newest attached partition is active. Timestamps are
  * {@code Long.MIN_VALUE} for a table without a designated timestamp.
  */
 public record PartitionInfo(String name, long minTimestampMicros, long maxTimestampMicros, long rows, long diskBytes,
@@ -12,6 +13,9 @@ public record PartitionInfo(String name, long minTimestampMicros, long maxTimest
 
     /** The format of a partition kept as cdb's own column files. */
     public static final String NATIVE = "native";
+
+    /** The format of a partition whose column files are compressed. */
+    public static final String COMPRESSED = "compressed";
 
     /** The format of a detached partition kept as one Parquet file. */
     public static final String PARQUET = "parquet";

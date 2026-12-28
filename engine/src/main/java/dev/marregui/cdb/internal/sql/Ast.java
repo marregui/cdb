@@ -13,7 +13,7 @@ public sealed interface Ast {
 
     /** A statement {@link Parser#parse} returns. */
     sealed interface Statement extends Ast permits Query, CreateTable, Update, Show, Insert,
-            AlterTable, DropTable, Truncate, DropPartition, Delete, Explain, DropColumn, RenameColumn,
+            AlterTable, SetCompression, DropTable, Truncate, DropPartition, Delete, Explain, DropColumn, RenameColumn,
             SetJsonSchema, Backup {
     }
 
@@ -159,8 +159,8 @@ public sealed interface Ast {
 
     /**
      * {@code CREATE TABLE [IF NOT EXISTS] t (…) [TIMESTAMP(ts)] [PARTITION BY DAY] [TTL n UNIT] [WAL|BYPASS WAL]
-     * [DEDUP UPSERT KEYS(…)]}; {@code ttl} as written ({@code 30 DAYS}) or null; other clauses ({@code CAPACITY},
-     * {@code WAL}) are read and dropped.
+     * [DEDUP UPSERT KEYS(…)]}, {@code COMPRESSION ON|OFF} after the TTL; {@code ttl} as written ({@code 30 DAYS}) or
+     * null; other clauses ({@code CAPACITY}, {@code WAL}) are read and dropped.
      */
     record CreateTable(
             String name,
@@ -169,9 +169,17 @@ public sealed interface Ast {
             String timestamp,
             String partitionBy,
             String ttl,
+            boolean compression,
             List<String> dedupKeys,
             int pos
     ) implements Statement {
+
+        /** A table written without compression. */
+        public CreateTable(final String name, final boolean ifNotExists, final List<ColumnSpec> columns,
+                final String timestamp, final String partitionBy, final String ttl, final List<String> dedupKeys,
+                final int pos) {
+            this(name, ifNotExists, columns, timestamp, partitionBy, ttl, false, dedupKeys, pos);
+        }
     }
 
     record Assignment(String column, Expr value) {
@@ -199,6 +207,10 @@ public sealed interface Ast {
     record AlterTable(String table, List<AddColumn> addColumns, String ttl, int pos) implements Statement {
     }
 
+    /** {@code ALTER TABLE t SET COMPRESSION ON|OFF}. */
+    record SetCompression(String table, boolean on, int pos) implements Statement {
+    }
+
     /**
      * SET checks history at commit, SET_PENDING ({@code FOR NEW WRITES}) checks new writes, VALIDATE checks history
      * against the pending schema, and DROP removes it.
@@ -223,7 +235,7 @@ public sealed interface Ast {
     /**
      * {@code ALTER TABLE t DROP PARTITION LIST 'p'[, 'q']} ({@code names} the partition names as written, {@code where}
      * null) or {@code ALTER TABLE t DROP PARTITION WHERE <predicate on the designated timestamp>} ({@code names}
-     * empty). Attach, detach and detached drop use the same list form.
+     * empty). Attach, detach, detached drop, compress and decompress use the same list form.
      */
     record DropPartition(String table, List<String> names, Expr where, int pos, PartitionAction action)
             implements Statement {

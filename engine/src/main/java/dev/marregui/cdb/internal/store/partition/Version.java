@@ -37,7 +37,9 @@ import dev.marregui.cdb.internal.vector.Vector;
  * lets go: the arena is closed and the folder deleted. Reads are stateless, so one version serves every reader thread
  * at once. Column files: {@code <col>.d} fixed width (8 bytes LONG, TIMESTAMP, DOUBLE; 16 bytes UUID; 1 byte BOOLEAN; a
  * 4-byte key SYMBOL), VARCHAR {@code <col>.i} (8-byte end offsets, a NULL as the end's complement) and {@code <col>.d}
- * (UTF-8), little-endian; an array column the same two files, its {@code <col>.d} the elements, 8 bytes each. A file
+ * (UTF-8), little-endian; an array column the same two files, its {@code <col>.d} the elements, 8 bytes each. In a
+ * compressed partition ({@link #packed}) a fixed-width column can have the one file {@code <col>.z} instead
+ * ({@link PackedColumn}), which its reads decode. A file
  * may run past what the committed rows need (an append in place that failed leaves bytes after the committed end): the
  * version reads by its row count, never by a file's size.
  * <p>
@@ -59,6 +61,8 @@ public final class Version implements PartitionReader {
     private static final int TEXT_UNIT = TableFiles.unit(CdbType.VARCHAR);
     private static final VarHandle BYTES_AS_LONGS = MethodHandles.byteArrayViewVarHandle(long[].class,
             ByteOrder.LITTLE_ENDIAN);
+    private static final VarHandle BYTES_AS_INTS = MethodHandles.byteArrayViewVarHandle(int[].class,
+            ByteOrder.LITTLE_ENDIAN);
     // keys summed in one loop: on an M2 Max 0.23 ns a key against 0.58 a row, for a key one row in 1,000 holds
     private static final int KEY_GROUP = 64;
     private static final int NULL_UNKNOWN = 0;
@@ -71,6 +75,11 @@ public final class Version implements PartitionReader {
     public final int fileColumns;
     // the snapshots holding this version; guarded by the owning TableState's lock
     private int refs;
+    /**
+     * True for a version written as a compressed partition: the table's transaction file says so, and only then can a
+     * column's file be a packed one.
+     */
+    public final boolean packed;
     /** The file of a detached partition kept as Parquet, which this version never maps; null for column files. */
     public final Path parquetFile;
 
@@ -78,6 +87,8 @@ public final class Version implements PartitionReader {
     private final Path[] dataFiles;
     private final Path[] indexFiles;
     private final long[] dataLength;
+    // per column, whether its data file is a PackedColumn
+    private final boolean[] packedFiles;
     private final SymbolTable[] symbols;
     // per SYMBOL column, the keys its dictionary had given when this version was opened, its rows' keys all among them
     private final int[] keySizes;
@@ -87,6 +98,7 @@ public final class Version implements PartitionReader {
     private final long minTimestamp;
     private final long maxTimestamp;
     private final long mappedBytes;
+    private final long plainBytes;
     private final AtomicReferenceArray<Mapped> columns;
     private final AtomicReferenceArray<ZoneMap> zones;
     private final AtomicReferenceArray<TextCache> textCaches;
@@ -113,6 +125,7 @@ public final class Version implements PartitionReader {
             final Path[] dataFiles,
             final Path[] indexFiles,
             final long[] dataLength,
+            final boolean[] packedFiles,
             final SymbolTable[] symbols,
             final Mappings mappings,
             final long rowCount,
@@ -120,18 +133,22 @@ public final class Version implements PartitionReader {
             final long minTimestamp,
             final long maxTimestamp,
             final long mappedBytes,
+            final long plainBytes,
             final int fileColumns,
+            final boolean packed,
             final Version appendedTo,
             final Path parquetFile
     ) {
         this.dir = dir;
         this.folder = dir.getFileName().toString();
         this.fileColumns = fileColumns;
+        this.packed = packed;
         this.parquetFile = parquetFile;
         this.types = types;
         this.dataFiles = dataFiles;
         this.indexFiles = indexFiles;
         this.dataLength = dataLength;
+        this.packedFiles = packedFiles;
         this.symbols = symbols;
         this.keySizes = new int[symbols.length];
         for (int c = 0; c < symbols.length; c++) {
@@ -143,6 +160,7 @@ public final class Version implements PartitionReader {
         this.minTimestamp = minTimestamp;
         this.maxTimestamp = maxTimestamp;
         this.mappedBytes = mappedBytes;
+        this.plainBytes = plainBytes;
         this.columns = new AtomicReferenceArray<>(types.length);
         this.zones = new AtomicReferenceArray<>(types.length);
         this.textCaches = new AtomicReferenceArray<>(types.length);
@@ -182,7 +200,16 @@ public final class Version implements PartitionReader {
      */
     public static Version open(final Path dir, final TableDef def, final long rowCount,
             final List<SymbolTable> symbolsByColumn, final int fileColumns, final Mappings mappings) {
-        return open(dir, def, rowCount, symbolsByColumn, fileColumns, mappings, null);
+        return open(dir, def, rowCount, symbolsByColumn, fileColumns, mappings, false, null);
+    }
+
+    /**
+     * {@link #open(Path, TableDef, long, List, int, Mappings)} of a compressed partition: a column that has no
+     * {@code .d} file there can have a packed one.
+     */
+    public static Version openPacked(final Path dir, final TableDef def, final long rowCount,
+            final List<SymbolTable> symbolsByColumn, final int fileColumns, final Mappings mappings) {
+        return open(dir, def, rowCount, symbolsByColumn, fileColumns, mappings, true, null);
     }
 
     /**
@@ -192,25 +219,30 @@ public final class Version implements PartitionReader {
      */
     public static Version appended(final Version appendedTo, final TableDef def, final long rowCount,
             final List<SymbolTable> symbolsByColumn, final Mappings mappings) {
-        return open(appendedTo.dir, def, rowCount, symbolsByColumn, appendedTo.fileColumns, mappings, appendedTo);
+        return open(appendedTo.dir, def, rowCount, symbolsByColumn, appendedTo.fileColumns, mappings, false,
+                appendedTo);
     }
 
     private static Version open(final Path dir, final TableDef def, final long rowCount,
             final List<SymbolTable> symbolsByColumn, final int fileColumns, final Mappings mappings,
-            final Version appendedTo) {
+            final boolean packed, final Version appendedTo) {
         final List<ColumnDef> columnDefs = def.columns();
         final int n = columnDefs.size();
         final CdbType[] types = new CdbType[n];
         final Path[] dataFiles = new Path[n];
         final Path[] indexFiles = new Path[n];
         final long[] dataLength = new long[n];
+        final boolean[] packedFiles = new boolean[n];
         final SymbolTable[] symbols = new SymbolTable[n];
         try {
             if (!Files.isDirectory(dir)) {
                 throw new CdbException("refuse missing partition folder [table=" + def.name() + ", partition="
                         + dir.getFileName() + ']', -1);
             }
+            // the first and last timestamp of a packed column, its header read below
+            long[] packedEnds = null;
             long mapped = 0L;
+            long plain = 0L;
             int firstAbsent = -1;
             for (int c = 0; c < n; c++) {
                 final ColumnDef column = columnDefs.get(c);
@@ -218,6 +250,17 @@ public final class Version implements PartitionReader {
                 symbols[c] = symbolsByColumn.get(c);
                 final Path d = dir.resolve(column.name() + ".d");
                 if (!Files.exists(d)) {
+                    final Path z = dir.resolve(column.name() + TableFiles.PACKED_SUFFIX);
+                    if (packed && firstAbsent < 0 && PackedColumn.packs(column.type()) && Files.exists(z)) {
+                        dataFiles[c] = z;
+                        packedFiles[c] = true;
+                        dataLength[c] = Files.size(z);
+                        final long[] ends = PackedColumn.ends(z, column.type(), rowCount, dataLength[c]);
+                        packedEnds = c == def.timestampIndex() ? ends : packedEnds;
+                        mapped += dataLength[c];
+                        plain += TableFiles.fixedBytes(column.type(), rowCount);
+                        continue;
+                    }
                     if (firstAbsent < 0) {
                         firstAbsent = c;
                     }
@@ -232,10 +275,12 @@ public final class Version implements PartitionReader {
                 dataFiles[c] = d;
                 final long dataSize = Files.size(d);
                 mapped += dataSize;
+                plain += dataSize;
                 if (column.type().isVariable()) {
                     final Path i = dir.resolve(column.name() + ".i");
                     final long indexSize = Files.size(i);
                     mapped += indexSize;
+                    plain += indexSize;
                     final long committedBytes = TableFiles.fixedBytes(column.type(), rowCount);
                     checkCommitted(i, indexSize, committedBytes);
                     indexFiles[c] = i;
@@ -262,7 +307,10 @@ public final class Version implements PartitionReader {
             }
             final long min;
             final long max;
-            if (ts >= 0 && dataFiles[ts] != null && rowCount > 0L) {
+            if (packedEnds != null && rowCount > 0L) {
+                min = packedEnds[0];
+                max = packedEnds[1];
+            } else if (ts >= 0 && dataFiles[ts] != null && rowCount > 0L) {
                 min = StoreFiles.readLong(dataFiles[ts], 0L);
                 max = StoreFiles.readLong(dataFiles[ts], dataLength[ts] - Long.BYTES);
             } else {
@@ -270,8 +318,8 @@ public final class Version implements PartitionReader {
                 max = Long.MIN_VALUE;
             }
             final long lower = ts >= 0 ? Retention.floor(def.timestampMicros(min), def.partitionBy()) : Long.MIN_VALUE;
-            return new Version(dir, types, dataFiles, indexFiles, dataLength, symbols, mappings, rowCount, lower, min,
-                    max, mapped, present, appendedTo, null);
+            return new Version(dir, types, dataFiles, indexFiles, dataLength, packedFiles, symbols, mappings, rowCount,
+                    lower, min, max, mapped, plain, present, packed, appendedTo, null);
         } catch (final IOException e) {
             throw new CdbException("cannot map partition [dir=" + dir + ']', e);
         }
@@ -298,9 +346,9 @@ public final class Version implements PartitionReader {
         for (int c = 0; c < n; c++) {
             types[c] = columnDefs.get(c).type();
         }
-        return new Version(dir, types, new Path[n], new Path[n], new long[n], new SymbolTable[n], mappings, rowCount,
-                Retention.floor(def.timestampMicros(minTimestamp), def.partitionBy()), minTimestamp, maxTimestamp,
-                bytes, fileColumns, null, file);
+        return new Version(dir, types, new Path[n], new Path[n], new long[n], new boolean[n], new SymbolTable[n],
+                mappings, rowCount, Retention.floor(def.timestampMicros(minTimestamp), def.partitionBy()),
+                minTimestamp, maxTimestamp, bytes, bytes, fileColumns, false, null, file);
     }
 
     /**
@@ -325,6 +373,25 @@ public final class Version implements PartitionReader {
     /** The bytes this version maps once every column is read, the size of its files. */
     public long mappedBytes() {
         return mappedBytes;
+    }
+
+    /** The bytes of this version's files with no column packed: what writing its rows anew takes. */
+    public long plainBytes() {
+        return plainBytes;
+    }
+
+    /** Whether the file of {@code column} is a {@link PackedColumn}. */
+    public boolean isPacked(final int column) {
+        return column < packedFiles.length && packedFiles[column];
+    }
+
+    /** Shares the files of {@code column}, which has files here, with the folder {@code target}, named {@code name}. */
+    public void linkColumn(final int column, final Path target, final String name) throws IOException {
+        StoreFiles.link(dataFiles[column],
+                target.resolve(name + (packedFiles[column] ? TableFiles.PACKED_SUFFIX : ".d")));
+        if (indexFiles[column] != null) {
+            StoreFiles.link(indexFiles[column], target.resolve(name + ".i"));
+        }
     }
 
     /**
@@ -394,14 +461,62 @@ public final class Version implements PartitionReader {
 
     /**
      * Copies the committed bytes {@code [from, from + n)} of {@code column}'s data file, read as {@code type}, into
-     * {@code dst} at {@code at}, as they lie there. The column has its files in this version (below
-     * {@link #fileColumns}).
+     * {@code dst} at {@code at}, as they lie there, or would if the column were not packed: whole values then. The
+     * column has its files in this version (below {@link #fileColumns}).
      */
     void copyData(final int column, final CdbType type, final long from, final byte[] dst, final int at,
             final int n) {
         final Mapped m = acquire(column, type);
         try {
-            MemorySegment.copy(filed(m, column).data(), ValueLayout.JAVA_BYTE, from, dst, at, n);
+            if (filed(m, column).packed() != null) {
+                unpack(m.packed(), type, from, dst, at, n);
+                return;
+            }
+            MemorySegment.copy(m.data(), ValueLayout.JAVA_BYTE, from, dst, at, n);
+        } finally {
+            release();
+        }
+    }
+
+    // copyData of an 8-byte column that is packed
+    private static void unpack(final PackedColumn column, final CdbType type, final long from, final byte[] dst,
+            final int at, final int n) {
+        if ((from | n) % Long.BYTES != 0L) {
+            throw new IllegalStateException("refuse copy of part of a packed value [from=" + from + ", bytes=" + n
+                    + ']');
+        }
+        final int rows = n / Long.BYTES;
+        final int chunk = Math.min(rows, ZoneMap.BLOCK_ROWS);
+        final boolean doubles = type == CdbType.DOUBLE;
+        final long[] longs = doubles ? null : new long[chunk];
+        final double[] values = doubles ? new double[chunk] : null;
+        for (int done = 0; done < rows; done += chunk) {
+            final int count = Math.min(chunk, rows - done);
+            if (doubles) {
+                column.doubles(from / Long.BYTES + done, count, values, 0);
+            } else {
+                column.longs(from / Long.BYTES + done, count, longs, 0);
+            }
+            for (int i = 0; i < count; i++) {
+                BYTES_AS_LONGS.set(dst, at + (done + i) * Long.BYTES,
+                        doubles ? Double.doubleToRawLongBits(values[i]) : longs[i]);
+            }
+        }
+    }
+
+    /**
+     * Writes the keys of rows {@code [from, from + n)} of SYMBOL column {@code column}, -1 for NULL, to {@code dst}
+     * from index 0, each checked as {@link #read} checks it. The column has its files in this version.
+     */
+    void keys(final int column, final long from, final int n, final int[] dst) {
+        final Mapped m = acquire(column, CdbType.SYMBOL);
+        try {
+            if (filed(m, column).packed() != null) {
+                m.packed().keys(from, n, dst, 0);
+            } else {
+                MemorySegment.copy(m.data(), INT_LE, from * Integer.BYTES, dst, 0, n);
+            }
+            checkKeys(column, dst, from, n);
         } finally {
             release();
         }
@@ -419,7 +534,16 @@ public final class Version implements PartitionReader {
     void copyKeys(final int column, final long from, final int n, final byte[] dst, final int at) {
         final Mapped m = acquire(column, CdbType.SYMBOL);
         try {
-            final MemorySegment keys = filed(m, column).data();
+            if (filed(m, column).packed() != null) {
+                final int[] keys = new int[n];
+                m.packed().keys(from, n, keys, 0);
+                checkKeys(column, keys, from, n);
+                for (int i = 0; i < n; i++) {
+                    BYTES_AS_INTS.set(dst, at + i * Integer.BYTES, keys[i]);
+                }
+                return;
+            }
+            final MemorySegment keys = m.data();
             checkKeys(column, keys, from, n);
             MemorySegment.copy(keys, ValueLayout.JAVA_BYTE, from * Integer.BYTES, dst, at, n * Integer.BYTES);
         } finally {
@@ -483,6 +607,10 @@ public final class Version implements PartitionReader {
                 Arrays.fill(dst, 0, n, Long.MIN_VALUE);
                 return;
             }
+            if (m.packed() != null) {
+                m.packed().longs(from, n, dst, 0);
+                return;
+            }
             MemorySegment.copy(m.data(), LONG_LE, from * Long.BYTES, dst, 0, n);
         } finally {
             release();
@@ -511,6 +639,10 @@ public final class Version implements PartitionReader {
                 Arrays.fill(dst, 0, n, Double.NaN);
                 return;
             }
+            if (m.packed() != null) {
+                m.packed().doubles(from, n, dst, 0);
+                return;
+            }
             MemorySegment.copy(m.data(), DOUBLE_LE, from * Double.BYTES, dst, 0, n);
         } finally {
             release();
@@ -537,7 +669,8 @@ public final class Version implements PartitionReader {
 
     /**
      * A SYMBOL column is read once for a negative key, the answer kept for the life of the version (4 bytes a row,
-     * sequential), from the rows the version appended to did not cover; any other column answers true.
+     * sequential), from the rows the version appended to did not cover, or for one by its blocks' smallest keys when it
+     * is packed; any other column answers true.
      */
     @Override
     public boolean mayHoldNull(final int column) {
@@ -550,8 +683,8 @@ public final class Version implements PartitionReader {
         }
         final Mapped m = acquire(column, CdbType.SYMBOL, CdbType.VARCHAR);
         try {
-            boolean some = m == null;
-            if (!some) {
+            boolean some = m == null || m.packed() != null && m.packed().holdsNullKey(rowCount);
+            if (!some && m.packed() == null) {
                 final MemorySegment segment = m.data();
                 final long end = rowCount * Integer.BYTES;
                 for (long at = nullFreeRows[column] * Integer.BYTES; at < end && !some; at += Integer.BYTES) {
@@ -571,6 +704,16 @@ public final class Version implements PartitionReader {
         try {
             if (m == null) {
                 Arrays.fill(dst, 0, n, null);
+                return;
+            }
+            if (m.packed() != null) {
+                final int[] keys = new int[n];
+                m.packed().keys(from, n, keys, 0);
+                checkKeys(column, keys, from, n);
+                final String[] values = symbols[column].values();
+                for (int i = 0; i < n; i++) {
+                    dst[i] = keys[i] < 0 ? null : values[keys[i]];
+                }
                 return;
             }
             final MemorySegment segment = m.data();
@@ -600,7 +743,8 @@ public final class Version implements PartitionReader {
 
     /**
      * Reads the mapped segments straight into {@code dst}: a VARCHAR as its UTF-8 bytes, a SYMBOL as its key of the
-     * table's dictionary; no String is made. LONG, TIMESTAMP, DOUBLE and SYMBOL values go in one bulk copy each.
+     * table's dictionary; no String is made. LONG, TIMESTAMP, DOUBLE and SYMBOL values go in one bulk copy each, or are
+     * decoded into {@code dst} when the column is packed.
      */
     @Override
     public void read(final int column, final long from, final int n, final Vector dst, final int at) {
@@ -610,6 +754,10 @@ public final class Version implements PartitionReader {
                 for (int i = 0; i < n; i++) {
                     dst.setNull(at + i);
                 }
+                return;
+            }
+            if (m.packed() != null) {
+                readPacked(m.packed(), column, from, n, dst, at);
                 return;
             }
             final MemorySegment segment = m.data();
@@ -645,6 +793,45 @@ public final class Version implements PartitionReader {
         }
     }
 
+    // read of a packed column
+    private void readPacked(final PackedColumn packedColumn, final int column, final long from, final int n,
+            final Vector dst, final int at) {
+        switch (types[column]) {
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> dst.readLongs(at, packedColumn, from, n);
+            case DOUBLE -> dst.readDoubles(at, packedColumn, from, n);
+            default -> {
+                if (!dst.readSymbols(at, packedColumn, from, n, symbols[column], keySizes[column])) {
+                    final int[] keys = new int[n];
+                    packedColumn.keys(from, n, keys, 0);
+                    throw corruptKeys(column, keys, from, n);
+                }
+            }
+        }
+    }
+
+    // fetch of a packed column
+    private void fetchPacked(final PackedColumn packedColumn, final int column, final long[] rows, final int from,
+            final int n, final Vector dst, final int at) {
+        switch (types[column]) {
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> {
+                for (int k = 0; k < n; k++) {
+                    dst.setLong(at + k, packedColumn.longAt(rows[from + k]));
+                }
+            }
+            case DOUBLE -> {
+                for (int k = 0; k < n; k++) {
+                    dst.setDouble(at + k, packedColumn.doubleAt(rows[from + k]));
+                }
+            }
+            default -> {
+                for (int k = 0; k < n; k++) {
+                    final long row = rows[from + k];
+                    setSymbol(dst, at + k, symbols[column], checkedKey(column, row, packedColumn.keyAt(row)));
+                }
+            }
+        }
+    }
+
     /**
      * The distance between two ends of the index, without a read of the texts. A corrupt index gives a wrong number,
      * which {@link #read} and {@link #fetch} of the rows then refuse.
@@ -677,6 +864,10 @@ public final class Version implements PartitionReader {
                 for (int k = 0; k < n; k++) {
                     dst.setNull(at + k);
                 }
+                return;
+            }
+            if (m.packed() != null) {
+                fetchPacked(m.packed(), column, rows, from, n, dst, at);
                 return;
             }
             final MemorySegment segment = m.data();
@@ -736,11 +927,13 @@ public final class Version implements PartitionReader {
                 return micros > Long.MIN_VALUE ? rowCount : 0L;
             }
             final MemorySegment segment = m.data();
+            final PackedColumn packedColumn = m.packed();
             long lo = 0L;
             long hi = rowCount;
             while (lo < hi) {
                 final long mid = (lo + hi) >>> 1;
-                if (segment.get(LONG_LE, mid * Long.BYTES) < micros) {
+                if ((packedColumn == null ? segment.get(LONG_LE, mid * Long.BYTES) : packedColumn.longAt(mid))
+                        < micros) {
                     lo = mid + 1L;
                 } else {
                     hi = mid;
@@ -768,6 +961,9 @@ public final class Version implements PartitionReader {
                 // every row NULL, kept
                 return PartitionReader.keepAll(sel, n, count);
             }
+            if (m.packed() != null) {
+                return refine(m.packed(), from, n, sel, count, op, constant);
+            }
             return refine(m.data(), zoneMap(column, ZoneMap.Keys.LONG), false, from, n, sel, count, op, constant);
         } finally {
             release();
@@ -793,6 +989,9 @@ public final class Version implements PartitionReader {
             final long key = Double.isNaN(constant)
                     ? Long.MAX_VALUE
                     : ZoneMap.doubleKey(Double.doubleToRawLongBits(constant));
+            if (m.packed() != null) {
+                return refine(m.packed(), from, n, sel, count, op, key);
+            }
             return refine(m.data(), zoneMap(column, ZoneMap.Keys.DOUBLE), true, from, n, sel, count, op, key);
         } finally {
             release();
@@ -858,9 +1057,13 @@ public final class Version implements PartitionReader {
             final boolean keepEqual = op.holds(0);
             final boolean keepOther = op.holds(1);
             final Probe probe = probe(column, constant);
+            if (m.packed() != null) {
+                checkColumnKeys(column, m);
+                return m.packed().refineKeys(from, n, sel, count, probe.key(), keepEqual, keepOther);
+            }
             // one small method per loop: an uncommon trap in one discards only its own compiled code, not the others'
             if (types[column] == CdbType.SYMBOL) {
-                checkColumnKeys(column, segment);
+                checkColumnKeys(column, m);
                 return count == n
                         ? symbolChunk(segment, from, n, sel, probe.key(), keepEqual, keepOther)
                         : symbolSurvivors(segment, from, sel, count, probe.key(), keepEqual, keepOther);
@@ -1024,6 +1227,12 @@ public final class Version implements PartitionReader {
                 Arrays.fill(dst, 0, count, Long.MIN_VALUE);
                 return;
             }
+            if (m.packed() != null) {
+                for (int i = 0; i < count; i++) {
+                    dst[i] = m.packed().longAt(from + sel[i]);
+                }
+                return;
+            }
             final MemorySegment segment = m.data();
             for (int i = 0; i < count; i++) {
                 dst[i] = segment.get(LONG_LE, (from + sel[i]) * Long.BYTES);
@@ -1039,6 +1248,12 @@ public final class Version implements PartitionReader {
         try {
             if (m == null) {
                 Arrays.fill(dst, 0, count, Double.NaN);
+                return;
+            }
+            if (m.packed() != null) {
+                for (int i = 0; i < count; i++) {
+                    dst[i] = m.packed().doubleAt(from + sel[i]);
+                }
                 return;
             }
             final MemorySegment segment = m.data();
@@ -1083,7 +1298,8 @@ public final class Version implements PartitionReader {
                 final String[] values = symbols[column].values();
                 for (int i = 0; i < count; i++) {
                     final long row = from + sel[i];
-                    final int key = checkedKey(column, row, segment.get(INT_LE, row * Integer.BYTES));
+                    final int key = checkedKey(column, row, m.packed() != null
+                            ? m.packed().keyAt(row) : segment.get(INT_LE, row * Integer.BYTES));
                     dst[i] = key < 0 ? null : values[key];
                 }
                 return;
@@ -1149,6 +1365,12 @@ public final class Version implements PartitionReader {
         return count == n
                 ? refineChunk(segment, zones, doubles, from, n, sel, lo, hi, outside)
                 : refineSurvivors(segment, zones, doubles, from, sel, count, lo, hi, outside);
+    }
+
+    // refine of a packed column, which has its blocks' bounds itself
+    private static int refine(final PackedColumn packedColumn, final long from, final int n, final int[] sel,
+            final int count, final Compare op, final long key) {
+        return packedColumn.refine(from, n, sel, count, keepLow(op, key), keepHigh(op, key), op == Compare.NE);
     }
 
     // refine of the survivors sel[0, count): grouped by block, so each block's verdict is read once
@@ -1435,10 +1657,19 @@ public final class Version implements PartitionReader {
      * {@link #checkKeys} of every row of SYMBOL column {@code column}, once in the life of the version and from the
      * rows the version appended to did not cover: what compares keys alone, and so reads no value, asks it first.
      */
-    private void checkColumnKeys(final int column, final MemorySegment segment) {
+    private void checkColumnKeys(final int column, final Mapped m) {
         final long sound = soundKeyRows.get(column);
         if (sound < rowCount) {
-            checkKeys(column, segment, sound, Math.toIntExact(rowCount - sound));
+            if (m.packed() == null) {
+                checkKeys(column, m.data(), sound, Math.toIntExact(rowCount - sound));
+            } else {
+                final int[] keys = new int[ZoneMap.BLOCK_ROWS];
+                for (long row = sound; row < rowCount; row += keys.length) {
+                    final int n = (int) Math.min(keys.length, rowCount - row);
+                    m.packed().keys(row, n, keys, 0);
+                    checkKeys(column, keys, row, n);
+                }
+            }
             soundKeyRows.set(column, rowCount);
         }
     }
@@ -1453,6 +1684,26 @@ public final class Version implements PartitionReader {
         if (most > SymbolDictionary.lastRank(keySizes[column])) {
             throw corruptKeys(column, segment, from, n);
         }
+    }
+
+    /** {@link #checkedKey} of {@code keys[0, n)}, those of the rows from {@code from} of column {@code column}. */
+    private void checkKeys(final int column, final int[] keys, final long from, final int n) {
+        int most = Integer.MIN_VALUE;
+        for (int i = 0; i < n; i++) {
+            most = Math.max(most, SymbolDictionary.rank(keys[i]));
+        }
+        if (most > SymbolDictionary.lastRank(keySizes[column])) {
+            throw corruptKeys(column, keys, from, n);
+        }
+    }
+
+    // corruptKeys of keys already read
+    private CdbException corruptKeys(final int column, final int[] keys, final long from, final int n) {
+        int i = 0;
+        while (i < n - 1 && SymbolDictionary.rank(keys[i]) <= SymbolDictionary.lastRank(keySizes[column])) {
+            i++;
+        }
+        return corruptKey(column, from + i, keys[i]);
     }
 
     // the refusal of rows [from, from + n) of a SYMBOL column, one of whose keys is damaged: it names the first
@@ -1600,7 +1851,9 @@ public final class Version implements PartitionReader {
                     ? committed(indexFiles[column], mapFile(indexFiles[column]), rowCount * Long.BYTES)
                     : null;
             final MemorySegment data = committed(dataFiles[column], mapFile(dataFiles[column]), dataLength[column]);
-            final Mapped fresh = new Mapped(data, index);
+            final Mapped fresh = packedFiles[column]
+                    ? new Mapped(null, null, PackedColumn.of(dataFiles[column], data, types[column], rowCount))
+                    : new Mapped(data, index, null);
             columns.set(column, fresh);
             return fresh;
         } catch (final IOException e) {
@@ -1671,8 +1924,11 @@ public final class Version implements PartitionReader {
         return new Probe(constant, -1, utf8, tailWord(utf8));
     }
 
-    /** One column's committed bytes, mapped: its data and, for VARCHAR, its end offsets. */
-    private record Mapped(MemorySegment data, MemorySegment index) {
+    /**
+     * One column's committed bytes, mapped: its data and, for VARCHAR, its end offsets; or {@code packed} alone, those
+     * of a packed column.
+     */
+    private record Mapped(MemorySegment data, MemorySegment index, PackedColumn packed) {
     }
 
     /** A constant to compare a column with: its dictionary key (SYMBOL), or its UTF-8 bytes and their tail word. */

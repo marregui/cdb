@@ -204,7 +204,8 @@ class NewestFirstOrderTest {
                  Plan.SetOp _, Plan.Join _, Plan.AsOfJoin _, Plan.JsonEach _, Plan.CreateTable _, Plan.Update _,
                  Plan.Insert _,
                  Plan.AddColumns _,
-                 Plan.SetTtl _, Plan.SetJsonSchema _, Plan.Explain _, Plan.DropTable _, Plan.Truncate _,
+                 Plan.SetTtl _, Plan.SetCompression _, Plan.SetJsonSchema _, Plan.Explain _, Plan.DropTable _,
+                 Plan.Truncate _,
                  Plan.DropPartitions _,
                  Plan.Delete _, Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _,
                  Plan.FileScan _ -> null;

@@ -215,7 +215,7 @@ public final class PlanText {
                 sink.append(") timestamp=").append(def.timestampIndex()).append(" partition=")
                         .append(def.partitionBy()).append(" dedup=").append(def.dedupKeys())
                         .append(def.ttlMicrosOrMonths() < 0 ? " ttlMonths=" : " ttlMicros=")
-                        .append(Math.abs(def.ttlMicrosOrMonths()));
+                        .append(Math.abs(def.ttlMicrosOrMonths())).append(def.compressed() ? " compressed" : "");
                 end(sink, plan, notes);
             }
             case Plan.Update(final String table, final int[] columns, final List<Bound> values, final Bound where) -> {
@@ -265,6 +265,10 @@ public final class PlanText {
                         .append(Math.abs(ttlMicrosOrMonths));
                 end(sink, plan, notes);
             }
+            case Plan.SetCompression(final String table, final boolean on) -> {
+                sink.append("SetCompression ").append(table).append(on ? " on" : " off");
+                end(sink, plan, notes);
+            }
             case Plan.SetJsonSchema(final String table, final ColumnDef column, final JsonSchema schema,
                                     final boolean pending) -> {
                 sink.append(schema == null ? "DropJsonSchema " : "SetJsonSchema ").append(table).append('.')
@@ -303,6 +307,8 @@ public final class PlanText {
                     case DETACH_PARQUET -> "DetachPartitionsToParquet ";
                     case ATTACH -> "AttachPartitions ";
                     case DROP_DETACHED -> "DropDetachedPartitions ";
+                    case COMPRESS -> "CompressPartitions ";
+                    case DECOMPRESS -> "DecompressPartitions ";
                 }).append(table);
                 for (int i = 0; i < fromMicros.length; i++) {
                     sink.append(i > 0 ? ", " : " ");

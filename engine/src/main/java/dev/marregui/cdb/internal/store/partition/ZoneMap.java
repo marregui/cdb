@@ -118,8 +118,15 @@ final class ZoneMap {
             zone = read(column, block);
             zones.set(block, zone);
         }
-        final long lo = zone.min();
-        final long hi = zone.max();
+        return verdict(zone.min(), zone.max(), zone.hasNull(), low, high, outside);
+    }
+
+    /**
+     * What {@link #verdict(MemorySegment, int, long, long, boolean)} concludes about a block whose keys lie in
+     * {@code [lo, hi]}, {@code lo > hi} when every row is NULL, and which holds a NULL when {@code hasNull}.
+     */
+    static Verdict verdict(final long lo, final long hi, final boolean hasNull, final long low, final long high,
+            final boolean outside) {
         if (lo > hi) {
             return Verdict.ALL;
         }
@@ -128,7 +135,7 @@ final class ZoneMap {
         if (outside ? noneInside : allInside) {
             return Verdict.ALL;
         }
-        if ((outside ? allInside : noneInside) && !zone.hasNull()) {
+        if ((outside ? allInside : noneInside) && !hasNull) {
             return Verdict.NONE;
         }
         return Verdict.SOME;

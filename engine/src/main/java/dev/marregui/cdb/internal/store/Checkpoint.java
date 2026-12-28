@@ -70,6 +70,7 @@ final class Checkpoint {
             final boolean recovering,
             final WriteFrames frames
     ) throws IOException {
+        state.recordCheckpointForced(false);
         final List<Path> unforced = new ArrayList<>();
         for (final String folder : state.written()) {
             if (TableState.names(snapshot, folder)) {
@@ -132,16 +133,17 @@ final class Checkpoint {
         final List<TableFiles.Entry> partitions = new ArrayList<>(
                 snapshot.partitions().size() + snapshot.detached().size());
         for (final Version v : snapshot.partitions()) {
-            partitions.add(new TableFiles.Entry(v.folder, v.rowCount(), v.fileColumns));
+            partitions.add(columnFiles(v, false));
         }
         for (final Version v : snapshot.detached()) {
             partitions.add(v.isParquet()
                     ? new TableFiles.Entry(v.folder, v.rowCount(), v.fileColumns, true, true, v.minTimestamp(),
                             v.maxTimestamp())
-                    : new TableFiles.Entry(v.folder, v.rowCount(), v.fileColumns, true));
+                    : columnFiles(v, true));
         }
         store.beforeTxnReplace.run();
         final Path txnFile = state.dir.resolve(TableFiles.TXN);
+        state.recordCheckpointForced(true);
         final Path tmp = StoreFiles.moveText(txnFile, TableFiles.encodeTxn(new TableFiles.Txn(
                 snapshot.txn(), partitions, columns.size(), def.ttlMicrosOrMonths(), symbolBytes)));
         state.recordCheckpointMove(snapshot);
@@ -151,6 +153,11 @@ final class Checkpoint {
             state.poison();
             throw e;
         }
+    }
+
+    private static TableFiles.Entry columnFiles(final Version v, final boolean detached) {
+        return new TableFiles.Entry(v.folder, v.rowCount(), v.fileColumns, detached, false, Long.MIN_VALUE,
+                Long.MIN_VALUE, v.packed);
     }
 
     private static IOException finish(

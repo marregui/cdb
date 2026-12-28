@@ -41,14 +41,14 @@ answers without the platform.
 
 | Statement | Time |
 |---|---|
-| `INSERT` 10,000,000 generated rows, 30 days from 8 sensors | 2.9 s |
-| average and maximum of one day | 9 ms |
-| average per sensor, all rows | 11 ms |
-| average per hour, all rows (720 buckets) | 8 ms |
+| `INSERT` 10,000,000 generated rows, 30 days from 8 sensors | 1.5 s |
+| average and maximum of one day | 6 ms |
+| average per sensor, all rows | 10 ms |
+| average per hour, all rows (720 buckets) | 6 ms |
 | the newest row of each sensor | 1 ms |
 
-The table takes 200 MB on disk. This is cdb 1.10.2 with a 1 GB heap on an Apple M2 Max, timed over HTTP. Each query
-time is the median of seven runs after a first one, and that first run took 26 to 113 ms. Try it on your own machine:
+The table takes 200 MB on disk. Measured on 2026-12-28 with a 1 GB heap on an Apple M2 Max, timed over HTTP. Each query
+time is the median of seven runs after a first one, and that first run took 23 to 152 ms. Try it on your own machine:
 
 ```sql
 CREATE TABLE readings (ts TIMESTAMP, sensor SYMBOL, temp DOUBLE) TIMESTAMP(ts) PARTITION BY DAY;
@@ -167,11 +167,11 @@ The image runs on Intel and ARM machines. It holds a cut-down Java runtime and n
 
 ```sh
 mkdir -p cdb-data
-docker run -d --name cdb --stop-timeout 70 --user "$(id -u):$(id -g)" -p 127.0.0.1:9100:9000 \
+docker run -d --name cdb --stop-timeout 80 --user "$(id -u):$(id -g)" -p 127.0.0.1:9100:9000 \
   -p 127.0.0.1:8813:8812 -v "$PWD/cdb-data:/data" ghcr.io/marregui/cdb:1.14.0
 ```
 
-The commands above then work unchanged. A busy cdb can take up to 65 s to stop, and `--stop-timeout` allows for it.
+The commands above then work unchanged. A busy cdb can take up to 75 s to stop, and `--stop-timeout` allows for it.
 Every option is in [the guide](docs/cdb.md).
 
 ## What you can rely on

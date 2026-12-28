@@ -147,6 +147,11 @@ public final class Vector {
         MemorySegment.copy(src, LONG_LE, offset, longs, at, n);
     }
 
+    /** {@link #readLongs(int, MemorySegment, long, int)} of the rows {@code [from, from + n)} of {@code src}. */
+    public void readLongs(final int at, final ColumnSource src, final long from, final int n) {
+        src.longs(from, n, longs, at);
+    }
+
     /** {@link #readLongs} for UUID: the store keeps a value's halves in the order they have here. */
     public void readUuids(final int at, final MemorySegment src, final long offset, final int n) {
         MemorySegment.copy(src, LONG_LE, offset, longs, 2 * at, 2 * n);
@@ -155,6 +160,11 @@ public final class Vector {
     /** {@link #readLongs} for DOUBLE: NaN is NULL in both. */
     public void readDoubles(final int at, final MemorySegment src, final long offset, final int n) {
         MemorySegment.copy(src, DOUBLE_LE, offset, doubles, at, n);
+    }
+
+    /** {@link #readDoubles(int, MemorySegment, long, int)} of the rows {@code [from, from + n)} of {@code src}. */
+    public void readDoubles(final int at, final ColumnSource src, final long from, final int n) {
+        src.doubles(from, n, doubles, at);
     }
 
     /**
@@ -172,6 +182,21 @@ public final class Vector {
             final int size
     ) {
         return texts.readSymbols(at, src, offset, n, dictionary, size);
+    }
+
+    /**
+     * {@link #readSymbols(int, MemorySegment, long, int, SymbolDictionary, int)} of the rows {@code [from, from + n)}
+     * of {@code src}.
+     */
+    public boolean readSymbols(
+            final int at,
+            final ColumnSource src,
+            final long from,
+            final int n,
+            final SymbolDictionary dictionary,
+            final int size
+    ) {
+        return texts.readSymbols(at, src, from, n, dictionary, size);
     }
 
     /**

@@ -932,6 +932,7 @@ The clauses after the columns:
 | `TIMESTAMP(ts)` | names a `TIMESTAMP` or `TIMESTAMP_NS` column as the **designated timestamp** |
 | `PARTITION BY HOUR` \| `DAY` \| `WEEK` \| `MONTH` \| `YEAR` | cuts the table by time; needs a designated timestamp; `PARTITION BY NONE` is the same as leaving it out |
 | `TTL 3 DAYS` | drops old partitions by itself; needs partitions |
+| `COMPRESSION ON` | compresses closed partitions by itself; needs partitions ([section 11.2](#112-partitions-and-ttl)) |
 | `DEDUP UPSERT KEYS(ts, city)` | a row with the same keys replaces the stored one; the keys include the timestamp |
 | `IF NOT EXISTS` | after `CREATE TABLE`: no error when the table exists |
 
@@ -941,7 +942,7 @@ it, and every `INSERT` must give it a value. A table without one, like `cities`,
 `DEDUP` turns "add" into "add or replace". With `KEYS(ts, city)`, a second Madrid row for 06:00 replaces the first.
 Without `DEDUP`, both rows stay.
 
-cdb accepts `WAL` and `BYPASS WAL` after `TTL` and before `DEDUP`. Both use cdb's normal commit path.
+cdb accepts `WAL` and `BYPASS WAL` after `TTL` and `COMPRESSION` and before `DEDUP`. Both use cdb's normal commit path.
 A `SYMBOL` column accepts `CAPACITY n`, `CACHE` or `NOCACHE`, and `INDEX [CAPACITY n]` in that order.
 
 ### 11.2 Partitions and TTL
@@ -972,6 +973,20 @@ each time rows are written. A newest row in the future does not hurry it: cdb th
 | Change it | `ALTER TABLE weather SET TTL 2 WEEKS` |
 | Remove it | `ALTER TABLE weather SET TTL 0 DAYS` |
 
+**Compression** makes partitions smaller and changes nothing about what a query answers. With `COMPRESSION ON`, cdb
+compresses each partition by itself once a newer one follows it and no row has reached it for a minute. The newest
+partition stays as it is, so saving a row costs the same.
+
+| Compression | Statement |
+|---|---|
+| For a new table | `CREATE TABLE … PARTITION BY DAY TTL 30 DAYS COMPRESSION ON` |
+| For a table there is | `ALTER TABLE weather SET COMPRESSION ON`, which also compresses its older partitions |
+| Stop | `ALTER TABLE weather SET COMPRESSION OFF`; compressed partitions stay so |
+| By hand, by name | `ALTER TABLE weather COMPRESS PARTITION LIST '2026-06-01'` |
+| Back to plain files | `ALTER TABLE weather DECOMPRESS PARTITION LIST '2026-06-01'` |
+
+What it saves, what it costs and what an older cdb says to it: [cdb §5.5](cdb.md#55-compressed-partitions).
+
 ### 11.3 ALTER, TRUNCATE, DROP
 
 | Statement | Effect |
@@ -986,7 +1001,10 @@ each time rows are written. A newest row in the future does not hurry it: cdb th
 | `ALTER TABLE weather DETACH PARTITION LIST '2026-06-01'` | hide the partition from new queries and keep its column files |
 | `ALTER TABLE weather DETACH PARTITION LIST '2026-06-01' TO PARQUET` | store the partition as one detached Parquet file, including if it is already detached in column files |
 | `ALTER TABLE weather ATTACH PARTITION LIST '2026-06-01'` | make the detached partition visible to new queries, rebuilding column files from Parquet as needed |
-| `ALTER TABLE weather DROP DETACHED PARTITION LIST '2026-06-01'` | delete the detached partition, in either format |
+| `ALTER TABLE weather DROP DETACHED PARTITION LIST '2026-06-01'` | delete the detached partition, in any format |
+| `ALTER TABLE weather COMPRESS PARTITION LIST '2026-06-01'` | write the partition's files compressed, attached or detached |
+| `ALTER TABLE weather DECOMPRESS PARTITION LIST '2026-06-01'` | write them plain again |
+| `ALTER TABLE weather SET COMPRESSION ON` | have cdb compress closed partitions by itself; `OFF` stops it |
 | `TRUNCATE TABLE weather` | every attached row goes, the table stays |
 | `DROP TABLE weather` | the table goes |
 
@@ -997,11 +1015,12 @@ designated timestamp can be neither renamed nor dropped. A `DEDUP` key, a JSON c
 a table's last column cannot be dropped; the first two can be renamed.
 `DROP PARTITION WHERE` takes a test on the designated timestamp only.
 
-`DETACH`, `ATTACH` and `DROP DETACHED` apply to partitioned tables; a table with `PARTITION BY NONE` refuses them.
+`DETACH`, `ATTACH`, `DROP DETACHED`, `COMPRESS` and `DECOMPRESS` apply to partitioned tables; a table with
+`PARTITION BY NONE` refuses them, and `SET COMPRESSION ON` too.
 Each applies its whole list in one transaction. A name that is not a partition name of the table's unit is refused.
 A valid name is skipped and not counted when no partition of that name is in the state the statement needs: attached
-for `DETACH`, attached or detached in column files for `DETACH … TO PARQUET`, detached in either format for `ATTACH`
-and `DROP DETACHED`. A partition that does not exist is skipped the same way, and the statement does not fail.
+for `DETACH`, attached or detached in column files for `DETACH … TO PARQUET`, detached in any format for `ATTACH`
+and `DROP DETACHED`, in plain column files for `COMPRESS`, compressed for `DECOMPRESS`. A partition that does not exist is skipped the same way, and the statement does not fail.
 `TO PARQUET` follows `DETACH` only. What a detached partition means for writes, backups, open queries, TTL, row changes
 and column changes is in [cdb §7.2](cdb.md#72-remove-data-yourself). To query an archived file without attaching it, use
 [`read_parquet`](#134-read-files-read_parquet-and-read_csv).
@@ -1129,7 +1148,7 @@ documents to a proven second run. Why it has this shape: [ADR 0029](adr/0029-cdb
 | `active` | `BOOLEAN` | `true` for the newest attached partition only; a detached partition is never active |
 | `tableName` | `VARCHAR` | the table's name |
 | `state` | `SYMBOL` | `attached`, or `detached` for a partition hidden from new queries |
-| `format` | `SYMBOL` | `native` for column files, or `parquet` for a partition detached `TO PARQUET` |
+| `format` | `SYMBOL` | `native` for plain column files, `compressed` for compressed ones, or `parquet` for a partition detached `TO PARQUET` |
 
 The same facts come as table functions, which you can filter, join and sort like any table:
 
@@ -1344,9 +1363,10 @@ Why files are read this way: [ADR 0024](adr/0024-cdb-external-files.md).
 |---|---|
 | `SELECT …`, `WITH …`, a set operation, a bare table name | rows |
 | `CREATE TABLE` | zero |
-| `ALTER TABLE … ADD COLUMN` \| `DROP COLUMN` \| `RENAME COLUMN` \| `SET TTL` \| `ALTER COLUMN … SET SCHEMA` \| `VALIDATE SCHEMA` \| `DROP SCHEMA` | zero |
+| `ALTER TABLE … ADD COLUMN` \| `DROP COLUMN` \| `RENAME COLUMN` \| `SET TTL` \| `SET COMPRESSION` \| `ALTER COLUMN … SET SCHEMA` \| `VALIDATE SCHEMA` \| `DROP SCHEMA` | zero |
 | `ALTER TABLE … DROP PARTITION LIST` \| `WHERE` | the partitions dropped |
 | `ALTER TABLE … DETACH PARTITION LIST [TO PARQUET]` \| `ATTACH PARTITION LIST` \| `DROP DETACHED PARTITION LIST` | the partitions detached, converted, attached or dropped; skipped names are not counted |
+| `ALTER TABLE … COMPRESS PARTITION LIST` \| `DECOMPRESS PARTITION LIST` | the partitions changed; skipped names are not counted |
 | `DROP TABLE` | zero |
 | `TRUNCATE TABLE` | the attached rows removed |
 | `INSERT`, with [`REPLACE WHERE`](#121-replace-the-rows-of-a-time-range) or without | the rows written; the rows replaced are not counted |
@@ -1413,6 +1433,7 @@ limit          ::= expr [ "," expr ]                               -- n, -n (the
 
 create_table   ::= "CREATE" "TABLE" [ "IF" "NOT" "EXISTS" ] name "(" create_column { "," create_column } ")"
                    [ "TIMESTAMP" "(" name ")" ] [ "PARTITION" "BY" word ] [ "TTL" number word ]
+                   [ "COMPRESSION" ( "ON" | "OFF" ) ]
                    [ "BYPASS" "WAL" | "WAL" ] [ "DEDUP" "UPSERT" "KEYS" "(" name { "," name } ")" ]
 create_column  ::= column_spec [ "DESIGNATED" [ "PARTITION" "BY" word ] ]  -- TIMESTAMP or TIMESTAMP_NS
 column_spec    ::= name type ( [ symbol_options ] [ generated ] | json_schema [ "FOR" "NEW" "WRITES" ] )
@@ -1421,11 +1442,12 @@ symbol_options ::= [ "CAPACITY" integer ] [ "CACHE" | "NOCACHE" ] [ "INDEX" [ "C
                                                    -- only for SYMBOL
 json_schema    ::= "SCHEMA" "(" json_object ")"   -- only for JSON, raw object text
 alter_table    ::= "ALTER" "TABLE" name ( "SET" "TTL" number word
+                                        | "SET" "COMPRESSION" ( "ON" | "OFF" )
                                         | "ADD" [ "COLUMN" ] [ "IF" "NOT" "EXISTS" ] column_spec
                                                    { "," [ "IF" "NOT" "EXISTS" ] column_spec }
                                         | "DROP" "PARTITION" ( "LIST" string { "," string } | "WHERE" expr )
                                         | "DETACH" "PARTITION" "LIST" string { "," string } [ "TO" "PARQUET" ]
-                                        | ( "ATTACH" | "DROP" "DETACHED" ) "PARTITION"
+                                        | ( "ATTACH" | "DROP" "DETACHED" | "COMPRESS" | "DECOMPRESS" ) "PARTITION"
                                                    "LIST" string { "," string }
                                         | "DROP" "COLUMN" [ "IF" "EXISTS" ] name
                                         | "RENAME" "COLUMN" name "TO" name

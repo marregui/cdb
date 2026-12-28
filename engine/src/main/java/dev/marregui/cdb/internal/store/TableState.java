@@ -113,6 +113,8 @@ final class TableState {
     // read it to decide whether to undo. Version release reads it to keep the new folders if checkpointing stops
     // before named or doubted records them. Startup uses it to account for the visible checkpoint after replay fails.
     private volatile Snapshot replaced;
+    // guarded by applyLock: whether the checkpoint under way, or the last one, has forced all its _txn names
+    private boolean checkpointForced;
     // guarded by lock: the snapshots whose _txn was moved into place without its folder force holding since named's,
     // so any of them or named may come back after a power cut; their folders are kept as named's until one holds
     private final List<Snapshot> doubted = new ArrayList<>();
@@ -666,6 +668,19 @@ final class TableState {
     /** Pins the snapshot named by the rename before any further disk operations or checkpoint bookkeeping. */
     void recordCheckpointMove(final Snapshot snapshot) {
         replaced = snapshot;
+    }
+
+    /** Whether the checkpoint under way has forced all that its {@code _txn} will name. */
+    void recordCheckpointForced(final boolean forced) {
+        checkpointForced = forced;
+    }
+
+    /**
+     * True if the last checkpoint forced all that its {@code _txn} was to name. An IOException it ended with then only
+     * means that no new {@code _txn} was written: the one there still stands, and nothing is in doubt.
+     */
+    boolean checkpointForced() {
+        return checkpointForced;
     }
 
     /** True if the last rename installed this transaction, which must then survive a failed commit's cleanup. */

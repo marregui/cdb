@@ -106,15 +106,48 @@ class TableFilesTest {
                 .isEqualTo(formatSeven);
     }
 
+    /// Compression needs its own format number; a table without it keeps the format of its columns.
+    @Test
+    void compressionHasItsOwnFormat() {
+        final String plain = "format=2\nname=t\npartitionBy=DAY\ntimestamp=0\nttl=0\ndedup=\ncol=ts:TIMESTAMP\n";
+        final String line = "compressed=true";
+        final String compressed = plain.replace("format=2", "format=9").replace("col=", line + "\ncol=");
+        assertThat(TableFiles.decodeMeta(compressed, "_meta").compressed()).isTrue();
+        assertThat(TableFiles.encodeMeta(TableFiles.decodeMeta(compressed, "_meta"))).isEqualTo(compressed);
+        assertThat(TableFiles.encodeMeta(TableFiles.decodeMeta(compressed, "_meta").withCompressed(false)))
+                .isEqualTo(plain);
+        assertCorrupt(compressed.replace("format=9", "format=8"), line);
+        assertCorrupt(compressed.replace(line, "compressed=maybe"), "compressed=maybe");
+    }
+
+    /// A compressed partition's line comes back, attached and detached, beside plain and Parquet ones; a prefix in
+    /// another order is refused.
+    @Test
+    void compressedPartitionsComeBack() {
+        final String lines = "5\n@packed=2026-11-01.3\t10\t2\n2026-11-02.1\t7\t2\n"
+                + "@packed=@detached=2026-11-03.4\t1\t2\n"
+                + "@parquet=2026-11-04.5\t3\t2\t1\t2\n";
+        final TableFiles.Txn txn = TableFiles.decodeTxn(lines, "_txn");
+        assertThat(txn.partitions()).extracting(TableFiles.Entry::packed).containsExactly(true, false, true, false);
+        assertThat(txn.partitions()).extracting(TableFiles.Entry::detached).containsExactly(false, false, true, true);
+        assertThat(txn.partitions().getFirst().folder()).isEqualTo("2026-11-01.3");
+        assertThat(TableFiles.encodeTxn(5L, txn.partitions())).isEqualTo(lines);
+        for (final String bad : new String[] {"@detached=@packed=a.1\t1\t1", "@packed=@parquet=a.1\t1\t1\t1\t1",
+            "@packed=\t1\t1"}) {
+            assertThatThrownBy(() -> TableFiles.decodeTxn("1\n" + bad + '\n', "_txn"))
+                    .isInstanceOf(CdbException.class);
+        }
+    }
+
     /// A format newer than this build is refused, naming the formats it reads.
     @Test
     void unknownFormatIsRefused() {
-        for (final int format : List.of(0, 9)) {
+        for (final int format : List.of(0, 10)) {
             assertThatThrownBy(() -> TableFiles.decodeMeta(FORMAT_ONE.replace("format=1", "format=" + format),
                     "_meta"))
                     .isInstanceOf(CdbException.class)
                     .hasMessage("refuse table of unknown format [file=_meta, format=" + format
-                            + ", supported=1..8]");
+                            + ", supported=1..9]");
         }
     }
 

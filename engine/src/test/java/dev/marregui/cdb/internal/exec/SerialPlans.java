@@ -72,6 +72,7 @@ final class SerialPlans {
             case Plan.Window w -> over(build(w.child(), store, nowMicros, reads),
                     c -> new WindowCursor(c, w, nowMicros));
             case Plan.CreateTable _, Plan.Update _, Plan.Insert _, Plan.AddColumns _, Plan.SetTtl _,
+                 Plan.SetCompression _,
                  Plan.SetJsonSchema _,
                  Plan.DropTable _, Plan.Truncate _, Plan.DropPartitions _, Plan.Delete _,
                  Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _ ->
