@@ -69,7 +69,7 @@ SELECT * FROM readings LATEST ON ts PARTITION BY sensor;
 [![A wind farm dashboard in Grafana on cdb: a day of output and wind, 24 turbines with one tripped in red, a temperature map of every gearbox, the power curves of two firmware versions, the gearboxes that fail next, and a forecast of the next half hour](docs/images/wind-farm.png)](examples/analytics/README.md)
 
 Twenty-four simulated turbines write to cdb every second, on top of a day of history: over a million readings in
-about 55 MB. Grafana asks for all of it in SQL, over the PostgreSQL wire. One panel finds what a firmware upgrade
+about 14 MB. Grafana asks for all of it in SQL, over the PostgreSQL wire. One panel finds what a firmware upgrade
 gained, with an `ASOF JOIN` of every reading and the version its turbine ran at that moment. Another names the gearbox
 that fails next, about 50 minutes before its turbine trips. With Docker, from a clone of this repository:
 
@@ -176,6 +176,18 @@ docker run -d --name cdb --stop-timeout 80 --user "$(id -u):$(id -g)" -p 127.0.0
 The commands above then work unchanged. A busy cdb can take up to 75 s to stop, and `--stop-timeout` allows for it.
 Every option is in [the guide](docs/cdb.md).
 
+### With an AI assistant
+
+cdb's SQL looks like PostgreSQL's and is not the same, so an assistant that guesses gets some statements refused. The
+[skill](skills/cdb/SKILL.md) is one page that tells it what differs. For Claude Code, put it in your skills folder:
+
+```sh
+mkdir -p ~/.claude/skills/cdb
+curl -fsSL https://raw.githubusercontent.com/marregui/cdb/main/skills/cdb/SKILL.md -o ~/.claude/skills/cdb/SKILL.md
+```
+
+Any other assistant can read the same file. CI runs its examples on every change.
+
 ## What you can rely on
 
 - **Your writes survive.** By default cdb forces a write to disk before it answers. The tests simulate a power cut at
@@ -214,6 +226,7 @@ Every option is in [the guide](docs/cdb.md).
 | [cdb from Python](docs/python.md) | how to read results of any size into pandas, Polars and DuckDB |
 | [JSON in cdb](docs/json.md) | write and query JSON, validate documents, work with arrays |
 | [The soak](docs/soak.md) | what one server holds under a mixed load, and how to size yours |
+| [The skill](skills/cdb/SKILL.md) | what an AI assistant must know to write cdb's SQL |
 | [Wind farm example](examples/analytics/README.md) | a live dashboard on cdb in Grafana, started with one command |
 | [Release notes](https://github.com/marregui/cdb/releases) | what each release brings, with examples |
 | [Internals](docs/modules/cdb.md) and [decisions](docs/adr/README.md) | how the engine works, and why it is built that way |

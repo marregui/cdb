@@ -29,7 +29,8 @@ docker compose up --build --wait
 
 The first run downloads images and builds cdb from your clone, so give it a few minutes; later starts take seconds. When
 the command returns, open <http://127.0.0.1:3000/d/cdb-wind-farm?kiosk>. There is no login: both ports are open on your
-machine only. The three containers use about 500 MB of memory, and a day of readings takes about 55 MB of disk.
+machine only. The three containers use about 500 MB of memory. The day of history takes about 54 MB of disk at first, and
+14 MB a minute later, when cdb has [compressed](../../docs/cdb.md#55-compressed-partitions) it.
 
 ## 2. The farm
 
