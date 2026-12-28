@@ -38,7 +38,7 @@ You may skip releases: any older one upgrades straight to the newest.
 The line of step 5:
 
 ```text
-opened data root [root=/home/you/data/lab, version=1.14.0, tables=36, unavailable=0, formats=2..5]
+opened data root [root=/home/you/data/lab, version=1.15.0, tables=36, unavailable=0, formats=2..5]
 ```
 
 | Value | Meaning |
@@ -74,7 +74,7 @@ older releases, whatever cdb you run.
 | 6 | a `DOUBLE[]` or `LONG[]` column | 1.12.0 and later |
 | 7 | a [generated column](json.md#3-keep-a-value-of-a-document-in-its-own-column) | 1.12.0 and later |
 | 8 | a `BINARY` column | 1.14.0 and later |
-| 9 | [compression](cdb.md#55-compressed-partitions), `COMPRESSION ON` | releases after 1.14.0 |
+| 9 | [compression](cdb.md#55-compressed-partitions), `COMPRESSION ON` | 1.15.0 and later |
 
 A table with several of them has the highest of their formats. **One table decides for the whole data root:** a release
 that does not know its format refuses to start, for the other tables too.
@@ -85,7 +85,7 @@ Partitions can hold a root back as well, and no log line says so:
 |---|---|
 | a [detached partition](cdb.md#72-remove-data-yourself) | 1.2.0 and later |
 | a partition detached `TO PARQUET` | 1.3.0 and later |
-| a [compressed partition](cdb.md#55-compressed-partitions) | releases after 1.14.0 |
+| a [compressed partition](cdb.md#55-compressed-partitions) | 1.15.0 and later |
 
 ### 3.1 The log says when a format goes up
 
