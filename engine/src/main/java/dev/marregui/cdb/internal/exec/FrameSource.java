@@ -120,7 +120,7 @@ public final class FrameSource implements AutoCloseable, FrameInput {
             case Plan.Source _, Plan.FileScan _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _,
                  Plan.Distinct _, Plan.Sort _,
                  Plan.Limit _, Plan.SetOp _, Plan.Join _, Plan.AsOfJoin _, Plan.JsonEach _, Plan.Window _,
-                 Plan.Explain _,
+                 Plan.Shared _, Plan.Explain _,
                  Plan.Change _ -> false;
         };
     }
@@ -260,7 +260,7 @@ public final class FrameSource implements AutoCloseable, FrameInput {
             case Plan.Source _, Plan.FileScan _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _,
                  Plan.Distinct _, Plan.Sort _,
                  Plan.Limit _, Plan.SetOp _, Plan.Join _, Plan.AsOfJoin _, Plan.JsonEach _, Plan.Window _,
-                 Plan.Explain _,
+                 Plan.Shared _, Plan.Explain _,
                  Plan.Change _ ->
                     throw new IllegalStateException("not a segment [plan=" + plan + ']');
         };
@@ -275,7 +275,7 @@ public final class FrameSource implements AutoCloseable, FrameInput {
             case Plan.Source _, Plan.FileScan _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _,
                  Plan.Distinct _, Plan.Sort _,
                  Plan.Limit _, Plan.SetOp _, Plan.Join _, Plan.AsOfJoin _, Plan.JsonEach _, Plan.Window _,
-                 Plan.Explain _,
+                 Plan.Shared _, Plan.Explain _,
                  Plan.Change _ ->
                     throw new IllegalStateException("not a segment [plan=" + plan + ']');
         };

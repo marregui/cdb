@@ -199,6 +199,7 @@ class NewestFirstOrderTest {
             case Plan.Project(final Plan child, final List<Bound> _, final List<?> _) -> child;
             case Plan.Sort(final Plan child, final List<Plan.SortKey> _, final long _) -> child;
             case Plan.Limit(final Plan child, final long _, final long _) -> child;
+            case Plan.Shared(final String _, final Plan child) -> child;
             case Plan.Window(final Plan child, final List<Bound.WindowCall> _, final List<?> _) -> child;
             case Plan.Scan _, Plan.Source _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _, Plan.Distinct _,
                  Plan.SetOp _, Plan.Join _, Plan.AsOfJoin _, Plan.JsonEach _, Plan.CreateTable _, Plan.Update _,

@@ -3,7 +3,7 @@
 <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" fill="none" stroke="#9AA0A6" stroke-width="1.4"/></marker></defs>
 <rect width="1100" height="640" fill="#161616"/>
 <text x="40" y="44" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">PACKAGE · PLANNER</text>
-<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">From a syntax tree to a plan, by thirteen classes</text>
+<text x="40" y="76" font-size="22" font-weight="300" fill="#E8E8E8">From a syntax tree to a plan, by fourteen classes</text>
 <text x="40" y="622" font-size="13" fill="#9AA0A6">cdb · docs/packages/planner.md</text>
 <text x="40" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">THE CALLER</text>
 <text x="400" y="118" font-size="13" fill="#9AA0A6" letter-spacing="2">INTERNAL.PLANNER · BY STATEMENT</text>
@@ -18,7 +18,7 @@
 <text x="56" y="330" font-size="13" fill="#9AA0A6">gives the tables and one now()</text>
 <rect x="400" y="134" width="660" height="90" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
 <text x="416" y="160" font-size="14" fill="#E7C55A" font-family="Menlo, Consolas, monospace">Planner</text>
-<text x="416" y="184" font-size="13" fill="#E8E8E8">queries, joins, UNION, WITH, INSERT, UPDATE, DELETE, SHOW, EXPLAIN</text>
+<text x="416" y="184" font-size="13" fill="#E8E8E8">queries, joins, UNION, WITH (Sharing), INSERT, UPDATE, DELETE, SHOW, EXPLAIN</text>
 <text x="416" y="204" font-size="13" fill="#9AA0A6">hands each other statement or part of one to a class below</text>
 <polyline points="290,164 396,164" fill="none" stroke="#9AA0A6" stroke-width="1.2" marker-end="url(#a)"/>
 <text x="318" y="154" font-size="13" fill="#E8E8E8">Ast</text>

@@ -55,7 +55,7 @@ step looks names up in. `Rel.find` ignores case and refuses a name that two colu
 
 | In FROM | What `from` makes |
 |---|---|
-| the name of a `WITH` query | that query, planned again at each use |
+| the name of a `WITH` query | that query, planned at its first use; every use has the same plan |
 | a table | a `Scan` of every column and all of time; the `WHERE` narrows it later |
 | a subquery | the plan of the subquery |
 | `json_each(…)` | a `JsonEach` node: one row per element or member |
@@ -63,7 +63,11 @@ step looks names up in. `Rel.find` ignores case and refuses a name that two colu
 | `information_schema.columns`, a table function | a `Source`, whose rows the catalog makes |
 | a join | a `Join` or an `AsOfJoin` over two such inputs |
 
-A `WITH` query sees the ones before it and never itself.
+A `WITH` query sees the ones before it and never itself. When the whole query is planned, `Sharing` looks for the plans
+of `WITH` queries that it still holds more than once, and puts each under a `Shared` node, which runs once. A use whose
+own filter moved into the query has a plan of its own by then and stays apart. So does a query that only scans, filters
+and projects, and one that calls a function such as `rnd_double()`. An `IN` subquery is a whole query here: a `WITH`
+query is shared inside it, not between it and the query around it.
 
 A join puts the columns of the right after those of the left. The designated timestamp of the left stays the result's.
 An `ASOF` join needs more: a designated timestamp on both sides, in ascending order, and keys that are equalities of
@@ -200,8 +204,8 @@ it. The plan it answers does not change afterwards, so the frames of a query can
 
 ### 2.10 What must stay true
 
-- Moving a term never changes an answer or an error. `Planner.Mode.PLAIN` plans without scan terms and without reading
-  backwards, and tests compare the two.
+- Moving a term never changes an answer or an error. `Planner.Mode.PLAIN` plans without scan terms, without reading
+  backwards and without shared queries, and tests compare the two.
 - A time range may be too wide for a scan, never too narrow. The filter above drops the extra rows; nothing brings back
   a row that was not read.
 - The canonical text of two expressions is the same only when they mean the same, since equal texts share one column.
@@ -220,6 +224,7 @@ it. The plan it answers does not change afterwards, so the frames of a query can
 | `EachQueryBinder` | The subquery over `json_each` that reads its outer row, to one `each_query` call. |
 | `Rel` | A plan with the names of its columns: lookup, `*`, qualifiers. Holds no planning decision. |
 | `Names` | Expressions back to text: the name of an output column, and the canonical text that tells whether two are the same. |
+| `Sharing` | Finds the `WITH` queries a finished plan holds more than once and marks them to run once. |
 | `Pushdown` | Decides where each `AND` term of a `WHERE` runs, and whether it is safe to move. |
 | `Pruning` | A condition on the designated timestamp to time ranges: wide enough for a scan, exact for a deletion. Computes constant times. |
 | `ScanTerms` | A comparison of a column with a constant to a test the scan does by itself. |
@@ -237,6 +242,7 @@ it. The plan it answers does not change afterwards, so the frames of a query can
 | let a function take a new type | `Signatures` in `internal.expr`; `Binder.call` for texts that convert | `SignaturesTest`, `BinderQuestDbParityTest` |
 | let a comparison skip blocks | `ScanTerms.of` | `ScanTermsTest`, `ScanDifferentialTest`: the same answer with and without |
 | move more terms below a join | `Pushdown.join`, `Pushdown.safe`, `Pushdown.cannotFail` | `JoinPushdownTest`, `JoinPushdownErrorTest`, `CannotFailTest` |
+| share more, or fewer, `WITH` queries | `Sharing.isWorth`, `Sharing.repeats` | `SharedWithTest` |
 | recognise a new way to write a time range | `Pruning.narrow`; `Pruning.exact` if a deletion may use it | `PlannerTest`, `ScanDifferentialTest`, `DestructivePlanTest`, `ReplaceWhereTest` |
 | read a new timestamp format | `Times.parse` | `TimesTest` |
 | allow more in a subquery per row | `EachQueryBinder.supported` | `JsonSubqueryTest` |

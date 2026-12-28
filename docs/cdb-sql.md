@@ -467,6 +467,15 @@ Lima    19.0
 Madrid  31.0
 ```
 
+A `WITH` query that a statement reads twice runs once: its rows are kept in memory for the second use. `EXPLAIN` shows
+it as `Shared daily` at each use. It runs at each use, as if written out there, when one of these holds:
+
+- it only reads, filters and computes columns of one table, which costs no more than keeping its rows;
+- it calls a function that gives new values each time, such as `rnd_double()`;
+- a filter of one use went into it, so that use reads fewer rows;
+- one use is inside an `IN (SELECT …)`, and the other is not;
+- its rows find no room in the [query memory](cdb.md#91-query-memory).
+
 **In `WHERE`, as a list.** `IN (SELECT …)` tests a value against the one column another query answers.
 
 ```sql

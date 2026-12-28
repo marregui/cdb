@@ -168,7 +168,8 @@ For the SQL forms and schema lifecycle from a user's perspective, see [JSON in c
 1. **Parse.** `Lexer` and `Parser` turn the text into an `Ast`.
 2. **Plan.** `Planner` and `Binder` resolve names and types and build a `Plan`, a sealed tree: `Scan`, `Filter`,
    `Project`, `Aggregate`, `SampleBy`, `LatestOn`, `Distinct`, `Sort`, `Limit`, `SetOp`, `Join`, `AsOfJoin`, `JsonEach`,
-   `Window`, `Source` (a listing), `FileScan` (the rows of files) and `Explain`. A statement that changes data is a
+   `Window`, `Source` (a listing), `FileScan` (the rows of files), `Shared` (a `WITH` query read more than once) and
+   `Explain`. A statement that changes data is a
    `Plan.Change`, such as `Insert`, `Update` or `DropTable`. `Pruning` narrows the time range from `WHERE`. `ScanTerms`
    turns each top-level `column <op> constant` into a scan term, unless another `AND` term could fail on a row (text
    read as a time, `substring` with a negative length): then the whole `WHERE` stays one filter, so a query fails on the
@@ -211,7 +212,7 @@ The scan avoids work in five ways:
 | Late read | `ORDER BY … LIMIT` of at most 10,000 rows reads the sort columns first, the rest for kept rows only. |
 | Newest first | `LATEST ON` and `ORDER BY ts DESC` scan from the newest partition. |
 
-A cursor may lend its page instead of handing over a new one (`Cursor.borrow()`). Only nine operators may
+A cursor may lend its page instead of handing over a new one (`Cursor.borrow()`). Only eleven classes may
 borrow, and a test holds the list ([ADR 0009](../adr/0009-cdb-page-borrow.md)).
 
 **Parallel queries.** A scan with its filters and projections is cut into frames of 65,536 rows. Each frame is a
@@ -221,11 +222,11 @@ from an unframed calculation
 ([ADR 0005](../adr/0005-cdb-parallel-queries.md)). By default the pool has one thread fewer than the machine has cores.
 
 **Query memory.** Every structure that keeps rows restates its size to the query's account, `QueryMemory`, after each
-page: `RowsBuffer`, `AggTable`, the frames read ahead (at most 2 MiB of them for a query `Cdb.stream` runs),
-`CdbResult`. An operator finds the account with `QueryMemory.current()` when it is built. `Cdb.run` opens the account,
-and each pool worker binds it while it runs one of the query's frames. A new operator that keeps rows must hold them the
-same way, and `QueryMemoryLimitTest` gets a statement for it
-([cdb §9.1](../cdb.md#91-query-memory), [ADR 0023](../adr/0023-cdb-query-memory.md)).
+page: `RowsBuffer`, `AggTable`, the rows `SharedRows` keeps of a repeated `WITH` query, the frames read ahead (at most 2
+MiB of them for a query `Cdb.stream` runs), `CdbResult`. An operator finds the account with `QueryMemory.current()` when
+it is built. `Cdb.run` opens the account, and each pool worker binds it while it runs one of the query's frames. A new
+operator that keeps rows must hold them the same way, and `QueryMemoryLimitTest` gets a statement for it ([cdb
+§9.1](../cdb.md#91-query-memory), [ADR 0023](../adr/0023-cdb-query-memory.md)).
 
 > **Learn: a snapshot.** Imagine photographing a whiteboard before someone keeps writing on it. You read your photo;
 > they write on the board; neither waits. cdb gives each query such a photo: the list of partition folders and row
@@ -475,7 +476,7 @@ test prints: `CDB_ASOF_SEED0=7` is `-Dcdb.asof.seed0=7`. One rule in `build.grad
 | `VarianceTest` | Sample and population statistics, nulls, extreme values and merges across partitions. | |
 | `CorpusParseTest` | A corpus of query shapes parses; skipped unless `CDB_CORPUS` names the corpus. | |
 | `CdbLayersTest` | A class uses only its own package and those below it, and the public packages' signatures name no internal type. | |
-| `CdbArchitectureTest` | Only the nine operators of section 3 call `Cursor.borrow()`. | |
+| `CdbArchitectureTest` | Only the eleven classes of section 3 call `Cursor.borrow()`. | |
 | `CdbThreadConfinementTest` | Only the ten classes named in section 5 create threads. | |
 
 Each package has its own suites beside these: one per cursor in `internal.exec`, the parser in `internal.sql`, the

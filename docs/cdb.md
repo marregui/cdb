@@ -598,6 +598,7 @@ Together that is some 3 MiB for each stream, and 50 MiB for all 16. These querie
 | `ORDER BY`, a window function, `LIMIT` with the last rows | the rows it needs for the answer |
 | `GROUP BY`, `SAMPLE BY`, `DISTINCT`, `LATEST ON`, `UNION`, `EXCEPT`, `INTERSECT` | its groups or distinct rows; a `GROUP BY` over a table or a join also the groups of the parts its threads work on |
 | a join, an `IN` subquery | the rows of one side, or the subquery's values |
+| a `WITH` query used twice | its rows, up to a thirty-second of the query memory; past that it runs twice |
 | `read_parquet` | the row group it is reading and those read ahead, not all of them |
 | a single text, array or `BINARY` longer than 1 MiB | the whole value, in its page and in its batch; shorter ones end a page once it holds 960 KiB of them |
 
@@ -1420,9 +1421,12 @@ thread needs a few megabytes for them however many long values the query reads. 
 For those give Java a larger heap, or lower `--query-threads`. To make a query keep less, read a shorter time range,
 select fewer columns, or add a `LIMIT` to an `ORDER BY`: cdb then keeps only the rows it will answer.
 
-The budget covers the rows an `INSERT` keeps until its commit, with `REPLACE WHERE` also the rows that stay in the
-partitions its range cuts, the row groups a `read_parquet` is reading or has read ahead, and an answer that a PostgreSQL client fetches in
-parts, until its last part is sent. It does not cover the rows an `UPDATE` or a `DELETE` rewrites. An embedded program gets the default budget, shared by every data root it opens.
+The budget covers the rows of a `WITH` query kept for its second use, up to an eighth of the budget, and up to a
+thirty-second in a stream of `/arrow`: past that the query runs again instead of being refused. It also covers the rows
+an `INSERT` keeps until its commit, with `REPLACE WHERE` also the rows that stay in the partitions its range cuts, the
+row groups a `read_parquet` is reading or has read ahead, and an answer that a PostgreSQL client fetches in parts, until
+its last part is sent. It does not cover the rows an `UPDATE` or a `DELETE` rewrites. An embedded program gets the
+default budget, shared by every data root it opens.
 
 Why it works this way: [one memory budget for all queries](adr/0023-cdb-query-memory.md).
 

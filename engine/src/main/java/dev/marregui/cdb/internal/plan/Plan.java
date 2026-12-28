@@ -207,6 +207,17 @@ public sealed interface Plan {
     record JsonEach(Plan child, Bound array, boolean outer, List<Field> fields) implements Plan {
     }
 
+    /**
+     * A query of a WITH, called {@code name}, that the statement reads more than once: every use is this one instance,
+     * so the executor finds them by identity, runs {@code child} for the first and keeps its rows for the others.
+     */
+    record Shared(String name, Plan child) implements Plan {
+        @Override
+        public List<Field> fields() {
+            return child.fields();
+        }
+    }
+
     /** The input's columns, then one per window call. */
     record Window(Plan child, List<Bound.WindowCall> calls, List<Field> fields) implements Plan {
     }

@@ -45,8 +45,8 @@ final class Pushdown {
             case Plan.JsonEach each -> jsonEach(planner, each, predicate);
             case Plan.AsOfJoin join -> asOfJoin(planner, join, predicate);
             case Plan.Source _, Plan.Filter _, Plan.Project _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _,
-                 Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _, Plan.Window _, Plan.Explain _,
-                 Plan.Change _ -> new Plan.Filter(child, predicate);
+                 Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _, Plan.Window _, Plan.Shared _,
+                 Plan.Explain _, Plan.Change _ -> new Plan.Filter(child, predicate);
         };
     }
 
@@ -210,7 +210,8 @@ final class Pushdown {
                     (read || keys.isEmpty()) && safe(keys, false) && aggregates(aggs, read)
                             && cannotFail(child, read);
             case Plan.Source _, Plan.SampleBy _, Plan.LatestOn _, Plan.Distinct _, Plan.Sort _, Plan.Limit _,
-                 Plan.JsonEach _, Plan.SetOp _, Plan.Window _, Plan.Explain _, Plan.AsOfJoin _, Plan.Change _ -> false;
+                 Plan.JsonEach _, Plan.SetOp _, Plan.Window _, Plan.Shared _, Plan.Explain _, Plan.AsOfJoin _,
+                 Plan.Change _ -> false;
         };
     }
 
@@ -241,8 +242,8 @@ final class Pushdown {
             case Plan.JsonEach each -> timestamp(planner, each.child());
             case Plan.AsOfJoin join -> timestamp(planner, join.left());
             case Plan.Source _, Plan.Filter _, Plan.Project _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _,
-                 Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _, Plan.Window _, Plan.Explain _,
-                 Plan.Change _ -> -1;
+                 Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _, Plan.Window _, Plan.Shared _,
+                 Plan.Explain _, Plan.Change _ -> -1;
         };
     }
 

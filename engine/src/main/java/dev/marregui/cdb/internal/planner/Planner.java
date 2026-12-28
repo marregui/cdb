@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -50,6 +51,8 @@ public final class Planner {
     private final long nowMicros;
     private final BiFunction<String, List<String>, List<Field>> sourceFields;
     private final Mode mode;
+    // the queries of a WITH that a reference has planned, by identity: every later reference reads the same plan
+    private final Map<Cte, PlannedCte> planned = new IdentityHashMap<>();
     // the planning thread's: what the statement's selects compute so far
     private int columns;
 
@@ -129,7 +132,7 @@ public final class Planner {
     ) {
         final Planner planner = new Planner(tables, nowMicros, sourceFields, mode);
         final Plan plan = switch (statement) {
-            case Ast.Query(final Ast.QueryBody body) -> planner.query(body, Map.of()).plan();
+            case Ast.Query(final Ast.QueryBody body) -> planner.shared(planner.query(body, Map.of()).plan());
             case Ast.CreateTable create -> Ddl.createTable(create, tables);
             case Ast.Update update -> planner.update(update);
             case Ast.Show show -> planner.show(show);
@@ -174,9 +177,10 @@ public final class Planner {
             final long nowMicros
     ) {
         if (statement instanceof Ast.Query(final Ast.QueryBody body)) {
-            final Rel rel = new Planner(tables, nowMicros, Catalog::fields, Mode.EXECUTE).query(body, Map.of());
+            final Planner planner = new Planner(tables, nowMicros, Catalog::fields, Mode.EXECUTE);
+            final Rel rel = planner.query(body, Map.of());
             wirePlanned();
-            return new Planned(rel.plan(), rel.timestamp());
+            return new Planned(planner.shared(rel.plan()), rel.timestamp());
         }
         return new Planned(plan(statement, tables, nowMicros), -1);
     }
@@ -196,6 +200,10 @@ public final class Planner {
 
     /** A common table expression's body and the CTEs in scope where it is defined, the ones it may read. */
     record Cte(Ast.QueryBody body, Map<String, Cte> scope) {
+    }
+
+    /** A CTE as its first reference planned it, and the columns that counted ({@link #count}). */
+    private record PlannedCte(String name, Rel rel, int columns) {
     }
 
     Rel query(final Ast.QueryBody body, final Map<String, Cte> ctes) {
@@ -228,7 +236,7 @@ public final class Planner {
             case Ast.TableName(final String name, final String alias, final int pos) -> {
                 final Cte cte = ctes.get(name.toLowerCase(Locale.ROOT));
                 if (cte != null) {
-                    yield query(cte.body(), cte.scope()).qualified(alias == null ? name : alias);
+                    yield cte(cte, name, pos).qualified(alias == null ? name : alias);
                 }
                 final TableDef def = tables.apply(name);
                 if (def == null) {
@@ -275,6 +283,37 @@ public final class Planner {
             case Ast.Join(final Ast.From left, final Ast.From right, final String kind, final Ast.Expr on,
                           final int pos) -> join(from(left, ctes), from(right, ctes), kind, on, pos);
         };
+    }
+
+    /**
+     * {@code plan}, a whole query's, with each query of a WITH that it holds more than once under a
+     * {@link Plan.Shared}. A use whose own filter went into the query is a plan of its own by now and stays one: it
+     * reads fewer rows. Without shortcuts nothing is shared, as that plan is the reference the others are tested
+     * against.
+     */
+    Plan shared(final Plan plan) {
+        if (!scanShortcuts() || planned.isEmpty()) {
+            return plan;
+        }
+        final Map<Plan, String> names = new IdentityHashMap<>();
+        for (final PlannedCte cte : planned.values()) {
+            // two names may stand for one plan, as when the second query only selects all of the first
+            names.merge(cte.rel().plan(), cte.name(), (a, b) -> a.compareTo(b) <= 0 ? a : b);
+        }
+        return new Sharing(names).of(plan);
+    }
+
+    // cte's query, planned once; each reference counts its columns, as each may run it
+    private Rel cte(final Cte cte, final String name, final int pos) {
+        final PlannedCte seen = planned.get(cte);
+        if (seen != null) {
+            count(seen.columns(), pos);
+            return seen.rel();
+        }
+        final int before = columns;
+        final Rel rel = query(cte.body(), cte.scope());
+        planned.put(cte, new PlannedCte(name.toLowerCase(Locale.ROOT), rel, columns - before));
+        return rel;
     }
 
     /** {@code t}'s rows, every column. */
@@ -597,7 +636,7 @@ public final class Planner {
             case Plan.JsonEach each -> column < each.child().fields().size() && ascending(each.child(), column);
             case Plan.FileScan scan -> scan.timestamp() == column;
             case Plan.Source _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _, Plan.Distinct _, Plan.SetOp _,
-                 Plan.Window _, Plan.Explain _, Plan.Change _ -> false;
+                 Plan.Window _, Plan.Shared _, Plan.Explain _, Plan.Change _ -> false;
         };
     }
 
@@ -842,7 +881,7 @@ public final class Planner {
             for (int i = 0; i < fields.size(); i++) {
                 values.add(new Bound.Column(i, fields.get(i).type()));
             }
-            sources.add(insertSource(def, columns, query, values, pos));
+            sources.add(shared(insertSource(def, columns, query, values, pos)));
         } else {
             final Rel one = new Rel(new Plan.Source("one_row", List.of(), List.of()), List.of(), -1);
             final Binder binder = new Binder(one, null);

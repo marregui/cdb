@@ -91,9 +91,9 @@ public final class Cdb implements AutoCloseable {
      * {@code batches} as they are found, holding none of them: at most a page of rows a call, in order, on this
      * thread. A query with no rows hands over one batch without rows, so {@code batches} always learns the columns.
      * While {@code batches} works the query's threads read at most 2 MiB of pages ahead, then stand still; the query
-     * ends with what {@code batches} throws. What the query keeps to find its rows, as a sort keeps them all, is held
-     * until it ends. A statement that changes the store is refused and not run. A failure after the first batch leaves
-     * {@code batches} with part of the rows.
+     * ends with what {@code batches} throws. What the query keeps to find its rows, as a sort keeps them all or a WITH
+     * query read twice some of its own, is held until it ends. A statement that changes the store is refused and not
+     * run. A failure after the first batch leaves {@code batches} with part of the rows.
      */
     public <X extends Throwable> void stream(final String sql, final long offset, final int maxRows,
             final CdbCancel cancel, final CdbResult.Batches<X> batches) throws X {

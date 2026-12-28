@@ -49,6 +49,7 @@ class ScanTermsTest {
                 case Plan.LatestOn(final Plan child, final int _, final int[] _, final boolean _) -> child;
                 case Plan.Sort(final Plan child, final List<Plan.SortKey> _, final long _) -> child;
                 case Plan.Limit(final Plan child, final long _, final long _) -> child;
+                case Plan.Shared(final String _, final Plan child) -> child;
                 case Plan.Window(final Plan child, final List<Bound.WindowCall> _, final List<?> _) -> child;
                 case Plan.Aggregate(final Plan child, final List<Bound> _, final List<Bound.Agg> _, final List<?> _) ->
                         child;

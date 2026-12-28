@@ -43,8 +43,9 @@ val testPageReuse = tasks.register<Test>("testPageReuse") {
             .forEach { includeTestsMatching("dev.marregui.cdb.internal.exec.$it") }
         // and the tests of other names that read through borrowed pages
         listOf("PageBorrowTest", "ParallelEquivalenceTest", "AggSymbolKeyTest", "TutorialFunctionsTest", "JsonEachTest",
-            "JsonSubqueryTest")
+            "JsonSubqueryTest", "SharedRowsTest")
             .forEach { includeTestsMatching("dev.marregui.cdb.internal.*.$it") }
+        includeTestsMatching("dev.marregui.cdb.SharedWithTest")
     }
 }
 tasks.named("check") { dependsOn(testPageReuse) }

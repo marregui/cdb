@@ -174,7 +174,8 @@ public final class QueryMemory {
 
     /**
      * {@link #addAhead} for what the query takes in before it hands out its first row, as a part of a total: no reader
-     * can keep it waiting, so {@link #limitAhead} does not hold it. {@link #removeAhead} gives it back.
+     * can keep it waiting, so {@link #limitAhead} does not hold it. The rows a query keeps to read again count so too,
+     * up to {@link #mostKeptBytes}. {@link #removeAhead} gives it back.
      */
     public boolean addPartial(final long bytes) {
         if (budget == null) {
@@ -210,6 +211,22 @@ public final class QueryMemory {
             synchronized (this) {
                 aheadLimit = Math.min(aheadLimit, bytes);
             }
+        }
+    }
+
+    /**
+     * The most a query keeps of one result to read it again: half of what all queries may have read ahead, so that
+     * the other half is left to the pages and partial totals its operators make on several threads. An eighth of it
+     * under {@link #limitAhead}, as a slow reader keeps the query, and so these rows, for as long as it likes: a guess
+     * that leaves several such queries room beside each other.
+     */
+    public long mostKeptBytes() {
+        if (budget == null) {
+            return Long.MAX_VALUE;
+        }
+        final long share = budget.limitBytes / AHEAD_SHARE;
+        synchronized (this) {
+            return aheadLimit < share ? share / 8L : share / 2L;
         }
     }
 
