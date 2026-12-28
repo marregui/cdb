@@ -143,7 +143,7 @@ for (const deadline = Date.now() + 60_000; ;) {
 
 await sql(`CREATE TABLE IF NOT EXISTS readings (ts TIMESTAMP, turbine SYMBOL, wind DOUBLE, rpm DOUBLE, power_kw DOUBLE,
     gearbox_c DOUBLE, vibration DOUBLE) TIMESTAMP(ts) PARTITION BY HOUR TTL 3 DAYS
-    DEDUP UPSERT KEYS(ts, turbine)`);
+    COMPRESSION ON DEDUP UPSERT KEYS(ts, turbine)`);
 await sql(`CREATE TABLE IF NOT EXISTS firmware (ts TIMESTAMP, turbine SYMBOL, version SYMBOL)
     TIMESTAMP(ts) PARTITION BY MONTH DEDUP UPSERT KEYS(ts, turbine)`);
 await sql(`CREATE TABLE IF NOT EXISTS events (ts TIMESTAMP DESIGNATED PARTITION BY DAY, turbine SYMBOL,

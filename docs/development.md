@@ -39,7 +39,7 @@ local build uses `0.0.0-SNAPSHOT` unless you pass `-Pversion=<v>`. See the runna
 
 | Workflow | When | What |
 |---|---|---|
-| `.github/workflows/ci.yml` | a push to `main`, a pull request | `./gradlew build` on Ubuntu and macOS, Temurin 25; on Ubuntu, job `example` runs the [wind farm example](../examples/analytics/README.md) as written (`smoke.sh`, Docker Compose, Node 22, Grafana), whose first step builds the commit's image from the [Dockerfile](../Dockerfile); job `python` runs the tests of the [Python client](python.md) on Python 3.13 against the commit's jar; job `rehearsal` runs `tools/release/rehearse.sh` on the commit's jar and image |
+| `.github/workflows/ci.yml` | a push to `main`, a pull request | `./gradlew build` on Ubuntu and macOS, Temurin 25; on Ubuntu, job `example` runs the [wind farm example](../examples/analytics/README.md) as written (`smoke.sh`, Docker Compose, Node 22, Grafana), whose first step builds the commit's image from the [Dockerfile](../Dockerfile); job `python` runs the tests of the [Python client](python.md) and the statements of the [skill](../skills/cdb/SKILL.md) on Python 3.13 against the commit's jar; job `rehearsal` runs `tools/release/rehearse.sh` on the commit's jar and image |
 | `.github/workflows/bench.yml` | by hand | the benchmark, `tools/bench/bench.sh`, on two Ubuntu machines, as GitHub's are not alike; it measures the released cdb, or with `build` the commit's own. The tables go to the run's summary, the raw measurements to its artifact |
 | `.github/workflows/formula.yml` | a change to `Formula/` | on Ubuntu and macOS, installs the [Homebrew formula](../Formula/cdb-server.rb), starts its server, writes a row and reads it back |
 | `.github/workflows/nightly.yml` | every night, or by hand | the full power-cut suite (`CDB_POWERCUT_FULL=true`), and 300 seconds of [the soak](soak.md) on the commit's jar, each on a new seed; the run's summary records the seed and the command that replays it |
@@ -50,11 +50,16 @@ The Python client's tests start the newest runnable jar in `build/libs`, or the 
 ```sh
 ./gradlew shadowJar
 python3 -m venv build/python && build/python/bin/pip install './python[test]'
-build/python/bin/python -m pytest -s python/tests/test_client.py python/tests/test_types.py
+build/python/bin/python -m pytest -s python/tests/test_client.py python/tests/test_types.py python/tests/test_skill.py
 ```
 
 `-s` shows the seed of the random tables; set `CDB_PYTHON_SEED` to it to get the same tables again. After a change to
 the client, install it again.
+
+`test_skill.py` runs the examples of [`skills/cdb/SKILL.md`](../skills/cdb/SKILL.md), the page that teaches cdb to an AI
+assistant, and checks that every form it calls refused is refused. When cdb learns one of those forms, the test fails:
+take the form out of the skill's table and out of the test. A release that changes the SQL also moves the `version` at the
+top of the skill.
 
 A random test prints its seeds as the properties it reads them from. When a test fails, the build's log shows what
 its class wrote to standard output, seeds included, and CI keeps every module's `build/test-results` as the run's

@@ -23,6 +23,7 @@ lives on one page; the others link to it. Start with the path that matches what 
 | [Developing cdb](development.md) | The prerequisites, the Gradle tasks, CI, releases, the coding standard, the rules these pages follow and how their pictures are drawn |
 | [Decision records](adr/README.md) | Why cdb is the way it is: one record per decision |
 | [Release notes](releases) | What each release brings, with examples run on its jar and what changes on upgrade: one page per release |
+| [The skill for AI assistants](../skills/cdb/SKILL.md) | What an assistant such as Claude Code must know to write cdb's SQL at the first try, on one page that you install next to it ([how](../README.md#with-an-ai-assistant)) |
 | [Wind farm example](../examples/analytics/README.md) | a live farm that writes through `POST /ingest`, and a Grafana dashboard that reads it over the PostgreSQL wire, all in Docker |
 
 ## 2. Reading paths
