@@ -849,13 +849,13 @@ What it does to 6.2 million readings of a wind farm, three days in hourly partit
 |---|---|
 | Which columns | `LONG`, `TIMESTAMP`, `TIMESTAMP_NS`, `DOUBLE` and `SYMBOL`. Texts, JSON, UUIDs, arrays, bytes and booleans stay as they are |
 | Which numbers gain | those of a few digits and those that lie close together: 21.5, counters, times. Numbers that use every digit, such as `rnd_double()`, gain nothing, and cdb keeps their plain file |
-| Which partitions are compressed | `SELECT name, format, diskSize FROM table_partitions('rooms')` |
-| One partition, now | `ALTER TABLE rooms COMPRESS PARTITION LIST '2026-11-18'`. It holds the table's writer until it ends, about a tenth of a second for a million rows; the automatic way does not |
+| Which partitions are compressed | `SELECT name, format, diskSize FROM table_partitions('rooms')`. `format` is `compressed`, or `native` for a plain one; `diskSize` is in bytes |
+| One partition, now | `ALTER TABLE rooms COMPRESS PARTITION LIST '2026-11-18'`. Other writes to the table wait until it ends, about a tenth of a second for a million rows. When cdb compresses by itself, they do not wait |
 | A row that arrives late | is saved as ever. Its partition is written anew, plain, and compressed again a minute later |
 | `UPDATE` | the partition stays compressed. After a `DELETE` it is plain until cdb compresses it again |
 | Disk space | cdb writes the small files before it deletes the large ones, so it needs room for both for a moment |
-| Backup | holds the rows in plain files and the setting. A restored table compresses itself again |
-| Going back | `ALTER TABLE rooms DECOMPRESS PARTITION LIST '2026-11-18'` writes plain files again, `SET COMPRESSION OFF` stops the rest |
+| Backup | It holds the rows, in plain files, and the setting. A restored table compresses itself again |
+| Going back | First `ALTER TABLE rooms SET COMPRESSION OFF`, so that no more are compressed. Then `ALTER TABLE rooms DECOMPRESS PARTITION LIST '2026-11-18'` writes plain files again. An older cdb needs both, for every table: [the steps](upgrading.md#4-go-back-to-an-older-release) |
 
 Compression is off until you ask for it, because an older cdb cannot open a data root that uses it
 ([Upgrading cdb §3](upgrading.md#3-table-formats)). Why it is done this way:

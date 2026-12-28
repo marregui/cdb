@@ -102,6 +102,7 @@ created table in a format new to the data root, cdb releases without it refuse t
 ```
 
 Dropping the columns, or the table, that need a format lowers it again, and so does `SET COMPRESSION OFF`.
+The partitions compressed until then still hold the root back: [§4](#4-go-back-to-an-older-release) has the steps.
 
 ## 4. Go back to an older release
 
