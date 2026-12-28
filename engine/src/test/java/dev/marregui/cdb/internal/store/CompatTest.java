@@ -34,7 +34,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /// written by the released jars (`tools/compat/make-fixtures.sh`), each beside an `EXPECTED` file with its rows, sums
 /// and per-day column digests. A case reads the root, attaches its Parquet partition, writes to it (an insert, an
 /// update of one column on the last day, a dropped column), reopens it and reads it again. The roots from
-/// 1.12.0 on hold UUID, array and generated columns, those from 1.14.0 on a BINARY one too.
+/// 1.12.0 on hold UUID, array and generated columns, those from 1.14.0 on a BINARY one too. From 1.15.0 on every day
+/// but the Parquet one is compressed, the updated day included.
 class CompatTest {
 
     private static final String TABLE = "compat";

@@ -1,8 +1,8 @@
 // Writes one compatibility fixture with the cdb jar on jshell's class path: a data root holding table `compat` and
 // the EXPECTED file CompatTest checks it against. Run by tools/compat/make-fixtures.sh, which sets
 // CDB_COMPAT_ROOT (the data root, must not exist), CDB_COMPAT_EXPECTED (the file to write) and CDB_COMPAT_RELEASE.
-// Features are found by trying them: JSON, JSON SCHEMA, UUID, arrays, generated columns, BINARY and DETACH ... TO
-// PARQUET are each used when the release accepts them; make-fixtures.sh says which release must.
+// Features are found by trying them: JSON, JSON SCHEMA, UUID, arrays, generated columns, BINARY, DETACH ... TO
+// PARQUET and COMPRESS PARTITION are each used when the release accepts them; make-fixtures.sh says which release must.
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -149,6 +149,7 @@ void make() throws Exception {
     lines.add("release=" + release);
     lines.add("table=compat");
     String parquet = "none";
+    String compressed = "none";
     try (Cdb cdb = Cdb.open(root)) {
         CdbResult all = cdb.run("SELECT * FROM compat");
         StringBuilder columns = new StringBuilder();
@@ -173,8 +174,21 @@ void make() throws Exception {
         if (tryRun(cdb, "ALTER TABLE compat DETACH PARTITION LIST '" + DAYS[0] + "' TO PARQUET")) {
             parquet = DAYS[0];
         }
+        // the last day too, which CompatTest updates while it is compressed
+        if (tryRun(cdb, "ALTER TABLE compat SET COMPRESSION ON")) {
+            cdb.run("ALTER TABLE compat COMPRESS PARTITION LIST '" + DAYS[1] + "', '" + DAYS[2] + "'");
+            CdbResult written = cdb.run("SELECT name FROM table_partitions('compat') WHERE format = 'compressed'"
+                    + " ORDER BY name");
+            List<String> names = new ArrayList<>();
+            for (int row = 0; row < written.rowCount(); row++) {
+                names.add(written.getText(row, 0));
+            }
+            compressed = names.isEmpty() ? "none" : String.join(",", names);
+        }
     }
     lines.add("parquet=" + parquet);
+    // the compressed days, or none
+    lines.add("compressed=" + compressed);
     lines.add("json=" + json);
     // the column computed from another, or none
     lines.add("generated=" + (rich ? "g" : "none"));
