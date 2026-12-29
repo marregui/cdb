@@ -1421,9 +1421,10 @@ public final class Store implements AutoCloseable {
                 && state.close(table.leased(), millisUntil(deadlineNanos));
     }
 
-    // 0 once it passed
+    // 0 once it passed; rounded up, so a wait of these milliseconds never ends before the deadline
     private static long millisUntil(final long deadlineNanos) {
-        return Math.max(0L, TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()));
+        final long nanos = deadlineNanos - System.nanoTime();
+        return nanos <= 0L ? 0L : TimeUnit.NANOSECONDS.toMillis(nanos + TimeUnit.MILLISECONDS.toNanos(1L) - 1L);
     }
 
     // a later close's pass over a table the first left: closed once its apply let the lock go, its log closed once
