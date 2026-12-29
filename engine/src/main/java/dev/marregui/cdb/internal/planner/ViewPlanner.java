@@ -34,9 +34,6 @@ import dev.marregui.cdb.internal.vector.Field;
  */
 public final class ViewPlanner {
 
-    // the units timestamp_floor takes, those of a TIMESTAMP_NS
-    private static final String FLOOR_UNITS = "MywdhmsTUn";
-
     private ViewPlanner() {
     }
 
@@ -284,11 +281,11 @@ public final class ViewPlanner {
     }
 
     /**
-     * The bucket of a {@code timestamp_floor} of {@code spec}, a unit after an optional count; null for none, a unit
-     * the function does not know included: a definition file could not give every other character back.
+     * The bucket of a {@code timestamp_floor} of {@code spec}, a unit after an optional count; null for none. The
+     * function takes the unit: {@link #never(List)} has refused any other.
      */
     private static Bucket floorBucket(final int column, final String spec) {
-        if (spec.isEmpty() || FLOOR_UNITS.indexOf(spec.charAt(spec.length() - 1)) < 0) {
+        if (spec.isEmpty()) {
             return null;
         }
         final int digits = spec.length() - 1;
@@ -415,7 +412,9 @@ public final class ViewPlanner {
                     // the call without its arguments: only the function itself is asked about
                     final boolean repeats = !"now".equals(function)
                             && Functions.splittable(new Bound.Call(function, List.of(), type));
-                    yield repeats ? never(args) : function + "(): it answers otherwise each time it runs";
+                    final String unit = unknownUnit(function, args, type);
+                    yield !repeats ? function + "(): it answers otherwise each time it runs"
+                            : unit != null ? unit : never(args);
                 }
                 case Bound.Agg a -> never(a.args());
                 case Bound.WindowCall w -> never(joined(w.args(), w.partitionBy()));
@@ -547,6 +546,23 @@ public final class ViewPlanner {
     }
 
     /**
+     * Why {@code function} takes no such unit as its first argument, in its own words; null when it does or takes
+     * none. A plan holds the unit unread, so a view of such a query would be made and never answer.
+     */
+    private static String unknownUnit(final String function, final List<Bound> args, final CdbType type) {
+        if (!"timestamp_floor".equals(function) && !"date_trunc".equals(function)) {
+            return null;
+        }
+        try {
+            Functions.compile(new Bound.Call(function,
+                    List.of(args.getFirst(), new Bound.Column(0, args.getLast().type())), type), 0L);
+            return null;
+        } catch (final CdbException e) {
+            return function + "(): " + e.getMessage();
+        }
+    }
+
+    /**
      * The view's time column: {@code designated}, the query's own, unless -1; else the first timestamp column whose
      * inputs can be followed, else the first of any, whose refusal then says why; -1 when the query returns none.
      */
@@ -568,7 +584,7 @@ public final class ViewPlanner {
     }
 
     private static Bucket truncBucket(final int column, final String unit) {
-        return switch (unit.toLowerCase(Locale.ROOT)) {
+        return switch (unit) {
             case "nanosecond" -> new Bucket(column, 1, "n");
             case "microsecond" -> new Bucket(column, 1, "U");
             case "millisecond" -> new Bucket(column, 1, "T");

@@ -101,7 +101,9 @@ final class ViewReads {
                 buckets += Math.floorDiv(AggBuckets.monthOf(to) - AggBuckets.monthOf(from), months) + 1L;
             } else {
                 final TimeSpans first = ViewSpans.touched(bucketOf(bucketed), TimeSpans.of(from, from));
-                buckets += (to - from) / (first.toMicros()[0] - first.fromMicros()[0] + 1L) + 1L;
+                final long width = first.toMicros()[0] - first.fromMicros()[0] + 1L;
+                // no width when the bucket cannot be calculated and is all of time
+                buckets += width > 0L ? (to - from) / width + 1L : 1L;
             }
         }
         return buckets;

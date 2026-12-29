@@ -1,5 +1,6 @@
 package dev.marregui.cdb.internal.planner;
 
+import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 
@@ -8,9 +9,11 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.sql.Ast;
 import dev.marregui.cdb.internal.sql.Parser;
+import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.RefreshPolicy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
@@ -81,15 +84,27 @@ class ViewPlannerTest {
         assertThat(reader.columns()).isEqualTo(2 * query.columns());
     }
 
-    /// Every unit of `date_trunc` is the bucket of that length, in any case: a quarter is three months.
+    /// Every unit `date_trunc` takes of a TIMESTAMP is the bucket of that length: a quarter is three months.
     @ParameterizedTest
-    @CsvSource({"nanosecond, 1, n", "microsecond, 1, U", "millisecond, 1, T", "second, 1, s", "minute, 1, m",
-            "hour, 1, h", "HOUR, 1, h", "day, 1, d", "week, 1, w", "month, 1, M", "quarter, 3, M", "year, 1, y"})
+    @CsvSource({"microsecond, 1, U", "millisecond, 1, T", "second, 1, s", "minute, 1, m",
+            "hour, 1, h", "day, 1, d", "week, 1, w", "month, 1, M", "quarter, 3, M", "year, 1, y"})
     void aTruncatedTimeIsABucket(final String part, final long count, final String unit) {
         final String query = "SELECT date_trunc('" + part + "', ts) AS b, sum(qty) AS s FROM trades GROUP BY b";
 
         assertThat(ViewPlanner.create(create(query, null, false, null), TABLES, NOW).def().view().inputs())
                 .containsExactly(new ViewInput("Trades", ViewMapping.EXACT, count, unit, 0L, 0L));
+    }
+
+    /// Nanoseconds are a bucket of a TIMESTAMP_NS, by either function.
+    @ParameterizedTest
+    @CsvSource({"'date_trunc(''nanosecond'', ts)', 1", "'timestamp_floor(''250n'', ts)', 250"})
+    void nanosecondsAreABucketOfNanosecondTimes(final String bucket, final long count) {
+        final TableDef nanos = new TableDef("Nanos", List.of(new ColumnDef("ts", CdbType.TIMESTAMP_NS),
+                new ColumnDef("qty", CdbType.LONG)), 0, PartitionBy.DAY, List.of(), 0);
+        final String query = "SELECT " + bucket + " AS b, sum(qty) AS s FROM nanos GROUP BY b";
+
+        assertThat(ViewPlanner.create(create(query, null, false, null), tables(nanos), NOW).def().view()
+                .inputs()).containsExactly(new ViewInput("Nanos", ViewMapping.EXACT, count, "n", 0L, 0L));
     }
 
     /// A view computed whole reads each table once, however often its query does.

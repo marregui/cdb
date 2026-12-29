@@ -1192,6 +1192,7 @@ These are refused with `FULL REFRESH` too:
 | another view | `another materialized view: daily_high` | the tables that view reads |
 | a `WITH` query read twice | `a WITH query read more than once: d` | write it out twice |
 | no timestamp in the answer, as in `SELECT city, max(temp) … GROUP BY city` | `a query that returns no time column`; without `FULL REFRESH` this query is refused for its `GROUP BY` first, with `GROUP BY without a time key: a change moves the whole group` | a time bucket, or `max(ts)` with `FULL REFRESH` |
+| a time unit `timestamp_floor` or `date_trunc` does not take | `date_trunc(): unknown date_trunc unit [unit=HOUR]` | a unit of [section 10.3](#103-time-functions) |
 | a parameter, `$1`, from any client | `cannot create a materialized view with a parameter: write its value` | the value itself |
 
 `SCHEMA` after the name and `AS OF NOW` in the query are refused with `not supported yet`.

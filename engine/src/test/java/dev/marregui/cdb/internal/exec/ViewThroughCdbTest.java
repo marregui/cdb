@@ -18,10 +18,15 @@ import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.store.files.TableFiles;
+import dev.marregui.cdb.internal.store.schema.TableDef;
+import dev.marregui.cdb.internal.store.schema.ViewDef;
+import dev.marregui.cdb.internal.store.schema.ViewInput;
 
 import static dev.marregui.cdb.internal.exec.ViewRefresherTest.awaitTrue;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /// Views as a caller of the database has them, with its refresher at work: a read equals the query on the base tables,
 /// whatever was refreshed, dropped or changed before it.
@@ -64,6 +69,38 @@ class ViewThroughCdbTest {
             final CdbResult stats = cdb.run("SELECT sum(refreshed_buckets) FROM materialized_view_stats()");
             assertThat(cdb.run("SELECT * FROM mm").rowCount()).isEqualTo(11);
             assertThat(stats.getLong(0, 0)).isEqualTo(11L);
+        }
+    }
+
+    /// A view whose bucket has no unit there is, as release 1.16.0 took one, opens, is listed and can be dropped; a
+    /// read or a refresh of it is refused with the unit, and its table takes rows all the same.
+    @Test
+    void aViewOfAnUnknownUnitIsRefusedByItsUnit() throws IOException {
+        try (final Cdb cdb = Cdb.open(root)) {
+            create(cdb);
+            cdb.run("CREATE MATERIALIZED VIEW w AS SELECT timestamp_floor('1h', ts) AS b, sum(v) AS s FROM t"
+                    + " GROUP BY b");
+            cdb.run("REFRESH MATERIALIZED VIEW w");
+        }
+        final Path meta = root.resolve("w").resolve(TableFiles.META);
+        final TableDef made = TableFiles.decodeMeta(Files.readString(meta), meta.toString());
+        final ViewInput in = made.view().inputs().getFirst();
+        Files.writeString(meta, TableFiles.encodeMeta(made.withView(new ViewDef(
+                made.view().query().replace("'1h'", "'1-'"), made.view().refresh(),
+                List.of(new ViewInput(in.table(), in.mapping(), 1, null, 0, 0))))));
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("INSERT INTO t VALUES ('2026-02-01T09:30:00Z', 100)");
+            for (final String sql : List.of("SELECT * FROM w", "REFRESH MATERIALIZED VIEW w",
+                    "REFRESH MATERIALIZED VIEW w FULL",
+                    "SELECT * FROM w WHERE b >= '2026-02-01' AND b < '2026-02-02'")) {
+                assertThatThrownBy(() -> cdb.run(sql)).as(sql).isInstanceOf(CdbException.class)
+                        .hasMessageContaining("unknown time unit [function=timestamp_floor, unit=-]");
+            }
+            assertThat(cdb.run("EXPLAIN SELECT * FROM w").rowCount()).isPositive();
+            assertThat(cdb.run("SELECT * FROM materialized_views()").rowCount()).isEqualTo(1);
+            assertThat(cdb.run("SELECT * FROM materialized_view_stats()").rowCount()).isNotNegative();
+            assertThat(cdb.run("SELECT max(v) FROM t").getLong(0, 0)).isEqualTo(100L);
+            cdb.run("DROP MATERIALIZED VIEW w");
         }
     }
 

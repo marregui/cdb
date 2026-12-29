@@ -408,7 +408,8 @@ public final class PlanText {
             if (input.bucketCount() == 0) {
                 sink.append("none");
             } else {
-                sink.append(input.bucketCount()).append(input.bucketUnit());
+                // release 1.16.0 stored some buckets without their unit
+                sink.append(input.bucketCount()).append(input.bucketUnit() == null ? "?" : input.bucketUnit());
             }
             sink.append(" before=").append(input.beforeMicros()).append("us after=").append(input.afterMicros())
                     .append("us\n");

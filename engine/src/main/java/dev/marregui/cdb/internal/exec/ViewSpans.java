@@ -120,13 +120,17 @@ final class ViewSpans {
 
     /**
      * The last microsecond with a time of the bucket holding {@code micros}. The end of time when that bucket cannot be
-     * calculated, as at the edges of time: too much is computed again there, never too little.
+     * calculated, as at the edges of time or for a unit there is not, which release 1.16.0 took: too much is
+     * computed again there, never too little.
      */
     private static long bucketEnd(final ViewInput in, final long micros) {
         final long count = in.bucketCount();
         final String unit = in.bucketUnit();
         if (count == 0) {
             return micros;
+        }
+        if (unit == null) {
+            return Long.MAX_VALUE;
         }
         try {
             return switch (unit) {
@@ -150,6 +154,9 @@ final class ViewSpans {
         final String unit = in.bucketUnit();
         if (count == 0) {
             return micros;
+        }
+        if (unit == null) {
+            return Long.MIN_VALUE;
         }
         try {
             return switch (unit) {

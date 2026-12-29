@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.SortedMap;
 import java.util.SortedSet;
 import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -35,7 +36,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 
 /// A table whose change of columns was refused, or cut by a power cut, opens again with every row it answered, also
-/// when that change's checkpoint was the table's first and its rows were in the log alone. The class sets
+/// when that change's checkpoint was the table's first and its rows were in the log alone; so does one whose `SET TTL`
+/// was refused, which would delete them. The class sets
 /// [StoreFiles#recorder], a static: cdb's tests run no two classes at once in one JVM, and every test that sets it
 /// resets it.
 class ColumnAddPowerCutTest {
@@ -43,11 +45,14 @@ class ColumnAddPowerCutTest {
     private static final String ADD = "ALTER TABLE b ADD COLUMN w LONG";
     // any definition change that is not one of columns: it checkpoints the table
     private static final String CHECKPOINT = "ALTER TABLE b SET TTL 5000 DAYS";
+    // expires the first two of the four rows
+    private static final String EXPIRING = "ALTER TABLE b SET TTL 1 DAY";
     // the full run opens the image of every operation; the default one, which has to stay under a minute, that of every
     // twelfth and of each from the definition's rename to the transaction's, where a table is in two states
     private static final boolean FULL = Boolean.getBoolean("cdb.powercut.full");
     private static final int STRIDE = FULL ? 1 : 12;
     private static final List<Long> LOGGED = List.of(1L, 2L, 3L, 4L);
+    private static final List<Long> UNEXPIRED = List.of(3L, 4L);
     private static final List<Long> LOGGED_AND_APPENDED = List.of(1L, 2L, 3L, 4L, 5L);
 
     @TempDir
@@ -67,7 +72,7 @@ class ColumnAddPowerCutTest {
             Files.delete(txn);
         }
         assertThat(table.resolve(TableFiles.META_PREV)).doesNotExist();
-        assertThat(Wal.firstColumns(table)).isEqualTo(3);
+        assertThat(Wal.firstColumns(table)).isEqualTo(4);
 
         try (final Cdb cdb = Cdb.open(left)) {
             assertThat(longs(cdb, "SELECT v FROM b ORDER BY ts")).isEqualTo(LOGGED);
@@ -114,6 +119,7 @@ class ColumnAddPowerCutTest {
             switch (change) {
                 case ADD, ADD_AFTER_CHECKPOINT -> cdb.run(ADD);
                 case DROP -> cdb.run("ALTER TABLE b DROP COLUMN u");
+                case RENAME_SYMBOL -> cdb.run("ALTER TABLE b RENAME COLUMN s TO z");
                 case ADD_BY_APPENDER -> {
                     try (final CdbAppender appender = cdb.appender()) {
                         appender.table("b").longColumn("v", 5L).longColumn("w", 1L)
@@ -182,6 +188,171 @@ class ColumnAddPowerCutTest {
         }
     }
 
+    /// A `SET TTL` refused by one failed force deletes no row, whatever is left of it on the disk: the first or the
+    /// second new `_txn` of the statement or its `_meta`, its text or the folder after its rename. The second `_txn` in
+    /// place names the TTL, so a failed force of the folder then leaves the statement in doubt: whole or not there.
+    @ParameterizedTest
+    @CsvSource({"_txn,1,false", "_txn,1,true", "_meta,1,false", "_meta,1,true", "_txn,2,false", "_txn,2,true"})
+    void aRefusedTtlDeletesNoRows(final String name, final int nth, final boolean folderForce) throws IOException {
+        final Path root = dir.resolve("store");
+        final DiskModel model = new DiskModel(root);
+        final AtomicInteger seen = new AtomicInteger();
+        final List<SortedMap<String, byte[]>> images = new ArrayList<>();
+        StoreFiles.recorder = model;
+        try (final Cdb cdb = Cdb.open(root)) {
+            create(cdb);
+            if (folderForce) {
+                model.afterMove(moved -> {
+                    if (moved.equals(root.resolve("b").resolve(name)) && seen.incrementAndGet() == nth) {
+                        model.failFolderForce(folder -> folder.equals(moved.getParent()));
+                    }
+                });
+            } else {
+                model.failForce(file -> file.getFileName().toString().startsWith(name)
+                        && seen.incrementAndGet() == nth);
+            }
+            assertThatExceptionOfType(CdbException.class).isThrownBy(() -> cdb.run(EXPIRING));
+            assertThat(seen).hasValue(nth);
+            // before the close, which writes the definition that stands
+            images.add(model.killImage());
+            images.add(model.strictImage());
+            for (long seed = 1; seed <= 8; seed++) {
+                images.add(model.adversarialImage(seed));
+            }
+            model.afterMove(_ -> {
+            });
+            model.failForce(_ -> false);
+            model.failFolderForce(_ -> false);
+        } finally {
+            StoreFiles.recorder = null;
+        }
+        final boolean inDoubt = nth == 2 && folderForce;
+        for (int i = 0; i < images.size(); i++) {
+            final Path image = dir.resolve("image-" + i);
+            DiskModel.write(image, images.get(i));
+            try (final Cdb cdb = Cdb.open(image)) {
+                final List<Long> values = longs(cdb, "SELECT v FROM b ORDER BY ts");
+                if (inDoubt) {
+                    assertThat(values).as("image %d", i).isIn(LOGGED, UNEXPIRED);
+                } else {
+                    assertThat(values).as("image %d", i).isEqualTo(LOGGED);
+                }
+            }
+        }
+    }
+
+    /// The same on a table whose `_txn` has partitions and names no definition, as engines from before the log wrote
+    /// it.
+    @Test
+    void aRefusedTtlDeletesNoRowsOfATableFromBeforeTheLog() throws IOException {
+        final Path root = dir.resolve("store");
+        final DiskModel model = new DiskModel(root);
+        final Path killed = dir.resolve("killed");
+        StoreFiles.recorder = model;
+        try {
+            try (final Cdb cdb = Cdb.open(root)) {
+                create(cdb);
+            }
+            final Path txn = root.resolve("b").resolve(TableFiles.TXN);
+            final TableFiles.Txn named = TableFiles.decodeTxn(Files.readString(txn), txn.toString());
+            assertThat(named.partitions()).hasSize(4);
+            assertThat(StoreFiles.replaceText(txn, TableFiles.encodeTxn(named.number(), named.partitions()))).isNull();
+            final AtomicInteger seen = new AtomicInteger();
+            try (final Cdb cdb = Cdb.open(root)) {
+                model.failForce(file -> file.getFileName().toString().startsWith(TableFiles.TXN)
+                        && seen.incrementAndGet() == 2);
+                assertThatExceptionOfType(CdbException.class).isThrownBy(() -> cdb.run(EXPIRING));
+                DiskModel.write(killed, model.killImage());
+                model.failForce(_ -> false);
+            }
+        } finally {
+            StoreFiles.recorder = null;
+        }
+        try (final Cdb cdb = Cdb.open(killed)) {
+            cdb.run("INSERT INTO b (ts, v, u, s) VALUES ('2026-11-04T02:00:00Z', 5, 50, 'a')");
+            assertThat(longs(cdb, "SELECT v FROM b ORDER BY ts")).isEqualTo(LOGGED_AND_APPENDED);
+            assertThat(longs(cdb, "SELECT v FROM b WHERE s = 'a' ORDER BY ts")).containsExactly(1L, 3L, 5L);
+        }
+    }
+
+    /// A dictionary whose first sync failed holds bytes no force made durable. The table takes the next statement, and
+    /// one that drops or renames the column does not sync that dictionary again: a power cut anywhere in it leaves a
+    /// table that opens with its rows.
+    @ParameterizedTest
+    @ValueSource(strings = {"DROP COLUMN s", "RENAME COLUMN s TO z"})
+    void aColumnWhoseDictionaryFailedToSyncCanGo(final String change) throws IOException {
+        final Path root = dir.resolve("store");
+        final DiskModel model = new DiskModel(root);
+        final int from;
+        final int to;
+        StoreFiles.recorder = model;
+        try (final Cdb cdb = Cdb.open(root)) {
+            create(cdb);
+            model.failForce(file -> file.getFileName().toString().endsWith(".sym"));
+            assertThatExceptionOfType(CdbException.class).isThrownBy(() -> cdb.run(CHECKPOINT));
+            model.failForce(_ -> false);
+            from = model.operations();
+            cdb.run("ALTER TABLE b " + change);
+            to = model.operations();
+        } finally {
+            StoreFiles.recorder = null;
+        }
+        for (int k = from; k <= to; k++) {
+            for (final boolean strict : new boolean[] {true, false}) {
+                final Path image = dir.resolve("image-" + k + '-' + strict);
+                DiskModel.write(image, strict ? model.at(k).strictImage() : model.at(k).adversarialImage(k * 31L));
+                try (final Cdb cdb = Cdb.open(image)) {
+                    assertThat(longs(cdb, "SELECT v FROM b ORDER BY ts")).as("cut at %d, strict %s", k, strict)
+                            .isEqualTo(LOGGED);
+                }
+                delete(image);
+            }
+        }
+    }
+
+    /// An appender's row that brings a column to an empty table is there with it or neither is, wherever the power is
+    /// cut. The table has a SYMBOL column, whose dictionary the same row begins.
+    @Test
+    void aColumnAnAppenderAddsToAnEmptyTableComesWithItsRow() throws IOException {
+        final Path root = dir.resolve("store");
+        final DiskModel model = new DiskModel(root);
+        final int from;
+        final int answered;
+        StoreFiles.recorder = model;
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE b (ts TIMESTAMP, v LONG, s SYMBOL) TIMESTAMP(ts) PARTITION BY DAY");
+            from = model.operations();
+            try (final CdbAppender appender = cdb.appender()) {
+                appender.table("b").symbol("s", "one").longColumn("v", 5L).longColumn("w", 1L)
+                        .at(micros("2026-11-05T01:00:00Z"));
+                appender.flush();
+            }
+            answered = model.operations();
+        } finally {
+            StoreFiles.recorder = null;
+        }
+        final Set<String> opened = new HashSet<>();
+        for (int k = from; k <= answered; k++) {
+            for (final boolean strict : new boolean[] {true, false}) {
+                final SortedMap<String, byte[]> files = strict ? model.at(k).strictImage()
+                        : model.at(k).adversarialImage(k * 31L);
+                if (!opened.add((k == answered) + ":" + fingerprint(files))) {
+                    continue;
+                }
+                final Path image = dir.resolve("image-" + k + '-' + strict);
+                DiskModel.write(image, files);
+                try (final Cdb cdb = Cdb.open(image)) {
+                    final List<Long> rows = longs(cdb, "SELECT count() FROM b WHERE s = 'one'");
+                    final List<Long> columns = longs(cdb,
+                            "SELECT count() FROM table_columns('b') WHERE \"column\" = 'w'");
+                    assertThat(rows).as("cut at %d after %s", k, model.describe(k - 1)).isEqualTo(columns);
+                    assertThat(k < answered || rows.equals(List.of(1L))).isTrue();
+                }
+                delete(image);
+            }
+        }
+    }
+
     /// A log whose first record is not whole tells no definition: the table opens as its `_meta` defines it, the record
     /// cut.
     @Test
@@ -201,9 +372,10 @@ class ColumnAddPowerCutTest {
     }
 
     private static void create(final Cdb cdb) {
-        cdb.run("CREATE TABLE b (ts TIMESTAMP, v LONG, u LONG) TIMESTAMP(ts) PARTITION BY DAY");
-        cdb.run("INSERT INTO b (ts, v, u) VALUES ('2026-11-01T01:00:00Z', 1, 10), ('2026-11-02T01:00:00Z', 2, 20), "
-                + "('2026-11-03T01:00:00Z', 3, 30), ('2026-11-04T01:00:00Z', 4, 40)");
+        cdb.run("CREATE TABLE b (ts TIMESTAMP, v LONG, u LONG, s SYMBOL) TIMESTAMP(ts) PARTITION BY DAY");
+        cdb.run("INSERT INTO b (ts, v, u, s) VALUES ('2026-11-01T01:00:00Z', 1, 10, 'a'), "
+                + "('2026-11-02T01:00:00Z', 2, 20, 'b'), ('2026-11-03T01:00:00Z', 3, 30, 'a'), "
+                + "('2026-11-04T01:00:00Z', 4, 40, 'b')");
     }
 
     // how many operations each cut leaves, from the last back to `from`
@@ -246,7 +418,12 @@ class ColumnAddPowerCutTest {
             if (!whole && (answered || !values.equals(LOGGED))) {
                 return "rows " + values;
             }
-            if (answered && change != Change.DROP) {
+            final List<Long> named = longs(cdb, "SELECT v FROM b WHERE " + (change == Change.RENAME_SYMBOL
+                    && (answered || renamed(cdb)) ? "z" : "s") + " = 'a' ORDER BY ts");
+            if (!named.equals(List.of(1L, 3L))) {
+                return "symbols of rows " + named;
+            }
+            if (answered && change != Change.DROP && change != Change.RENAME_SYMBOL) {
                 final List<Long> added = longs(cdb, "SELECT count(w) FROM b");
                 return added.equals(List.of(appends ? 1L : 0L)) ? null : "added values " + added;
             }
@@ -254,6 +431,10 @@ class ColumnAddPowerCutTest {
         } catch (final CdbException e) {
             return e.getMessage();
         }
+    }
+
+    private static boolean renamed(final Cdb cdb) {
+        return longs(cdb, "SELECT count() FROM table_columns('b') WHERE \"column\" = 'z'").equals(List.of(1L));
     }
 
     // writes to left a store whose rows are in the log alone and whose _meta has a column they lack; gives the table's
@@ -278,6 +459,6 @@ class ColumnAddPowerCutTest {
 
     /// The change of columns a power cut interrupts; all but `ADD_AFTER_CHECKPOINT` make the table's first checkpoint.
     private enum Change {
-        ADD, ADD_AFTER_CHECKPOINT, ADD_BY_APPENDER, DROP
+        ADD, ADD_AFTER_CHECKPOINT, ADD_BY_APPENDER, DROP, RENAME_SYMBOL
     }
 }

@@ -5,6 +5,7 @@ import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import dev.marregui.cdb.internal.store.files.StoreDiagnostics;
@@ -22,7 +23,8 @@ import dev.marregui.cdb.internal.store.schema.TimeSpans;
  * {@code _txn}, so the log can be cut back to its header. In order: the column files of the folders written that the
  * snapshot names, the entries of those of them created, the symbol dictionaries, {@code _meta} when the definition
  * changed, the table's folder when it holds new partition folders {@code _meta}'s replace did not force, what the
- * materialised views that read the table have yet to store, then {@code _txn}. Runs under the table's apply lock.
+ * materialised views that read the table have yet to store, then {@code _txn}. A {@code _txn} that names no definition
+ * is replaced before {@code _meta} by one that names the old. Runs under the table's apply lock.
  */
 final class Checkpoint {
 
@@ -112,6 +114,7 @@ final class Checkpoint {
         // before the table's own files name anything new: one that fails here leaves the table as its last checkpoint
         store.views().persist(state);
         if (!def.equals(state.checkpointed().def())) {
+            nameDefinition(state);
             final Path meta = state.dir.resolve(TableFiles.META);
             // a _txn naming columns that a lost _meta rename leaves out would not open
             final IOException failedForce = StoreFiles.replaceText(meta, TableFiles.encodeMeta(def));
@@ -160,6 +163,37 @@ final class Checkpoint {
         } catch (final RuntimeException | Error e) {
             state.poison();
             throw e;
+        }
+    }
+
+    /**
+     * Makes sure that the durable {@code _txn} names the columns and the TTL of the table's last checkpoint, which one
+     * its {@code CREATE TABLE} wrote, or an engine from before the log, does not. {@code _meta} is replaced next: until
+     * the new {@code _txn} is in place, an open must be able to tell the old definition from the new one, whose change
+     * was not answered or was refused.
+     */
+    private static void nameDefinition(final TableState state) throws IOException {
+        final TableState.Snapshot base = state.checkpointed();
+        final Path txnFile = state.dir.resolve(TableFiles.TXN);
+        final String text = StoreFiles.readTextIfPresent(txnFile);
+        final TableFiles.Txn visible = text == null ? new TableFiles.Txn(base.txn(), List.of())
+                : TableFiles.decodeTxn(text, txnFile.toString());
+        if (visible.checkpointed()) {
+            if (state.visibleCheckpoint() != base) {
+                // its rename is in doubt: a power cut could bring back one that names nothing
+                StoreFiles.forceFolder(state.dir);
+            }
+            return;
+        }
+        // no length of a dictionary: the open then takes the file as it is, a torn tail cut, as it did before. The one
+        // of a column this change drops may hold bytes that a failed sync left unforced
+        final long[] symbolBytes = new long[base.def().columns().size()];
+        Arrays.fill(symbolBytes, -1L);
+        final IOException failedForce = StoreFiles.replaceText(txnFile, TableFiles.encodeTxn(new TableFiles.Txn(
+                visible.number(), visible.partitions(), symbolBytes.length, base.def().ttlMicrosOrMonths(),
+                symbolBytes)));
+        if (failedForce != null) {
+            throw failedForce;
         }
     }
 

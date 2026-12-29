@@ -70,13 +70,13 @@ class ViewColumnCostTest {
         }
     }
 
-    /// No view reads the table: no statement does more operations than it did before there were views, none of them on
-    /// a view.
+    /// No view reads the table: no statement does more operations for there being views, none of them on a view.
     @Test
     void statementsCostNoMoreWithoutAView(@TempDir final Path dir) {
         // each on the table the ones before it leave, with the operations counted before there were views
         final Map<String, Integer> most = new LinkedHashMap<>();
-        most.put("ALTER TABLE b ADD COLUMN w LONG", 82);
+        // 82 then, and 5 since for the _txn that names the definition before a table's first change of it
+        most.put("ALTER TABLE b ADD COLUMN w LONG", 87);
         most.put("ALTER TABLE b RENAME COLUMN w TO x", 90);
         most.put("ALTER TABLE b DROP COLUMN x", 90);
         most.put("ALTER TABLE b ALTER COLUMN doc SET SCHEMA ({\"type\":\"object\"})", 18);

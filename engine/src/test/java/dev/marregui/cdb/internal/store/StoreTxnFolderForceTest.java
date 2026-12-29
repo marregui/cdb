@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Handler;
 import java.util.logging.Level;
@@ -306,9 +307,11 @@ class StoreTxnFolderForceTest {
                 final HttpClient http = HttpClient.newHttpClient()) {
             cdb.run("CREATE TABLE m (x LONG)");
             cdb.run("INSERT INTO m VALUES (42)");
+            // a change of columns first replaces the _txn of the CREATE TABLE by one that names them
+            final AtomicInteger movesLeft = new AtomicInteger(rename ? 2 : 1);
             final AtomicBoolean moved = new AtomicBoolean();
             disk.afterMove(path -> {
-                if (txn.equals(path)) {
+                if (txn.equals(path) && movesLeft.decrementAndGet() == 0) {
                     moved.set(true);
                 }
             });

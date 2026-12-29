@@ -19,6 +19,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
@@ -200,13 +201,15 @@ class ViewColumnPowerCutTest {
     /// A file of the table or of the view cannot be forced once the views are marked, or its folder cannot: the view is
     /// right then, once the disk is back and once it is opened again, with nothing left to compute after one refresh.
     /// Each statement is refused as often as it forces the file: a drop forces `_meta` again to put the old one back.
+    /// The first change of a table's definition fails at the `_txn` that names the old one, before `_meta`.
     @ParameterizedTest
-    @CsvSource({"b/_meta,file,2", "b/_txn,file,1", "b/_meta,folder,2", "b/_txn,folder,1", "mv/_view,file,1",
-            "b/_meta.prev,file,1"})
+    @CsvSource({"b/_meta,file,2,false", "b/_txn,file,1,false", "b/_meta,folder,2,false", "b/_txn,folder,1,false",
+            "mv/_view,file,1,false", "b/_meta.prev,file,1,false", "b/_txn,folder,2,true"})
     void aStatementThatFailsAfterTheMark(
             final String name,
             final String kind,
             final int refusedInDrop,
+            final boolean firstChange,
             @TempDir final Path dir
     ) {
         final List<String> drops = List.of("ALTER TABLE b DROP COLUMN u", "ALTER TABLE b DROP COLUMN v");
@@ -226,6 +229,10 @@ class ViewColumnPowerCutTest {
             try (final Cdb cdb = Cdb.open(root)) {
                 createTable(cdb);
                 createStored(cdb);
+                if (!firstChange) {
+                    // its _txn names the definition from here on, so the statement replaces it once
+                    cdb.run("ALTER TABLE b SET TTL 5000 DAYS");
+                }
                 if ("file".equals(kind)) {
                     model.failForce(file -> isCounted(file.equals(written), refused));
                 } else {
@@ -544,17 +551,23 @@ class ViewColumnPowerCutTest {
     }
 
     // how many operations each cut leaves: from the last one back, which every run takes, and right after the first on
-    // the file of each phase
+    // the file of each phase and after every move of it into place: each statement moves its own, and the first change
+    // of a table's definition another _txn before it
     private static SortedSet<Integer> cuts(final DiskModel model, final int from) {
         final SortedSet<Integer> cuts = new TreeSet<>();
         for (int k = model.operations(); k >= from; k -= STRIDE) {
             cuts.add(k);
         }
         for (final String phase : PHASES) {
+            boolean first = true;
             for (int k = from; k < model.operations(); k++) {
-                if (List.of(model.describe(k).split(" ")).contains(phase)) {
+                final String operation = model.describe(k);
+                if (first && List.of(operation.split(" ")).contains(phase)) {
                     cuts.add(k + 1);
-                    break;
+                    first = false;
+                }
+                if (operation.startsWith("moved ") && operation.endsWith(" to " + phase)) {
+                    cuts.add(k + 1);
                 }
             }
         }
@@ -609,10 +622,13 @@ class ViewColumnPowerCutTest {
         final TableState base = state(store, "b");
         final Thread client = Thread.currentThread();
         final AtomicReference<Future<?>> refreshed = new AtomicReference<>();
+        // a table's first change of its definition moves another _txn before the statement's own
+        final AtomicBoolean replacing = new AtomicBoolean();
         store.beforeTxnReplace = () -> {
             if (Thread.currentThread() != client) {
                 return;
             }
+            replacing.set(true);
             if (poolOrNull != null && refreshed.get() == null) {
                 refreshed.set(poolOrNull.submit(() -> refresh(cdb)));
                 assertEventually(() -> refreshed.get().isDone() || base.applyLock.hasQueuedThreads(),
@@ -626,7 +642,7 @@ class ViewColumnPowerCutTest {
             model.failForce(ViewFailedWriteTest::isState);
         }
         model.afterMove(moved -> {
-            if (moved.equals(root.resolve("b").resolve("_txn"))) {
+            if (replacing.get() && moved.equals(root.resolve("b").resolve("_txn"))) {
                 if (end == End.IN_DOUBT) {
                     model.failFolderForce(folder -> folder.equals(moved.getParent()));
                 }

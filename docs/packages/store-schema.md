@@ -123,9 +123,13 @@ an older number, and a cdb that knows no newer one can read it. A table with `CO
 A column change writes the new `_meta` first and the table's new state, `_txn`, second. When it drops or renames a
 column, or changes a JSON schema, the old text is kept in `_meta.prev` until `_txn` holds. If the process dies in
 between, the next open finds the older `_txn` and puts the old definition back. An added column needs no copy, as it
-is always the last one: the open keeps as many of the first columns as `_txn` names. The `_txn` of a table that was
-never checkpointed names none, so there the open keeps as many as the first record of the log has, or all of them when the log
-has no whole record.
+is always the last one: the open keeps as many of the first columns as `_txn` names. It takes the TTL from `_txn`
+too, so a `SET TTL` that was refused deletes nothing.
+
+The `_txn` that `CREATE TABLE` writes names neither. The first change of a definition therefore replaces it before it
+touches `_meta`, with one that names the columns and the TTL as they were. Releases up to 1.16.0 did not. For a store
+one of them left between the two files, the open keeps as many columns as the first record of the log has, or all of
+them when the log has no whole record.
 
 ### 2.6 The small types
 

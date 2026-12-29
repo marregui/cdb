@@ -70,6 +70,8 @@ class ViewColumnTellFailsTest {
     void aFlushWhoseTellingFailsKeepsTheCommitInDoubt(@TempDir final Path dir) {
         try (final Cdb cdb = Cdb.open(dir.resolve("store"))) {
             createJoined(cdb);
+            // its _txn names the definition from here on, so the flush replaces it once
+            cdb.run("ALTER TABLE b SET TTL 5000 DAYS");
             final FailingListener listener = new FailingListener();
             store(cdb).views().listen(listener);
             try (final CdbAppender appender = cdb.appender()) {
