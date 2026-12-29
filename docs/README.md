@@ -14,7 +14,7 @@ lives on one page; the others link to it. Start with the path that matches what 
 |---|---|
 | [cdb](cdb.md) | Running the server, connecting clients, access, storage, durability, retention, backup and restore, monitoring, limits and embedding |
 | [Upgrading cdb](upgrading.md) | Moving to another release: what to replace, what cdb checks and logs on start, which feature needs which release, and how to go back |
-| [cdb SQL](cdb-sql.md) | The SQL cdb runs, taught on one example from the first query on: filters, aggregates, joins and `ASOF JOIN`, windows, `SAMPLE BY`, `LATEST ON`, making and changing tables; then the reference of statements, grammar, types, operators and functions |
+| [cdb SQL](cdb-sql.md) | The SQL cdb runs, taught on one example from the first query on: filters, aggregates, joins and `ASOF JOIN`, windows, `SAMPLE BY`, `LATEST ON`, making and changing tables, materialised views; then the reference of statements, grammar, types, operators and functions |
 | [JSON in cdb](json.md) | Write and read JSON, check documents with schemas and filter arrays |
 | [cdb from Python](python.md) | Query results in a notebook or a script: installing the client, reading batch by batch, pandas, Polars and DuckDB, types and errors |
 | [The soak](soak.md) | What one server holds and how fast it answers under events, readings, reports, a backup and a crash at once; how to size a node, and how to run the test on yours |

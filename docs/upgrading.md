@@ -38,7 +38,7 @@ You may skip releases: any older one upgrades straight to the newest.
 The line of step 5:
 
 ```text
-opened data root [root=/home/you/data/lab, version=1.15.0, tables=36, unavailable=0, formats=2..5]
+opened data root [root=/home/you/data/lab, version=1.16.0, tables=36, unavailable=0, formats=2..5]
 ```
 
 | Value | Meaning |
