@@ -15,6 +15,7 @@ import dev.marregui.cdb.internal.store.partition.Version;
 import dev.marregui.cdb.internal.store.partition.WriteFrames;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.TableDef;
+import dev.marregui.cdb.internal.store.schema.TimeSpans;
 
 /**
  * A table's checkpoint: makes durable what its commits since the last one wrote unforced, then names their snapshot in
@@ -104,7 +105,9 @@ final class Checkpoint {
             }
         }
         if (!columns.equals(state.checkpointed().def().columns())) {
-            store.views().columnsChanged(state);
+            // a query that still plans can give other rows: one that reads every column, or one whose column was
+            // dropped and added again under its name
+            store.views().committed(state, TimeSpans.ALL, snapshot.txn());
         }
         // before the table's own files name anything new: one that fails here leaves the table as its last checkpoint
         store.views().persist(state);

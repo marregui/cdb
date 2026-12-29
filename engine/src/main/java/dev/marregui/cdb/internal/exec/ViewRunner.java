@@ -83,6 +83,27 @@ final class ViewRunner {
     private ViewRunner() {
     }
 
+    /**
+     * Runs {@code change}, a change of the columns of {@code table}, then plans again every view that reads the table:
+     * one whose query no longer gives its columns becomes invalid, one that does again becomes valid. Also after a
+     * change that failed, whose columns can be the table's all the same; that failure is the one thrown.
+     */
+    static void changeColumns(final String table, final Store s, final Runnable change) {
+        try {
+            change.run();
+        } catch (final RuntimeException | Error e) {
+            try {
+                revalidateReaders(table, s);
+            } catch (final RuntimeException | Error again) {
+                if (again != e) {
+                    e.addSuppressed(again);
+                }
+            }
+            throw e;
+        }
+        revalidateReaders(table, s);
+    }
+
     /** Creates the view's table, empty and all of it yet to be stored; returns 0. */
     static long create(final Plan.CreateView c, final Store s) {
         final TableDef def = c.def();
@@ -188,22 +209,9 @@ final class ViewRunner {
                 .call(() -> new Refresh(view, s, nowMicros, ctx, inBackground).run(output));
     }
 
-    /**
-     * Plans again every view that reads {@code baseTable}, whose columns changed: one whose query no longer gives its
-     * columns becomes invalid, one that does again becomes valid.
-     */
-    static void revalidate(final Store s, final String baseTable) {
-        for (final String view : s.views().readers(baseTable)) {
-            final Views.Status status = status(view, s);
-            if (status != null) {
-                revalidate(s, status);
-            }
-        }
-    }
-
-    /** {@link #revalidate(Store, String)} for every view of the store. */
+    /** Plans every view of the store again, as {@link #changeColumns} does those of one table. */
     static void revalidateAll(final Store s) {
-        s.views().statuses().forEach(status -> revalidate(s, status));
+        s.views().statuses().forEach(status -> revalidate(status.def().name(), s));
     }
 
     /** Sets when the view is refreshed; returns 0. */
@@ -381,26 +389,61 @@ final class ViewRunner {
                 }));
     }
 
-    private static void revalidate(final Store s, final Views.Status status) {
-        final String view = status.def().name();
-        final boolean ended = status.invalidityOrNull() == Views.Invalidity.NOT_PLANNED;
-        if (status.invalidityOrNull() != null && !ended) {
-            // another failure than of its plan: a plan says nothing of it
-            return;
-        }
-        try {
-            ViewPlanner.scan(status.def(), s.plannedDefs(), nowMicros());
-        } catch (final CdbException e) {
-            final String failure = NOT_PLANNED + e.getMessage();
-            if (!failure.equals(status.reason())) {
-                s.views().invalid(view, Views.Invalidity.NOT_PLANNED, failure);
+    // makes the view what its plan says: invalid when its query no longer gives its columns, valid when it does again
+    private static void revalidate(final String view, final Store s) {
+        while (true) {
+            final Views.Status status = status(view, s);
+            if (status == null) {
+                return;
             }
-            return;
+            final boolean ended = status.invalidityOrNull() == Views.Invalidity.NOT_PLANNED;
+            if (status.invalidityOrNull() != null && !ended) {
+                // another failure than of its plan: a plan says nothing of it
+                return;
+            }
+            String failureOrNull = null;
+            try {
+                ViewPlanner.scan(status.def(), s.plannedDefs(), nowMicros());
+            } catch (final CdbException e) {
+                if (e.isCancellation()) {
+                    throw e;
+                }
+                failureOrNull = NOT_PLANNED + e.getMessage();
+            }
+            if (failureOrNull == null ? !ended : failureOrNull.equals(status.reason())) {
+                return;
+            }
+            if (failureOrNull == null) {
+                s.views().valid(view);
+                // a column dropped and added again has other values than the stored rows were computed of
+                s.views().markOwn(view, TimeSpans.ALL);
+            } else {
+                s.views().invalid(view, Views.Invalidity.NOT_PLANNED, failureOrNull);
+            }
+            // again: another thread can have changed the columns since this plan, and set the state before this did.
+            // Once they stay, the next plan agrees with the state and ends it
         }
-        if (ended) {
-            s.views().valid(view);
-            // a column dropped and added again has other values than the stored rows were computed of
-            s.views().markOwn(view, TimeSpans.ALL);
+    }
+
+    // plans every view that reads the table, whatever becomes of the others: the first failure is thrown at the end
+    private static void revalidateReaders(final String table, final Store s) {
+        Throwable failureOrNull = null;
+        for (final String view : s.views().readers(table)) {
+            try {
+                revalidate(view, s);
+            } catch (final RuntimeException | Error e) {
+                if (failureOrNull == null) {
+                    failureOrNull = e;
+                } else if (failureOrNull != e) {
+                    failureOrNull.addSuppressed(e);
+                }
+            }
+        }
+        if (failureOrNull instanceof final Error error) {
+            throw error;
+        }
+        if (failureOrNull != null) {
+            throw (RuntimeException) failureOrNull;
         }
     }
 
@@ -629,7 +672,7 @@ final class ViewRunner {
                 return ViewPlanner.scan(def, defs, nowMicros);
             } catch (final CdbException e) {
                 if (!e.isCancellation()) {
-                    views.invalid(view, Views.Invalidity.NOT_PLANNED, NOT_PLANNED + e.getMessage());
+                    revalidate(view, store);
                 }
                 throw e;
             }

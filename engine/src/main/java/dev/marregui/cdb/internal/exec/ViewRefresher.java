@@ -51,26 +51,28 @@ public final class ViewRefresher implements AutoCloseable, Views.Listener {
     private final CdbCancel cancel = new CdbCancel();
     // the views told of since they were last refreshed; added by the threads that commit, removed by this one
     private final Set<String> changed = ConcurrentHashMap.newKeySet();
+    // the refreshes asked for by reads: united by the threads that read, taken by this one. A view has one entry
+    private final Map<String, TimeSpans> requests = new ConcurrentHashMap<>();
+    // of the refresher's thread alone
+    private final Map<String, Schedule> schedules = new HashMap<>();
+    private final Store store;
+    private final Thread thread;
+
     // the current time, a test's own when it sets one before start
     @TestOnly
     LongSupplier clockMicros = () -> ChronoUnit.MICROS.between(Instant.EPOCH, Instant.now());
     // what is logged of a failure, from the text made of it, a test's own when it sets one before start
     @TestOnly
     UnaryOperator<String> message = UnaryOperator.identity();
-    // the refreshes asked for by reads: united by the threads that read, taken by this one. A view has one entry
-    private final Map<String, TimeSpans> requests = new ConcurrentHashMap<>();
-    // of the refresher's thread alone
-    private final Map<String, Schedule> schedules = new HashMap<>();
-    // written by any thread that tells it of work, before it unparks the refresher's, which clears it before it looks
-    // for the work and reads it before it parks
-    private volatile boolean signalled;
     // lists the views a pass looks at, a test's own when it sets one before start
     @TestOnly
     Supplier<List<Views.Status>> statuses;
+
+    // written by any thread that tells it of work, before it unparks the refresher's, which clears it before it looks
+    // for the work and reads it before it parks
+    private volatile boolean signalled;
     // written by the closing thread, before it unparks the refresher's, which reads it
     private volatile boolean stopped;
-    private final Store store;
-    private final Thread thread;
 
     /** The refresher of {@code store}, not started; {@code name} names its thread. */
     public ViewRefresher(final Store store, final String name) {
@@ -130,6 +132,45 @@ public final class ViewRefresher implements AutoCloseable, Views.Listener {
         thread.start();
     }
 
+    // the dirty buckets whose end and the delay have passed, and those no input holds a row of: they are stored as they
+    // are, and a row that comes marks its own again. The schedule keeps when the next one's have
+    private TimeSpans closed(final Views.Status status, final Schedule schedule, final TimeSpans dirty) {
+        if (ViewSpans.isStoredWhole(status.def().view())) {
+            // it has no bucket to close: a change of its inputs tells of it
+            schedule.closeDueMicros = Long.MAX_VALUE;
+            return dirty;
+        }
+        final long delayMicros = schedule.policy.micros();
+        final long beforeMicros = clockMicros.getAsLong() - delayMicros;
+        final long openMicros = ViewRunner.aligned(status.def().view(), TimeSpans.of(beforeMicros, beforeMicros))
+                .fromMicros()[0];
+        if (openMicros == Long.MIN_VALUE) {
+            // no bucket ends: the view has none
+            schedule.closeDueMicros = Long.MAX_VALUE;
+            return TimeSpans.NONE;
+        }
+        final TimeSpans open = dirty.intersect(TimeSpans.of(openMicros, Long.MAX_VALUE))
+                .intersect(ViewReads.held(status.def().view().inputs(), store));
+        long closeDueMicros = Long.MAX_VALUE;
+        if (!open.isEmpty()) {
+            final long first = open.fromMicros()[0];
+            final long end = ViewRunner.aligned(status.def().view(), TimeSpans.of(first, first)).toMicros()[0];
+            closeDueMicros = end >= Long.MAX_VALUE - 1L - delayMicros ? Long.MAX_VALUE : end + 1L + delayMicros;
+        }
+        schedule.closeDueMicros = closeDueMicros;
+        return dirty.minus(open);
+    }
+
+    // logs t after what failed, whose last key is of value; a log that fails as well, as with no memory left to make
+    // its text, says nothing
+    private void failed(final String what, final String value, final Throwable t) {
+        try {
+            LOG.log(System.Logger.Level.WARNING, message.apply(what + value + ']'), t);
+        } catch (final Throwable _) {
+            // there is no other place to tell it
+        }
+    }
+
     // refreshes what is due; returns the nanoseconds until the next is
     private long pass() {
         long waitNanos = IDLE_PARK_NANOS;
@@ -165,6 +206,53 @@ public final class ViewRefresher implements AutoCloseable, Views.Listener {
         }
         changed.removeIf(view -> store.views().created(view) == 0L);
         return waitNanos;
+    }
+
+    // waits before the next try, whatever signals of work come: each would fail at once and be logged
+    private void pause() {
+        final long untilNanos = System.nanoTime() + RETRY_NANOS;
+        long leftNanos = RETRY_NANOS;
+        while (!stopped && leftNanos > 0L) {
+            LockSupport.parkNanos(this, leftNanos);
+            leftNanos = untilNanos - System.nanoTime();
+        }
+    }
+
+    private void refresh(final String view, final TimeSpans output) {
+        ScopedValue.where(Store.READ_CANCEL, cancel)
+                .call(() -> ViewRunner.refresh(view, output, store, clockMicros.getAsLong(),
+                        new QueryContext(cancel, QueryPool.shared()), true));
+    }
+
+    // the thread ends with its close alone, whatever a pass throws
+    private void run() {
+        while (!stopped) {
+            signalled = false;
+            try {
+                final long waitNanos = pass();
+                if (!signalled && !stopped && waitNanos > 0L) {
+                    LockSupport.parkNanos(this, waitNanos);
+                }
+            } catch (final Throwable t) {
+                failed("failed to refresh the materialized views, will try again [thread=", thread.getName(), t);
+                pause();
+            }
+        }
+    }
+
+    // what the policy has a due refresh compute
+    private TimeSpans scheduled(final Views.Status status, final Schedule schedule) {
+        final TimeSpans dirty = ViewSpans.dirty(status.def().view(), store.views().dirty(status.def().name()));
+        return switch (schedule.policy.kind()) {
+            case ON_READ -> TimeSpans.NONE;
+            case ON_COMMIT, EVERY -> dirty;
+            case ON_CLOSE -> closed(status, schedule, dirty);
+        };
+    }
+
+    private void signal() {
+        signalled = true;
+        LockSupport.unpark(thread);
     }
 
     // refreshes one view if it is due; returns the nanoseconds until it is. What fails is this view's alone
@@ -231,102 +319,15 @@ public final class ViewRefresher implements AutoCloseable, Views.Listener {
         return schedule.armed ? Math.max(0L, schedule.dueNanos - System.nanoTime()) : IDLE_PARK_NANOS;
     }
 
-    // what the policy has a due refresh compute
-    private TimeSpans scheduled(final Views.Status status, final Schedule schedule) {
-        final TimeSpans dirty = ViewSpans.dirty(status.def().view(), store.views().dirty(status.def().name()));
-        return switch (schedule.policy.kind()) {
-            case ON_READ -> TimeSpans.NONE;
-            case ON_COMMIT, EVERY -> dirty;
-            case ON_CLOSE -> closed(status, schedule, dirty);
-        };
-    }
-
-    // the dirty buckets whose end and the delay have passed, and those no input holds a row of: they are stored as they
-    // are, and a row that comes marks its own again. The schedule keeps when the next one's have
-    private TimeSpans closed(final Views.Status status, final Schedule schedule, final TimeSpans dirty) {
-        if (ViewSpans.isStoredWhole(status.def().view())) {
-            // it has no bucket to close: a change of its inputs tells of it
-            schedule.closeDueMicros = Long.MAX_VALUE;
-            return dirty;
-        }
-        final long delayMicros = schedule.policy.micros();
-        final long beforeMicros = clockMicros.getAsLong() - delayMicros;
-        final long openMicros = ViewRunner.aligned(status.def().view(), TimeSpans.of(beforeMicros, beforeMicros))
-                .fromMicros()[0];
-        if (openMicros == Long.MIN_VALUE) {
-            // no bucket ends: the view has none
-            schedule.closeDueMicros = Long.MAX_VALUE;
-            return TimeSpans.NONE;
-        }
-        final TimeSpans open = dirty.intersect(TimeSpans.of(openMicros, Long.MAX_VALUE))
-                .intersect(ViewReads.held(status.def().view().inputs(), store));
-        long closeDueMicros = Long.MAX_VALUE;
-        if (!open.isEmpty()) {
-            final long first = open.fromMicros()[0];
-            final long end = ViewRunner.aligned(status.def().view(), TimeSpans.of(first, first)).toMicros()[0];
-            closeDueMicros = end >= Long.MAX_VALUE - 1L - delayMicros ? Long.MAX_VALUE : end + 1L + delayMicros;
-        }
-        schedule.closeDueMicros = closeDueMicros;
-        return dirty.minus(open);
-    }
-
-    private void refresh(final String view, final TimeSpans output) {
-        ScopedValue.where(Store.READ_CANCEL, cancel)
-                .call(() -> ViewRunner.refresh(view, output, store, clockMicros.getAsLong(),
-                        new QueryContext(cancel, QueryPool.shared()), true));
-    }
-
-    // the thread ends with its close alone, whatever a pass throws
-    private void run() {
-        while (!stopped) {
-            signalled = false;
-            try {
-                final long waitNanos = pass();
-                if (!signalled && !stopped && waitNanos > 0L) {
-                    LockSupport.parkNanos(this, waitNanos);
-                }
-            } catch (final Throwable t) {
-                failed("failed to refresh the materialized views, will try again [thread=", thread.getName(), t);
-                pause();
-            }
-        }
-    }
-
-    // logs t after what failed, whose last key is of value; a log that fails as well, as with no memory left to make
-    // its text, says nothing
-    private void failed(final String what, final String value, final Throwable t) {
-        try {
-            LOG.log(System.Logger.Level.WARNING, message.apply(what + value + ']'), t);
-        } catch (final Throwable _) {
-            // there is no other place to tell it
-        }
-    }
-
-    // waits before the next try, whatever signals of work come: each would fail at once and be logged
-    private void pause() {
-        final long untilNanos = System.nanoTime() + RETRY_NANOS;
-        long leftNanos = RETRY_NANOS;
-        while (!stopped && leftNanos > 0L) {
-            LockSupport.parkNanos(this, leftNanos);
-            leftNanos = untilNanos - System.nanoTime();
-        }
-    }
-
-    private void signal() {
-        signalled = true;
-        LockSupport.unpark(thread);
-    }
-
     /** When one view is next looked at. */
     private static final class Schedule {
-
+        private final long created;
+        private final RefreshPolicy policy;
         private boolean armed;
         // the wall clock's time at which the first open bucket to compute is closed, looked at once at first
         private long closeDueMicros = Long.MAX_VALUE;
-        private final long created;
         private long dueNanos;
         private int failures;
-        private final RefreshPolicy policy;
 
         Schedule(final RefreshPolicy policy, final long created, final long dueNanos) {
             this.policy = policy;

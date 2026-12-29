@@ -289,9 +289,14 @@ no `_view` file has everything to compute. One with rows whose file is lost, cut
 stays as it is, so a release that knows its format can still read it. It lacks the changes that come meanwhile,
 though: rows, partitions and columns alike. The first checkpoint that would have written them therefore puts the empty
 file `_view.missed` beside it, and a later open that finds this file takes `_view` for unreadable, even when it can
-read it. A changed column marks no range, so `Checkpoint` tells of it on its own (`Views.columnsChanged`), before the
-table's new `_meta` is in place. The refresh keeps the stored buckets whose rows no table has any more
-(`Views.repaired`), writes a new `_view` and removes `_view.missed`.
+read it. The refresh keeps the stored buckets whose rows no table has any more (`Views.repaired`), writes a new `_view`
+and removes `_view.missed`.
+
+A change of a table's columns marks the whole time of each view that reads it, under the number of its transaction, as
+a transaction of rows marks its range (`Views.committed`). `Checkpoint` does it before the table's new `_meta` is in
+place, so the new columns are never there without the mark, however the statement ends, and a refresh that read the old
+columns cannot clear it. After the statement, failed or not, `internal.exec` plans those views again
+(`ViewRunner.changeColumns`): one whose query no longer runs becomes `invalid`.
 
 Only the refresh may write rows to the table of a view. It binds `Store.VIEW_WRITE`, and `DefaultWriter` refuses
 everybody else. The refresher's thread belongs to `internal.exec`, since it runs queries, and hears of new marks through

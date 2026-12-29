@@ -257,6 +257,17 @@ class ViewPowerCutTest {
         return text.toString();
     }
 
+    /// The store below the public API, for its hooks.
+    static Store store(final Cdb cdb) {
+        try {
+            final Field field = Cdb.class.getDeclaredField("store");
+            field.setAccessible(true);
+            return (Store) field.get(cdb);
+        } catch (final ReflectiveOperationException e) {
+            throw new AssertionError("no store [class=" + Cdb.class.getName() + ']', e);
+        }
+    }
+
     private static void check(
             final Path dir,
             final String name,
@@ -355,17 +366,6 @@ class ViewPowerCutTest {
         }
         for (final String sql : write.statements) {
             cdb.run(sql);
-        }
-    }
-
-    // the store below the public API, for its hooks
-    private static Store store(final Cdb cdb) {
-        try {
-            final Field field = Cdb.class.getDeclaredField("store");
-            field.setAccessible(true);
-            return (Store) field.get(cdb);
-        } catch (final ReflectiveOperationException e) {
-            throw new AssertionError("no store [class=" + Cdb.class.getName() + ']', e);
         }
     }
 

@@ -31,16 +31,16 @@ public final class Views {
     private static final String INVALID = "invalid";
     private static final System.Logger LOG = System.getLogger(Views.class.getName());
 
-    // guards every ViewState and the replacement of the fields below
+    // guards every ViewState, and states, readers and registrations as they change
     private final ReentrantLock lock = new ReentrantLock();
+    private final Map<String, ViewState> states = new LinkedHashMap<>();
+    private final Map<String, TableState> tables;
     // written by the thread that starts the refresher, read by every committing and reading thread
     private volatile Listener listenerOrNull;
     // by the key of the table read, replaced whole under the lock; read without it by every commit
     private volatile Map<String, List<ViewState>> readers = Map.of();
     // moves with every view added, after it is in readers; written under the lock, read by every commit
     private volatile long registrations;
-    private final Map<String, ViewState> states = new LinkedHashMap<>();
-    private final Map<String, TableState> tables;
 
     /** The views of the store whose open tables {@code tables} holds, by key. */
     Views(final Map<String, TableState> tables) {
@@ -156,14 +156,6 @@ public final class Views {
         change(view, state -> state.record(sample));
     }
 
-    /** Asks for {@code output} of {@code view} to be stored: a read computed it and hands it over. */
-    public void request(final String view, final TimeSpans output) {
-        final Listener listener = listenerOrNull;
-        if (listener != null) {
-            listener.requested(view, output);
-        }
-    }
-
     /**
      * Makes a view whose state could not be read one that is refreshed again, durable once this returns: all of it is
      * yet to store but {@code kept}, the output of {@code removed}, the ranges of its inputs, by table, whose rows
@@ -181,6 +173,14 @@ public final class Views {
             state.fileKept = false;
         }
         store(state);
+    }
+
+    /** Asks for {@code output} of {@code view} to be stored: a read computed it and hands it over. */
+    public void request(final String view, final TimeSpans output) {
+        final Listener listener = listenerOrNull;
+        if (listener != null) {
+            listener.requested(view, output);
+        }
     }
 
     /**
@@ -251,29 +251,6 @@ public final class Views {
     }
 
     /**
-     * The checkpoint about to {@link #persist} the views of {@code base} is to store other columns of it: marks those
-     * whose state could not be read. No plan says it of them: the query can plan again by the time the state is read,
-     * as after a drop and an add under one name, and the stored rows are of the columns before.
-     */
-    void columnsChanged(final TableState base) {
-        final long nowMicros = nowMicros();
-        changeReaders(base, state -> {
-            if (state.invalidityOrNull() == Invalidity.STATE_UNREADABLE) {
-                state.markOwn(TimeSpans.ALL, nowMicros);
-            }
-        }, false);
-    }
-
-    /**
-     * Transaction {@code txn} is to write rows of {@code base} in {@code spans}: marks it in every view that reads it.
-     * Called before the transaction can be read; one that fails after it leaves a range to compute for nothing.
-     */
-    void committed(final TableState base, final TimeSpans spans, final long txn) {
-        final long nowMicros = nowMicros();
-        changeReaders(base, state -> state.markInput(base.key, spans, txn, nowMicros), true);
-    }
-
-    /**
      * Writes every state that changed since it was stored, once the tables are closed: what the last refresh stored is
      * not to be computed again after the next open. One that cannot be written is logged; its file then only has more
      * to compute than there is.
@@ -289,6 +266,16 @@ public final class Views {
                         + StoreDiagnostics.cause(e) + ']');
             }
         }
+    }
+
+    /**
+     * Transaction {@code txn} is to write rows of {@code base} in {@code spans}, or to change its columns, which is
+     * all of its time: marks it in every view that reads it, whatever its state. Called before the transaction can be
+     * read; one that fails after it leaves a range to compute for nothing.
+     */
+    void committed(final TableState base, final TimeSpans spans, final long txn) {
+        final long nowMicros = nowMicros();
+        changeReaders(base, state -> state.markInput(base.key, spans, txn, nowMicros), true);
     }
 
     /**
@@ -709,20 +696,11 @@ public final class Views {
         }
     }
 
-    /** A view's state could not be written. The table being checkpointed is as it was, and a later one tries again. */
-    static final class UnwrittenException extends IOException {
-
-        @Serial
-        private static final long serialVersionUID = 1L;
-
-        private UnwrittenException(final ViewState state, final IOException cause) {
-            super("cannot write view state [view=" + state.def.name() + ", dir=" + state.dir + ']', cause);
-        }
-    }
-
-    // what to do to a view's state, with the lock held
-    private interface Change {
-        void apply(ViewState state);
+    /**
+     * What a view has yet to store: {@code own} in the view's time, {@code input} by input table in that table's time,
+     * and {@code removed}, the input ranges whose rows are gone. {@code version} moves with every change of it.
+     */
+    public record Dirty(long version, TimeSpans own, Map<String, TimeSpans> input, Map<String, TimeSpans> removed) {
     }
 
     /** Why a view cannot be refreshed. */
@@ -760,13 +738,6 @@ public final class Views {
 
         /** A read asks for {@code output} of {@code view} to be stored. */
         void requested(String view, TimeSpans output);
-    }
-
-    /**
-     * What a view has yet to store: {@code own} in the view's time, {@code input} by input table in that table's time,
-     * and {@code removed}, the input ranges whose rows are gone. {@code version} moves with every change of it.
-     */
-    public record Dirty(long version, TimeSpans own, Map<String, TimeSpans> input, Map<String, TimeSpans> removed) {
     }
 
     /**
@@ -812,5 +783,21 @@ public final class Views {
             long lastRefreshNanos,
             List<Sample> samples
     ) {
+    }
+
+    /** A view's state could not be written. The table being checkpointed is as it was, and a later one tries again. */
+    static final class UnwrittenException extends IOException {
+
+        @Serial
+        private static final long serialVersionUID = 1L;
+
+        private UnwrittenException(final ViewState state, final IOException cause) {
+            super("cannot write view state [view=" + state.def.name() + ", dir=" + state.dir + ']', cause);
+        }
+    }
+
+    // what to do to a view's state, with the lock held
+    private interface Change {
+        void apply(ViewState state);
     }
 }

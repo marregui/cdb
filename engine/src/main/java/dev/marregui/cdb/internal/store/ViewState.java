@@ -19,6 +19,10 @@ import dev.marregui.cdb.internal.store.schema.ViewMapping;
  */
 final class ViewState {
 
+    /** {@link #dirtySinceMicros} of a view with nothing to store. */
+    static final long CLEAN = Long.MIN_VALUE;
+    /** The one-minute samples kept of each kind: an hour of them, the longest a panel of the view shows. */
+    static final int MAX_SAMPLES = 60;
     /**
      * The most spans a set of them to compute keeps: past it the two nearest join, with the time between. Not measured;
      * it holds 1,024 days apart from each other, and bounds the work each commit of an input does. Joined spans only
@@ -26,34 +30,34 @@ final class ViewState {
      * be computed.
      */
     static final int MAX_SPANS = 1_024;
-    /** The one-minute samples kept of each kind: an hour of them, the longest a panel of the view shows. */
-    static final int MAX_SAMPLES = 60;
-    /** {@link #dirtySinceMicros} of a view with nothing to store. */
-    static final long CLEAN = Long.MIN_VALUE;
     private static final long MINUTE_MICROS = 60_000_000L;
 
     final TableDef def;
     final Path dir;
-    final String key;
     /** Held over the write of the state file, so an older state never replaces a newer one. */
     final Object fileLock = new Object();
+    final String key;
+
+    private final Map<String, Input> inputs = new LinkedHashMap<>();
+    private final Sample[] reads = new Sample[MAX_SAMPLES];
+    private final Sample[] refreshes = new Sample[MAX_SAMPLES];
+
     /** Whether the state file could not be read and is left as it is. Guarded by {@link #fileLock}. */
     boolean fileKept;
     /** Whether the folder says that the state file lacks changes. Guarded by {@link #fileLock}. */
     boolean missed;
+    /** The text of the state file, null when there is none or it is not known. Guarded by {@link #fileLock}. */
+    String storedText;
+    /** The version {@link #storedText} was made of. Guarded by {@link #fileLock}. */
+    long storedVersion = -1L;
     /**
      * Whether the file may still hold changes of transactions a power cut undid. Written by the open and by each thread
      * that stores the state, read by every commit of a table the view reads.
      */
     volatile boolean holdsUndone;
-    /** The text of the state file, null when there is none or it is not known. Guarded by {@link #fileLock}. */
-    String storedText;
-    /** The version {@link #storedText} was made of. Guarded by {@link #fileLock}. */
-    long storedVersion = -1L;
 
     // set once, as the view is added
     private long created;
-    private final Map<String, Input> inputs = new LinkedHashMap<>();
     // never without a reason, which can stand alone
     private Views.Invalidity invalidityOrNull;
     private long lastRefreshMicros;
@@ -67,8 +71,6 @@ final class ViewState {
     private long ownOldSeq;
     private long ownSeq;
     private String reasonOrNull;
-    private final Sample[] refreshes = new Sample[MAX_SAMPLES];
-    private final Sample[] reads = new Sample[MAX_SAMPLES];
     private long version;
 
     ViewState(final TableDef def, final Path dir) {
@@ -268,14 +270,14 @@ final class ViewState {
         return join(ownOld, ownNew);
     }
 
-    String reasonOrNull() {
-        return reasonOrNull;
-    }
-
     /** Whether any row of {@code table} can change all of the view's output, so that a row taken away does too. */
     boolean readsWhole(final String table) {
         return def.view().inputs().stream().anyMatch(input -> input.mapping() == ViewMapping.FULL
                 && TableState.key(input.table()).equals(table));
+    }
+
+    String reasonOrNull() {
+        return reasonOrNull;
     }
 
     void record(final Views.Sample sample) {
@@ -474,10 +476,6 @@ final class ViewState {
         version++;
     }
 
-    // samples being added up: the minute they started, the sums so far and how many they are of
-    private record Sample(long atMicros, long buckets, long rows, long nanos, long count) {
-    }
-
     /**
      * The marks of one table the view reads, in three sets by age, each with the last transaction that marked it: those
      * a refresh under way read ({@link #old}), those since it began, and those of the last transaction alone, which is
@@ -485,19 +483,18 @@ final class ViewState {
      * transaction that failed are kept apart ({@link #unread}), for the next refresh to read whatever its number is.
      */
     private final class Input {
-
         private final List<ViewFiles.Change> changes = new ArrayList<>();
+        private final String table;
         private TimeSpans last = TimeSpans.NONE;
         private long lastTxn = Long.MIN_VALUE;
         private TimeSpans old = TimeSpans.NONE;
         private long oldTxn = Long.MIN_VALUE;
-        private TimeSpans recent = TimeSpans.NONE;
         // the last transaction any stored row was computed from: past reflectedTxn while a part is yet to store
         private long readTxn;
+        private TimeSpans recent = TimeSpans.NONE;
         private long recentTxn = Long.MIN_VALUE;
         private long reflectedTxn;
         private TimeSpans removed = TimeSpans.NONE;
-        private final String table;
         private TimeSpans unread = TimeSpans.NONE;
 
         Input(final String table) {
@@ -565,5 +562,9 @@ final class ViewState {
         TimeSpans written() {
             return join(join(join(old, recent), last), unread);
         }
+    }
+
+    // samples being added up: the minute they started, the sums so far and how many they are of
+    private record Sample(long atMicros, long buckets, long rows, long nanos, long count) {
     }
 }

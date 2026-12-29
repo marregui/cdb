@@ -36,6 +36,8 @@ class ViewEventMatrixTest {
     // every step takes milliseconds; this only bounds one that hangs
     private static final long JOIN_MILLIS = TimeUnit.SECONDS.toMillis(60L);
     private static final String OTHER = HOURLY.replace("sum(v)", "max(v)");
+    // it plans whatever columns t has, and counts by all of them
+    private static final String STAR = "SELECT ts, count() AS n FROM (SELECT DISTINCT * FROM t) SAMPLE BY 1h";
 
     @TempDir
     private Path root;
@@ -53,10 +55,11 @@ class ViewEventMatrixTest {
         try {
             final Db first = db;
             db.createBase();
-            db.run(create(whole, HOURLY));
+            db.run(create(whole, event == Event.COLUMN_GONE ? STAR : HOURLY));
             db.run("REFRESH MATERIALIZED VIEW w");
             frozen.add(day10(db.stored("w")));
-            db.run("INSERT INTO t VALUES ('2026-11-10T01:00:00Z', 'a', 1000), ('2026-11-11T01:00:00Z', 'a', 9)");
+            db.run("INSERT INTO t VALUES ('2026-11-10T01:00:00Z', 'a', 1000), ('2026-11-11T01:00:00Z', 'a', 9), "
+                    + "('2026-11-11T01:00:00Z', 'a', 10)");
             frozen.add(day10(db.query(HOURLY)));
             final Thread actor = new Thread(() -> {
                 try {
@@ -178,8 +181,8 @@ class ViewEventMatrixTest {
         for (final boolean whole : new boolean[] {false, true}) {
             for (final Step step : Step.values()) {
                 for (final Event event : Event.values()) {
-                    // stored whole there is one commit
-                    if (!(whole && step == Step.BETWEEN)) {
+                    // stored whole there is one commit, and STAR can only be stored so
+                    if (whole ? step != Step.BETWEEN : event != Event.COLUMN_GONE) {
                         rows.add(Arguments.of(whole, step, event));
                     }
                 }
@@ -208,6 +211,13 @@ class ViewEventMatrixTest {
                 db.run("ALTER TABLE t DROP COLUMN v");
                 db.run("ALTER TABLE t ADD COLUMN v LONG");
             }
+            case COLUMN_ADDED -> db.run("ALTER TABLE t ADD COLUMN extra LONG");
+            case COLUMN_GONE -> db.run("ALTER TABLE t DROP COLUMN v");
+            case COLUMN_REPLACED -> {
+                db.run("ALTER TABLE t ADD COLUMN extra LONG");
+                db.run("ALTER TABLE t RENAME COLUMN v TO other");
+                db.run("ALTER TABLE t RENAME COLUMN extra TO v");
+            }
             case LOGGED_COMMIT -> db.run(
                     "INSERT INTO t VALUES ('2026-11-10T01:00:00Z', 'a', 7), ('2026-11-11T01:00:00Z', 'b', 8)");
             case DIRECT_COMMIT -> db.run("UPDATE t SET v = v + 1000 WHERE k = 'a'");
@@ -228,7 +238,11 @@ class ViewEventMatrixTest {
             assertThat(db.store.def("w")).as(when).isNull();
             return;
         }
-        final String query = event == Event.RECREATE || event == Event.RECREATE_AND_REFRESH ? OTHER : HOURLY;
+        final String query = switch (event) {
+            case RECREATE, RECREATE_AND_REFRESH -> OTHER;
+            case COLUMN_GONE -> STAR;
+            default -> HOURLY;
+        };
         final List<String> rows = db.query("SELECT * FROM w");
         if (event == Event.BASE_PARTITION && db.status("w").def().view().inputs().getFirst().bucketCount() > 0
                 && !frozen.isEmpty() && !day10(rows).isEmpty()) {
@@ -260,8 +274,8 @@ class ViewEventMatrixTest {
     }
 
     private enum Event {
-        DUPLICATE, DUPLICATE_BACKGROUND, DROP, RECREATE, RECREATE_AND_REFRESH, COLUMN, LOGGED_COMMIT, DIRECT_COMMIT,
-        BASE_PARTITION, OWN_PARTITION, CLOSE, CANCEL, ERROR
+        DUPLICATE, DUPLICATE_BACKGROUND, DROP, RECREATE, RECREATE_AND_REFRESH, COLUMN, COLUMN_ADDED, COLUMN_GONE,
+        COLUMN_REPLACED, LOGGED_COMMIT, DIRECT_COMMIT, BASE_PARTITION, OWN_PARTITION, CLOSE, CANCEL, ERROR
     }
 
     private enum Step {

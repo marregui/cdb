@@ -217,15 +217,15 @@ class ViewFailedWriteTest {
         assertThat(refused).as("cuts that left the drop in the state alone").isPositive();
     }
 
+    /// The state file, or the one it is written to before it is renamed.
+    static boolean isState(final Path path) {
+        return path.getFileName().toString().startsWith(ViewFiles.VIEW);
+    }
+
     private static void commit(final Store store, final long ts, final long value) {
         try (final TableWriter b = store.writer(B.name(), WAIT_MILLIS)) {
             row(b, ts, value);
             b.commit();
         }
-    }
-
-    // the state file, or the one it is written to before it is renamed
-    private static boolean isState(final Path path) {
-        return path.getFileName().toString().startsWith(ViewFiles.VIEW);
     }
 }

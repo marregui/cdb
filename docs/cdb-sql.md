@@ -1207,8 +1207,9 @@ computes the view and stays right, and `materialized_views()` gives the reason.
 | `DROP PARTITION`, `DETACH PARTITION`, a partition that TTL drops | **keeps** the stored buckets of that range as they are: the rows they came from are gone. A `FULL` view is marked whole instead |
 | `ATTACH PARTITION` | its buckets are marked and follow the table again |
 | a column the query reads is dropped or renamed | is `invalid`: it answers what it stored, `materialized_views()` says why, and it is not refreshed until its query runs again |
-| a column is added | nothing, with two exceptions that make the view `invalid`: the query is `SELECT *`, so its columns would change; or the query joins tables and writes a column of the same name without its table, so the name now means two columns. Write `c.w`, not `w`, in a join |
-| a column the query does not read is dropped or renamed, `SET TTL`, compression | nothing |
+| a column is added | is marked whole, with two exceptions that make it `invalid`: the query is `SELECT *`, so its columns would change; or the query joins tables and writes a column of the same name without its table, so the name now means two columns. Write `c.w`, not `w`, in a join |
+| a column the query does not read is dropped or renamed, or a `JSON` column's schema changes | is marked whole: it is computed once more, and a `*` inside the query no longer reads a dropped column. Buckets whose rows are gone are kept, except in a `FULL` view |
+| `SET TTL`, compression | nothing |
 | `DROP TABLE` | is refused: `refuse to drop table that materialized views read [table=weather, views=daily_high]`; drop the view first |
 
 One transaction marks one time range, from its first row to its last. A batch with one row of last year in it marks
