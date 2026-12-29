@@ -208,12 +208,16 @@ class StoreErrorTest {
             store.create(table("t" + i), false);
             writers.add(store.writer("t" + i, WAIT_MILLIS));
         }
-        final long startNanos = System.nanoTime();
-        assertThatThrownBy(store::close).isInstanceOf(CdbException.class).hasMessageContaining("root lock kept");
-        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos))
-                .isBetween(waitMillis, (tables - 1L) * waitMillis);
-        writers.forEach(TableWriter::close);
-        store.close();
+        try {
+            final long startNanos = System.nanoTime();
+            assertThatThrownBy(store::close).isInstanceOf(CdbException.class).hasMessageContaining("root lock kept");
+            assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos))
+                    .isBetween(waitMillis, (tables - 1L) * waitMillis);
+        } finally {
+            // a failed assertion must not leave the writers' row blocks to the tests that run after this one
+            writers.forEach(TableWriter::close);
+            store.close();
+        }
     }
 
     private static TableDef table(final String name) {

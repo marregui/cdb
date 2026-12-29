@@ -30,7 +30,9 @@ cores with `internal.exec.pool`.
 
 ### 2.1 From a plan to a tree
 
-`Executor.open` starts a query in three steps.
+`Executor.open` first replaces each view the query reads by its stored and its computed pieces (2.12). Then it starts
+the query in three steps. When a view changed while the scans opened, it closes them and does it all again, at most
+three times.
 
 1. **Subqueries of `IN` first.** `Subqueries` runs each one once and replaces it by the set of its values. A set
    takes at most 1,000,000 rows (`IN_SUBQUERY_MAX_ROWS`).
@@ -45,7 +47,8 @@ When building a node fails, `over` and `parallel` close the children that were a
 
 `execute` is the same door for changes: a `switch` that hands each kind of statement to its runner, and a
 `CREATE TABLE` straight to the store. `explain` writes the plan with notes on how it would run, such as
-`parallel over frames` or `serial`. It opens no table. The notes come from `noteQuery`, a second `switch` beside
+`parallel over frames` or `serial`. It opens no table. For a view it asks the store what is marked now, and notes
+`pieces: N stored, M computed`. The notes come from `noteQuery`, a second `switch` beside
 `build`, so a new choice in `build` needs its note there.
 
 ### 2.2 The part that runs per frame
@@ -327,15 +330,44 @@ a rewrite cannot learn whether its commit is safe, it throws `CommitInDoubtExcep
 
 `BackupRunner` writes a new data folder. It takes the name first by creating the empty folder, then builds a sibling
 named `<folder>.tmp-<random>`. Each table is copied from one snapshot, in commits of 262,144 rows. A detached
-Parquet file goes over whole, through the store's `importDetachedParquet`. The last step renames the sibling over the
+Parquet file goes over whole, through the store's `importDetachedParquet`. Materialised views come after all other
+tables, each with its stored rows and with the ranges it has yet to compute. The last step renames the sibling over the
 empty folder. So the folder is empty or complete, never half. A failure or a cancel removes both.
 
 It refuses a relative path, a path inside the data root and a folder that exists. A restore is the same code, called by
 `CdbServe` with the backup as its source.
 
-### 2.12 Threads and locks
+### 2.12 Reading and refreshing a view
 
-The package creates no thread and takes no lock of its own. A cursor belongs to one thread.
+A [materialised view](../cdb-sql.md#114-materialised-views) has stored rows, and the store knows which time ranges of
+its tables have changed since ([store](store.md), 2.12). `ViewSpans` turns such a range into buckets of the view, and a
+bucket back into the rows its query needs.
+
+**A read** arrives as a `ViewScan`. `ViewReads` cuts the time range the query asks for into pieces in time order:
+
+| Piece | Rows come from |
+|---|---|
+| nothing marked | a scan of the view's table |
+| marked | the view's query, with its tables narrowed to the rows those buckets need |
+
+A view with nothing marked is read as one scan, like a table. A commit can fall between the look at the marks and the
+snapshots of the tables. So `ViewReads` compares the version of the marks once its cursors stand, and starts again when
+it moved, three times at most. Whatever the view's refresh clause, it also hands the computed ranges to the refresher.
+It hands over ranges and not rows, because a refresh reads its own snapshots and stores what is true then. `explain`
+prints the `ViewScan`, the scan of the stored rows and the whole query under it, not the pieces.
+
+**A refresh** is `ViewRunner`'s work. It computes the marked buckets one partition at a time, and replaces them in the
+view's table as `REPLACE WHERE` does, in one commit each. It works under the limit of query memory, and halves the range
+when the memory is refused. A partition that fails otherwise stays marked, the older ones are tried all the same, and the
+first failure is thrown at the end. `ViewRefresher` calls it in the background: when a table of an `ON COMMIT` view changed, when
+a bucket of an `ON CLOSE` view has ended, on the timer of `EVERY`, and for the ranges that reads handed over. Why it is
+split this way: [ADR 0035](../adr/0035-cdb-materialised-views.md).
+
+### 2.13 Threads and locks
+
+The package creates one thread, `cdb-view-refresher-<root>`, in `ViewRefresher`. It runs one refresh after another, and
+takes a view's writer from the store as any statement does. Whatever one view throws is logged and tried again later:
+the thread ends only when the store closes. A cursor belongs to one thread.
 
 | Shared between threads | Why that is safe |
 |---|---|
@@ -352,7 +384,7 @@ and before each partition. An `UPDATE` or a `DELETE` asks before its rewrite sta
 the rewrite has begun, only a `LIKE` over long texts asks; a cancel there drops what was written, and the table stays as
 it was.
 
-### 2.13 What must stay true
+### 2.14 What must stay true
 
 - The answer is the same on any number of threads: same rows, same order, same bits. Merge in frame order, always.
   Another plan for the same question may round a sum of DOUBLEs in another way ([agg](agg.md), 2.4).
@@ -413,6 +445,10 @@ it was.
 | `ColumnRunner` | drops or renames a column by sharing files |
 | `DropRunner` | `TRUNCATE`, `DROP TABLE`, `DROP PARTITION`, and detaching, attaching, compressing and decompressing partitions |
 | `BackupRunner` | copies a data root to a new folder, for a backup and for a restore |
+| `ViewSpans` | from the changed ranges of a table to the buckets of a view, and back to the rows those buckets need |
+| `ViewReads` | turns the read of a view into a scan of its table and runs of its query, by time |
+| `ViewRunner` | makes, drops and refreshes a materialised view |
+| `ViewRefresher` | the thread that refreshes views in the background |
 
 ## 4. Where to change what
 
@@ -434,7 +470,8 @@ serial answer, and `SqlDifferentialTest` compares random queries with the answer
 | change `LATEST ON` | `LatestOnCursor.newestFirst` | `LatestOnCursorDifferentialTest`, `LatestOnEarlyStopTest` |
 | add a window function | `WindowCursor` | `WindowCursorTest`, `WindowValueFunctionsTest`, `WindowNullOrderTest` |
 | change what a rewrite touches | `UpdateRunner.rewritePartitions`, `ReplaceRunner.keep` | `RowsUpdateTest`, `DeleteRunnerTest`, `ReplaceWhereTest` |
-| change a backup | `BackupRunner.run` | `BackupRunnerTest`, `BackupRestoreTest` |
+| change a backup | `BackupRunner.run` | `BackupRunnerTest`, `BackupRestoreTest`, `ViewBackupTest` |
+| change which buckets a changed row reaches | `ViewSpans`, with `ViewPlanner` in `internal.planner` | `ViewSpansTest`, `ViewMappingTest` |
 | keep more rows in an operator | `RowsBuffer`, or a `QueryMemory.hold()` of its own | `QueryMemoryLimitTest` |
 
 ## Where next

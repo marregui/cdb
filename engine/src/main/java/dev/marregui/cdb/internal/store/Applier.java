@@ -575,7 +575,8 @@ final class Applier {
 
     /**
      * Called with applyLock held: a failure refuses the table's further commits until the store reopens, as a failed
-     * checkpoint after a logged commit did: the page cache cannot be trusted after a failed force.
+     * checkpoint after a logged commit did: the page cache cannot be trusted after a failed force. A view's state that
+     * cannot be written fails no force of the table: the log keeps the commits, and a later checkpoint tries again.
      */
     void checkpoint(final TableState state) {
         final TableState.Snapshot published = state.current();
@@ -586,6 +587,13 @@ final class Applier {
             final IOException failedForce = Checkpoint.run(store, state, published);
             if (failedForce != null) {
                 checkpointFailed(state, published, failedForce);
+            }
+        } catch (final Views.UnwrittenException e) {
+            if (state.postponeCheckpoint()) {
+                StoreDiagnostics.log(LOG, System.Logger.Level.WARNING, "cannot checkpoint table, a view that reads it "
+                        + "cannot write its state, log kept and tried again [table="
+                        + StoreDiagnostics.printable(state.key) + ", txn=" + published.txn() + ", cause="
+                        + StoreDiagnostics.cause(e) + ']');
             }
         } catch (final IOException | RuntimeException e) {
             checkpointFailed(state, published, e);

@@ -13,7 +13,8 @@ import dev.marregui.cdb.Timestamps;
  * calendar months). An attached partition expires when its end falls before the TTL cutoff. A newest timestamp
  * in the future makes the cutoff count back from the current time. A {@code columnUnitTimestamp} is in the designated
  * column's unit: microseconds, or nanoseconds for a TIMESTAMP_NS column. {@code compressed} has the store compress
- * each partition by itself once newer ones follow it; it says nothing of the partitions there are.
+ * each partition by itself once newer ones follow it; it says nothing of the partitions there are. {@code view} is
+ * what makes the table a materialised view, null for any other table.
  */
 public record TableDef(
         String name,
@@ -22,7 +23,8 @@ public record TableDef(
         PartitionBy partitionBy,
         List<String> dedupKeys,
         long ttlMicrosOrMonths,
-        boolean compressed
+        boolean compressed,
+        ViewDef view
 ) {
 
     /** The most columns a table has: 1,024. Not measured; set so a client cannot grow one row without end. */
@@ -41,6 +43,13 @@ public record TableDef(
     public TableDef(final String name, final List<ColumnDef> columns, final int timestampIndex,
             final PartitionBy partitionBy, final List<String> dedupKeys, final long ttlMicrosOrMonths) {
         this(name, columns, timestampIndex, partitionBy, dedupKeys, ttlMicrosOrMonths, false);
+    }
+
+    /** A table that is no materialised view. */
+    public TableDef(final String name, final List<ColumnDef> columns, final int timestampIndex,
+            final PartitionBy partitionBy, final List<String> dedupKeys, final long ttlMicrosOrMonths,
+            final boolean compressed) {
+        this(name, columns, timestampIndex, partitionBy, dedupKeys, ttlMicrosOrMonths, compressed, null);
     }
 
     /** The index of the column named {@code column}, matched without regard to case. Returns -1 if absent. */
@@ -77,7 +86,7 @@ public record TableDef(
     public TableDef withColumn(final ColumnDef column) {
         final List<ColumnDef> more = new ArrayList<>(columns);
         more.add(column);
-        return new TableDef(name, more, timestampIndex, partitionBy, dedupKeys, ttlMicrosOrMonths, compressed);
+        return new TableDef(name, more, timestampIndex, partitionBy, dedupKeys, ttlMicrosOrMonths, compressed, view);
     }
 
     /**
@@ -88,7 +97,7 @@ public record TableDef(
         final List<ColumnDef> fewer = new ArrayList<>(columns);
         fewer.remove(c);
         return new TableDef(name, fewer, timestampIndex > c ? timestampIndex - 1 : timestampIndex, partitionBy,
-                dedupKeys, ttlMicrosOrMonths, compressed);
+                dedupKeys, ttlMicrosOrMonths, compressed, view);
     }
 
     /**
@@ -109,22 +118,31 @@ public record TableDef(
         for (final String key : dedupKeys) {
             keys.add(key.equalsIgnoreCase(old.name()) ? to : key);
         }
-        return new TableDef(name, renamed, timestampIndex, partitionBy, keys, ttlMicrosOrMonths, compressed);
+        return new TableDef(name, renamed, timestampIndex, partitionBy, keys, ttlMicrosOrMonths, compressed, view);
     }
 
     public TableDef withColumnSchema(final int c, final ColumnDef column) {
         final List<ColumnDef> changed = new ArrayList<>(columns);
         changed.set(c, column);
-        return new TableDef(name, changed, timestampIndex, partitionBy, dedupKeys, ttlMicrosOrMonths, compressed);
+        return new TableDef(name, changed, timestampIndex, partitionBy, dedupKeys, ttlMicrosOrMonths, compressed,
+                view);
     }
 
     /** The same table, its partitions compressed by the store itself or not. */
     public TableDef withCompressed(final boolean compressed) {
-        return new TableDef(name, columns, timestampIndex, partitionBy, dedupKeys, ttlMicrosOrMonths, compressed);
+        return new TableDef(name, columns, timestampIndex, partitionBy, dedupKeys, ttlMicrosOrMonths, compressed,
+                view);
     }
 
     /** The same table with its TTL set to {@code ttlMicrosOrMonths}, as {@link #ttlMicrosOrMonths} holds it. */
     public TableDef withTtlMicrosOrMonths(final long ttlMicrosOrMonths) {
-        return new TableDef(name, columns, timestampIndex, partitionBy, dedupKeys, ttlMicrosOrMonths, compressed);
+        return new TableDef(name, columns, timestampIndex, partitionBy, dedupKeys, ttlMicrosOrMonths, compressed,
+                view);
+    }
+
+    /** The same table as the materialised view {@code view}, or as no view when it is null. */
+    public TableDef withView(final ViewDef view) {
+        return new TableDef(name, columns, timestampIndex, partitionBy, dedupKeys, ttlMicrosOrMonths, compressed,
+                view);
     }
 }

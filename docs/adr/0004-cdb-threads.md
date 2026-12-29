@@ -6,6 +6,7 @@ comando's record 163.
 |---|---|---|
 | 2026-11-15 | accepted; built in task 155 (lock-free log counters, the applier's work queue, thread confinement); checkpoints moved off the applier by [record 30](0030-cdb-checkpointer.md) | Miguel and Claude |
 | 2026-12-19 | amended to choose B2 for PostgreSQL cancellation and deadlines | Miguel |
+| 2026-12-29 | a thread that refreshes materialised views added by [record 35](0035-cdb-materialised-views.md) | Miguel |
 
 Read against comando `d923633c` with task 155's seams; JDK internals from the JDK 25 sources.
 

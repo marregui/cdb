@@ -27,7 +27,7 @@ public final class Access {
             case Ast.CreateTable _, Ast.Update _, Ast.Insert _, Ast.AlterTable _, Ast.SetCompression _,
                     Ast.DropTable _, Ast.Truncate _,
                     Ast.DropPartition _, Ast.Delete _, Ast.DropColumn _, Ast.RenameColumn _, Ast.SetJsonSchema _,
-                    Ast.Backup _ -> false;
+                    Ast.Backup _, Ast.CreateView _, Ast.DropView _, Ast.AlterView _, Ast.RefreshView _ -> false;
         };
     }
 }

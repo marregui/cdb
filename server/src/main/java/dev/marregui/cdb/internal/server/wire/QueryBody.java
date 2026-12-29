@@ -8,6 +8,7 @@ import java.util.List;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.internal.json.Json;
 import dev.marregui.cdb.internal.json.JsonChildren;
+import dev.marregui.cdb.internal.sql.Parser;
 
 /**
  * A {@code POST /query} body: the statement as plain text, or, when its first byte past spaces is <code>{</code>, the
@@ -67,6 +68,10 @@ public final class QueryBody {
         if (bound.length > placeholders) {
             throw new CdbException("refuse more params than placeholders [params=" + bound.length + ", placeholders="
                     + placeholders + ']', -1);
+        }
+        if (bound.length < placeholders && Parser.createsView(sql)) {
+            // it takes no value for one: the statement is refused as from any client, not for the missing value
+            return PgSql.Located.of(sql);
         }
         return PgSql.bound(sql, bound);
     }

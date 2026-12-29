@@ -207,6 +207,10 @@ if (known === null) {
         last = next;
     }
 }
+// sums and a count, not averages: a chart with wider buckets can add them up and still be exact
+await sql(`CREATE MATERIALIZED VIEW IF NOT EXISTS farm_minute REFRESH ON COMMIT PARTITION BY DAY AS
+    SELECT ts, sum(power_kw) AS power_sum, sum(wind) AS wind_sum, count() AS readings
+    FROM readings SAMPLE BY 1m`);
 await writeFile('/tmp/farm-ready', '');
 
 for (let t = 0; ;) {

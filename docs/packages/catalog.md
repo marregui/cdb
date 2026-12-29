@@ -58,6 +58,7 @@ What a listing asks the store decides how much it costs:
 | `table_columns(t)` | one snapshot, and every value of each SYMBOL column, to count the different ones |
 | `table_partitions(t)` | the store's list of partitions, detached ones included |
 | `storage()` | the size of the files, one row per table; a last row without a table name counts the whole folder |
+| `materialized_views()`, `materialized_view_inputs()`, `materialized_view_stats()` | what `Views` holds in memory; the first also a snapshot of each view, for its number of rows |
 
 Two cases need care, and `tables()` shows both. A table that did not open correctly is listed from its last known
 definition, with `suspended` true and no row count. A table dropped while the listing runs is left out.
@@ -157,7 +158,7 @@ its snapshot from the store and lets it go before it returns, so an open cursor 
 | Class | Role |
 |---|---|
 | `Catalog` | The entrance: from a function's name and arguments to its columns (`fields`) and its rows (`open`). |
-| `Listings` | One method and one list of columns for each listing: tables, columns, partitions, logs, storage, `SHOW CREATE TABLE`. |
+| `Listings` | One method and one list of columns for each listing: tables, columns, partitions, logs, storage, materialised views, `SHOW CREATE TABLE`. |
 | `PageBuilder` | Collects rows value by value into pages of at most 1,024. |
 | `PagesCursor` | A `Cursor` over pages that exist already. |
 | `SequenceCursor` | The rows of `long_sequence(n)`, made one page at a time. |
@@ -172,7 +173,7 @@ its snapshot from the store and lets it go before it returns, so an open cursor 
 | To do this | Start here | The tests that hold it |
 |---|---|---|
 | add a table function | a method and a list of columns in `Listings`; its name in both switches of `Catalog` | `CatalogFieldsTest`, `CatalogIntegrationTest` |
-| add a column to a listing | the list of columns and the method beside it, at the same position | `CatalogIntegrationTest`, `PartitionAndWalListingsTest`, `WalListingsTest` |
+| add a column to a listing | the list of columns and the method beside it, at the same position | `CatalogIntegrationTest`, `PartitionAndWalListingsTest`, `WalListingsTest`, `ViewListingsTest` |
 | change what `information_schema.columns` says | `Listings.informationSchemaColumns`, `postgresTypeName` | `InformationSchemaColumnsTest`, `PgTypesInformationSchemaTest` |
 | change which CSV files are accepted | `CsvRecords.next` for quotes and lines, `CsvRows.value` for values | `ReadCsvTest` |
 | change how a file is guarded while it is read | `FileCursor.read` for CSV, `ParquetFrames` for Parquet; the check itself is `ExternalFile.check` | `FileAccessTest` |

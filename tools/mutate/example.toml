@@ -1,0 +1,25 @@
+# Three mutants of the materialised views, each caught by its tests. README.md says how to run them.
+
+# rows that came back and were changed since would be taken as still back
+[[mutant]]
+id = "changed-since-is-kept"
+file = "engine/src/main/java/dev/marregui/cdb/internal/store/ViewState.java"
+find = "back.minus(change.spans())"
+replace = "back"
+tests = ["*.ViewStateTest"]
+
+# a partition that comes back would bring back times that were never gone
+[[mutant]]
+id = "never-gone-comes-back"
+file = "engine/src/main/java/dev/marregui/cdb/internal/store/ViewState.java"
+find = "gone.intersect(change.spans())"
+replace = "change.spans()"
+tests = ["*.ViewStateTest"]
+
+# only the last span's buckets would be counted
+[[mutant]]
+id = "last-span-only"
+file = "engine/src/main/java/dev/marregui/cdb/internal/exec/ViewReads.java"
+find = "buckets += (to - from)"
+replace = "buckets = (to - from)"
+tests = ["*.ViewReadsTest"]

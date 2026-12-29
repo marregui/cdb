@@ -111,6 +111,18 @@ TAKEN = (
     "SHOW CREATE TABLE rooms",
     "SHOW PARTITIONS FROM rooms",
     "EXPLAIN DELETE FROM rooms",
+    "EXPLAIN CREATE MATERIALIZED VIEW rooms_hourly AS SELECT ts, room, max(temp) AS top FROM rooms SAMPLE BY 1h",
+    "CREATE MATERIALIZED VIEW rooms_hourly REFRESH ON COMMIT AS "
+    "SELECT ts, room, max(temp) AS top FROM rooms SAMPLE BY 1h",
+    "ALTER MATERIALIZED VIEW rooms_hourly SET REFRESH ON READ",
+    "ALTER MATERIALIZED VIEW rooms_hourly SET REFRESH ON CLOSE DELAY 5m",
+    "ALTER MATERIALIZED VIEW rooms_hourly SET REFRESH EVERY 10m",
+    "SELECT * FROM rooms_hourly",
+    "SELECT * FROM materialized_views()",
+    "DROP MATERIALIZED VIEW rooms_hourly",
+    "CREATE MATERIALIZED VIEW rooms_ranked FULL REFRESH AS "
+    "SELECT ts, room, row_number() OVER (PARTITION BY room ORDER BY ts) AS n FROM rooms",
+    "DROP MATERIALIZED VIEW rooms_ranked",
 )
 
 

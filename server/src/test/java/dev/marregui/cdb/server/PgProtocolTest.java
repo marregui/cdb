@@ -39,6 +39,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.Cdb;
+import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.internal.server.wire.Limits;
 import dev.marregui.cdb.internal.server.wire.Metrics;
@@ -47,6 +48,7 @@ import dev.marregui.cdb.internal.server.wire.PgTypes;
 import dev.marregui.cdb.internal.vector.QueryMemory;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /// The PostgreSQL wire byte by byte, as no driver sends it: a malformed or unknown message answered and the session
 /// ready again, counts and lengths larger than their message refused before anything is sized by them, and a
@@ -959,6 +961,28 @@ class PgProtocolTest {
             assertThat(client.untilReady()).containsExactly('2', 'T', 'Z');
             assertThat(client.columnOids()).containsExactly(PgTypes.BYTEA);
         }
+    }
+
+    /// A view keeps its query's text, so a parameter in it is refused by its place, also by a client that runs the
+    /// statement without a Describe; no view is made.
+    @ParameterizedTest
+    @ValueSource(strings = {"5", "-5"})
+    void aViewWithAParameterIsRefusedWithoutADescribe(final String value) throws IOException {
+        cdb.run("CREATE TABLE raw (ts TIMESTAMP, n LONG) TIMESTAMP(ts) PARTITION BY DAY");
+        final String sql = "CREATE MATERIALIZED VIEW v AS SELECT ts, count() c FROM raw WHERE n > $1 SAMPLE BY 1h";
+        try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
+             final Client client = new Client(server.port())) {
+            client.startup();
+            client.parse(sql, 20);
+            client.bind(value);
+            client.execute();
+            client.sync();
+            assertThat(client.untilReady()).containsExactly('1', '2', 'E', 'Z');
+            assertThat(client.errorMessage()).startsWith("cannot create a materialized view with a parameter: write its"
+                    + " value [view=v, position=");
+            assertThat(client.errorPosition()).isEqualTo(sql.indexOf("$1") + 1);
+        }
+        assertThatThrownBy(() -> cdb.run("SELECT * FROM v")).isInstanceOf(CdbException.class);
     }
 
     /// A failure that is not a parameter's says nothing of one that is no text.

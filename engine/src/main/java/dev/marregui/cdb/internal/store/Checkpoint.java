@@ -15,13 +15,14 @@ import dev.marregui.cdb.internal.store.partition.Version;
 import dev.marregui.cdb.internal.store.partition.WriteFrames;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.TableDef;
+import dev.marregui.cdb.internal.store.schema.TimeSpans;
 
 /**
  * A table's checkpoint: makes durable what its commits since the last one wrote unforced, then names their snapshot in
  * {@code _txn}, so the log can be cut back to its header. In order: the column files of the folders written that the
  * snapshot names, the entries of those of them created, the symbol dictionaries, {@code _meta} when the definition
- * changed, the table's folder when it holds new partition folders {@code _meta}'s replace did not force, then
- * {@code _txn}. Runs under the table's apply lock.
+ * changed, the table's folder when it holds new partition folders {@code _meta}'s replace did not force, what the
+ * materialised views that read the table have yet to store, then {@code _txn}. Runs under the table's apply lock.
  */
 final class Checkpoint {
 
@@ -103,6 +104,13 @@ final class Checkpoint {
                 symbolBytes[c] = symbols.syncedBytes();
             }
         }
+        if (!columns.equals(state.checkpointed().def().columns())) {
+            // a query that still plans can give other rows: one that reads every column, or one whose column was
+            // dropped and added again under its name
+            store.views().committed(state, TimeSpans.ALL, snapshot.txn());
+        }
+        // before the table's own files name anything new: one that fails here leaves the table as its last checkpoint
+        store.views().persist(state);
         if (!def.equals(state.checkpointed().def())) {
             final Path meta = state.dir.resolve(TableFiles.META);
             // a _txn naming columns that a lost _meta rename leaves out would not open

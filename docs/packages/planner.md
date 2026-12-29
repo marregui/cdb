@@ -1,6 +1,6 @@
 # The package `internal.planner`
 
-![Planner takes a statement's syntax tree from Cdb and answers a plan, with twelve classes to help it](../images/pkg-planner-map.svg)
+![Planner takes a statement's syntax tree from Cdb and answers a plan, with the classes that help it](../images/pkg-planner-map.svg)
 
 **In one paragraph.** This package turns a parsed statement into a plan. The parser knows only the words of a
 statement; the planner knows the tables, so it resolves names to column numbers, works out types, refuses what cannot
@@ -37,7 +37,8 @@ one value of `now()`. It answers a `Plan` of `internal.plan`, a tree of nodes th
 - `plan` for the tree itself, which `EXPLAIN` prints.
 
 `Planner.plan` looks at the kind of statement. `Planner` plans queries, `INSERT`, `UPDATE`, `DELETE` and `SHOW`
-itself. The statements that define tables, and `BACKUP`, go to `Ddl`. `EXPLAIN` plans the statement inside and wraps it.
+itself. The statements that define tables, and `BACKUP`, go to `Ddl`, those of materialised views to `ViewPlanner`.
+`EXPLAIN` plans the statement inside and wraps it.
 
 The tables come in as a function from a name to a `TableDef`. `Cdb` reads the definitions once for a statement. When a
 column is changed by another connection between the plan and the run, `Cdb` plans the statement again, up to eight times
@@ -57,6 +58,7 @@ step looks names up in. `Rel.find` ignores case and refuses a name that two colu
 |---|---|
 | the name of a `WITH` query | that query, planned at its first use; every use has the same plan |
 | a table | a `Scan` of every column and all of time; the `WHERE` narrows it later |
+| a materialised view | a `ViewScan`: the `Scan` of its table beside the plan of its query. A time range in the `WHERE` narrows both |
 | a subquery | the plan of the subquery |
 | `json_each(…)` | a `JsonEach` node: one row per element or member |
 | `read_parquet`, `read_csv` | a `FileScan`, by `FileSources` |
@@ -189,6 +191,10 @@ value, sources other than `json_each`, and functions that make a new value at ea
 - **CREATE and ALTER** are checked by `Ddl` as far as the definition allows: types, keys, partitions, time to live. A
   JSON schema is compiled here, and `GeneratedColumn` reduces the expression of a generated column to a source column
   and a path.
+- **CREATE MATERIALIZED VIEW** plans its query, and `ViewPlanner` walks that plan to find what one changed row can reach.
+  It looks for the time bucket and follows the designated timestamp of each table up to it. Where that works, the table
+  is `EXACT` or `BOUNDED`; where it does not, the statement is refused with the reason, or made `FULL` if it says
+  `FULL REFRESH`. The output columns of the query become the columns of the view's table.
 - **DROP PARTITION WHERE** uses `Pruning.exact`, which answers nothing unless the condition is exactly a time range. A
   range that is too wide is right for a scan and wrong for a deletion.
 
@@ -230,6 +236,7 @@ it. The plan it answers does not change afterwards, so the frames of a query can
 | `ScanTerms` | A comparison of a column with a constant to a test the scan does by itself. |
 | `Times` | Timestamp texts, intervals such as `2026-12`, `dateadd` and times to live. Knows no plan. |
 | `Ddl` | The statements that define: `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `BACKUP`. Checks them against the definition. |
+| `ViewPlanner` | The statements of materialised views: which queries can be one, and how a changed row maps to buckets. |
 | `GeneratedColumn` | The expression of a generated column to its source column and JSON path. |
 | `FileSources` | `read_parquet` and `read_csv`: arguments, the list of files, one schema for all. |
 
@@ -248,6 +255,7 @@ it. The plan it answers does not change afterwards, so the frames of a query can
 | allow more in a subquery per row | `EachQueryBinder.supported` | `JsonSubqueryTest` |
 | allow another expression in a generated column | `GeneratedColumn.lookup` | `GeneratedColumnDdlTest`, `GeneratedColumnTest` |
 | change what a table definition may say | `Ddl.createTable`, `Ddl.alterTable` | `DdlTtlTest`, `GeneratedColumnDdlTest` |
+| let another query be a materialised view | `ViewPlanner` | `ViewMappingTest`, `ViewExplainTest` |
 
 ## Where next
 
@@ -256,3 +264,4 @@ it. The plan it answers does not change afterwards, so the frames of a query can
 - [The package `internal.exec.pool`](exec-pool.md): how a plan's scans use several cores.
 - [cdb SQL](../cdb-sql.md): every statement as a user writes it.
 - [ADR 0029](../adr/0029-cdb-replace-where.md): why `REPLACE WHERE` takes time ranges only.
+- [ADR 0035](../adr/0035-cdb-materialised-views.md): why some queries are refused as a view.

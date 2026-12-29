@@ -185,6 +185,7 @@ final class Ddl {
         if (alter.ttl() != null) {
             return new Plan.SetTtl(def.name(), ttlMicrosOrMonths(alter.ttl(), def.name(), def.partitionBy(), pos));
         }
+        refuseView(def, "alter the columns of", pos);
         final List<ColumnDef> added = new ArrayList<>(alter.addColumns().size());
         final Set<String> names = new HashSet<>();
         for (final Ast.AddColumn add : alter.addColumns()) {
@@ -230,11 +231,19 @@ final class Ddl {
         return new Plan.AddColumns(def.name(), List.copyOf(added));
     }
 
+    /** Refuses {@code operation} on a view: only its query gives it rows and columns, and only its refresh writes. */
+    static void refuseView(final TableDef def, final String operation, final int pos) {
+        if (def.view() != null) {
+            throw new CdbException("cannot " + operation + " a materialized view [view=" + def.name() + ']', pos);
+        }
+    }
+
     static Plan.SetJsonSchema setJsonSchema(final Ast.SetJsonSchema set, final Function<String, TableDef> tables) {
         final TableDef def = tables.apply(set.table());
         if (def == null) {
             throw new CdbException("cannot find table [table=" + set.table() + ']', set.pos());
         }
+        refuseView(def, "alter the columns of", set.pos());
         final int column = def.columnIndex(set.column());
         if (column < 0) {
             throw new CdbException("cannot find column [table=" + def.name() + ", column=" + set.column() + ']',
@@ -296,6 +305,9 @@ final class Ddl {
         if (explain && def == null && !drop.ifExists()) {
             throw new CdbException("cannot find table [table=" + drop.table() + ']', drop.pos());
         }
+        if (def != null) {
+            refuseView(def, "drop as a table", drop.pos());
+        }
         return new Plan.DropTable(def == null ? drop.table() : def.name(), drop.ifExists(), drop.pos());
     }
 
@@ -304,6 +316,7 @@ final class Ddl {
         if (def == null) {
             throw new CdbException("cannot find table [table=" + truncate.table() + ']', truncate.pos());
         }
+        refuseView(def, "truncate", truncate.pos());
         return new Plan.Truncate(def.name());
     }
 
@@ -318,6 +331,7 @@ final class Ddl {
         if (def == null) {
             throw new CdbException("cannot find table [table=" + drop.table() + ']', pos);
         }
+        refuseView(def, "alter the columns of", pos);
         final int c = def.columnIndex(drop.column());
         if (c < 0) {
             if (!drop.ifExists()) {
@@ -360,6 +374,7 @@ final class Ddl {
         if (def == null) {
             throw new CdbException("cannot find table [table=" + rename.table() + ']', pos);
         }
+        refuseView(def, "alter the columns of", pos);
         final int c = def.columnIndex(rename.from());
         if (c < 0) {
             throw new CdbException("cannot find column [table=" + def.name() + ", column=" + rename.from() + ']', pos);
@@ -397,7 +412,8 @@ final class Ddl {
      * unit ({@code 2026-11-14T10}, {@code 2026-11-14}, {@code 2026-W46}, {@code 2026-11}, {@code 2026}) to its
      * partition's range. DROP PARTITION also accepts a WHERE time range of top-level AND terms, each comparing the
      * timestamp with a value known at plan time, or a BETWEEN of two such values. OR, NOT, IN a list and {@code !=}
-     * would read as a wider range than they say and are refused.
+     * would read as a wider range than they say and are refused. A materialised view takes them all: the store
+     * attaches only a partition the table itself detached, whose rows its query computed.
      */
     static Plan dropPartition(
             final Ast.DropPartition drop,
@@ -557,7 +573,7 @@ final class Ddl {
         return (int) (Long.highestOneBit(value - 1) << 1);
     }
 
-    private static PartitionBy partitionBy(final String name, final int pos) {
+    static PartitionBy partitionBy(final String name, final int pos) {
         if (name == null) {
             return PartitionBy.NONE;
         }

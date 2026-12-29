@@ -10,7 +10,10 @@ import dev.marregui.cdb.internal.store.files.ExternalFile;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.Compare;
 import dev.marregui.cdb.internal.store.schema.PartitionAction;
+import dev.marregui.cdb.internal.store.schema.RefreshPolicy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
+import dev.marregui.cdb.internal.store.schema.TimeSpans;
+import dev.marregui.cdb.internal.store.schema.ViewInput;
 import dev.marregui.cdb.internal.vector.Field;
 
 /**
@@ -102,6 +105,18 @@ public sealed interface Plan {
             List<ScanTerm> terms,
             List<Field> fields
     ) implements Plan {
+    }
+
+    /**
+     * A read of materialised view {@code view}: {@code stored} scans the rows it keeps, and {@code query}, its own
+     * query, computes those of the time ranges its {@code inputs}' changes touched. Both give the same fields;
+     * {@code timestamp} is the designated timestamp's index in them.
+     */
+    record ViewScan(String view, Scan stored, Plan query, int timestamp, List<ViewInput> inputs) implements Plan {
+        @Override
+        public List<Field> fields() {
+            return stored.fields();
+        }
     }
 
     record Filter(Plan child, Bound predicate) implements Plan {
@@ -239,6 +254,25 @@ public sealed interface Plan {
 
     /** DDL: no output rows. */
     record CreateTable(TableDef def, boolean ifNotExists) implements Change {
+    }
+
+    /** {@code CREATE MATERIALIZED VIEW}: {@code def} holds the view, {@code query} is its query planned. */
+    record CreateView(TableDef def, boolean ifNotExists, Plan query) implements Change {
+    }
+
+    /** {@code DROP MATERIALIZED VIEW}, its fields as {@link DropTable}'s. */
+    record DropView(String view, boolean ifExists, int pos) implements Change {
+    }
+
+    /** {@code ALTER MATERIALIZED VIEW SET REFRESH}. */
+    record SetRefresh(String view, RefreshPolicy refresh) implements Change {
+    }
+
+    /**
+     * {@code REFRESH MATERIALIZED VIEW}: computes and stores the output of {@code range}, or, when it is null, of what
+     * the inputs' changes touched; {@code full} computes all of it.
+     */
+    record RefreshView(String view, TimeSpans range, boolean full) implements Change {
     }
 
     /** {@code UPDATE}: {@code values[i]} for column {@code columns[i]} where {@code where} holds (null: every row). */

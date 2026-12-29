@@ -74,6 +74,12 @@ const forecast = column('T24, the next half hour', 'forecast');
 const measured = column('T24, the next half hour', 'measured');
 expect(forecast.length - measured.filter(mw => mw !== null).length > 25, 'the forecast does not reach half an hour ahead');
 expect(answers.get('Energy lost, last 24 hours').columns.every(lost => lost.values[0] > 1), 'no energy was lost');
+// the view must give the output that the readings give; the first and last buckets differ, as the farm wrote in between
+const outputs = title => new Map(answers.get(title).columns[0].values.map((time, i) => [time, column(title, 'output')[i]]));
+const raw = outputs('Output and wind');
+const shared = [...outputs('Output and wind, from the view farm_minute')].filter(([time]) => raw.has(time)).slice(2, -2);
+expect(shared.length > 100, 'the view farm_minute has only ' + shared.length + ' buckets of the readings');
+expect(shared.every(([time, output]) => Math.abs(output - raw.get(time)) < 1e-6), 'the view farm_minute differs from the readings');
 const codes = answers.get('What the turbines say').columns.find(column => column.name === 'code').values;
 expect(['GEARBOX_HOT', 'TRIPPED', 'RESTARTED', 'FIRMWARE'].every(code => codes.includes(code)), 'an event is missing: ' + codes);
 

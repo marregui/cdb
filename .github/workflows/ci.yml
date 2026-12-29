@@ -56,6 +56,7 @@ jobs:
       - run: python -I tools/bench/test_bench.py
       - run: python -I tools/bench/test_writes.py
       - run: python -I tools/bench/test_rivals.py
+      - run: python -I tools/mutate/test_mutate.py
   # the commit's jar and image through a kill, a lost reply, an upgrade, a restore and a full disk
   rehearsal:
     runs-on: ubuntu-latest

@@ -96,7 +96,10 @@ class ScanDifferentialTest {
                  Plan.AsOfJoin _, Plan.JsonEach _, Plan.CreateTable _, Plan.Update _, Plan.Insert _, Plan.AddColumns _,
                  Plan.SetTtl _, Plan.SetCompression _, Plan.SetJsonSchema _, Plan.Explain _,
                  Plan.DropTable _, Plan.Truncate _, Plan.DropPartitions _, Plan.Delete _,
-                 Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _ -> plan;
+                 Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _, Plan.CreateView _, Plan.DropView _,
+                 Plan.SetRefresh _, Plan.RefreshView _ -> plan;
+            case Plan.ViewScan v -> new Plan.ViewScan(v.view(), (Plan.Scan) plain(v.stored()), plain(v.query()),
+                    v.timestamp(), v.inputs());
         };
     }
 
@@ -117,7 +120,9 @@ class ScanDifferentialTest {
                  Plan.AsOfJoin _, Plan.JsonEach _, Plan.CreateTable _, Plan.Update _, Plan.Insert _, Plan.AddColumns _,
                  Plan.SetTtl _, Plan.SetCompression _, Plan.SetJsonSchema _, Plan.Explain _,
                  Plan.DropTable _, Plan.Truncate _, Plan.DropPartitions _, Plan.Delete _,
-                 Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _ -> 0;
+                 Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _, Plan.CreateView _, Plan.DropView _,
+                 Plan.SetRefresh _, Plan.RefreshView _ -> 0;
+            case Plan.ViewScan v -> termCount(v.stored()) + termCount(v.query());
         };
     }
 

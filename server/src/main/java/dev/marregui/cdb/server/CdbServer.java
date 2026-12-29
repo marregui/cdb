@@ -31,6 +31,7 @@ import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbHealth;
+import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.server.ingest.CommitQueue;
 import dev.marregui.cdb.internal.server.ingest.IlpException;
 import dev.marregui.cdb.internal.server.ingest.IlpParser;
@@ -47,6 +48,8 @@ import dev.marregui.cdb.internal.server.wire.ReadLag;
 import dev.marregui.cdb.internal.server.wire.ResponseBound;
 import dev.marregui.cdb.internal.server.wire.Role;
 import dev.marregui.cdb.internal.server.wire.Rows;
+import dev.marregui.cdb.internal.sql.Parser;
+import dev.marregui.cdb.internal.sql.WireTexts;
 import dev.marregui.cdb.internal.store.IngestKind;
 import dev.marregui.cdb.internal.vector.QueryMemory;
 
@@ -655,8 +658,11 @@ public final class CdbServer implements AutoCloseable {
                 answer.end();
                 return;
             }
-            rows = backend.run(located.sql(), offset(limit), maxRows, ReadLag.parse("max_lag_ms", lag),
-                    deadline.cancel);
+            final Long maxLagMillis = ReadLag.parse("max_lag_ms", lag);
+            rows = located.spans().length == 0
+                    ? backend.run(located.sql(), offset(limit), maxRows, maxLagMillis, deadline.cancel)
+                    : ScopedValue.where(Parser.WIRE_TEXTS, new BodyTexts(located)).call(() ->
+                            backend.run(located.sql(), offset(limit), maxRows, maxLagMillis, deadline.cancel));
         } catch (final CdbException e) {
             if (exchange.getResponseCode() >= 0) {
                 // part of the answer is out: handle logs the reason and drops the connection
@@ -1370,6 +1376,20 @@ public final class CdbServer implements AutoCloseable {
     private interface ResponseWrite {
 
         void run() throws IOException;
+    }
+
+    // tells the parser which constants came as params, for a statement that takes none; each reads as its text does
+    private record BodyTexts(PgSql.Located sql) implements WireTexts {
+
+        @Override
+        public boolean parameter(final int offset) {
+            return sql.parameterAt(offset) >= 0;
+        }
+
+        @Override
+        public String read(final String text, final CdbType type) {
+            return null;
+        }
     }
 
     // what a request must show before a handler runs: a loopback Host when bound to loopback, a secret when given any

@@ -142,12 +142,12 @@ class TableFilesTest {
     /// A format newer than this build is refused, naming the formats it reads.
     @Test
     void unknownFormatIsRefused() {
-        for (final int format : List.of(0, 10)) {
+        for (final int format : List.of(0, 11)) {
             assertThatThrownBy(() -> TableFiles.decodeMeta(FORMAT_ONE.replace("format=1", "format=" + format),
                     "_meta"))
                     .isInstanceOf(CdbException.class)
                     .hasMessage("refuse table of unknown format [file=_meta, format=" + format
-                            + ", supported=1..9]");
+                            + ", supported=1..10]");
         }
     }
 

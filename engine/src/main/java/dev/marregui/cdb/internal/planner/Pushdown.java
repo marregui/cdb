@@ -26,7 +26,9 @@ import dev.marregui.cdb.internal.vector.Field;
  * keys, which fails past its group limit, must be one the join reads whatever the other side holds. The join keeps its
  * rows' order: left order, and for one left row right order, so dropping a row before the join drops the same pairs
  * as dropping them after it. Over an ASOF join, which answers one row per left row, the terms that cannot fail and
- * read only the left's columns run on the left, so a time range prunes its scan; the rest stay above.
+ * read only the left's columns run on the left, so a time range prunes its scan; the rest stay above. Over a
+ * materialised view the time range bounds the scan of its stored rows, which also limits what its query computes; the
+ * whole WHERE stays above, for the rows of both.
  */
 final class Pushdown {
 
@@ -44,6 +46,7 @@ final class Pushdown {
             case Plan.Join join -> join(planner, join, predicate);
             case Plan.JsonEach each -> jsonEach(planner, each, predicate);
             case Plan.AsOfJoin join -> asOfJoin(planner, join, predicate);
+            case Plan.ViewScan view -> viewScan(planner, view, predicate);
             case Plan.Source _, Plan.Filter _, Plan.Project _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _,
                  Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _, Plan.Window _, Plan.Shared _,
                  Plan.Explain _, Plan.Change _ -> new Plan.Filter(child, predicate);
@@ -70,6 +73,17 @@ final class Pushdown {
                 scan.newestFirst(), fields, scan.nanosecondBounds());
         // the scan's terms keep exactly the rows the filter would
         return ScanTerms.exact(predicate, fields) ? narrowed : new Plan.Filter(narrowed, predicate);
+    }
+
+    private static Plan viewScan(final Planner planner, final Plan.ViewScan view, final Bound predicate) {
+        final Plan.Scan stored = view.stored();
+        final long[] range = {stored.fromColumnUnit(), stored.toColumnUnit()};
+        Pruning.narrow(range, predicate, view.timestamp(), stored.fields().get(view.timestamp()).type(),
+                planner.nowMicros());
+        final Plan.Scan narrowed = new Plan.Scan(stored.table(), stored.columns(), range[0], range[1], stored.terms(),
+                stored.newestFirst(), stored.fields(), stored.nanosecondBounds());
+        return new Plan.Filter(new Plan.ViewScan(view.view(), narrowed, view.query(), view.timestamp(), view.inputs()),
+                predicate);
     }
 
     private static Plan fileScan(final Planner planner, final Plan.FileScan scan, final Bound predicate) {
@@ -211,7 +225,7 @@ final class Pushdown {
                             && cannotFail(child, read);
             case Plan.Source _, Plan.SampleBy _, Plan.LatestOn _, Plan.Distinct _, Plan.Sort _, Plan.Limit _,
                  Plan.JsonEach _, Plan.SetOp _, Plan.Window _, Plan.Shared _, Plan.Explain _, Plan.AsOfJoin _,
-                 Plan.Change _ -> false;
+                 Plan.ViewScan _, Plan.Change _ -> false;
         };
     }
 
@@ -230,13 +244,14 @@ final class Pushdown {
     }
 
     /**
-     * The designated timestamp of a join side, as its rows carry it: a scan's table's, a join's or an ASOF join's
-     * left's; else -1.
+     * The designated timestamp of a join side, as its rows carry it: a scan's table's, a view's, a join's or an ASOF
+     * join's left's; else -1.
      */
     private static int timestamp(final Planner planner, final Plan side) {
         return switch (side) {
             case Plan.Scan scan -> planner.timestamp(scan);
             case Plan.FileScan scan -> scan.timestamp();
+            case Plan.ViewScan view -> view.timestamp();
             case Plan.Join(final Plan left, final Plan _, final String _, final Bound _, final List<Field> _) ->
                     timestamp(planner, left);
             case Plan.JsonEach each -> timestamp(planner, each.child());

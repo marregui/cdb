@@ -155,6 +155,12 @@ The log is cut only when it holds no record newer than the checkpoint. On a busy
 log grows. Past 64 MiB the checkpointer therefore holds the log's monitor while it applies the queue and checkpoints:
 appends wait, and the cut succeeds.
 
+A checkpoint of a materialised view, or of a table that a view reads, also writes the `_view` file of that view when its
+marks have changed, before `_txn` is replaced (2.12). Afterwards the log no longer holds the commits that would mark
+them again. If the file cannot be written, a direct commit is refused and a background checkpoint tries again later; the
+table takes commits all the same. Only after an open that could not write it is the next commit to a table the view
+reads refused until the file is written: the commit may take the number of one that a power cut undid.
+
 ### 2.6 When a folder may go
 
 ![A folder outlives its last reader until a checkpoint stops naming it](../images/pkg-store-folder.svg)
@@ -246,7 +252,57 @@ counts too. A thread measures it every 10 s and after a refusal by that limit. B
 the bytes it has admitted. The applier is never refused. Neither is a commit that only drops, nor the rewrite of a
 `DELETE`, as both free space. For the user's side see [cdb, section 7.6](../cdb.md#76-disk-space).
 
-### 2.12 Threads and locks
+### 2.12 What a view has yet to compute
+
+A [materialised view](../cdb-sql.md#114-materialised-views) is a table whose definition holds a query. The store does
+not run the query. It keeps the ranges of the view that were never stored, or whose partitions were dropped from the
+view, in the view's time. And it keeps two sets for each table the view reads, in the time of that table:
+
+| Set | Holds | Grows when |
+|---|---|---|
+| written | what changed and is not in the view's rows yet | a commit adds, replaces or removes rows, or attaches a partition |
+| gone | where the table's rows are no longer there, though the view may have stored their buckets | a partition is dropped, detached or expires: from its first row to its last. A commit that writes into that partition again takes it out |
+
+For a `FULL REFRESH` view a range that is gone is also marked written: all of it is computed again.
+
+`Views` holds them for all views of the store, one `ViewState` for each. `DefaultWriter` marks a commit before a reader
+can see it, and takes the mark back when the commit fails. So whoever sees new rows also sees that the view is behind.
+A reader asks for a view's `Dirty`: the ranges and a version, which changes with each mark. A refresh hands back the
+ranges it has computed, and only what nobody marked again meanwhile is taken off.
+
+A set of ranges to compute holds at most 1,024. Past that, the two nearest join: more is computed than needed, never
+less. Ranges whose rows are gone join only where they touch, as the rows between them would no longer be computed. There
+are at most as many as partitions were ever dropped. Each takes about 33 bytes of `_view`, which is written whole, and a
+commit walks all of them once for each partition it writes into.
+
+A direct commit marks, writes `_view` and only then replaces `_txn`, all under the table's `applyLock`. `Store.create`
+therefore takes the `applyLock` of each table a new view reads, before `createLock`. A view made and filled between the
+two writes would lack the commit's rows, and a power cut would leave no mark of them. It waits up to ten seconds for a
+commit under way, as a drop does, and then refuses. It waits holding nothing: when one lock is busy it gives back those
+it has, waits for that one alone, and then tries the others again. So a long commit to one table of the view stops
+neither reads nor writes of the others, and two creates cannot wait for each other.
+
+`Checkpoint` writes the sets to `_view` when they have changed, and so does the close of the store. At open, `Store`
+loads them before it replays any log, and each replayed commit marks as it did the first time. A view with no rows and
+no `_view` file has everything to compute. One with rows whose file is lost, cut short or of a later format is
+`invalid`: it answers what it stored, until `REFRESH MATERIALIZED VIEW … FULL` computes it again. Until then the file
+stays as it is, so a release that knows its format can still read it. It lacks the changes that come meanwhile,
+though: rows, partitions and columns alike. The first checkpoint that would have written them therefore puts the empty
+file `_view.missed` beside it, and a later open that finds this file takes `_view` for unreadable, even when it can
+read it. The refresh keeps the stored buckets whose rows no table has any more (`Views.repaired`), writes a new `_view`
+and removes `_view.missed`.
+
+A change of a table's columns marks the whole time of each view that reads it, under the number of its transaction, as
+a transaction of rows marks its range (`Views.committed`). `Checkpoint` does it before the table's new `_meta` is in
+place, so the new columns are never there without the mark, however the statement ends, and a refresh that read the old
+columns cannot clear it. After the statement, failed or not, `internal.exec` plans those views again
+(`ViewRunner.changeColumns`): one whose query no longer runs becomes `invalid`.
+
+Only the refresh may write rows to the table of a view. It binds `Store.VIEW_WRITE`, and `DefaultWriter` refuses
+everybody else. The refresher's thread belongs to `internal.exec`, since it runs queries, and hears of new marks through
+`Views.Listener`.
+
+### 2.13 Threads and locks
 
 A thread that needs several locks takes them in this order. It never waits for one further up while it holds one further
 down.
@@ -259,8 +315,10 @@ down.
 | 4 | the force monitor in `Wal` | one `Wal.force` at a time, and none beside a cut of the last record |
 | 5 | the state lock, `TableState.lock` | both snapshots, the holds, the queue, the lease's own flag; never held while files are unmapped or deleted |
 
-`Store.dropTable` takes `createLock`, which guards the catalog of tables, after the first two. The small monitor of each
-log in `LogForcer` is taken last, and no force runs under it.
+`Store.dropTable` takes `createLock`, which guards the catalog of tables, after the first two. `Store.create` takes it for
+a view after the `applyLock` of each table the view reads, those in the order of their keys. The small monitor of each log
+in `LogForcer` is taken last, and no force runs under it. So is the lock of `Views`: no file is touched and no listener is
+called while it is held.
 
 | Thread | Exists | Ends |
 |---|---|---|
@@ -275,7 +333,7 @@ log in `LogForcer` is taken last, and no force runs under it.
 > will also get the spoon. Programs have the same trouble with locks, and the same cure. All code takes them in one
 > fixed order.
 
-### 2.13 What must stay true
+### 2.14 What must stay true
 
 - `_txn` names only what is already forced. That is why the forces in `Checkpoint` come in that order.
 - No committed byte is changed. Appends go past the end, and all else goes to a new folder.
@@ -285,6 +343,7 @@ log in `LogForcer` is taken last, and no force runs under it.
   force that succeeds proves nothing.
 - The applier never waits for a table's `applyLock`. One slow table must not stop the others.
 - `Applier.wake` comes after `demand`. The other way round, the applier could look before the reader is counted.
+- A commit marks the views over its table before it can be read. The other way round, a view could answer without it.
 
 ## 3. The classes
 
@@ -308,6 +367,8 @@ log in `LogForcer` is taken last, and no force runs under it.
 | `ForceTicket` | What a commit leaves behind: `await` returns when the commit is durable. |
 | `StorageBudget` | Admits or refuses a write by free space and by the storage limit, and measures the root. |
 | `StorageUsage` | The answer to `SHOW STORAGE`: bytes in total and per table. |
+| `Views` | What every materialised view has yet to compute, why one is `invalid`, and the numbers of the 60 minutes up to its last refresh or read that computed. One lock for all. |
+| `ViewState` | The ranges of one view, for each table it reads. |
 | `PartitionInfo` | One line of the partition listing, its format `NATIVE`, `COMPRESSED` or `PARQUET`. |
 
 ## 4. Where to change what
@@ -326,6 +387,8 @@ log in `LogForcer` is taken last, and no force runs under it.
 | change drop or close | `Store.dropTable`, `Store.close` | `StoreDropTest`, `StoreCloseTest`, `StoreCloseBoundTest` |
 | change what is refused for lack of room | `DefaultWriter.admit`, `StorageBudget.admit` | `StorageBudgetTest` |
 | change when a new symbol is refused | `SymbolBudget`, `DefaultWriter.checkSymbols` | `SymbolBudgetTest`, `SymbolHeapTest` |
+| add a way to change rows | `DefaultWriter.markViews`: the views over the table must hear of it | `ViewDirtyCommitTest`, `ViewDirtyPowerCutTest` |
+| change how marked ranges are kept or joined | `ViewState`, `TimeSpans` in `internal.store.schema` | `ViewStateTest`, `TimeSpansTest` |
 | accept another kind of field from an appender | `IlpAppender.writeRow` | `IlpAppenderTest`, `IlpAppenderBoundsTest` |
 
 ## Where next
@@ -335,3 +398,4 @@ log in `LogForcer` is taken last, and no force runs under it.
 - [ADR 0003](../adr/0003-cdb-applies-commits-from-its-log.md): why commits are applied after the answer.
 - [ADR 0030](../adr/0030-cdb-checkpointer.md): why checkpoints have a thread of their own.
 - [ADR 0034](../adr/0034-cdb-compressed-partitions.md): what is compressed, when, and why it is off at first.
+- [ADR 0035](../adr/0035-cdb-materialised-views.md): why a commit only marks a view.

@@ -13,7 +13,10 @@ import dev.marregui.cdb.internal.json.JsonSchema;
 import dev.marregui.cdb.internal.store.files.ExternalFile;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionAction;
+import dev.marregui.cdb.internal.store.schema.RefreshPolicy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
+import dev.marregui.cdb.internal.store.schema.TimeSpans;
+import dev.marregui.cdb.internal.store.schema.ViewInput;
 import dev.marregui.cdb.internal.vector.Field;
 
 /**
@@ -22,7 +25,9 @@ import dev.marregui.cdb.internal.vector.Field;
  * when open; a scan's and a join's fields are left out, a projection's and an aggregate's shown beside each
  * expression. An IN subquery prints as {@code subquery} in its expression, its plan under a {@code Subquery} line
  * below the node that holds it, before the node's child. A scalar subquery over the row's JSON prints in its
- * expression: its value, {@code from} and its rows, each {@code json_each} and filter in the order they run.
+ * expression: its value, {@code from} and its rows, each {@code json_each} and filter in the order they run. A
+ * materialised view prints one {@code Input} line per table it reads, what a change of that table makes it compute
+ * again, before its query.
  */
 public final class PlanText {
 
@@ -31,6 +36,10 @@ public final class PlanText {
     // the files of a scan written out, so the line stays readable; not measured
     private static final int MAX_FILES = 8;
     private static final DateTimeFormatter NANO_INSTANT = new DateTimeFormatterBuilder().appendInstant(9).toFormatter();
+    // the grammar's units of fixed length over a microsecond, the longest first, and their lengths
+    private static final String[] UNITS = {"w", "d", "h", "m", "s", "T"};
+    private static final long[] UNIT_MICROS = {604_800_000_000L, 86_400_000_000L, 3_600_000_000L, 60_000_000L,
+            1_000_000L, 1_000L};
 
     private PlanText() {
     }
@@ -53,6 +62,26 @@ public final class PlanText {
         final StringBuilder sink = new StringBuilder();
         put(sink, b);
         return sink.toString();
+    }
+
+    /** {@code policy} as the statement writes it: {@code REFRESH ON CLOSE DELAY 5s}. */
+    public static String of(final RefreshPolicy policy) {
+        return switch (policy.kind()) {
+            case ON_READ -> "REFRESH ON READ";
+            case ON_COMMIT -> "REFRESH ON COMMIT";
+            case ON_CLOSE -> "REFRESH ON CLOSE" + (policy.micros() == 0L ? "" : " DELAY " + interval(policy.micros()));
+            case EVERY -> "REFRESH EVERY " + interval(policy.micros());
+        };
+    }
+
+    /** {@code micros} in the largest unit of the grammar that divides it. */
+    private static String interval(final long micros) {
+        for (int i = 0; i < UNIT_MICROS.length; i++) {
+            if (micros % UNIT_MICROS[i] == 0L) {
+                return micros / UNIT_MICROS[i] + UNITS[i];
+            }
+        }
+        return micros + "U";
     }
 
     /** A scan's terms, {@code terms [$1 = 'a', $2 >= 5]}; nothing when it has none. */
@@ -117,6 +146,14 @@ public final class PlanText {
                 }
                 terms(sink, terms, fields);
                 end(sink, plan, notes);
+            }
+            case Plan.ViewScan(final String view, final Plan.Scan stored, final Plan query, final int ts,
+                               final List<ViewInput> inputs) -> {
+                sink.append("ViewScan ").append(view).append(" ts=$").append(ts);
+                end(sink, plan, notes);
+                inputs(sink, inputs, depth + 1);
+                put(sink, stored, depth + 1, notes);
+                put(sink, query, depth + 1, notes);
             }
             case Plan.Filter(final Plan child, final Bound predicate) -> {
                 sink.append("Filter ");
@@ -212,14 +249,31 @@ public final class PlanText {
                 child(sink, plan, child, depth, notes);
             }
             case Plan.CreateTable(final TableDef def, final boolean ifNotExists) -> {
-                sink.append("CreateTable ").append(def.name()).append(ifNotExists ? " if not exists" : "").append(" (");
-                for (int i = 0; i < def.columns().size(); i++) {
-                    column(sink.append(i > 0 ? ", " : ""), def.columns().get(i));
+                sink.append("CreateTable ").append(def.name()).append(ifNotExists ? " if not exists" : "");
+                definition(sink, def);
+                end(sink, plan, notes);
+            }
+            case Plan.CreateView(final TableDef def, final boolean ifNotExists, final Plan query) -> {
+                sink.append("CreateView ").append(def.name()).append(ifNotExists ? " if not exists" : "");
+                definition(sink, def);
+                sink.append(' ').append(of(def.view().refresh()));
+                end(sink, plan, notes);
+                inputs(sink, def.view().inputs(), depth + 1);
+                put(sink, query, depth + 1, notes);
+            }
+            case Plan.DropView(final String view, final boolean ifExists, final int _) -> {
+                sink.append("DropView ").append(view).append(ifExists ? " ifExists" : "");
+                end(sink, plan, notes);
+            }
+            case Plan.SetRefresh(final String view, final RefreshPolicy refresh) -> {
+                sink.append("SetRefresh ").append(view).append(' ').append(of(refresh));
+                end(sink, plan, notes);
+            }
+            case Plan.RefreshView(final String view, final TimeSpans range, final boolean full) -> {
+                sink.append("RefreshView ").append(view).append(full ? " full" : range == null ? " changed" : "");
+                if (range != null) {
+                    ranges(sink, range.fromMicros(), range.toMicros(), false);
                 }
-                sink.append(") timestamp=").append(def.timestampIndex()).append(" partition=")
-                        .append(def.partitionBy()).append(" dedup=").append(def.dedupKeys())
-                        .append(def.ttlMicrosOrMonths() < 0 ? " ttlMonths=" : " ttlMicros=")
-                        .append(Math.abs(def.ttlMicrosOrMonths())).append(def.compressed() ? " compressed" : "");
                 end(sink, plan, notes);
             }
             case Plan.Update(final String table, final int[] columns, final List<Bound> values, final Bound where) -> {
@@ -244,12 +298,7 @@ public final class PlanText {
                              final List<Plan> sources) -> {
                 sink.append("Insert ").append(table).append(' ').append(Arrays.toString(columns));
                 if (replaced != null) {
-                    sink.append(" replacing");
-                    for (int i = 0; i < replaced.from().length; i++) {
-                        sink.append(i > 0 ? ", " : " ");
-                        final long to = replaced.to()[i];
-                        range(sink, replaced.from()[i], to == Long.MAX_VALUE ? null : to + 1, replaced.nanos());
-                    }
+                    ranges(sink.append(" replacing"), replaced.from(), replaced.to(), replaced.nanos());
                 }
                 end(sink, plan, notes);
                 for (final Plan source : sources) {
@@ -339,6 +388,33 @@ public final class PlanText {
         }
     }
 
+    /** The columns and the layout of the table {@code def} is, after its name. */
+    private static void definition(final StringBuilder sink, final TableDef def) {
+        sink.append(" (");
+        for (int i = 0; i < def.columns().size(); i++) {
+            column(sink.append(i > 0 ? ", " : ""), def.columns().get(i));
+        }
+        sink.append(") timestamp=").append(def.timestampIndex()).append(" partition=")
+                .append(def.partitionBy()).append(" dedup=").append(def.dedupKeys())
+                .append(def.ttlMicrosOrMonths() < 0 ? " ttlMonths=" : " ttlMicros=")
+                .append(Math.abs(def.ttlMicrosOrMonths())).append(def.compressed() ? " compressed" : "");
+    }
+
+    /** One line per input of a view: {@code Input t BOUNDED bucket=1m before=0us after=10000000us}. */
+    private static void inputs(final StringBuilder sink, final List<ViewInput> inputs, final int depth) {
+        for (final ViewInput input : inputs) {
+            sink.repeat(' ', depth * 2).append("Input ").append(input.table()).append(' ').append(input.mapping())
+                    .append(" bucket=");
+            if (input.bucketCount() == 0) {
+                sink.append("none");
+            } else {
+                sink.append(input.bucketCount()).append(input.bucketUnit());
+            }
+            sink.append(" before=").append(input.beforeMicros()).append("us after=").append(input.afterMicros())
+                    .append("us\n");
+        }
+    }
+
     private static void column(final StringBuilder sink, final ColumnDef column) {
         sink.append(column.name()).append(':').append(column.type());
         if (column.generated() != null) {
@@ -372,6 +448,14 @@ public final class PlanText {
     private static void range(final StringBuilder sink, final long from, final Long to, final boolean nanos) {
         sink.append('[').append(from == Long.MIN_VALUE ? "-inf" : instant(from, nanos)).append(", ");
         sink.append(to == null ? "+inf" : instant(to, nanos)).append(')');
+    }
+
+    /** Ranges whose ends {@code to} are included, each printed as {@link #range} does. */
+    private static void ranges(final StringBuilder sink, final long[] from, final long[] to, final boolean nanos) {
+        for (int i = 0; i < from.length; i++) {
+            sink.append(i > 0 ? ", " : " ");
+            range(sink, from[i], to[i] == Long.MAX_VALUE ? null : Long.valueOf(to[i] + 1), nanos);
+        }
     }
 
     private static void child(

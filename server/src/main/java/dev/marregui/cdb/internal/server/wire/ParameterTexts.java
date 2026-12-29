@@ -60,6 +60,11 @@ public final class ParameterTexts implements WireTexts {
     }
 
     @Override
+    public boolean parameter(final int offset) {
+        return sql != null && sql.parameterAt(offset) >= 0;
+    }
+
+    @Override
     public void planned() {
         for (final Constant constant : constants.values()) {
             if (constant.parameter.failure() != null && !constant.bytes) {

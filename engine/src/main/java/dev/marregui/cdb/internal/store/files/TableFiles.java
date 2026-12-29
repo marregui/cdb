@@ -19,7 +19,11 @@ import dev.marregui.cdb.internal.json.JsonSchema;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.Generated;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
+import dev.marregui.cdb.internal.store.schema.RefreshPolicy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
+import dev.marregui.cdb.internal.store.schema.ViewDef;
+import dev.marregui.cdb.internal.store.schema.ViewInput;
+import dev.marregui.cdb.internal.store.schema.ViewMapping;
 
 /**
  * The text files of a table folder. {@code _meta}: one {@code key=value} per line, {@code format} first (the version
@@ -29,13 +33,15 @@ import dev.marregui.cdb.internal.store.schema.TableDef;
  * {@code :capacity=<n>}, then {@code :nocache} when its dictionary is not cached and
  * {@code :index=<block capacity>} when it is indexed. A generated column, only in format 7, ends with
  * {@code :generated=<text|json>,<source column>,<Base64 of its path>}. A table whose partitions the store compresses
- * by itself has a line {@code compressed=true}, only in format 9. Format 1 is still read, its SYMBOL columns
- * taking cdb's defaults. {@code _txn}: the transaction number, then one
- * {@code <folder>\t<rows>\t<columns>} line per partition. The checkpoint writes attached partitions in time order,
- * then detached partitions in time order. The third field counts the leading columns with files and defaults to
- * -1 when absent. A detached entry has an {@code @detached=} prefix, which older readers refuse. A
- * partition whose column files are compressed has an {@code @packed=} prefix, before the detached one if both, so
- * that a release that cannot read those files refuses the table rather than miss them. A detached
+ * by itself has a line {@code compressed=true}, only in format 9. A materialised view's table, only in format 10, has
+ * {@code view=<Base64 of its query>}, {@code refresh=<kind>:<period in microseconds>} and, per table it reads,
+ * {@code viewInput=<mapping>,<bucket count>,<bucket unit, - for none>,<before>,<after>,<table>}, the last two times in
+ * microseconds. Format 1 is still read, its SYMBOL columns taking cdb's defaults. {@code _txn}: the transaction
+ * number, then one {@code <folder>\t<rows>\t<columns>} line per partition. The checkpoint writes attached
+ * partitions in time order, then detached partitions in time order. The third field counts the leading columns with
+ * files and defaults to -1 when absent. A detached entry has an {@code @detached=} prefix, which older readers
+ * refuse. A partition whose column files are compressed has an {@code @packed=} prefix, before the detached one if
+ * both, so that a release that cannot read those files refuses the table rather than miss them. A detached
  * partition kept as Parquet has an {@code @parquet=} prefix and two more fields, its smallest and largest designated
  * timestamps, as its folder holds only {@link #PARQUET_FILE}.
  * A commit that drops or renames a column writes {@code _meta.prev} before it replaces {@code _meta}. It contains
@@ -72,7 +78,10 @@ public final class TableFiles {
     private static final int GENERATED_FORMAT = 7;
     private static final int BINARY_FORMAT = 8;
     private static final int COMPRESSED_FORMAT = 9;
-    private static final int NEWEST_FORMAT = COMPRESSED_FORMAT;
+    private static final int VIEW_FORMAT = 10;
+    private static final int NEWEST_FORMAT = VIEW_FORMAT;
+    private static final String NO_UNIT = "-";
+    private static final int VIEW_INPUT_FIELDS = 6;
     // the last option of a generated column, then how its lookup gives the value
     private static final String GENERATED = "generated=";
     private static final String AS_TEXT = "text";
@@ -152,6 +161,19 @@ public final class TableFiles {
         if (def.compressed()) {
             sb.append("compressed=true\n");
         }
+        final ViewDef view = def.view();
+        if (view != null) {
+            sb.append("view=").append(Base64.getEncoder()
+                    .encodeToString(view.query().getBytes(StandardCharsets.UTF_8))).append('\n');
+            sb.append("refresh=").append(view.refresh().kind().name()).append(':').append(view.refresh().micros())
+                    .append('\n');
+            for (final ViewInput input : view.inputs()) {
+                sb.append("viewInput=").append(input.mapping().name()).append(',').append(input.bucketCount())
+                        .append(',').append(input.bucketUnit() == null ? NO_UNIT : input.bucketUnit()).append(',')
+                        .append(input.beforeMicros()).append(',').append(input.afterMicros()).append(',')
+                        .append(input.table()).append('\n');
+            }
+        }
         for (final ColumnDef column : def.columns()) {
             sb.append("col=").append(column.name()).append(':').append(column.type().name());
             if (column.type() == CdbType.SYMBOL) {
@@ -185,6 +207,9 @@ public final class TableFiles {
         long ttlMicrosOrMonths = 0L;
         List<String> dedup = List.of();
         boolean compressed = false;
+        String query = null;
+        RefreshPolicy refresh = null;
+        final List<ViewInput> inputs = new ArrayList<>();
         final List<ColumnDef> columns = new ArrayList<>();
         int format = 0;
         try {
@@ -217,6 +242,17 @@ public final class TableFiles {
                         }
                         compressed = true;
                     }
+                    case "view", "refresh", "viewInput" -> {
+                        if (format < VIEW_FORMAT) {
+                            throw corrupt(source, line);
+                        }
+                        switch (key) {
+                            case "view" -> query = new String(Base64.getDecoder().decode(value),
+                                    StandardCharsets.UTF_8);
+                            case "refresh" -> refresh = refresh(value, source, line);
+                            default -> inputs.add(viewInput(value, source, line));
+                        }
+                    }
                     case "col" -> columns.add(column(value, format, source, line, name));
                     default -> throw corrupt(source, line);
                 }
@@ -228,8 +264,12 @@ public final class TableFiles {
             throw new CdbException("cannot read table definition [file=" + source
                     + ", missing=format|name|partitionBy]", -1);
         }
+        if ((query == null) != (refresh == null) || (query == null) != inputs.isEmpty()) {
+            throw new CdbException("cannot read materialized view definition [file=" + source
+                    + ", missing=view|refresh|viewInput]", -1);
+        }
         final TableDef def = new TableDef(name, columns, timestamp, partitionBy, dedup, ttlMicrosOrMonths,
-                compressed);
+                compressed, query == null ? null : new ViewDef(query, refresh, inputs));
         for (final ColumnDef column : columns) {
             if (column.generated() != null) {
                 checkSource(def, column, source);
@@ -246,8 +286,30 @@ public final class TableFiles {
         }
     }
 
+    private static RefreshPolicy refresh(final String value, final String source, final String line) {
+        final int colon = value.indexOf(':');
+        if (colon < 0) {
+            throw corrupt(source, line);
+        }
+        return new RefreshPolicy(RefreshPolicy.Kind.valueOf(value.substring(0, colon)),
+                Long.parseLong(value.substring(colon + 1)));
+    }
+
+    // the table's name last, as it may have a comma
+    private static ViewInput viewInput(final String value, final String source, final String line) {
+        final String[] fields = value.split(",", VIEW_INPUT_FIELDS);
+        if (fields.length != VIEW_INPUT_FIELDS || fields[VIEW_INPUT_FIELDS - 1].isEmpty()) {
+            throw corrupt(source, line);
+        }
+        return new ViewInput(fields[5], ViewMapping.valueOf(fields[0]), Long.parseLong(fields[1]),
+                fields[2].equals(NO_UNIT) ? null : fields[2], Long.parseLong(fields[3]), Long.parseLong(fields[4]));
+    }
+
     /** The format {@code _meta} is written in for {@code def}: the lowest that has all it declares. */
     public static int format(final TableDef def) {
+        if (def.view() != null) {
+            return VIEW_FORMAT;
+        }
         int format = def.compressed() ? COMPRESSED_FORMAT : FORMAT;
         for (final ColumnDef column : def.columns()) {
             format = Math.max(format, column.generated() != null ? GENERATED_FORMAT

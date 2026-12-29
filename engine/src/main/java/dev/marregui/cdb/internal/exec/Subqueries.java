@@ -11,6 +11,7 @@ import dev.marregui.cdb.internal.expr.InSet;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.store.Store;
+import dev.marregui.cdb.internal.store.schema.ViewInput;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
 
@@ -38,6 +39,11 @@ final class Subqueries {
     Plan run(final Plan plan) {
         return switch (plan) {
             case Plan.Scan _, Plan.Source _, Plan.FileScan _, Plan.Explain _, Plan.Change _ -> plan;
+            case Plan.ViewScan(final String view, final Plan.Scan stored, final Plan query, final int timestamp,
+                               final List<ViewInput> inputs) -> {
+                final Plan q = run(query);
+                yield q == query ? plan : new Plan.ViewScan(view, stored, q, timestamp, inputs);
+            }
             case Plan.Filter(final Plan child, final Bound predicate) -> {
                 final Plan c = run(child);
                 final Bound p = run(predicate);
@@ -198,7 +204,8 @@ final class Subqueries {
             case Plan.CreateTable _, Plan.Insert _, Plan.AddColumns _, Plan.SetTtl _, Plan.SetCompression _,
                  Plan.SetJsonSchema _,
                  Plan.DropTable _,
-                 Plan.Truncate _, Plan.DropPartitions _, Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _ ->
+                 Plan.Truncate _, Plan.DropPartitions _, Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _,
+                 Plan.CreateView _, Plan.DropView _, Plan.SetRefresh _, Plan.RefreshView _ ->
                     change;
         };
     }

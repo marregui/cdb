@@ -99,6 +99,8 @@ final class TableState {
     private volatile long applyMicros;
     private volatile long checkpoints;
     private volatile long checkpointNanos = System.nanoTime();
+    // guarded by applyLock: a checkpoint was put off since the last one that ran
+    private boolean checkpointPostponed;
     final ApplySchedule schedule = new ApplySchedule();
     // batches failed in a row: written under applyLock by the applier and the checkpointer, whose drain applies too;
     // read by the applier without it
@@ -555,9 +557,21 @@ final class TableState {
     void countCheckpoint(final long txn) {
         checkpoints++;
         checkpointNanos = System.nanoTime();
+        checkpointPostponed = false;
     }
 
-    /** When the last checkpoint ran, by {@link System#nanoTime()}, or the table opened. */
+    /**
+     * Puts the checkpoint off by the idle interval, or until the next commit when one is due by the log's size. True
+     * for the first since a checkpoint ran.
+     */
+    boolean postponeCheckpoint() {
+        final boolean first = !checkpointPostponed;
+        checkpointPostponed = true;
+        checkpointNanos = System.nanoTime();
+        return first;
+    }
+
+    /** When the last checkpoint ran or was put off, by {@link System#nanoTime()}, or the table opened. */
     long checkpointNanos() {
         return checkpointNanos;
     }

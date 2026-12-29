@@ -21,10 +21,12 @@ sub-folder. Rows sit in timestamp order, so "the last hour" is a short walk, not
 
 | File | Holds |
 |---|---|
-| `_meta` | The table's definition: columns, types, JSON schemas and generated columns, the designated timestamp, the partition unit, the TTL, the dedup keys and whether partitions are compressed. |
+| `_meta` | The table's definition: columns, types, JSON schemas and generated columns, the designated timestamp, the partition unit, the TTL, the dedup keys and whether partitions are compressed. For a materialised view also its query, its refresh clause and the tables it reads. |
 | `_txn` | The last checkpoint: each partition's folder, row count and membership. Replaced by a rename, never edited. |
 | `_wal` | The write-ahead log: every commit since that checkpoint. |
 | `_wal.cut` | What the last open cut off the log as unreadable, when that may have held commits; only for someone to look at. |
+| `_view` | Only for a materialised view: the time ranges of each table it reads that are yet to compute, and those it keeps because their rows are gone. |
+| `_view.missed` | Empty. Says that `_view` could not be read and lacks changes that came since, so that no later open trusts it. |
 | `<column>.sym` | The dictionary of a `SYMBOL` column: each distinct text once. |
 | `<partition>.<txn>/<column>.d` | The values: 8 bytes for `LONG`, `TIMESTAMP`, `TIMESTAMP_NS`, `DOUBLE`; 16 for `UUID`, the high half first; 1 for `BOOLEAN`; a 4-byte key for `SYMBOL`. |
 | `<partition>.<txn>/<column>.z` | In a compressed partition, in the place of the `.d` file of a number, a time or a `SYMBOL`: blocks of 4,096 rows, each value in 0, 1, 2 or 4 bytes ([store.partition, section 2.9](../packages/store-partition.md#29-compressed-columns)). |
@@ -95,20 +97,20 @@ table, and `CdbLayersTest` checks it. How each works inside is on a page of its 
 | `dev.marregui.cdb` | Public. The API's values, which every package uses, and `Timestamps` | `CdbType`, `CdbException`, `CommitInDoubtException`, `CdbCancel`, `CdbAppender`, `CdbOptions` |
 | `internal.json` | Checks and predicates over UTF-8 JSON | `Json`, `JsonPath`, `JsonSchema`, `JsonSchemaErrors`, `JsonLookup`, `JsonPredicate`, `JsonOperand`, `JsonEvaluator`, `JsonValue`, `JsonNumber`, `JsonEquality`, `JsonContainment`, `JsonEdit`, `JsonChildren`, `TextPattern` |
 | `internal.vector` | A page of rows, by column | `Vector`, `Page`, `Field`, `Cursor`, `VariableColumn`, `TextColumn`, `ArrayColumn`, `BinaryColumn`, `SymbolDictionary`, `Civil` (calendar dates), `TextValues` (text to a number or a boolean) |
-| `internal.store.schema` | A table's definition | `TableDef`, `ColumnDef`, `Generated`, `PartitionBy` |
-| `internal.store.files` | The files' formats, writes and forces | `TableFiles`, `StoreFiles`, `StoreDiagnostics`, `ExternalFiles` (the files folder), `ExternalFile` |
+| `internal.store.schema` | A table's definition, and a view's | `TableDef`, `ColumnDef`, `Generated`, `PartitionBy`; `ViewDef`, `ViewInput`, `ViewMapping`, `RefreshPolicy`, `TimeSpans` (sorted time ranges) |
+| `internal.store.files` | The files' formats, writes and forces | `TableFiles`, `ViewFiles` (the text of `_view`), `StoreFiles`, `StoreDiagnostics`, `ExternalFiles` (the files folder), `ExternalFile` |
 | `internal.store.wal` | The log and the rows it holds until they are applied | `Wal`, `RowBlock`, `BlockArenas` |
 | `internal.store.partition` | One partition: reading it, rewriting it, keeping it as Parquet | `Version`, `PartitionReader`, `PartitionRewrite`, `Dedup`, `Mappings`, `SymbolTable`, `ZoneMap`, `ColumnPacker`, `PackedColumn`, `Retention`, `ParquetFormat`, `ParquetInflate`, `ExternalParquet`, `ExternalRows`, `ExternalSchema` |
 | `internal.parquet` | The Parquet file of a detached partition, and the Parquet files of `read_parquet` (module `parquet`) | `ParquetPartitionCodec`, `ExternalParquetReader`, `FileGroups`, `GroupRows`, `FileColumn`, `ListValues`, `PageCodecs` |
-| `internal.store` | Snapshots, commits and the threads behind them, which share the locks of section 5 | `Store`, `TableState`, `DefaultWriter`, `GeneratedColumns`, `Applier`, `ApplySchedule`, `Checkpointer`, `Checkpoint`, `Compressor`, `LogForcer`, `IlpAppender`, `StorageBudget` |
+| `internal.store` | Snapshots, commits and the threads behind them, which share the locks of section 5 | `Store`, `TableState`, `DefaultWriter`, `GeneratedColumns`, `Applier`, `ApplySchedule`, `Checkpointer`, `Checkpoint`, `Compressor`, `LogForcer`, `IlpAppender`, `StorageBudget`, `Views` and `ViewState` (what each view has yet to compute) |
 | `internal.sql` | Text to a syntax tree | `Lexer`, `Parser`, `Ast`, `SqlJson` (where a JSON value starts in a statement) |
 | `internal.plan` | The plan tree | `Plan`, `Bound`, `ColumnUse`, `PlanText` |
 | `internal.expr` | Expressions and functions, with their type rules | `Functions`, `ScalarFunctions`, `Signatures`, `Arithmetic`, `Comparison`, `Logic`, `Cast`, `InSet`, `Like`, `TimeFns`, `DateFormat`, `TextFns`, `BinaryFns`, `JsonFns`, `GeneratorFns` |
 | `internal.agg` | Aggregate functions | `Accumulator`, `Aggregates`, `VarianceAccumulator` and other implementations |
 | `internal.exec.pool` | The threads of parallel queries, of Parquet files read ahead and of an `INSERT`'s files | `QueryPool`, `QueryContext` |
 | `internal.catalog` | Table, column, partition, write-ahead log and storage listings; the rows of files | `Catalog`, `Listings` (`tables()`, `SHOW COLUMNS`, `show_wal()`, `SHOW STORAGE`), `FileCursor`, `ParquetFrames`, `FileTerms`, `CsvRows`, `CsvRecords` |
-| `internal.planner` | A syntax tree to a plan: names, types and the shape of the work | `Planner`, `SelectPlanner`, `Binder`, `EachQueryBinder`, `Ddl`, `GeneratedColumn`, `Pruning`, `ScanTerms`, `Pushdown`, `FileSources`, `Times` |
-| `internal.exec` | Operators over pages of rows, and the runners of statements that change data | `Executor`, `ScanCursor`, `FilterCursor`, `GroupByCursor`, `SampleByCursor`, `LatestOnCursor`, `SortCursor`, `LateReadCursor`, `JoinCursor`, `AsOfJoinCursor`, `JsonEachCursor`, `EachRows`, `WindowCursor`, `ExchangeCursor`, `Frames`; `InsertRunner`, `ReplaceRunner`, `UpdateRunner`, `DeleteRunner`, `AlterRunner`, `ColumnRunner`, `DropRunner`, `BackupRunner` |
+| `internal.planner` | A syntax tree to a plan: names, types and the shape of the work | `Planner`, `SelectPlanner`, `Binder`, `EachQueryBinder`, `Ddl`, `GeneratedColumn`, `Pruning`, `ScanTerms`, `Pushdown`, `FileSources`, `Times`, `ViewPlanner` |
+| `internal.exec` | Operators over pages of rows, and the runners of statements that change data | `Executor`, `ScanCursor`, `FilterCursor`, `GroupByCursor`, `SampleByCursor`, `LatestOnCursor`, `SortCursor`, `LateReadCursor`, `JoinCursor`, `AsOfJoinCursor`, `JsonEachCursor`, `EachRows`, `WindowCursor`, `ExchangeCursor`, `Frames`; `InsertRunner`, `ReplaceRunner`, `UpdateRunner`, `DeleteRunner`, `AlterRunner`, `ColumnRunner`, `DropRunner`, `BackupRunner`; for views `ViewSpans`, `ViewReads`, `ViewRunner`, `ViewRefresher` |
 | `dev.marregui.cdb` | Public. The API's entry points | `Cdb`, `CdbResult`, `CdbHealth` |
 | `internal.server.wire` | What both listeners share: SQL text with parameters, values as text and binary, limits, access | `PgSql`, `PgTypes`, `PgOutput`, `JsonWriter`, `ArrowWriter`, `QueryBody`, `Limits`, `Access`, `Role`, `Metrics` |
 | `internal.server.ingest` | Rows from a request to a commit | `IlpParser`, `JsonLines`, `CommitQueue` |
@@ -139,10 +141,10 @@ A `BINARY` is stored as a text is, with a unit of 1 byte and no UTF-8 check. It 
 so code that asks only those two passes it by: ask `isVariable()` to move a value, and `Vector.isKeyType` before
 ordering or hashing one. `BinaryColumn` holds the values of a vector and `BinaryFns` the functions. A
 `BINARY` column needs `_meta` format 8. A table is written in the lowest format that has all it declares; one with
-`COMPRESSION ON` needs format 9.
+`COMPRESSION ON` needs format 9, and the table of a materialised view format 10.
 
 `JSON` is stored, read and compared as `VARCHAR` (`CdbType.isVarchar()`). The schema lives once per column in `_meta`
-formats 3 to 9, with a marker for pending history validation. cdb still reads definitions in formats 1 and 2. Schema
+formats 3 to 10, with a marker for pending history validation. cdb still reads definitions in formats 1 and 2. Schema
 rules compile when a definition is created or loaded. The row writer checks JSON grammar and, for new values, the
 compiled rules before copying the bytes into the pending row block. WAL replay restores values admitted under the
 definition in force at the time.
@@ -168,8 +170,8 @@ For the SQL forms and schema lifecycle from a user's perspective, see [JSON in c
 1. **Parse.** `Lexer` and `Parser` turn the text into an `Ast`.
 2. **Plan.** `Planner` and `Binder` resolve names and types and build a `Plan`, a sealed tree: `Scan`, `Filter`,
    `Project`, `Aggregate`, `SampleBy`, `LatestOn`, `Distinct`, `Sort`, `Limit`, `SetOp`, `Join`, `AsOfJoin`, `JsonEach`,
-   `Window`, `Source` (a listing), `FileScan` (the rows of files), `Shared` (a `WITH` query read more than once) and
-   `Explain`. A statement that changes data is a
+   `Window`, `Source` (a listing), `FileScan` (the rows of files), `Shared` (a `WITH` query read more than once),
+   `ViewScan` (a materialised view) and `Explain`. A statement that changes data is a
    `Plan.Change`, such as `Insert`, `Update` or `DropTable`. `Pruning` narrows the time range from `WHERE`. `ScanTerms`
    turns each top-level `column <op> constant` into a scan term, unless another `AND` term could fail on a row (text
    read as a time, `substring` with a negative length): then the whole `WHERE` stays one filter, so a query fails on the
@@ -278,6 +280,17 @@ forces them. Then it takes the writer, checks that the partition is still the on
 version folder and checkpoints. So a commit waits for the change of names and not for the compression
 ([ADR 0034](../adr/0034-cdb-compressed-partitions.md)).
 
+**Materialised views.** Every commit into a table that a view reads also marks a time range, from its first changed row
+to its last, in `Views`, before the commit can be read. That is all a write pays for a view. The marks are in the time
+of the table. `ViewSpans` turns them into the buckets of the view, by the mapping that `ViewPlanner` found when the
+view was made. A read of the view is a `ViewScan`: `ViewReads` cuts its time range into pieces, and reads the unmarked
+ones from the view's table and computes the marked ones with the view's query. A refresh computes marked buckets and
+puts them into the view's table as an `INSERT … REPLACE WHERE` does. Partitions that are dropped, detached or expired
+mark nothing, except in a `FULL REFRESH` view: their buckets are kept, and `Views` remembers their ranges as gone until
+rows are written there again. The marks go to the file `_view` when the store closes, and at
+each checkpoint of the view or of a table it reads, before that table's `_txn` is replaced; the replay of the logs marks
+what came after ([ADR 0035](../adr/0035-cdb-materialised-views.md), [cdb SQL](../cdb-sql.md#114-materialised-views)).
+
 The applier is one thread per store. It takes each table's queued commits in log order, up to 100,000 rows a
 batch. Its pause between rounds adapts between 100 ms and 5 s. Queued rows wait in native memory (`RowBlock`,
 `BlockArenas`); once the queued commits pass an estimated 64 MiB, a new commit waits up to 10 s for the applier.
@@ -365,11 +378,14 @@ A writer takes locks in one fixed order, so two writers cannot deadlock:
 4. the force monitor
 5. the state lock (`TableState.lock`)
 
+`Views` has a lock of its own for the marks. It is taken last and held for a few steps in memory, never over a file.
+
 | Thread | Kind | Work |
 |---|---|---|
 | `cdb-applier-<root>` | platform | Writes logged commits into the column files, hands a table due for a checkpoint to the checkpointer. |
 | `cdb-checkpointer-<root>` | platform | Checkpoints the tables the applier hands it, one after another. |
 | `cdb-compressor-<root>` | platform | Compresses closed partitions of the tables with `COMPRESSION ON`. |
+| `cdb-view-refresher-<root>` | platform | Refreshes the materialised views, one after another, each when its refresh clause says so. |
 | `cdb-query-<n>` | platform | Runs the frames of parallel queries. |
 | `cdb-log-force-<root>` | platform | Forces the log on a timer, when that option is on. |
 | `cdb-storage-<root>` | platform | Measures the data root every 10 s and after a refusal, when a storage limit is set. |
@@ -381,7 +397,7 @@ A writer takes locks in one fixed order, so two writers cannot deadlock:
 | `cdb-serve-shutdown` | platform | The shutdown hook of `CdbServe`: holds the exit until the store has closed. |
 
 In cdb's own code, only `CdbServe`, `Admission`, `PgServer`, `QueryDeadlines`, `Applier`, `Checkpointer`, `Compressor`,
-`QueryPool`, `LogForcer` and `StorageBudget` create threads. A test checks cdb's own bytecode
+`QueryPool`, `LogForcer`, `StorageBudget` and `ViewRefresher` create threads. A test checks cdb's own bytecode
 ([ADR 0004](../adr/0004-cdb-threads.md)). Every 10 s the applier releases the mapped files of each version no read used
 for 60 s, so a version's files are released 60 to 70 s after its last read
 ([ADR 0007](../adr/0007-cdb-heap-reduction.md)).
@@ -477,7 +493,11 @@ test prints: `CDB_ASOF_SEED0=7` is `-Dcdb.asof.seed0=7`. One rule in `build.grad
 | `CorpusParseTest` | A corpus of query shapes parses; skipped unless `CDB_CORPUS` names the corpus. | |
 | `CdbLayersTest` | A class uses only its own package and those below it, and the public packages' signatures name no internal type. | |
 | `CdbArchitectureTest` | Only the eleven classes of section 3 call `Cursor.borrow()`. | |
-| `CdbThreadConfinementTest` | Only the ten classes named in section 5 create threads. | |
+| `CdbThreadConfinementTest` | Only the eleven classes named in section 5 create threads. | |
+| `ViewPowerCutTest`, `ViewsTest` | A view answers its query after a power cut, and more than 1,024 dropped days join no kept one. Every sixth point of the disk's work is tried; with `CDB_POWERCUT_FULL=true`, which CI runs every night, every point. | `CDB_POWERCUT_SEED` |
+| `ViewDirtyCommitTest`, `ViewDirtyPowerCutTest` | Every way to change a table marks the views over it, and no mark is lost by a power cut. | |
+| `ViewMappingTest`, `ViewSpansTest` | Which queries can be a view, and which buckets a changed row reaches. | |
+| `ViewBackupTest` | A copied view keeps its query and what it has yet to compute. | |
 
 Each package has its own suites beside these: one per cursor in `internal.exec`, the parser in `internal.sql`, the
 planner in `internal.planner`. Helpers that two modules' tests share are the engine's test fixtures

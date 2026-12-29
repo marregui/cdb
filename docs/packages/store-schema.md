@@ -37,6 +37,7 @@ table's shape reads it. The package calls almost nothing: `CdbType` and `Timesta
 | `dedupKeys` | the names of the columns that together make a row unique; empty when rows may repeat |
 | `ttlMicrosOrMonths` | how long rows are kept: 0 for ever, above 0 in microseconds, below 0 in months |
 | `compressed` | whether the store compresses closed partitions by itself: `COMPRESSION ON` |
+| `view` | for the table of a materialised view, its `ViewDef`: the query, when to refresh, the tables it reads; `null` for any other table |
 
 `ttlMicrosOrMonths` uses the sign because a month has no fixed length. `TTL 3 MONTHS` is `-3`, and the store counts calendar
 months with it. `TTL 7 DAYS` is a number of microseconds.
@@ -116,7 +117,8 @@ col=doc:JSON
 
 `format` is the lowest number that has all that the columns need. A table without newer column types therefore keeps
 an older number, and a cdb that knows no newer one can read it. A table with `COMPRESSION ON` has one line more,
-`compressed=true` after `dedup`, and format 9.
+`compressed=true` after `dedup`, and format 9. The table of a materialised view has the lines `view=`, `refresh=` and
+`viewInput=`, and format 10.
 
 A column change writes the new `_meta` first and the table's new state, `_txn`, second. When it drops or renames a
 column, or changes a JSON schema, the old text is kept in `_meta.prev` until `_txn` holds. If the process dies in
@@ -129,9 +131,14 @@ drop a detached one, detach as Parquet, compress and decompress. `Compare` is on
 terms and the readers of the column files both need it, and `holds(order)` turns the result of a Java comparison
 (negative, zero, positive) into yes or no.
 
+A `ViewDef` is the definition of a materialised view: the text of its query, a `RefreshPolicy` and one `ViewInput` for
+each table the query reads. A `ViewInput` says how a changed row of that table maps to buckets of the view. Its
+`ViewMapping` is `EXACT` (its own bucket), `BOUNDED` (up to a fixed distance before or after) or `FULL` (all of them).
+`TimeSpans` is a set of time ranges, sorted and apart, with the arithmetic on them: join, cut out, intersect.
+
 ### 2.7 Threads
 
-All six types are records or enums that never change. There is no lock in the package. Which definition is the current
+All eleven types are records or enums that never change. There is no lock in the package. Which definition is the current
 one is the store's question: it publishes a new `TableDef` together with the files that fit it.
 
 ### 2.8 What must stay true
@@ -153,6 +160,11 @@ one is the store's question: it publishes a new `TableDef` together with the fil
 | `PartitionBy` | The length of a partition: `NONE`, `HOUR`, `DAY`, `WEEK`, `MONTH`, `YEAR`. |
 | `PartitionAction` | What a statement may do to a partition: `DROP`, `DETACH`, `ATTACH`, `DROP_DETACHED`, `DETACH_PARQUET`, `COMPRESS`, `DECOMPRESS`. |
 | `Compare` | The six comparisons, for scan terms and column readers. |
+| `ViewDef` | The definition of a materialised view: query, refresh clause, inputs. |
+| `ViewInput` | One table a view reads, and how its changes map to buckets. |
+| `ViewMapping` | The kind of that mapping: `EXACT`, `BOUNDED`, `FULL`. |
+| `RefreshPolicy` | When a view is refreshed: on read, on commit, on close with a delay, or on an interval. |
+| `TimeSpans` | A sorted set of time ranges that do not touch. |
 
 ## 4. Where to change what
 
@@ -163,6 +175,7 @@ one is the store's question: it publishes a new `TableDef` together with the fil
 | allow or refuse a change | `DefaultWriter.dropColumn`, `renameColumn`, `addColumn` | `StoreColumnChangeTest`, `GeneratedColumnDdlTest` |
 | add a partition length | `PartitionBy`; the compiler then shows the switches to complete | `TimestampNsTest`, `RetentionTest` |
 | change the meaning of a TTL | `ttlMicrosOrMonths`, and `Retention` in `internal.store.partition` | `TtlCalendarTest`, `RetentionTest`, `DdlTtlTest` |
+| add a property to a view | `ViewDef` or `ViewInput`, then `TableFiles.encodeMeta` and `decodeMeta`, then `Listings` | `TableFilesViewTest`, `ViewListingsTest` |
 | change a limit | `TableDef.MAX_COLUMNS`, `TableDef.MAX_NAME_LENGTH` | `StoreColumnChangeTest` and `ColumnPlanTest` for a name, `StatementColumnLimitTest` for the columns of a statement, which are 16 times a table's |
 
 ## Where next

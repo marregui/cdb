@@ -90,12 +90,18 @@ public final class Planner {
             case Ast.CreateTable _, Ast.Update _, Ast.Insert _, Ast.AlterTable _, Ast.SetCompression _,
                  Ast.SetJsonSchema _,
                  Ast.DropTable _, Ast.Truncate _, Ast.DropPartition _, Ast.Delete _, Ast.DropColumn _,
-                 Ast.RenameColumn _, Ast.Backup _ -> List.of();
+                 Ast.RenameColumn _, Ast.Backup _, Ast.CreateView _, Ast.DropView _, Ast.AlterView _,
+                 Ast.RefreshView _ -> List.of();
             case Ast.Explain _ when parameters -> EXPLAIN_FIELDS;
             case Ast.Query _, Ast.Show _, Ast.Explain _ -> parameters
                     ? plan(statement, tables, nowMicros, Catalog::describeFields, Mode.DESCRIBE).fields()
                     : plan(statement, tables, nowMicros).fields();
         };
+    }
+
+    /** A planner of one query, table functions' fields from the catalog; {@code scanShortcuts} as in {@link #plan}. */
+    static Planner of(final Function<String, TableDef> tables, final long nowMicros, final boolean scanShortcuts) {
+        return new Planner(tables, nowMicros, Catalog::fields, scanShortcuts ? Mode.EXECUTE : Mode.PLAIN);
     }
 
     /** {@link #plan(Ast.Statement, Function, long)} with the table functions' fields from {@code sourceFields}. */
@@ -147,6 +153,10 @@ public final class Planner {
             case Ast.DropColumn drop -> Ddl.dropColumn(drop, tables);
             case Ast.RenameColumn rename -> Ddl.renameColumn(rename, tables);
             case Ast.Backup backup -> Ddl.backup(backup);
+            case Ast.CreateView create -> ViewPlanner.create(create, tables, nowMicros);
+            case Ast.DropView drop -> ViewPlanner.dropView(drop, tables);
+            case Ast.AlterView alter -> ViewPlanner.setRefresh(alter, tables);
+            case Ast.RefreshView refresh -> ViewPlanner.refreshView(refresh, tables, nowMicros);
             case Ast.Explain(final Ast.DropTable drop, final int _) -> new Plan.Explain(
                     Ddl.dropTable(drop, tables, true), EXPLAIN_FIELDS);
             case Ast.Explain(final Ast.Statement inner, final int _) -> new Plan.Explain(
@@ -242,7 +252,9 @@ public final class Planner {
                 if (def == null) {
                     throw new CdbException("cannot find table [table=" + name + ']', pos);
                 }
-                yield Rel.of(scan(def), alias == null ? def.name() : alias, def.timestampIndex());
+                final String qualifier = alias == null ? def.name() : alias;
+                yield def.view() == null ? Rel.of(scan(def), qualifier, def.timestampIndex())
+                        : ViewPlanner.read(this, def).qualified(qualifier);
             }
             case Ast.TableFunction(final String name, final List<Ast.Expr> _, final List<Ast.EachColumn> _,
                                    final String alias, final int pos) when name.indexOf('.') >= 0 -> {
@@ -257,8 +269,14 @@ public final class Planner {
             case Ast.TableFunction each when JSON_EACH.equals(each.name()) ->
                     jsonEach(new Rel(new Plan.Source("one_row", List.of(), List.of()), List.of(), -1), each, "cross",
                             null, each.pos());
-            case Ast.TableFunction file when FileSources.isReader(file.name()) -> FileSources.from(file,
-                    tables instanceof Store.PlannedDefs defs ? defs.store().externalFiles() : null);
+            case Ast.TableFunction file when FileSources.isReader(file.name()) -> {
+                if (tables instanceof final ViewPlanner.Bases view) {
+                    // before the file is looked for: no view reads one, whatever the folder of files holds
+                    throw view.refusedFunction(file.name());
+                }
+                yield FileSources.from(file, tables instanceof final Store.PlannedDefs defs
+                        ? defs.store().externalFiles() : null);
+            }
             case Ast.TableFunction(final String name, final List<Ast.Expr> args, final List<Ast.EachColumn> _,
                                    final String alias, final int pos) -> {
                 final List<String> texts = new ArrayList<>(args.size());
@@ -329,6 +347,11 @@ public final class Planner {
                 List.copyOf(fields), def.hasNanosecondTimestamp());
     }
 
+    /** The columns counted so far ({@link #count}). */
+    int columns() {
+        return columns;
+    }
+
     long nowMicros() {
         return nowMicros;
     }
@@ -339,6 +362,10 @@ public final class Planner {
 
     boolean describing() {
         return mode == Mode.DESCRIBE;
+    }
+
+    Function<String, TableDef> tables() {
+        return tables;
     }
 
     /** The index among {@code scan}'s fields of its table's designated timestamp; -1 when it reads none. */
@@ -635,6 +662,7 @@ public final class Planner {
             case Plan.Join join -> column < join.left().fields().size() && ascending(join.left(), column);
             case Plan.JsonEach each -> column < each.child().fields().size() && ascending(each.child(), column);
             case Plan.FileScan scan -> scan.timestamp() == column;
+            case Plan.ViewScan view -> view.timestamp() == column;
             case Plan.Source _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _, Plan.Distinct _, Plan.SetOp _,
                  Plan.Window _, Plan.Shared _, Plan.Explain _, Plan.Change _ -> false;
         };
@@ -778,6 +806,7 @@ public final class Planner {
         if (def == null) {
             throw new CdbException("cannot find table [table=" + update.table() + ']', update.pos());
         }
+        Ddl.refuseView(def, "update", update.pos());
         final Rel rel = Rel.of(scan(def), def.name(), def.timestampIndex());
         final Binder binder = new Binder(rel, null, this, Map.of());
         final int[] columns = new int[update.assignments().size()];
@@ -840,6 +869,7 @@ public final class Planner {
         if (def == null) {
             throw new CdbException("cannot find table [table=" + delete.table() + ']', delete.pos());
         }
+        Ddl.refuseView(def, "delete from", delete.pos());
         if (delete.where() == null) {
             return new Plan.Delete(def.name(), null);
         }
@@ -862,6 +892,7 @@ public final class Planner {
         if (def == null) {
             throw new CdbException("cannot find table [table=" + insert.table() + ']', pos);
         }
+        Ddl.refuseView(def, "insert into", pos);
         final int[] columns = insertColumns(def, insert.columns(), pos);
         final int timestamp = def.timestampIndex();
         if (timestamp >= 0 && !Arrays.stream(columns).anyMatch(c -> c == timestamp)) {

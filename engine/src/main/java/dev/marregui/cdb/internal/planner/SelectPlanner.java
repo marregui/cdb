@@ -149,11 +149,12 @@ final class SelectPlanner {
             }
             case Plan.Source _, Plan.FileScan _, Plan.Project _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _,
                  Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _, Plan.Join _, Plan.AsOfJoin _,
-                 Plan.JsonEach _, Plan.Window _, Plan.Shared _,
+                 Plan.JsonEach _, Plan.Window _, Plan.Shared _, Plan.ViewScan _,
                  Plan.CreateTable _, Plan.Update _,
                  Plan.Insert _, Plan.AddColumns _, Plan.SetTtl _, Plan.SetCompression _, Plan.SetJsonSchema _,
                  Plan.DropTable _, Plan.Truncate _, Plan.DropPartitions _, Plan.Delete _,
-                 Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _, Plan.Explain _ -> null;
+                 Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _, Plan.CreateView _, Plan.DropView _,
+                 Plan.SetRefresh _, Plan.RefreshView _, Plan.Explain _ -> null;
         };
     }
 
@@ -558,11 +559,12 @@ final class SelectPlanner {
             case Plan.Source _, Plan.FileScan _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _,
                  Plan.Distinct _, Plan.Sort _,
                  Plan.Limit _, Plan.SetOp _, Plan.Join _, Plan.AsOfJoin _, Plan.JsonEach _, Plan.Window _,
-                 Plan.Shared _, Plan.CreateTable _,
+                 Plan.Shared _, Plan.ViewScan _, Plan.CreateTable _,
                  Plan.Update _, Plan.Insert _, Plan.AddColumns _, Plan.SetTtl _, Plan.SetCompression _,
                  Plan.SetJsonSchema _,
                  Plan.DropTable _, Plan.Truncate _, Plan.DropPartitions _, Plan.Delete _,
-                 Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _, Plan.Explain _ -> null;
+                 Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _, Plan.CreateView _, Plan.DropView _,
+                 Plan.SetRefresh _, Plan.RefreshView _, Plan.Explain _ -> null;
         };
     }
 

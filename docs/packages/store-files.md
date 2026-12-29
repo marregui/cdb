@@ -50,8 +50,10 @@ at the answer. `Checkpoint` calls the two halves apart, because it must note bet
 
 **`_meta`** says what the table *is*: its columns, time column, partitioning, TTL, dedup keys and compression. Its first line is a
 format number. `encodeMeta` picks the lowest number, from 2 up, that has every type the columns use: JSON with a schema
-needs 3, `TIMESTAMP_NS` 4, `UUID` 5, arrays 6, generated columns 7, `BINARY` 8 and a table with compression 9. So an older cdb can still open a
-table that uses nothing new, and refuses one it would misread.
+needs 3, `TIMESTAMP_NS` 4, `UUID` 5, arrays 6, generated columns 7, `BINARY` 8, a table with compression 9 and the table
+of a materialised view 10. So an older cdb can still open a table that uses nothing new, and refuses one it would
+misread. Only a view's `_meta` has the lines `view=` (the query), `refresh=` and one `viewInput=` for each table it
+reads.
 
 **`_txn`** says what the last checkpoint *reached*: the number of the last commit in the column files, and one line per
 partition with its folder, its rows and how many of its columns have files. The lines that begin with `@` came later:
@@ -61,6 +63,15 @@ no tab. An engine that does not know a line refuses the file.
 
 `decodeMeta` and `decodeTxn` refuse what they do not know: another format, an unknown key, a partition of zero rows. A
 wrong guess here would misread every row after it.
+
+A materialised view has a third text, **`_view`**, which `ViewFiles` turns into a record and back. It says what the
+view has yet to compute: for each table it reads, the time ranges written since, and those whose rows are gone. It
+begins with a format number of its own, and `ViewFiles` too refuses a line it does not know. Each `input=` line has five
+fields: the table, the last of its transactions that the view's rows reflect, the last one a refresh read, the ranges
+written and the ranges gone. An `invalid=` line holds why the view cannot be refreshed, or, with an empty kind, why its
+result is not stored. A `change=` line holds what one later transaction took away or brought back. The last line
+is `end=`; a file without it was cut and is refused. A second file, **`_view.missed`**, is empty. It says that `_view`
+was kept because it could not be read, and that changes came since which it does not name.
 
 When a commit drops or renames a column, or changes a JSON schema, the old `_meta` is kept as `_meta.prev` with a line
 `txn=<n>`. A `_txn` older than
@@ -169,6 +180,7 @@ interrupt before and put it back after.
 | `StoreFiles.Recorder` | What a test implements to see each change, or to fail one. |
 | `StoreFiles.ForceFailed` | Says that `writeTellingForce` failed from the force on, not before it: the bytes may be on the device. |
 | `TableFiles` | The text of `_meta`, `_meta.prev` and `_txn`, the names of folders, the width of each type. Does no I/O. |
+| `ViewFiles` | The text of `_view`: what a materialised view has yet to compute. Reads and replaces that file, and sets and removes `_view.missed`, through `StoreFiles`. |
 | `ExternalFiles` | The files folder of `--files-dir`: finds the files a path names and refuses paths that leave it. |
 | `ExternalFile` | One file found there, with the size, time and key it had. Opens it only when they still match. |
 | `StoreDiagnostics` | Log lines for failure paths: a logger that throws cannot hide the first failure, and odd characters in a name are escaped. |
@@ -181,6 +193,7 @@ interrupt before and put it back after.
 | add an operation on files | `StoreFiles`, and a method of its `Recorder` | `StorePowerCutTest`; its `DiskModel` must learn the operation |
 | add a line to `_meta` | `TableFiles.encodeMeta`, `decodeMeta`, `leastFormat` | `TableFilesTest`, `CompatTest` |
 | add a line to `_txn` | `TableFiles.encodeTxn`, `decodeTxn` | `TableFilesTest`, `CompatTest`, `StoreTxnFolderForceTest` |
+| add a line to `_view`, or to a view's `_meta` | `ViewFiles`; `TableFiles.encodeMeta`, `decodeMeta` | `ViewFilesTest`, `TableFilesViewTest` |
 | add a column type | `TableFiles.leastFormat`, `width`, `unit`; then `store.wal` and `store.partition` | `TableFilesTest` |
 | change how a file is replaced | `StoreFiles.moveText`, `forceReplacement` | `StoreFilesReplaceTest`, `StorePowerCutTest` |
 | change how the open cuts files | `StoreFiles.trimTail` | `StorePowerCutTest`, `StoreWalTest` |

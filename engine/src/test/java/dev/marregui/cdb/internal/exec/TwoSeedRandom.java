@@ -3,7 +3,7 @@ package dev.marregui.cdb.internal.exec;
 /// Test helper: a xorshift128+ generator of two seeds, read from the system properties `<prefix>.seed0` and
 /// `<prefix>.seed1` when set, else drawn from the clock, and printed so a failing run can be replayed. One instance per
 /// thread.
-final class TwoSeedRandom {
+public final class TwoSeedRandom {
 
     private long s0;
     private long s1;
@@ -15,14 +15,14 @@ final class TwoSeedRandom {
     }
 
     /// The generator of `test`, its seeds named `<prefix>.seed0` and `<prefix>.seed1`, printed with the test's name.
-    static TwoSeedRandom of(final String prefix, final String test) {
+    public static TwoSeedRandom of(final String prefix, final String test) {
         final long seed0 = Long.getLong(prefix + ".seed0", System.nanoTime());
         final long seed1 = Long.getLong(prefix + ".seed1", System.currentTimeMillis() * 31L + System.nanoTime());
         System.out.println(test + " seeds [" + prefix + ".seed0=" + seed0 + ", " + prefix + ".seed1=" + seed1 + ']');
         return new TwoSeedRandom(seed0, seed1);
     }
 
-    long nextLong() {
+    public long nextLong() {
         long a = s0;
         final long b = s1;
         s0 = b;

@@ -58,6 +58,10 @@ public final class ColumnUse {
         switch (plan) {
             case Plan.Scan s -> merge(scans, s, used);
             case Plan.FileScan s -> merge(fileScans, s, used);
+            case Plan.ViewScan v -> {
+                visit(v.stored(), used);
+                visit(v.query(), all(v.query().fields().size()));
+            }
             case Plan.Filter(final Plan child, final Bound predicate) -> {
                 final boolean[] need = used.clone();
                 mark(predicate, need);
@@ -142,7 +146,8 @@ public final class ColumnUse {
             case Plan.Source _, Plan.CreateTable _, Plan.Update _, Plan.Insert _, Plan.AddColumns _,
                  Plan.SetTtl _, Plan.SetCompression _, Plan.SetJsonSchema _, Plan.DropTable _, Plan.Truncate _,
                  Plan.DropPartitions _, Plan.Delete _,
-                 Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _, Plan.Explain _ -> {
+                 Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _, Plan.CreateView _, Plan.DropView _,
+                 Plan.SetRefresh _, Plan.RefreshView _, Plan.Explain _ -> {
                 // no scan below, or a change whose runner reads what it needs itself
             }
         }

@@ -14,7 +14,7 @@ public sealed interface Ast {
     /** A statement {@link Parser#parse} returns. */
     sealed interface Statement extends Ast permits Query, CreateTable, Update, Show, Insert,
             AlterTable, SetCompression, DropTable, Truncate, DropPartition, Delete, Explain, DropColumn, RenameColumn,
-            SetJsonSchema, Backup {
+            SetJsonSchema, Backup, CreateView, DropView, AlterView, RefreshView {
     }
 
     /** A query: a select, a set operation, or a {@code WITH}. */
@@ -263,6 +263,47 @@ public sealed interface Ast {
 
     /** {@code BACKUP TO 'folder'}: every table, into a folder that does not exist yet. */
     record Backup(String folder, int pos) implements Statement {
+    }
+
+    /**
+     * The {@code REFRESH} clause of a materialised view: {@code kind} is {@code on read}, {@code on commit},
+     * {@code on close} or {@code every}. {@code micros} is the period of {@code every} and the {@code DELAY} of
+     * {@code on close}, 0 without one and for the others.
+     */
+    record Refresh(String kind, long micros, int pos) {
+    }
+
+    /**
+     * {@code CREATE MATERIALIZED VIEW [IF NOT EXISTS] v [REFRESH …] [FULL REFRESH] [PARTITION BY DAY] AS <query>}:
+     * {@code refresh} null when absent, which means {@code on read}; {@code partitionBy} upper case, null when absent;
+     * {@code fullRefresh} when every change recomputes all of it; {@code queryText} the query as written, from its
+     * first token to its last, the comments between them included.
+     */
+    record CreateView(
+            String name,
+            boolean ifNotExists,
+            Refresh refresh,
+            boolean fullRefresh,
+            String partitionBy,
+            QueryBody query,
+            String queryText,
+            int pos
+    ) implements Statement {
+    }
+
+    /** {@code DROP MATERIALIZED VIEW [IF EXISTS] v}, {@code pos} that of {@code DROP}. */
+    record DropView(String name, boolean ifExists, int pos) implements Statement {
+    }
+
+    /** {@code ALTER MATERIALIZED VIEW v SET REFRESH …}. */
+    record AlterView(String name, Refresh refresh, int pos) implements Statement {
+    }
+
+    /**
+     * {@code REFRESH MATERIALIZED VIEW v [RANGE <from> TO <to> | FULL]}: the output between {@code from} and
+     * {@code to}, both null without a range; {@code full} for all of it; neither for what the inputs' changes touched.
+     */
+    record RefreshView(String name, Expr from, Expr to, boolean full, int pos) implements Statement {
     }
 
     /**

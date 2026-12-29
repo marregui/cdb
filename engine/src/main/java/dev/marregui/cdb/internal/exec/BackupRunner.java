@@ -11,7 +11,10 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -20,10 +23,13 @@ import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.store.Store;
 import dev.marregui.cdb.internal.store.TableReader;
 import dev.marregui.cdb.internal.store.TableWriter;
+import dev.marregui.cdb.internal.store.Views;
 import dev.marregui.cdb.internal.store.partition.ParquetPartition;
 import dev.marregui.cdb.internal.store.partition.PartitionReader;
 import dev.marregui.cdb.internal.store.schema.PartitionAction;
 import dev.marregui.cdb.internal.store.schema.TableDef;
+import dev.marregui.cdb.internal.store.schema.TimeSpans;
+import dev.marregui.cdb.internal.store.schema.ViewInput;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
 
@@ -36,9 +42,14 @@ import dev.marregui.cdb.internal.vector.Page;
  * backup made, as another backup may be about to use it. Each table is copied at one committed transaction, one
  * reader's snapshot, the tables one after another (cdb has no transaction across tables); writes go on meanwhile. A
  * table a drop removes before its snapshot is taken is skipped, one created after the backup listed the tables is not
- * copied. The copy sets its TTL while the partitions are detached, then restores exactly the source's attached
- * membership, so no batch of the copy expires a row the source still holds. It rewrites native partitions and copies
- * and verifies detached Parquet files. The copy's commits and close make its files durable, and the rename is forced
+ * copied. A materialised view's rows, and what it has yet to store, are taken before any table is copied: they never
+ * reflect a row its table's copy lacks. When a table it reads took a commit between the two, or a partition of the view
+ * was dropped as it was read, the copy computes all of the view again; it keeps what the view stored of the time whose
+ * rows are gone from the table's copy. A view made after the backup began is not copied. The copy sets its TTL while
+ * the partitions are detached, then restores exactly the
+ * source's attached membership, so no batch of the copy expires a row the source still holds. It rewrites native
+ * partitions and copies and verifies detached Parquet files. The copy's commits and close make its files durable, and
+ * the rename is forced
  * into its parent folder before the answer, as is each parent the backup made. A cancel stops the copy at the next
  * page, Parquet partition or table, and last before the rename; it removes the copy as a failure does. The folder is
  * absolute and outside the store's root: a relative one would depend on the server's working folder, and one inside the
@@ -106,13 +117,32 @@ public final class BackupRunner {
         long tables = 0;
         long rows = 0;
         try {
-            try (final Store copy = Store.open(temp)) {
+            try (final Store copy = Store.open(temp); final Sources views = new Sources(new LinkedHashMap<>())) {
                 // the source holds these values already, so its backup is not refused them
                 copy.symbolBudget.lift();
-                final List<String> names = store.tables();
-                for (final String table : names) {
+                views.open(store);
+                // by view, then table: what is gone of the rows copied, not of those the table has by the view's copy
+                final Map<String, Map<String, TimeSpans>> removed = new HashMap<>();
+                for (final String table : store.tables()) {
                     cancelCheck.run();
-                    final long copied = copy(store, copy, table, origin, cancelCheck);
+                    final TableDef def = store.def(table);
+                    if (def != null && def.view() != null) {
+                        continue;
+                    }
+                    final Map<String, TimeSpans> gone = new HashMap<>();
+                    final TableReader reader = open(store, table, gone);
+                    if (reader == null) {
+                        continue;
+                    }
+                    gone.forEach((view, spans) -> removed.computeIfAbsent(view, _ -> new HashMap<>())
+                            .put(table, spans));
+                    tables++;
+                    rows += copy(reader, copy, origin, cancelCheck);
+                }
+                for (final Map.Entry<String, Source> view : views.byView().entrySet()) {
+                    cancelCheck.run();
+                    final long copied = copyView(store, copy, view.getValue(),
+                            removed.getOrDefault(view.getKey(), Map.of()), origin, cancelCheck);
                     if (copied >= 0) {
                         tables++;
                         rows += copied;
@@ -151,26 +181,28 @@ public final class BackupRunner {
     }
 
     /**
-     * Copies {@code table} of {@code store} into {@code copy} at one snapshot; answers its rows, -1 when a drop removed
-     * the table before the snapshot was taken.
+     * A snapshot of {@code table}, and in {@code removed}, by view that reads it, the time whose rows are gone from it;
+     * null when a drop removed the table before the snapshot was taken.
      */
-    private static long copy(
-            final Store store,
-            final Store copy,
-            final String table,
-            final ParquetPartition.Origin origin,
-            final Runnable cancelCheck
-    ) {
-        final TableReader reader;
+    private static TableReader open(final Store store, final String table, final Map<String, TimeSpans> removed) {
         try {
-            reader = store.backupReader(table);
+            return store.backupReader(table, removed);
         } catch (final CdbException e) {
             if (store.def(table) == null) {
                 LOG.log(System.Logger.Level.INFO, "skipped table dropped during backup [table=" + table + ']');
-                return -1;
+                return null;
             }
             throw e;
         }
+    }
+
+    /** Copies the table {@code reader} is a snapshot of into {@code copy}, and closes it; answers its rows. */
+    private static long copy(
+            final TableReader reader,
+            final Store copy,
+            final ParquetPartition.Origin origin,
+            final Runnable cancelCheck
+    ) {
         final TableDef def;
         final TableWriter writer;
         try {
@@ -218,6 +250,63 @@ public final class BackupRunner {
             }
             return rows;
         }
+    }
+
+    /**
+     * Copies {@code source} as {@link #copy} does a table, with what it had yet to store; {@code removed} is what is
+     * gone of each table it reads, as copied. Answers its rows, -1 when the view or a table it reads was dropped during
+     * the backup.
+     */
+    private static long copyView(
+            final Store store,
+            final Store copy,
+            final Source source,
+            final Map<String, TimeSpans> removed,
+            final ParquetPartition.Origin origin,
+            final Runnable cancelCheck
+    ) {
+        final Views.Status before = source.status();
+        final String view = before.def().name();
+        // the tables are copied: a commit they hold has a transaction at or below these
+        final Views.Status after = status(store, view);
+        if (after == null || store.views().created(view) != source.created() || !copied(copy, before.def())) {
+            LOG.log(System.Logger.Level.INFO, "skipped view dropped during backup [view=" + view + ']');
+            return -1;
+        }
+        final long rows = ScopedValue.where(Store.VIEW_WRITE, view)
+                .call(() -> copy(source.reader(), copy, origin, cancelCheck));
+        final Map<String, TimeSpans> input = new HashMap<>(before.dirty().input());
+        before.inputTxn().forEach((table, txn) -> {
+            if (source.moved() || !txn.equals(after.inputTxn().get(table))) {
+                input.put(table, TimeSpans.ALL);
+            }
+        });
+        // the reason first, as the restore is what makes both durable
+        if (before.reason() != null) {
+            copy.views().invalid(view, before.invalidityOrNull(), before.reason());
+        }
+        copy.views().restore(view, new Views.Dirty(before.dirty().version(), before.dirty().own(), input, removed));
+        return rows;
+    }
+
+    // true when the copy has every table the view reads
+    private static boolean copied(final Store copy, final TableDef view) {
+        for (final ViewInput input : view.view().inputs()) {
+            if (copy.def(input.table()) == null) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // null for a view that is gone
+    private static Views.Status status(final Store store, final String view) {
+        for (final Views.Status status : store.views().statuses()) {
+            if (status.def().name().equals(view)) {
+                return status;
+            }
+        }
+        return null;
     }
 
     private static Path folderOf(final String folder) {
@@ -321,6 +410,53 @@ public final class BackupRunner {
         @Override
         public void close() {
             // its lender closes the reader
+        }
+    }
+
+    /**
+     * A view as the backup began: {@code status} read before {@code reader}'s snapshot was taken, so that a refresh in
+     * between leaves time to compute again for nothing; {@code moved} when what the view had yet to store changed in
+     * between, as a drop of its partitions does, whose rows the snapshot then lacks; {@code created} tells it from a
+     * later view of the same name.
+     */
+    private record Source(long created, Views.Status status, TableReader reader, boolean moved) {
+    }
+
+    /** The store's views as the backup began, by name; closes the snapshots of those not copied. */
+    private record Sources(Map<String, Source> byView) implements AutoCloseable {
+
+        void open(final Store store) {
+            for (final TableDef def : store.views().all()) {
+                final String view = def.name();
+                final long created = store.views().created(view);
+                final Views.Status status = status(store, view);
+                final TableReader reader = status == null ? null
+                        : BackupRunner.open(store, view, new HashMap<>());
+                if (reader != null) {
+                    final Views.Status now = status(store, view);
+                    byView.put(view, new Source(created, status, reader,
+                            now == null || now.dirty().version() != status.dirty().version()));
+                }
+            }
+        }
+
+        @Override
+        public void close() {
+            RuntimeException failure = null;
+            for (final Source source : byView.values()) {
+                try {
+                    source.reader().close();
+                } catch (final RuntimeException e) {
+                    if (failure == null) {
+                        failure = e;
+                    } else {
+                        failure.addSuppressed(e);
+                    }
+                }
+            }
+            if (failure != null) {
+                throw failure;
+            }
         }
     }
 

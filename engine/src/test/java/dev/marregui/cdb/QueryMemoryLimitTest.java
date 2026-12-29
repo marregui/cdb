@@ -98,6 +98,18 @@ class QueryMemoryLimitTest {
         cdb.run("TRUNCATE TABLE copy");
     }
 
+    /// A REFRESH keeps a bucket's rows until it commits: refused, it stores none of them, and the next stores all.
+    @Test
+    void aRefreshIsHeldToTheBudget() {
+        cdb.run("CREATE MATERIALIZED VIEW v PARTITION BY DAY AS SELECT ts, s, count() c FROM w SAMPLE BY 1d");
+        refusedWithASmallBudget("REFRESH MATERIALIZED VIEW v");
+        final QueryMemory.Budget large = new QueryMemory.Budget(LARGE_BYTES);
+        assertThat(QueryMemory.scoped(large, () -> cdb.run("REFRESH MATERIALIZED VIEW v")).updateCount())
+                .isEqualTo(ROWS);
+        assertThat(large.usedBytes()).isZero();
+        cdb.run("DROP MATERIALIZED VIEW v");
+    }
+
     /// Statements that read every row and keep few run however small the budget.
     @ParameterizedTest
     @ValueSource(strings = {
