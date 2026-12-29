@@ -1283,6 +1283,101 @@
         "mode": "markdown",
         "content": "Every number and every chart is **one SQL statement** over the PostgreSQL wire. Open a panel's menu and choose *Edit* to read it.\n\nThe firmware question, at one wind speed:\n\n```sql\nSELECT f.version, avg(r.power_kw)\nFROM readings r\nASOF JOIN firmware f ON turbine\nWHERE r.wind BETWEEN 8 AND 8.2\nGROUP BY f.version;\n```\n\n`SAMPLE BY` cuts time into buckets. `LATEST ON` finds the newest reading of each turbine. JSON is checked when it is written.\n\n[cdb on GitHub](https://github.com/marregui/cdb)"
       }
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "Output and wind, from the view farm_minute",
+      "description": "The same lines from a materialised view that holds one row a minute: about 1,440 rows for a day instead of a million.",
+      "gridPos": {
+        "x": 0,
+        "y": 44,
+        "w": 24,
+        "h": 9
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "cdb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cdb"
+          },
+          "format": "time_series",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "SELECT ts AS time, sum(power_sum) / sum(readings) * 24 / 1000 AS \"output\", sum(wind_sum) / sum(readings) AS \"wind\" FROM farm_minute WHERE $__timeFilter(ts) SAMPLE BY $__interval"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "showPoints": "never",
+            "lineWidth": 2,
+            "fillOpacity": 30,
+            "gradientMode": "opacity"
+          },
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#E7C55A"
+          },
+          "unit": "megwatt",
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "wind"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "velocityms"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#6FAEE8"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 1
+              },
+              {
+                "id": "min",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "interval": "1m",
+      "maxDataPoints": 600
     }
   ]
 }

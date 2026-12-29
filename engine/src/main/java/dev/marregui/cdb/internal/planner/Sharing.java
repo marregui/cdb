@@ -61,6 +61,10 @@ final class Sharing {
     private static Plan children(final Plan plan, final UnaryOperator<Plan> to) {
         return switch (plan) {
             case Plan.Scan _, Plan.Source _, Plan.FileScan _, Plan.Explain _, Plan.Change _ -> plan;
+            case final Plan.ViewScan v -> {
+                final Plan q = to.apply(v.query());
+                yield q == v.query() ? v : new Plan.ViewScan(v.view(), v.stored(), q, v.timestamp(), v.inputs());
+            }
             case final Plan.Filter f -> {
                 final Plan c = to.apply(f.child());
                 yield c == f.child() ? f : new Plan.Filter(c, f.predicate());
@@ -132,6 +136,7 @@ final class Sharing {
             case Plan.Scan _, Plan.Source _, Plan.Explain _, Plan.Change _ -> false;
             case Plan.Filter f -> isWorth(f.child());
             case Plan.Project p -> isWorth(p.child());
+            case Plan.ViewScan v -> isWorth(v.query());
             // a UNION ALL passes its sides' rows on
             case Plan.SetOp s when "union all".equals(s.op()) -> isWorth(s.left()) || isWorth(s.right());
             case Plan.FileScan _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _, Plan.Distinct _, Plan.Sort _,
@@ -144,6 +149,7 @@ final class Sharing {
     private static boolean repeats(final Plan plan) {
         return switch (plan) {
             case Plan.Scan _, Plan.Source _, Plan.FileScan _ -> true;
+            case Plan.ViewScan v -> repeats(v.query());
             case Plan.Filter f -> repeats(f.predicate()) && repeats(f.child());
             case Plan.Project p -> repeats(p.exprs()) && repeats(p.child());
             case Plan.Aggregate a -> repeats(a.keys()) && repeats(a.aggs()) && repeats(a.child());

@@ -5,6 +5,7 @@ import dev.marregui.cdb.internal.store.partition.ParquetPartition;
 import dev.marregui.cdb.internal.store.partition.WriteFrames;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionAction;
+import dev.marregui.cdb.internal.store.schema.RefreshPolicy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 import dev.marregui.cdb.internal.vector.Page;
 
@@ -38,6 +39,11 @@ public interface TableWriter extends AutoCloseable {
      */
     default void setCompressed(final boolean compressed) {
         throw new UnsupportedOperationException("compression is unsupported");
+    }
+
+    /** Sets when a materialized view is refreshed, as its {@code REFRESH} says; the commit changes no partition. */
+    default void setRefresh(final RefreshPolicy refresh) {
+        throw new UnsupportedOperationException("a refresh policy is unsupported");
     }
 
     /**

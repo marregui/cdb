@@ -5,7 +5,7 @@ description: >
   a table, load rows, read results over HTTP, the PostgreSQL wire or Python, or start a server. cdb's SQL looks like
   PostgreSQL's and QuestDB's and is neither: statements that both would run are refused, so read this before the first query.
 metadata:
-  version: "1.15"
+  version: "1.16"
 ---
 
 # cdb
@@ -13,7 +13,7 @@ metadata:
 cdb is a time-series database in one Java 25 jar. It keeps each table in time order, one folder a partition. Its SQL has
 `SAMPLE BY`, `LATEST ON` and `ASOF JOIN`, and a `JSON` type with its own functions.
 
-**This page describes cdb 1.15.** `SELECT version()` over the PostgreSQL wire names the server's release. When it is
+**This page describes cdb 1.16.** `SELECT version()` over the PostgreSQL wire names the server's release. When it is
 newer, tell the user once that this skill is older than their server, and read the
 [release notes](https://github.com/marregui/cdb/releases) for what is new. When it is older, a statement here can be
 refused: [which feature needs which release](https://github.com/marregui/cdb/blob/main/docs/upgrading.md).
@@ -258,6 +258,22 @@ More, such as schemas, generated columns and changing documents: [JSON in cdb](h
 Both `/ingest` and `/write` make a missing table, with a time column named `timestamp`, by day and with no TTL. Create the table
 yourself first, and add `?create=false` to be told when it is missing. Send hundreds of rows or more in a body. `UPDATE` and
 `DELETE` exist; to drop old days use a TTL or `ALTER TABLE rooms DROP PARTITION WHERE ts < '2026-05-01'`.
+
+**A stored answer** is a materialised view, for a query with a time bucket that is asked again and again:
+`CREATE MATERIALIZED VIEW rooms_hourly REFRESH ON COMMIT AS SELECT ts, room, max(temp) AS top FROM rooms SAMPLE BY 1h`.
+
+- Read it like a table. A read is always up to date: cdb computes the buckets whose rows changed. The clause only says when
+  they are stored: `REFRESH ON READ` (the default), `ON COMMIT`, `ON CLOSE DELAY 5m`, `EVERY 10m`.
+- Put `EXPLAIN` before `CREATE MATERIALIZED VIEW` to check a query first. One that cdb cannot follow, such as a window function,
+  is refused with the reason; `FULL REFRESH` before `AS` takes most of them and computes the whole view after any change.
+  `FILL` and `now()` are always refused: put them in the read.
+- The view keeps its rows when a TTL or `DROP PARTITION` removes the ones they came from, unless it is `FULL REFRESH`. A
+  row written later into a dropped range makes its buckets live again: what was kept there is lost.
+- Write each value in the view's query: a parameter in it is refused. In a join, name every column with its table, or a
+  column added later can make the view `invalid`.
+- `SELECT * FROM materialized_views()` lists the views with their state. `DROP MATERIALIZED VIEW rooms_hourly` removes one,
+  and a table that a view reads cannot be dropped before it.
+- An older cdb cannot open a data folder that holds a view.
 
 ## 8. Rows out
 

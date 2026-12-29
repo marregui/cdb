@@ -10,7 +10,8 @@ import dev.marregui.cdb.internal.store.schema.TableDef;
  * Runs {@code ALTER TABLE DROP COLUMN} and {@code RENAME COLUMN} through the table's writer as one direct transaction:
  * each partition gets a new version whose files are the kept columns' files, shared with the version before under
  * their new names, so no row is written and the cost grows with the partitions, not the rows. A power cut leaves the
- * change done or undone; a reader holding an older snapshot reads on under the old definition.
+ * change done or undone; a reader holding an older snapshot reads on under the old definition. The materialised
+ * views that read the table are planned again after it.
  */
 final class ColumnRunner {
 
@@ -28,6 +29,7 @@ final class ColumnRunner {
                 UpdateRunner.commitCheckpoint(writer);
             }
         }
+        ViewRunner.revalidate(store, drop.table());
         return 0L;
     }
 
@@ -43,6 +45,7 @@ final class ColumnRunner {
             writer.renameColumn(rename.from(), rename.to());
             UpdateRunner.commitCheckpoint(writer);
         }
+        ViewRunner.revalidate(store, rename.table());
         return 0L;
     }
 }

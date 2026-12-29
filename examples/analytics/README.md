@@ -66,6 +66,7 @@ gets it, so that the other half shows what the same wind gives without it.
 | Panel | The question | How cdb answers it |
 |---|---|---|
 | Output and wind | What did the farm do all day? | [`SAMPLE BY`](../../docs/cdb-sql.md#101-sample-by-one-row-per-stretch-of-time) folds a million readings into one point per pixel. Drag over an hour to zoom in, and the buckets shrink. |
+| Output and wind, from the view farm_minute | The same, from stored minutes | The last panel of the page. The [materialised view](../../docs/cdb-sql.md#114-materialised-views) `farm_minute` holds a row a minute, so the panel reads about 1,440 rows for a day and not a million. Its lines are those of the first panel. |
 | Every turbine, now | Who is running? | Each tile is a turbine's power at this moment; red stands still. [`LATEST ON`](../../docs/cdb-sql.md#102-latest-on-the-newest-row-of-each-group) finds the newest reading of each. |
 | Gearbox temperature of every turbine | Who is in trouble? | The weather crosses the farm in diagonal bands. A bright streak along one row is not weather: that gearbox overheats and trips. |
 | Did the new firmware pay off? | Was the upgrade worth it? | Half of the turbines were upgraded, one by one. [`ASOF JOIN`](../../docs/cdb-sql.md#71-asof-join-the-state-at-each-rows-time) gives each reading the firmware its turbine ran at that moment. |
@@ -102,7 +103,7 @@ they carry over to any system that leaves timestamped records, a CI pipeline for
 | What did it cost? | energy not made | minutes waited |
 
 This script asks Grafana for every panel, checks that the gain comes out between 6 and 8 % and the travel time at 34 or
-35 minutes, and checks that new readings keep arriving:
+35 minutes, that the view gives the same output as the readings, and that new readings keep arriving:
 
 ```sh
 node grafana-check.mjs http://127.0.0.1:3000
@@ -158,9 +159,22 @@ The farm's container runs `node /farm.mjs http://cdb:9000 /data/auth/secret`, an
    twice: the tables are made with
    [`DEDUP UPSERT KEYS(ts, turbine)`](../../docs/cdb-sql.md#111-create-table), so a row replaces the one with the same
    time and turbine.
-5. **Say that it is ready.** Compose waits for this before it starts Grafana.
-6. **Go on live**, a few seconds after the history ends. Each second it writes one reading of each turbine, and an event
+5. **Make the view** `farm_minute`, unless it is there. cdb fills it from the history in the background, and refreshes
+   it after each write.
+6. **Say that it is ready.** Compose waits for this before it starts Grafana.
+7. **Go on live**, a few seconds after the history ends. Each second it writes one reading of each turbine, and an event
    when something happened. It logs a second that cdb did not take, and goes on with the next.
+
+The view is one statement:
+
+```sql
+CREATE MATERIALIZED VIEW IF NOT EXISTS farm_minute REFRESH ON COMMIT PARTITION BY DAY AS
+SELECT ts, sum(power_kw) AS power_sum, sum(wind) AS wind_sum, count() AS readings
+FROM readings SAMPLE BY 1m
+```
+
+It stores sums and a count, not averages. An average of averages is wrong when the minutes hold different numbers of
+readings, as they do here: 720 in the history, 1,440 live. `sum(power_sum) / sum(readings)` is exact for any stretch.
 
 The script prints one line when the history is written:
 
@@ -179,7 +193,8 @@ between its history and the live rows.
 
 **Less history, or more.** `FARM_HOURS=6 docker compose up --build --wait` starts with six hours instead of 24; 48 is
 the most. A farm keeps the hours it was first started with, so to change them, stop it as in section 8 first. `readings`
-keeps three days and drops older hours by itself.
+keeps three days and drops older hours by itself. `farm_minute` keeps its minutes when the readings under them are gone,
+until a reading is written into one of those hours again.
 
 **Without Docker.** The script needs only Node.js and a cdb that runs with its secrets on:
 `node farm.mjs <cdb-url> <secret-file>`. It writes until you stop it with Ctrl-C. Give it a cdb of its
@@ -218,6 +233,7 @@ Every turbine trips about three times a day, so all three have been past the lim
 | Table | One row is | Columns |
 |---|---|---|
 | `readings` | one turbine at one moment | `ts`, `turbine`, `wind` (m/s), `rpm`, `power_kw`, `gearbox_c`, `vibration` |
+| `farm_minute` | one minute of the whole farm, a view of `readings` | `ts`, `power_sum` (kW), `wind_sum` (m/s), `readings` (how many) |
 | `farm` | the farm's first start, one row in all | `ts`, `hours` (of history) |
 | `firmware` | a turbine's firmware from `ts` on | `ts`, `turbine`, `version` |
 | `events` | something a turbine reported | `ts`, `turbine`, `doc` (JSON) |

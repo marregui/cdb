@@ -3,19 +3,28 @@ package dev.marregui.cdb.internal.catalog;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.function.BiFunction;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.plan.PlanText;
 import dev.marregui.cdb.internal.sql.Parser;
 import dev.marregui.cdb.internal.store.PartitionInfo;
 import dev.marregui.cdb.internal.store.StorageUsage;
 import dev.marregui.cdb.internal.store.Store;
 import dev.marregui.cdb.internal.store.TableReader;
+import dev.marregui.cdb.internal.store.Views;
 import dev.marregui.cdb.internal.store.partition.PartitionReader;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
+import dev.marregui.cdb.internal.store.schema.TimeSpans;
+import dev.marregui.cdb.internal.store.schema.ViewDef;
+import dev.marregui.cdb.internal.store.schema.ViewInput;
+import dev.marregui.cdb.internal.store.schema.ViewMapping;
 import dev.marregui.cdb.internal.store.wal.WalStatus;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
@@ -116,6 +125,41 @@ final class Listings {
             new Field("last_error", CdbType.VARCHAR)
     );
 
+    static final List<Field> MATERIALIZED_VIEWS = List.of(
+            new Field("view_name", CdbType.VARCHAR),
+            new Field("query", CdbType.VARCHAR),
+            new Field("refresh", CdbType.VARCHAR),
+            new Field("state", CdbType.VARCHAR),
+            new Field("reason", CdbType.VARCHAR),
+            new Field("inputs", CdbType.VARCHAR),
+            new Field("dirty_ranges", CdbType.LONG),
+            new Field("dirty_since", CdbType.TIMESTAMP),
+            new Field("last_refresh", CdbType.TIMESTAMP),
+            new Field("last_refresh_us", CdbType.LONG),
+            new Field("stored_rows", CdbType.LONG)
+    );
+
+    static final List<Field> MATERIALIZED_VIEW_INPUTS = List.of(
+            new Field("view_name", CdbType.VARCHAR),
+            new Field("table_name", CdbType.VARCHAR),
+            new Field("mapping", CdbType.VARCHAR),
+            new Field("input_txn", CdbType.LONG),
+            new Field("reflected_txn", CdbType.LONG)
+    );
+
+    static final List<Field> MATERIALIZED_VIEW_STATS = List.of(
+            new Field("view_name", CdbType.VARCHAR),
+            new Field("minute", CdbType.TIMESTAMP),
+            new Field("refreshes", CdbType.LONG),
+            new Field("refreshed_buckets", CdbType.LONG),
+            new Field("replaced_rows", CdbType.LONG),
+            new Field("refresh_us", CdbType.LONG),
+            new Field("reads", CdbType.LONG),
+            new Field("read_buckets", CdbType.LONG),
+            new Field("read_rows", CdbType.LONG),
+            new Field("read_us", CdbType.LONG)
+    );
+
     static final List<Field> COLUMNS = List.of(
             new Field("column", CdbType.VARCHAR),
             new Field("type", CdbType.VARCHAR),
@@ -201,6 +245,7 @@ final class Listings {
     private static final long HOUR_MICROS = 3_600_000_000L;
     private static final long DAY_MICROS = 24 * HOUR_MICROS;
     private static final long WEEK_MICROS = 7 * DAY_MICROS;
+    private static final long NANOS_PER_MICRO = 1_000L;
 
     private Listings() {
     }
@@ -247,12 +292,12 @@ final class Listings {
                 rows.bool(5, !def.dedupKeys().isEmpty());
                 rows.integer(6, ttlValue(def.ttlMicrosOrMonths()));
                 rows.text(7, ttlUnit(def.ttlMicrosOrMonths()));
-                rows.bool(8, false);
+                rows.bool(8, def.view() != null);
                 rows.text(9, wal ? def.name() + '~' + id : def.name());
                 rows.integer(10, MAX_UNCOMMITTED_ROWS);
                 rows.integer(11, O3_MAX_LAG_MICROS);
                 rows.bool(12, degraded != null);
-                rows.text(13, "T");
+                rows.text(13, def.view() == null ? "T" : "M");
                 rows.integer(14, reader == null ? Vector.NULL_LONG : reader.rowCount());
                 // QuestDB tracks no lower bound for a table it writes without WAL (its own qdb_server).
                 rows.integer(15, wal ? def.timestampMicros(minTimestamp) : Vector.NULL_LONG);
@@ -323,6 +368,108 @@ final class Listings {
             rows.endRow();
         }
         return new PagesCursor(WAL_APPLY_STATS, rows.finish());
+    }
+
+    /**
+     * {@code materialized_views()}: one row per view, as {@link Views#statuses} orders them. {@code dirty_ranges}
+     * counts the spans of time yet to be stored, the view's own and its inputs'; {@code dirty_since} is NULL when there
+     * is none, {@code last_refresh} and its duration are NULL before the first refresh. {@code stored_rows} is what the
+     * view keeps, which a read completes; NULL for a view that cannot be read. {@code state} gives each view's.
+     */
+    static Cursor materializedViews(final Store store, final BiFunction<Views.Status, Store, String> state) {
+        final PageBuilder rows = new PageBuilder(MATERIALIZED_VIEWS);
+        for (final Views.Status status : store.views().statuses()) {
+            final TableDef def = status.def();
+            final ViewDef view = def.view();
+            final long dirtyRanges = dirtyRanges(status.dirty());
+            final boolean refreshed = status.lastRefreshMicros() > 0;
+            rows.text(0, def.name());
+            rows.text(1, view.query());
+            rows.text(2, PlanText.of(view.refresh()));
+            rows.text(3, state.apply(status, store));
+            rows.text(4, status.reason());
+            rows.text(5, String.join(", ", view.inputs().stream().map(ViewInput::table).toList()));
+            rows.integer(6, dirtyRanges);
+            rows.integer(7, dirtyRanges == 0 ? Vector.NULL_LONG : status.oldestDirtyMicros());
+            rows.integer(8, refreshed ? status.lastRefreshMicros() : Vector.NULL_LONG);
+            rows.integer(9, refreshed ? status.lastRefreshNanos() / NANOS_PER_MICRO : Vector.NULL_LONG);
+            rows.integer(10, storedRows(store, def.name()));
+            rows.endRow();
+        }
+        return new PagesCursor(MATERIALIZED_VIEWS, rows.finish());
+    }
+
+    private static long dirtyRanges(final Views.Dirty dirty) {
+        long ranges = dirty.own().fromMicros().length;
+        for (final TimeSpans input : dirty.input().values()) {
+            ranges += input.fromMicros().length;
+        }
+        return ranges;
+    }
+
+    private static long storedRows(final Store store, final String view) {
+        if (store.degradedDefinition(view) != null) {
+            return Vector.NULL_LONG;
+        }
+        try (final TableReader reader = readerOrNull(store, view)) {
+            return reader == null ? Vector.NULL_LONG : reader.rowCount();
+        }
+    }
+
+    /**
+     * {@code materialized_view_inputs()}: one row per view and table it reads, in the view's order. {@code input_txn}
+     * is the table's last transaction, 0 for none yet, and {@code reflected_txn} the last one the view's stored rows
+     * reflect, NULL for none.
+     */
+    static Cursor materializedViewInputs(final Store store) {
+        final PageBuilder rows = new PageBuilder(MATERIALIZED_VIEW_INPUTS);
+        for (final Views.Status status : store.views().statuses()) {
+            for (final ViewInput input : status.def().view().inputs()) {
+                rows.text(0, status.def().name());
+                rows.text(1, input.table());
+                rows.text(2, input.mapping().name());
+                final long reflectedTxn = status.reflectedTxn().getOrDefault(input.table(), 0L);
+                rows.integer(3, status.inputTxn().getOrDefault(input.table(), Vector.NULL_LONG));
+                rows.integer(4, reflectedTxn == 0L ? Vector.NULL_LONG : reflectedTxn);
+                rows.endRow();
+            }
+        }
+        return new PagesCursor(MATERIALIZED_VIEW_INPUTS, rows.finish());
+    }
+
+    /**
+     * {@code materialized_view_stats()}: one row per view and minute, oldest first, with how many refreshes ran and
+     * what they computed, then how many reads computed what was not stored and what that was, 0 for the side with
+     * nothing in that minute. The minutes are those the store keeps in memory: they start empty when it opens.
+     */
+    static Cursor materializedViewStats(final Store store) {
+        final PageBuilder rows = new PageBuilder(MATERIALIZED_VIEW_STATS);
+        for (final Views.Status status : store.views().statuses()) {
+            for (final Map.Entry<Long, long[]> minute : minutes(status.samples()).entrySet()) {
+                rows.text(0, status.def().name());
+                rows.integer(1, minute.getKey());
+                for (int i = 0; i < minute.getValue().length; i++) {
+                    // nanoseconds are summed first, so that many short reads do not round to nothing
+                    rows.integer(2 + i, i % 4 == 3 ? minute.getValue()[i] / NANOS_PER_MICRO : minute.getValue()[i]);
+                }
+                rows.endRow();
+            }
+        }
+        return new PagesCursor(MATERIALIZED_VIEW_STATS, rows.finish());
+    }
+
+    /** By minute, the count, buckets, rows and nanoseconds of the refreshes, then those of the reads. */
+    private static Map<Long, long[]> minutes(final List<Views.Sample> samples) {
+        final Map<Long, long[]> minutes = new TreeMap<>();
+        for (final Views.Sample sample : samples) {
+            final long[] sums = minutes.computeIfAbsent(sample.atMicros(), _ -> new long[8]);
+            final int at = sample.read() ? 4 : 0;
+            sums[at] += sample.refreshes() + sample.reads();
+            sums[at + 1] += sample.buckets();
+            sums[at + 2] += sample.rows();
+            sums[at + 3] += sample.nanos();
+        }
+        return minutes;
     }
 
     /**
@@ -510,10 +657,40 @@ final class Listings {
 
     /**
      * {@code SHOW CREATE TABLE table}: the statement as QuestDB writes it, its layout included; a SYMBOL's capacity is
-     * left out as QuestDB leaves it out. A column name that does not read as one without quotes has them.
+     * left out as QuestDB leaves it out. A column name that does not read as one without quotes has them. For a
+     * materialised view it is the {@code CREATE MATERIALIZED VIEW} statement, its query as it was written, and after
+     * it an {@code ALTER TABLE} for the TTL and the compression, which that statement has no clause for.
      */
     static Cursor showCreateTable(final Store store, final String table) {
         final TableDef def = existing(store, table);
+        final PageBuilder rows = new PageBuilder(SHOW_CREATE_TABLE);
+        rows.text(0, def.view() == null ? createTable(def) : createView(def));
+        rows.endRow();
+        return new PagesCursor(SHOW_CREATE_TABLE, rows.finish());
+    }
+
+    private static String createView(final TableDef def) {
+        final ViewDef view = def.view();
+        final StringBuilder sb = new StringBuilder(128 + view.query().length());
+        sb.append("CREATE MATERIALIZED VIEW '").append(def.name().replace("'", "''")).append("' ")
+                .append(PlanText.of(view.refresh()));
+        // the planner maps an input FULL only where the statement asks for it
+        if (view.inputs().stream().anyMatch(input -> input.mapping() == ViewMapping.FULL)) {
+            sb.append(" FULL REFRESH");
+        }
+        sb.append(" PARTITION BY ").append(def.partitionBy().name()).append(" AS\n").append(view.query()).append(';');
+        final String alter = "\nALTER TABLE " + Parser.nameText(def.name()) + " SET ";
+        if (def.ttlMicrosOrMonths() != 0) {
+            putTtl(sb.append(alter), def.ttlMicrosOrMonths());
+            sb.append(';');
+        }
+        if (def.compressed()) {
+            sb.append(alter).append("COMPRESSION ON;");
+        }
+        return sb.toString();
+    }
+
+    private static String createTable(final TableDef def) {
         final StringBuilder sb = new StringBuilder(64 + 32 * def.columns().size());
         sb.append("CREATE TABLE '").append(def.name().replace("'", "''")).append("' ( \n");
         final List<ColumnDef> columns = def.columns();
@@ -544,11 +721,7 @@ final class Listings {
             sb.append(" timestamp(").append(Parser.nameText(columns.get(def.timestampIndex()).name())).append(')');
             sb.append(" PARTITION BY ").append(def.partitionBy().name());
             if (def.ttlMicrosOrMonths() != 0) {
-                final long count = ttlValue(def.ttlMicrosOrMonths());
-                sb.append(" TTL ").append(count).append(' ').append(ttlUnit(def.ttlMicrosOrMonths()));
-                if (count > 1) {
-                    sb.append('S');
-                }
+                putTtl(sb.append(' '), def.ttlMicrosOrMonths());
             }
             if (def.compressed()) {
                 sb.append(" COMPRESSION ON");
@@ -568,11 +741,7 @@ final class Listings {
             }
             sb.append(')');
         }
-        sb.append(';');
-        final PageBuilder rows = new PageBuilder(SHOW_CREATE_TABLE);
-        rows.text(0, sb.toString());
-        rows.endRow();
-        return new PagesCursor(SHOW_CREATE_TABLE, rows.finish());
+        return sb.append(';').toString();
     }
 
     /** {@code SHOW TABLES}: the tables' names, sorted. */
@@ -626,6 +795,15 @@ final class Listings {
             case "DAY" -> ttlMicrosOrMonths / DAY_MICROS;
             default -> (ttlMicrosOrMonths + HOUR_MICROS - 1) / HOUR_MICROS;
         };
+    }
+
+    /** The TTL as its clause: {@code TTL 9 YEARS}. */
+    private static void putTtl(final StringBuilder sb, final long ttlMicrosOrMonths) {
+        final long count = ttlValue(ttlMicrosOrMonths);
+        sb.append("TTL ").append(count).append(' ').append(ttlUnit(ttlMicrosOrMonths));
+        if (count > 1) {
+            sb.append('S');
+        }
     }
 
     /** The eight columns {@code wal_tables()} and {@code SHOW WAL} share, written into the row being built. */

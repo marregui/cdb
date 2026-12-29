@@ -75,6 +75,7 @@ older releases, whatever cdb you run.
 | 7 | a [generated column](json.md#3-keep-a-value-of-a-document-in-its-own-column) | 1.12.0 and later |
 | 8 | a `BINARY` column | 1.14.0 and later |
 | 9 | [compression](cdb.md#55-compressed-partitions), `COMPRESSION ON` | 1.15.0 and later |
+| 10 | being the table of a [materialised view](cdb-sql.md#114-materialised-views); the tables the view reads keep their format | 1.16.0 and later |
 
 A table with several of them has the highest of their formats. **One table decides for the whole data root:** a release
 that does not know its format refuses to start, for the other tables too.
@@ -126,17 +127,20 @@ refuse table of unknown format [file=/home/you/data/lab/rooms/_meta, format=8, s
 
 To make the root fit, start the newer release again and:
 
-1. Drop the columns or tables that need a higher format. A table with a detached partition refuses to drop a
+1. For 1.15.0 or before, drop every materialised view with `DROP MATERIALIZED VIEW …`, with the names from
+   `SELECT view_name, query FROM materialized_views()`. Keep the queries: they make the views again later. Buckets whose
+   rows a table no longer has are lost, so copy those into a table first.
+2. Drop the columns or tables that need a higher format. A table with a detached partition refuses to drop a
    column, so attach its partitions first.
-2. For a release before 1.3.0, attach every Parquet partition, found with
+3. For a release before 1.3.0, attach every Parquet partition, found with
    `SELECT name FROM table_partitions('rooms') WHERE format = 'parquet'`. Keep the disk space of
    [cdb §7.2](cdb.md#72-remove-data-yourself) free. For one before 1.2.0, attach or drop every detached partition.
-3. For 1.14.0 or before, turn compression off with `ALTER TABLE rooms SET COMPRESSION OFF`, then write every compressed
+4. For 1.14.0 or before, turn compression off with `ALTER TABLE rooms SET COMPRESSION OFF`, then write every compressed
    partition plain again: `ALTER TABLE rooms DECOMPRESS PARTITION LIST …`, with the names from
    `SELECT name FROM table_partitions('rooms') WHERE format = 'compressed'`. An older release that meets a
    compressed partition starts, but that table cannot be used: `cannot use table, startup recovery failed [table=rooms,
    cause=… cannot read table file line [file=…/_txn, line=@packed=…`. It leaves the table's files as they are.
-4. Stop it, and start the older one.
+5. Stop it, and start the older one.
 
 A backup has the formats of the tables it was taken from, so an older release may refuse a newer one's backup for the
 same reasons.

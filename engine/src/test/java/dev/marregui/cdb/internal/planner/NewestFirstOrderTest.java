@@ -209,7 +209,8 @@ class NewestFirstOrderTest {
                  Plan.Truncate _,
                  Plan.DropPartitions _,
                  Plan.Delete _, Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _,
-                 Plan.FileScan _ -> null;
+                 Plan.FileScan _, Plan.ViewScan _, Plan.CreateView _, Plan.DropView _, Plan.SetRefresh _,
+                 Plan.RefreshView _ -> null;
         };
     }
 

@@ -715,6 +715,10 @@ shows a table partitioned by day.
 
 ![A cdb table on disk: one folder per day, one file per column, and the few files a query reads](images/cdb-storage.svg)
 
+A [materialised view](cdb-sql.md#114-materialised-views) is a table too. Beside its rows it keeps its query and a list
+of the time ranges that are yet to compute. One background thread, `cdb-view-refresher-<root>`, stores the views of a
+database, one after another.
+
 ### 5.1 Tables and their time column
 
 A table can name a `TIMESTAMP` or `TIMESTAMP_NS` column as its designated timestamp with `TIMESTAMP(ts)`.
@@ -869,7 +873,7 @@ Compression is off until you ask for it, because an older cdb cannot open a data
 
 cdb opens every data root written by an earlier release, from 1.0.0 on, with no migration. An older release may refuse
 a root, or a backup, that a newer one wrote. [Upgrading cdb](upgrading.md) says what cdb checks on start, which feature
-needs which release, and how to go back.
+needs which release, and how to go back. A root that holds a materialised view is one that an older release refuses.
 
 ## 6. How a write becomes durable
 
@@ -979,6 +983,11 @@ cannot set TTL that is not a multiple of the partition size [table=rooms, ttl=36
 A table with `PARTITION BY NONE` takes no TTL. A row stamped in the future does not expire the rest: cdb then
 counts back from now. A detached partition waits outside TTL ([§7.2](#72-remove-data-yourself)).
 
+A [materialised view](cdb-sql.md#114-materialised-views) has a TTL of its own, and none until you set one. It keeps
+the buckets it stored when TTL drops the rows they came from. So a table can hold raw rows for a week, and a view over
+it their averages for years. A row written later into a dropped day
+[makes its buckets live again](cdb-sql.md#when-the-tables-under-a-view-change).
+
 ### 7.2 Remove data yourself
 
 | You want to | Statement | Cost |
@@ -987,7 +996,8 @@ counts back from now. A detached partition waits outside TTL ([§7.2](#72-remove
 | drop days by a condition | `ALTER TABLE rooms DROP PARTITION WHERE ts < '2026-11-01'` | deletes folders |
 | empty the attached part of the table | `TRUNCATE TABLE rooms` | removes the attached partitions |
 | remove chosen rows | `DELETE FROM rooms WHERE …` | writes anew the partitions that hold a matching row ([§5.3](#53-partitions)) |
-| remove the table | `DROP TABLE rooms` | removes the table and all its partitions |
+| remove the table | `DROP TABLE rooms` | removes the table and all its partitions; refused while a materialised view reads it |
+| remove a materialised view | `DROP MATERIALIZED VIEW room_hours` | removes the view and its rows; the tables it reads stay |
 | set days aside and keep their files | `ALTER TABLE rooms DETACH PARTITION LIST '2026-11-18'` | a checkpoint |
 | archive days as Parquet | `ALTER TABLE rooms DETACH PARTITION LIST '2026-11-18' TO PARQUET` | writes each day as one Parquet file and reads it back |
 | bring them back | `ALTER TABLE rooms ATTACH PARTITION LIST '2026-11-18'` | a checkpoint plus a rewrite to column files for any Parquet partitions |
@@ -1035,6 +1045,10 @@ An attach puts the partition back under the table's TTL. When it lies before the
 commit can drop it. To keep an old archived day, back it up or raise or clear the TTL (`SET TTL 0 DAYS`) before
 you attach it.
 
+A materialised view keeps the buckets it stored of a partition you drop or detach. An attach marks them, and they are
+computed again from the rows that are back
+([cdb SQL §11.4](cdb-sql.md#when-the-tables-under-a-view-change)).
+
 `ADD COLUMN` works while partitions are detached; after an attach, their older rows read the new column's missing
 value (`false` for `BOOLEAN`). `ADD COLUMN` of a generated column, `DROP COLUMN`, `RENAME COLUMN` and JSON schema DDL
 (`SET SCHEMA`, including `FOR NEW WRITES`, `VALIDATE SCHEMA` and `DROP SCHEMA`) require all partitions to be attached.
@@ -1065,6 +1079,9 @@ cdb copies every table into that folder while reads and writes go on. The answer
 - cdb builds the copy beside it, under a temporary name, and renames it when it is whole. The folder holds a
   complete backup or nothing.
 - Each table is copied at one committed moment. Two tables may be copied at slightly different moments.
+- A materialised view is copied as it was when the backup began, with the ranges it had yet to compute. When a table
+  it reads took a commit meanwhile, the copy of the view computes everything again after the restore. A view made
+  during the backup is not in it, nor is one dropped before its turn to be copied.
 - A backup preserves partition membership and format ([§7.2](#72-remove-data-yourself)).
 - A backup rewrites the column files of every table. It copies each Parquet file byte for byte and reads every row
   of it back. Only the owner secret may run it.
@@ -1217,11 +1234,12 @@ cdb answers questions about itself in SQL. Each of these is a statement you run 
 | Statement | Shows |
 |---|---|
 | `tables()` | every table: its time column, partitioning, TTL, dedup, row count |
-| `SHOW CREATE TABLE rooms` | the statement that recreates the table |
+| `SHOW CREATE TABLE rooms` | the statement that recreates the table; for a view also [its TTL and compression](cdb-sql.md#131-show-and-the-catalogue-functions) |
 | `SHOW COLUMNS FROM rooms` | each column, its type, whether it is a dedup key |
 | `SHOW PARTITIONS FROM rooms` | one row per partition ([listing fields](cdb-sql.md#131-show-and-the-catalogue-functions)) |
 | `wal_tables()` | each table's log state, and whether the table is suspended |
 | `wal_apply_stats()` | how far the applier is behind: pending commits, rows, bytes, lag |
+| `materialized_views()`, `materialized_view_inputs()`, `materialized_view_stats()` | each [materialised view](cdb-sql.md#see-the-state-of-a-view): its state, what is yet to compute, what refreshes and reads cost per minute |
 | `SHOW STORAGE` | what each table and the whole data root take on disk, the storage limit and the free space ([§7.6](#76-disk-space)) |
 | `EXPLAIN <query>` | the plan: the time range and the columns the query reads |
 
@@ -1369,7 +1387,8 @@ silence.
 | The same of all PostgreSQL wire connections together | a quarter of the Java heap, at least 33,554,432 | SQLSTATE `53200` |
 | A statement's text with its parameters in it | 16,777,216 characters | HTTP `400`; PostgreSQL wire SQLSTATE `42000` |
 | Nesting of expressions, operator chains and subqueries | 256 levels | the statement is refused |
-| Tables in one data root | 1,000 | `CREATE TABLE` is refused |
+| Tables in one data root, materialised views included | 1,000 | `CREATE TABLE` and `CREATE MATERIALIZED VIEW` are refused |
+| Time ranges to compute in one materialised view, for each table it reads | 1,024; ranges of dropped rows have no bound | the two nearest join, so more is computed again than changed |
 | Columns in one table | 1,024 | the statement is refused |
 | Columns in one statement: those of every `SELECT` in it, with their group keys, sort expressions, aggregates and window functions, and those each join adds | 16,384 | the statement is refused |
 | Files one `read_parquet` or `read_csv` pattern matches | 10,000 | the statement is refused |

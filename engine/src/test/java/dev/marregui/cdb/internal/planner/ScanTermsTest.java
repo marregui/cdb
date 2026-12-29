@@ -60,7 +60,8 @@ class ScanTermsTest {
                      Plan.Truncate _,
                      Plan.DropPartitions _,
                      Plan.Delete _, Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _,
-                     Plan.FileScan _ ->
+                     Plan.FileScan _, Plan.ViewScan _, Plan.CreateView _, Plan.DropView _, Plan.SetRefresh _,
+                     Plan.RefreshView _ ->
                         throw new AssertionError("cannot find " + type.getSimpleName() + " in " + plan);
             };
         }

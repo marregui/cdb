@@ -21,6 +21,7 @@ import java.util.ListIterator;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
@@ -49,6 +50,8 @@ import dev.marregui.cdb.internal.store.partition.Version;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
+import dev.marregui.cdb.internal.store.schema.TimeSpans;
+import dev.marregui.cdb.internal.store.schema.ViewInput;
 import dev.marregui.cdb.internal.store.wal.RowBlock;
 import dev.marregui.cdb.internal.store.wal.Wal;
 import dev.marregui.cdb.internal.store.wal.WalStatus;
@@ -205,6 +208,12 @@ public final class Store implements AutoCloseable {
     public static final ScopedValue<PlannedDefs> PLANNED_UNDER = ScopedValue.newInstance();
 
     /**
+     * The materialised view whose table the scope may write: a refresh binds it, and every other write to a view's
+     * table is to be refused.
+     */
+    public static final ScopedValue<String> VIEW_WRITE = ScopedValue.newInstance();
+
+    /**
      * The most tables a store holds, created by SQL or by the line protocol: 1,000. Not measured; set with the server's
      * limits so a client cannot fill the root with tables, each a log channel and its own folders.
      */
@@ -218,6 +227,7 @@ public final class Store implements AutoCloseable {
     // handed to others
     private long cutLogs;
     private final Map<String, TableState> tables = new ConcurrentHashMap<>();
+    private final Views views = new Views(tables);
     // Populated only during open, before the store and the budget walker are published.
     private final Map<String, DegradedTable> degraded = new HashMap<>();
     // written by the launcher before it serves, read by every reader
@@ -430,10 +440,71 @@ public final class Store implements AutoCloseable {
         return failed == null ? def(table) : failed;
     }
 
-    /** Creates {@code def}; false when a table of that name exists, which is an error unless {@code ifNotExists}. */
+    /**
+     * Creates {@code def}; false when a table of that name exists, which is an error unless {@code ifNotExists}. A
+     * view is made while no direct commit to a table it reads is under way: made and filled between that commit's marks
+     * and the write that makes it hold, it would lack the commit's rows with no durable mark of them. It waits for one
+     * up to ten seconds, as a drop does, and is refused after them. It holds back no other table meanwhile: it waits
+     * for one at a time, holding none.
+     */
     public boolean create(final TableDef def, final boolean ifNotExists) {
         checkOpen();
         check(def);
+        if (def.view() == null) {
+            return createTable(def, ifNotExists);
+        }
+        if (availableTable(TableState.key(def.name())) != null) {
+            // answered or refused at once: there is nothing to wait for
+            return createTable(def, ifNotExists);
+        }
+        // once each
+        final Map<String, TableState> inputs = new TreeMap<>();
+        for (final ViewInput input : def.view().inputs()) {
+            final TableState state = availableTable(TableState.key(input.table()));
+            // a missing one is refused below, under the lock of the catalog
+            if (state != null) {
+                inputs.put(state.key, state);
+            }
+        }
+        final long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(DROP_APPLY_WAIT_MILLIS);
+        TableState awaited = null;
+        while (true) {
+            final List<TableState> held = new ArrayList<>();
+            TableState busy = null;
+            try {
+                if (awaited != null) {
+                    // with nothing held; the others are only tried after it, so two creates cannot wait for each other
+                    if (awaited.tryApplyLock(TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()))) {
+                        held.add(awaited);
+                    } else {
+                        busy = awaited;
+                    }
+                }
+                for (final TableState state : inputs.values()) {
+                    if (busy == null && state != awaited) {
+                        if (state.tryApplyLock(0L)) {
+                            held.add(state);
+                        } else {
+                            busy = state;
+                        }
+                    }
+                }
+                if (busy == null) {
+                    return createTable(def, ifNotExists);
+                }
+            } finally {
+                held.forEach(state -> state.applyLock.unlock());
+            }
+            if (deadlineNanos - System.nanoTime() <= 0L) {
+                throw new CdbException("cannot create materialized view while apply is running [view="
+                        + StoreDiagnostics.printable(def.name()) + ", table=" + StoreDiagnostics.printable(busy.key)
+                        + ", waitMillis=" + DROP_APPLY_WAIT_MILLIS + ']', -1);
+            }
+            awaited = busy;
+        }
+    }
+
+    private boolean createTable(final TableDef def, final boolean ifNotExists) {
         synchronized (createLock) {
             checkOpen();
             final String key = TableState.key(def.name());
@@ -452,6 +523,15 @@ public final class Store implements AutoCloseable {
             if (tables.size() + degraded.size() + inDoubtDrops.size() >= MAX_TABLES) {
                 throw new CdbException("cannot create table: too many tables [table=" + def.name() + ", limit="
                         + MAX_TABLES + ']', -1);
+            }
+            if (def.view() != null) {
+                for (final ViewInput input : def.view().inputs()) {
+                    // under the lock a drop of the table takes to check for its views
+                    if (availableTable(TableState.key(input.table())) == null) {
+                        throw new CdbException("refuse materialized view of missing table [view=" + def.name()
+                                + ", table=" + input.table() + ']', -1);
+                    }
+                }
             }
             final int highest = formats().max().orElse(TableFiles.FORMAT);
             final Path dir = freeFolder(def.name());
@@ -476,6 +556,10 @@ public final class Store implements AutoCloseable {
                 StoreFiles.forceFolder(root);
                 final TableState state = new TableState(this, dir, def, new long[0], wal);
                 state.init(new TableState.Snapshot(0L, def, List.of()));
+                if (def.view() != null) {
+                    views.register(def, dir);
+                }
+                views.madeAgain(state);
                 tables.put(state.key, state);
             } catch (final IOException | RuntimeException | Error e) {
                 if (wal != null) {
@@ -508,12 +592,23 @@ public final class Store implements AutoCloseable {
      * a new one, while a reader that already held a snapshot reads it until it closes. The table's commits are gone,
      * the queued ones included; its folder is deleted when the last such reader closes, or at the next open. The drop
      * holds once its marker is forced. If that force fails, the files stay for reopen and subsequent drops refuse
-     * the name with the original force failure.
+     * the name with the original force failure. A materialised view, and a table one reads, are refused.
      */
     public boolean dropTable(final String table, final long waitMillis) {
+        return drop(table, waitMillis, false);
+    }
+
+    private boolean drop(final String table, final long waitMillis, final boolean view) {
         checkOpen();
         final String key = TableState.key(table);
         final TableState state = availableTable(key);
+        if (state != null) {
+            // before the wait for the writer: a refusal needs none
+            if (view && state.current().def().view() == null) {
+                return false;
+            }
+            checkDroppable(state, view);
+        }
         if (state == null || !state.leaseUnlessClosed(waitMillis, statementCancel())) {
             final IOException failedDrop = inDoubtDrops.get(key);
             if (failedDrop != null) {
@@ -529,11 +624,14 @@ public final class Store implements AutoCloseable {
                     + StoreDiagnostics.printable(table) + ", waitMillis=" + DROP_APPLY_WAIT_MILLIS + ']', -1);
         }
         final IOException failedForce;
+        ViewState forgotten = null;
         boolean removed = false;
         try {
             // A stalled apply must not hold up the catalog lock that close needs to begin shutdown.
             synchronized (createLock) {
                 checkOpen();
+                // again under the lock a view is created with
+                checkDroppable(state, view);
                 failedForce = StoreFiles.replaceText(state.dir.resolve(TableFiles.DROPPED), "");
                 if (failedForce != null) {
                     inDoubtDrops.put(state.key, failedForce);
@@ -541,6 +639,7 @@ public final class Store implements AutoCloseable {
                     dying.add(state.dir);
                 }
                 tables.remove(state.key);
+                forgotten = views.forget(state.key);
                 applier.forget(state);
                 if (forcer != null) {
                     forcer.forget(state);
@@ -555,6 +654,10 @@ public final class Store implements AutoCloseable {
             if (!removed) {
                 state.unlease();
             }
+        }
+        if (forgotten != null) {
+            // not under the catalog lock: the file's write can be stalled
+            Views.close(forgotten);
         }
         if (failedForce != null) {
             final CdbException failure = new CdbException("drop in doubt, cannot force marker [table="
@@ -572,6 +675,54 @@ public final class Store implements AutoCloseable {
         LOG.log(System.Logger.Level.INFO, "dropped table [table=" + StoreDiagnostics.printable(table)
                 + ", dir=" + StoreDiagnostics.printable(state.dir.toString()) + ']');
         return true;
+    }
+
+    /**
+     * Drops materialised view {@code view} and its table as {@link #dropTable} drops a table; false when there is no
+     * such view.
+     */
+    public boolean dropView(final String view, final long waitMillis) {
+        return drop(view, waitMillis, true);
+    }
+
+    private void checkDroppable(final TableState state, final boolean view) {
+        final String name = state.current().def().name();
+        if (!view && state.current().def().view() != null) {
+            throw new CdbException("refuse to drop materialized view as a table, use DROP MATERIALIZED VIEW [view="
+                    + StoreDiagnostics.printable(name) + ']', -1);
+        }
+        final List<String> readers = views.readers(name);
+        if (!readers.isEmpty()) {
+            throw new CdbException("refuse to drop table that materialized views read [table="
+                    + StoreDiagnostics.printable(name) + ", views="
+                    + StoreDiagnostics.printable(String.join(",", readers)) + ']', -1);
+        }
+    }
+
+    /** The materialised views among the tables, and what each has yet to store. */
+    public Views views() {
+        return views;
+    }
+
+    /**
+     * What {@code view} has yet to store, for a read of it under the lag in force ({@link #READ_MAX_LAG_MILLIS}). A
+     * range of an input whose rows are gone stays gone for a read whose snapshot can lack the commit that writes there
+     * again: read as brought back, the range would answer neither its stored rows nor that commit's.
+     */
+    public Views.Dirty viewState(final String view) {
+        final long lagMillis = readLagMillis();
+        final TableDef def = def(view);
+        if (lagMillis == 0L || def == null) {
+            return views.dirty(view);
+        }
+        // what the lag does not allow is applied first, as the readers opened next wait for it
+        for (final ViewInput input : def.view().inputs()) {
+            final TableState state = availableTable(TableState.key(input.table()));
+            if (state != null) {
+                awaitFresh(state, lagMillis);
+            }
+        }
+        return views.dirtyApplied(view);
     }
 
     /** The committed attached partitions in time order. The newest attached partition is active. */
@@ -641,28 +792,47 @@ public final class Store implements AutoCloseable {
      * or a backup's, which reads each table's own definition.
      */
     public TableReader freshReader(final String table) {
-        return freshReader(table, false);
-    }
-
-    /** A single fresh snapshot of both attached and detached rows for backup and restore. */
-    public TableReader backupReader(final String table) {
-        return freshReader(table, true);
-    }
-
-    private TableReader freshReader(final String table, final boolean includeDetached) {
         checkOpen();
         final TableState state = state(table);
         state.applyLock.lock();
         try {
-            // dropped since it was looked up: its folder takes no more writes
-            if (state.forgotten()) {
-                throw new CdbException("refuse unknown table [table=" + table + ']', -1);
-            }
-            applier.applyAllHeld(state, false);
+            applyQueued(state, table);
         } finally {
             state.applyLock.unlock();
         }
-        return newReader(state, includeDetached);
+        return newReader(state, false);
+    }
+
+    /** A single fresh snapshot of both attached and detached rows for backup and restore. */
+    public TableReader backupReader(final String table) {
+        return backupReader(table, new HashMap<>());
+    }
+
+    /**
+     * As {@link #backupReader(String)}, and puts in {@code removed}, by the name of each view that reads the table, the
+     * time whose rows are gone from that snapshot.
+     */
+    public TableReader backupReader(final String table, final Map<String, TimeSpans> removed) {
+        checkOpen();
+        final TableState state = state(table);
+        // no drop is under way with it held: what is gone is of the snapshot
+        state.applyLock.lock();
+        try {
+            applyQueued(state, table);
+            removed.putAll(views.removedAsOf(state, state.current().txn()));
+            return newReader(state, true);
+        } finally {
+            state.applyLock.unlock();
+        }
+    }
+
+    // with every answered commit applied; called with state's apply lock held
+    private void applyQueued(final TableState state, final String table) {
+        // dropped since it was looked up: its folder takes no more writes
+        if (state.forgotten()) {
+            throw new CdbException("refuse unknown table [table=" + table + ']', -1);
+        }
+        applier.applyAllHeld(state, false);
     }
 
     // a reader of state's committed snapshot; a failure to build it lets the snapshot it pinned go
@@ -1034,6 +1204,14 @@ public final class Store implements AutoCloseable {
      */
     @Override
     public void close() {
+        close(0L);
+    }
+
+    /**
+     * As {@link #close()}, for a caller that already waited {@code waitedNanos} for a refresh to end: a refresh holds
+     * its table's writer at most, so that time comes off the wait for the tables.
+     */
+    public void close(final long waitedNanos) {
         synchronized (closeLock) {
             if (!closed) {
                 // under the create lock: a create either published its table before this, so the loop below closes
@@ -1066,7 +1244,8 @@ public final class Store implements AutoCloseable {
             // still close, and never releases the lock over an open log
             final List<CloseFailure> failures = new ArrayList<>();
             // one deadline for all the tables, after the threads' own: past it each is still tried, without a wait
-            final long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(closeWaitMillis);
+            final long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(closeWaitMillis)
+                    - waitedNanos;
             if (!tablesClosed) {
                 tablesClosed = true;
                 for (final TableState state : tables.values()) {
@@ -1088,6 +1267,7 @@ public final class Store implements AutoCloseable {
             if (!unclosedAtClose.isEmpty()) {
                 throw unclosedFailure(failures);
             }
+            views.closing();
             final FileChannel held = detachRootLock();
             if (held != null) {
                 try {
@@ -1524,12 +1704,19 @@ public final class Store implements AutoCloseable {
             LOG.log(System.Logger.Level.INFO, "deleted dropped table [dir="
                     + StoreDiagnostics.printable(dir.toString()) + ']');
         }
+        // before any replay, which marks again what a view's file does not have
+        for (final PersistedTable entry : persisted.values()) {
+            if (entry.def().view() != null) {
+                views.load(entry.def(), entry.dir(), entry.txn() == null || !entry.txn().partitions().isEmpty());
+            }
+        }
         for (final PersistedTable entry : persisted.values()) {
             final TableState state = loadOrDegrade(entry);
             if (state != null) {
                 tables.put(state.key, state);
             }
         }
+        views.recovered(tables.values());
     }
 
     /**
@@ -1973,13 +2160,15 @@ public final class Store implements AutoCloseable {
                     + ", columns=" + txn.columns() + ", defined=" + stored.columns().size() + ']', -1);
         }
         return new TableDef(stored.name(), stored.columns().subList(0, txn.columns()), stored.timestampIndex(),
-                stored.partitionBy(), stored.dedupKeys(), txn.ttlMicrosOrMonths(), stored.compressed());
+                stored.partitionBy(), stored.dedupKeys(), txn.ttlMicrosOrMonths(), stored.compressed(),
+                stored.view());
     }
 
     /**
      * Commits the log's {@code entries} again through a writer that neither logs nor checkpoints, in batches as the
      * applier does, each published as the last transaction it holds, then checkpoints the table once: the log is empty
-     * when the store opens.
+     * when the store opens, unless a view that reads the table cannot write its state, which leaves the checkpoint to
+     * a later commit.
      */
     private static void replay(final Store store, final TableState state, final List<Wal.Entry> entries)
             throws IOException {
@@ -2045,7 +2234,15 @@ public final class Store implements AutoCloseable {
             }
         }
         final TableState.Snapshot replayed = state.current();
-        final IOException failedForce = Checkpoint.recover(store, state, replayed);
+        final IOException failedForce;
+        try {
+            failedForce = Checkpoint.recover(store, state, replayed);
+        } catch (final Views.UnwrittenException e) {
+            StoreDiagnostics.log(LOG, System.Logger.Level.WARNING, "replayed log and kept it, a view that reads the "
+                    + "table cannot write its state [table=" + StoreDiagnostics.printable(table) + ", entries="
+                    + entries.size() + ", txn=" + replayed.txn() + ", cause=" + StoreDiagnostics.cause(e) + ']');
+            return;
+        }
         if (failedForce != null) {
             // Until the directory entry is durable, the previous checkpoint and WAL must remain recoverable.
             throw failedForce;

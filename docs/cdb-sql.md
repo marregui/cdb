@@ -1008,9 +1008,10 @@ What it saves, what it costs and what an older cdb says to it: [cdb §5.5](cdb.m
 | `ALTER TABLE weather DECOMPRESS PARTITION LIST '2026-06-01'` | write them plain again |
 | `ALTER TABLE weather SET COMPRESSION ON` | have cdb compress closed partitions by itself; `OFF` stops it |
 | `TRUNCATE TABLE weather` | every attached row goes, the table stays |
-| `DROP TABLE weather` | the table goes |
+| `DROP TABLE weather` | the table goes; refused while a [materialised view](#114-materialised-views) reads it |
 
-What each statement answers is in [section 14.1](#141-statements).
+What each statement answers is in [section 14.1](#141-statements). A materialised view takes
+[some of them](#statements-on-the-views-own-table).
 
 `ADD COLUMN IF NOT EXISTS`, `DROP COLUMN IF EXISTS` and `DROP TABLE IF EXISTS` turn the error into a no-op. The
 designated timestamp can be neither renamed nor dropped. A `DEDUP` key, a JSON column that a generated column reads and
@@ -1027,7 +1028,8 @@ and `DROP DETACHED`, in plain column files for `COMPRESS`, compressed for `DECOM
 and column changes is in [cdb §7.2](cdb.md#72-remove-data-yourself). To query an archived file without attaching it, use
 [`read_parquet`](#134-read-files-read_parquet-and-read_csv).
 
-cdb has no `CREATE TABLE … AS SELECT`. Create the table, then fill it with `INSERT INTO … SELECT`.
+cdb has no `CREATE TABLE … AS SELECT`. Create the table, then fill it with `INSERT INTO … SELECT`. For rows that follow
+the tables they come from, create a [materialised view](#114-materialised-views).
 
 #### Change a JSON schema
 
@@ -1038,6 +1040,285 @@ See [the JSON schema lifecycle](json.md#5-change-a-schema-on-an-existing-column)
 Why these statements have this shape:
 [destructive SQL, EXPLAIN and access](adr/0012-cdb-destructive-sql-explain-and-access.md) and
 [column changes, backup and IN subqueries](adr/0013-cdb-column-changes-backup-and-in-subqueries.md).
+
+### 11.4 Materialised views
+
+<!-- picture wanted: images/sql-materialized-view.svg, one late row in weather, the one bucket it marks in the view, the stored buckets around it, and the read that joins stored and computed buckets -->
+
+A **materialised view** is a query with a name and a table of its own. The table stores the query's rows, so a read
+does not compute them again. You read it like any table:
+
+```sql
+CREATE MATERIALIZED VIEW daily_high AS
+SELECT ts, city, max(temp) AS high, sum(rain) AS rain FROM weather SAMPLE BY 1d;
+
+SELECT * FROM daily_high ORDER BY ts, city;
+```
+
+```text
+ts                    city    high  rain
+2026-06-01T00:00:00Z  Lima    19.0  0
+2026-06-01T00:00:00Z  Madrid  29.5  0
+2026-06-01T00:00:00Z  Oslo    14.0  8
+2026-06-02T00:00:00Z  Lima    18.5  0
+2026-06-02T00:00:00Z  Madrid  31.0  0
+2026-06-02T00:00:00Z  Oslo    8.0   3
+```
+
+**A read of a view answers what its query answers on the tables as they are now.** The stored rows are a cache. When a
+row of `weather` is written, changed or deleted, cdb marks the days it touches. A read takes the unmarked days from the
+store and computes the marked ones from `weather`, so an old answer is never handed out, whatever the refresh clause.
+There is one exception, and it is deliberate: a view that is not `FULL REFRESH` keeps its rows when the partitions
+they came from are dropped ([below](#when-the-tables-under-a-view-change)).
+
+> **Learn: a materialised view.** A plain view is a saved query: every read computes it again. A materialised view
+> also saves the answer. The hard part is to notice when the answer is out of date. Many rows arrive in time order, so
+> most changes touch only the newest buckets, and only those need computing again. cdb marks changes as time ranges and
+> maps each one to the buckets of the view it can reach. That is why a view needs a time column.
+
+#### The statements
+
+| Statement | Effect |
+|---|---|
+| `CREATE MATERIALIZED VIEW daily_high AS SELECT …` | makes the view; `IF NOT EXISTS` before the name skips a view that exists, not a table |
+| `ALTER MATERIALIZED VIEW daily_high SET REFRESH ON COMMIT` | changes when it is refreshed |
+| `REFRESH MATERIALIZED VIEW daily_high` | computes and stores what is marked, now |
+| `REFRESH MATERIALIZED VIEW daily_high RANGE '2026-06-01' TO '2026-06-02'` | computes and stores the buckets of that range, marked or not; both ends are included and must be constants |
+| `REFRESH MATERIALIZED VIEW daily_high FULL` | computes and stores everything, except what is [kept](#when-the-tables-under-a-view-change); it also repairs a view whose [stored state cannot be read](#see-the-state-of-a-view) |
+| `DROP MATERIALIZED VIEW daily_high` | the view and its rows go, the tables it reads stay; `IF EXISTS` skips one that is absent |
+
+A `REFRESH` stores one partition of the view after the other, the newest first, and commits each. A partition that
+cannot be stored stays marked and holds back no older one: the refresh goes on, and the statement fails once, at the
+end, with the first reason. What it stored until then stays. A cancelled refresh, or one of a view that became
+`invalid`, ends at once.
+
+`CREATE` waits when a commit is being written to a table the query reads, such as that of a long `UPDATE`. It waits
+for ten seconds at most and is then refused: `cannot create materialized view while apply is running`. Meanwhile the
+other tables of the query are read and written as usual.
+
+`CREATE` takes its clauses between the name and `AS`, in this order. Each is optional:
+
+```sql
+CREATE MATERIALIZED VIEW IF NOT EXISTS hourly_temp
+REFRESH ON CLOSE DELAY 5m
+PARTITION BY MONTH AS
+SELECT ts, city, avg(temp) AS avg_temp FROM weather SAMPLE BY 1h;
+```
+
+| Clause | Means | Without it |
+|---|---|---|
+| `REFRESH …` | when the marked buckets are computed and stored | `REFRESH ON READ` |
+| `FULL REFRESH` | any change of a table computes the whole view again; it lets a view hold a query whose changes cannot be mapped | the query must be one that can be mapped |
+| `PARTITION BY unit` | the [partitions](#112-partitions-and-ttl) of the view's own table | the unit of the first table the query reads |
+
+The columns of the view are those of the query. Its designated timestamp is the time bucket. A view has no TTL until
+you set one, and no `DEDUP` key.
+
+#### When a view is refreshed
+
+The clause decides who waits for the work. It does not decide whether an answer is right.
+
+| Clause | A marked bucket is computed | Fits |
+|---|---|---|
+| `REFRESH ON READ` | by the first query that needs it, within the time range that query asks for; the server then stores it in the background | a view read now and then, or only in its newest part |
+| `REFRESH ON COMMIT` | in the background, soon after the commit; a burst of commits counts as one | a dashboard read all the time |
+| `REFRESH ON CLOSE [DELAY 5m]` | in the background, once the bucket has ended and the delay has passed | rows that arrive in time order, at most the delay late |
+| `REFRESH EVERY 10m` | in the background, on a timer | many small writes, few reads |
+
+A write never computes a view, it only marks a time range. An interval is a whole number and one of the units `n`,
+`U` (microseconds), `T` (milliseconds), `s`, `m`, `h`, `d` and `w`. Months and years are refused, and so are zero and
+a length below one microsecond.
+
+A new view holds nothing yet. `ON READ` leaves it so until a query comes. The other clauses fill it in the background,
+one partition after the other. A read during the fill computes what is missing. Whatever the clause, the server
+stores in the background the buckets that a read had to compute.
+
+A query with a condition on the view's time column computes only marked buckets inside that range:
+`SELECT * FROM daily_high WHERE ts >= '2026-06-02'` never touches the first day. A condition on another column, such as
+`city = 'Oslo'`, filters the answer and saves no computing.
+
+#### Which queries can be a view
+
+cdb must know which buckets a changed row can reach. It works that out from the query and calls it the **mapping**:
+
+| Mapping | Query | A changed row marks |
+|---|---|---|
+| `EXACT` | one table with `SAMPLE BY`, or with `GROUP BY` a bucket of the designated timestamp: `timestamp_floor('1h', ts)`, `date_trunc('month', ts)` | its own bucket |
+| `EXACT` | two such subqueries joined on the equal bucket | its own bucket |
+| `BOUNDED` | `ASOF JOIN … TOLERANCE 10s`, with or without a time bucket over it | a left row its own bucket; a right row every bucket from its time to 10 seconds later |
+| `FULL` | any other query with a timestamp column, under `FULL REFRESH` | the whole view |
+
+`WHERE`, `HAVING`, computed columns, a subquery, `ORDER BY` and a `WITH` query read once are fine on top. `EXPLAIN`
+answers the mapping before you create anything:
+
+```sql
+EXPLAIN CREATE MATERIALIZED VIEW daily_high AS
+SELECT ts, city, max(temp) AS high, sum(rain) AS rain FROM weather SAMPLE BY 1d;
+```
+
+```text
+CreateView daily_high (ts:TIMESTAMP, city:SYMBOL, high:DOUBLE, rain:LONG) timestamp=0 partition=DAY dedup=[] ttlMicros=0 REFRESH ON READ
+  Input weather EXACT bucket=1d before=0us after=0us
+```
+
+The plan of the query follows these lines. `before` and `after` are how far a changed row reaches past its own time.
+
+A query that cannot be mapped is refused, and the message says why:
+`cannot create a materialized view over <reason> [view=…]`. `FULL REFRESH` accepts these:
+
+| Query | Reason in the message |
+|---|---|
+| `ASOF JOIN` alone | `ASOF JOIN without TOLERANCE: a row of the right table can change any later left row` |
+| no time bucket | `a query without a time bucket: it needs SAMPLE BY, or GROUP BY a bucket of the designated timestamp` |
+| a `GROUP BY` without a bucket, as in `SELECT max(ts), max(temp) FROM weather` | `GROUP BY without a time key: a change moves the whole group` |
+| a table without a designated timestamp | `JOIN with a table without designated timestamp: cities`, or `a table without designated timestamp: cities` where it is read alone |
+| any other join | `JOIN whose sides are not matched on the same time bucket`, `CROSS JOIN: a row meets every row of the other side` |
+| a window function | `a window function: a change moves the rows of other buckets` |
+| `LIMIT`, `LATEST ON` | `LIMIT: a change moves which rows it keeps`, `LATEST ON: a change moves which rows it keeps` |
+| `DISTINCT` | `SELECT DISTINCT: use GROUP BY with a time bucket` |
+| `UNION` and the other set operations | `UNION: a row can come from either side` |
+| `json_each` | `json_each: its rows have no time of their own` |
+| a bucket over a bucket | `a time bucket of another time bucket: 1d of 1h` |
+
+These are refused with `FULL REFRESH` too:
+
+| Query | Reason in the message | Instead |
+|---|---|---|
+| `SAMPLE BY … FILL` | `SAMPLE BY with FILL: a bucket would depend on the ones before it` | fill when you read the view: `SELECT ts, max(high) FROM daily_high SAMPLE BY 1d FILL(PREV)` |
+| `now()`, `rnd_double()` and their like | `now(): it answers otherwise each time it runs` | put the condition on the read |
+| `IN (SELECT …)` | `an IN subquery: a change of its answer can change every row` | a join under `FULL REFRESH` |
+| a table function | `table function read_csv: it does not tell when its rows change` | a table |
+| another view | `another materialized view: daily_high` | the tables that view reads |
+| a `WITH` query read twice | `a WITH query read more than once: d` | write it out twice |
+| no timestamp in the answer, as in `SELECT city, max(temp) … GROUP BY city` | `a query that returns no time column`; without `FULL REFRESH` this query is refused for its `GROUP BY` first, with `GROUP BY without a time key: a change moves the whole group` | a time bucket, or `max(ts)` with `FULL REFRESH` |
+| a parameter, `$1`, from any client | `cannot create a materialized view with a parameter: write its value` | the value itself |
+
+`SCHEMA` after the name and `AS OF NOW` in the query are refused with `not supported yet`.
+
+A `FULL REFRESH` view is stored as a whole or not at all, and a row without a time cannot be stored. `max(ts)` over an
+empty table is such a row: its time is `NULL`. While the answer holds one, a refresh stores nothing, every read
+computes the view and stays right, and `materialized_views()` gives the reason.
+
+#### When the tables under a view change
+
+| Change of a table the query reads | The view |
+|---|---|
+| `INSERT`, line protocol, `/ingest`, late rows, `UPDATE`, `DELETE`, `INSERT … REPLACE WHERE`, `TRUNCATE` | the buckets it reaches are marked |
+| `DROP PARTITION`, `DETACH PARTITION`, a partition that TTL drops | **keeps** the stored buckets of that range as they are: the rows they came from are gone. A `FULL` view is marked whole instead |
+| `ATTACH PARTITION` | its buckets are marked and follow the table again |
+| a column the query reads is dropped or renamed | is `invalid`: it answers what it stored, `materialized_views()` says why, and it is not refreshed until its query runs again |
+| a column is added | nothing, with two exceptions that make the view `invalid`: the query is `SELECT *`, so its columns would change; or the query joins tables and writes a column of the same name without its table, so the name now means two columns. Write `c.w`, not `w`, in a join |
+| a column the query does not read is dropped or renamed, `SET TTL`, compression | nothing |
+| `DROP TABLE` | is refused: `refuse to drop table that materialized views read [table=weather, views=daily_high]`; drop the view first |
+
+One transaction marks one time range, from its first row to its last. A batch with one row of last year in it marks
+everything in between.
+
+Keeping the buckets of dropped partitions is what lets you hold raw rows for a week and their averages for years: put
+a TTL on the table and a longer one, or none, on the view. Three rules come with it. A bucket that lost only some of
+its rows is kept whole. A bucket is kept only if it was stored: refresh a view before you drop the rows under it. And
+a row written later into a dropped partition makes all buckets of that partition live again: they are computed from the
+rows the table has now, and what was kept of them is lost. So do not send late rows for days you have dropped. A `FULL`
+view keeps nothing: it is computed again from the rows that are left.
+
+A TTL on the view limits what is stored, not what a read answers. While the table still has the rows of an older
+bucket, a read computes that bucket from them. It is gone from the answers once both limits have passed.
+
+> **Learn: retention and roll-ups.** Raw readings are large and lose their value fast. Their averages are small and
+> keep it. So a time-series system often stores both, each with its own age limit, and calls the averages a roll-up.
+> In cdb the roll-up is a view, and the age limits are the TTL of the table and the TTL of the view.
+
+#### Statements on the view's own table
+
+A view is stored in a table, and some table statements work on it:
+
+| Works on a view | Refused, as the rows are the query's |
+|---|---|
+| `SELECT`, in any place a table can stand | `INSERT`, `UPDATE`, `DELETE`, line protocol and `/ingest` |
+| `ALTER TABLE daily_high SET TTL 5 YEARS`, `SET COMPRESSION ON`, `COMPRESS` and `DECOMPRESS PARTITION` | `TRUNCATE TABLE`, `ADD COLUMN`, `DROP COLUMN`, `RENAME COLUMN`, `ALTER COLUMN` |
+| `DROP PARTITION`, `DETACH PARTITION [TO PARQUET]`, `DROP DETACHED PARTITION` | `DROP TABLE`: use `DROP MATERIALIZED VIEW` |
+| `ATTACH PARTITION` of a partition detached from this view | `ATTACH PARTITION` of any other |
+
+In SQL the refusals read `cannot insert into a materialized view [view=daily_high]`. Line protocol and `/ingest` answer
+`refuse to write rows of a materialized view, its query gives them [view=daily_high]`. Dropping or detaching a partition
+of the view marks its buckets, and the next read computes them again from the table. Buckets whose rows are gone from
+the table cannot be computed again, so they are lost. `EXPLAIN ALTER TABLE daily_high DROP PARTITION LIST '2026-06-01'`
+names them before you drop.
+
+#### See the state of a view
+
+Three table functions list the views. They take no argument:
+
+```sql
+SELECT view_name, refresh, state, dirty_ranges FROM materialized_views();
+SELECT * FROM materialized_view_inputs() WHERE view_name = 'daily_high';
+SELECT * FROM materialized_view_stats() WHERE view_name = 'daily_high' ORDER BY minute;
+```
+
+`materialized_views()` answers one row per view:
+
+| Column | Type | Holds |
+|---|---|---|
+| `view_name`, `query` | `VARCHAR` | the name, and the query as it was written |
+| `refresh` | `VARCHAR` | the refresh clause |
+| `state` | `VARCHAR` | `valid`; `filling` while a part of the view's time that can be stored never was; `invalid` when the query no longer runs or the view's stored state cannot be read |
+| `reason` | `VARCHAR` | why the view is `invalid`, or why a `FULL` view cannot be stored; else `NULL` |
+| `inputs` | `VARCHAR` | the tables it reads, separated by commas |
+| `dirty_ranges` | `LONG` | how many time ranges are marked |
+| `dirty_since` | `TIMESTAMP` | since when; `NULL` when nothing is marked |
+| `last_refresh`, `last_refresh_us` | `TIMESTAMP`, `LONG` | when the last refresh ran and how many microseconds it took; `NULL` before the first |
+| `stored_rows` | `LONG` | the rows in the view's table |
+
+Marked ranges are normal, with `ON READ` above all: they say what the next read or refresh computes, not that an
+answer is wrong. `filling` is normal too. An `ON READ` view stays so until all of it was asked for, and an `ON CLOSE`
+view because the time still to come is not stored. A `REFRESH MATERIALIZED VIEW` without a range makes either `valid`.
+Three kinds of buckets do not count, as no refresh can store them: those whose rows were dropped before they were
+stored, those in a detached partition of the view, and those older than the view's TTL. One view stays `filling` after
+a refresh: a `FULL` view whose answer holds a row without a time, and `reason` says so.
+
+An `invalid` view answers what it stored. How it becomes `valid` again depends on the reason:
+
+| Reason starts with | Do |
+|---|---|
+| `query no longer plans` | undo the change of the table: rename the column back, or drop the one that was added. Else drop the view and create it again |
+| `cannot read its state` | `REFRESH MATERIALIZED VIEW daily_high FULL`: it computes everything again and keeps the buckets whose rows are gone. A restart alone helps only when the file can be read again and no table of the view took a commit meanwhile |
+
+`materialized_view_inputs()` answers one row per view and table it reads: `view_name`, `table_name`, `mapping`,
+`input_txn` (the table's last transaction) and `reflected_txn` (the last one the stored rows include, `NULL` if none).
+
+`materialized_view_stats()` answers one row per view and minute in which it was refreshed or a read had to compute. It
+covers the 60 minutes up to the last such minute of the view, so quiet minutes in between count and have no row. The
+numbers live in memory and start again with the server.
+
+| Column | Type | Holds |
+|---|---|---|
+| `view_name`, `minute` | `VARCHAR`, `TIMESTAMP` | the view and the start of the minute |
+| `refreshes`, `refreshed_buckets`, `replaced_rows`, `refresh_us` | `LONG` | the refreshes, the buckets they computed, the rows they wrote and the microseconds they took |
+| `reads`, `read_buckets`, `read_rows`, `read_us` | `LONG` | the same of reads that had to compute: how many, their buckets, their rows and their time |
+
+If `read_us` grows, readers pay for the view: `ON COMMIT` or `ON CLOSE` moves that work to the background.
+
+`EXPLAIN SELECT * FROM daily_high` shows what a read does: a `ViewScan` line, the tables with their mapping, the scan of
+the stored rows and the plan that computes the marked ones.
+
+#### Limits of a view
+
+| Limit | What it means for you |
+|---|---|
+| 1,024 time ranges to compute for each table a view reads | past it the two nearest join, and more is computed again than changed. Ranges of dropped rows have no bound and never join: a view never freezes a day whose rows are still there |
+| a view counts as a table | toward the [1,000 tables](cdb.md#9-limits) of a database |
+| a view reads tables only | not another view |
+| each table is read at its own instant | a view over two tables, like any query over two, does not see both at one instant while they are written |
+
+Drop the views of this section before you go on; `weather` stays:
+
+```sql
+DROP MATERIALIZED VIEW IF EXISTS daily_high;
+DROP MATERIALIZED VIEW IF EXISTS hourly_temp;
+```
+
+How it works inside: [the cdb module](modules/cdb.md). Why it has this shape:
+[ADR 0035](adr/0035-cdb-materialised-views.md).
 
 ## 12. Change rows: INSERT, UPDATE, DELETE
 
@@ -1132,7 +1413,7 @@ documents to a proven second run. Why it has this shape: [ADR 0029](adr/0029-cdb
 |---|---|
 | `SHOW TABLES` | the table names |
 | `SHOW COLUMNS FROM weather` | one row per column: name, type, whether it is the designated timestamp or a `DEDUP` key |
-| `SHOW CREATE TABLE weather` | the `CREATE TABLE` statement that rebuilds the table |
+| `SHOW CREATE TABLE weather` | the `CREATE TABLE` statement that rebuilds the table, or the `CREATE MATERIALIZED VIEW` statement of a view, followed by an `ALTER TABLE` for its TTL and one for its compression if it has them; run them one after the other |
 | `SHOW PARTITIONS FROM weather` | one row per partition, attached and detached, oldest first; its columns are below |
 | `SHOW WAL`, `SHOW WAL FROM weather` | the state of each table's write log |
 | `SHOW STORAGE` | the bytes each table takes on disk, then the whole data root's, with the storage limit and free space. A table whose startup recovery failed is `degraded`, with the cause in `error` ([cdb guide](cdb.md#76-disk-space)) |
@@ -1167,9 +1448,12 @@ weather     ts                   DAY
 
 | Table function | Answers |
 |---|---|
-| `tables()`, `show_tables()` | one row per table. In `tables()`, `table_suspended` is true if the table failed to recover at startup. Find the cause in `wal_tables()` or `SHOW STORAGE` |
+| `tables()`, `show_tables()` | one row per table. In `tables()`, `table_suspended` is true if the table failed to recover at startup. Find the cause in `wal_tables()` or `SHOW STORAGE`. `matView` is true and `table_type` is `M` for a [materialised view](#114-materialised-views) |
+| `materialized_views()` | one row per materialised view: its query, refresh clause, state and what it has yet to store ([section 11.4](#see-the-state-of-a-view)) |
+| `materialized_view_inputs()` | one row per view and table it reads, with the mapping and how far the stored rows follow the table |
+| `materialized_view_stats()` | one row per view and minute: what refreshes and reads computed, and the time it took |
 | `table_columns('weather')`, `show_columns('weather')` | the columns of a table |
-| `show_create_table('weather')` | the `CREATE TABLE` statement that rebuilds the table |
+| `show_create_table('weather')` | the row of `SHOW CREATE TABLE weather` |
 | `table_partitions('weather')` | the rows of `SHOW PARTITIONS FROM weather` |
 | `wal_tables()`, `show_wal()`, `show_wal('weather')`, `wal_apply_stats()` | the write log's state and counters |
 | `storage()` | the rows of `SHOW STORAGE` |
@@ -1233,7 +1517,9 @@ Read it from the bottom up. It is the picture of section 2, drawn by cdb.
 
 Add `ts IN '2026-06-02'` to the query and the scan's range becomes `[2026-06-02T00:00:00Z, 2026-06-03T00:00:00Z)`:
 proof that the time filter skips the other partitions. A change explains itself too:
-`EXPLAIN DELETE FROM weather WHERE city = 'Lima'` answers `Delete weather where =($1, 'Lima')`.
+`EXPLAIN DELETE FROM weather WHERE city = 'Lima'` answers `Delete weather where =($1, 'Lima')`. Before
+`CREATE MATERIALIZED VIEW` it says which changes of a table reach which buckets of the view
+([section 11.4](#which-queries-can-be-a-view)).
 
 > **Learn: a query plan.** A plan is a tree of small machines, each doing one job: read, filter, fold, sort, cut.
 > Rows flow from the leaves to the root, and each machine asks the one below for its next rows. This design, called
@@ -1245,7 +1531,7 @@ proof that the time filter skips the other partitions. A change explains itself 
 
 `BACKUP TO '/absolute/folder'` copies every table into a new folder and answers the number of tables copied. The
 folder must not exist yet. Restoring is a server task, in [cdb](cdb.md). What a backup keeps of detached partitions
-is in [cdb §7.4](cdb.md#74-backup).
+and of materialised views is in [cdb §7.4](cdb.md#74-backup).
 
 ### 13.4 Read files: read_parquet and read_csv
 
@@ -1368,6 +1654,8 @@ Why files are read this way: [ADR 0024](adr/0024-cdb-external-files.md).
 | `ALTER TABLE … DETACH PARTITION LIST [TO PARQUET]` \| `ATTACH PARTITION LIST` \| `DROP DETACHED PARTITION LIST` | the partitions detached, converted, attached or dropped; skipped names are not counted |
 | `ALTER TABLE … COMPRESS PARTITION LIST` \| `DECOMPRESS PARTITION LIST` | the partitions changed; skipped names are not counted |
 | `DROP TABLE` | zero |
+| [`CREATE MATERIALIZED VIEW`](#114-materialised-views), `ALTER MATERIALIZED VIEW … SET REFRESH`, `DROP MATERIALIZED VIEW` | zero |
+| `REFRESH MATERIALIZED VIEW` | the rows it stored |
 | `TRUNCATE TABLE` | the attached rows removed |
 | `INSERT`, with [`REPLACE WHERE`](#121-replace-the-rows-of-a-time-range) or without | the rows written; the rows replaced are not counted |
 | `UPDATE`, `DELETE` | the rows changed or removed |
@@ -1377,8 +1665,8 @@ Why files are read this way: [ADR 0024](adr/0024-cdb-external-files.md).
 
 The embedded API answers each count above. HTTP answers the same counts as `{"dml":"OK","updated":n}`, with one
 exception: `CREATE TABLE` answers `{"ddl":"OK"}`. On the PostgreSQL wire only `INSERT`, `UPDATE` and `DELETE`
-carry their count in the command tag. `CREATE`, `ALTER`, `DROP` and `TRUNCATE` answer a tag such as `ALTER TABLE`,
-and `BACKUP` answers the tag `BACKUP` alone.
+carry their count in the command tag. `CREATE`, `ALTER`, `DROP` and `TRUNCATE` answer a tag such as `ALTER TABLE`, for
+a materialised view too, and `BACKUP` and `REFRESH` answer that word alone.
 
 For prepared statements, PostgreSQL Describe reports parameterized cast result types, one text column for
 `EXPLAIN` and no result columns for writes. Execute evaluates the bound values and can reject them even if
@@ -1402,7 +1690,7 @@ Keywords are accepted in any case.
 
 ```
 statement      ::= ( query | create_table | alter_table | drop_table | truncate | insert | update | delete | show
-                   | backup | "EXPLAIN" statement ) [ ";" ]
+                   | create_view | alter_view | refresh_view | drop_view | backup | "EXPLAIN" statement ) [ ";" ]
 query          ::= [ "WITH" cte { "," cte } ] set_expr [ "ORDER BY" order_item { "," order_item } ] [ "LIMIT" limit ]
 cte            ::= name "AS" "(" query ")"                       -- non-recursive: sees only the CTEs before it
 set_expr       ::= intersect_expr { ( "UNION" [ "ALL" ] | "EXCEPT" ) intersect_expr }
@@ -1454,6 +1742,13 @@ alter_table    ::= "ALTER" "TABLE" name ( "SET" "TTL" number word
                                         | "ALTER" "COLUMN" name ( json_set_schema | "VALIDATE" "SCHEMA" | "DROP" "SCHEMA" ) )
 json_set_schema ::= "SET" json_schema [ "FOR" "NEW" "WRITES" ]
 drop_table     ::= "DROP" "TABLE" [ "IF" "EXISTS" ] name
+create_view    ::= "CREATE" "MATERIALIZED" "VIEW" [ "IF" "NOT" "EXISTS" ] name [ refresh ] [ "FULL" "REFRESH" ]
+                   [ "PARTITION" "BY" word ] "AS" query
+refresh        ::= "REFRESH" ( "ON" "READ" | "ON" "COMMIT" | "ON" "CLOSE" [ "DELAY" interval ] | "EVERY" interval )
+interval       ::= integer ( "n" | "U" | "T" | "s" | "m" | "h" | "d" | "w" )   -- as in 5m, at least one microsecond
+alter_view     ::= "ALTER" "MATERIALIZED" "VIEW" name "SET" refresh
+refresh_view   ::= "REFRESH" "MATERIALIZED" "VIEW" name [ "RANGE" expr "TO" expr | "FULL" ]
+drop_view      ::= "DROP" "MATERIALIZED" "VIEW" [ "IF" "EXISTS" ] name
 truncate       ::= "TRUNCATE" "TABLE" name
 backup         ::= "BACKUP" [ "DATABASE" ] "TO" string
 insert         ::= "INSERT" "INTO" name [ "(" name { "," name } ")" ] [ "REPLACE" "WHERE" expr ]
@@ -1676,7 +1971,8 @@ An aggregate also answers for the JSON array of a single row, in a subquery over
 `count`, `min`, `max`, `first`, `last` with `OVER` ([section 9](#9-window-functions-compute-without-folding)).
 
 **Table functions**: `tables`, `show_tables`, `table_columns`, `show_columns`, `show_create_table`,
-`table_partitions`, `wal_tables`, `show_wal`, `wal_apply_stats`, `storage`, `long_sequence`
+`table_partitions`, `materialized_views`, `materialized_view_inputs`, `materialized_view_stats`, `wal_tables`, `show_wal`,
+`wal_apply_stats`, `storage`, `long_sequence`
 ([section 13.1](#131-show-and-the-catalogue-functions)), `read_parquet`, `read_csv`
 ([section 13.4](#134-read-files-read_parquet-and-read_csv)), `json_each`
 ([JSON §2.3](json.md#23-turn-arrays-into-rows-and-rows-into-arrays)). Their arguments are constants, but `json_each`'s.
@@ -1699,6 +1995,10 @@ cdb refuses these with a clear error. Each has a way round.
 | `SAMPLE BY 1w`, `ALIGN TO FIRST OBSERVATION` | `GROUP BY timestamp_floor('w', ts)`; buckets align to the calendar |
 | `CREATE TABLE … AS SELECT` | `CREATE TABLE`, then `INSERT INTO … SELECT` |
 | `COPY` | `INSERT INTO … SELECT … FROM read_csv(…)` ([section 13.4](#134-read-files-read_parquet-and-read_csv)) |
+| `CREATE VIEW` | a `WITH` query, or a [materialised view](#114-materialised-views) |
+| a materialised view over another one | a view over the tables that one reads |
+| a materialised view of totals without a time, as in `SELECT city, max(temp) …` | a view with a time bucket, folded when you read it: `SELECT city, max(high) FROM daily_high GROUP BY city` |
+| `AS OF NOW` and `SCHEMA` in `CREATE MATERIALIZED VIEW` | nothing yet: both are refused with `not supported yet` |
 | several statements in one `/exec` request | one request each, or the PostgreSQL wire |
 | types beyond the twelve and their aliases | the nearest supported type |
 | nanosecond timestamp sequences, nanosecond precision in `ASOF JOIN TOLERANCE`, or changing a column's timestamp type | `TIMESTAMP_NS` columns, whole-microsecond tolerances and explicit casts when writing to a new column |
@@ -1713,13 +2013,15 @@ cdb refuses these with a clear error. Each has a way round.
 | Keys an `ASOF JOIN` holds from its right side | 1,000,000 |
 | Buckets a `SAMPLE BY … FILL` lays out, times its keys | 10,000,000 |
 | Entries `json_schema_errors` answers for one document | 100, or as many as reach 16,384 characters |
+| Time ranges to compute that a materialised view keeps for each table it reads | 1,024; past it the two nearest join, nothing is refused. Ranges of dropped rows have no bound |
+| Minutes `materialized_view_stats()` covers for each view | the 60 up to its last refresh or computing read, in memory |
 
 Over HTTP and the PostgreSQL wire, the server adds two limits of its own: 1,000,000 rows for one result and 60 s
 for one query. [`/arrow`](cdb.md#36-arrow-rows-as-an-arrow-stream) sends rows as it finds them and has neither: it
 bounds the time between two batches. A change runs to its end.
 
 A server started with secrets has two roles. The reader's secret runs queries, `SHOW` and `EXPLAIN`. Every other
-statement needs the owner's secret. The secrets, the server's limits and the answer for each are in [cdb](cdb.md).
+statement needs the owner's secret, the four statements of a materialised view among them; reading a view is a query. The secrets, the server's limits and the answer for each are in [cdb](cdb.md).
 
 ## Where next
 

@@ -98,7 +98,8 @@ front of a statement. The planner walks the tree in the same way later, so this 
 `Ast` is a set of records in four sealed families: `Ast.Statement`, `Ast.QueryBody`, `Ast.From` and `Ast.Expr`. Names of
 tables and columns are kept as written; function names are made lower case, and type names upper case. Nothing says
 whether `price` is a column, which type it has, or whether `foo(1)` exists. Most nodes keep `pos`, their place in the
-text, so that the planner can point at the right word when it finds that a column is missing.
+text, so that the planner can point at the right word when it finds that a column is missing. `CREATE MATERIALIZED VIEW`
+keeps the text of its query as well as its tree, since the store keeps the text.
 
 ### 2.6 Errors
 
@@ -120,6 +121,10 @@ as it is. `order` is a reserved word, so it becomes `"order"`, and `two words` b
 TABLE` uses it.
 
 ### 2.8 Hints from the PostgreSQL port
+
+A `$1` that no value was put in for is a token of its own (`Lexer.Kind.PARAMETER`). In a statement that creates a view
+`Parser` refuses it with `cannot create a materialized view with a parameter: write its value`; anywhere else it is an
+unexpected character.
 
 A PostgreSQL client may send a statement with holes (`$1`) and the values apart. The server puts the values in as SQL
 text and then parses. In three cases the text alone is not enough, and the server binds a scoped value around the
@@ -152,7 +157,7 @@ statements are parsed at once without a lock. The tree is never changed after it
 |---|---|
 | `Parser` | The grammar: one method per rule, from `statement()` to `primary()`. `parse(sql)` is the entrance, `nameText(name)` the way back for names. |
 | `Lexer` | Cuts the text into tokens. Used by `Parser` only. |
-| `Ast` | The tree: 16 kinds of statement, query bodies, what stands in `FROM`, and 13 kinds of expression. |
+| `Ast` | The tree: 20 kinds of statement, query bodies, what stands in `FROM`, and 13 kinds of expression. |
 | `WireTexts` | What a wire knows about a statement's texts, asked by the parser and the planner. |
 | `SqlJson` | Finds where a piece of JSON starts and ends inside SQL, and tells an array's bracket from a JSON one. Shared with the PostgreSQL port. |
 
@@ -160,7 +165,7 @@ statements are parsed at once without a lock. The tree is never changed after it
 
 | To do this | Start here | The tests that hold it |
 |---|---|---|
-| add a statement | a record in `Ast.Statement`, a branch in `Parser.statement` | `ParserTest`, `ParserColumnTest`, `ParserDestructiveTest` |
+| add a statement | a record in `Ast.Statement`, a branch in `Parser.statement` | `ParserTest`, `ParserColumnTest`, `ParserDestructiveTest`, `ParserViewTest` |
 | add an operator | the method of its strength in `Parser`; a new symbol also in `Lexer` | `ParserTest`, `LexerTest` |
 | add a clause to `SELECT` | `Parser.select`, `Parser.selectTail`, `Ast.Select` | `ParserTest`, `CorpusParseTest` |
 | change the depth limit | `Parser.MAX_DEPTH`; its comment tells how it was measured | `ParserDepthTest` |

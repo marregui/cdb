@@ -36,6 +36,11 @@ public interface WireTexts {
     default void compared(final int offset) {
     }
 
+    /** Whether the client sent the constant at {@code offset} as a parameter, of whatever type. */
+    default boolean parameter(final int offset) {
+        return false;
+    }
+
     /** The statement is planned: refuses it when a parameter that is no text stands where a text goes. */
     default void planned() {
     }

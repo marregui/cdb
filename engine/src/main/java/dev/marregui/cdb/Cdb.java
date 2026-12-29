@@ -8,6 +8,7 @@ import java.util.function.Consumer;
 import org.jetbrains.annotations.TestOnly;
 
 import dev.marregui.cdb.internal.exec.Executor;
+import dev.marregui.cdb.internal.exec.ViewRefresher;
 import dev.marregui.cdb.internal.exec.pool.QueryContext;
 import dev.marregui.cdb.internal.exec.pool.QueryPool;
 import dev.marregui.cdb.internal.plan.Plan;
@@ -20,7 +21,7 @@ import dev.marregui.cdb.internal.vector.QueryMemory;
 
 /**
  * The embedded entry point for cdb, a columnar database partitioned by time. It runs SQL and accepts line-protocol
- * writes through {@link #appender()}.
+ * writes through {@link #appender()}. While it is open one thread refreshes its materialised views.
  * Thread-safe: any number of queries at once, one writer per table.
  */
 public final class Cdb implements AutoCloseable {
@@ -32,6 +33,7 @@ public final class Cdb implements AutoCloseable {
     // numbers, so its threads are busy while the receiver keeps up, and little for one that does not
     private static final long STREAM_AHEAD_BYTES = 2L << 20;
 
+    private final ViewRefresher refresher;
     private final Store store;
     // written by a test before it queries, read by the querying threads; given the statement's cancel, null when the
     // statement cannot be cancelled
@@ -39,8 +41,9 @@ public final class Cdb implements AutoCloseable {
     volatile Consumer<CdbCancel> beforeQuery = _ -> {
     };
 
-    private Cdb(final Store store) {
+    private Cdb(final Store store, final ViewRefresher refresher) {
         this.store = store;
+        this.refresher = refresher;
     }
 
     /** The database under {@code root}, created when the folder is missing. */
@@ -54,8 +57,19 @@ public final class Cdb implements AutoCloseable {
      */
     public static Cdb open(final Path root, final CdbOptions options) {
         final Store store = Store.open(root, options);
-        store.logOpened();
-        return new Cdb(store);
+        try {
+            store.logOpened();
+            final ViewRefresher refresher = new ViewRefresher(store, String.valueOf(root.getFileName()));
+            refresher.start();
+            return new Cdb(store, refresher);
+        } catch (final Throwable t) {
+            try {
+                store.close();
+            } catch (final Throwable t2) {
+                t.addSuppressed(t2);
+            }
+            throw t;
+        }
     }
 
     /** Runs {@code sql}, every row of a query. */
@@ -206,10 +220,15 @@ public final class Cdb implements AutoCloseable {
         return store.health();
     }
 
-    /** Closes the store; idempotent. */
+    /** Stops the refresh that runs, and closes the store; idempotent. */
     @Override
     public void close() {
-        store.close();
+        final long startNanos = System.nanoTime();
+        try {
+            refresher.close();
+        } finally {
+            store.close(System.nanoTime() - startNanos);
+        }
     }
 
     private static long nowMicros() {

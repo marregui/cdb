@@ -576,6 +576,9 @@ final class IlpAppender implements CdbAppender {
                     designatedValue(name, createNanos, micros, nanos);
                 }
                 create(name, type);
+            } else if (def.view() != null) {
+                throw new CdbException("refuse to write rows of a materialized view, its query gives them [view=" + name
+                        + ']', -1);
             } else if (explicitTimestamp) {
                 designatedValue(name, def.hasNanosecondTimestamp(), micros, nanos);
             }

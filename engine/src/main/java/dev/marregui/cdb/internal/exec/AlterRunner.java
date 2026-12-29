@@ -3,13 +3,13 @@ package dev.marregui.cdb.internal.exec;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.store.Store;
-import dev.marregui.cdb.internal.store.TableReader;
 import dev.marregui.cdb.internal.store.TableWriter;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 
 /**
  * ALTER TABLE: one transaction through the table's writer. Rows written before an added column read it as NULL, but a
- * generated column is computed for them in the same transaction, by the rewrite of an UPDATE.
+ * generated column is computed for them in the same transaction, by the rewrite of an UPDATE. The materialised views
+ * that read the table are planned again after a change of its columns.
  */
 final class AlterRunner {
 
@@ -30,14 +30,11 @@ final class AlterRunner {
                 generated |= column.generated() != null
                         && writer.def().columnIndex(column.generated().source()) < before;
             }
-            if (generated) {
-                final TableReader reader = store.freshReader(add.table());
-                if (UpdateRunner.fillGenerated(reader, writer)) {
-                    return 0;
-                }
+            if (!generated || !UpdateRunner.fillGenerated(store.freshReader(add.table()), writer)) {
+                UpdateRunner.commitCheckpoint(writer);
             }
-            UpdateRunner.commitCheckpoint(writer);
         }
+        ViewRunner.revalidate(store, add.table());
         return 0;
     }
 
@@ -53,6 +50,7 @@ final class AlterRunner {
             writer.setJsonSchema(name, set.schema(), set.pending());
             UpdateRunner.commitCheckpoint(writer);
         }
+        ViewRunner.revalidate(store, set.table());
         return 0;
     }
 

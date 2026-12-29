@@ -41,3 +41,4 @@ record takes the next number.
 | [0032](0032-cdb-symbol-budget-and-cut-logs.md) | 2026-12-26 | cdb bounds its symbol dictionaries by the heap, and keeps what recovery cuts off a log |
 | [0033](0033-cdb-log-space-laid-out.md) | 2026-12-27 | cdb lays out space in its log before small commits need it |
 | [0034](0034-cdb-compressed-partitions.md) | 2026-12-28 | cdb compresses the partitions it no longer writes to, in a form that filters read without unpacking |
+| [0035](0035-cdb-materialised-views.md) | 2026-12-29 | cdb stores the answer of a query as a materialised view, and computes the changed buckets when it is read |

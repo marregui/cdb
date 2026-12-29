@@ -2,6 +2,7 @@ package dev.marregui.cdb.internal.catalog;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.function.BiFunction;
 
 import org.jetbrains.annotations.TestOnly;
 
@@ -9,6 +10,7 @@ import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.internal.exec.pool.QueryContext;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.store.Store;
+import dev.marregui.cdb.internal.store.Views;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
 
@@ -20,6 +22,8 @@ import dev.marregui.cdb.internal.vector.Field;
  * Other listings include {@code SHOW CREATE TABLE t} (column {@code ddl}), {@code SHOW TABLES},
  * {@code show_wal([t])} and
  * {@code SHOW WAL [FROM t]} (the columns of {@code wal_tables()} and the pending rows and transactions),
+ * {@code materialized_views()}, {@code materialized_view_inputs()} and {@code materialized_view_stats()} (each view's
+ * state, its inputs' transactions, and what its last minutes computed),
  * {@code storage()} and {@code SHOW STORAGE} (each table's bytes on disk, then the root's),
  * {@code long_sequence(n)} (column {@code x}, 1 to n) and {@code one_row}. PostgreSQL's
  * {@code information_schema.columns}, the one qualified name a FROM reads, lists every table's columns.
@@ -58,6 +62,18 @@ public final class Catalog {
             case "wal_apply_stats" -> {
                 requireArgs(function, args, 0);
                 yield Listings.WAL_APPLY_STATS;
+            }
+            case "materialized_views" -> {
+                requireArgs(function, args, 0);
+                yield Listings.MATERIALIZED_VIEWS;
+            }
+            case "materialized_view_inputs" -> {
+                requireArgs(function, args, 0);
+                yield Listings.MATERIALIZED_VIEW_INPUTS;
+            }
+            case "materialized_view_stats" -> {
+                requireArgs(function, args, 0);
+                yield Listings.MATERIALIZED_VIEW_STATS;
             }
             case "table_columns", "show_columns" -> {
                 requireArgs(function, args, 1);
@@ -105,14 +121,20 @@ public final class Catalog {
     /** The rows of {@code source}, which no cancel stops. */
     @TestOnly
     public static Cursor open(final Plan.Source source, final Store store) {
-        return open(source, store, QueryContext.uncancellable());
+        return open(source, store, QueryContext.uncancellable(), (status, _) -> status.state());
     }
 
     /**
      * The rows of {@code source}; {@code long_sequence}, the one source whose length the query names, checks
-     * {@code ctx} at each page, so a cancel stops an operator that drains it on the calling thread.
+     * {@code ctx} at each page, so a cancel stops an operator that drains it on the calling thread. {@code viewState}
+     * gives the state shown of a materialised view, which depends on what a refresh of it could still store.
      */
-    public static Cursor open(final Plan.Source source, final Store store, final QueryContext ctx) {
+    public static Cursor open(
+            final Plan.Source source,
+            final Store store,
+            final QueryContext ctx,
+            final BiFunction<Views.Status, Store, String> viewState
+    ) {
         final String function = source.function();
         final List<String> args = source.args();
         fields(function, args);
@@ -120,6 +142,9 @@ public final class Catalog {
             case "tables" -> Listings.tables(store);
             case "wal_tables" -> Listings.walTables(store);
             case "wal_apply_stats" -> Listings.walApplyStats(store);
+            case "materialized_views" -> Listings.materializedViews(store, viewState);
+            case "materialized_view_inputs" -> Listings.materializedViewInputs(store);
+            case "materialized_view_stats" -> Listings.materializedViewStats(store);
             case "table_columns", "show_columns" -> Listings.columns(store, args.get(0));
             case "show_tables" -> Listings.showTables(store);
             case "storage" -> Listings.storage(store);

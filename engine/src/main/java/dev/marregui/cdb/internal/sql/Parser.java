@@ -43,8 +43,11 @@ import dev.marregui.cdb.internal.store.schema.PartitionAction;
  * </ul>
  * {@code SHOW} gives {@link Ast.Show#what()} {@code tables}, {@code columns}, {@code create table}, {@code partitions},
  * {@code storage} or {@code wal}. {@code EXPLAIN} takes any statement after it. A statement starts with {@code BACKUP}
- * only when {@code TO} or {@code DATABASE} follows it: {@code backup} alone is a table's name. {@code CREATE TABLE}
- * gives column types and the partition unit upper case; {@code FILL} values are lower-case words or numbers as written.
+ * only when {@code TO} or {@code DATABASE} follows it: {@code backup} alone is a table's name. In the same way
+ * {@code MATERIALIZED} is a keyword only after {@code CREATE}, {@code ALTER}, {@code DROP} and {@code REFRESH}, and
+ * {@code REFRESH} starts a statement only before {@code MATERIALIZED VIEW}: elsewhere they and {@code VIEW} are names.
+ * {@code CREATE TABLE} gives column types and the partition unit upper case, {@code CREATE MATERIALIZED VIEW} its
+ * partition unit too; {@code FILL} values are lower-case words or numbers as written.
  * A failure is a {@link CdbException} whose position is the offending token's offset, or the text's length when the
  * statement ends early.
  */
@@ -109,6 +112,19 @@ public final class Parser {
     private Parser(final String sql) {
         this.sql = sql;
         this.tokens = Lexer.tokenize(sql);
+        if (!createsView(tokens)) {
+            for (final Lexer.Token token : tokens) {
+                if (token.kind() == Lexer.Kind.PARAMETER) {
+                    throw new CdbException("unexpected character [char=$, position=" + token.start() + ']',
+                            token.start());
+                }
+            }
+        }
+    }
+
+    /** Whether {@code sql} starts as a statement that creates a materialised view, or explains one that does. */
+    public static boolean createsView(final String sql) {
+        return createsView(Lexer.tokenize(sql));
     }
 
     /** True when {@code word}, in any case of letters, is a keyword that names no column or table unquoted. */
@@ -135,6 +151,20 @@ public final class Parser {
     public static String nameText(final String name) {
         final boolean word = Lexer.isWord(name) && !RESERVED.contains(lower(name));
         return word ? name : '"' + name.replace("\"", "\"\"") + '"';
+    }
+
+    private static boolean createsView(final List<Lexer.Token> tokens) {
+        int at = 0;
+        for (final String word : List.of("explain", "create", "materialized", "view")) {
+            final Lexer.Token token = tokens.get(at);
+            if (token.kind() == Lexer.Kind.WORD && token.text().equalsIgnoreCase(word)) {
+                // the last token is the end, which is no word
+                at++;
+            } else if (!"explain".equals(word)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** {@code SELECT * FROM (body) ORDER BY … LIMIT …}, for a body that already has its own order or limit. */
@@ -168,7 +198,7 @@ public final class Parser {
 
     private Ast.Statement statement() {
         if (isWord("create")) {
-            return createTable();
+            return isWordAt(1, "materialized") ? createView() : createTable();
         }
         if (isWord("update")) {
             return update();
@@ -180,10 +210,13 @@ public final class Parser {
             return insert();
         }
         if (isWord("alter")) {
-            return alterTable();
+            return isWordAt(1, "materialized") ? alterView() : alterTable();
         }
         if (isWord("drop")) {
-            return dropTable();
+            return isWordAt(1, "materialized") ? dropView() : dropTable();
+        }
+        if (isWord("refresh") && isWordAt(1, "materialized") && isWordAt(2, "view")) {
+            return refreshView();
         }
         if (isWord("truncate")) {
             return truncate();
@@ -436,7 +469,15 @@ public final class Parser {
     }
 
     private long toleranceMicros() {
-        final Lexer.Token count = expect(Lexer.Kind.NUMBER, "tolerance count");
+        return fixedMicros("tolerance", "ASOF tolerance");
+    }
+
+    /**
+     * A count and a unit of fixed length, {@code 5s}, in microseconds: {@code what} names the two in a refusal of
+     * either, {@code setting} the whole in a refusal of its value.
+     */
+    private long fixedMicros(final String what, final String setting) {
+        final Lexer.Token count = expect(Lexer.Kind.NUMBER, what + " count");
         final long value = integer(count);
         final Lexer.Token unit = peek();
         final long scale = switch (unit.text()) {
@@ -450,14 +491,14 @@ public final class Parser {
             default -> 0L;
         };
         if (unit.kind() != Lexer.Kind.WORD || scale == 0) {
-            throw unexpected("fixed tolerance unit");
+            throw unexpected("fixed " + what + " unit");
         }
         next();
         if (value <= 0 || value > Long.MAX_VALUE / scale) {
-            throw new CdbException("invalid ASOF tolerance [count=" + value + ", unit=" + unit.text() + ']',
+            throw new CdbException("invalid " + setting + " [count=" + value + ", unit=" + unit.text() + ']',
                     count.start());
         }
-        // Both inputs use microseconds, so any sub-microsecond remainder cannot change a match.
+        // Timestamps are compared in microseconds, so any sub-microsecond remainder cannot change an answer.
         return "n".equals(unit.text()) ? value / 1_000L : value * scale;
     }
 
@@ -477,10 +518,19 @@ public final class Parser {
     /** A from item's alias, with the designated-timestamp clause before or after it. */
     private FromSuffix fromSuffix(final boolean asOfRight) {
         final String before = designatedTimestamp();
+        refuseAsOfNow();
         final String alias = isWord("asof") && isWordAt(1, "join") || asOfRight && isWord("tolerance")
                 && (peekAt(1).kind() == Lexer.Kind.NUMBER || isSymbolAt(1, "-")) ? null : alias();
         final String after = designatedTimestamp();
+        refuseAsOfNow();
         return new FromSuffix(alias, after == null ? before : after);
+    }
+
+    /** {@code AS of} alone gives a from item the alias {@code of}. */
+    private void refuseAsOfNow() {
+        if (isWord("as") && isWordAt(1, "of") && isWordAt(2, "now")) {
+            throw notSupportedYet("AS OF NOW");
+        }
     }
 
     private String designatedTimestamp() {
@@ -582,12 +632,8 @@ public final class Parser {
     private Ast.CreateTable createTable() {
         final int pos = expectWord("create").start();
         expectWord("table");
-        final boolean ifNotExists = acceptWord("if");
-        if (ifNotExists) {
-            expectWord("not");
-            expectWord("exists");
-        }
-        final String name = peek().kind() == Lexer.Kind.STRING ? next().text() : name();
+        final boolean ifNotExists = acceptIfNotExists();
+        final String name = createdName();
         expectSymbol("(");
         final List<Ast.ColumnSpec> columns = new ArrayList<>();
         String timestamp = null;
@@ -628,6 +674,89 @@ public final class Parser {
         final List<String> dedupKeys = acceptWord("dedup") ? dedupKeys() : List.of();
         return new Ast.CreateTable(name, ifNotExists, List.copyOf(columns), timestamp, partitionBy, ttl, compression,
                 dedupKeys, pos);
+    }
+
+    private boolean acceptIfNotExists() {
+        if (!acceptWord("if")) {
+            return false;
+        }
+        expectWord("not");
+        expectWord("exists");
+        return true;
+    }
+
+    /** The name of what is created, also in single quotes, as {@code SHOW CREATE TABLE} writes it. */
+    private String createdName() {
+        return peek().kind() == Lexer.Kind.STRING ? next().text() : name();
+    }
+
+    private Ast.CreateView createView() {
+        final int pos = expectWord("create").start();
+        expectWord("materialized");
+        expectWord("view");
+        final boolean ifNotExists = acceptIfNotExists();
+        final String name = createdName();
+        refuseParameters(name);
+        final Ast.Refresh refresh = isWord("refresh") ? refresh() : null;
+        final boolean fullRefresh = acceptPair("full", "refresh");
+        final String partitionBy = acceptPair("partition", "by")
+                ? upper(expect(Lexer.Kind.WORD, "partition unit").text())
+                : null;
+        if (isWord("schema")) {
+            throw notSupportedYet("SCHEMA of a materialized view");
+        }
+        expectWord("as");
+        final int first = index;
+        final Ast.QueryBody query = query();
+        final String text = sql.substring(tokens.get(first).start(), tokens.get(index - 1).end());
+        return new Ast.CreateView(name, ifNotExists, refresh, fullRefresh, partitionBy, query, text, pos);
+    }
+
+    /**
+     * A view keeps its query's text and runs it again later, when the values of a wire's parameters are gone, or when
+     * no wire gave any.
+     */
+    private void refuseParameters(final String view) {
+        for (final Lexer.Token token : tokens.subList(index, tokens.size())) {
+            final int pos = token.start();
+            if (token.kind() == Lexer.Kind.PARAMETER
+                    || DESCRIBE_PARAMETER_END.isBound() && DESCRIBE_PARAMETER_END.get().applyAsInt(pos) >= 0
+                    || WIRE_TEXTS.isBound() && WIRE_TEXTS.get().parameter(pos)) {
+                throw new CdbException("cannot create a materialized view with a parameter: write its value [view="
+                        + view + ", position=" + pos + ']', pos);
+            }
+        }
+    }
+
+    /** {@code REFRESH ON READ}, {@code ON COMMIT}, {@code ON CLOSE [DELAY <interval>]} or {@code EVERY <interval>}. */
+    private Ast.Refresh refresh() {
+        final int pos = expectWord("refresh").start();
+        if (acceptWord("every")) {
+            return new Ast.Refresh("every", refreshMicros(), pos);
+        }
+        if (!acceptWord("on")) {
+            throw unexpected("ON or EVERY");
+        }
+        if (acceptWord("read")) {
+            return new Ast.Refresh("on read", 0L, pos);
+        }
+        if (acceptWord("commit")) {
+            return new Ast.Refresh("on commit", 0L, pos);
+        }
+        if (acceptWord("close")) {
+            return new Ast.Refresh("on close", acceptWord("delay") ? refreshMicros() : 0L, pos);
+        }
+        throw unexpected("READ, COMMIT or CLOSE");
+    }
+
+    private long refreshMicros() {
+        final int pos = peek().start();
+        final long micros = fixedMicros("interval", "refresh interval");
+        if (micros == 0L) {
+            throw new CdbException("cannot refresh at an interval under a microsecond [interval="
+                    + sql.substring(pos, tokens.get(index - 1).end()) + ", position=" + pos + ']', pos);
+        }
+        return micros;
     }
 
     /** A column's name, type and options, then an optional {@code GENERATED ALWAYS AS (expression) STORED}. */
@@ -870,14 +999,19 @@ public final class Parser {
         acceptWord("column");
         final List<Ast.AddColumn> columns = new ArrayList<>();
         do {
-            final boolean ifNotExists = acceptWord("if");
-            if (ifNotExists) {
-                expectWord("not");
-                expectWord("exists");
-            }
+            final boolean ifNotExists = acceptIfNotExists();
             columns.add(new Ast.AddColumn(columnSpec(), ifNotExists));
         } while (acceptSymbol(","));
         return new Ast.AlterTable(table, List.copyOf(columns), null, pos);
+    }
+
+    private Ast.AlterView alterView() {
+        final int pos = expectWord("alter").start();
+        expectWord("materialized");
+        expectWord("view");
+        final String name = name();
+        expectWord("set");
+        return new Ast.AlterView(name, refresh(), pos);
     }
 
     private Ast.Show show() {
@@ -914,6 +1048,27 @@ public final class Parser {
             expectWord("exists");
         }
         return new Ast.DropTable(name(), ifExists, pos);
+    }
+
+    private Ast.DropView dropView() {
+        final int pos = expectWord("drop").start();
+        expectWord("materialized");
+        expectWord("view");
+        final boolean ifExists = acceptPair("if", "exists");
+        return new Ast.DropView(name(), ifExists, pos);
+    }
+
+    private Ast.RefreshView refreshView() {
+        final int pos = expectWord("refresh").start();
+        expectWord("materialized");
+        expectWord("view");
+        final String name = name();
+        if (acceptWord("range")) {
+            final Ast.Expr from = expression();
+            expectWord("to");
+            return new Ast.RefreshView(name, from, expression(), false, pos);
+        }
+        return new Ast.RefreshView(name, null, null, acceptWord("full"), pos);
     }
 
     /** QuestDB spells it {@code BACKUP DATABASE}; the folder is a string, as written. */
@@ -1134,7 +1289,7 @@ public final class Parser {
             case WORD -> word(token);
             case SYMBOL -> parenthesisedOrStar(token);
             case JSON_LITERAL -> new Ast.Literal(new Ast.JsonLiteral(next().text()), token.start());
-            case END -> throw unexpected("expression");
+            case END, PARAMETER -> throw unexpected("expression");
         };
     }
 
@@ -1861,6 +2016,12 @@ public final class Parser {
                     + MAX_DEPTH + ", position=" + pos + "]", pos);
         }
         return outer;
+    }
+
+    /** The refusal of the clause at the next token, which the grammar knows and cdb does not run. */
+    private CdbException notSupportedYet(final String clause) {
+        final int pos = peek().start();
+        return new CdbException(clause + " is not supported yet [position=" + pos + ']', pos);
     }
 
     private CdbException unexpected(final String expected) {

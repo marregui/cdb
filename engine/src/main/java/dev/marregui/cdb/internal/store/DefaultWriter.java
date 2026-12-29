@@ -42,7 +42,10 @@ import dev.marregui.cdb.internal.store.partition.WriteFrames;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionAction;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
+import dev.marregui.cdb.internal.store.schema.RefreshPolicy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
+import dev.marregui.cdb.internal.store.schema.TimeSpans;
+import dev.marregui.cdb.internal.store.schema.ViewDef;
 import dev.marregui.cdb.internal.store.wal.RowBlock;
 import dev.marregui.cdb.internal.store.wal.Wal;
 import dev.marregui.cdb.internal.vector.Page;
@@ -203,6 +206,12 @@ final class DefaultWriter implements TableWriter {
     public void setCompressed(final boolean compressed) {
         checkOpen();
         def = def.withCompressed(compressed);
+    }
+
+    @Override
+    public void setRefresh(final RefreshPolicy refresh) {
+        checkOpen();
+        def = def.withView(new ViewDef(def.view().query(), refresh, def.view().inputs()));
     }
 
     /**
@@ -906,6 +915,10 @@ final class DefaultWriter implements TableWriter {
             throw new CdbException("refuse invalid Parquet partition import [table=" + def.name() + ", replay=" + replay
                     + ", hasSource=" + (source != null) + ']', -1);
         }
+        if (def.view() != null && !isViewWrite()) {
+            throw new CdbException("refuse to import rows of a materialized view, its query gives them [view="
+                    + def.name() + ']', -1);
+        }
         ParquetFormats.installed();
         if (def.partitionBy() == PartitionBy.NONE) {
             throw new CdbException("refuse Parquet partition import into an unpartitioned table [table=" + def.name()
@@ -1020,9 +1033,13 @@ final class DefaultWriter implements TableWriter {
         final List<Version> attached = new ArrayList<>(current.partitions());
         final List<Version> detached = new ArrayList<>(current.detached());
         final long txn = current.txn() + 1L;
+        final long registrations = store.views().registrations();
         final List<Version> moved = new ArrayList<>();
         if (action == PartitionAction.COMPRESS || action == PartitionAction.DECOMPRESS) {
             return changeFormatHeld(action, starts, current);
+        }
+        if (action == PartitionAction.ATTACH && def.view() != null) {
+            checkDetached(starts, partitionStarts(detached));
         }
         if (action == PartitionAction.DETACH_PARQUET) {
             // attached ones move; native detached ones are converted where they are
@@ -1050,7 +1067,11 @@ final class DefaultWriter implements TableWriter {
             }
             stage(written);
             target.sort(Comparator.comparingLong(Version::lowerBound));
+            markMoved(action, moved, current.partitions(), txn);
             commitMembership(new TableState.Snapshot(txn, def, attached, detached), "partition change");
+            store.views().published(state);
+            tellOwnChange();
+            markAddedViews(registrations, txn);
         } catch (final IOException e) {
             final CdbException failure = new CdbException("cannot convert partitions [table=" + def.name()
                     + ", action=" + action + ", txn=" + txn + ", error=" + e.getMessage() + ']', e);
@@ -1077,6 +1098,53 @@ final class DefaultWriter implements TableWriter {
         LOG.log(System.Logger.Level.INFO, "changed partition membership [table=" + def.name() + ", action=" + action
                 + ", count=" + moved.size() + ", txn=" + txn + ']');
         return moved.size();
+    }
+
+    // a view's rows come from its query alone: only a partition it detached itself holds such rows
+    private void checkDetached(final long[] starts, final long[] detached) {
+        for (final long start : starts) {
+            if (Arrays.binarySearch(detached, start) < 0) {
+                throw new CdbException("refuse to attach a partition the materialized view did not detach [view="
+                        + def.name() + ", partition=" + TableFiles.partitionName(start, def.partitionBy()) + ']', -1);
+            }
+        }
+    }
+
+    // the partitions a view lost or got back were marked before the commit held: its listener is told again now
+    private void tellOwnChange() {
+        if (def.view() != null && !isViewWrite()) {
+            store.views().markOwn(def.name(), TimeSpans.NONE);
+        }
+    }
+
+    // tells the views of the partitions whose rows a membership change takes from the table's readers or gives back
+    private void markMoved(
+            final PartitionAction action,
+            final List<Version> moved,
+            final List<Version> attached,
+            final long txn
+    ) {
+        final Views views = store.views();
+        final boolean read = views.areReading(state);
+        if (!read && def.view() == null) {
+            return;
+        }
+        final boolean back = action == PartitionAction.ATTACH;
+        for (final Version v : moved) {
+            if (!back && !attached.contains(v)) {
+                // detached before: no reader had its rows
+                continue;
+            }
+            final TimeSpans spans = timeOf(v.lowerBound());
+            if (read && back) {
+                views.broughtBack(state, spans, txn);
+            } else if (read) {
+                views.removed(state, timeOfRows(v), txn);
+            }
+            if (def.view() != null) {
+                views.markOwn(def.name(), spans);
+            }
+        }
     }
 
     /**
@@ -1293,6 +1361,7 @@ final class DefaultWriter implements TableWriter {
         if (state.checkpointMoved(txn)) {
             return;
         }
+        store.views().retract(state, txn);
         for (final Path dir : written) {
             final String folder = dir.getFileName().toString();
             state.created().remove(folder);
@@ -1392,13 +1461,15 @@ final class DefaultWriter implements TableWriter {
             write(replayTxn, false, WriteFrames.SERIAL);
             return;
         }
+        checkViewWrite(defChanged);
         if (state.poisoned() || state.suspended()) {
             throw state.failedCommit();
         }
         // definition changes stay off the log: rare, and a checkpoint writes _meta before the _txn that needs it; a
-        // truncate and a partition drop are checkpoints too, so no record left in the log can bring a dropped row back
+        // truncate and a partition drop are checkpoints too, so no record left in the log can bring a dropped row back;
+        // a view's rows too: what they reflect is held by no log, so they are durable before it is taken as stored
         final boolean logged = pending.size < store.directRows && !defChanged && !truncated && dropCount == 0
-                && replacements.isEmpty() && !logBytesAtLeast(store.checkpointBytes);
+                && replacements.isEmpty() && def.view() == null && !logBytesAtLeast(store.checkpointBytes);
         final long applyBytes = admit(logged);
         if (logged) {
             try {
@@ -1435,6 +1506,163 @@ final class DefaultWriter implements TableWriter {
             if (interrupted) {
                 Thread.currentThread().interrupt();
             }
+        }
+    }
+
+    /**
+     * Refuses any change of a materialised view's rows but by the view itself, and any of its columns. Dropping its
+     * partitions and its other options are left to who asks: what is dropped is computed again.
+     */
+    private void checkViewWrite(final boolean defChanged) {
+        if (def.view() == null || isViewWrite()) {
+            return;
+        }
+        if (pending.size > 0 || truncated || deleting || !replacements.isEmpty()) {
+            throw new CdbException("refuse to write rows of a materialized view, its query gives them [view="
+                    + def.name() + ']', -1);
+        }
+        if (defChanged && !def.columns().equals(committedDef.columns())) {
+            throw new CdbException("refuse to change columns of a materialized view, its query gives them [view="
+                    + def.name() + ']', -1);
+        }
+    }
+
+    // true when the caller stores the rows of the view this table is of
+    private boolean isViewWrite() {
+        return Store.VIEW_WRITE.isBound() && TableState.key(Store.VIEW_WRITE.get()).equals(state.key);
+    }
+
+    /**
+     * Tells the views that read the table what transaction {@code txn} changes, before it can be read: the time of its
+     * rows and of each partition it replaces, and apart from them the partitions it only drops.
+     */
+    private void markViews(final long txn) {
+        final Views views = store.views();
+        final boolean drops = !truncated && dropCount > 0;
+        if (drops && def.view() != null && !isViewWrite()) {
+            for (final Version v : committed().partitions()) {
+                if (dropped(v.lowerBound())) {
+                    views.markOwn(def.name(), timeOf(v.lowerBound()));
+                }
+            }
+        }
+        if (!views.areReading(state)) {
+            return;
+        }
+        if (truncated || pending.size > 0 && def.timestampIndex() < 0) {
+            views.committed(state, TimeSpans.ALL, txn);
+            markBroughtBack(txn);
+            return;
+        }
+        if (pending.size > 0) {
+            final int ts = def.timestampIndex();
+            long min = Long.MAX_VALUE;
+            long max = Long.MIN_VALUE;
+            for (int r = 0; r < pending.size; r++) {
+                final long t = pending.getLong(ts, r);
+                min = Math.min(min, t);
+                max = Math.max(max, t);
+            }
+            // a time between two microseconds touches both
+            views.committed(state, TimeSpans.of(def.timestampMicros(min),
+                    def.timestampMicros(max) + (def.hasNanosecondTimestamp() ? 1L : 0L)), txn);
+            markBroughtBack(txn);
+        }
+        for (final Replacement replacement : replacements) {
+            views.committed(state, timeOf(replacement.lowerBound()), txn);
+        }
+        if (drops) {
+            // a DELETE, or rows given in place of others, leaves the time to be computed again; a drop alone does not
+            final boolean gone = !deleting && pending.size == 0;
+            for (final Version v : committed().partitions()) {
+                if (dropped(v.lowerBound())) {
+                    if (gone) {
+                        views.removed(state, timeOfRows(v), txn);
+                    } else {
+                        views.committed(state, timeOf(v.lowerBound()), txn);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Tells the views of the partitions taken away before that transaction {@code txn} writes rows into: their time is
+     * computed again, from the rows there are now. Told as the commit is logged, not as it is applied: a refresh in
+     * between must not take that time as gone. A row the table's TTL lets expire in its own commit brings nothing back.
+     */
+    private void markBroughtBack(final long txn) {
+        final Views views = store.views();
+        final TimeSpans removed = views.removed(state);
+        if (removed.isEmpty() || pending.size == 0) {
+            return;
+        }
+        final int ts = def.timestampIndex();
+        if (ts < 0 || def.partitionBy() == PartitionBy.NONE) {
+            views.broughtBack(state, TimeSpans.ALL, txn);
+            return;
+        }
+        // the start of each run of rows of one partition: one a run for rows in time order
+        long[] starts = new long[8];
+        int runs = 0;
+        long from = 0L;
+        long to = Long.MIN_VALUE;
+        long newest = Long.MIN_VALUE;
+        for (int r = 0; r < pending.size; r++) {
+            final long t = pending.getLong(ts, r);
+            newest = Math.max(newest, t);
+            final long micros = def.timestampMicros(t);
+            if (micros < from || micros >= to) {
+                from = Retention.floor(micros, def.partitionBy());
+                to = Retention.next(from, def.partitionBy());
+                if (runs == starts.length) {
+                    starts = Arrays.copyOf(starts, Math.max(runs + 1, (int) Math.min(pending.size, runs * 2L)));
+                }
+                starts[runs++] = from;
+            }
+        }
+        if (!truncated) {
+            for (final Version v : committed().partitions()) {
+                newest = dropped(v.lowerBound()) ? newest : Math.max(newest, v.maxTimestamp());
+            }
+        }
+        final long referenceMicros = Retention.referenceMicros(def.timestampMicros(newest));
+        Arrays.sort(starts, 0, runs);
+        for (int i = 0; i < runs; i++) {
+            if (i > 0 && starts[i] == starts[i - 1]
+                    || Retention.expired(starts[i], def.partitionBy(), def.ttlMicrosOrMonths(), referenceMicros)) {
+                continue;
+            }
+            final TimeSpans spans = timeOf(starts[i]);
+            if (!removed.intersect(spans).isEmpty()) {
+                views.broughtBack(state, spans, txn);
+            }
+        }
+    }
+
+    /** The time a partition covers, both ends included. */
+    private TimeSpans timeOf(final long lowerBound) {
+        return def.partitionBy() == PartitionBy.NONE ? TimeSpans.ALL
+                : TimeSpans.of(lowerBound, Retention.next(lowerBound, def.partitionBy()) - 1L);
+    }
+
+    /**
+     * The time from a partition's first row to its last: a bucket that reaches into the partition and holds none of its
+     * rows loses nothing with it.
+     */
+    private TimeSpans timeOfRows(final Version v) {
+        return def.timestampIndex() < 0 ? TimeSpans.ALL
+                : TimeSpans.of(def.timestampMicros(v.minTimestamp()), def.timestampMicros(v.maxTimestamp()));
+    }
+
+    /**
+     * Marks all of the table's time when a view was added since {@code registrations} was read: it may have begun its
+     * first refresh before transaction {@code txn} could be read, which was not marked for it.
+     */
+    private void markAddedViews(final long registrations, final long txn) {
+        final Views views = store.views();
+        if (views.registrations() != registrations && views.areReading(state)) {
+            views.committed(state, TimeSpans.ALL, txn);
         }
     }
 
@@ -1662,7 +1890,9 @@ final class DefaultWriter implements TableWriter {
      */
     private void logged(final long applyBytes) {
         checkApplicable();
+        store.views().storeRecovered(state);
         final long txn = state.loggedTxn() + 1L;
+        final long registrations = store.views().registrations();
         final LogForcer forcer = store.forcer();
         final long bytes = heapBytes();
         // copied before the record is written, so memory running out here leaves no record; the queue owns the copy
@@ -1684,6 +1914,8 @@ final class DefaultWriter implements TableWriter {
             if (forcer != null) {
                 forcer.dirty(state);
             }
+            // before the queue takes it, which is when a refresh can count on it
+            markViews(txn);
             commit = new TableState.Queued(txn, queued, System.nanoTime(), bytes, applyBytes);
         } catch (final RuntimeException | Error e) {
             queued.close();
@@ -1703,6 +1935,7 @@ final class DefaultWriter implements TableWriter {
             retract(txn, e);
             throw e;
         }
+        markAddedViews(registrations, txn);
         pending.clear();
         ticket = answered;
         // a suspend that came between the writer's check and the queue already took the table off the budget
@@ -1762,6 +1995,11 @@ final class DefaultWriter implements TableWriter {
     // named by a checkpoint when direct; returns the folder force failure if that checkpoint left the commit in doubt
     private IOException write(final long txn, final boolean direct, final WriteFrames frames) {
         final TableState.Snapshot current = committed();
+        final long registrations = store.views().registrations();
+        // the applier's commits were marked as they were logged; the recovery's are past what the table knows of
+        if (direct || txn > state.loggedTxn()) {
+            markViews(txn);
+        }
         // versions in new folders, and versions of a committed folder its rows were appended to
         final List<Version> written = new ArrayList<>();
         final List<Version> appended = new ArrayList<>();
@@ -1780,7 +2018,7 @@ final class DefaultWriter implements TableWriter {
             if (pending.size > 0) {
                 writePartitions(txn, next, written, appended, frames);
             }
-            expire(next, written, appended);
+            expire(txn, next, written, appended);
             state.wrote(written, true);
             state.wrote(appended, false);
             snapshot = new TableState.Snapshot(txn, def, next, current.detached());
@@ -1789,6 +2027,7 @@ final class DefaultWriter implements TableWriter {
             final CdbException failure = commitFailure(txn, e);
             if (!direct || !state.checkpointMoved(txn)) {
                 drop(written, appended, failure);
+                store.views().retract(state, txn);
             }
             // The column change still needs to restore its definition before it can log the failure.
             throw sources == null ? logCommitFailure(failure) : failure;
@@ -1796,13 +2035,20 @@ final class DefaultWriter implements TableWriter {
             poisonAfterWriteError("commit", txn, e);
             if (!direct || !state.checkpointMoved(txn)) {
                 drop(written, appended, e);
+                store.views().retract(state, txn);
             }
             throw e;
         }
-        if (!direct) {
+        if (direct) {
+            store.views().published(state);
+            if (dropCount > 0) {
+                tellOwnChange();
+            }
+        } else {
             state.publish(snapshot);
             committedDef = def;
         }
+        markAddedViews(registrations, txn);
         pending.clear();
         truncated = false;
         deleting = false;
@@ -2082,6 +2328,7 @@ final class DefaultWriter implements TableWriter {
     private void retract(final long txn, final Throwable refused) {
         // an interrupt would close the cut's channel and leave the refused record to a replay: cleared, then restored
         final boolean interrupted = Thread.interrupted();
+        store.views().retract(state, txn);
         try {
             state.wal.retract(txn);
         } catch (final IOException | RuntimeException | Error e) {
@@ -2301,6 +2548,7 @@ final class DefaultWriter implements TableWriter {
      * thrown for the commit's cleanup. Once the rename has succeeded, publish the snapshot even if checkpoint
      * completion fails. Returns the folder force failure after the rename, or null once the rename is durable. One in
      * the {@code background}, which no statement asked for, refuses no commit when only {@code _txn} was not written.
+     * Nor does any when the state of a view was not: this commit fails alone, as no file of the table did.
      */
     private IOException directCheckpoint(
             final TableState.Snapshot snapshot,
@@ -2315,6 +2563,8 @@ final class DefaultWriter implements TableWriter {
                 // Without a log record, this transaction is lost if the rename of _txn does not survive a cut.
                 state.poison(failedForce.toString(), failedForce);
             }
+        } catch (final Views.UnwrittenException e) {
+            throw e;
         } catch (final IOException e) {
             if (!background || !state.checkpointForced()) {
                 state.poison(e.toString(), e);
@@ -2509,10 +2759,14 @@ final class DefaultWriter implements TableWriter {
 
     /**
      * Drops from {@code next} the partitions the table's TTL expires; a version written by this commit is freed, its
-     * folder deleted when it is new.
+     * folder deleted when it is new. The views that read the table, or are this one, are told of the committed ones.
      */
-    private void expire(final List<Version> next, final List<Version> written, final List<Version> appended)
-            throws IOException {
+    private void expire(
+            final long txn,
+            final List<Version> next,
+            final List<Version> written,
+            final List<Version> appended
+    ) throws IOException {
         if (def.ttlMicrosOrMonths() == 0L || next.isEmpty()) {
             return;
         }
@@ -2534,8 +2788,43 @@ final class DefaultWriter implements TableWriter {
                 kept.add(v);
             }
         }
+        if (kept.size() < next.size()) {
+            markExpired(txn, next, kept);
+        }
         next.clear();
         next.addAll(kept);
+    }
+
+    private void markExpired(final long txn, final List<Version> next, final List<Version> kept) {
+        final Views views = store.views();
+        final boolean read = views.areReading(state);
+        if (!read && def.view() == null) {
+            return;
+        }
+        final long[] keptStarts = partitionStarts(kept);
+        if (read) {
+            final long[] committedStarts = partitionStarts(committed().partitions());
+            for (final Version v : next) {
+                // written by this transaction or batch, and gone before a reader could have it
+                if (Arrays.binarySearch(keptStarts, v.lowerBound()) < 0
+                        && Arrays.binarySearch(committedStarts, v.lowerBound()) < 0) {
+                    views.removeAgain(state, timeOf(v.lowerBound()), txn);
+                }
+            }
+        }
+        for (final Version v : committed().partitions()) {
+            // one this transaction drops or empties too was marked with it
+            if (truncated || dropped(v.lowerBound()) || Arrays.binarySearch(keptStarts, v.lowerBound()) >= 0) {
+                continue;
+            }
+            final TimeSpans spans = timeOf(v.lowerBound());
+            if (read) {
+                views.removed(state, timeOfRows(v), txn);
+            }
+            if (def.view() != null) {
+                views.markOwn(def.name(), spans);
+            }
+        }
     }
 
     /**

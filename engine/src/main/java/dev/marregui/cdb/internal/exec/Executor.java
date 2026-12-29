@@ -35,6 +35,12 @@ public final class Executor {
      */
     public static final int IN_SUBQUERY_MAX_ROWS = 1_000_000;
 
+    /**
+     * The most times a read of a view is opened again because the view's state moved while its scans opened: 3. A
+     * chosen limit, not a measured one: a base table that commits faster than the read opens must not hold it for ever.
+     */
+    static final int VIEW_REBUILDS_MAX = 3;
+
     private Executor() {
     }
 
@@ -50,11 +56,14 @@ public final class Executor {
      * As {@link #open(Plan, Store, long)}, the query's frames running in {@code ctx}: on its pool, given up once its
      * cancel is cancelled. An operator whose input is a segment ({@link FrameSource#isSegment}) works per frame; over
      * any other input it runs as before, on the calling thread. The query's IN subqueries run here, each once, before
-     * the cursor is returned, and its scalar subqueries are given {@code ctx}.
+     * the cursor is returned, and its scalar subqueries are given {@code ctx}. A materialised view is read as the rows
+     * it has stored and, where its inputs changed since, its query ({@link ViewReads}).
      */
     public static Cursor open(final Plan plan, final Store store, final long nowMicros, final QueryContext ctx) {
-        final Plan ran = new Subqueries(store, nowMicros, ctx).run(plan);
-        return build(ran, store, nowMicros, ColumnUse.analyse(ran), new IdentityHashMap<>(), ctx);
+        return open(plan, store, nowMicros, expanded -> {
+            final Plan ran = new Subqueries(store, nowMicros, ctx).run(expanded);
+            return build(ran, store, nowMicros, ColumnUse.analyse(ran), new IdentityHashMap<>(), ctx);
+        });
     }
 
     /**
@@ -64,7 +73,52 @@ public final class Executor {
      * as VARCHAR, and the other way round: {@link Cursor#fields} says which.
      */
     static Cursor openWhole(final Plan plan, final Store store, final long nowMicros, final QueryContext ctx) {
-        final Plan ran = new Subqueries(store, nowMicros, ctx).run(uncast(plan));
+        return open(uncast(plan), store, nowMicros, expanded -> buildWhole(expanded, store, nowMicros, ctx));
+    }
+
+    /**
+     * The rows of {@code plan}, which {@code built} opens once it reads no view. The snapshots of a view and of its
+     * inputs are taken one by one: when the view's state moved while they were, one can hold a commit another lacks, so
+     * they are taken again, at most {@link #VIEW_REBUILDS_MAX} times. After that the read answers with what it has.
+     */
+    private static Cursor open(
+            final Plan plan,
+            final Store store,
+            final long nowMicros,
+            final Function<Plan, Cursor> built
+    ) {
+        final long openNanos = System.nanoTime();
+        for (int rebuilds = 0;; rebuilds++) {
+            final ViewReads.Expanded read = ViewReads.expand(plan, store);
+            final Cursor rows = built.apply(read.plan());
+            if (read.reads().isEmpty()) {
+                return rows;
+            }
+            final boolean answers;
+            try {
+                answers = rebuilds == VIEW_REBUILDS_MAX || !read.isStale(store);
+            } catch (final RuntimeException | Error e) {
+                try {
+                    rows.close();
+                } catch (final RuntimeException closeFailure) {
+                    e.addSuppressed(closeFailure);
+                }
+                throw e;
+            }
+            if (answers) {
+                return ViewReads.answered(rows, read, store, nowMicros, openNanos);
+            }
+            rows.close();
+        }
+    }
+
+    private static Cursor buildWhole(
+            final Plan plan,
+            final Store store,
+            final long nowMicros,
+            final QueryContext ctx
+    ) {
+        final Plan ran = new Subqueries(store, nowMicros, ctx).run(plan);
         final ColumnUse use = ColumnUse.analyse(ran);
         if (ran instanceof final Plan.FileScan s) {
             final boolean[] keyed = new boolean[s.fields().size()];
@@ -188,7 +242,7 @@ public final class Executor {
             case Plan.Scan s -> exchange(s, store, nowMicros, reads, ctx);
             case Plan.Filter f when FrameSource.isSegment(f) -> exchange(f, store, nowMicros, reads, ctx);
             case Plan.Project p when FrameSource.isSegment(p) -> exchange(p, store, nowMicros, reads, ctx);
-            case Plan.Source s -> Catalog.open(s, store, ctx);
+            case Plan.Source s -> Catalog.open(s, store, ctx, ViewRunner::state);
             case Plan.FileScan s -> new FileCursor(s, use.fileScans().get(s), ctx);
             case Plan.Filter f -> over(build(f.child(), store, nowMicros, use, shared, ctx),
                     c -> stage(f, c, rows -> filter(f, rows, nowMicros)));
@@ -247,6 +301,10 @@ public final class Executor {
                     throw new CdbException("cannot query a DROP, TRUNCATE or DELETE", -1);
             case Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _ ->
                     throw new CdbException("cannot query an ALTER TABLE or a BACKUP", -1);
+            case Plan.CreateView _, Plan.DropView _, Plan.SetRefresh _, Plan.RefreshView _ ->
+                    throw new CdbException("cannot query a statement on a materialized view", -1);
+            case Plan.ViewScan v -> throw new IllegalStateException("cannot build a view's read before it is cut into"
+                    + " pieces [view=" + v.view() + ']');
             case Plan.Explain(final Plan inner, final List<Field> fields) ->
                     new LinesCursor(fields, explain(inner, store, nowMicros).split("\n"));
         };
@@ -326,7 +384,7 @@ public final class Executor {
             case Plan.Shared s -> overFrames(true, s.child());
             case Plan.Scan _, Plan.Source _, Plan.FileScan _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _,
                  Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _, Plan.JsonEach _, Plan.Window _,
-                 Plan.Explain _, Plan.Change _ -> false;
+                 Plan.ViewScan _, Plan.Explain _, Plan.Change _ -> false;
         };
     }
 
@@ -372,7 +430,7 @@ public final class Executor {
                 yield 0;
             }
             case Plan.Update u -> UpdateRunner.run(u, store, nowMicros);
-            case Plan.Insert i -> InsertRunner.run(i, store, nowMicros, ctx);
+            case Plan.Insert i -> InsertRunner.run(i, store, nowMicros, ctx, false);
             case Plan.AddColumns a -> AlterRunner.addColumns(a, store);
             case Plan.SetTtl t -> AlterRunner.setTtl(t, store);
             case Plan.SetCompression c -> AlterRunner.setCompression(c, store);
@@ -384,6 +442,10 @@ public final class Executor {
             case Plan.DropColumn d -> ColumnRunner.dropColumn(d, store);
             case Plan.RenameColumn r -> ColumnRunner.renameColumn(r, store);
             case Plan.Backup b -> BackupRunner.run(b, store, ParquetPartition.Origin.CDB, ctx::check);
+            case Plan.CreateView c -> ViewRunner.create(c, store);
+            case Plan.DropView d -> ViewRunner.drop(d, store);
+            case Plan.SetRefresh r -> ViewRunner.setRefresh(r, store);
+            case Plan.RefreshView r -> ViewRunner.refresh(r, store, nowMicros, ctx);
         };
     }
 
@@ -391,35 +453,43 @@ public final class Executor {
      * {@code plan}'s text ({@link PlanText}) with the executor's choices as {@code -- } notes on each node's line: the
      * columns each scan reads ({@link ColumnUse}), whether each operator runs per frame on the query's pool or serially
      * on the calling thread, a sort read late ({@link LateReadCursor#applies}), a join's build side and
-     * whether it finds its pairs by hash. Nothing is opened or run, a change included; every choice is made from the
-     * plan alone, so {@code store} and {@code nowMicros} are not read.
+     * whether it finds its pairs by hash, how many stored and computed pieces a view's read has now. Nothing is opened
+     * or run, a change included; every other choice is made from the plan alone, so {@code store} is asked only for the
+     * state of a view and the partitions it and its inputs have, and {@code nowMicros} is not read.
      */
     public static String explain(final Plan plan, final Store store, final long nowMicros) {
         final Map<Plan, String> notes = new IdentityHashMap<>();
-        noteStatement(plan, notes);
-        return PlanText.of(plan, notes::get);
+        noteStatement(plan, store, notes);
+        return PlanText.of(plan, node -> node instanceof final Plan.ViewScan v ? ViewReads.note(v, store)
+                : notes.get(node));
     }
 
     /** Notes a statement: a query, or the queries an {@code INSERT} reads, each with its own column use. */
-    private static void noteStatement(final Plan plan, final Map<Plan, String> notes) {
+    private static void noteStatement(final Plan plan, final Store store, final Map<Plan, String> notes) {
         switch (plan) {
-            case Plan.Explain(final Plan inner, final List<Field> _) -> noteStatement(inner, notes);
+            case Plan.Explain(final Plan inner, final List<Field> _) -> noteStatement(inner, store, notes);
             case Plan.Insert(final String _, final int[] _, final Plan.TimeRanges _, final List<Plan> sources) -> {
                 for (final Plan source : sources) {
-                    noteStatement(source, notes);
+                    noteStatement(source, store, notes);
                 }
             }
             case Plan.Update(final String _, final int[] _, final List<Bound> values, final Bound where) -> {
                 for (final Bound v : values) {
-                    noteSubqueries(v, notes);
+                    noteSubqueries(v, store, notes);
                 }
                 if (where != null) {
-                    noteSubqueries(where, notes);
+                    noteSubqueries(where, store, notes);
                 }
             }
             case Plan.Delete(final String _, final Bound where) -> {
                 if (where != null) {
-                    noteSubqueries(where, notes);
+                    noteSubqueries(where, store, notes);
+                }
+            }
+            case final Plan.DropPartitions d -> {
+                final String note = ViewRunner.frozenNote(d, store);
+                if (note != null) {
+                    notes.put(d, note);
                 }
             }
             case Plan.Change _ -> {
@@ -427,7 +497,7 @@ public final class Executor {
             }
             case Plan.Scan _, Plan.Source _, Plan.FileScan _, Plan.Filter _, Plan.Project _, Plan.Aggregate _,
                  Plan.SampleBy _, Plan.LatestOn _, Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _,
-                 Plan.Join _, Plan.AsOfJoin _, Plan.JsonEach _, Plan.Shared _, Plan.Window _ -> {
+                 Plan.Join _, Plan.AsOfJoin _, Plan.JsonEach _, Plan.Shared _, Plan.Window _, Plan.ViewScan _ -> {
                 final ColumnUse use = ColumnUse.analyse(plan);
                 use.fileScans().forEach((scan, read) ->
                         notes.put(scan, "reads " + names(scan.fields(), read)
@@ -508,6 +578,10 @@ public final class Executor {
                 notes.put(s, "run once, its rows kept for its other uses while they have room");
             }
             case Plan.Window w -> noteOperator(w, w.child(), Functions.splittable(w.calls()), "", reads, notes);
+            case Plan.ViewScan v -> {
+                noteQuery(v.stored(), reads, notes);
+                noteQuery(v.query(), reads, notes);
+            }
             case Plan.Explain _, Plan.Change _ -> {
                 // a statement, never below a query
             }
@@ -515,9 +589,9 @@ public final class Executor {
     }
 
     /** Notes the plans of a statement expression's IN subqueries, each a statement of its own. */
-    private static void noteSubqueries(final Bound b, final Map<Plan, String> notes) {
+    private static void noteSubqueries(final Bound b, final Store store, final Map<Plan, String> notes) {
         for (final Bound.Subquery s : Bound.Subquery.of(b)) {
-            noteStatement(s.plan(), notes);
+            noteStatement(s.plan(), store, notes);
         }
     }
 

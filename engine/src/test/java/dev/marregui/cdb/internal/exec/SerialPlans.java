@@ -76,8 +76,11 @@ final class SerialPlans {
                  Plan.SetCompression _,
                  Plan.SetJsonSchema _,
                  Plan.DropTable _, Plan.Truncate _, Plan.DropPartitions _, Plan.Delete _,
-                 Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _ ->
+                 Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _, Plan.CreateView _, Plan.DropView _,
+                 Plan.SetRefresh _, Plan.RefreshView _ ->
                     throw new CdbException("cannot query a statement that changes the store", -1);
+            case Plan.ViewScan _ -> throw new UnsupportedOperationException(
+                    "cannot read a view serially: its stored rows and marks belong to the store");
             case Plan.Explain _ -> throw new CdbException("cannot query an EXPLAIN serially", -1);
         };
     }

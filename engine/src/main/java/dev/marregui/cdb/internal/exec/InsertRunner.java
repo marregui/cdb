@@ -47,11 +47,37 @@ public final class InsertRunner {
     private InsertRunner() {
     }
 
-    /** The number of rows inserted. */
-    static long run(final Plan.Insert insert, final Store store, final long nowMicros, final QueryContext ctx) {
+    /**
+     * The number of rows inserted. {@code direct} commits them as a checkpoint whatever their number, as a
+     * materialised view's refresh does.
+     */
+    static long run(
+            final Plan.Insert insert,
+            final Store store,
+            final long nowMicros,
+            final QueryContext ctx,
+            final boolean direct
+    ) {
+        return run(insert, store, nowMicros, ctx, direct, UpdateRunner.WAIT_MILLIS, Steps.NONE);
+    }
+
+    /**
+     * {@link #run(Plan.Insert, Store, long, QueryContext, boolean)}, waiting at most {@code waitMillis} for the table's
+     * writer and telling {@code steps} how far it is while it holds it.
+     */
+    static long run(
+            final Plan.Insert insert,
+            final Store store,
+            final long nowMicros,
+            final QueryContext ctx,
+            final boolean direct,
+            final long waitMillis,
+            final Steps steps
+    ) {
         final long count;
         final ForceTicket ticket;
-        try (final TableWriter writer = store.writer(insert.table(), UpdateRunner.WAIT_MILLIS)) {
+        try (final TableWriter writer = store.writer(insert.table(), waitMillis)) {
+            steps.taken();
             final int[] columns = insert.columns();
             final int timestamp = timestampField(columns, writer.def().timestampIndex());
             long inserted = 0;
@@ -79,20 +105,24 @@ public final class InsertRunner {
                 }
             }
             ctx.check();
-            if (removed) {
+            steps.read();
+            // a direct one that changes nothing writes no version
+            final boolean commits = !direct || removed || inserted > 0;
+            if (removed || direct && commits) {
                 if (inserted == 0) {
                     // rows go and none come: it frees space, as a DELETE does
                     writer.markDelete();
                 }
                 UpdateRunner.commitCheckpoint(writer);
-            } else {
+            } else if (commits) {
                 writer.commit(frames(ctx.pool()));
             }
+            steps.stored();
             count = inserted;
-            ticket = writer.ticket();
+            ticket = commits ? writer.ticket() : null;
         }
         // the writer is released first: the wait holds no lease, so the table's other writers go on meanwhile
-        if (DURABLE.isBound() && DURABLE.get()) {
+        if (ticket != null && DURABLE.isBound() && DURABLE.get()) {
             awaitDurable(ticket, insert.table());
         }
         return count;
@@ -200,6 +230,35 @@ public final class InsertRunner {
             }
         }
         return -1;
+    }
+
+    /** Told of an INSERT's steps on its thread, the table's writer held; what a step throws rolls it back. */
+    interface Steps {
+
+        /** Does nothing at any step. */
+        Steps NONE = new Steps() {
+
+            @Override
+            public void read() {
+            }
+
+            @Override
+            public void stored() {
+            }
+
+            @Override
+            public void taken() {
+            }
+        };
+
+        /** Every row is read, and nothing is committed yet. */
+        void read();
+
+        /** The rows are committed; a throw here changes nothing of it. */
+        void stored();
+
+        /** The writer is taken, and nothing is read yet. */
+        void taken();
     }
 
     /** Carries a part's {@link IOException} out of the pool, which passes unchecked failures only. */

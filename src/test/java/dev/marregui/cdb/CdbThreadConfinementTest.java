@@ -23,8 +23,8 @@ import dev.marregui.cdb.internal.parquet.ParquetPartitionCodec;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// Only the classes that own threads create them: the launcher's shutdown hook, the HTTP and PostgreSQL servers'
-/// connection and deadline threads, each store's applier, checkpointer, compressor, log forcer and storage walker,
-/// and the query pool's workers.
+/// connection and deadline threads, each store's applier, checkpointer, compressor, log forcer, storage walker and
+/// view refresher, and the query pool's workers.
 /// Read from the bytecode of every main class of the three modules, nested and lambda bodies included: a `new Thread`,
 /// a `Thread.ofPlatform`, `Thread.ofVirtual` or `Thread.startVirtualThread` call, or any `Executors.new*` factory,
 /// anywhere else fails the test.
@@ -43,9 +43,10 @@ class CdbThreadConfinementTest {
             "dev/marregui/cdb/internal/store/Compressor",
             "dev/marregui/cdb/internal/store/LogForcer",
             "dev/marregui/cdb/internal/store/StorageBudget",
+            "dev/marregui/cdb/internal/exec/ViewRefresher",
             "dev/marregui/cdb/internal/exec/pool/QueryPool");
 
-    /// No main class outside the ten owners creates a thread or an executor, and the owners' thread creation is
+    /// No main class outside the eleven owners creates a thread or an executor, and the owners' thread creation is
     /// found.
     @Test
     void onlyTheOwnersCreateThreads() throws IOException, URISyntaxException {

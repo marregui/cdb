@@ -125,6 +125,13 @@ final class Lexer {
             }
             return new Token(Kind.WORD, sql.substring(start, offset), start, offset);
         }
+        if (c == '$' && offset + 1 < sql.length() && isDigit(sql.charAt(offset + 1))) {
+            offset++;
+            while (offset < sql.length() && isDigit(sql.charAt(offset))) {
+                offset++;
+            }
+            return new Token(Kind.PARAMETER, sql.substring(start, offset), start, offset);
+        }
         if (isDigit(c) || c == '.' && offset + 1 < sql.length() && isDigit(sql.charAt(offset + 1))) {
             return number();
         }
@@ -243,6 +250,8 @@ final class Lexer {
         SYMBOL,
         /** One inline JSON value. */
         JSON_LITERAL,
+        /** A {@code $1} no wire has put a value in the place of; the parser refuses it. */
+        PARAMETER,
         /** The end of the text. */
         END
     }
