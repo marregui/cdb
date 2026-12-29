@@ -5,6 +5,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -16,6 +18,8 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.CdbCancel;
@@ -31,6 +35,7 @@ import dev.marregui.cdb.internal.store.SilentRecorder;
 import dev.marregui.cdb.internal.store.Store;
 import dev.marregui.cdb.internal.store.Views;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
+import dev.marregui.cdb.internal.store.files.TableFiles;
 import dev.marregui.cdb.internal.store.files.ViewFiles;
 import dev.marregui.cdb.internal.store.schema.TimeSpans;
 
@@ -42,6 +47,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class ViewRefreshTest {
 
     static final String HOURLY = "SELECT ts, k, sum(v) AS total, count() AS n FROM t SAMPLE BY 1h";
+    // a state file of a release after this one
+    private static final String LATER = "format=9\n";
+    // the file beside a state that could not be read: the state lacks changes
+    private static final String MISSED = "_view.missed";
 
     @TempDir
     private Path root;
@@ -289,6 +298,190 @@ class ViewRefreshTest {
         }
         assertThat(Files.readString(state)).isEqualTo("format=9\n");
         Files.writeString(state, text);
+        try (final Db db = new Db(root)) {
+            assertThat(db.status("w").state()).isEqualTo(Views.VALID);
+            assertThat(db.stored("w")).isEqualTo(db.query(HOURLY));
+        }
+    }
+
+    /// Whatever changes the rows of a view, or the rows or columns of its table, while the view's state cannot be read
+    /// is known to every later open, though the file can be read again and the query planned: the view is invalid, not
+    /// one that answers the rows of before as if they were whole.
+    @ParameterizedTest
+    @MethodSource("changesOfAnUnreadState")
+    void aChangeOfAnUnreadStateIsKnownToLaterOpens(final List<String> changes, final String fault) throws IOException {
+        try (final Db db = new Db(root)) {
+            db.createBase();
+            db.run("ALTER TABLE t ADD COLUMN u LONG");
+            db.run("INSERT INTO t VALUES ('2026-11-08T01:00:00Z', 'a', 5, 1)");
+            if (changes.getFirst().contains("ATTACH PARTITION LIST '2026-11-08'")) {
+                db.run("ALTER TABLE t DETACH PARTITION LIST '2026-11-08'");
+            }
+            db.run("CREATE MATERIALIZED VIEW w PARTITION BY DAY AS " + HOURLY);
+            db.run("REFRESH MATERIALIZED VIEW w");
+        }
+        final Path state = stateFile();
+        final String text = Files.readString(state);
+        final String spoilt = switch (fault) {
+            case "later" -> LATER;
+            case "cut" -> text.replace("end=\n", "");
+            default -> "";
+        };
+        assertThat(spoilt).isNotEqualTo(text);
+        Files.writeString(state, spoilt);
+        try (final Db db = new Db(root)) {
+            ViewRunner.revalidateAll(db.store);
+            assertThat(db.status("w").invalidityOrNull()).isEqualTo(Views.Invalidity.STATE_UNREADABLE);
+            changes.forEach(db::run);
+        }
+        assertThat(Files.readString(state)).as("the file is left as it was").isEqualTo(spoilt);
+        // one more open that cannot read it, then two that could
+        for (final String now : List.of(spoilt, text, text)) {
+            Files.writeString(state, now);
+            try (final Db db = new Db(root)) {
+                ViewRunner.revalidateAll(db.store);
+                assertThat(db.status("w").invalidityOrNull()).isEqualTo(Views.Invalidity.STATE_UNREADABLE);
+            }
+        }
+    }
+
+    /// A column change of a table is known to the open after a crash too: the view's folder says so before the table's
+    /// names the new columns.
+    @ParameterizedTest
+    @ValueSource(strings = {"ALTER TABLE t DROP COLUMN v", "ALTER TABLE t RENAME COLUMN v TO x"})
+    void aColumnChangeOfAnUnreadStateIsKnownAfterACrash(final String change) throws IOException {
+        fillAndClose();
+        final Path state = stateFile();
+        final String text = Files.readString(state);
+        Files.writeString(state, LATER);
+        final List<Boolean> told = new ArrayList<>();
+        try (final Db db = new Db(root)) {
+            StoreFiles.recorder = new SilentRecorder() {
+
+                @Override
+                public void moved(final Path from, final Path to) {
+                    if (to.equals(root.resolve("t").resolve(TableFiles.META))
+                            || to.equals(root.resolve("t").resolve(TableFiles.TXN))) {
+                        told.add(Files.exists(state.resolveSibling(MISSED)));
+                    }
+                }
+            };
+            try {
+                db.run(change);
+            } finally {
+                StoreFiles.recorder = null;
+            }
+        }
+        assertThat(told).as("the mark is there as the table takes its new columns").containsExactly(true, true);
+        Files.writeString(state, text);
+        try (final Db db = new Db(root)) {
+            assertThat(db.status("w").invalidityOrNull()).isEqualTo(Views.Invalidity.STATE_UNREADABLE);
+        }
+    }
+
+    /// A table that views read is not dropped, whether their state can be read or not. One lost from the disk and made
+    /// again is another table: a view whose state could not be read then is invalid at every later open.
+    @Test
+    void aTableMadeAgainUnderAnUnreadStateIsKnownToLaterOpens() throws IOException {
+        fillAndClose();
+        final Path state = stateFile();
+        final String text = Files.readString(state);
+        Files.writeString(state, LATER);
+        try (final Db db = new Db(root)) {
+            assertThatThrownBy(() -> db.store.dropTable("t", TimeUnit.SECONDS.toMillis(10L)))
+                    .isInstanceOf(CdbException.class).hasMessageContaining("views=w");
+        }
+        try (final Stream<Path> files = Files.walk(root.resolve("t"))) {
+            for (final Path file : files.sorted(Comparator.reverseOrder()).toList()) {
+                Files.delete(file);
+            }
+        }
+        try (final Db db = new Db(root)) {
+            db.run("CREATE TABLE t (ts TIMESTAMP, k SYMBOL, v LONG) TIMESTAMP(ts) PARTITION BY DAY");
+        }
+        Files.writeString(state, text);
+        for (int open = 0; open < 2; open++) {
+            try (final Db db = new Db(root)) {
+                ViewRunner.revalidateAll(db.store);
+                assertThat(db.status("w").invalidityOrNull()).isEqualTo(Views.Invalidity.STATE_UNREADABLE);
+            }
+        }
+    }
+
+    /// A folder that does not take the mark of a change its unread state lacks: the change is refused, or the next
+    /// open computes it from the log.
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "INSERT INTO t VALUES ('2026-11-10T01:00:00Z', 'a', 1000)",
+            "TRUNCATE TABLE t",
+            "UPDATE t SET v = 100 WHERE k = 'a'",
+            "DELETE FROM t WHERE k = 'a'",
+            "ALTER TABLE t DROP COLUMN v",
+            "ALTER TABLE t DROP PARTITION LIST '2026-11-10'",
+            "ALTER TABLE w DROP PARTITION LIST '2026-11-10'"
+    })
+    void aChangeThatCannotBeMarkedIsRefusedOrComputed(final String change) throws IOException {
+        fillAndClose();
+        final Path state = stateFile();
+        final String text = Files.readString(state);
+        final List<String> before;
+        Files.writeString(state, LATER);
+        final Path missed = state.resolveSibling(MISSED);
+        boolean refused = false;
+        try (final Db db = new Db(root)) {
+            before = db.query("SELECT * FROM t");
+            occupy(missed);
+            try {
+                db.run(change);
+            } catch (final CdbException _) {
+                refused = true;
+            }
+        }
+        free(missed);
+        Files.writeString(state, text);
+        try (final Db db = new Db(root)) {
+            ViewRunner.revalidateAll(db.store);
+            if (refused) {
+                assertThat(db.query("SELECT * FROM t")).isEqualTo(before);
+            }
+            if (db.status("w").invalidityOrNull() == null) {
+                assertThat(db.query("SELECT * FROM w")).isEqualTo(db.query(HOURLY));
+            }
+        }
+    }
+
+    /// A repair that cannot take back the mark of missed changes, once the new state is written, says so, and a power
+    /// cut then leaves the view to be repaired again. The next repair takes it back.
+    @Test
+    void aRepairThatCannotTakeBackTheMarkIsRunAgain(@TempDir final Path cut) throws IOException {
+        fillAndClose();
+        final Path state = stateFile();
+        final Path missed = state.resolveSibling(MISSED);
+        Files.writeString(state, LATER);
+        try (final Db db = new Db(root)) {
+            db.run("INSERT INTO t VALUES ('2026-11-10T01:00:00Z', 'a', 1000)");
+        }
+        assertThat(missed).isEmptyFile();
+        try (final Db db = new Db(root)) {
+            Files.delete(missed);
+            occupy(missed);
+            assertThatThrownBy(() -> db.run("REFRESH MATERIALIZED VIEW w FULL")).isInstanceOf(CdbException.class)
+                    .hasStackTraceContaining(MISSED);
+            assertThat(Files.readString(state)).as("the state is written first").isNotEqualTo(LATER);
+            free(missed);
+            Files.createFile(missed);
+            try (final Stream<Path> files = Files.walk(root)) {
+                for (final Path file : files.filter(f -> !f.equals(root) && !f.endsWith("_lock")).toList()) {
+                    Files.copy(file, cut.resolve(root.relativize(file)));
+                }
+            }
+            db.run("REFRESH MATERIALIZED VIEW w FULL");
+            assertThat(missed).doesNotExist();
+            assertThat(db.status("w").state()).isEqualTo(Views.VALID);
+        }
+        try (final Db db = new Db(cut)) {
+            assertThat(db.status("w").invalidityOrNull()).isEqualTo(Views.Invalidity.STATE_UNREADABLE);
+        }
         try (final Db db = new Db(root)) {
             assertThat(db.status("w").state()).isEqualTo(Views.VALID);
             assertThat(db.stored("w")).isEqualTo(db.query(HOURLY));
@@ -617,6 +810,42 @@ class ViewRefreshTest {
 
     static long micros(final String instant) {
         return ChronoUnit.MICROS.between(Instant.EPOCH, Instant.parse(instant));
+    }
+
+    // what each kind of statement does to a view's table, or to the view's own, under each way its state is not read
+    private static List<Arguments> changesOfAnUnreadState() {
+        final List<List<String>> changes = List.of(
+                List.of("INSERT INTO t VALUES ('2026-11-10T01:00:00Z', 'a', 1000, 1)"),
+                List.of("UPDATE t SET v = 100 WHERE k = 'a'"),
+                List.of("DELETE FROM t WHERE k = 'a'"),
+                List.of("TRUNCATE TABLE t"),
+                List.of("ALTER TABLE t DROP COLUMN v", "ALTER TABLE t ADD COLUMN v LONG"),
+                List.of("ALTER TABLE t DROP COLUMN v"),
+                List.of("ALTER TABLE t ADD COLUMN y LONG"),
+                List.of("ALTER TABLE t RENAME COLUMN v TO x", "ALTER TABLE t RENAME COLUMN u TO v"),
+                List.of("ALTER TABLE t RENAME COLUMN k TO x", "ALTER TABLE t ADD COLUMN k SYMBOL"),
+                List.of("ALTER TABLE t RENAME COLUMN v TO x", "ALTER TABLE t RENAME COLUMN x TO v"),
+                List.of("ALTER TABLE t DROP PARTITION LIST '2026-11-10'"),
+                List.of("ALTER TABLE t DETACH PARTITION LIST '2026-11-10'"),
+                List.of("ALTER TABLE t DETACH PARTITION LIST '2026-11-10'",
+                        "ALTER TABLE t ATTACH PARTITION LIST '2026-11-10'"),
+                List.of("ALTER TABLE t ATTACH PARTITION LIST '2026-11-08'"),
+                List.of("ALTER TABLE t SET TTL 1 DAYS", "INSERT INTO t VALUES ('2026-11-14T01:00:00Z', 'a', 1, 1)"),
+                List.of("ALTER TABLE w DROP PARTITION LIST '2026-11-10'"),
+                List.of("ALTER TABLE w DETACH PARTITION LIST '2026-11-10'"));
+        return changes.stream().flatMap(change -> Stream.of("later", "cut", "empty")
+                .map(fault -> Arguments.of(change, fault))).toList();
+    }
+
+    // makes a file that cannot be written, read or deleted where file is to be: a folder that is not empty
+    private static void occupy(final Path file) throws IOException {
+        Files.createDirectory(file);
+        Files.createFile(file.resolve("x"));
+    }
+
+    private static void free(final Path file) throws IOException {
+        Files.delete(file.resolve("x"));
+        Files.delete(file);
     }
 
     // a store with t and its view w, all of it stored

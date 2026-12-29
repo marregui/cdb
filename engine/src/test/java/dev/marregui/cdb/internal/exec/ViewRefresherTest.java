@@ -294,11 +294,13 @@ class ViewRefresherTest {
     }
 
     /// An `Error` outside the refresh of a view, as the pass lists the views, looks at one or logs its failure, ends
-    /// neither the thread nor the views' refreshes.
+    /// neither the thread nor the views' refreshes; nor does a second one, as the text that tells of the first is made.
     @ParameterizedTest
-    @ValueSource(strings = {"list", "view", "log"})
+    @ValueSource(strings = {"list", "view", "log", "list text", "log text"})
     void anErrorBetweenTwoViewsKeepsTheThread(final String where) {
-        final boolean asItLogs = "log".equals(where);
+        final boolean asItLogs = where.startsWith("log");
+        final boolean asItLists = where.startsWith("list");
+        final AtomicBoolean textFails = new AtomicBoolean(where.endsWith("text"));
         final AtomicBoolean failed = new AtomicBoolean();
         final AtomicBoolean thrown = new AtomicBoolean();
         final Handler capture = capture(_ -> {
@@ -313,13 +315,13 @@ class ViewRefresherTest {
             }
             try (final ViewRefresher refresher = new ViewRefresher(db.store, "test")) {
                 refresher.statuses = () -> {
-                    if ("list".equals(where) && thrown.compareAndSet(false, true)) {
+                    if (asItLists && thrown.compareAndSet(false, true)) {
                         throw new OutOfMemoryError("injected");
                     }
                     return db.store.views().statuses();
                 };
                 refresher.clockMicros = () -> {
-                    if (!"list".equals(where) && failed.compareAndSet(false, true)) {
+                    if (!asItLists && failed.compareAndSet(false, true)) {
                         if (asItLogs) {
                             throw new IllegalStateException("injected");
                         }
@@ -328,8 +330,14 @@ class ViewRefresherTest {
                     }
                     return Db.NOW_MICROS;
                 };
+                refresher.message = text -> {
+                    if (textFails.compareAndSet(true, false)) {
+                        throw new OutOfMemoryError("injected");
+                    }
+                    return text;
+                };
                 refresher.start();
-                awaitTrue(thrown::get);
+                awaitTrue(() -> thrown.get() && !textFails.get());
                 final boolean clean = holds(() -> db.dirty("w1").isEmpty() && db.dirty("w2").isEmpty(),
                         LONG_WAIT_SECONDS);
                 assertThat(threads("cdb-view-refresher-test")).as("refresher threads").isOne();

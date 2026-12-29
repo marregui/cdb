@@ -39,7 +39,7 @@ final class ViewState {
     final Object fileLock = new Object();
     /** Whether the state file could not be read and is left as it is. Guarded by {@link #fileLock}. */
     boolean fileKept;
-    /** Whether the folder says that the state file lacks commits. Guarded by {@link #fileLock}. */
+    /** Whether the folder says that the state file lacks changes. Guarded by {@link #fileLock}. */
     boolean missed;
     /**
      * Whether the file may still hold changes of transactions a power cut undid. Written by the open and by each thread

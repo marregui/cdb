@@ -1281,7 +1281,7 @@ An `invalid` view answers what it stored. How it becomes `valid` again depends o
 | Reason starts with | Do |
 |---|---|
 | `query no longer plans` | undo the change of the table: rename the column back, or drop the one that was added. Else drop the view and create it again |
-| `cannot read its state` | `REFRESH MATERIALIZED VIEW daily_high FULL`: it computes everything again and keeps the buckets whose rows are gone. A restart alone helps only when the file can be read again and no table of the view took a commit meanwhile |
+| `cannot read its state` | `REFRESH MATERIALIZED VIEW daily_high FULL`: it computes everything again and keeps the buckets whose rows are gone. A restart alone helps only when the file can be read again and no table of the view changed meanwhile, in its rows, partitions or columns |
 
 `materialized_view_inputs()` answers one row per view and table it reads: `view_name`, `table_name`, `mapping`,
 `input_txn` (the table's last transaction) and `reflected_txn` (the last one the stored rows include, `NULL` if none).

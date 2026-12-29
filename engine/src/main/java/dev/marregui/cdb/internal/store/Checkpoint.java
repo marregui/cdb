@@ -103,6 +103,9 @@ final class Checkpoint {
                 symbolBytes[c] = symbols.syncedBytes();
             }
         }
+        if (!columns.equals(state.checkpointed().def().columns())) {
+            store.views().columnsChanged(state);
+        }
         // before the table's own files name anything new: one that fails here leaves the table as its last checkpoint
         store.views().persist(state);
         if (!def.equals(state.checkpointed().def())) {

@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 import org.jetbrains.annotations.TestOnly;
 
@@ -53,6 +54,9 @@ public final class ViewRefresher implements AutoCloseable, Views.Listener {
     // the current time, a test's own when it sets one before start
     @TestOnly
     LongSupplier clockMicros = () -> ChronoUnit.MICROS.between(Instant.EPOCH, Instant.now());
+    // what is logged of a failure, from the text made of it, a test's own when it sets one before start
+    @TestOnly
+    UnaryOperator<String> message = UnaryOperator.identity();
     // the refreshes asked for by reads: united by the threads that read, taken by this one. A view has one entry
     private final Map<String, TimeSpans> requests = new ConcurrentHashMap<>();
     // of the refresher's thread alone
@@ -145,7 +149,7 @@ public final class ViewRefresher implements AutoCloseable, Views.Listener {
                 waitNanos = Math.min(waitNanos, visit(status));
             } catch (final Throwable t) {
                 // an Error too, that of the log of a failure among them: it is not the other views'
-                failed("failed to look at a materialized view, will try again [view=" + view + ']', t);
+                failed("failed to look at a materialized view, will try again [view=", view, t);
                 final Schedule schedule = schedules.get(view);
                 if (schedule != null) {
                     schedule.failed();
@@ -282,16 +286,17 @@ public final class ViewRefresher implements AutoCloseable, Views.Listener {
                     LockSupport.parkNanos(this, waitNanos);
                 }
             } catch (final Throwable t) {
-                failed("failed to refresh the materialized views, will try again [thread=" + thread.getName() + ']', t);
+                failed("failed to refresh the materialized views, will try again [thread=", thread.getName(), t);
                 pause();
             }
         }
     }
 
-    // logs t; a log that fails as well, as with no memory left, says nothing
-    private void failed(final String message, final Throwable t) {
+    // logs t after what failed, whose last key is of value; a log that fails as well, as with no memory left to make
+    // its text, says nothing
+    private void failed(final String what, final String value, final Throwable t) {
         try {
-            LOG.log(System.Logger.Level.WARNING, message, t);
+            LOG.log(System.Logger.Level.WARNING, message.apply(what + value + ']'), t);
         } catch (final Throwable _) {
             // there is no other place to tell it
         }

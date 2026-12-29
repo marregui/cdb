@@ -286,10 +286,12 @@ neither reads nor writes of the others, and two creates cannot wait for each oth
 loads them before it replays any log, and each replayed commit marks as it did the first time. A view with no rows and
 no `_view` file has everything to compute. One with rows whose file is lost, cut short or of a later format is
 `invalid`: it answers what it stored, until `REFRESH MATERIALIZED VIEW … FULL` computes it again. Until then the file
-stays as it is, so a release that knows its format can still read it. It lacks the commits that come meanwhile,
-though. The first checkpoint that would have written them therefore puts the empty file `_view.missed` beside it, and
-a later open that finds this file takes `_view` for unreadable, even when it can read it. The refresh keeps the stored
-buckets whose rows no table has any more (`Views.repaired`), writes a new `_view` and removes `_view.missed`.
+stays as it is, so a release that knows its format can still read it. It lacks the changes that come meanwhile,
+though: rows, partitions and columns alike. The first checkpoint that would have written them therefore puts the empty
+file `_view.missed` beside it, and a later open that finds this file takes `_view` for unreadable, even when it can
+read it. A changed column marks no range, so `Checkpoint` tells of it on its own (`Views.columnsChanged`), before the
+table's new `_meta` is in place. The refresh keeps the stored buckets whose rows no table has any more
+(`Views.repaired`), writes a new `_view` and removes `_view.missed`.
 
 Only the refresh may write rows to the table of a view. It binds `Store.VIEW_WRITE`, and `DefaultWriter` refuses
 everybody else. The refresher's thread belongs to `internal.exec`, since it runs queries, and hears of new marks through

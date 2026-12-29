@@ -112,19 +112,14 @@ public final class Parser {
     private Parser(final String sql) {
         this.sql = sql;
         this.tokens = Lexer.tokenize(sql);
-        if (!createsView(tokens)) {
-            for (final Lexer.Token token : tokens) {
-                if (token.kind() == Lexer.Kind.PARAMETER) {
-                    throw new CdbException("unexpected character [char=$, position=" + token.start() + ']',
-                            token.start());
-                }
-            }
-        }
     }
 
-    /** Whether {@code sql} starts as a statement that creates a materialised view, or explains one that does. */
+    /**
+     * Whether {@code sql} starts as a statement that creates a materialised view, or explains one that does. Its first
+     * words tell: no error of the text after them is thrown here.
+     */
     public static boolean createsView(final String sql) {
-        return createsView(Lexer.tokenize(sql));
+        return Lexer.createsView(sql);
     }
 
     /** True when {@code word}, in any case of letters, is a keyword that names no column or table unquoted. */
@@ -151,20 +146,6 @@ public final class Parser {
     public static String nameText(final String name) {
         final boolean word = Lexer.isWord(name) && !RESERVED.contains(lower(name));
         return word ? name : '"' + name.replace("\"", "\"\"") + '"';
-    }
-
-    private static boolean createsView(final List<Lexer.Token> tokens) {
-        int at = 0;
-        for (final String word : List.of("explain", "create", "materialized", "view")) {
-            final Lexer.Token token = tokens.get(at);
-            if (token.kind() == Lexer.Kind.WORD && token.text().equalsIgnoreCase(word)) {
-                // the last token is the end, which is no word
-                at++;
-            } else if (!"explain".equals(word)) {
-                return false;
-            }
-        }
-        return true;
     }
 
     /** {@code SELECT * FROM (body) ORDER BY … LIMIT …}, for a body that already has its own order or limit. */

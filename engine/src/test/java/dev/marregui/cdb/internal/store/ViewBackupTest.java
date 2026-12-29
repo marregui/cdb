@@ -1,5 +1,7 @@
 package dev.marregui.cdb.internal.store;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -14,6 +16,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.internal.exec.BackupRunner;
 import dev.marregui.cdb.internal.plan.Plan;
+import dev.marregui.cdb.internal.store.files.ViewFiles;
 import dev.marregui.cdb.internal.store.partition.ParquetPartition;
 import dev.marregui.cdb.internal.store.partition.Retention;
 import dev.marregui.cdb.internal.store.schema.TableDef;
@@ -96,6 +99,35 @@ class ViewBackupTest {
             assertThat(sums(copy, MV.name()).get(DAY1)).isEqualTo(stored.get(DAY1));
             assertThat(sums(copy, MV.name()).get(DAY3)).isEqualTo(2L);
             assertThat(copy.views().dirty(MV.name()).input()).isEmpty();
+        }
+    }
+
+    /// The copy of a view whose state could not be read is invalid with that cause at each of its opens, not one that
+    /// has nothing to compute.
+    @Test
+    void aViewWhoseStateCannotBeReadIsInvalidInTheCopy(@TempDir final Path dir) throws IOException {
+        final Path folder = dir.resolve("backup");
+        final Path live = dir.resolve("store");
+        try (final Store store = Store.open(live)) {
+            store.create(B, false);
+            store.create(MV, false);
+            commit(store, DAY1);
+            refresh(store);
+        }
+        Files.writeString(live.resolve(MV.name()).resolve(ViewFiles.VIEW), "format=9\n");
+        try (final Store store = Store.open(live)) {
+            commit(store, DAY1);
+            assertThat(backUp(store, folder)).isEqualTo(2L);
+        }
+        for (int open = 0; open < 2; open++) {
+            try (final Store copy = Store.open(folder)) {
+                assertThat(copy.views().statuses()).singleElement().satisfies(status -> {
+                    assertThat(status.invalidityOrNull()).isEqualTo(Views.Invalidity.STATE_UNREADABLE);
+                    assertThat(status.reason()).startsWith("cannot read its state");
+                });
+                assertThat(copy.views().dirty(MV.name()).own()).isEqualTo(TimeSpans.ALL);
+                assertThat(sums(copy, MV.name())).isEqualTo(Map.of(DAY1, 1L));
+            }
         }
     }
 

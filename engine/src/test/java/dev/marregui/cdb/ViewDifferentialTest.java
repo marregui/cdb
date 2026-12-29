@@ -9,6 +9,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 import java.util.TreeMap;
@@ -55,13 +56,28 @@ class ViewDifferentialTest {
     /// Random views over random tables, each through a random sequence of changes, refreshes, removals and reopenings.
     @Test
     void randomChangesAnswerAsTheQuery() {
-        assertSequences(false);
+        assertSequences(Steps.CHANGES, Long.getLong("cdb.view.seed", System.nanoTime()));
     }
 
     /// The same with the refresh clause changed on the way.
     @Test
     void randomChangesUnderAChangingRefreshClauseAnswerAsTheQuery() {
-        assertSequences(true);
+        assertSequences(Steps.CLAUSES, Long.getLong("cdb.view.seed", System.nanoTime()));
+    }
+
+    /// A sequence where a TTL of one month takes a month of the view's, stored from rows that left its table.
+    @Test
+    void aMonthTheViewsTtlTookIsNotExpected(@TempDir final Path folder) {
+        final Sequence sequence = new Sequence(folder, new Random(2_685_967_115_204_541L * 31L + 4L), Steps.CLAUSES);
+        assertThat(sequence.run()).as(() -> String.join(";\n", sequence.log)).isNull();
+    }
+
+    /// Partitions that leave the tables, by a drop, a detach or a TTL of theirs, and partitions a TTL of the view takes
+    /// of what it kept of them, in one sequence.
+    @ParameterizedTest
+    @ValueSource(longs = {1L, 2L, 3L})
+    void removalsOfTheTablesAndOfTheViewsTtlAnswerAsTheQuery(final long seed) {
+        assertSequences(Steps.REMOVALS, seed);
     }
 
     /// A row written into a dropped range makes the range live again: its buckets show what the query shows, and those
@@ -245,14 +261,13 @@ class ViewDifferentialTest {
     }
 
     // every sequence of one seed, each in a store of its own; fails with the first that failed and their statements
-    private void assertSequences(final boolean clauses) {
-        final long seed = Long.getLong("cdb.view.seed", System.nanoTime());
+    private void assertSequences(final Steps steps, final long seed) {
         System.out.println("ViewDifferentialTest seed=" + seed);
         final List<String> failures = new ArrayList<>();
         int failed = 0;
         for (int i = 0; i < VIEWS; i++) {
-            final Sequence sequence = new Sequence(root.resolve((clauses ? "clauses" : "changes") + i),
-                    new Random(seed * 31L + i), clauses);
+            final Sequence sequence = new Sequence(root.resolve(steps.name().toLowerCase(Locale.ROOT) + i),
+                    new Random(seed * 31L + i), steps);
             final String failure = sequence.run();
             if (failure != null) {
                 failed++;
@@ -427,11 +442,21 @@ class ViewDifferentialTest {
         }
     }
 
+    /// The statements a sequence draws from.
+    private enum Steps {
+
+        /// Every change of the rows, the tables' partitions and the view's.
+        CHANGES,
+        /// Those, and changes of the refresh clause.
+        CLAUSES,
+        /// Rows, partitions that leave the tables or come back, and a TTL of the view.
+        REMOVALS
+    }
+
     /// One store, its tables and its view, and what the view is expected to answer after each statement.
     private static final class Sequence {
 
         private final Bucket bucket;
-        private final boolean clauses;
         private final Path folder;
         private final List<Row> held = new ArrayList<>();
         private final List<String> log = new ArrayList<>();
@@ -439,15 +464,16 @@ class ViewDifferentialTest {
         private final String query;
         private final Random random;
         private final Shape shape;
+        private final Steps steps;
         private final List<Base> tables = new ArrayList<>();
         private final int toleranceSeconds;
         private final boolean viewByMonth;
         private Cdb cdb;
 
-        private Sequence(final Path folder, final Random random, final boolean clauses) {
+        private Sequence(final Path folder, final Random random, final Steps steps) {
             this.folder = folder;
             this.random = random;
-            this.clauses = clauses;
+            this.steps = steps;
             shape = Shape.values()[random.nextInt(Shape.values().length)];
             partitionNanos = random.nextInt(3) == 0 ? HOUR : DAY;
             final List<Bucket> units = partitionNanos == HOUR
@@ -503,7 +529,11 @@ class ViewDifferentialTest {
 
         private void step() {
             final Base table = tables.get(shape.readsBoth() ? random.nextInt(2) : 0);
-            switch (random.nextInt(clauses ? 19 : 17)) {
+            if (steps == Steps.REMOVALS) {
+                stepOfRemovals(table);
+                return;
+            }
+            switch (random.nextInt(steps == Steps.CLAUSES ? 19 : 17)) {
                 case 0, 1, 2 -> insertInOrder(table);
                 case 3, 4, 5 -> insertLate(table);
                 case 6 -> change(table, "UPDATE " + table.name + " SET qty = qty + 3, price = price + 0.5");
@@ -518,12 +548,8 @@ class ViewDifferentialTest {
                     sql("REFRESH MATERIALIZED VIEW v RANGE " + quoted(from) + " TO "
                             + quoted(from + random.nextLong(3L * partitionNanos)));
                 }
-                case 14 -> removeFromView();
-                case 15 -> {
-                    log.add("-- close and open");
-                    cdb.close();
-                    cdb = Cdb.open(folder);
-                }
+                case 14 -> removeFromView(false);
+                case 15 -> reopen();
                 case 16 -> {
                     // rarely: it leaves little for the statements after it to change
                     if (random.nextInt(4) == 0) {
@@ -533,6 +559,24 @@ class ViewDifferentialTest {
                 default -> sql("ALTER MATERIALIZED VIEW v SET "
                         + REFRESHES.get(1 + random.nextInt(REFRESHES.size() - 1)));
             }
+        }
+
+        private void stepOfRemovals(final Base table) {
+            switch (random.nextInt(9)) {
+                case 0 -> insertInOrder(table);
+                case 1 -> insertLate(table);
+                case 2, 3 -> removePartitions(table, random.nextBoolean() ? "DROP" : "DETACH");
+                case 4 -> attach(table);
+                case 5 -> timeToLive(table);
+                case 6, 7 -> removeFromView(true);
+                default -> reopen();
+            }
+        }
+
+        private void reopen() {
+            log.add("-- close and open");
+            cdb.close();
+            cdb = Cdb.open(folder);
         }
 
         private void insertInOrder(final Base table) {
@@ -653,8 +697,9 @@ class ViewDifferentialTest {
             }
         }
 
-        // drops partitions of the view's own table: what its tables can still give is computed again, the rest is lost
-        private void removeFromView() {
+        // drops partitions of the view's own table, one or those a TTL takes, always the TTL's when byTtl: what its
+        // tables can still give is computed again, the rest is lost
+        private void removeFromView(final boolean byTtl) {
             sql("REFRESH MATERIALIZED VIEW v");
             final List<Row> before = expected();
             if (before.isEmpty()) {
@@ -662,13 +707,16 @@ class ViewDifferentialTest {
             }
             final boolean hours = partitionNanos == HOUR;
             final long at = before.get(random.nextInt(before.size())).nanos;
-            final boolean one = random.nextBoolean();
+            final boolean one = !byTtl && random.nextBoolean();
             final long newest = before.getLast().nanos;
             final int kept = viewByMonth ? 1 : 2 + random.nextInt(4);
             final long lostFrom = one ? viewPartition(at).from : Long.MIN_VALUE;
-            // the TTL takes a partition that ends at or before the newest row less its length
+            // the TTL takes a partition that ends at or before the newest row less its length: of months, those before
+            // the month that lies the TTL before the newest row's
             final long lostTo = one ? viewPartition(at).to
-                    : viewByMonth ? Long.MIN_VALUE : viewPartition(newest - kept * partitionNanos).from - 1L;
+                    : viewByMonth ? nanosOf(Bucket.month(newest).minusMonths(kept).atStartOfDay(ZoneOffset.UTC)
+                            .toInstant()) - 1L
+                    : viewPartition(newest - kept * partitionNanos).from - 1L;
             for (final Row row : rows(cdb, "SELECT * FROM (" + query + ") ORDER BY ts")) {
                 // a kept bucket that its tables still give in part is neither all lost nor all there
                 if (row.nanos >= lostFrom && row.nanos <= lostTo && frozen(row.nanos)) {

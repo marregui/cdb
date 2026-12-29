@@ -71,7 +71,7 @@ fields: the table, the last of its transactions that the view's rows reflect, th
 written and the ranges gone. An `invalid=` line holds why the view cannot be refreshed, or, with an empty kind, why its
 result is not stored. A `change=` line holds what one later transaction took away or brought back. The last line
 is `end=`; a file without it was cut and is refused. A second file, **`_view.missed`**, is empty. It says that `_view`
-was kept because it could not be read, and that commits came since which it does not name.
+was kept because it could not be read, and that changes came since which it does not name.
 
 When a commit drops or renames a column, or changes a JSON schema, the old `_meta` is kept as `_meta.prev` with a line
 `txn=<n>`. A `_txn` older than

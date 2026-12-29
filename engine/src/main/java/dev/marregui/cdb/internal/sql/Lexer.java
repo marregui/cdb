@@ -13,6 +13,8 @@ import dev.marregui.cdb.CdbException;
  */
 final class Lexer {
 
+    // how a statement that makes a materialised view starts; the first is there only when it is explained
+    private static final List<String> CREATE_VIEW = List.of("explain", "create", "materialized", "view");
     private static final String ONE_CHARACTER_SYMBOLS = "=<>+-*/%(),.;[]!";
     private static final List<String> TWO_CHARACTER_SYMBOLS =
             List.of("<=", ">=", "!=", "<>", "||", "::", "->", "=>", "?.", "&&");
@@ -33,8 +35,25 @@ final class Lexer {
     /** The tokens of {@code sql}; the last is {@link Kind#END}. */
     static List<Token> tokenize(final String sql) {
         final Lexer lexer = new Lexer(sql);
-        lexer.run();
+        boolean more = true;
+        while (more) {
+            more = lexer.read();
+        }
         return List.copyOf(lexer.tokens);
+    }
+
+    /** As {@link Parser#createsView}. */
+    static boolean createsView(final String sql) {
+        final Lexer lexer = new Lexer(sql);
+        try {
+            boolean more = true;
+            while (more && lexer.tokens.size() < CREATE_VIEW.size()) {
+                more = lexer.read();
+            }
+        } catch (final CdbException _) {
+            // the words before what is no token say it
+        }
+        return lexer.createsView();
     }
 
     /** {@code c} as an error message shows it: itself when printable ASCII, {@code U+XXXX} otherwise. */
@@ -67,22 +86,36 @@ final class Lexer {
         return c >= '0' && c <= '9';
     }
 
-    private void run() {
-        while (true) {
-            skipBlanks();
-            if (offset >= sql.length()) {
-                tokens.add(new Token(Kind.END, "", sql.length(), sql.length()));
-                return;
-            }
-            final Token token = next();
-            tokens.add(token);
-            if (token.kind() == Kind.SYMBOL) {
-                json.punctuation(token.start());
-                if (!json.inLambda()) {
-                    brackets += "[".equals(token.text()) ? 1 : "]".equals(token.text()) ? -1 : 0;
-                }
+    // whether the tokens read so far start a statement that makes a materialised view, or explains one that does
+    private boolean createsView() {
+        int at = 0;
+        for (final String word : CREATE_VIEW) {
+            if (at < tokens.size() && tokens.get(at).kind() == Kind.WORD
+                    && tokens.get(at).text().equalsIgnoreCase(word)) {
+                at++;
+            } else if (!"explain".equals(word)) {
+                return false;
             }
         }
+        return true;
+    }
+
+    // adds the next token; false when it is the end
+    private boolean read() {
+        skipBlanks();
+        if (offset >= sql.length()) {
+            tokens.add(new Token(Kind.END, "", sql.length(), sql.length()));
+            return false;
+        }
+        final Token token = next();
+        tokens.add(token);
+        if (token.kind() == Kind.SYMBOL) {
+            json.punctuation(token.start());
+            if (!json.inLambda()) {
+                brackets += "[".equals(token.text()) ? 1 : "]".equals(token.text()) ? -1 : 0;
+            }
+        }
+        return true;
     }
 
     private void skipBlanks() {
@@ -125,7 +158,8 @@ final class Lexer {
             }
             return new Token(Kind.WORD, sql.substring(start, offset), start, offset);
         }
-        if (c == '$' && offset + 1 < sql.length() && isDigit(sql.charAt(offset + 1))) {
+        // a token where a view's query is to be refused for it by name, else the character it is
+        if (c == '$' && offset + 1 < sql.length() && isDigit(sql.charAt(offset + 1)) && createsView()) {
             offset++;
             while (offset < sql.length() && isDigit(sql.charAt(offset))) {
                 offset++;
@@ -250,7 +284,7 @@ final class Lexer {
         SYMBOL,
         /** One inline JSON value. */
         JSON_LITERAL,
-        /** A {@code $1} no wire has put a value in the place of; the parser refuses it. */
+        /** A {@code $1} no wire has put a value in the place of, in a statement that makes a view: it is refused. */
         PARAMETER,
         /** The end of the text. */
         END

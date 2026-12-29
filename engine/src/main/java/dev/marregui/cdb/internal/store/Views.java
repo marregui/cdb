@@ -25,12 +25,11 @@ import dev.marregui.cdb.internal.store.schema.TimeSpans;
  */
 public final class Views {
 
-    private static final System.Logger LOG = System.getLogger(Views.class.getName());
-
     /** The state of a view that has stored all it can. */
     public static final String VALID = "valid";
     private static final String FILLING = "filling";
     private static final String INVALID = "invalid";
+    private static final System.Logger LOG = System.getLogger(Views.class.getName());
 
     // guards every ViewState and the replacement of the fields below
     private final ReentrantLock lock = new ReentrantLock();
@@ -108,19 +107,19 @@ public final class Views {
     }
 
     /**
-     * {@link #dirty}, as the rows applied show it: a range whose rows are gone stays gone until the commit that writes
-     * there again is applied. For a read that may take the rows of a while ago, which can lack that commit's.
-     */
-    public Dirty dirtyApplied(final String view) {
-        return dirty(state(view), TableState::appliedTxn);
-    }
-
-    /**
      * What {@code view} has yet to store, as of now. Asked after a reader of its inputs is open, it has every range
      * whose rows are gone from that reader's snapshot.
      */
     public Dirty dirty(final String view) {
         return dirty(state(view), TableState::loggedTxn);
+    }
+
+    /**
+     * {@link #dirty}, as the rows applied show it: a range whose rows are gone stays gone until the commit that writes
+     * there again is applied. For a read that may take the rows of a while ago, which can lack that commit's.
+     */
+    public Dirty dirtyApplied(final String view) {
+        return dirty(state(view), TableState::appliedTxn);
     }
 
     /**
@@ -252,6 +251,20 @@ public final class Views {
     }
 
     /**
+     * The checkpoint about to {@link #persist} the views of {@code base} is to store other columns of it: marks those
+     * whose state could not be read. No plan says it of them: the query can plan again by the time the state is read,
+     * as after a drop and an add under one name, and the stored rows are of the columns before.
+     */
+    void columnsChanged(final TableState base) {
+        final long nowMicros = nowMicros();
+        changeReaders(base, state -> {
+            if (state.invalidityOrNull() == Invalidity.STATE_UNREADABLE) {
+                state.markOwn(TimeSpans.ALL, nowMicros);
+            }
+        }, false);
+    }
+
+    /**
      * Transaction {@code txn} is to write rows of {@code base} in {@code spans}: marks it in every view that reads it.
      * Called before the transaction can be read; one that fails after it leaves a range to compute for nothing.
      */
@@ -301,8 +314,8 @@ public final class Views {
      * {@code hasRows}: their first commit wrote one, so it was lost. A lost file, or one that cannot be read, leaves
      * the view invalid until {@link #repaired}, as what its rows can no longer be computed for is not known. Until
      * then a file that cannot be read is left as it is: it may be of a later release, which finds the view as it left
-     * it when no input took a commit meanwhile. When one did the folder says so, and no open reads the file as the
-     * view's state.
+     * it when neither its rows, nor its inputs' rows or columns, changed meanwhile. When they did the folder says so,
+     * and no open reads the file as the view's state.
      */
     void load(final TableDef view, final Path dir, final boolean hasRows) {
         final ViewState state = new ViewState(view, dir);
@@ -310,7 +323,7 @@ public final class Views {
             state.fileKept = true;
             state.missed = ViewFiles.isMissed(dir);
             if (state.missed) {
-                throw new CdbException("refuse view state that lacks commits [file=" + dir.resolve(ViewFiles.VIEW)
+                throw new CdbException("refuse view state that lacks changes [file=" + dir.resolve(ViewFiles.VIEW)
                         + ']', -1);
             }
             final String text = ViewFiles.read(dir);

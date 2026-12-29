@@ -24,7 +24,7 @@ import dev.marregui.cdb.internal.store.schema.TimeSpans;
  * Spans are {@code <from>,<to>} in microseconds, separated by {@code ;}. Unknown keys and formats are refused, not
  * skipped. A view without the file has stored nothing yet.
  *
- * <p>An empty file {@code _view.missed} beside it says that commits came while an open could not read {@code _view},
+ * <p>An empty file {@code _view.missed} beside it says that changes came while an open could not read {@code _view},
  * which was left as it was and lacks them: it is not the view's state any more, whoever can read it later.
  */
 public final class ViewFiles {
@@ -134,12 +134,12 @@ public final class ViewFiles {
         return sb.append("end=\n").toString();
     }
 
-    /** Whether the state file in {@code dir} lacks commits that came while it could not be read. */
+    /** Whether the state file in {@code dir} lacks changes that came while it could not be read. */
     public static boolean isMissed(final Path dir) throws IOException {
         return StoreFiles.readTextIfPresent(dir.resolve(MISSED)) != null;
     }
 
-    /** Says that the state file in {@code dir}, left as it is, lacks commits; durable once this returns. */
+    /** Says that the state file in {@code dir}, left as it is, lacks changes; durable once this returns. */
     public static void markMissed(final Path dir) throws IOException {
         final IOException failedForce = StoreFiles.replaceText(dir.resolve(MISSED), "");
         if (failedForce != null) {

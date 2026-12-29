@@ -117,6 +117,32 @@ class ParserViewTest {
                 .isEqualTo(new Ast.Explain(new Ast.RefreshView("v", null, null, false, 8), 0));
     }
 
+    /// The first character no token starts with is the one named, a `$1` like any other, in every statement but a
+    /// view's: there each token before the `$1` is read, and the `$1` is refused once the statement is.
+    @Test
+    void aStatementsFirstErrorIsTheOneNamed() {
+        for (final String after : List.of("'abc", "/* open", "\"open", "# 2", "? 2", "@ 2", "~ 2", "\u0001", "")) {
+            assertThat(refusal("SELECT $1 " + after)).as(after).hasMessage("unexpected character [char=$, position=7]")
+                    .extracting(CdbException::position).isEqualTo(7);
+            assertThat(Parser.createsView("SELECT $1 " + after)).isFalse();
+        }
+        assertThat(refusal("SELECT # $1")).hasMessage("unexpected character [char=#, position=7]");
+        for (final String start : List.of("$1", "CREATE $1", "CREATE MATERIALIZED $1", "EXPLAIN $1",
+                "EXPLAIN CREATE TABLE q AS (SELECT $1 x)", "REFRESH MATERIALIZED VIEW $1")) {
+            assertThat(refusal(start)).as(start)
+                    .hasMessage("unexpected character [char=$, position=" + at(start, "$1") + ']');
+            assertThat(Parser.createsView(start)).as(start).isFalse();
+        }
+        for (final String sql : List.of("CREATE MATERIALIZED VIEW v AS SELECT $1 'abc",
+                "EXPLAIN /* one */ create materialized view v AS SELECT $1 'abc")) {
+            assertThat(refusal(sql)).as(sql).hasMessage("unterminated string [position=" + at(sql, "'abc") + ']');
+            assertThat(Parser.createsView(sql)).as(sql).isTrue();
+        }
+        for (final String none : List.of("", ";", "'open", "CREATE", "EXPLAIN", "MATERIALIZED VIEW v")) {
+            assertThat(Parser.createsView(none)).as(none).isFalse();
+        }
+    }
+
     /// A view keeps its query's text, so a parameter in it is refused at its place: written as `$1`, and as the literal
     /// a wire puts there, whether the statement is described or run. The same literal in a query is taken.
     @Test

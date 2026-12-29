@@ -298,6 +298,27 @@ class ViewWireTest {
         }
     }
 
+    /// A `$1` of any other statement is told of at its place, whatever error the text has after it: as a parameter no
+    /// value came for where a body can bring values, else as a character no token starts with.
+    @Test
+    void aStatementsFirstErrorIsToldOverHttp() throws Exception {
+        try (final CdbServer server = CdbServer.start(cdb, BIND); final Http http = new Http()) {
+            final int port = server.port();
+            for (final String sql : List.of("SELECT $1 'abc", "SELECT $1 # 2", "SELECT $1 /* open")) {
+                for (final HttpResponse<String> refused : List.of(http.exec(port, sql, ""),
+                        http.post(port, "/query", sql))) {
+                    assertThat(refused.statusCode()).as(refused.body()).isEqualTo(400);
+                    assertThat(refused.body()).contains("unexpected character [char=$, position=7]");
+                }
+                final HttpResponse<String> unbound = http.post(port, "/query", "{\"sql\":\"" + sql + "\"}");
+                assertThat(unbound.statusCode()).as(unbound.body()).isEqualTo(400);
+                assertThat(unbound.body()).contains("unbound parameter [parameter=$1, bound=0]");
+            }
+            assertThat(http.post(port, "/query", "{\"sql\":\"SELECT ~ $1\"}").body())
+                    .contains("unbound parameter [parameter=$1, bound=0]");
+        }
+    }
+
     /// The same from a client that parses, binds and executes without asking for a description in between.
     @ParameterizedTest
     @ValueSource(strings = {"1", "-1"})

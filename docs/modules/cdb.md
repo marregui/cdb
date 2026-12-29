@@ -26,7 +26,7 @@ sub-folder. Rows sit in timestamp order, so "the last hour" is a short walk, not
 | `_wal` | The write-ahead log: every commit since that checkpoint. |
 | `_wal.cut` | What the last open cut off the log as unreadable, when that may have held commits; only for someone to look at. |
 | `_view` | Only for a materialised view: the time ranges of each table it reads that are yet to compute, and those it keeps because their rows are gone. |
-| `_view.missed` | Empty. Says that `_view` could not be read and lacks commits that came since, so that no later open trusts it. |
+| `_view.missed` | Empty. Says that `_view` could not be read and lacks changes that came since, so that no later open trusts it. |
 | `<column>.sym` | The dictionary of a `SYMBOL` column: each distinct text once. |
 | `<partition>.<txn>/<column>.d` | The values: 8 bytes for `LONG`, `TIMESTAMP`, `TIMESTAMP_NS`, `DOUBLE`; 16 for `UUID`, the high half first; 1 for `BOOLEAN`; a 4-byte key for `SYMBOL`. |
 | `<partition>.<txn>/<column>.z` | In a compressed partition, in the place of the `.d` file of a number, a time or a `SYMBOL`: blocks of 4,096 rows, each value in 0, 1, 2 or 4 bytes ([store.partition, section 2.9](../packages/store-partition.md#29-compressed-columns)). |

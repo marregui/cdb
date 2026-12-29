@@ -122,9 +122,9 @@ TABLE` uses it.
 
 ### 2.8 Hints from the PostgreSQL port
 
-A `$1` that no value was put in for is a token of its own (`Lexer.Kind.PARAMETER`). In a statement that creates a view
-`Parser` refuses it with `cannot create a materialized view with a parameter: write its value`; anywhere else it is an
-unexpected character.
+A `$1` that no value was put in for is an unexpected character, and `Lexer` refuses it where it stands, like any other
+first error of a text. Only in a statement that creates a view is it a token of its own (`Lexer.Kind.PARAMETER`):
+`Parser` then refuses it with `cannot create a materialized view with a parameter: write its value`.
 
 A PostgreSQL client may send a statement with holes (`$1`) and the values apart. The server puts the values in as SQL
 text and then parses. In three cases the text alone is not enough, and the server binds a scoped value around the

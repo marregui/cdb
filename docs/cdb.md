@@ -1081,7 +1081,8 @@ cdb copies every table into that folder while reads and writes go on. The answer
 - Each table is copied at one committed moment. Two tables may be copied at slightly different moments.
 - A materialised view is copied as it was when the backup began, with the ranges it had yet to compute. When a table
   it reads took a commit meanwhile, the copy of the view computes everything again after the restore. A view made
-  during the backup is not in it, nor is one dropped before its turn to be copied.
+  during the backup is not in it, nor is one dropped before its turn to be copied. A view whose stored state cannot be
+  read is `invalid` in the copy too, until `REFRESH MATERIALIZED VIEW … FULL`.
 - A backup preserves partition membership and format ([§7.2](#72-remove-data-yourself)).
 - A backup rewrites the column files of every table. It copies each Parquet file byte for byte and reads every row
   of it back. Only the owner secret may run it.
