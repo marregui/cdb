@@ -1043,7 +1043,8 @@ Why these statements have this shape:
 
 ### 11.4 Materialised views
 
-<!-- picture wanted: images/sql-materialized-view.svg, one late row in weather, the one bucket it marks in the view, the stored buckets around it, and the read that joins stored and computed buckets -->
+![A late row marks one day of a materialised view; the read takes the other days from the stored rows and computes the
+marked one from the table](images/sql-materialized-view.svg)
 
 A **materialised view** is a query with a name and a table of its own. The table stores the query's rows, so a read
 does not compute them again. You read it like any table:
@@ -1212,11 +1213,16 @@ computes the view and stays right, and `materialized_views()` gives the reason.
 | `SET TTL`, compression | nothing |
 | `DROP TABLE` | is refused: `refuse to drop table that materialized views read [table=weather, views=daily_high]`; drop the view first |
 
-After a column change the query is checked again before the view answers: a read, `materialized_views()` and `REFRESH`
-check it at once. The background refresh of an `ON COMMIT` view checks it too; when that check fails for another reason
-than the query itself, it is tried again after 1 s, 2 s and so on up to 60 s, so such a view can be stored up to a
-minute late, while a read of it stays right. A view that is dropped while a statement reads it ends that statement
-with an error; if a view or a table of the same name is made meanwhile, the statement reads the new one.
+After a column change the query is checked again before the view answers: a read, `EXPLAIN`, `materialized_views()` and
+`REFRESH` check it at once. The background refresh of an `ON COMMIT` view checks it too; when that check fails for
+another reason than the query itself, it is tried again after 1 s, 2 s and so on up to 60 s, until the cause is gone.
+Such a view is stored late, while a read of it stays right. A view is checked once at a time, by a statement or in the
+background, and these four wait for a check under way. After 30 seconds a waiting one is refused: `cannot read a
+materialized view another thread still plans [view=daily_high, waitMillis=30000]`. Send it again.
+
+A view can be dropped while a statement that reads it starts. The statement then ends with an error, or reads the new
+one if a view or a table of the same name was made meanwhile. A statement that has begun to read finishes with the rows
+it began with.
 
 One transaction marks one time range, from its first row to its last. A batch with one row of last year in it marks
 everything in between.

@@ -263,7 +263,8 @@ view, in the view's time. And it keeps two sets for each table the view reads, i
 | written | what changed and is not in the view's rows yet | a commit adds, replaces or removes rows, or attaches a partition |
 | gone | where the table's rows are no longer there, though the view may have stored their buckets | a partition is dropped, detached or expires: from its first row to its last. A commit that writes into that partition again takes it out |
 
-For a `FULL REFRESH` view a range that is gone is also marked written: all of it is computed again.
+For a view that reads the table with the mapping `FULL`, a range that is gone is also marked written: all of it is
+computed again.
 
 `Views` holds them for all views of the store, one `ViewState` for each. `DefaultWriter` marks a commit before a reader
 can see it, and takes the mark back when the commit fails. So whoever sees new rows also sees that the view is behind.
@@ -295,12 +296,24 @@ and removes `_view.missed`.
 A change of a table's columns marks the whole time of each view that reads it, under the number of its transaction, as
 a transaction of rows marks its range (`Views.committed`). `Checkpoint` does it before the table's new `_meta` is in
 place, so the new columns are never there without the mark, however the statement ends, and a refresh that read the old
-columns cannot clear it. After the statement, failed or not, `internal.exec` plans those views again
-(`ViewRunner.changeColumns`): one whose query no longer runs becomes `invalid`.
+columns cannot clear it.
+
+Such a view also has to be planned again, as its query may no longer run. Nothing may go by its state before that. So
+whoever changes columns, a statement or the line-protocol appender, tells `Views` twice: `columnsChanging` before the
+new columns can be read, `columnsChanged` after the change, failed or not. `ViewState` counts both. It also keeps the
+column list of each input that the last plan was made under. A view is due when the count moved, or when an input has
+another list now. The lists are compared by identity: a change replaces the whole list, so a column dropped and added
+again shows too. A view is also due once after it is added or the store is opened.
+
+`Views.plan` runs the plan of a view that is due, for whoever comes first: a read, `EXPLAIN`, `materialized_views()`, a
+refresh or the refresher's thread. One thread plans a view at a time. The others wait for it, 30 seconds at most, and
+are then refused. The statement that changed the columns uses `Views.tryPlan`, which does not wait. A plan that finds
+that the query no longer runs makes the view `invalid`, and is done. One that ends otherwise, as when it is cancelled,
+leaves the view due. The plan itself is [`ViewRunner`'s](exec.md#212-reading-and-refreshing-a-view).
 
 Only the refresh may write rows to the table of a view. It binds `Store.VIEW_WRITE`, and `DefaultWriter` refuses
-everybody else. The refresher's thread belongs to `internal.exec`, since it runs queries, and hears of new marks through
-`Views.Listener`.
+everybody else. The refresher's thread belongs to `internal.exec`, since it runs queries, and hears of new marks
+and of changed columns through `Views.Listener`.
 
 ### 2.13 Threads and locks
 
@@ -368,7 +381,7 @@ called while it is held.
 | `StorageBudget` | Admits or refuses a write by free space and by the storage limit, and measures the root. |
 | `StorageUsage` | The answer to `SHOW STORAGE`: bytes in total and per table. |
 | `Views` | What every materialised view has yet to compute, why one is `invalid`, and the numbers of the 60 minutes up to its last refresh or read that computed. One lock for all. |
-| `ViewState` | The ranges of one view, for each table it reads. |
+| `ViewState` | The ranges of one view, for each table it reads, and the columns its query was last planned under. |
 | `PartitionInfo` | One line of the partition listing, its format `NATIVE`, `COMPRESSED` or `PARQUET`. |
 
 ## 4. Where to change what

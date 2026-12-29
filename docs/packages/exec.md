@@ -45,11 +45,11 @@ value to the total of its own row.
 
 When building a node fails, `over` and `parallel` close the children that were already open. Nothing stays mapped.
 
-`execute` is the same door for changes: a `switch` that hands each kind of statement to its runner, and a
-`CREATE TABLE` straight to the store. `explain` writes the plan with notes on how it would run, such as
-`parallel over frames` or `serial`. It opens no table. For a view it asks the store what is marked now, and notes
-`pieces: N stored, M computed`. The notes come from `noteQuery`, a second `switch` beside
-`build`, so a new choice in `build` needs its note there.
+`execute` is the same door for changes: a `switch` that hands each kind of statement to its runner, and a `CREATE TABLE`
+straight to the store. `explain` writes the plan with notes on how it would run, such as `parallel over frames` or
+`serial`. It opens no table. For a view it plans the query again if that is due (2.12), asks the store what is marked
+now, and notes `pieces: N stored, M computed`. The notes come from `noteQuery`, a second `switch` beside `build`, so a
+new choice in `build` needs its note there.
 
 ### 2.2 The part that runs per frame
 
@@ -356,6 +356,15 @@ it moved, three times at most. Whatever the view's refresh clause, it also hands
 It hands over ranges and not rows, because a refresh reads its own snapshots and stores what is true then. `explain`
 prints the `ViewScan`, the scan of the stored rows and the whole query under it, not the pieces.
 
+**A plan after a column change.** When a table's columns change, the views that read it are due to be planned again
+([store](store.md#212-what-a-view-has-yet-to-compute), 2.12). `ViewRunner.planChanged` does it, before anything goes by
+the view's state: in a read, in `EXPLAIN`, in `materialized_views()` and in `REFRESH`. A view whose query no longer
+gives its columns becomes `invalid`. One whose query does again becomes valid, and is marked whole. The statement that
+changed the columns plans the views too (`ViewRunner.changeColumns`). The line-protocol appender does not: it leaves
+them to the refresher, which is told of every such change. A read also notes the number each view got when it was made.
+When the view was dropped or made again before the cursors stand, the read is refused with `Store.DefinitionChanged`,
+and `Cdb` plans the statement again.
+
 **A refresh** is `ViewRunner`'s work. It computes the marked buckets one partition at a time, and replaces them in the
 view's table as `REPLACE WHERE` does, in one commit each. It works under the limit of query memory, and halves the range
 when the memory is refused. A partition that fails otherwise stays marked, the older ones are tried all the same, and the
@@ -365,9 +374,10 @@ split this way: [ADR 0035](../adr/0035-cdb-materialised-views.md).
 
 ### 2.13 Threads and locks
 
-The package creates one thread, `cdb-view-refresher-<root>`, in `ViewRefresher`. It runs one refresh after another, and
-takes a view's writer from the store as any statement does. Whatever one view throws is logged and tried again later:
-the thread ends only when the store closes. A cursor belongs to one thread.
+The package creates one thread, `cdb-view-refresher-<root>`, in `ViewRefresher`. In each pass it first plans the views
+it was told of, then runs one refresh after another. It takes a view's writer from the store as any statement does.
+Whatever one view throws, in a plan or a refresh, is logged and tried again after 1 s, then after twice as long each
+time, up to 60 s. The thread ends only when the store closes. A cursor belongs to one thread.
 
 | Shared between threads | Why that is safe |
 |---|---|
@@ -447,7 +457,7 @@ it was.
 | `BackupRunner` | copies a data root to a new folder, for a backup and for a restore |
 | `ViewSpans` | from the changed ranges of a table to the buckets of a view, and back to the rows those buckets need |
 | `ViewReads` | turns the read of a view into a scan of its table and runs of its query, by time |
-| `ViewRunner` | makes, drops and refreshes a materialised view |
+| `ViewRunner` | makes, drops and refreshes a materialised view, and plans it again when columns changed |
 | `ViewRefresher` | the thread that refreshes views in the background |
 
 ## 4. Where to change what

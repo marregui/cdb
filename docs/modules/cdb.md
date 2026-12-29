@@ -282,14 +282,14 @@ version folder and checkpoints. So a commit waits for the change of names and no
 
 **Materialised views.** Every commit into a table that a view reads also marks a time range, from its first changed row
 to its last, in `Views`, before the commit can be read. That is all a write pays for a view. The marks are in the time
-of the table. `ViewSpans` turns them into the buckets of the view, by the mapping that `ViewPlanner` found when the
-view was made. A read of the view is a `ViewScan`: `ViewReads` cuts its time range into pieces, and reads the unmarked
-ones from the view's table and computes the marked ones with the view's query. A refresh computes marked buckets and
-puts them into the view's table as an `INSERT … REPLACE WHERE` does. Partitions that are dropped, detached or expired
-mark nothing, except in a `FULL REFRESH` view: their buckets are kept, and `Views` remembers their ranges as gone until
-rows are written there again. The marks go to the file `_view` when the store closes, and at
-each checkpoint of the view or of a table it reads, before that table's `_txn` is replaced; the replay of the logs marks
-what came after ([ADR 0035](../adr/0035-cdb-materialised-views.md), [cdb SQL](../cdb-sql.md#114-materialised-views)).
+of the table. `ViewSpans` turns them into the buckets of the view, by the mapping that `ViewPlanner` found when the view
+was made. A read of the view is a `ViewScan`: `ViewReads` cuts its time range into pieces, and reads the unmarked ones
+from the view's table and computes the marked ones with the view's query. A refresh computes marked buckets and puts
+them into the view's table as an `INSERT … REPLACE WHERE` does. Partitions that are dropped, detached or expired mark
+nothing, except in a view with the mapping `FULL`: their buckets are kept, and `Views` remembers their ranges as gone
+until rows are written there again. The marks go to the file `_view` when the store closes, and at each checkpoint of
+the view or of a table it reads, before that table's `_txn` is replaced; the replay of the logs marks what came after
+([ADR 0035](../adr/0035-cdb-materialised-views.md), [cdb SQL](../cdb-sql.md#114-materialised-views)).
 
 The applier is one thread per store. It takes each table's queued commits in log order, up to 100,000 rows a
 batch. Its pause between rounds adapts between 100 ms and 5 s. Queued rows wait in native memory (`RowBlock`,
@@ -498,6 +498,8 @@ test prints: `CDB_ASOF_SEED0=7` is `-Dcdb.asof.seed0=7`. One rule in `build.grad
 | `ViewDirtyCommitTest`, `ViewDirtyPowerCutTest` | Every way to change a table marks the views over it, and no mark is lost by a power cut. | |
 | `ViewMappingTest`, `ViewSpansTest` | Which queries can be a view, and which buckets a changed row reaches. | |
 | `ViewBackupTest` | A copied view keeps its query and what it has yet to compute. | |
+| `ViewColumnInterleavingTest` | Views read while columns change, rows come in, and views are refreshed, dropped and made again: each answers its query, or is `invalid` with a reason and answers its stored rows. | |
+| `ViewColumnPowerCutTest` | The same after a column change that fails or that a power cut ends; `CDB_POWERCUT_FULL=true` tries every point. | |
 
 Each package has its own suites beside these: one per cursor in `internal.exec`, the parser in `internal.sql`, the
 planner in `internal.planner`. Helpers that two modules' tests share are the engine's test fixtures

@@ -22,7 +22,7 @@ a range of buckets can be replaced in one commit. A stored answer is worth havin
 | Question | Decision |
 |---|---|
 | What a view answers | what its query answers on the tables as they are now. The stored rows are a cache. The refresh clause says who does the work and when, never whether an answer is right |
-| The exception | buckets stay as stored when the rows they came from were dropped, detached or expired. That is how raw rows live a week and their averages for years. A row written later into a dropped partition makes all buckets of that partition live again. A `FULL REFRESH` view keeps nothing |
+| The exception | buckets stay as stored when the rows they came from were dropped, detached or expired. That is how raw rows live a week and their averages for years. A row written later into a dropped partition makes all buckets of that partition live again. A view with the mapping `FULL`, one that only `FULL REFRESH` allows, keeps nothing |
 | How cdb knows what is out of date | each commit marks one range of time, from its first changed row to its last, for every view that reads the table. It does so before the commit can be read. The range is in the time of the table, so a commit does not need to know the query |
 | How many ranges | 1,024 for each table of a view. Past that the two nearest join: more is computed again, nothing is missed. Ranges whose rows are gone are never joined, as that would freeze the rows between them |
 | From a changed row to its buckets | a mapping, found when the view is made: `EXACT` for a time bucket over one table or over two joined on the bucket, `BOUNDED` for `ASOF JOIN … TOLERANCE` |

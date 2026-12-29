@@ -36,6 +36,9 @@ answers without the platform.
 - **An answered write is on the disk.** That is the default, not an option to find later.
 - **Old data takes less room.** Turn [compression](docs/cdb.md#55-compressed-partitions) on for a table, and cdb shrinks
   the days it has finished writing. Wind farm readings take a quarter of the space, and your queries stay as they are.
+- **A summary keeps up by itself.** A [materialised view](docs/cdb-sql.md#114-materialised-views) stores the answer of a
+  query, such as a daily average. When rows change, cdb marks the days they span, and a read computes those again. Once
+  stored, the averages can stay for years after the raw rows expire.
 - **There is little to operate.** You need JDK 25, a jar and a folder. Old data can expire by itself, or be archived as
   Parquet.
 
@@ -121,10 +124,10 @@ subquery or a window function. Here it is one join, and cdb reads each table onc
 You need JDK 25. Download the [latest release](https://github.com/marregui/cdb/releases/latest), check it and start it:
 
 ```sh
-curl -fLO https://github.com/marregui/cdb/releases/download/v1.15.0/cdb-1.15.0.jar
-curl -fLO https://github.com/marregui/cdb/releases/download/v1.15.0/SHA256SUMS
+curl -fLO https://github.com/marregui/cdb/releases/download/v1.16.0/cdb-1.16.0.jar
+curl -fLO https://github.com/marregui/cdb/releases/download/v1.16.0/SHA256SUMS
 shasum -a 256 -c SHA256SUMS
-java --enable-native-access=ALL-UNNAMED -cp cdb-1.15.0.jar dev.marregui.cdb.CdbServe \
+java --enable-native-access=ALL-UNNAMED -cp cdb-1.16.0.jar dev.marregui.cdb.CdbServe \
   cdb-data/db 9100 --pg-port 8813 --auth-dir cdb-data/auth
 ```
 
@@ -170,7 +173,7 @@ The image runs on Intel and ARM machines. It holds a cut-down Java runtime and n
 ```sh
 mkdir -p cdb-data
 docker run -d --name cdb --stop-timeout 80 --user "$(id -u):$(id -g)" -p 127.0.0.1:9100:9000 \
-  -p 127.0.0.1:8813:8812 -v "$PWD/cdb-data:/data" ghcr.io/marregui/cdb:1.15.0
+  -p 127.0.0.1:8813:8812 -v "$PWD/cdb-data:/data" ghcr.io/marregui/cdb:1.16.0
 ```
 
 The commands above then work unchanged. A busy cdb can take up to 75 s to stop, and `--stop-timeout` allows for it.
