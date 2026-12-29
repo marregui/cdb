@@ -41,7 +41,20 @@ class ViewInputTest {
         assertThat(ViewDefTest.readBack(of(input)).inputs()).containsExactly(input);
     }
 
-    /// An input's line that lacks a field, names no table or no mapping there is, or has text for a number, is refused.
+    /// An input of no table or mapping, and a negative count or reach, are refused as they are made.
+    @Test
+    void refusesPartsItCannotHave() {
+        assertThatThrownBy(() -> new ViewInput(null, ViewMapping.EXACT, 1L, "h", 0L, 0L))
+                .isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> new ViewInput("t", null, 1L, "h", 0L, 0L)).isInstanceOf(NullPointerException.class);
+        assertRefused("", 1L, "h", 0L, 0L);
+        assertRefused("t", -1L, "h", 0L, 0L);
+        assertRefused("t", 1L, "h", -1L, 0L);
+        assertRefused("t", 1L, "h", 0L, -1L);
+    }
+
+    /// An input's line that lacks a field, names no table or no mapping there is, or has text for a number or a number
+    /// it cannot have, is refused.
     @ParameterizedTest
     @ValueSource(strings = {
             "",
@@ -53,7 +66,10 @@ class ViewInputTest {
             "EXACT,,h,0,0,trades",
             "EXACT,one,h,0,0,trades",
             "EXACT,1,h,0s,0,trades",
-            "EXACT,1,h,0,9223372036854775808,trades"
+            "EXACT,1,h,0,9223372036854775808,trades",
+            "EXACT,-1,h,0,0,trades",
+            "EXACT,1,h,-1,0,trades",
+            "EXACT,1,h,0,-1,trades"
     })
     void refusesWhatIsNoInput(final String written) {
         final String text = ViewDefTest.text(of(ViewDefTest.TRADES));
@@ -61,6 +77,12 @@ class ViewInputTest {
 
         assertThat(broken).isNotEqualTo(text);
         assertThatThrownBy(() -> ViewDefTest.read(broken)).isInstanceOf(CdbException.class);
+    }
+
+    private static void assertRefused(final String table, final long count, final String unit, final long beforeMicros,
+            final long afterMicros) {
+        assertThatThrownBy(() -> new ViewInput(table, ViewMapping.BOUNDED, count, unit, beforeMicros, afterMicros))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     private static Stream<ViewInput> inputs() {
@@ -74,6 +96,8 @@ class ViewInputTest {
                 // no bucket, its unit empty or none
                 new ViewInput("quotes", ViewMapping.BOUNDED, 0L, "", 0L, 5L),
                 new ViewInput("trades", ViewMapping.FULL, 0L, null, 0L, 0L),
+                // a bucket without a unit, which release 1.16.0 wrote for a unit it did not know
+                new ViewInput("trades", ViewMapping.EXACT, 1L, null, 0L, 0L),
                 // the name is the last field, so it can hold what separates them
                 new ViewInput("a,b,,c", ViewMapping.EXACT, 1L, "h", 0L, 0L)
         );

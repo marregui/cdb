@@ -34,6 +34,9 @@ import dev.marregui.cdb.internal.vector.Field;
  */
 public final class ViewPlanner {
 
+    // the units timestamp_floor takes, those of a TIMESTAMP_NS
+    private static final String FLOOR_UNITS = "MywdhmsTUn";
+
     private ViewPlanner() {
     }
 
@@ -280,9 +283,12 @@ public final class ViewPlanner {
         };
     }
 
-    /** The bucket of a {@code timestamp_floor} of {@code spec}, a unit after an optional count; null for none. */
+    /**
+     * The bucket of a {@code timestamp_floor} of {@code spec}, a unit after an optional count; null for none, a unit
+     * the function does not know included: a definition file could not give every other character back.
+     */
     private static Bucket floorBucket(final int column, final String spec) {
-        if (spec.isEmpty()) {
+        if (spec.isEmpty() || FLOOR_UNITS.indexOf(spec.charAt(spec.length() - 1)) < 0) {
             return null;
         }
         final int digits = spec.length() - 1;

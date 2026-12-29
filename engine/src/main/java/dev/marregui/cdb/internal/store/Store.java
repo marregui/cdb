@@ -1671,7 +1671,8 @@ public final class Store implements AutoCloseable {
     }
 
     // When the checkpoint cannot be read, def identifies the table from its visible _meta.
-    // trimmed is true when the checkpoint is older than the stored definition, so def is not what the file holds.
+    // trimmed is true when the checkpoint, or the log of a table without one, is older than the stored definition, so
+    // def is not what the file holds.
     private record PersistedTable(Path dir, TableFiles.Txn txn, TableDef def, boolean trimmed,
             TableFiles.Prev previous, Exception recoveryFailure) {
     }
@@ -2133,7 +2134,7 @@ public final class Store implements AutoCloseable {
     }
 
     // an unfinished change may have left a definition in a format older releases refuse, for columns no checkpoint
-    // names; the table opens without this, so a failure, as on a full disk, leaves it to the next open
+    // and no log record has; the table opens without this, so a failure, as on a full disk, leaves it to the next open
     private static void rewriteMeta(final Path dir, final PersistedTable persisted) {
         IOException failure;
         try {
@@ -2148,22 +2149,32 @@ public final class Store implements AutoCloseable {
                     + StoreDiagnostics.cause(failure) + ']');
             return;
         }
-        StoreDiagnostics.log(LOG, System.Logger.Level.INFO, "rewrote definition as its checkpoint names it [dir="
+        StoreDiagnostics.log(LOG, System.Logger.Level.INFO, "rewrote definition without its unfinished change [dir="
                 + StoreDiagnostics.printable(dir.toString()) + ", txn=" + persisted.txn().number() + ']');
     }
 
-    /** {@code stored} as of the checkpoint {@code txn} names: its first columns and its TTL. */
-    private static TableDef trim(final TableDef stored, final TableFiles.Txn txn, final Path txnFile) {
+    /**
+     * {@code stored} as of the checkpoint {@code txn} names: its first columns and its TTL. Without a checkpoint that
+     * names them, the first columns the log's records have: an unfinished checkpoint, the table's first, may have
+     * written a definition with a column added after them.
+     */
+    private static TableDef trim(final TableDef stored, final TableFiles.Txn txn, final Path txnFile)
+            throws IOException {
         if (!txn.checkpointed()) {
-            return stored;
+            final int logged = Wal.firstColumns(txnFile.getParent());
+            return logged < 0 || logged >= stored.columns().size() ? stored
+                    : withFirstColumns(stored, logged, stored.ttlMicrosOrMonths());
         }
         if (txn.columns() > stored.columns().size()) {
             throw new CdbException("refuse transaction naming more columns than the definition [file=" + txnFile
                     + ", columns=" + txn.columns() + ", defined=" + stored.columns().size() + ']', -1);
         }
-        return new TableDef(stored.name(), stored.columns().subList(0, txn.columns()), stored.timestampIndex(),
-                stored.partitionBy(), stored.dedupKeys(), txn.ttlMicrosOrMonths(), stored.compressed(),
-                stored.view());
+        return withFirstColumns(stored, txn.columns(), txn.ttlMicrosOrMonths());
+    }
+
+    private static TableDef withFirstColumns(final TableDef stored, final int columns, final long ttlMicrosOrMonths) {
+        return new TableDef(stored.name(), stored.columns().subList(0, columns), stored.timestampIndex(),
+                stored.partitionBy(), stored.dedupKeys(), ttlMicrosOrMonths, stored.compressed(), stored.view());
     }
 
     /**

@@ -151,7 +151,7 @@ A build of `main` opens every data root written by any release of cdb, from 1.0.
 
 | Test | What it proves |
 |---|---|
-| `CompatTest`, on every CI run | A small data root of each release, written by that release's own jar, opens. Every value reads back, a Parquet partition attaches (in roots from 1.3.0 on), rows are inserted, a column is updated and one dropped, and all of it reads again after a reopen |
+| `CompatTest`, on every CI run | A small data root of each release, written by that release's own jar, opens. Every value reads back, a Parquet partition attaches (in roots from 1.3.0 on), a materialised view answers as before and follows its table (from 1.16.0 on), rows are inserted, a column is updated and one dropped, and all of it reads again after a reopen |
 | `StoreFormatTest`, on every CI run | The log lines of this page, and that a refused root keeps every byte |
 | [`rehearse.sh`](../tools/release/rehearse.sh), before every release | The release before is killed with commits in its log, and the new one opens them and keeps every row |
 | [`rollback.sh`](../tools/backup/rollback.sh), by hand | The way back with a backup, from the newest release to 1.9.0 |

@@ -35,7 +35,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /// and per-day column digests. A case reads the root, attaches its Parquet partition, writes to it (an insert, an
 /// update of one column on the last day, a dropped column), reopens it and reads it again. The roots from
 /// 1.12.0 on hold UUID, array and generated columns, those from 1.14.0 on a BINARY one too. From 1.15.0 on every day
-/// but the Parquet one is compressed, the updated day included.
+/// but the Parquet one is compressed, the updated day included. From 1.16.0 on a materialised view reads the table: one
+/// of its days is stored and its rows detached, one stored, one left to compute.
 class CompatTest {
 
     private static final String TABLE = "compat";
@@ -93,11 +94,13 @@ class CompatTest {
                     assertDay(release, "opened", cdb, expected, day, List.of());
                 }
             }
+            assertView(release, "opened", cdb, expected);
             if (expected.parquet() != null) {
                 cdb.run("ALTER TABLE " + TABLE + " ATTACH PARTITION LIST '" + expected.parquet() + '\'');
                 for (final String day : expected.days()) {
                     assertDay(release, "attached", cdb, expected, day, List.of());
                 }
+                assertView(release, "attached", cdb, expected);
             }
             if (expected.schemaColumn() != null) {
                 final String refused = insert(expected, NEW_DAY, 0).replace("\"k\": 0, ", "");
@@ -135,6 +138,11 @@ class CompatTest {
                         .as("cdb %s: %s computed for the inserted rows", release, expected.generatedColumn())
                         .isEqualTo(NEW_ROWS * NEW_NUMBER);
             }
+            if (expected.view() != null) {
+                assertViewIsItsQuery(release, cdb, expected);
+                cdb.run("REFRESH MATERIALIZED VIEW " + expected.view());
+                assertViewIsItsQuery(release, cdb, expected);
+            }
         }
     }
 
@@ -159,6 +167,36 @@ class CompatTest {
                         .isEqualTo(expected.digest(day, column));
             }
         }
+    }
+
+    // the view, when the release wrote one, reads as its query did in that release
+    private static void assertView(final String release, final String stage, final Cdb cdb, final Expected expected) {
+        if (expected.view() == null) {
+            return;
+        }
+        final CdbResult rows = viewRows(cdb, expected.view());
+        assertThat(rows.rowCount()).as("cdb %s %s: rows of the view", release, stage).isEqualTo(expected.viewRows());
+        for (int c = 0; c < rows.columnCount(); c++) {
+            assertThat(digest(rows, c)).as("cdb %s %s: column %s of the view", release, stage, rows.columnName(c))
+                    .isEqualTo(expected.viewDigest(rows.columnName(c)));
+        }
+    }
+
+    private static void assertViewIsItsQuery(final String release, final Cdb cdb, final Expected expected) {
+        final CdbResult listed = cdb.run("SELECT state FROM materialized_views() WHERE view_name = '" + expected.view()
+                + '\'');
+        assertThat(listed.getText(0, 0)).as("cdb %s: state of the view", release).isNotEqualTo("invalid");
+        final CdbResult rows = viewRows(cdb, expected.view());
+        final CdbResult truth = viewRows(cdb, '(' + expected.viewQuery() + ')');
+        assertThat(rows.rowCount()).as("cdb %s: rows of the view after writes", release).isEqualTo(truth.rowCount());
+        for (int c = 0; c < truth.columnCount(); c++) {
+            assertThat(digest(rows, c)).as("cdb %s: column %s of the view after writes", release, truth.columnName(c))
+                    .isEqualTo(digest(truth, c));
+        }
+    }
+
+    private static CdbResult viewRows(final Cdb cdb, final String from) {
+        return cdb.run("SELECT * FROM " + from + " ORDER BY ts, sym");
     }
 
     private static CdbResult dayRows(final Cdb cdb, final String day) {
@@ -287,6 +325,24 @@ class CompatTest {
 
         String digest(final String day, final String column) {
             return required(properties, "digest." + day + '.' + column);
+        }
+
+        // the materialised view over the table, or null when the release wrote none; the earliest files do not say
+        String view() {
+            final String view = properties.getProperty("view", "none");
+            return view.equals("none") ? null : view;
+        }
+
+        String viewQuery() {
+            return required(properties, "view_query");
+        }
+
+        int viewRows() {
+            return Integer.parseInt(required(properties, "view_rows"));
+        }
+
+        String viewDigest(final String column) {
+            return required(properties, "view_digest." + column);
         }
 
         // the detached Parquet day, or null when the release wrote none

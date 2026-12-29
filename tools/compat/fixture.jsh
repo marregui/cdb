@@ -2,7 +2,8 @@
 // the EXPECTED file CompatTest checks it against. Run by tools/compat/make-fixtures.sh, which sets
 // CDB_COMPAT_ROOT (the data root, must not exist), CDB_COMPAT_EXPECTED (the file to write) and CDB_COMPAT_RELEASE.
 // Features are found by trying them: JSON, JSON SCHEMA, UUID, arrays, generated columns, BINARY, DETACH ... TO
-// PARQUET and COMPRESS PARTITION are each used when the release accepts them; make-fixtures.sh says which release must.
+// PARQUET, COMPRESS PARTITION and CREATE MATERIALIZED VIEW are each used when the release accepts them;
+// make-fixtures.sh says which release must.
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -16,6 +17,8 @@ import dev.marregui.cdb.CdbResult;
 
 String[] DAYS = {"2026-01-01", "2026-01-02", "2026-01-03"};
 int ROWS_PER_DAY = 20;
+// reads no column CompatTest drops
+String VIEW_QUERY = "SELECT ts, sym, count() AS n, sum(l) AS total FROM compat SAMPLE BY 1d";
 // the types read as their text: a release before them has no method for their values
 List<String> AS_TEXT = List.of("UUID", "DOUBLE_ARRAY", "LONG_ARRAY", "BINARY");
 
@@ -150,6 +153,7 @@ void make() throws Exception {
     lines.add("table=compat");
     String parquet = "none";
     String compressed = "none";
+    String view = "none";
     try (Cdb cdb = Cdb.open(root)) {
         CdbResult all = cdb.run("SELECT * FROM compat");
         StringBuilder columns = new StringBuilder();
@@ -171,6 +175,19 @@ void make() throws Exception {
                 lines.add("digest." + DAYS[day] + "." + r.columnName(c) + "=" + digest(r, c));
             }
         }
+        // stored for the first two days only: the first keeps its rows once its partition is detached below, the last
+        // is left for a read to compute
+        if (tryRun(cdb, "CREATE MATERIALIZED VIEW compat_daily AS " + VIEW_QUERY)) {
+            view = "compat_daily";
+            cdb.run("REFRESH MATERIALIZED VIEW compat_daily RANGE '" + DAYS[0] + "' TO '" + DAYS[1] + "'");
+            // its query, not the view: a read of the view has the last day stored in the background
+            CdbResult r = cdb.run("SELECT * FROM (" + VIEW_QUERY + ") ORDER BY ts, sym");
+            lines.add("view_query=" + VIEW_QUERY);
+            lines.add("view_rows=" + r.rowCount());
+            for (int c = 0; c < r.columnCount(); c++) {
+                lines.add("view_digest." + r.columnName(c) + "=" + digest(r, c));
+            }
+        }
         if (tryRun(cdb, "ALTER TABLE compat DETACH PARTITION LIST '" + DAYS[0] + "' TO PARQUET")) {
             parquet = DAYS[0];
         }
@@ -189,6 +206,8 @@ void make() throws Exception {
     lines.add("parquet=" + parquet);
     // the compressed days, or none
     lines.add("compressed=" + compressed);
+    // the materialised view over the table, or none
+    lines.add("view=" + view);
     lines.add("json=" + json);
     // the column computed from another, or none
     lines.add("generated=" + (rich ? "g" : "none"));

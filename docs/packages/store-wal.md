@@ -116,6 +116,9 @@ monitor, so nobody can append meanwhile. The checkpointer uses it as its last re
 `Wal.open` reads the header and refuses an unknown format. It makes a new file when there is none, or when a crash cut
 the header itself; no record can follow such a header. Version 1 of the log, without a salt, is still read.
 
+`firstColumns` runs before that, for a table without a checkpoint, and changes nothing. It says how many columns the
+first record has, so that the open can leave out a column whose `ADD COLUMN` did not finish.
+
 `scan(afterTxn, def)` walks the frames. Records at or before the checkpoint are checked and skipped. The rest are
 decoded into `Wal.Entry` records, each with a block of rows. Two kinds of trouble get two answers:
 

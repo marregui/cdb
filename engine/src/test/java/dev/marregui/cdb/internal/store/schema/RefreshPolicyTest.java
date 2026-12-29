@@ -56,6 +56,9 @@ class RefreshPolicyTest {
     @EnumSource(RefreshPolicy.Kind.class)
     void readsBackFromTheFile(final RefreshPolicy.Kind kind) {
         for (final long micros : new long[] {0L, 1L, Long.MAX_VALUE}) {
+            if (kind == RefreshPolicy.Kind.EVERY && micros == 0L) {
+                continue;
+            }
             final ViewDef view = new ViewDef("SELECT 1", new RefreshPolicy(kind, micros), List.of(ViewDefTest.TRADES));
 
             assertThat(ViewDefTest.text(view)).contains("\nrefresh=" + kind.name() + ':' + micros + '\n');
@@ -63,9 +66,21 @@ class RefreshPolicyTest {
         }
     }
 
-    /// A refresh without its time, of a kind there is not, or whose time is no number, is refused.
+    /// A time before now, an interval of nothing and a policy of no kind are refused as they are made.
+    @Test
+    void refusesATimeThatIsNone() {
+        for (final RefreshPolicy.Kind kind : RefreshPolicy.Kind.values()) {
+            assertThatThrownBy(() -> new RefreshPolicy(kind, -1L)).isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThatThrownBy(() -> new RefreshPolicy(RefreshPolicy.Kind.EVERY, 0L))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RefreshPolicy(null, 0L)).isInstanceOf(NullPointerException.class);
+    }
+
+    /// A refresh without its time, of a kind there is not, or whose time is no number or none it can have, is refused.
     @ParameterizedTest
     @ValueSource(strings = {"", "EVERY", "EVERY:", ":1", "every:1", "NEVER:1", "EVERY:1s", "EVERY:1:2",
+            "EVERY:0", "ON_CLOSE:-1",
             "EVERY:9223372036854775808"})
     void refusesWhatIsNoPolicy(final String written) {
         final String text = ViewDefTest.text(VIEW.view());

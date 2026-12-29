@@ -396,7 +396,7 @@ called while it is held.
 | change a snapshot's life | `TableState.publish`, `letGo`, `recordCheckpoint` | `StoreConcurrencyTest`, `StoreLincheckTest`, `StoreDropPowerCutTest` |
 | change the timed force | `LogForcer`, the nested `Ticket` of `DefaultWriter` | `StoreTimedForceTest`, `TimedWriterTest`, `StoreTimedPowerCutTest` |
 | change when a partition is compressed | `Compressor.serve`, `DefaultWriter.adoptCompressed` | `CompressedPartitionTest`, `CompressedPartitionPowerCutTest` |
-| change a column operation | `DefaultWriter.writeColumnChange`, `relink` | `StoreColumnChangeTest`, `ColumnShareTest`, `ColumnChangePowerCutTest` |
+| change a column operation | `DefaultWriter.writeColumnChange`, `relink` | `StoreColumnChangeTest`, `ColumnShareTest`, `ColumnChangePowerCutTest`, `ColumnAddPowerCutTest` |
 | change drop or close | `Store.dropTable`, `Store.close` | `StoreDropTest`, `StoreCloseTest`, `StoreCloseBoundTest` |
 | change what is refused for lack of room | `DefaultWriter.admit`, `StorageBudget.admit` | `StorageBudgetTest` |
 | change when a new symbol is refused | `SymbolBudget`, `DefaultWriter.checkSymbols` | `SymbolBudgetTest`, `SymbolHeapTest` |

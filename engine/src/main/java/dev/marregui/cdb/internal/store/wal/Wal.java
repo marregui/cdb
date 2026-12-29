@@ -168,6 +168,49 @@ public final class Wal {
             return new Wal(file, HEADER, salt, StoreFiles.openForForce(file));
         }
         final long size = Files.size(file);
+        final byte[] salt = readSalt(file);
+        final Wal wal = new Wal(file, size, salt, StoreFiles.openForForce(file));
+        wal.staleSalt = true;
+        return wal;
+    }
+
+    /**
+     * The columns of the first record in the log of the table folder {@code dir}, those of the table's definition when
+     * it was logged; -1 when no whole record begins the log, when that record carries a definition of its own, or when
+     * the header is of an unknown format, which {@link #open} refuses. Changes no file, so it can tell the definition
+     * before any recovery starts.
+     */
+    public static int firstColumns(final Path dir) throws IOException {
+        final Path file = dir.resolve(FILE);
+        // no format's header leaves room for a frame in so few bytes, and a header a crash cut is no longer
+        if (!Files.exists(file) || Files.size(file) <= HEADER) {
+            return -1;
+        }
+        final byte[] salt;
+        try {
+            salt = readSalt(file);
+        } catch (final CdbException _) {
+            return -1;
+        }
+        final Wal unopened = new Wal(file, 0L, salt, null);
+        final long at = unopened.header;
+        try (final Window log = new Window(file, WINDOW)) {
+            if (log.size - at < FRAME + MIN_BODY) {
+                return -1;
+            }
+            final long length = Integer.toUnsignedLong(log.intAt(at));
+            final int crc = log.intAt(at + Integer.BYTES);
+            if (length < MIN_BODY || length > log.size - at - FRAME
+                    || unopened.checksum(log, at + FRAME, length) != crc) {
+                return -1;
+            }
+            final ByteBuffer body = log.slice(at + FRAME, MIN_BODY);
+            return (body.get(Long.BYTES) & DEF) != 0 ? -1 : body.getShort(MIN_BODY - Short.BYTES) & 0xFFFF;
+        }
+    }
+
+    /** The salt in the header of {@code file}, null in format 1; refuses an unknown magic or version. */
+    private static byte[] readSalt(final Path file) throws IOException {
         final long head = StoreFiles.readLong(file, 0L);
         final int magic = (int) head;
         final int version = (int) (head >>> Integer.SIZE);
@@ -175,11 +218,8 @@ public final class Wal {
             throw new CdbException("refuse log of unknown format [file=" + file + ", magic=0x"
                     + Integer.toHexString(magic) + ", version=" + version + ']', -1);
         }
-        final byte[] salt = version == UNSALTED ? null : ByteBuffer.allocate(Long.BYTES)
+        return version == UNSALTED ? null : ByteBuffer.allocate(Long.BYTES)
                 .order(ByteOrder.LITTLE_ENDIAN).putLong(StoreFiles.readLong(file, UNSALTED_HEADER)).array();
-        final Wal wal = new Wal(file, size, salt, StoreFiles.openForForce(file));
-        wal.staleSalt = true;
-        return wal;
     }
 
     /**

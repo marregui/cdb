@@ -25,12 +25,15 @@ class ViewDefTest {
     private static final ViewInput QUOTES = new ViewInput("quotes", ViewMapping.BOUNDED, 1L, "h", 0L, 10L);
     private static final String SOURCE = "test";
 
-    /// A view of no table cannot be read back: no change would ever reach it.
+    /// A view of no table is refused as it is made, and from the file: no change would ever reach it.
     @Test
-    void aViewOfNoTableIsNotReadBack() {
-        final String text = text(new ViewDef(QUERY, ON_READ, List.of()));
+    void aViewOfNoTableIsRefused() {
+        assertThatThrownBy(() -> new ViewDef(QUERY, ON_READ, List.of())).isInstanceOf(IllegalArgumentException.class);
 
-        assertThatThrownBy(() -> read(text)).isInstanceOf(CdbException.class);
+        final String text = text(new ViewDef(QUERY, ON_READ, List.of(TRADES)));
+        final String without = text.replaceAll("viewInput=.*\n", "");
+        assertThat(without).isNotEqualTo(text);
+        assertThatThrownBy(() -> read(without)).isInstanceOf(CdbException.class);
     }
 
     /// Two are equal when text, refresh and inputs are, the inputs in order. A query that only reads the same is
@@ -92,9 +95,11 @@ class ViewDefTest {
         assertThatThrownBy(() -> read(damaged)).isInstanceOf(CdbException.class);
     }
 
-    /// A view with no list of inputs, or with an input that is none, is refused as it is made.
+    /// A view without a query, a refresh or a list of inputs, or with an input that is none, is refused as it is made.
     @Test
-    void refusesInputsThatAreMissing() {
+    void refusesPartsThatAreMissing() {
+        assertThatThrownBy(() -> new ViewDef(null, ON_READ, List.of(TRADES))).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> new ViewDef(QUERY, null, List.of(TRADES))).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> new ViewDef(QUERY, ON_READ, null)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> new ViewDef(QUERY, ON_READ, Collections.singletonList(null)))
                 .isInstanceOf(NullPointerException.class);

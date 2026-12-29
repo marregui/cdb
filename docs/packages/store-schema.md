@@ -122,7 +122,10 @@ an older number, and a cdb that knows no newer one can read it. A table with `CO
 
 A column change writes the new `_meta` first and the table's new state, `_txn`, second. When it drops or renames a
 column, or changes a JSON schema, the old text is kept in `_meta.prev` until `_txn` holds. If the process dies in
-between, the next open finds the older `_txn` and puts the old definition back.
+between, the next open finds the older `_txn` and puts the old definition back. An added column needs no copy, as it
+is always the last one: the open keeps as many of the first columns as `_txn` names. The `_txn` of a table that was
+never checkpointed names none, so there the open keeps as many as the first record of the log has, or all of them when the log
+has no whole record.
 
 ### 2.6 The small types
 

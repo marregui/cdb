@@ -16,6 +16,8 @@ GENERATED_SINCE="1.12.0"
 BINARY_SINCE="1.14.0"
 # a fixture from this release on must hold two compressed days, one of which CompatTest updates
 COMPRESSED_SINCE="1.15.0"
+# a fixture from this release on must hold a materialised view
+VIEW_SINCE="1.16.0"
 # the whole compat resource folder stays small enough to keep in the repository
 MAX_KB=3072
 
@@ -57,6 +59,10 @@ make_one() {
     fi
     if at_least "$ver" "$COMPRESSED_SINCE" && ! /usr/bin/grep -qx 'compressed=2026-01-02,2026-01-03' "$work/EXPECTED"; then
         echo "cdb $ver did not compress both days, which it can since $COMPRESSED_SINCE" >&2
+        exit 1
+    fi
+    if at_least "$ver" "$VIEW_SINCE" && /usr/bin/grep -qx 'view=none' "$work/EXPECTED"; then
+        echo "cdb $ver refused a materialized view, which exists since $VIEW_SINCE" >&2
         exit 1
     fi
     rm -rf "${resources:?}/$ver"
