@@ -109,8 +109,13 @@ public final class Cdb implements AutoCloseable {
      * query read twice some of its own, is held until it ends. A statement that changes the store is refused and not
      * run. A failure after the first batch leaves {@code batches} with part of the rows.
      */
-    public <X extends Throwable> void stream(final String sql, final long offset, final int maxRows,
-            final CdbCancel cancel, final CdbResult.Batches<X> batches) throws X {
+    public <X extends Throwable> void stream(
+            final String sql,
+            final long offset,
+            final int maxRows,
+            final CdbCancel cancel,
+            final CdbResult.Batches<X> batches
+    ) throws X {
         this.<Void, X>planned(sql, cancel, (planned, now) -> {
             if (planned.plan() instanceof Plan.Change) {
                 throw new CdbException("refuse to stream a statement that changes the store", -1);
@@ -128,13 +133,23 @@ public final class Cdb implements AutoCloseable {
         return new QueryContext(cancel, QueryPool.shared());
     }
 
-    // plans sql and runs it as planned, in a memory account of its own; run is called again, with a new plan, when a
-    // column change refuses the first
-    private <R, X extends Throwable> R planned(final String sql, final CdbCancel cancel, final PlannedRun<R, X> run)
-            throws X {
+    private <R, X extends Throwable> R planned(
+            final String sql,
+            final CdbCancel cancel,
+            final PlannedRun<R, X> run
+    ) throws X {
+        return planned(Parser.parse(sql), cancel, run);
+    }
+
+    // plans statement and runs it as planned, in a memory account of its own; run is called again, with a new plan,
+    // when a column change or a view's drop refuses the first
+    private <R, X extends Throwable> R planned(
+            final Ast.Statement statement,
+            final CdbCancel cancel,
+            final PlannedRun<R, X> run
+    ) throws X {
         beforeQuery.accept(cancel);
         final long now = nowMicros();
-        final Ast.Statement statement = Parser.parse(sql);
         for (int attempt = 1; ; attempt++) {
             // the definitions it planned under are checked as its readers and writers are taken: a column change
             // committed in between refuses them, and the statement is planned again
@@ -195,12 +210,11 @@ public final class Cdb implements AutoCloseable {
      * not run.
      */
     public String explain(final String sql) {
-        final long now = nowMicros();
         final Ast.Statement statement = Parser.parse(sql);
         final Ast.Statement explained = statement instanceof Ast.Explain ? statement : new Ast.Explain(statement, 0);
-        final Plan plan = Planner.plan(explained, store.plannedDefs(), now);
-        return Executor.explain(plan instanceof Plan.Explain(final Plan inner, final List<Field> _) ? inner : plan,
-                store, now);
+        return planned(explained, null, (planned, now) -> Executor.explain(
+                planned.plan() instanceof Plan.Explain(final Plan inner, final List<Field> _) ? inner : planned.plan(),
+                store, now));
     }
 
     /** A line-protocol appender; the caller closes it. */

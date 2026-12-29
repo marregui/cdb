@@ -3,8 +3,6 @@ package dev.marregui.cdb.internal.exec;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -15,6 +13,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.exec.ViewRefreshTest.Db;
@@ -25,7 +24,9 @@ import dev.marregui.cdb.internal.store.schema.TimeSpans;
 
 import static dev.marregui.cdb.internal.exec.ViewRefreshTest.HOURLY;
 import static dev.marregui.cdb.internal.exec.ViewRefreshTest.span;
+import static dev.marregui.cdb.internal.store.Eventually.assertEventually;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /// What each change of a base table, and each change of the view's own table, makes of a materialised view: valid or
@@ -34,6 +35,8 @@ class ViewDriftTest {
 
     private static final String DAY = "'2026-11-10'";
     private static final TimeSpans DAY_SPAN = span("2026-11-10T00:00:00Z", "2026-11-11T00:00:00Z");
+    // the view's buckets of the days after DAY
+    private static final String LATER = HOURLY.replace("FROM t", "FROM t WHERE ts >= '2026-11-11'");
     private static final int PLANNED_COLUMNS = 1_000;
     private static final int ROUNDS = 20;
 
@@ -101,6 +104,26 @@ class ViewDriftTest {
         }
     }
 
+    /// Another client adds the column again once the drop has planned the view without it: the drop, which says so
+    /// last, looks at the view again and leaves it valid.
+    @Test
+    void aColumnAddedAgainAfterThePlanLeavesTheViewValid() {
+        try (final Db db = open(); final BoundedPool other = new BoundedPool("ViewDriftTest-other", 1)) {
+            final AtomicBoolean added = new AtomicBoolean();
+            final Runnable add = () -> {
+                if (added.compareAndSet(false, true)) {
+                    assertThatCode(() -> other.submit(() -> db.run("ALTER TABLE t ADD COLUMN v LONG"))
+                            .get(60L, TimeUnit.SECONDS)).doesNotThrowAnyException();
+                }
+            };
+            ScopedValue.where(ViewRunner.AFTER_REPLAN, add).run(() -> db.run("ALTER TABLE t DROP COLUMN v"));
+            assertThat(added).isTrue();
+            assertThat(db.status("w").reason()).isNull();
+            db.run("REFRESH MATERIALIZED VIEW w");
+            assertThat(db.stored("w")).isEqualTo(db.query(HOURLY));
+        }
+    }
+
     /// Other threads plan the view while its column is dropped and added again: one that planned without the column,
     /// and tells what it found after it is back, does not leave the view invalid.
     @Test
@@ -111,7 +134,7 @@ class ViewDriftTest {
         for (int i = 0; i < PLANNED_COLUMNS; i++) {
             query.append(", sum(spare + ").append(i).append(") AS c").append(i);
         }
-        try (final Db db = open(); final ExecutorService pool = Executors.newFixedThreadPool(threads)) {
+        try (final Db db = open(); final BoundedPool pool = new BoundedPool("ViewDriftTest-planner", threads)) {
             db.run("CREATE MATERIALIZED VIEW wide PARTITION BY DAY AS " + query.append(", sum(v) AS n")
                     + " FROM t SAMPLE BY 1h");
             for (int round = 0; round < ROUNDS; round++) {
@@ -182,21 +205,21 @@ class ViewDriftTest {
         }
     }
 
-    /// A column added by a writer of rows, with no statement to plan the views again, has the next refresh find the
-    /// view whose query no longer gives its columns.
+    /// A column added by an appender of rows, with no statement to plan the views again, ends the view whose query no
+    /// longer gives its columns, with no refresh of it asked for.
     @Test
-    void aColumnAddedWithRowsIsFoundByTheNextRefresh() {
-        try (final Db db = open()) {
+    void aColumnAddedWithRowsEndsTheView() {
+        try (final Db db = open(); final ViewRefresher refresher = new ViewRefresher(db.store, "test")) {
             db.run("CREATE MATERIALIZED VIEW copy FULL REFRESH PARTITION BY DAY AS SELECT * FROM t");
             db.run("REFRESH MATERIALIZED VIEW copy");
             final List<String> stored = db.stored("copy");
-            try (final TableWriter t = db.store.writer("t", UpdateRunner.WAIT_MILLIS)) {
-                t.addColumn(new ColumnDef("extra", CdbType.LONG));
-                UpdateRunner.commitCheckpoint(t);
+            refresher.start();
+            try (final CdbAppender appender = db.store.appender()) {
+                appender.table("t").longColumn("extra", 1L).at(DAY_SPAN.fromMicros()[0]);
             }
             assertThat(db.dirty("w")).isNotEqualTo(TimeSpans.NONE);
-            assertThatThrownBy(() -> db.run("REFRESH MATERIALIZED VIEW copy")).isInstanceOf(CdbException.class);
-            assertThat(db.status("copy").invalidityOrNull()).isEqualTo(Views.Invalidity.NOT_PLANNED);
+            assertEventually(() -> db.status("copy").invalidityOrNull() == Views.Invalidity.NOT_PLANNED,
+                    "the view is invalid");
             assertThat(db.stored("copy")).isEqualTo(stored);
             assertThat(db.query("SELECT * FROM copy")).isEqualTo(stored);
         }
@@ -263,6 +286,35 @@ class ViewDriftTest {
         }
     }
 
+    /// The rows of a day dropped from the base stay in the view, whatever its columns become, also once it is opened
+    /// again.
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "ALTER TABLE t ADD COLUMN extra LONG",
+            "ALTER TABLE t DROP COLUMN spare",
+            "ALTER TABLE t DROP COLUMN v;ALTER TABLE t ADD COLUMN v LONG"
+    })
+    void aDayThatIsGoneStays(final String changes) {
+        final List<String> kept;
+        final List<String> after;
+        try (final Db db = open()) {
+            kept = db.stored("w").stream().filter(row -> !db.query(LATER).contains(row)).toList();
+            db.run("ALTER TABLE t DROP PARTITION LIST " + DAY);
+            for (final String change : changes.split(";")) {
+                db.run(change);
+            }
+            db.run("REFRESH MATERIALIZED VIEW w");
+            after = db.query("SELECT * FROM w");
+            assertThat(after).containsAll(kept).containsAll(db.query(HOURLY))
+                    .hasSize(kept.size() + db.query(HOURLY).size());
+        }
+        assertThat(kept).isNotEmpty();
+        try (final Db db = new Db(root)) {
+            db.run("REFRESH MATERIALIZED VIEW w");
+            assertThat(db.query("SELECT * FROM w")).isEqualTo(after);
+        }
+    }
+
     /// A detached partition of the base attached again is live: its buckets are computed from it.
     @Test
     void anAttachedBasePartitionIsComputedAgain() {
@@ -273,6 +325,29 @@ class ViewDriftTest {
             assertThat(db.dirty("w").intersect(DAY_SPAN).isEmpty()).isFalse();
             db.run("REFRESH MATERIALIZED VIEW w");
             assertThat(db.stored("w")).isEqualTo(db.query(HOURLY));
+        }
+    }
+
+    /// A view is computed again once for a change of a column, not for what is asked of the table later, nor once it is
+    /// opened again.
+    @Test
+    void itIsComputedAgainOnce() {
+        try (final Db db = open()) {
+            db.run("ALTER TABLE t ADD COLUMN doc JSON");
+            for (final String change : List.of("ALTER TABLE t ADD COLUMN extra LONG",
+                    "ALTER TABLE t SET COMPRESSION ON", "ALTER TABLE t SET TTL 5000 DAYS",
+                    "ALTER TABLE t DROP COLUMN IF EXISTS gone", "ALTER TABLE t DROP COLUMN extra",
+                    "ALTER TABLE t ALTER COLUMN doc SET SCHEMA ({\"type\":\"object\"})",
+                    "ALTER TABLE t ALTER COLUMN doc DROP SCHEMA")) {
+                db.run(change);
+                db.run("REFRESH MATERIALIZED VIEW w");
+                assertThat(db.dirty("w")).as(change).isEqualTo(TimeSpans.NONE);
+            }
+        }
+        for (int i = 0; i < 2; i++) {
+            try (final Db db = new Db(root)) {
+                assertThat(db.dirty("w")).as("opened again").isEqualTo(TimeSpans.NONE);
+            }
         }
     }
 
@@ -375,10 +450,16 @@ class ViewDriftTest {
     // a store whose view w of t is stored whole; t has a column, spare, that w does not read
     private Db open() {
         final Db db = new Db(root);
-        db.createBase();
-        db.run("ALTER TABLE t ADD COLUMN spare LONG");
-        db.run("CREATE MATERIALIZED VIEW w PARTITION BY DAY AS " + HOURLY);
-        db.run("REFRESH MATERIALIZED VIEW w");
-        return db;
+        try {
+            db.createBase();
+            db.run("ALTER TABLE t ADD COLUMN spare LONG");
+            db.run("CREATE MATERIALIZED VIEW w PARTITION BY DAY AS " + HOURLY);
+            db.run("REFRESH MATERIALIZED VIEW w");
+            return db;
+        } catch (final Throwable t) {
+            try (db) {
+                throw t;
+            }
+        }
     }
 }

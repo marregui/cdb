@@ -127,10 +127,25 @@ final class SqlStatements {
         };
     }
 
-    // a column that is a LONG in one part and a DOUBLE in another is a DOUBLE
+    // a column that is a LONG in one part and a DOUBLE in another is a DOUBLE; it holds the values of both parts, so
+    // it is as large as the larger and as fine as the finer
     private static List<SqlExpr> unified(final List<SqlExpr> a, final List<SqlExpr> b) {
-        return IntStream.range(0, a.size())
-                .mapToObj(i -> a.get(i).type() == CdbType.LONG ? b.get(i) : a.get(i)).toList();
+        return IntStream.range(0, a.size()).mapToObj(i -> {
+            final SqlExpr x = a.get(i);
+            final SqlExpr y = b.get(i);
+            if (!x.exact() || !y.exact()) {
+                // a tolerance is written over the rows of its own part
+                throw new IllegalStateException("cannot unite a part with a tolerance [a=" + x.cdb() + ", b="
+                        + y.cdb() + ']');
+            }
+            final SqlExpr kept = x.type() == CdbType.LONG ? y : x;
+            final int bits = x.bits() == SqlExpr.ANY_BITS || y.bits() == SqlExpr.ANY_BITS ? SqlExpr.ANY_BITS
+                    : Math.max(x.bits(), y.bits());
+            if (!kept.isNumber() && !kept.type().isArray()) {
+                return kept;
+            }
+            return SqlExpr.number(kept.type(), kept.cdb(), kept.ref(), Math.max(x.bound(), y.bound()), bits);
+        }).toList();
     }
 
     private static String where(final SqlExpr test, final boolean reference) {

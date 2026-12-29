@@ -21,7 +21,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// spans are compared by their ends, since [TimeSpans] holds arrays.
 class ViewSpansTest {
 
-    private static final long HOUR = 3_600_000_000L;
+    private static final long HOUR_MICROS = 3_600_000_000L;
     private static final long MIN = Long.MIN_VALUE;
     private static final long MAX = Long.MAX_VALUE;
 
@@ -29,19 +29,22 @@ class ViewSpansTest {
     @Test
     void touchedCoversWholeBuckets() {
         final ViewInput hours = exact(1, "h");
-        assertSpans(ViewSpans.touched(hours, TimeSpans.of(HOUR + 5, HOUR + 7)), HOUR, 2 * HOUR - 1);
-        assertSpans(ViewSpans.touched(hours, TimeSpans.of(HOUR, HOUR)), HOUR, 2 * HOUR - 1);
-        assertSpans(ViewSpans.touched(hours, TimeSpans.of(HOUR - 1, HOUR - 1)), 0, HOUR - 1);
-        assertSpans(ViewSpans.touched(hours, TimeSpans.of(HOUR - 1, HOUR)), 0, 2 * HOUR - 1);
-        assertSpans(ViewSpans.touched(hours, TimeSpans.of(-1, -1)), -HOUR, -1);
+        assertSpans(ViewSpans.touched(hours, TimeSpans.of(HOUR_MICROS + 5, HOUR_MICROS + 7)),
+                HOUR_MICROS, 2 * HOUR_MICROS - 1);
+        assertSpans(ViewSpans.touched(hours, TimeSpans.of(HOUR_MICROS, HOUR_MICROS)), HOUR_MICROS, 2 * HOUR_MICROS - 1);
+        assertSpans(ViewSpans.touched(hours, TimeSpans.of(HOUR_MICROS - 1, HOUR_MICROS - 1)), 0, HOUR_MICROS - 1);
+        assertSpans(ViewSpans.touched(hours, TimeSpans.of(HOUR_MICROS - 1, HOUR_MICROS)), 0, 2 * HOUR_MICROS - 1);
+        assertSpans(ViewSpans.touched(hours, TimeSpans.of(-1, -1)), -HOUR_MICROS, -1);
     }
 
     /// Changes apart in the input that meet in one bucket, or in neighbours, touch one span; others stay apart.
     @Test
     void touchedJoinsSpansThatMeet() {
         final ViewInput hours = exact(1, "h");
-        assertSpans(ViewSpans.touched(hours, spans(5, 6, 10, 11, HOUR + 1, HOUR + 2)), 0, 2 * HOUR - 1);
-        assertSpans(ViewSpans.touched(hours, spans(5, 6, 2 * HOUR, 2 * HOUR)), 0, HOUR - 1, 2 * HOUR, 3 * HOUR - 1);
+        assertSpans(ViewSpans.touched(hours, spans(5, 6, 10, 11, HOUR_MICROS + 1, HOUR_MICROS + 2)),
+                0, 2 * HOUR_MICROS - 1);
+        assertSpans(ViewSpans.touched(hours, spans(5, 6, 2 * HOUR_MICROS, 2 * HOUR_MICROS)),
+                0, HOUR_MICROS - 1, 2 * HOUR_MICROS, 3 * HOUR_MICROS - 1);
         assertSpans(ViewSpans.touched(hours, TimeSpans.NONE));
     }
 
@@ -78,18 +81,48 @@ class ViewSpansTest {
         assertSpans(ViewSpans.covered(right, TimeSpans.of(100, 200)), 100, 150);
         assertSpans(ViewSpans.covered(right, TimeSpans.of(100, 149)));
         final ViewInput bucketed = new ViewInput("t", ViewMapping.BOUNDED, 1, "h", 0, 50);
-        assertSpans(ViewSpans.touched(bucketed, TimeSpans.of(HOUR - 50, HOUR - 50)), 0, 2 * HOUR - 1);
-        assertSpans(ViewSpans.touched(bucketed, TimeSpans.of(HOUR - 51, HOUR - 51)), 0, HOUR - 1);
+        assertSpans(ViewSpans.touched(bucketed, TimeSpans.of(HOUR_MICROS - 50, HOUR_MICROS - 50)),
+                0, 2 * HOUR_MICROS - 1);
+        assertSpans(ViewSpans.touched(bucketed, TimeSpans.of(HOUR_MICROS - 51, HOUR_MICROS - 51)), 0, HOUR_MICROS - 1);
+    }
+
+    /// A reach the other way: a change touches the rows up to that much earlier, not later. With a bucket, it touches
+    /// that of the earliest row it reaches, and a bucket needs the rows up to that much after its end.
+    @Test
+    void aReachBeforeGoesBackward() {
+        final ViewInput in = new ViewInput("t", ViewMapping.BOUNDED, 0, "", 30, 0);
+        assertSpans(ViewSpans.touched(in, TimeSpans.of(100, 110)), 70, 110);
+        assertSpans(ViewSpans.needed(in, 100, 110), 100, 140);
+        assertSpans(ViewSpans.covered(in, TimeSpans.of(100, 200)), 130, 200);
+        assertSpans(ViewSpans.covered(in, TimeSpans.of(100, 129)));
+        final ViewInput bucketed = new ViewInput("t", ViewMapping.BOUNDED, 1, "h", 50, 0);
+        assertSpans(ViewSpans.touched(bucketed, TimeSpans.of(HOUR_MICROS + 49, HOUR_MICROS + 49)),
+                0, 2 * HOUR_MICROS - 1);
+        assertSpans(ViewSpans.touched(bucketed, TimeSpans.of(HOUR_MICROS + 50, HOUR_MICROS + 50)),
+                HOUR_MICROS, 2 * HOUR_MICROS - 1);
+        assertSpans(ViewSpans.needed(bucketed, HOUR_MICROS, HOUR_MICROS), HOUR_MICROS, 2 * HOUR_MICROS + 49);
+        assertSpans(ViewSpans.covered(bucketed, TimeSpans.of(HOUR_MICROS, 2 * HOUR_MICROS - 1)),
+                HOUR_MICROS + 50, 2 * HOUR_MICROS - 1);
+    }
+
+    /// One input with no bounded reach is enough for a view to be stored whole or not at all.
+    @Test
+    void oneFullInputStoresTheViewWhole() {
+        final ViewInput full = new ViewInput("u", ViewMapping.FULL, 0, "", 0, 0);
+        final RefreshPolicy onRead = new RefreshPolicy(RefreshPolicy.Kind.ON_READ, 0);
+        assertThat(ViewSpans.isStoredWhole(new ViewDef("", onRead, List.of(exact(1, "h"), full)))).isTrue();
+        assertThat(ViewSpans.isStoredWhole(new ViewDef("", onRead, List.of(exact(1, "h"))))).isFalse();
     }
 
     /// Output that is not whole buckets needs the input of whole ones, and covers only the buckets it holds whole.
     @Test
     void coveredHoldsOnlyWholeBuckets() {
         final ViewInput hours = exact(1, "h");
-        assertSpans(ViewSpans.needed(hours, HOUR + 1, 2 * HOUR), HOUR, 3 * HOUR - 1);
-        assertSpans(ViewSpans.covered(hours, TimeSpans.of(HOUR, 3 * HOUR - 1)), HOUR, 3 * HOUR - 1);
-        assertSpans(ViewSpans.covered(hours, TimeSpans.of(1, 3 * HOUR - 2)), HOUR, 2 * HOUR - 1);
-        assertSpans(ViewSpans.covered(hours, TimeSpans.of(1, HOUR)));
+        assertSpans(ViewSpans.needed(hours, HOUR_MICROS + 1, 2 * HOUR_MICROS), HOUR_MICROS, 3 * HOUR_MICROS - 1);
+        assertSpans(ViewSpans.covered(hours, TimeSpans.of(HOUR_MICROS, 3 * HOUR_MICROS - 1)),
+                HOUR_MICROS, 3 * HOUR_MICROS - 1);
+        assertSpans(ViewSpans.covered(hours, TimeSpans.of(1, 3 * HOUR_MICROS - 2)), HOUR_MICROS, 2 * HOUR_MICROS - 1);
+        assertSpans(ViewSpans.covered(hours, TimeSpans.of(1, HOUR_MICROS)));
     }
 
     /// Nanosecond buckets that start or end inside a microsecond take that microsecond in.
@@ -136,11 +169,11 @@ class ViewSpansTest {
         final SplittableRandom random = new SplittableRandom(seed);
         final String[] units = {"U", "T", "s", "m", "h", "d", "M", "y", "w"};
         for (int i = 0; i < 2_000; i++) {
-            final long after = random.nextLong(3 * HOUR);
+            final long after = random.nextLong(3 * HOUR_MICROS);
             final ViewInput in = new ViewInput("t", ViewMapping.BOUNDED, 1 + random.nextLong(20),
                     units[random.nextInt(units.length)], 0, after);
-            final long from = random.nextLong(-100_000 * HOUR, 500_000 * HOUR);
-            final long to = from + random.nextLong(2_000 * HOUR);
+            final long from = random.nextLong(-100_000 * HOUR_MICROS, 500_000 * HOUR_MICROS);
+            final long to = from + random.nextLong(2_000 * HOUR_MICROS);
             final TimeSpans touched = ViewSpans.touched(in, TimeSpans.of(from, to));
             final TimeSpans covered = ViewSpans.covered(in, touched);
             final TimeSpans needed =
@@ -157,11 +190,13 @@ class ViewSpansTest {
     void dirtyLeavesOutWhatLostItsRows() {
         final ViewDef def = new ViewDef("", new RefreshPolicy(RefreshPolicy.Kind.ON_READ, 0),
                 List.of(exact(1, "h"), new ViewInput("u", ViewMapping.EXACT, 1, "h", 0, 0)));
-        final Views.Dirty state = new Views.Dirty(1, TimeSpans.of(0, HOUR - 1),
-                Map.of("t", TimeSpans.of(4 * HOUR + 1, 6 * HOUR + 1), "u", TimeSpans.of(9 * HOUR, 9 * HOUR)),
-                Map.of("t", TimeSpans.of(5 * HOUR, 5 * HOUR + 1)));
-        assertSpans(ViewSpans.dirty(def, state), 0, HOUR - 1, 4 * HOUR, 5 * HOUR - 1, 6 * HOUR, 7 * HOUR - 1,
-                9 * HOUR, 10 * HOUR - 1);
+        final Views.Dirty state = new Views.Dirty(1, TimeSpans.of(0, HOUR_MICROS - 1),
+                Map.of("t", TimeSpans.of(4 * HOUR_MICROS + 1, 6 * HOUR_MICROS + 1),
+                        "u", TimeSpans.of(9 * HOUR_MICROS, 9 * HOUR_MICROS)),
+                Map.of("t", TimeSpans.of(5 * HOUR_MICROS, 5 * HOUR_MICROS + 1)));
+        assertSpans(ViewSpans.dirty(def, state),
+                0, HOUR_MICROS - 1, 4 * HOUR_MICROS, 5 * HOUR_MICROS - 1, 6 * HOUR_MICROS,
+                7 * HOUR_MICROS - 1, 9 * HOUR_MICROS, 10 * HOUR_MICROS - 1);
     }
 
     /// Lost rows of an input with no bounded reach freeze nothing: the view would never be computed again.

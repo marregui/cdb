@@ -420,6 +420,11 @@ class ViewDirtyCommitTest {
             final List<String> told = new ArrayList<>();
             store.views().listen(new Views.Listener() {
                 @Override
+                public void columnsChanged(final String view) {
+                    told.add(view + " columns");
+                }
+
+                @Override
                 public void dirty(final String view) {
                     told.add(view + ' ' + written(store));
                 }

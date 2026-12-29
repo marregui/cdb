@@ -1,8 +1,6 @@
 package dev.marregui.cdb.internal.planner;
 
 import java.util.List;
-import java.util.Locale;
-import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
@@ -28,6 +26,15 @@ import dev.marregui.cdb.internal.store.schema.ViewDef;
 import dev.marregui.cdb.internal.store.schema.ViewInput;
 import dev.marregui.cdb.internal.store.schema.ViewMapping;
 
+import static dev.marregui.cdb.internal.planner.ViewPlans.HOURLY;
+import static dev.marregui.cdb.internal.planner.ViewPlans.NOW;
+import static dev.marregui.cdb.internal.planner.ViewPlans.POS;
+import static dev.marregui.cdb.internal.planner.ViewPlans.assertRefusedAtPos;
+import static dev.marregui.cdb.internal.planner.ViewPlans.body;
+import static dev.marregui.cdb.internal.planner.ViewPlans.create;
+import static dev.marregui.cdb.internal.planner.ViewPlans.table;
+import static dev.marregui.cdb.internal.planner.ViewPlans.tables;
+import static dev.marregui.cdb.internal.planner.ViewPlans.view;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -36,17 +43,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /// refusal's position is what counts, the statement is a parse tree made here, with a position of its own.
 class ViewMappingTest {
 
-    private static final long NOW = Times.parse("2026-11-14T12:00:00", 0);
-
-    private static final int POS = 7;
-
-    private static final String HOURLY = "SELECT ts, sum(qty) AS total FROM trades SAMPLE BY 1h";
-
-    private static final Map<String, TableDef> TABLES = Map.of(
-            "trades", table("trades", 0),
-            "quotes", table("quotes", 0),
-            "plain", table("plain", -1),
-            "v", view(HOURLY, "total")
+    private static final Function<String, TableDef> TABLES = tables(
+            table("trades", 0, PartitionBy.DAY),
+            table("quotes", 0, PartitionBy.DAY),
+            table("plain", -1, PartitionBy.NONE),
+            view(HOURLY)
     );
 
     /// A query over one table maps exactly, to the bucket its time column is floored to, however the bucket is
@@ -216,15 +217,14 @@ class ViewMappingTest {
     /// the statement names others, and the refresh and text of the statement.
     @Test
     void theStoredTable() {
-        final TableDef hourly = created(statement(HOURLY, false));
-        assertThat(hourly).isEqualTo(new TableDef("w", List.of(
+        final Plan.CreateView plan = (Plan.CreateView) plan(statement(HOURLY, false));
+        assertThat(plan.ifNotExists()).isFalse();
+        assertThat(plan.query().fields()).hasSize(2);
+        assertThat(plan.def()).isEqualTo(new TableDef("w", List.of(
                 new ColumnDef("ts", CdbType.TIMESTAMP), new ColumnDef("total", CdbType.LONG)), 0, PartitionBy.DAY,
                 List.of(), 0).withView(new ViewDef(HOURLY, new RefreshPolicy(RefreshPolicy.Kind.ON_READ, 0),
                 List.of(new ViewInput("trades", ViewMapping.EXACT, 1, "h", 0, 0)))));
-        final String swapped = "SELECT sum(qty) AS q, timestamp_floor('1h', ts) AS hour FROM trades GROUP BY hour";
-        final TableDef monthly = created(new Ast.CreateView("w", false, new Ast.Refresh("every", 5_000_000, 0), false,
-                "MONTH", body(swapped), swapped, POS));
-        assertThat(monthly.timestampIndex()).isEqualTo(1);
+        final TableDef monthly = created(create(HOURLY, new Ast.Refresh("every", 5_000_000, 0), false, "MONTH"));
         assertThat(monthly.partitionBy()).isEqualTo(PartitionBy.MONTH);
         assertThat(monthly.view().refresh()).isEqualTo(new RefreshPolicy(RefreshPolicy.Kind.EVERY, 5_000_000));
     }
@@ -241,15 +241,24 @@ class ViewMappingTest {
                 .isInstanceOfSatisfying(Plan.CreateView.class, c -> assertThat(c.ifNotExists()).isTrue());
     }
 
-    /// The other three statements name a view by its catalog spelling, and a range's ends are times in microseconds.
+    /// The other three statements name a view by its catalog spelling, and one that is not there, to drop, as it was
+    /// written. A range's ends are times in microseconds, both in it, so one instant is a range.
     @Test
     void dropAlterAndRefresh() {
         assertThat(plan(new Ast.DropView("V", true, POS))).isEqualTo(new Plan.DropView("v", true, POS));
-        assertThat(plan(new Ast.DropView("nope", false, POS))).isEqualTo(new Plan.DropView("nope", false, POS));
+        assertThat(plan(new Ast.DropView("Nope", false, POS))).isEqualTo(new Plan.DropView("Nope", false, POS));
+        assertThat(plan(new Ast.DropView("Nope", true, POS))).isEqualTo(new Plan.DropView("Nope", true, POS));
         assertThat(plan(new Ast.AlterView("V", new Ast.Refresh("on commit", 0, POS), POS)))
                 .isEqualTo(new Plan.SetRefresh("v", new RefreshPolicy(RefreshPolicy.Kind.ON_COMMIT, 0)));
         assertThat(plan(new Ast.RefreshView("v", null, null, true, POS)))
                 .isEqualTo(new Plan.RefreshView("v", null, true));
+        assertThat(plan(new Ast.RefreshView("V", null, null, false, POS)))
+                .isEqualTo(new Plan.RefreshView("v", null, false));
+        final Ast.Expr second = expr("'1970-01-01T00:00:01'");
+        assertThat(plan(new Ast.RefreshView("v", second, second, false, POS)))
+                .isEqualTo(new Plan.RefreshView("v", TimeSpans.of(1_000_000L, 1_000_000L), false));
+        assertThat(plan(new Ast.RefreshView("v", second, expr("'1970-01-01T00:00:01.000001'"), false, POS)))
+                .isEqualTo(new Plan.RefreshView("v", TimeSpans.of(1_000_000L, 1_000_001L), false));
         assertThat(plan(new Ast.RefreshView("v", expr("'2026-11-01'"), expr("now()"), false, POS)))
                 .isInstanceOfSatisfying(Plan.RefreshView.class, r -> {
                     final TimeSpans range = r.range();
@@ -258,7 +267,8 @@ class ViewMappingTest {
                 });
     }
 
-    /// The other three statements refuse a plain table, an absent view and a range that is none.
+    /// The other three statements refuse a plain table, an absent view, a refresh of no kind there is and a range
+    /// that is none.
     @Test
     void dropAlterAndRefreshRefusals() {
         final String table = "cannot use a table as a materialized view [table=trades]";
@@ -268,21 +278,27 @@ class ViewMappingTest {
         assertFails(new Ast.RefreshView("trades", null, null, false, POS), table);
         assertFails(new Ast.AlterView("nope", onRead, POS), "cannot find materialized view [view=nope]");
         assertFails(new Ast.RefreshView("nope", null, null, false, POS), "cannot find materialized view [view=nope]");
-        assertFails(new Ast.RefreshView("v", expr("'1970-01-01T00:00:02'"), expr("'1970-01-01T00:00:01'"), false, POS),
-                "cannot refresh a range that ends before it starts [view=v, fromMicros=2000000, toMicros=1000000]");
+        assertFails(new Ast.AlterView("v", new Ast.Refresh("at noon", 0, POS), 0),
+                "cannot refresh a view this way [refresh=at noon]");
+        assertFails(new Ast.RefreshView("v", expr("'1970-01-01T00:00:01.000001'"), expr("'1970-01-01T00:00:01'"),
+                false, POS),
+                "cannot refresh a range that ends before it starts [view=v, fromMicros=1000001, toMicros=1000000]");
         assertFails(new Ast.RefreshView("v", expr("rnd_double()::timestamp"), expr("now()"), false, POS),
                 "cannot refresh a range whose end is not a constant timestamp [view=v]");
     }
 
-    /// A view's name in FROM reads its stored rows and its query's plan, under the view's columns and time.
+    /// A view's name in FROM reads its stored rows and its query's plan, under the view's columns and time. A
+    /// refresh, which has no statement, gets the same.
     @Test
     void aReadIsAViewScan() {
         assertThat(plan("SELECT * FROM v")).isInstanceOfSatisfying(Plan.ViewScan.class, s -> {
             assertThat(s.view()).isEqualTo("v");
-            assertThat(PlanText.of(s.stored())).isEqualTo(PlanText.of(Planner.scan(TABLES.get("v"))));
+            assertThat(PlanText.of(s.stored())).isEqualTo(PlanText.of(Planner.scan(TABLES.apply("v"))));
             assertThat(PlanText.of(s.query())).isEqualTo(PlanText.of(plan(HOURLY)));
             assertThat(s.timestamp()).isZero();
-            assertThat(s.inputs()).isEqualTo(TABLES.get("v").view().inputs());
+            assertThat(s.query().fields()).isEqualTo(s.stored().fields());
+            assertThat(s.inputs()).isEqualTo(TABLES.apply("v").view().inputs());
+            assertThat(PlanText.of(ViewPlanner.scan(TABLES.apply("v"), TABLES, NOW))).isEqualTo(PlanText.of(s));
         });
         assertThat(PlanText.of(plan("SELECT x.ts, sum(x.total) AS s FROM v x SAMPLE BY 1d"))).contains("ViewScan v");
     }
@@ -296,8 +312,8 @@ class ViewMappingTest {
             "SELECT ts, avg(price) AS total FROM trades SAMPLE BY 1h"
     })
     void aReadOfABrokenViewIsItsStoredRows(final String query) {
-        final TableDef broken = view(query, "total");
-        final Function<String, TableDef> tables = name -> "v".equals(name) ? broken : TABLES.get(name);
+        final TableDef broken = view(query);
+        final Function<String, TableDef> tables = name -> "v".equals(name) ? broken : TABLES.apply(name);
         assertThat(PlanText.of(Planner.plan(Parser.parse("SELECT * FROM v"), tables, NOW)))
                 .isEqualTo(PlanText.of(Planner.scan(broken)));
         assertThatThrownBy(() -> ViewPlanner.scan(broken, tables, NOW)).isInstanceOf(CdbException.class);
@@ -362,8 +378,7 @@ class ViewMappingTest {
     }
 
     private static void assertFails(final Ast.Statement statement, final String message) {
-        assertThatThrownBy(() -> plan(statement)).isInstanceOfSatisfying(CdbException.class,
-                e -> assertThat(e.position()).isEqualTo(POS)).hasMessage(message);
+        assertRefusedAtPos(() -> plan(statement)).hasMessage(message);
     }
 
     private static List<ViewInput> inputs(final String query) {
@@ -379,11 +394,7 @@ class ViewMappingTest {
     }
 
     private static Ast.CreateView statement(final String query, final boolean fullRefresh) {
-        return new Ast.CreateView("w", false, null, fullRefresh, null, body(query), query, POS);
-    }
-
-    private static Ast.QueryBody body(final String query) {
-        return ((Ast.Query) Parser.parse(query)).body();
+        return create(query, null, fullRefresh, null);
     }
 
     private static Ast.Expr expr(final String text) {
@@ -395,23 +406,6 @@ class ViewMappingTest {
     }
 
     private static Plan plan(final Ast.Statement statement) {
-        return Planner.plan(statement, name -> TABLES.get(name.toLowerCase(Locale.ROOT)), NOW);
-    }
-
-    private static TableDef table(final String name, final int timestamp) {
-        return new TableDef(name, List.of(
-                new ColumnDef("ts", CdbType.TIMESTAMP),
-                new ColumnDef("sym", CdbType.SYMBOL),
-                new ColumnDef("price", CdbType.DOUBLE),
-                new ColumnDef("qty", CdbType.LONG)), timestamp,
-                timestamp < 0 ? PartitionBy.NONE : PartitionBy.DAY, List.of(), 0);
-    }
-
-    /// The view `v` of `query`: an hour and a LONG named `total`.
-    private static TableDef view(final String query, final String total) {
-        return new TableDef("v", List.of(
-                new ColumnDef("ts", CdbType.TIMESTAMP), new ColumnDef(total, CdbType.LONG)), 0, PartitionBy.DAY,
-                List.of(), 0).withView(new ViewDef(query, new RefreshPolicy(RefreshPolicy.Kind.ON_READ, 0),
-                List.of(new ViewInput("trades", ViewMapping.EXACT, 1, "h", 0, 0))));
+        return Planner.plan(statement, TABLES, NOW);
     }
 }

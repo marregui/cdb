@@ -80,6 +80,8 @@ public final class Executor {
      * The rows of {@code plan}, which {@code built} opens once it reads no view. The snapshots of a view and of its
      * inputs are taken one by one: when the view's state moved while they were, one can hold a commit another lacks, so
      * they are taken again, at most {@link #VIEW_REBUILDS_MAX} times. After that the read answers with what it has.
+     *
+     * @throws Store.DefinitionChanged when a view is no longer the one the statement was planned for
      */
     private static Cursor open(
             final Plan plan,
@@ -96,7 +98,7 @@ public final class Executor {
             }
             final boolean answers;
             try {
-                answers = rebuilds == VIEW_REBUILDS_MAX || !read.isStale(store);
+                answers = !read.isStale(store) || rebuilds == VIEW_REBUILDS_MAX;
             } catch (final RuntimeException | Error e) {
                 try {
                     rows.close();
@@ -242,7 +244,12 @@ public final class Executor {
             case Plan.Scan s -> exchange(s, store, nowMicros, reads, ctx);
             case Plan.Filter f when FrameSource.isSegment(f) -> exchange(f, store, nowMicros, reads, ctx);
             case Plan.Project p when FrameSource.isSegment(p) -> exchange(p, store, nowMicros, reads, ctx);
-            case Plan.Source s -> Catalog.open(s, store, ctx, ViewRunner::state);
+            case Plan.Source s -> {
+                if (Catalog.MATERIALIZED_VIEWS.equalsIgnoreCase(s.function())) {
+                    store.views().all().forEach(view -> ViewRunner.planChanged(view.name(), store));
+                }
+                yield Catalog.open(s, store, ctx, ViewRunner::state);
+            }
             case Plan.FileScan s -> new FileCursor(s, use.fileScans().get(s), ctx);
             case Plan.Filter f -> over(build(f.child(), store, nowMicros, use, shared, ctx),
                     c -> stage(f, c, rows -> filter(f, rows, nowMicros)));

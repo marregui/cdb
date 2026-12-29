@@ -102,6 +102,27 @@ class ViewFilesTest {
         }
     }
 
+    /// A folder says its state lacks changes from the mark until it is cleared, and either can be done twice; the state
+    /// itself is left as it is.
+    @Test
+    void aMissedStateIsMarkedBesideIt(@TempDir final Path dir) throws IOException {
+        ViewFiles.write(dir, "one");
+
+        assertThat(ViewFiles.isMissed(dir)).isFalse();
+
+        ViewFiles.markMissed(dir);
+        ViewFiles.markMissed(dir);
+
+        assertThat(ViewFiles.isMissed(dir)).isTrue();
+        assertThat(ViewFiles.read(dir)).isEqualTo("one");
+
+        ViewFiles.clearMissed(dir);
+        ViewFiles.clearMissed(dir);
+
+        assertThat(ViewFiles.isMissed(dir)).isFalse();
+        assertThat(ViewFiles.read(dir)).isEqualTo("one");
+    }
+
     /// The state cut after its first two lines, a prefix of what was written, does not read as a view with nothing to
     /// store and nothing gone.
     @Test

@@ -9,6 +9,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
@@ -26,8 +27,9 @@ import dev.marregui.cdb.internal.store.schema.TimeSpans;
 
 /**
  * Refreshes a store's materialised views on one thread, {@code cdb-view-refresher-<name>}, each when its refresh
- * policy says and when a read asks. Whoever opens the store starts it, and closes it before the store. A refresh that
- * fails is logged and tried again, each time later; what it had to compute stays to be computed, so a read is never
+ * policy says and when a read asks. It also plans again the views that read a table an appender gave a column. Whoever
+ * opens the store starts it, and closes it before the store. A refresh or a plan that fails is logged and tried again,
+ * each time later; what it had to compute stays to be computed, and a read plans the view itself, so a read is never
  * wrong for it.
  */
 public final class ViewRefresher implements AutoCloseable, Views.Listener {
@@ -35,6 +37,9 @@ public final class ViewRefresher implements AutoCloseable, Views.Listener {
     // how long a change waits for those that follow it, so a burst is one refresh: not measured, a refresh writes a new
     // version of each partition it touches, and 100 ms is not seen by a person waiting for it
     static final long BURST_NANOS = TimeUnit.MILLISECONDS.toNanos(100L);
+    // the first wait after a failure, doubled by each that follows up to the longest: not measured, the cause is mostly
+    // memory another query holds, back within seconds, or a disk, which is not
+    static final long RETRY_NANOS = TimeUnit.SECONDS.toNanos(1L);
     // the longest it sleeps with nothing due: a policy's time is read by the wall clock, which can be set
     private static final long IDLE_PARK_NANOS = TimeUnit.SECONDS.toNanos(1L);
     // twice the second a refresh waits for its table's writer, the longest it does not look at the cancel: one longer
@@ -42,17 +47,19 @@ public final class ViewRefresher implements AutoCloseable, Views.Listener {
     // taken off
     private static final long JOIN_MILLIS = 2_000L;
     private static final System.Logger LOG = System.getLogger(ViewRefresher.class.getName());
-    // the first wait after a failure, doubled by each that follows up to the longest: not measured, the cause is mostly
-    // memory another query holds, back within seconds, or a disk, which is not
-    private static final long RETRY_NANOS = TimeUnit.SECONDS.toNanos(1L);
+    // the longest wait after a failure, for a cause that stays: not measured, as the first
     private static final long RETRY_MAX_NANOS = TimeUnit.SECONDS.toNanos(60L);
 
     // stops the query of a refresh that runs as the refresher closes
     private final CdbCancel cancel = new CdbCancel();
     // the views told of since they were last refreshed; added by the threads that commit, removed by this one
     private final Set<String> changed = ConcurrentHashMap.newKeySet();
+    // the views to plan again; added by the threads that commit, removed by this one
+    private final Set<String> unplanned = ConcurrentHashMap.newKeySet();
     // the refreshes asked for by reads: united by the threads that read, taken by this one. A view has one entry
     private final Map<String, TimeSpans> requests = new ConcurrentHashMap<>();
+    // the views whose last plan failed, each until one does not; of the refresher's thread alone
+    private final Map<String, FailedPlan> failedPlans = new HashMap<>();
     // of the refresher's thread alone
     private final Map<String, Schedule> schedules = new HashMap<>();
     private final Store store;
@@ -64,6 +71,9 @@ public final class ViewRefresher implements AutoCloseable, Views.Listener {
     // what is logged of a failure, from the text made of it, a test's own when it sets one before start
     @TestOnly
     UnaryOperator<String> message = UnaryOperator.identity();
+    // plans a view again if its inputs' columns changed, a test's own when it sets one before start
+    @TestOnly
+    Consumer<String> planner;
     // lists the views a pass looks at, a test's own when it sets one before start
     @TestOnly
     Supplier<List<Views.Status>> statuses;
@@ -77,6 +87,7 @@ public final class ViewRefresher implements AutoCloseable, Views.Listener {
     /** The refresher of {@code store}, not started; {@code name} names its thread. */
     public ViewRefresher(final Store store, final String name) {
         this.store = store;
+        this.planner = view -> ViewRunner.planChanged(view, store);
         this.statuses = store.views()::statuses;
         this.thread = Thread.ofPlatform().daemon().name("cdb-view-refresher-" + name).unstarted(this::run);
     }
@@ -110,6 +121,12 @@ public final class ViewRefresher implements AutoCloseable, Views.Listener {
     }
 
     @Override
+    public void columnsChanged(final String view) {
+        unplanned.add(view);
+        signal();
+    }
+
+    @Override
     public void dirty(final String view) {
         if (changed.add(view)) {
             signal();
@@ -130,6 +147,11 @@ public final class ViewRefresher implements AutoCloseable, Views.Listener {
         ViewRunner.revalidateAll(store);
         store.views().listen(this);
         thread.start();
+    }
+
+    // how long the next try waits after a failure that followed `failures` others in a row
+    private static long retryNanos(final int failures) {
+        return Math.min(RETRY_MAX_NANOS, RETRY_NANOS << Math.min(failures, 6));
     }
 
     // the dirty buckets whose end and the delay have passed, and those no input holds a row of: they are stored as they
@@ -173,7 +195,7 @@ public final class ViewRefresher implements AutoCloseable, Views.Listener {
 
     // refreshes what is due; returns the nanoseconds until the next is
     private long pass() {
-        long waitNanos = IDLE_PARK_NANOS;
+        long waitNanos = plan();
         for (final Views.Status status : statuses.get()) {
             final String view = status.def().name();
             if (stopped) {
@@ -216,6 +238,46 @@ public final class ViewRefresher implements AutoCloseable, Views.Listener {
             LockSupport.parkNanos(this, leftNanos);
             leftNanos = untilNanos - System.nanoTime();
         }
+    }
+
+    // plans again the views told of, but for one that failed and whose wait is not over, whatever signals of work come:
+    // it would fail at once and be logged; returns the nanoseconds until the next of those is tried
+    private long plan() {
+        long waitNanos = IDLE_PARK_NANOS;
+        for (final String view : List.copyOf(unplanned)) {
+            if (stopped) {
+                break;
+            }
+            final long created = store.views().created(view);
+            final FailedPlan last = failedPlans.get(view);
+            // one of a view made again under the name says nothing of this one
+            final boolean failedBefore = last != null && last.created == created;
+            if (failedBefore) {
+                final long leftNanos = last.dueNanos - System.nanoTime();
+                if (leftNanos > 0L) {
+                    waitNanos = Math.min(waitNanos, leftNanos);
+                    continue;
+                }
+            }
+            // before the plan: a column that comes from here on tells of itself again
+            unplanned.remove(view);
+            try {
+                // another thread can be planning it: the close ends the wait
+                ScopedValue.where(Store.READ_CANCEL, cancel).run(() -> planner.accept(view));
+                failedPlans.remove(view);
+            } catch (final Throwable t) {
+                if (stopped && t instanceof final CdbException refused && refused.isCancellation()) {
+                    break;
+                }
+                unplanned.add(view);
+                final int failures = failedBefore ? last.failures : 0;
+                final long retryNanos = retryNanos(failures);
+                failedPlans.put(view, new FailedPlan(created, failures + 1, System.nanoTime() + retryNanos));
+                failed("failed to plan a materialized view again, will try again [view=", view, t);
+                waitNanos = Math.min(waitNanos, retryNanos);
+            }
+        }
+        return waitNanos;
     }
 
     private void refresh(final String view, final TimeSpans output) {
@@ -319,6 +381,10 @@ public final class ViewRefresher implements AutoCloseable, Views.Listener {
         return schedule.armed ? Math.max(0L, schedule.dueNanos - System.nanoTime()) : IDLE_PARK_NANOS;
     }
 
+    /** How often in a row the plan of the view of number {@code created} failed, and when it is tried again. */
+    private record FailedPlan(long created, int failures, long dueNanos) {
+    }
+
     /** When one view is next looked at. */
     private static final class Schedule {
         private final long created;
@@ -341,7 +407,7 @@ public final class ViewRefresher implements AutoCloseable, Views.Listener {
         }
 
         void failed() {
-            final long waitNanos = Math.min(RETRY_MAX_NANOS, RETRY_NANOS << Math.min(failures, 6));
+            final long waitNanos = retryNanos(failures);
             failures++;
             arm(System.nanoTime() + waitNanos);
         }

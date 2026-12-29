@@ -5,6 +5,7 @@ import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.UnaryOperator;
 
 import dev.marregui.cdb.CdbType;
@@ -14,6 +15,7 @@ import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.store.PartitionInfo;
 import dev.marregui.cdb.internal.store.Store;
 import dev.marregui.cdb.internal.store.Views;
+import dev.marregui.cdb.internal.store.schema.TableDef;
 import dev.marregui.cdb.internal.store.schema.TimeSpans;
 import dev.marregui.cdb.internal.store.schema.ViewInput;
 import dev.marregui.cdb.internal.store.schema.ViewMapping;
@@ -108,12 +110,14 @@ final class ViewReads {
     /**
      * {@code plan} with each {@link Plan.ViewScan} replaced by the pieces of its output in time order, each the stored
      * rows or, where inputs changed, the query; and the state of each view it read, so the caller can tell whether one
-     * moved before its scans opened. {@code plan} itself when it reads no view.
+     * moved before its scans opened. {@code plan} itself when it reads no view. A view an input of which got a column
+     * is planned again first.
+     *
+     * @throws Store.DefinitionChanged when a view is no longer the one {@code plan} was made for
      */
     static Expanded expand(final Plan plan, final Store store) {
         final ViewReads views = new ViewReads(store);
-        final Plan expanded = rewritten(plan, leaf -> leaf instanceof final Plan.ViewScan v ? views.pieces(v) : leaf,
-                new IdentityHashMap<>());
+        final Plan expanded = rewritten(plan, views::expanded, new IdentityHashMap<>());
         if (!views.reads.isEmpty() && AFTER_CAPTURE.isBound()) {
             AFTER_CAPTURE.get().run();
         }
@@ -134,8 +138,13 @@ final class ViewReads {
         return held;
     }
 
-    /** What a read of {@code v} would do now, for {@code EXPLAIN}: the pieces it reads stored and those it computes. */
+    /**
+     * What a read of {@code v} would do now, for {@code EXPLAIN}: the pieces it reads stored and those it computes.
+     *
+     * @throws Store.DefinitionChanged when the view was dropped meanwhile
+     */
     static String note(final Plan.ViewScan v, final Store store) {
+        ViewRunner.planChanged(v.view(), store);
         final TimeSpans asked = asked(v.stored());
         final TimeSpans computed = computed(v.inputs(), asked, toCompute(v.view(), store.viewState(v.view()), store));
         // a range that holds no time is still one scan
@@ -181,7 +190,14 @@ final class ViewReads {
     // whether the rows of plan, a view's query, come in ascending order of its field column
     private static boolean ascending(final Plan plan, final int column, final Store store) {
         return switch (plan) {
-            case Plan.Scan s -> !s.newestFirst() && s.columns()[column] == store.def(s.table()).timestampIndex();
+            case Plan.Scan s -> {
+                final TableDef def = store.def(s.table());
+                // the view was dropped since its state was read, and then this input
+                if (def == null) {
+                    throw Views.changed(s.table());
+                }
+                yield !s.newestFirst() && s.columns()[column] == def.timestampIndex();
+            }
             case Plan.Project p -> p.exprs().get(column) instanceof Bound.Column(final int from, final CdbType _)
                     && ascending(p.child(), from, store);
             case Plan.Filter f -> ascending(f.child(), column, store);
@@ -364,7 +380,12 @@ final class ViewReads {
 
     // what view has to compute in state; nothing for one marked invalid, which answers what it has stored
     private static TimeSpans toCompute(final String view, final Views.Dirty state, final Store store) {
-        final TimeSpans toCompute = ViewSpans.dirty(store.def(view).view(), state);
+        final TableDef def = store.def(view);
+        // dropped since state was read, or a table made since under its name
+        if (def == null || def.view() == null) {
+            throw Views.changed(view);
+        }
+        final TimeSpans toCompute = ViewSpans.dirty(def.view(), state);
         if (toCompute.isEmpty()) {
             return toCompute;
         }
@@ -376,10 +397,45 @@ final class ViewReads {
         return toCompute;
     }
 
+    // plans the view again if it is to be, and returns the number of the one checked, which is still there under its
+    // name once the read's scans are open, or the read is refused
+    private long checked(final String view) {
+        final long created = store.views().created(view);
+        if (isPlannedAgain()) {
+            final TableDef planned = Store.PLANNED_UNDER.get().apply(view);
+            final TableDef current = store.def(view);
+            if (planned == null || current == null || !Objects.equals(planned.view(), current.view())) {
+                throw Views.changed(view);
+            }
+        }
+        ViewRunner.planChanged(view, store);
+        return created;
+    }
+
+    private Plan expanded(final Plan leaf) {
+        if (leaf instanceof final Plan.ViewScan v) {
+            return pieces(v);
+        }
+        if (leaf instanceof final Plan.Scan s) {
+            // a view whose query does not plan is a scan of its stored rows
+            final TableDef def = store.def(s.table());
+            if (def != null && def.view() != null) {
+                reads.computeIfAbsent(def.name(), view -> storedRead(view, def.view().inputs()));
+            }
+        }
+        return leaf;
+    }
+
+    // whether what opens the plan holds the definitions it was planned under, and plans it again when they changed
+    private boolean isPlannedAgain() {
+        return Store.PLANNED_UNDER.isBound() && Store.PLANNED_UNDER.get().store() == store;
+    }
+
     private Plan pieces(final Plan.ViewScan v) {
         final Read read = reads.computeIfAbsent(v.view(), view -> {
+            final long created = checked(view);
             final Views.Dirty state = store.viewState(view);
-            return new Read(view, v.inputs(), state.version(), toCompute(view, state, store));
+            return new Read(view, created, v.inputs(), state.version(), toCompute(view, state, store));
         });
         final TimeSpans asked = asked(v.stored());
         final TimeSpans computed = computed(v.inputs(), asked, read.toCompute);
@@ -406,11 +462,34 @@ final class ViewReads {
         return inOrder(pieces);
     }
 
+    // a read of the stored rows alone, right for a view that is invalid: a statement that can be planned again is, when
+    // the view no longer is; a scan opened by itself asked for the stored rows
+    private Read storedRead(final String view, final List<ViewInput> inputs) {
+        final long created = checked(view);
+        final long version = store.viewState(view).version();
+        if (isPlannedAgain()) {
+            final Views.Status status = ViewRunner.status(view, store);
+            if (status == null || status.invalidityOrNull() == null) {
+                throw Views.changed(view);
+            }
+        }
+        return new Read(view, created, inputs, version, TimeSpans.NONE);
+    }
+
     /** A plan without {@link Plan.ViewScan} nodes, and what it read of each view's state. */
     record Expanded(Plan plan, List<Read> reads) {
 
-        /** Whether a view's state is no longer the one the plan was cut by. */
+        /**
+         * Whether a view's state is no longer the one the plan was cut by.
+         *
+         * @throws Store.DefinitionChanged when a view was dropped since, or made again under its name
+         */
         boolean isStale(final Store store) {
+            for (final Read read : reads) {
+                if (store.views().created(read.view) != read.created) {
+                    throw Views.changed(read.view);
+                }
+            }
             for (final Read read : reads) {
                 if (store.views().dirty(read.view).version() != read.version) {
                     return true;
@@ -425,6 +504,7 @@ final class ViewReads {
 
         // what the plan computes of it; grows while the plan is expanded
         private TimeSpans computed = TimeSpans.NONE;
+        private final long created;
         private final List<ViewInput> inputs;
         private final TimeSpans toCompute;
         private final long version;
@@ -432,11 +512,13 @@ final class ViewReads {
 
         private Read(
                 final String view,
+                final long created,
                 final List<ViewInput> inputs,
                 final long version,
                 final TimeSpans toCompute
         ) {
             this.view = view;
+            this.created = created;
             this.inputs = inputs;
             this.version = version;
             this.toCompute = toCompute;

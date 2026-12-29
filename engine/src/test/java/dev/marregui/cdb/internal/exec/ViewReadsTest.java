@@ -2,6 +2,7 @@ package dev.marregui.cdb.internal.exec;
 
 import java.nio.file.Path;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -14,6 +15,7 @@ import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import dev.marregui.cdb.internal.plan.Plan;
@@ -26,6 +28,7 @@ import dev.marregui.cdb.internal.store.Views;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 import dev.marregui.cdb.internal.store.schema.TimeSpans;
 import dev.marregui.cdb.internal.store.schema.ViewInput;
+import dev.marregui.cdb.internal.store.schema.ViewMapping;
 import dev.marregui.cdb.internal.vector.Cursor;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -44,6 +47,32 @@ class ViewReadsTest {
 
     @TempDir
     private Path root;
+
+    /// The whole buckets of a computed time are counted by the calendar; without a bucket each stretch of time is one.
+    /// Of two stretches both are counted: the second is the first eight years later, of as many days. A time with both
+    /// its ends needs no store to tell where the rows are.
+    @ParameterizedTest
+    @CsvSource({
+            "1, h, 2026-11-01T00:00:00Z, 2026-11-01T02:59:59.999999Z, 3",
+            "15, m, 2026-11-01T00:15:00Z, 2026-11-01T00:59:59.999999Z, 3",
+            "1, M, 2026-01-01T00:00:00Z, 2026-12-31T23:59:59.999999Z, 12",
+            "3, M, 2026-01-01T00:00:00Z, 2026-12-31T23:59:59.999999Z, 4",
+            "1, y, 2024-01-01T00:00:00Z, 2026-12-31T23:59:59.999999Z, 3",
+            "0, '', 2024-01-01T00:00:00Z, 2026-12-31T23:59:59.999999Z, 1"
+    })
+    void countsTheBucketsOfATime(
+            final long count,
+            final String unit,
+            final Instant from,
+            final Instant to,
+            final long buckets
+    ) {
+        final List<ViewInput> inputs = List.of(new ViewInput("t", ViewMapping.EXACT, count, unit, 0L, 0L));
+        final TimeSpans computed = yearsLater(from, to, 0);
+
+        assertThat(ViewReads.buckets(inputs, computed, null)).isEqualTo(buckets);
+        assertThat(ViewReads.buckets(inputs, computed.union(yearsLater(from, to, 8)), null)).isEqualTo(2 * buckets);
+    }
 
     /// A view whose inputs did not change since it was filled is its stored scan alone.
     @ParameterizedTest
@@ -265,6 +294,11 @@ class ViewReadsTest {
             final List<TimeSpans> requested = new ArrayList<>();
             store.views().listen(new Views.Listener() {
                 @Override
+                public void columnsChanged(final String view) {
+                    // only the reads are of interest
+                }
+
+                @Override
                 public void dirty(final String view) {
                     // only the reads are of interest
                 }
@@ -375,6 +409,12 @@ class ViewReadsTest {
 
     private static void run(final Store store, final String sql) {
         Executor.execute((Plan.Change) Planner.plan(Parser.parse(sql), store::def, NOW), store, NOW);
+    }
+
+    private static TimeSpans yearsLater(final Instant from, final Instant to, final int years) {
+        return TimeSpans.of(
+                ChronoUnit.MICROS.between(Instant.EPOCH, from.atOffset(ZoneOffset.UTC).plusYears(years)),
+                ChronoUnit.MICROS.between(Instant.EPOCH, to.atOffset(ZoneOffset.UTC).plusYears(years)));
     }
 
     // two tables with a row every few minutes for two days, and the view, not filled

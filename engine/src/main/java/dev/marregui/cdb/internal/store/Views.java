@@ -9,12 +9,16 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.ToLongFunction;
 
+import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.internal.store.files.StoreDiagnostics;
 import dev.marregui.cdb.internal.store.files.ViewFiles;
+import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 import dev.marregui.cdb.internal.store.schema.TimeSpans;
 
@@ -30,9 +34,14 @@ public final class Views {
     private static final String FILLING = "filling";
     private static final String INVALID = "invalid";
     private static final System.Logger LOG = System.getLogger(Views.class.getName());
+    // how often a wait for a plan looks at its statement's cancel: chosen, not measured
+    private static final long PLAN_POLL_NANOS = TimeUnit.MILLISECONDS.toNanos(50L);
+    // how long a read waits for another thread's plan of the view: as long as a statement waits for a table's writer
+    private static final long PLAN_WAIT_NANOS = TimeUnit.SECONDS.toNanos(30L);
 
     // guards every ViewState, and states, readers and registrations as they change
     private final ReentrantLock lock = new ReentrantLock();
+    private final Condition planEnded = lock.newCondition();
     private final Map<String, ViewState> states = new LinkedHashMap<>();
     private final Map<String, TableState> tables;
     // written by the thread that starts the refresher, read by every committing and reading thread
@@ -45,6 +54,11 @@ public final class Views {
     /** The views of the store whose open tables {@code tables} holds, by key. */
     Views(final Map<String, TableState> tables) {
         this.tables = tables;
+    }
+
+    /** The refusal of a plan of {@code view} that no longer fits it: its statement is planned again. */
+    public static Store.DefinitionChanged changed(final String view) {
+        return new Store.DefinitionChanged(view);
     }
 
     /** Every view's table. */
@@ -90,6 +104,33 @@ public final class Views {
             final Map<String, Long> upToTxn
     ) {
         change(view, state -> state.cleared(ownOutput, coveredInput, upToTxn, nowMicros()));
+    }
+
+    /**
+     * Tells of a change of the columns of {@code table} that {@link #columnsChanging} announced, one that failed too:
+     * its columns can be the table's all the same. A view can have been planned under the old ones between the two.
+     * Plans nothing: the caller or the listener does, or the next read of a view that comes before them.
+     */
+    public void columnsChanged(final String table) {
+        columnsChanging(table);
+        final Listener listener = listenerOrNull;
+        if (listener != null) {
+            readers(table).forEach(listener::columnsChanged);
+        }
+    }
+
+    /**
+     * Has every view that reads {@code table} planned again before anything goes by its state. Called before a change
+     * of the table's columns can be read, so that nothing goes by a state from before it once it can. The listener is
+     * told by {@link #columnsChanged} alone, when there is something to plan.
+     */
+    public void columnsChanging(final String table) {
+        lock.lock();
+        try {
+            readers.getOrDefault(TableState.key(table), List.of()).forEach(ViewState::columnsChanged);
+        } finally {
+            lock.unlock();
+        }
     }
 
     /**
@@ -144,6 +185,16 @@ public final class Views {
         if (change(view, state -> state.markOwn(output, nowMicros()))) {
             tellDirty(view);
         }
+    }
+
+    /**
+     * Has {@code replan} plan {@code view} again and set its state, when the columns of an input changed since it last
+     * was, or it never was since it was added: called before anything goes by the state. One thread does it at a time;
+     * another waits for it, 30 seconds at most and until its statement is cancelled. One that fails is still to be
+     * done. Nothing for a view that is gone.
+     */
+    public void plan(final String view, final Runnable replan) {
+        plan(view, replan, true);
     }
 
     /** The names of the views that read {@code baseTable}. */
@@ -219,6 +270,15 @@ public final class Views {
             }
         }
         return statuses;
+    }
+
+    /**
+     * {@link #plan}, but nothing while another thread plans {@code view}: that plan began before the change this thread
+     * told of, or goes by it, so whoever goes by the state next has the view planned again when it must be. For a
+     * thread whose change holds already, and is not to fail or wait for another's plan.
+     */
+    public void tryPlan(final String view, final Runnable replan) {
+        plan(view, replan, false);
     }
 
     /** Makes {@code view} one that can be refreshed again. Nothing for a view that is gone. */
@@ -373,7 +433,7 @@ public final class Views {
                 write(state);
             }
         }
-        final ViewState own = own(table);
+        final ViewState own = own(table.key);
         if (own != null) {
             write(own);
         }
@@ -561,6 +621,17 @@ public final class Views {
         }
     }
 
+    // of each input, as they are now; none of one that is closed or lost
+    private Map<String, List<ColumnDef>> columns(final ViewState state) {
+        final Map<String, List<ColumnDef>> columns = new HashMap<>();
+        for (final String input : state.inputKeys()) {
+            final TableState table = tables.get(input);
+            final TableState.Snapshot current = table == null ? null : table.current();
+            columns.put(input, current == null ? List.of() : current.def().columns());
+        }
+        return columns;
+    }
+
     // the table's current definition: its TTL can change after the view was created. A closed table has none
     private TableDef def(final ViewState state) {
         final TableState table = tables.get(state.key);
@@ -595,12 +666,33 @@ public final class Views {
         return txns(state, TableState::loggedTxn);
     }
 
-    private ViewState own(final TableState table) {
+    // null for a table that is no view
+    private ViewState own(final String key) {
         lock.lock();
         try {
-            return states.get(table.key);
+            return states.get(key);
         } finally {
             lock.unlock();
+        }
+    }
+
+    private void plan(final String view, final Runnable replan, final boolean waits) {
+        final ViewState state = startPlan(view, waits);
+        if (state == null) {
+            return;
+        }
+        boolean done = false;
+        try {
+            replan.run();
+            done = true;
+        } finally {
+            lock.lock();
+            try {
+                state.planEnded(done);
+                planEnded.signalAll();
+            } finally {
+                lock.unlock();
+            }
         }
     }
 
@@ -610,6 +702,54 @@ public final class Views {
             return List.copyOf(states.values());
         } finally {
             lock.unlock();
+        }
+    }
+
+    // the view, for this thread to plan; null when there is nothing to plan, or another thread plans it and this one
+    // does not wait
+    private ViewState startPlan(final String view, final boolean waits) {
+        final String key = TableState.key(view);
+        final CdbCancel cancelOrNull = Store.statementCancel();
+        final long startNanos = System.nanoTime();
+        while (true) {
+            // looked up each time: it can be dropped, and made again, while this waits
+            final ViewState state = own(key);
+            if (state == null) {
+                return null;
+            }
+            // before the lock, which is taken last
+            final Map<String, List<ColumnDef>> columns = columns(state);
+            lock.lock();
+            try {
+                if (states.get(key) != state) {
+                    continue;
+                }
+                if (!state.isUnplanned(columns)) {
+                    return null;
+                }
+                if (!state.isBeingPlanned()) {
+                    state.planStarted(columns);
+                    return state;
+                }
+                if (!waits) {
+                    return null;
+                }
+                if (cancelOrNull != null && cancelOrNull.cancelled()) {
+                    throw CdbException.queryCancelled();
+                }
+                final long leftNanos = PLAN_WAIT_NANOS - (System.nanoTime() - startNanos);
+                if (leftNanos <= 0L) {
+                    throw new CdbException("cannot read a materialized view another thread still plans [view=" + view
+                            + ", waitMillis=" + TimeUnit.NANOSECONDS.toMillis(PLAN_WAIT_NANOS) + ']', -1);
+                }
+                planEnded.awaitNanos(Math.min(leftNanos, PLAN_POLL_NANOS));
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new CdbException("interrupted waiting for the plan of a materialized view [view=" + view + ']',
+                        e);
+            } finally {
+                lock.unlock();
+            }
         }
     }
 
@@ -733,6 +873,9 @@ public final class Views {
 
     /** Told of changes with no lock of {@link Views} held, on the thread that made the change; must not block. */
     public interface Listener {
+        /** The columns of an input of {@code view} can have changed, and its query plan no more, or again. */
+        void columnsChanged(String view);
+
         /** An input of {@code view} changed. */
         void dirty(String view);
 

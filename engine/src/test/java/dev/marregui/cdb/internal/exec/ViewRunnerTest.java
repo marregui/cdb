@@ -15,7 +15,11 @@ import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.internal.exec.ViewRefreshTest.Db;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.store.Store;
+import dev.marregui.cdb.internal.store.schema.RefreshPolicy;
 import dev.marregui.cdb.internal.store.schema.TimeSpans;
+import dev.marregui.cdb.internal.store.schema.ViewDef;
+import dev.marregui.cdb.internal.store.schema.ViewInput;
+import dev.marregui.cdb.internal.store.schema.ViewMapping;
 import dev.marregui.cdb.internal.vector.QueryMemory;
 
 import static dev.marregui.cdb.internal.exec.ViewRefreshTest.HOURLY;
@@ -31,6 +35,20 @@ class ViewRunnerTest {
 
     @TempDir
     private Path root;
+
+    /// A time to refresh grows to whole buckets, without the reach of a join; a view without buckets takes it as it is.
+    @Test
+    void aTimeToRefreshIsWholeBuckets() {
+        final long hourMicros = 3_600_000_000L;
+        final TimeSpans asked = TimeSpans.of(hourMicros + 1L, 2L * hourMicros);
+        final RefreshPolicy onRead = new RefreshPolicy(RefreshPolicy.Kind.ON_READ, 0L);
+        final ViewInput rows = new ViewInput("t", ViewMapping.BOUNDED, 0L, "", 5L, 5L);
+        final ViewInput hours = new ViewInput("u", ViewMapping.BOUNDED, 1L, "h", hourMicros, hourMicros);
+
+        assertThat(ViewRunner.aligned(new ViewDef("", onRead, List.of(rows, hours)), asked))
+                .isEqualTo(TimeSpans.of(hourMicros, 3L * hourMicros - 1L));
+        assertThat(ViewRunner.aligned(new ViewDef("", onRead, List.of(rows)), asked)).isEqualTo(asked);
+    }
 
     /// Rows planned under a view's old query are not stored in the view made again under its name between the plan and
     /// the write.

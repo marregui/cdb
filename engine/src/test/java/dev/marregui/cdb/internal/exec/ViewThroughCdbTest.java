@@ -1,6 +1,7 @@
 package dev.marregui.cdb.internal.exec;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -109,7 +110,7 @@ class ViewThroughCdbTest {
 
     /// Two column changes that leave the query planning, with a restart or a crash after each.
     @Test
-    void aColumnOfOtherValuesIsSeenAfterARestart() throws IOException {
+    void aColumnOfOtherValuesIsSeenAfterARestart() {
         final String[][] pairs = {{"ALTER TABLE a RENAME COLUMN x TO z", "ALTER TABLE a RENAME COLUMN y TO x"},
                 {"ALTER TABLE a DROP COLUMN x", "ALTER TABLE a ADD COLUMN x LONG"},
                 {"ALTER TABLE a DROP COLUMN x", "ALTER TABLE a RENAME COLUMN y TO x"}};
@@ -212,19 +213,37 @@ class ViewThroughCdbTest {
         assertThat(wrong).isEmpty();
     }
 
+    static void copy(final Path from, final Path to) {
+        try (final Stream<Path> files = Files.walk(from)) {
+            for (final Path file : files.toList()) {
+                Files.copy(file, to.resolve(from.relativize(file).toString()));
+            }
+        } catch (final IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    static List<String> rows(final Cdb cdb, final String sql) {
+        final CdbResult result = cdb.run(sql);
+        final List<String> rows = new ArrayList<>();
+        for (int r = 0; r < result.rowCount(); r++) {
+            final List<String> row = new ArrayList<>();
+            for (int c = 0; c < result.columnCount(); c++) {
+                final CdbType type = result.type(c);
+                row.add(result.isNull(r, c) ? "null"
+                        : type == CdbType.LONG || type == CdbType.TIMESTAMP ? String.valueOf(result.getLong(r, c))
+                        : result.getText(r, c));
+            }
+            rows.add(row.toString());
+        }
+        return rows;
+    }
+
     private static void base(final Cdb cdb) {
         cdb.run("CREATE TABLE a (ts TIMESTAMP, x LONG, y LONG, d DOUBLE, t2 TIMESTAMP) TIMESTAMP(ts)"
                 + " PARTITION BY DAY");
         cdb.run("INSERT INTO a VALUES ('2026-06-01T00:00:00Z', 1, 100, 1.5, '2026-06-01'),"
                 + " ('2026-06-01T01:00:00Z', 2, 200, 2.5, NULL), ('2026-06-02T01:00:00Z', 3, 300, 3.5, '2026-06-03')");
-    }
-
-    private static void copy(final Path from, final Path to) throws IOException {
-        try (final Stream<Path> files = Files.walk(from)) {
-            for (final Path file : files.toList()) {
-                Files.copy(file, to.resolve(from.relativize(file).toString()));
-            }
-        }
     }
 
     private static void create(final Cdb cdb) {
@@ -239,21 +258,5 @@ class ViewThroughCdbTest {
         } catch (final CdbException e) {
             return "fails " + e.getMessage();
         }
-    }
-
-    private static List<String> rows(final Cdb cdb, final String sql) {
-        final CdbResult result = cdb.run(sql);
-        final List<String> rows = new ArrayList<>();
-        for (int r = 0; r < result.rowCount(); r++) {
-            final List<String> row = new ArrayList<>();
-            for (int c = 0; c < result.columnCount(); c++) {
-                final CdbType type = result.type(c);
-                row.add(result.isNull(r, c) ? "null"
-                        : type == CdbType.LONG || type == CdbType.TIMESTAMP ? String.valueOf(result.getLong(r, c))
-                        : result.getText(r, c));
-            }
-            rows.add(row.toString());
-        }
-        return rows;
     }
 }

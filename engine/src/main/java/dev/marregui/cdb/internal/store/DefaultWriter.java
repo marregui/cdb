@@ -1715,7 +1715,8 @@ final class DefaultWriter implements TableWriter {
      * columns' names: a kept column keeps its own, a renamed one gets a file of its new name, holding the old one's
      * values under the same keys when the rows keep their files, else empty; those the
      * change leaves behind are deleted once its {@code _txn} holds. A failure moves the old definition back, in memory
-     * and on disk; a failure of that refuses further commits.
+     * and on disk. A failed force of the checkpoint refuses further commits until the store is opened again, even when
+     * the old definition is back; so does a failure to move it back.
      */
     private ForceTicket writeColumnChange(final long txn) {
         final Path metaFile = state.dir.resolve(TableFiles.META);

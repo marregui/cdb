@@ -44,6 +44,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class ViewPowerCutTest {
 
     static final String QUERY = "SELECT ts, sum(v) AS total FROM b SAMPLE BY 1d";
+    // not measured: the work of a test that passes has ended by then, so this only bounds work that hangs
+    private static final long END_SECONDS = 20L;
     // the full run: the strict image of every operation of a statement and an adversarial one of every third, and 60
     // cuts of a run of threads; the default run takes every sixth operation, every eighteenth and 20 cuts, so the
     // suite runs the full one only when asked (CDB_POWERCUT_FULL=true)
@@ -121,7 +123,7 @@ class ViewPowerCutTest {
         final DiskModel model = new DiskModel(root);
         final int from;
         final int to;
-        final ExecutorService pool = pool(1);
+        final ExecutorService pool = pool("ViewPowerCutTest-maker", 1);
         StoreFiles.recorder = model;
         try (final Cdb cdb = Cdb.open(root)) {
             createTable(cdb);
@@ -146,7 +148,7 @@ class ViewPowerCutTest {
             to = model.operations();
         } finally {
             StoreFiles.recorder = null;
-            pool.shutdownNow();
+            stop(pool);
         }
         assertThat(model.at(to).strictImage()).containsKey("mv/_meta");
         assertThat(wrongImages(dir, model, from, to)).isEmpty();
@@ -180,7 +182,7 @@ class ViewPowerCutTest {
         }
         final List<String> wrong = Collections.synchronizedList(new ArrayList<>());
         final Set<String> seen = Collections.synchronizedSet(new HashSet<>());
-        final ExecutorService pool = pool(8);
+        final ExecutorService pool = pool("ViewPowerCutTest-cut", 8);
         try {
             for (int k = model.operations(); k >= from; k -= STRIDE) {
                 final int cut = k;
@@ -193,7 +195,7 @@ class ViewPowerCutTest {
             pool.shutdown();
             assertThat(pool.awaitTermination(STOP_SECONDS, TimeUnit.SECONDS)).isTrue();
         } finally {
-            pool.shutdownNow();
+            stop(pool);
         }
         assertThat(seen).isNotEmpty();
         assertThat(wrong).isEmpty();
@@ -207,7 +209,7 @@ class ViewPowerCutTest {
         final Path root = dir.resolve("store");
         final DiskModel model = new DiskModel(root);
         final int from;
-        final ExecutorService pool = pool(4);
+        final ExecutorService pool = pool("ViewPowerCutTest-client", 4);
         StoreFiles.recorder = model;
         try (final Cdb cdb = Cdb.open(root)) {
             create(cdb);
@@ -230,7 +232,7 @@ class ViewPowerCutTest {
             assertThat(text(cdb.run("SELECT * FROM mv ORDER BY ts"))).isEqualTo(text(cdb.run(QUERY + " ORDER BY ts")));
         } finally {
             StoreFiles.recorder = null;
-            pool.shutdownNow();
+            stop(pool);
         }
         final List<String> wrong = new ArrayList<>();
         final int to = model.operations();
@@ -248,13 +250,21 @@ class ViewPowerCutTest {
         assertThat(wrong).as("seed=" + SEED).isEmpty();
     }
 
-    // each row's two columns, in the order of the result
-    static String text(final CdbResult result) {
-        final StringBuilder text = new StringBuilder();
-        for (int r = 0; r < result.rowCount(); r++) {
-            text.append(result.getLong(r, 0)).append('=').append(result.getLong(r, 1)).append(' ');
-        }
-        return text.toString();
+    // the view mv of the table b, with nothing stored yet
+    static void createView(final Cdb cdb) {
+        cdb.run("CREATE MATERIALIZED VIEW mv REFRESH ON READ PARTITION BY DAY AS " + QUERY);
+    }
+
+    // `name` says which test class owns the threads, and what they are for
+    static ExecutorService pool(final String name, final int threads) {
+        return Executors.newFixedThreadPool(threads, Thread.ofPlatform().name(name + '-', 0L).factory());
+    }
+
+    // interrupts what still runs, and fails the test when that does not end
+    static void stop(final ExecutorService pool) throws InterruptedException {
+        pool.shutdownNow();
+        assertThat(pool.awaitTermination(END_SECONDS, TimeUnit.SECONDS))
+                .as("threads ended [waitSeconds=%d]", END_SECONDS).isTrue();
     }
 
     /// The store below the public API, for its hooks.
@@ -266,6 +276,15 @@ class ViewPowerCutTest {
         } catch (final ReflectiveOperationException e) {
             throw new AssertionError("no store [class=" + Cdb.class.getName() + ']', e);
         }
+    }
+
+    // each row's two columns, in the order of the result
+    static String text(final CdbResult result) {
+        final StringBuilder text = new StringBuilder();
+        for (int r = 0; r < result.rowCount(); r++) {
+            text.append(result.getLong(r, 0)).append('=').append(result.getLong(r, 1)).append(' ');
+        }
+        return text.toString();
     }
 
     private static void check(
@@ -334,20 +353,12 @@ class ViewPowerCutTest {
         cdb.run("INSERT INTO b VALUES ('2026-11-01T01:00:00Z', 1), ('2026-11-02T01:00:00Z', 2)");
     }
 
-    private static void createView(final Cdb cdb) {
-        cdb.run("CREATE MATERIALIZED VIEW mv REFRESH ON READ PARTITION BY DAY AS " + QUERY);
-    }
-
     private static Map<Long, Long> days(final CdbResult result) {
         final Map<Long, Long> days = new TreeMap<>();
         for (int r = 0; r < result.rowCount(); r++) {
             assertThat(days.put(result.getLong(r, 0), result.getLong(r, 1))).isNull();
         }
         return days;
-    }
-
-    private static ExecutorService pool(final int threads) {
-        return Executors.newFixedThreadPool(threads, Thread.ofPlatform().name("ViewPowerCutTest-", 0L).factory());
     }
 
     private static void repeat(final Runnable statement) {

@@ -1068,8 +1068,8 @@ ts                    city    high  rain
 **A read of a view answers what its query answers on the tables as they are now.** The stored rows are a cache. When a
 row of `weather` is written, changed or deleted, cdb marks the days it touches. A read takes the unmarked days from the
 store and computes the marked ones from `weather`, so an old answer is never handed out, whatever the refresh clause.
-There is one exception, and it is deliberate: a view that is not `FULL REFRESH` keeps its rows when the partitions
-they came from are dropped ([below](#when-the-tables-under-a-view-change)).
+There is one exception, and it is deliberate: a view keeps its rows when the partitions they came from are dropped,
+unless its mapping is `FULL` ([below](#when-the-tables-under-a-view-change)).
 
 > **Learn: a materialised view.** A plain view is a saved query: every read computes it again. A materialised view
 > also saves the answer. The hard part is to notice when the answer is out of date. Many rows arrive in time order, so
@@ -1083,7 +1083,7 @@ they came from are dropped ([below](#when-the-tables-under-a-view-change)).
 | `CREATE MATERIALIZED VIEW daily_high AS SELECT …` | makes the view; `IF NOT EXISTS` before the name skips a view that exists, not a table |
 | `ALTER MATERIALIZED VIEW daily_high SET REFRESH ON COMMIT` | changes when it is refreshed |
 | `REFRESH MATERIALIZED VIEW daily_high` | computes and stores what is marked, now |
-| `REFRESH MATERIALIZED VIEW daily_high RANGE '2026-06-01' TO '2026-06-02'` | computes and stores the buckets of that range, marked or not; both ends are included and must be constants |
+| `REFRESH MATERIALIZED VIEW daily_high RANGE '2026-06-01' TO '2026-06-02'` | computes and stores the buckets of that range, marked or not; both ends are included; each is a constant or `now()` |
 | `REFRESH MATERIALIZED VIEW daily_high FULL` | computes and stores everything, except what is [kept](#when-the-tables-under-a-view-change); it also repairs a view whose [stored state cannot be read](#see-the-state-of-a-view) |
 | `DROP MATERIALIZED VIEW daily_high` | the view and its rows go, the tables it reads stay; `IF EXISTS` skips one that is absent |
 
@@ -1108,7 +1108,7 @@ SELECT ts, city, avg(temp) AS avg_temp FROM weather SAMPLE BY 1h;
 | Clause | Means | Without it |
 |---|---|---|
 | `REFRESH …` | when the marked buckets are computed and stored | `REFRESH ON READ` |
-| `FULL REFRESH` | any change of a table computes the whole view again; it lets a view hold a query whose changes cannot be mapped | the query must be one that can be mapped |
+| `FULL REFRESH` | lets a view hold a query whose changes cannot be mapped: such a query gets the mapping `FULL`, and any change of a table computes the whole view again. A query that can be mapped keeps its mapping and is refreshed by its ranges, with the clause or without | the query must be one that can be mapped |
 | `PARTITION BY unit` | the [partitions](#112-partitions-and-ttl) of the view's own table | the unit of the first table the query reads |
 
 The columns of the view are those of the query. Its designated timestamp is the time bucket. A view has no TTL until
@@ -1195,7 +1195,7 @@ These are refused with `FULL REFRESH` too:
 
 `SCHEMA` after the name and `AS OF NOW` in the query are refused with `not supported yet`.
 
-A `FULL REFRESH` view is stored as a whole or not at all, and a row without a time cannot be stored. `max(ts)` over an
+A view with the mapping `FULL` is stored as a whole or not at all, and a row without a time cannot be stored. `max(ts)` over an
 empty table is such a row: its time is `NULL`. While the answer holds one, a refresh stores nothing, every read
 computes the view and stays right, and `materialized_views()` gives the reason.
 
@@ -1211,6 +1211,12 @@ computes the view and stays right, and `materialized_views()` gives the reason.
 | a column the query does not read is dropped or renamed, or a `JSON` column's schema changes | is marked whole: it is computed once more, and a `*` inside the query no longer reads a dropped column. Buckets whose rows are gone are kept, except in a `FULL` view |
 | `SET TTL`, compression | nothing |
 | `DROP TABLE` | is refused: `refuse to drop table that materialized views read [table=weather, views=daily_high]`; drop the view first |
+
+After a column change the query is checked again before the view answers: a read, `materialized_views()` and `REFRESH`
+check it at once. The background refresh of an `ON COMMIT` view checks it too; when that check fails for another reason
+than the query itself, it is tried again after 1 s, 2 s and so on up to 60 s, so such a view can be stored up to a
+minute late, while a read of it stays right. A view that is dropped while a statement reads it ends that statement
+with an error; if a view or a table of the same name is made meanwhile, the statement reads the new one.
 
 One transaction marks one time range, from its first row to its last. A batch with one row of last year in it marks
 everything in between.

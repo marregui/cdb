@@ -15,7 +15,7 @@ each holds is in [cdb internals §2](modules/cdb.md#2-what-it-offers), and its r
 |---|---|
 | JDK | 25 (`release = 25`) |
 | Gradle | the wrapper, `./gradlew` |
-| Python | 3.13 or newer, only for the client in `python/` |
+| Python | 3.13 or newer, for the client in `python/` and the tools in `tools/bench` and `tools/mutate` |
 | OS | macOS or Linux (CI runs both) |
 
 ## 2. Gradle tasks
@@ -39,7 +39,7 @@ local build uses `0.0.0-SNAPSHOT` unless you pass `-Pversion=<v>`. See the runna
 
 | Workflow | When | What |
 |---|---|---|
-| `.github/workflows/ci.yml` | a push to `main`, a pull request | `./gradlew build` on Ubuntu and macOS, Temurin 25; on Ubuntu, job `example` runs the [wind farm example](../examples/analytics/README.md) as written (`smoke.sh`, Docker Compose, Node 22, Grafana), whose first step builds the commit's image from the [Dockerfile](../Dockerfile); job `python` runs the tests of the [Python client](python.md) and the statements of the [skill](../skills/cdb/SKILL.md) on Python 3.13 against the commit's jar; job `rehearsal` runs `tools/release/rehearse.sh` on the commit's jar and image |
+| `.github/workflows/ci.yml` | a push to `main`, a pull request | `./gradlew build` on Ubuntu and macOS, Temurin 25; on Ubuntu, job `example` runs the [wind farm example](../examples/analytics/README.md) as written (`smoke.sh`, Docker Compose, Node 22, Grafana), whose first step builds the commit's image from the [Dockerfile](../Dockerfile); job `python` runs the tests of the [Python client](python.md) and the statements of the [skill](../skills/cdb/SKILL.md) on Python 3.13 against the commit's jar, and the tests of `tools/bench` and `tools/mutate`; job `rehearsal` runs `tools/release/rehearse.sh` on the commit's jar and image |
 | `.github/workflows/bench.yml` | by hand | the benchmark, `tools/bench/bench.sh`, on two Ubuntu machines, as GitHub's are not alike; it measures the released cdb, or with `build` the commit's own. The tables go to the run's summary, the raw measurements to its artifact |
 | `.github/workflows/formula.yml` | a change to `Formula/` | on Ubuntu and macOS, installs the [Homebrew formula](../Formula/cdb-server.rb), starts its server, writes a row and reads it back |
 | `.github/workflows/nightly.yml` | every night, or by hand | the full power-cut suite (`CDB_POWERCUT_FULL=true`), and 300 seconds of [the soak](soak.md) on the commit's jar, each on a new seed; the run's summary records the seed and the command that replays it |
@@ -126,6 +126,10 @@ Run [`tools/soak/soak.sh`](../tools/soak/soak.sh) to put a jar under a mixed loa
 backup and a kill on the way. It needs only Java 25. [The soak](soak.md) says what runs and what must hold. Run it for
 30 minutes on a release's jar, and bring the numbers of that page up to date.
 
+Run [`tools/mutate/mutate.py`](../tools/mutate/README.md) to see whether the tests notice when the code is wrong. It
+applies the changes a file lists, one at a time in a copy of the checkout, runs the tests named for each, and reports
+which tests failed. It needs Python 3.13 and what the build needs.
+
 The [Dockerfile](../Dockerfile) builds an image from the checkout: `./gradlew shadowJar` in Temurin 25's JDK image, a
 Java runtime cut by `jlink` to the modules `jdeps` finds in the jar, and Google's distroless `base-debian12` as user
 `nonroot`, with no shell. Both base images are pinned by digest; to move one, replace its digest with the current one
@@ -142,7 +146,7 @@ cdb follows the [Java Coding Standard v3.0.0](https://github.com/marregui/java-s
 | 1. Version | v3.0.0, JDK 25 |
 | 2. Hot paths | Per-row code, hot by its throughput: the store's ingest, apply and replay loops (`internal.store` and its packages), the executor's kernels and cursors (`internal.vector`, `internal.expr`, `internal.agg`, `internal.exec`), the server's row encoders and line-protocol parser (`internal.server`) |
 | 3. Applied | G-10.10 (`-Xlint:all -Werror`, `serial` excluded); G-9.5 (`this-escape`); G-10.2, G-10.8's braces and line limit, G-10.11 and G-16.10's module imports (the standard's Checkstyle configuration in `config/checkstyle/checkstyle.xml` with one module of cdb's own, `final` on try-with-resources variables, main and test code); page borrowing, threads and the order of the packages (`CdbArchitectureTest`, `CdbThreadConfinementTest`, `CdbLayersTest`; records 4, 9, 21); every other rule by review |
-| 4. Departures | The store opens and maps its own column files and copies mappings in bulk; the applier, the checkpointer, the compressor, the timed log force and the query pool run platform threads (records 3, 5, 6, 30); G-11.4: most tests draw from one printed seed; G-15.9: the store format is one-way since the write-ahead log (record 2), and an older engine refuses a newer store; G-5.7: `CdbException` carries no error code, so its message is the user-facing error and the contract the tests assert (a fragment, or the whole text in differential tests); G-10.5: a boolean accessor is named by its state alone (`closed()`, `cancelled()`), as a record's is, a text or byte length is `length()`, `isEmpty()` has no `notEmpty()` where nothing asks it (`RowsPacker`), and a holder of static helpers may be singular (`Arithmetic`); G-7.6: a wait for a table's apply lock, for the table-creation lock, for the storage walk's lock and for a log's monitor has no bound of its own, as their holder waits on the disk alone; past the log write, giving up would also leave the commit in doubt; the store's close gives each of its six stages 10 s instead of one deadline for all, as a later stage can only finish the work with time of its own, and `CdbServe.CLOSE_WAIT_SECONDS` is above their sum |
+| 4. Departures | The store opens and maps its own column files and copies mappings in bulk; the applier, the checkpointer, the compressor, the timed log force and the query pool run platform threads (records 3, 5, 6, 30); G-11.4: most tests draw from one printed seed; G-15.9: the store format is one-way since the write-ahead log (record 2), and an older engine refuses a newer store; G-5.7: `CdbException` carries no error code, so its message is the user-facing error and the contract the tests assert (a fragment, or the whole text in differential tests); G-10.5: a boolean accessor is named by its state alone (`closed()`, `cancelled()`), as a record's is, a text or byte length is `length()`, `isEmpty()` has no `notEmpty()` where nothing asks it (`RowsPacker`), a holder of static helpers may be singular (`Arithmetic`), and a test class that covers a behaviour of several classes is named for it (`ViewPowerCutTest`); G-7.6: a wait for a table's apply lock, for the table-creation lock, for the storage walk's lock and for a log's monitor has no bound of its own, as their holder waits on the disk alone; past the log write, giving up would also leave the commit in doubt; the store's close gives each of its six stages 10 s instead of one deadline for all, as a later stage can only finish the work with time of its own, and `CdbServe.CLOSE_WAIT_SECONDS` is above their sum |
 | 5. Not applied | None |
 | 6. Project packages | `^dev\.marregui\.cdb\.` |
 | 7. Member order | Alphabetical inside a band; related constants keep their declaration order, and fields are grouped by the lock or thread that owns them |

@@ -6,10 +6,17 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
+import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.store.files.ViewFiles;
+import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.TimeSpans;
+import dev.marregui.cdb.internal.store.schema.ViewDef;
+import dev.marregui.cdb.internal.store.schema.ViewInput;
+import dev.marregui.cdb.internal.store.schema.ViewMapping;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /// What a view has yet to store, mark by mark: which marks a refresh takes away, what a failed or lost transaction
 /// leaves, and the bounds on spans and samples.
@@ -123,6 +130,39 @@ class ViewStateTest {
         assertThat(state.own()).isEqualTo(TimeSpans.NONE);
     }
 
+    /// A repaired view can be refreshed, and has all of its output to store but what no source is left for.
+    @Test
+    void aRepairKeepsWhatHasNoSource() {
+        final ViewState state = state();
+        state.markOwn(TimeSpans.ALL, 100L);
+        state.begin(Map.of(B, 0L));
+        state.invalid(Views.Invalidity.STATE_UNREADABLE, "cut short");
+        state.change(B, TimeSpans.of(50L, 60L), false, 1L);
+        final TimeSpans kept = TimeSpans.of(0L, 9L);
+        state.repaired(kept, Map.of(B, TimeSpans.of(3L, 4L)), 200L);
+
+        assertThat(state.invalidityOrNull()).isNull();
+        assertThat(state.reasonOrNull()).isNull();
+        assertThat(state.own()).isEqualTo(TimeSpans.ALL.minus(kept));
+        assertThat(removed(state, 1L)).isEqualTo(TimeSpans.of(3L, 4L).union(TimeSpans.of(50L, 60L)));
+    }
+
+    /// A refresh that began before a repair does not take away what the repair marked, even when another began since.
+    @Test
+    void aRepairOutlastsARefreshUnderWay() {
+        final ViewState state = state();
+        final long before = state.begin(Map.of(B, 0L));
+        state.repaired(TimeSpans.NONE, Map.of(), 100L);
+        final long after = state.begin(Map.of(B, 0L));
+        state.cleared(TimeSpans.ALL, Map.of(), Map.of(ViewDirtyPowerCutTest.MV.name(), before), 200L);
+
+        assertThat(state.own()).isEqualTo(TimeSpans.ALL);
+
+        state.cleared(TimeSpans.ALL, Map.of(), Map.of(ViewDirtyPowerCutTest.MV.name(), after), 300L);
+
+        assertThat(state.own()).isEqualTo(TimeSpans.NONE);
+    }
+
     /// A restore replaces every mark there was.
     @Test
     void aRestoreReplacesTheMarks() {
@@ -139,6 +179,36 @@ class ViewStateTest {
         assertThat(state.dirtySinceMicros()).isEqualTo(200L);
     }
 
+    /// A table lost and made again is to be read whole, its transactions counted from the start, and what was gone of
+    /// it stays gone.
+    @Test
+    void aTableMadeAgainIsReadWhole() {
+        final ViewState state = state();
+        state.begin(Map.of(B, 7L));
+        state.cleared(TimeSpans.ALL, Map.of(B, TimeSpans.ALL), Map.of(B, 7L), 100L);
+        state.change(B, TimeSpans.of(1L, 2L), false, 8L);
+        state.madeAgain(B, 200L);
+
+        assertThat(written(state, 0L)).isEqualTo(TimeSpans.ALL);
+        assertThat(removed(state, 0L)).isEqualTo(TimeSpans.of(1L, 2L));
+        assertThat(state.reflectedTxns()).containsEntry(B, 0L);
+        assertThat(state.stored().inputs().get(B).readTxn()).isZero();
+        assertThat(state.dirtySinceMicros()).isEqualTo(200L);
+    }
+
+    /// A table read in two ways is one input, and is read whole when one of them has no bounded reach.
+    @Test
+    void aTableReadTwiceIsOneInput() {
+        final ViewInput hours = new ViewInput(B, ViewMapping.EXACT, 1L, "h", 0L, 0L);
+        final ViewInput whole = new ViewInput(B, ViewMapping.FULL, 0L, "", 0L, 0L);
+
+        assertThat(state(hours, hours).inputKeys()).containsExactly(B);
+        assertThat(state(hours, hours).readsWhole(B)).isFalse();
+        assertThat(state(hours, whole).inputKeys()).containsExactly(B);
+        assertThat(state(hours, whole).readsWhole(B)).isTrue();
+        assertThat(state(hours, whole).readsWhole("other")).isFalse();
+    }
+
     /// A table recovered as of an earlier transaction than the stored rows reflect leaves all of it to compute: which
     /// rows the lost commits had is not known. The changes past it are undone.
     @Test
@@ -152,6 +222,60 @@ class ViewStateTest {
         assertThat(removed(state, 7L)).isEqualTo(TimeSpans.NONE);
         assertThat(written(state, 6L)).isEqualTo(TimeSpans.ALL);
         assertThat(state.reflectedTxns()).containsEntry(B, 6L);
+    }
+
+    /// A view made valid has no reason left, and what it had to store it still has. A reader sees by the number of the
+    /// state that it changed.
+    @Test
+    void aValidViewKeepsItsMarks() {
+        final ViewState state = state();
+        state.markOwn(TimeSpans.of(1L, 2L), 100L);
+        state.invalid(Views.Invalidity.NOT_PLANNED, "no column v");
+        final long version = state.version();
+        state.valid();
+
+        assertThat(state.version()).isGreaterThan(version);
+        assertThat(state.invalidityOrNull()).isNull();
+        assertThat(state.reasonOrNull()).isNull();
+        assertThat(state.own()).isEqualTo(TimeSpans.of(1L, 2L));
+    }
+
+    /// Columns equal to those the query was planned under but in another list are a change of columns: one that brought
+    /// back earlier columns. The very list it was planned under is none.
+    @Test
+    void equalColumnsInAnotherListAreUnplanned() {
+        final ViewState state = state();
+        final List<ColumnDef> columns = List.of(new ColumnDef("v", CdbType.LONG));
+        state.planStarted(Map.of(B, columns));
+        state.planEnded(true);
+
+        assertThat(state.isUnplanned(Map.of(B, columns))).isFalse();
+
+        final List<ColumnDef> broughtBack = List.of(new ColumnDef("v", CdbType.LONG));
+
+        assertThat(broughtBack).isEqualTo(columns);
+        assertThat(state.isUnplanned(Map.of(B, broughtBack))).isTrue();
+    }
+
+    /// A view with rows gone and no time to compute is clean; a mark on either side is not.
+    @Test
+    void isCleanWithoutTimeToCompute() {
+        final ViewState state = state();
+
+        assertThat(state.isClean()).isTrue();
+
+        state.change(B, TimeSpans.of(1L, 2L), false, 1L);
+
+        assertThat(state.isClean()).isTrue();
+
+        state.markInput(B, TimeSpans.of(1L, 2L), 1L, 100L);
+
+        assertThat(state.isClean()).isFalse();
+
+        final ViewState own = state();
+        own.markOwn(TimeSpans.of(1L, 2L), 100L);
+
+        assertThat(own.isClean()).isFalse();
     }
 
     /// A set to compute at its bound keeps every span apart; one past it joins the two nearest, and no time is lost.
@@ -244,12 +368,69 @@ class ViewStateTest {
         assertThat(state.stored().inputs().get(B).changes()).isEmpty();
     }
 
+    /// Rows a transaction brought back and a later one takes again are gone as before, as of the later one; those it
+    /// did not bring back leave no mark. A partition comes back whole: what of it was not gone is not gone now either,
+    /// and what was taken again in between is not taken twice.
+    @Test
+    void rowsBroughtBackAreGoneAgain() {
+        final ViewState state = state();
+        state.change(B, TimeSpans.of(10L, 20L), false, 1L);
+        state.change(B, TimeSpans.of(0L, 24L), true, 2L);
+        state.change(B, TimeSpans.of(12L, 13L), false, 3L);
+        final long version = state.version();
+        state.removeAgain(B, TimeSpans.of(30L, 40L), 4L);
+
+        assertThat(state.version()).isEqualTo(version);
+
+        state.removeAgain(B, TimeSpans.of(0L, 16L), 4L);
+
+        assertThat(state.removedAsOf(B, 3L)).isEqualTo(TimeSpans.of(12L, 13L));
+        assertThat(state.removedAsOf(B, 4L)).isEqualTo(TimeSpans.of(10L, 16L));
+
+        state.retract(B, 4L, 100L);
+
+        assertThat(removed(state, 4L)).isEqualTo(TimeSpans.of(12L, 13L));
+        assertThat(written(state, 4L)).isEqualTo(TimeSpans.of(10L, 11L).union(TimeSpans.of(14L, 16L)));
+    }
+
+    /// A stored state that is invalid for a cause of a later release is refused, and nothing of it is taken.
+    @Test
+    void takesNothingOfAStateItDoesNotKnow() {
+        final ViewState state = state();
+        final ViewFiles.Stored later = new ViewFiles.Stored(TimeSpans.ALL,
+                Map.of(B, new ViewFiles.Input(1L, 1L, TimeSpans.ALL, TimeSpans.ALL, List.of())), 5L, 6L, "later", "r");
+        final ViewFiles.Stored before = state.stored();
+
+        assertThatThrownBy(() -> state.load(later, 100L)).isInstanceOf(CdbException.class);
+        assertThat(state.stored()).isEqualTo(before);
+    }
+
+    /// Rows that came back after a transaction are still gone as of it, and a return not known to hold counts for the
+    /// view as made.
+    @Test
+    void whatIsGoneIsAsOfATransaction() {
+        final ViewState state = state();
+        state.change(B, TimeSpans.of(10L, 20L), false, 5L);
+        state.change(B, TimeSpans.of(10L, 14L), true, 6L);
+
+        assertThat(state.removedAsOf(B, 4L)).isEqualTo(TimeSpans.NONE);
+        assertThat(state.removedAsOf(B, 5L)).isEqualTo(TimeSpans.of(10L, 20L));
+        assertThat(state.removedAsOf(B, 6L)).isEqualTo(TimeSpans.of(15L, 20L));
+        assertThat(state.removed(B)).isEqualTo(TimeSpans.of(15L, 20L));
+    }
+
     private static TimeSpans removed(final ViewState state, final long loggedTxn) {
         return state.dirty(Map.of(B, loggedTxn)).removed().getOrDefault(B, TimeSpans.NONE);
     }
 
     private static ViewState state() {
         return new ViewState(ViewDirtyPowerCutTest.MV, Path.of("unused"));
+    }
+
+    private static ViewState state(final ViewInput... inputs) {
+        final ViewDef view = ViewDirtyPowerCutTest.MV.view();
+        return new ViewState(ViewDirtyPowerCutTest.MV.withView(new ViewDef(view.query(), view.refresh(),
+                List.of(inputs))), Path.of("unused"));
     }
 
     private static TimeSpans written(final ViewState state, final long loggedTxn) {

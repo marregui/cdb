@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 
 import dev.marregui.cdb.internal.store.files.ViewFiles;
+import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 import dev.marregui.cdb.internal.store.schema.TimeSpans;
 import dev.marregui.cdb.internal.store.schema.ViewInput;
@@ -56,6 +57,11 @@ final class ViewState {
      */
     volatile boolean holdsUndone;
 
+    // the changes of its inputs' columns it was told of so far, those its query was last planned after, and those the
+    // plan under way began after
+    private long columnChanges;
+    private long columnChangesPlanned;
+    private long columnChangesPlanning;
     // set once, as the view is added
     private long created;
     // never without a reason, which can stand alone
@@ -70,6 +76,10 @@ final class ViewState {
     // the number of the last mark in ownOld, of those ownSeq counts
     private long ownOldSeq;
     private long ownSeq;
+    // the columns of each input as the query was last planned under them, and as the plan under way is, null when none
+    // is: every view is planned once after it is added, as nothing tells it of a change made while it was
+    private Map<String, List<ColumnDef>> plannedUnder = Map.of();
+    private Map<String, List<ColumnDef>> planningUnderOrNull;
     private String reasonOrNull;
     private long version;
 
@@ -152,6 +162,10 @@ final class ViewState {
         version++;
     }
 
+    void columnsChanged() {
+        columnChanges++;
+    }
+
     /** The number the view got when it was added, which no other view of the open store has or had. */
     long created() {
         return created;
@@ -200,6 +214,11 @@ final class ViewState {
         return invalidityOrNull;
     }
 
+    /** Whether a thread plans the query again now. */
+    boolean isBeingPlanned() {
+        return planningUnderOrNull != null;
+    }
+
     /** Whether there is no time to compute; rows may still be gone. */
     boolean isClean() {
         boolean clean = own().isEmpty();
@@ -207,6 +226,26 @@ final class ViewState {
             clean &= input.written().isEmpty();
         }
         return clean;
+    }
+
+    /**
+     * Whether columns of an input changed since the query was planned, so that the state may no longer hold: it was
+     * told so, or {@code columns}, those of each input now, are not the same lists. Told alone, it lacks a change that
+     * can be read already, one before it was added, and the second of two told of before either could be read; the
+     * lists alone, a change that cannot be read yet.
+     */
+    boolean isUnplanned(final Map<String, List<ColumnDef>> columns) {
+        if (columnChanges != columnChangesPlanned) {
+            return true;
+        }
+        for (final Map.Entry<String, List<ColumnDef>> input : columns.entrySet()) {
+            // the same list, not an equal one: a list is immutable and a change of columns replaces it whole, so one
+            // that brings back earlier columns shows too. A list copied without a change costs one plan more
+            if (input.getValue() != plannedUnder.get(input.getKey())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     long lastRefreshMicros() {
@@ -268,6 +307,21 @@ final class ViewState {
 
     TimeSpans own() {
         return join(ownOld, ownNew);
+    }
+
+    /** Ends the plan under way, {@code done} when the state says what it found; a later change is still to plan. */
+    void planEnded(final boolean done) {
+        if (done) {
+            columnChangesPlanned = columnChangesPlanning;
+            plannedUnder = planningUnderOrNull;
+        }
+        planningUnderOrNull = null;
+    }
+
+    /** Begins a plan of the query; {@code columns} are those of each input, read before it. */
+    void planStarted(final Map<String, List<ColumnDef>> columns) {
+        columnChangesPlanning = columnChanges;
+        planningUnderOrNull = columns;
     }
 
     /** Whether any row of {@code table} can change all of the view's output, so that a row taken away does too. */

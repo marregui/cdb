@@ -6,10 +6,12 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.ToLongFunction;
 
@@ -57,6 +59,8 @@ final class IlpAppender implements CdbAppender {
     // a table's writer the store refused, by table key: a group commit's later rows of it would each wait as long
     private final Map<String, CdbException> unavailable = new HashMap<>();
     private final List<TableWriter> touched = new ArrayList<>();
+    // the tables given a column since the last flush, one only a refused row had included
+    private final Set<String> extended = new HashSet<>();
     // by table key, the durability of the last commit not done at its answer of each table flushed since the last wait
     // that held: a later commit's force covers the earlier ones of its log
     private final Map<String, ForceTicket> unforced = new LinkedHashMap<>();
@@ -389,16 +393,43 @@ final class IlpAppender implements CdbAppender {
     @Override
     public void flush() {
         checkOpen();
+        Throwable failure = null;
+        try {
+            commitTouched();
+        } catch (final RuntimeException | Error e) {
+            failure = e;
+        }
+        touched.clear();
+        failure = tellExtended(failure);
+        if (failure instanceof final Error e) {
+            throw e;
+        }
+        if (failure != null) {
+            throw (RuntimeException) failure;
+        }
+    }
+
+    private void commitTouched() {
         int committed = 0;
         try {
             for (final TableWriter writer : touched) {
+                final String name = writer.def().name();
+                if (extended.contains(name)) {
+                    // before reads see the column, so that nothing then goes by a view's state from before it
+                    store.views().columnsChanging(name);
+                }
                 writer.commit();
                 committed++;
+                // kept before the views are told, as telling can fail: the commit holds, and a wait must cover it
                 final ForceTicket ticket = writer.ticket();
                 // a done ticket says nothing of the table's earlier commits: their ticket stays until a wait sees a
                 // force or a cut of the log cover it; a later ticket replaces it, its record after theirs in one log
                 if (ticket != ForceTicket.DONE) {
-                    unforced.put(TableState.key(writer.def().name()), ticket);
+                    unforced.put(TableState.key(name), ticket);
+                }
+                if (extended.remove(name)) {
+                    // before the next table's commit, as reads see the column from here on
+                    store.views().columnsChanged(name);
                 }
             }
         } catch (final RuntimeException e) {
@@ -408,9 +439,26 @@ final class IlpAppender implements CdbAppender {
         } catch (final Error e) {
             release(e);
             throw e;
-        } finally {
-            touched.clear();
         }
+    }
+
+    // tells of the columns a commit that failed left, as they can be the table's all the same; returns primary, or the
+    // first failure of its own when null, with each later one added
+    private Throwable tellExtended(final Throwable primary) {
+        Throwable failure = primary;
+        for (final String name : extended) {
+            try {
+                store.views().columnsChanged(name);
+            } catch (final RuntimeException | Error e) {
+                if (failure == null) {
+                    failure = e;
+                } else if (failure != e) {
+                    failure.addSuppressed(e);
+                }
+            }
+        }
+        extended.clear();
+        return failure;
     }
 
     /** A ticket that held is dropped; on a timeout or a failure the rest are kept for the next wait. */
@@ -436,6 +484,7 @@ final class IlpAppender implements CdbAppender {
         table = null;
         fields = 0;
         touched.clear();
+        extended.clear();
         final RuntimeException failure = rollBack(writers.values(), null);
         if (failure != null) {
             throw failure;
@@ -654,7 +703,9 @@ final class IlpAppender implements CdbAppender {
         final int c = next < known.size() && known.get(next).name().equalsIgnoreCase(names[f])
                 ? next : writer.def().columnIndex(names[f]);
         if (c < 0) {
-            return writer.addColumn(new ColumnDef(names[f], types[f]));
+            final int added = writer.addColumn(new ColumnDef(names[f], types[f]));
+            extended.add(writer.def().name());
+            return added;
         }
         if (writer.def().columns().get(c).generated() != null) {
             throw new CdbException("refuse field of a generated column [table=" + writer.def().name() + ", column="

@@ -20,6 +20,18 @@ class TimeSpansTest {
     private static final int TIMES = 64;
     private static final int ROUNDS = 5_000;
 
+    /// Spans are a value: those of the same times are equal and hash alike, however they were made; one microsecond
+    /// more at either end makes others.
+    @Test
+    void equalsOneOfTheSameTimes() {
+        final TimeSpans spans = new TimeSpans(new long[] {1L, 5L}, new long[] {2L, 9L});
+        final TimeSpans first = TimeSpans.of(1L, 2L);
+
+        assertThat(first.union(TimeSpans.of(5L, 9L))).isEqualTo(spans).hasSameHashCodeAs(spans);
+        assertThat(first.union(TimeSpans.of(4L, 9L))).isNotEqualTo(spans);
+        assertThat(first.union(TimeSpans.of(5L, 10L))).isNotEqualTo(spans);
+    }
+
     /// The first and the last time there is are neither lost nor wrapped around.
     @Test
     void holdsTheEndsOfTime() {
@@ -53,6 +65,13 @@ class TimeSpansTest {
         assertThat(spans.coalesced(3)).isEqualTo(new TimeSpans(new long[] {0L, 10L, 30L}, new long[] {1L, 14L, 34L}));
         assertThat(spans.coalesced(1)).isEqualTo(TimeSpans.of(0L, 34L));
         assertThatThrownBy(() -> spans.coalesced(0)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /// Only spans that hold no time are empty: one instant, both ends the same, is time.
+    @Test
+    void oneInstantIsNotEmpty() {
+        assertThat(TimeSpans.NONE.isEmpty()).isTrue();
+        assertThat(TimeSpans.of(0L, 0L).isEmpty()).isFalse();
     }
 
     /// Every operation answers what the same operation on a set of single times does.

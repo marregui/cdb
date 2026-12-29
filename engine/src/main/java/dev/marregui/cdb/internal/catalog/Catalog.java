@@ -35,6 +35,8 @@ public final class Catalog {
      * table function's name is one word.
      */
     public static final String INFORMATION_SCHEMA_COLUMNS = "information_schema.columns";
+    /** The function that lists the views, whose states the executor brings up to date before it opens it. */
+    public static final String MATERIALIZED_VIEWS = "materialized_views";
 
     private Catalog() {
     }
@@ -63,7 +65,7 @@ public final class Catalog {
                 requireArgs(function, args, 0);
                 yield Listings.WAL_APPLY_STATS;
             }
-            case "materialized_views" -> {
+            case MATERIALIZED_VIEWS -> {
                 requireArgs(function, args, 0);
                 yield Listings.MATERIALIZED_VIEWS;
             }
@@ -142,7 +144,7 @@ public final class Catalog {
             case "tables" -> Listings.tables(store);
             case "wal_tables" -> Listings.walTables(store);
             case "wal_apply_stats" -> Listings.walApplyStats(store);
-            case "materialized_views" -> Listings.materializedViews(store, viewState);
+            case MATERIALIZED_VIEWS -> Listings.materializedViews(store, viewState);
             case "materialized_view_inputs" -> Listings.materializedViewInputs(store);
             case "materialized_view_stats" -> Listings.materializedViewStats(store);
             case "table_columns", "show_columns" -> Listings.columns(store, args.get(0));

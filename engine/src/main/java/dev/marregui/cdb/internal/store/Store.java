@@ -712,7 +712,8 @@ public final class Store implements AutoCloseable {
     public Views.Dirty viewState(final String view) {
         final long lagMillis = readLagMillis();
         final TableDef def = def(view);
-        if (lagMillis == 0L || def == null) {
+        // a view dropped since the read was planned, and a table made under its name, are refused there
+        if (lagMillis == 0L || def == null || def.view() == null) {
             return views.dirty(view);
         }
         // what the lag does not allow is applied first, as the readers opened next wait for it
