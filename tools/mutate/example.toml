@@ -20,6 +20,6 @@ tests = ["*.ViewStateTest"]
 [[mutant]]
 id = "last-span-only"
 file = "engine/src/main/java/dev/marregui/cdb/internal/exec/ViewReads.java"
-find = "buckets += (to - from)"
-replace = "buckets = (to - from)"
+find = "buckets += width > 0L"
+replace = "buckets = width > 0L"
 tests = ["*.ViewReadsTest"]

@@ -3,13 +3,13 @@ package dev.marregui.cdb.internal.exec;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.locks.LockSupport;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -22,7 +22,6 @@ import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbOptions;
 import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.internal.exec.ViewRefreshTest.Db;
-import dev.marregui.cdb.internal.store.TableWriter;
 import dev.marregui.cdb.internal.store.Views;
 import dev.marregui.cdb.internal.store.schema.TimeSpans;
 import dev.marregui.cdb.internal.vector.QueryMemory;
@@ -93,45 +92,47 @@ class ViewStatementTest {
         }
     }
 
-    /// A column of the base renamed between a refresh's plan and its read has it planned again. The refresh holds the
-    /// view's writer once before its first plan, so the first rename overtakes none: after eight in a row it still
-    /// stores the view; one that finds a rename under each of eight plans gives up and says so.
+    /// A column of the base renamed between a refresh's plan and its read has it planned again: after seven in a row it
+    /// still stores the view; one that finds a rename under each of eight plans gives up and says so.
     @ParameterizedTest
-    @CsvSource({"2, true", "8, true", "9, false"})
-    void aColumnThatChangesIsPlannedAgain(final int changes, final boolean stores) throws Exception {
+    @CsvSource({"1, true", "7, true", "8, false"})
+    void aColumnThatChangesIsPlannedAgain(final int changes, final boolean stores) {
         final String hourly = "SELECT ts, sum(v) AS total FROM t SAMPLE BY 1h";
         try (final Db db = new Db(root)) {
             db.run("CREATE TABLE t (ts TIMESTAMP, v LONG, c0 LONG) TIMESTAMP(ts) PARTITION BY DAY");
             db.run("INSERT INTO t SELECT timestamp_sequence('2026-11-10', " + MINUTE_MICROS + "), x, x"
                     + " FROM long_sequence(300)");
             db.run("CREATE MATERIALIZED VIEW w PARTITION BY DAY AS " + hourly);
-            // a refresh plans and then waits for the writer: each rename comes while another holds it, the next
-            // holder in line before the refresh can plan again
-            TableWriter held = db.store.writer("w", UpdateRunner.WAIT_MILLIS);
-            final FutureTask<Long> refresh = new FutureTask<>(() -> db.refresh("w", TimeSpans.ALL, false));
-            final Thread refresher = Thread.ofPlatform().name("view-statement-refresh").daemon().start(refresh);
-            for (int i = 1; i <= changes; i++) {
-                awaitInLine(refresher, refresh);
-                final FutureTask<TableWriter> next = new FutureTask<>(
-                        () -> db.store.writer("w", UpdateRunner.WAIT_MILLIS));
-                if (i < changes) {
-                    awaitInLine(Thread.ofPlatform().name("view-statement-writer").daemon().start(next), next);
+            final AtomicInteger plans = new AtomicInteger();
+            // on a thread of its own, as another client's: the refresh has its plan and not yet the view's writer
+            final Runnable rename = () -> {
+                final int plan = plans.getAndIncrement();
+                if (plan < changes) {
+                    final FutureTask<Void> renamed = new FutureTask<>(
+                            () -> db.run("ALTER TABLE t RENAME COLUMN c" + plan + " TO c" + (plan + 1)), null);
+                    Thread.ofPlatform().name("view-statement-rename").daemon().start(renamed);
+                    try {
+                        renamed.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                    } catch (final InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException("interrupted in a rename [plan=" + plan + ']', e);
+                    } catch (final ExecutionException | TimeoutException e) {
+                        throw new IllegalStateException("cannot rename the column [plan=" + plan + ']', e);
+                    }
                 }
-                db.run("ALTER TABLE t RENAME COLUMN c" + (i - 1) + " TO c" + i);
-                held.close();
-                if (i < changes) {
-                    held = next.get(WAIT_SECONDS, TimeUnit.SECONDS);
-                }
-            }
+            };
             if (stores) {
-                assertThat(refresh.get(WAIT_SECONDS, TimeUnit.SECONDS)).isEqualTo(5L);
+                assertThat(ScopedValue.where(ViewRunner.AFTER_PLAN, rename)
+                        .call(() -> db.refresh("w", TimeSpans.ALL, false))).isEqualTo(5L);
                 assertThat(db.stored("w")).isEqualTo(db.query(hourly));
             } else {
-                assertThatThrownBy(() -> refresh.get(WAIT_SECONDS, TimeUnit.SECONDS)).cause()
+                assertThatThrownBy(() -> ScopedValue.where(ViewRunner.AFTER_PLAN, rename)
+                        .call(() -> db.refresh("w", TimeSpans.ALL, false)))
                         .hasMessage("cannot refresh a materialized view while table definitions keep changing [view=w,"
                                 + " attempts=8]");
                 assertThat(db.stored("w")).isEmpty();
             }
+            assertThat(plans).hasValue(stores ? changes + 1 : changes);
         }
     }
 
@@ -267,18 +268,6 @@ class ViewStatementTest {
                                 + " function read_csv: it does not tell when its rows change [view=w]");
             }
             assertThat(cdb.run("SELECT * FROM materialized_views()").rowCount()).isZero();
-        }
-    }
-
-    // until thread, which runs task, waits for the writer of a table
-    private static void awaitInLine(final Thread thread, final FutureTask<?> task) {
-        final long startNanos = System.nanoTime();
-        while (Arrays.stream(thread.getStackTrace()).noneMatch(f -> "leaseUnlessClosed".equals(f.getMethodName()))
-                || thread.getState() != Thread.State.TIMED_WAITING) {
-            assertThat(task.isDone()).as("ended before it waited").isFalse();
-            assertThat(System.nanoTime() - startNanos).as("nanoseconds until it waits")
-                    .isLessThan(TimeUnit.SECONDS.toNanos(WAIT_SECONDS));
-            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1L));
         }
     }
 
