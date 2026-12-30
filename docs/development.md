@@ -214,6 +214,7 @@ every overlap and every clipped text.
 | `cdb-` | [cdb](cdb.md) |
 | `upgrading-` | [Upgrading cdb](upgrading.md) |
 | `sql-` | [cdb SQL](cdb-sql.md) |
+| `types-` | [cdb's column types](types.md) |
 | `json-` | [JSON in cdb](json.md) |
 | `python-` | [cdb from Python](python.md) |
 | `mod-cdb-` | [cdb internals](modules/cdb.md) |
@@ -233,7 +234,8 @@ becomes a link.
 | the map of the pages and the reading paths | [docs/README.md](README.md) |
 | cdb for its user: running it, the three doors, access, storage, durability, retention, backup, limits and embedding | [cdb](cdb.md) |
 | moving to another release and back, what a start checks and logs, table formats and the releases that open them | [Upgrading cdb](upgrading.md) |
-| cdb's SQL: statements, grammar, types and functions | [cdb SQL](cdb-sql.md) |
+| cdb's SQL: statements, grammar, casts, operators and functions | [cdb SQL](cdb-sql.md) |
+| the column types: what each holds, sizes, ranges, `NULL`, the largest value, other names | [cdb's column types](types.md) |
 | JSON examples, schema validation and changes, JSON path and array predicate behaviour | [JSON in cdb](json.md) |
 | the Python client: installing it, reading results, DataFrame tools, Arrow types, errors | [cdb from Python](python.md) |
 | the load one server is measured under, how to run it, its numbers, sizing a node | [the soak](soak.md) |

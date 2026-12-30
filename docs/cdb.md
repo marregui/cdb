@@ -16,7 +16,7 @@ its edges are. The SQL language has its own page, [cdb SQL](cdb-sql.md). The eng
 ## 1. When to use it
 
 Whether cdb fits your data, and when to pick another database: [When it fits](../README.md#when-it-fits). The
-types a column can hold: [§5.2](#52-column-types).
+types a column can have: [cdb's column types](types.md).
 
 Why cdb exists: [the record of its start](adr/0001-cdb-comandos-own-database.md).
 
@@ -727,19 +727,8 @@ resolution. Rows within a nanosecond table keep their full precision for sorting
 
 ### 5.2 Column types
 
-| Type | Holds | On disk, per row |
-|---|---|---|
-| `BOOLEAN` | true or false | 1 byte |
-| `LONG` | a whole number | 8 bytes |
-| `DOUBLE` | a number with a fraction | 8 bytes |
-| `TIMESTAMP` | an instant, in microseconds, UTC | 8 bytes |
-| `TIMESTAMP_NS` | an instant, in nanoseconds, UTC | 8 bytes |
-| `SYMBOL` | a text that repeats: a room, a device, a status | a 4-byte key into the column's dictionary |
-| `VARCHAR` | any text | its UTF-8 bytes, plus an 8-byte offset |
-| `JSON` | one JSON text, optionally checked against a column schema | as `VARCHAR` |
-| `UUID` | a 128-bit identifier ([in SQL](cdb-sql.md#uuid-columns)) | 16 bytes |
-| `DOUBLE[]`, `LONG[]` | an array of numbers ([in SQL](cdb-sql.md#array-columns)) | 8 bytes per element, plus an 8-byte offset |
-| `BINARY` | any bytes ([in SQL](cdb-sql.md#binary-columns)) | its bytes, plus an 8-byte offset |
+The types a column can have, with their sizes, ranges and limits: [cdb's column types](types.md). One of them keeps
+more than its rows:
 
 A `SYMBOL` column stores each distinct text once, in `<column>.sym`, and a small number per row. Ten million rows
 that say `kitchen` or `attic` cost four bytes each, and comparing them is comparing numbers.
@@ -1397,6 +1386,7 @@ silence.
 | Memory the Parquet row groups a query reads at once need: the pages of the columns the query reads | half the heap, and what is left of the query memory ([§9.1](#91-query-memory)) | the statement ends, naming the file; when the query memory is short, it is refused as any query is |
 | A table or column name | 127 characters | the statement is refused |
 | `TIMESTAMP_NS` instant (UTC) | `1677-09-21T00:12:43.145224193Z` through `2262-04-11T23:47:16.854775807Z` | timestamp literals and exact conversions from `TIMESTAMP` refuse values outside the range |
+| Rows of one partition, values of one column in one partition, and rows of one commit | about 2 billion rows; about 2 GB; about 2 GB | the commit is refused ([how large a value can be](types.md#4-how-large-a-value-can-be)) |
 | Distinct texts of all `SYMBOL` columns | a quarter of the maximum heap, estimated | a row with a new text is refused ([§5.2](#52-column-types)) |
 | Processes on one data root | 1 | `refuse to open store another store holds [root=…]` |
 | Disk the data root takes | `--storage-limit`, none by default | `refuse write, the storage limit is reached [...]` ([§7.6](#76-disk-space)) |

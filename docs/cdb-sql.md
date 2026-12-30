@@ -697,27 +697,8 @@ CREATE TABLE weather (
 ) TIMESTAMP(ts) PARTITION BY DAY;
 ```
 
-A column is a name and a type. cdb has twelve types:
-
-| Type | Holds | Write a value as |
-|---|---|---|
-| `BOOLEAN` | true or false | `true`, `false` |
-| `LONG` | a whole number, 64 bits | `42`, `-7` |
-| `DOUBLE` | a number with a fraction | `3.5`, `1e3`, `.5` |
-| `TIMESTAMP` | an instant, to the microsecond, in UTC | `'2026-06-01T06:00:00Z'`, or a `LONG` of microseconds |
-| `TIMESTAMP_NS` | an instant, to the nanosecond, in UTC | `'2026-06-01T06:00:00.123456789Z'`, or a `LONG` of nanoseconds |
-| `SYMBOL` | a text that repeats: a city, a status | `'Oslo'` |
-| `VARCHAR` | any text | `'It''s fine'` |
-| `JSON` | one JSON text: an object, an array, a string, a number, `true`, `false` or `null` | `'{"status":"ok","busy":true}'` |
-| `UUID` | a 128-bit identifier | `'0193a1c2-7b1e-7c44-9f10-3d5e8a6b2c01'` |
-| `DOUBLE[]` | many numbers with a fraction in one value: a waveform, a spectrum | `ARRAY[1.5, 2.5]` |
-| `LONG[]` | many whole numbers in one value | `ARRAY[1, 2]` |
-| `BINARY` | any bytes: a payload, an image | `'\x01ff'::BINARY` |
-
-Choose `SYMBOL` for a column with few different values and `VARCHAR` for free text and ids: once the symbols of all
-tables take a quarter of the heap, a row with a new one is refused. cdb stores each symbol's text once;
-[cdb §5.2](cdb.md#52-column-types) shows how each type is stored. Other type names map onto these twelve
-([section 14.4](#144-types-and-casts)).
+A column is a name and a type. [cdb's column types](types.md) lists the twelve types, how to write a value of each, and
+which one to choose.
 
 #### JSON columns with a schema
 
@@ -1839,19 +1820,8 @@ A statement that parses can still be refused later: for an unknown table, column
 
 ### 14.4 Types and casts
 
-| You write | cdb stores |
-|---|---|
-| `BOOLEAN`, `LONG`, `DOUBLE`, `TIMESTAMP`, `TIMESTAMP_NS`, `SYMBOL`, `VARCHAR`, `JSON`, `UUID`, `DOUBLE[]`, `LONG[]`, `BINARY` | the type itself |
-| `INT`, `INTEGER`, `SHORT`, `BYTE`, `INT8`, `INT4`, `INT2` | `LONG` |
-| `FLOAT`, `FLOAT8`, `FLOAT4`, `REAL`, `DOUBLE PRECISION` | `DOUBLE` |
-| `BOOL` | `BOOLEAN` |
-| `DATE`, `TIMESTAMPTZ` | `TIMESTAMP` |
-| `STRING`, `CHAR` | `VARCHAR` |
-| `BYTEA`, `BLOB`, `VARBINARY` | `BINARY` |
-| any other type, such as `IPV4` | refused: `cannot map unsupported type [type=IPV4]` |
-
-A cast changes a value's type. Write `x::TYPE` or `CAST(x AS TYPE)`. The aliases above work in column declarations
-and casts.
+A cast changes a value's type. Write `x::TYPE` or `CAST(x AS TYPE)`, with one of [cdb's types](types.md) or
+[another name for it](types.md#5-other-names-for-the-types).
 
 | Cast | Answers |
 |---|---|

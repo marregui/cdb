@@ -217,7 +217,7 @@ Any other assistant can read the same file. CI runs its examples on every change
 | your questions are about time | you need a transaction that spans statements or tables |
 | one machine is enough | you need replication or a cluster |
 | an owner and a reader are all the roles you need | you need users and grants |
-| your clients use HTTP or the PostgreSQL wire, or your program runs on the JVM | you need data types outside [cdb's types](docs/cdb-sql.md#144-types-and-casts) |
+| your clients use HTTP or the PostgreSQL wire, or your program runs on the JVM | you need data types outside [cdb's types](docs/types.md) |
 
 ## Documentation
 
@@ -225,6 +225,7 @@ Any other assistant can read the same file. CI runs its examples on every change
 |---|---|
 | [The guide](docs/cdb.md) | how to run cdb, reach it, secure it, keep and back up its data |
 | [Upgrading cdb](docs/upgrading.md) | how to move to a newer release, and back |
+| [Column types](docs/types.md) | which types a column can have, their sizes, ranges and limits, and which to choose |
 | [cdb SQL](docs/cdb-sql.md) | the language, taught from the first query, then the full reference |
 | [cdb from Python](docs/python.md) | how to read results of any size into pandas, Polars and DuckDB |
 | [JSON in cdb](docs/json.md) | write and query JSON, validate documents, work with arrays |
