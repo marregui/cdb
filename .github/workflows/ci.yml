@@ -5,12 +5,17 @@ on:
   pull_request:
 jobs:
   build:
+    name: build (${{ matrix.os }}, ${{ matrix.part }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # the Mac is the slower machine, so its engine tests are cut in two (engine/build.gradle.kts, testPart)
+        include:
+          - { os: ubuntu-latest, part: all, tasks: build }
+          - { os: macos-latest, part: 1, tasks: build -PtestPart=1 }
+          - { os: macos-latest, part: 2, tasks: ':engine:test -PtestPart=2' }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -18,12 +23,12 @@ jobs:
           distribution: temurin
           java-version: 25
       - uses: gradle/actions/setup-gradle@v4
-      - run: ./gradlew build
+      - run: ./gradlew ${{ matrix.tasks }}
       # the log holds the seeds of the classes that failed; the results hold every class's output
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: test-results-${{ matrix.os }}
+          name: test-results-${{ matrix.os }}-${{ matrix.part }}
           path: '**/build/test-results'
   # examples/analytics/README.md run as written (Docker Compose, Node, Grafana); its first step builds this commit's image
   example:

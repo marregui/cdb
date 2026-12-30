@@ -29,6 +29,20 @@ tasks.withType<Test>().configureEach {
     maxParallelForks = 3
 }
 
+// CI's Mac runs `test` as two jobs: -PtestPart=1 takes a third of the classes and shares its job with every other task,
+// -PtestPart=2 takes the rest. The hash of a class's name decides, so a new class is in exactly one part, unlisted.
+val testPart = providers.gradleProperty("testPart").map { it.toInt() }.orNull
+if (testPart != null) {
+    require(testPart in 1..2) { "testPart is 1 or 2 [testPart=$testPart]" }
+    tasks.test {
+        val part = testPart
+        exclude {
+            val name = it.name.removeSuffix(".class").substringBefore('$')
+            !it.isDirectory && (if (Math.floorMod(name.hashCode(), 3) == 0) 1 else 2) != part
+        }
+    }
+}
+
 // Under -ea Page.relend poisons a lent page and lends a new one, so the refill itself runs only with assertions off for
 // Page: the borrowing operators' tests once more over refilled pages (record 9)
 val testPageReuse = tasks.register<Test>("testPageReuse") {

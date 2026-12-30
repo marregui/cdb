@@ -39,7 +39,7 @@ local build uses `0.0.0-SNAPSHOT` unless you pass `-Pversion=<v>`. See the runna
 
 | Workflow | When | What |
 |---|---|---|
-| `.github/workflows/ci.yml` | a push to `main`, a pull request | `./gradlew build` on Ubuntu and macOS, Temurin 25; on Ubuntu, job `example` runs the [wind farm example](../examples/analytics/README.md) as written (`smoke.sh`, Docker Compose, Node 22, Grafana), whose first step builds the commit's image from the [Dockerfile](../Dockerfile); job `python` runs the tests of the [Python client](python.md) and the statements of the [skill](../skills/cdb/SKILL.md) on Python 3.13 against the commit's jar, and the tests of `tools/bench` and `tools/mutate`; job `rehearsal` runs `tools/release/rehearse.sh` on the commit's jar and image |
+| `.github/workflows/ci.yml` | a push to `main`, a pull request | `./gradlew build` on Ubuntu and macOS, Temurin 25; on macOS in two jobs, `build -PtestPart=1` and `:engine:test -PtestPart=2`, which share the classes of `:engine:test` between them; on Ubuntu, job `example` runs the [wind farm example](../examples/analytics/README.md) as written (`smoke.sh`, Docker Compose, Node 22, Grafana), whose first step builds the commit's image from the [Dockerfile](../Dockerfile); job `python` runs the tests of the [Python client](python.md) and the statements of the [skill](../skills/cdb/SKILL.md) on Python 3.13 against the commit's jar, and the tests of `tools/bench` and `tools/mutate`; job `rehearsal` runs `tools/release/rehearse.sh` on the commit's jar and image |
 | `.github/workflows/bench.yml` | by hand | the benchmark, `tools/bench/bench.sh`, on two Ubuntu machines, as GitHub's are not alike; it measures the released cdb, or with `build` the commit's own. The tables go to the run's summary, the raw measurements to its artifact |
 | `.github/workflows/formula.yml` | a change to `Formula/` | on Ubuntu and macOS, installs the [Homebrew formula](../Formula/cdb-server.rb), starts its server, writes a row and reads it back |
 | `.github/workflows/nightly.yml` | every night, or by hand | the full power-cut suite (`CDB_POWERCUT_FULL=true`), and 300 seconds of [the soak](soak.md) on the commit's jar, each on a new seed; the run's summary records the seed and the command that replays it |
@@ -63,7 +63,7 @@ top of the skill.
 
 A random test prints its seeds as the properties it reads them from. When a test fails, the build's log shows what
 its class wrote to standard output, seeds included, and CI keeps every module's `build/test-results` as the run's
-artifact `test-results-<os>`. To replay `AsOfFramesCursorTest seeds [cdb.asof.seed0=7, cdb.asof.seed1=9]`, give Gradle
+artifact `test-results-<os>-<part>`. To replay `AsOfFramesCursorTest seeds [cdb.asof.seed0=7, cdb.asof.seed1=9]`, give Gradle
 the same properties, or the environment variables of the same names in capitals with underscores:
 
 ```sh
