@@ -10,3 +10,5 @@ __pycache__/
 # tools/bench/bench.sh's downloads, data and results
 /bench-work/
 /bench.json
+# each developer's IntelliJ project
+.idea/
