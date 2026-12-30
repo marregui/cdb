@@ -57,6 +57,8 @@ class StoreConcurrencyTest {
         try (final Store store = Store.open(root)) {
             // 200 commits cross 12 checkpoints, so the folder sweep of each races the readers' held snapshots
             store.checkpointRecords = 16;
+            // and the forces made ahead of each race the commits
+            store.aheadForces = 0;
             store.create(new TableDef("m", List.of(
                     new ColumnDef("n", CdbType.LONG),
                     new ColumnDef("s", CdbType.SYMBOL),

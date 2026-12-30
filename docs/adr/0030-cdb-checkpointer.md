@@ -2,7 +2,7 @@
 
 | Date | Status | Decided by |
 |---|---|---|
-| 2026-12-25 | accepted | Miguel |
+| 2026-12-25 | accepted; the forces of a large checkpoint moved out of the apply lock by [record 36](0036-cdb-forces-ahead.md) | Miguel |
 
 ## 1. Context
 

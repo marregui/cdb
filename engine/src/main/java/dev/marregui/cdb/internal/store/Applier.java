@@ -1,6 +1,7 @@
 package dev.marregui.cdb.internal.store;
 
 import java.io.IOException;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
@@ -18,6 +19,7 @@ import org.jetbrains.annotations.TestOnly;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.internal.store.files.StoreDiagnostics;
+import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.wal.BlockArenas;
 
 /**
@@ -52,6 +54,9 @@ final class Applier {
     // the checkpoints' worth of log, 64 MiB, at which a checkpoint drains it, as a stream of commits kept its cut from
     // running that long, and past which the commits of a table that waits for its checkpoint wait too; not measured
     private static final long DRAIN_CHECKPOINTS = 4L;
+    // how often the checkpointer forces a table's folders ahead of one checkpoint: again for what commits wrote
+    // meanwhile, but not for ever on a table whose commits keep up with it; not measured
+    private static final int AHEAD_PASSES = 4;
     // the close waits this long for a batch and a checkpoint in flight, in all: as the store's wait for an open writer
     private static final long JOIN_MILLIS = 10_000L;
 
@@ -69,7 +74,7 @@ final class Applier {
     private final PriorityQueue<Deadline> deadlines = new PriorityQueue<>(
             (a, b) -> Long.compare(a.dueNanos() - b.dueNanos(), 0L));
     private final Map<TableState, Deadline> deadlineOf = new HashMap<>();
-    // written by close, read by the thread; written before the unpark that wakes it
+    // written by close, read by the thread and the checkpointer's; written before the unpark that wakes it
     private volatile boolean stopped;
     // written by commits and readers before their unpark, cleared by the thread before it serves
     private volatile boolean signalled;
@@ -434,17 +439,19 @@ final class Applier {
      * The checkpointer's turn of {@code state}, on its thread: false when the table's {@link TableState#applyLock}
      * stayed held for {@code waitMillis}, else true, the table checkpointed if it is still due. Not due any more, and
      * left as it is: a table dropped, closed, poisoned or suspended since it was handed over, one whose failed batch
-     * waits for its retry, and any while the applier is paused. An Error suspends the table, as in the applier's turn.
+     * waits for its retry, and any while the applier is paused or once the store closes, which checkpoints them itself.
+     * An Error suspends the table, as in the applier's turn.
+     *
+     * <p>When the checkpoint has many files to force, most are forced before it, without the lock: commits are applied
+     * and read meanwhile, and the checkpoint forces only what they wrote.</p>
      */
     boolean checkpointHanded(final TableState state, final long waitMillis) {
         try {
-            if (!state.tryApplyLock(waitMillis)) {
+            if (!forceAhead(state, waitMillis) || !state.tryApplyLock(waitMillis)) {
                 return false;
             }
             try {
-                final boolean retrying = state.failures > 0
-                        && state.oldestQueuedNanos(Long.MIN_VALUE) != Long.MIN_VALUE;
-                if (!state.forgotten() && !state.suspended() && !retrying && !store.applierPaused) {
+                if (mayCheckpoint(state)) {
                     checkpointIfDue(state);
                 }
             } catch (final RuntimeException e) {
@@ -456,6 +463,79 @@ final class Applier {
             giveUp(state, t);
         }
         return true;
+    }
+
+    // called with applyLock held: false for a table to leave as it is
+    private boolean mayCheckpoint(final TableState state) {
+        final boolean retrying = state.failures > 0 && state.oldestQueuedNanos(Long.MIN_VALUE) != Long.MIN_VALUE;
+        return !stopped && !state.forgotten() && !state.suspended() && !retrying && !store.applierPaused;
+    }
+
+    // forces the folders the table's next checkpoint needs while they are more than it should force itself; false when
+    // the apply lock, taken to list them, stayed held for waitMillis
+    private boolean forceAhead(final TableState state, final long waitMillis) {
+        for (int pass = 0; pass < AHEAD_PASSES; pass++) {
+            if (!state.tryApplyLock(waitMillis)) {
+                return false;
+            }
+            final List<String> folders;
+            final TableState.Snapshot held;
+            try {
+                if (!mayCheckpoint(state) || !dueForCheckpoint(state)) {
+                    return true;
+                }
+                final TableState.Snapshot current = state.current();
+                folders = Checkpoint.unforced(state, current);
+                // each folder's entries and at least one file a column
+                if (folders.size() * (current.def().columns().size() + 1L) <= store.aheadForces) {
+                    return true;
+                }
+                // held, so no commit that replaces a partition deletes its folder under the forces
+                held = state.acquire(true);
+            } finally {
+                state.applyLock.unlock();
+            }
+            try {
+                for (final String folder : folders) {
+                    if (!forceAhead(state, held, folder)) {
+                        return true;
+                    }
+                }
+            } finally {
+                state.release(held, true);
+            }
+        }
+        return true;
+    }
+
+    // forces one folder of the held snapshot; false when the others are not to be forced: a checkpoint on another
+    // thread waits for the files, the force failed, or the table takes no checkpoint of this thread's any more
+    private boolean forceAhead(
+            final TableState state,
+            final TableState.Snapshot held,
+            final String folder
+    ) {
+        if (state.forceLock.hasQueuedThreads() || !state.forceLock.tryLock()) {
+            return false;
+        }
+        try {
+            // read under the lock: a close that has had it knows that no force follows
+            if (stopped || state.closed() || state.poisoned() || state.suspended()) {
+                return false;
+            }
+            state.forcingAhead(folder);
+            final Path dir = state.dir.resolve(folder);
+            StoreFiles.forceFiles(dir);
+            StoreFiles.forceFolder(dir);
+            state.recordForcedAhead();
+            return true;
+        } catch (final IOException | RuntimeException e) {
+            // before the lock is let go: a checkpoint that waits for it must not force these files again
+            checkpointFailed(state, held, e);
+            return false;
+        } finally {
+            state.forceLock.unlock();
+        }
     }
 
     /** Runs the tests' hook between a table's return by the checkpointer and {@link #checkpointEnded}. */

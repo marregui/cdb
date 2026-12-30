@@ -6,9 +6,12 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbOptions;
@@ -27,7 +30,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /// A store's close waits a bounded time for what may still write a table's files, and past it fails keeping the
 /// root's lock, so no store opens the root under them:
 ///
-/// - an apply holding a table's apply lock past the close's wait
+/// - an apply holding a table's apply lock, or a force its force lock, past the close's wait
 /// - a timed log force still in flight past the forcer's wait
 /// - a table whose close throws: the tables after it are still closed, or kept for the next close
 ///
@@ -52,11 +55,13 @@ class StoreCloseBoundTest {
     // an interval no test waits out: the only force is the close's last round
     private static final long LONG_INTERVAL_MILLIS = 60_000L;
 
-    /// Another thread holds the table's apply lock: the close throws a `CdbException` within its wait plus slack and
-    /// keeps the root's lock, so a second store cannot open the root. Once the lock is let go, a later close succeeds
-    /// and the root opens with the committed row.
-    @Test
-    void aCloseFailsKeepingTheRootLockWhileAnApplyHoldsTheTable(@TempDir final Path root) throws InterruptedException {
+    /// Another thread holds the table's apply lock, or its force lock as a force ahead of a checkpoint does: the close
+    /// throws a `CdbException` within its wait plus slack and keeps the root's lock, so a second store cannot open the
+    /// root. Once the lock is let go, a later close succeeds and the root opens with the committed row.
+    @ParameterizedTest
+    @ValueSource(strings = {"apply", "force", "force of a table given up"})
+    void aCloseFailsKeepingTheRootLockWhileAnApplyHoldsTheTable(final String holds, @TempDir final Path root)
+            throws InterruptedException {
         final CountDownLatch held = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
         final AtomicBoolean releasedInTime = new AtomicBoolean();
@@ -70,16 +75,21 @@ class StoreCloseBoundTest {
             assertThat(read(store)).containsExactly("1.0|" + TS);
             store.applierPaused = true;
             final TableState state = store.states().iterator().next();
+            final ReentrantLock lock = holds.equals("apply") ? state.applyLock : state.forceLock;
+            if (holds.endsWith("given up")) {
+                // it is closed without a checkpoint, and must wait for the force all the same
+                state.poison();
+            }
             holder = Thread.ofPlatform().name("store-close-bound-test-apply").start(() -> {
-                state.applyLock.lock();
+                lock.lock();
                 try {
                     held.countDown();
                     releasedInTime.set(await(release));
                 } finally {
-                    state.applyLock.unlock();
+                    lock.unlock();
                 }
             });
-            assertThat(held.await(LATCH_SECONDS, TimeUnit.SECONDS)).as("the apply lock taken").isTrue();
+            assertThat(held.await(LATCH_SECONDS, TimeUnit.SECONDS)).as("the lock taken").isTrue();
             final long startNanos = System.nanoTime();
             assertThatThrownBy(store::close).isInstanceOf(CdbException.class);
             final long tookMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
@@ -87,7 +97,7 @@ class StoreCloseBoundTest {
             assertThatThrownBy(() -> Store.open(root)).isInstanceOf(CdbException.class);
             release.countDown();
             holder.join(TimeUnit.SECONDS.toMillis(LATCH_SECONDS));
-            assertThat(holder.isAlive()).as("the apply lock holder ended").isFalse();
+            assertThat(holder.isAlive()).as("the lock holder ended").isFalse();
             assertThat(releasedInTime).as("the holder released by the test, not by its timeout").isTrue();
             store.close();
         } finally {

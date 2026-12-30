@@ -2,6 +2,7 @@ package dev.marregui.cdb.internal.store;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -24,6 +25,7 @@ import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.files.TableFiles;
+import dev.marregui.cdb.internal.store.partition.Retention;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
@@ -42,9 +44,11 @@ import static org.assertj.core.api.Assertions.fail;
 /// - a drop, a close and a direct commit wait for the checkpoint they meet, and what they leave is whole
 /// - a checkpoint that fails refuses its own table's commits and no other's
 /// - a table that waits long for its checkpoint takes commits only as fast as its log may grow
+/// - forces made ahead of a checkpoint hold back no read of their table, and end for whoever needs its files
 ///
-/// A checkpoint is held at [Store#beforeTxnReplace], its files forced and its `_txn` not yet replaced. The failure case
-/// sets [StoreFiles#recorder], a static: safe because cdb's tests run no two classes at once in one JVM.
+/// A checkpoint is held at [Store#beforeTxnReplace], its files forced and its `_txn` not yet replaced, or at its first
+/// force. The failure case and [HeldForce] set [StoreFiles#recorder], a static: safe because cdb's tests run no two
+/// classes at once in one JVM.
 class CheckpointerTest {
 
     private static final long TS = micros("2026-11-01T00:00:00Z");
@@ -480,6 +484,177 @@ class CheckpointerTest {
         }
     }
 
+    /// The checkpoint's forces of `a`'s files, made ahead of it, hold back no read of `a`: a commit answered while one
+    /// is held is applied and read, whether it appends to the partition being forced or replaces it. The checkpoint
+    /// that follows forces the partition again, as the held force may have missed the commit's bytes.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aCommitIsReadWhileItsTablesFilesAreForced(final boolean replaces, @TempDir final Path root)
+            throws InterruptedException {
+        try (final HeldForce held = new HeldForce(root.resolve("a"), false); final Store store = open(root, "a")) {
+            store.aheadForces = 0;
+            commit(store, "a", 1, 1);
+            held.awaitEntered();
+            final int second = replaces ? 0 : 2;
+            commit(store, "a", second, 1);
+            assertThat(read(store, "a")).containsExactlyInAnyOrder(row(1), row(second));
+            assertThat(state(store, "a").checkpointed().txn()).as("a's files still being forced").isZero();
+            final int before = held.forces();
+            held.release();
+            awaitCheckpointed(store, "a", 2L);
+            // both columns of the folder the second commit wrote
+            assertThat(held.forces() - before).isGreaterThanOrEqualTo(2);
+            assertThat(state(store, "a").poisoned()).isFalse();
+        }
+        StoreFiles.recorder = null;
+        try (final Store reopened = Store.open(root)) {
+            assertThat(state(reopened, "a").wal.records()).isZero();
+            assertThat(read(reopened, "a")).hasSize(2);
+        }
+    }
+
+    /// Folders forced ahead are not forced again under the lock: each file of three new partitions is forced once.
+    @Test
+    void aFolderForcedAheadIsForcedOnce(@TempDir final Path root) {
+        try (final HeldForce held = new HeldForce(root.resolve("a"), false); final Store store = open(root, "a")) {
+            held.release();
+            store.aheadForces = 0;
+            commitDays(store, 3);
+            awaitCheckpointed(store, "a", 1L);
+            assertThat(held.forces()).as("forces of three partitions of two columns").isEqualTo(6);
+        }
+    }
+
+    /// A direct commit that meets the forces made ahead waits for the folder being forced alone, then checkpoints with
+    /// the rest: only that folder was forced ahead.
+    @Test
+    void aDirectCommitEndsTheForcesAhead(@TempDir final Path root) throws InterruptedException {
+        try (final HeldForce held = new HeldForce(root.resolve("a"), false); final Store store = open(root, "a")) {
+            store.aheadForces = 0;
+            commitDays(store, 3);
+            held.awaitEntered();
+            store.directRows = DIRECT_ROWS;
+            final TableState a = state(store, "a");
+            final Attempt direct = new Attempt(() -> commit(store, "a", 1, DIRECT_ROWS));
+            assertEventually(() -> a.forceLock.hasQueuedThread(direct.thread), "the direct commit waits");
+            held.release();
+            direct.awaitAnswered();
+            assertThat(a.checkpointed().txn()).isEqualTo(2L);
+            assertThat(held.threads()).filteredOn(name -> !name.equals(Attempt.NAME))
+                    .as("forces of the checkpointer, one folder's").hasSize(2);
+            assertThat(read(store, "a")).hasSize(3 + DIRECT_ROWS);
+        }
+        StoreFiles.recorder = null;
+        try (final Store reopened = Store.open(root)) {
+            assertThat(read(reopened, "a")).hasSize(3 + DIRECT_ROWS);
+        }
+    }
+
+    /// A force made ahead fails while a direct commit waits for the files: that commit is refused rather than force
+    /// them again, as the table's later ones are, and a reopen reads the answered rows alone.
+    @Test
+    void aFailedForceAheadRefusesTheCommitThatWaits(@TempDir final Path root) throws InterruptedException {
+        try (final HeldForce held = new HeldForce(root.resolve("a"), true); final Store store = open(root, "a")) {
+            store.aheadForces = 0;
+            commitDays(store, 3);
+            held.awaitEntered();
+            store.directRows = DIRECT_ROWS;
+            final TableState a = state(store, "a");
+            final Attempt direct = new Attempt(() -> assertThatThrownBy(() -> commit(store, "a", 1, DIRECT_ROWS))
+                    .isInstanceOf(CdbException.class));
+            assertEventually(() -> a.forceLock.hasQueuedThread(direct.thread), "the direct commit waits");
+            held.release();
+            direct.awaitAnswered();
+            assertThat(a.poisoned()).isTrue();
+            assertThat(a.checkpointed().txn()).as("no checkpoint after the failure").isZero();
+            assertThatThrownBy(() -> commit(store, "a", 1, 1)).isInstanceOf(CdbException.class);
+            assertThat(read(store, "a")).hasSize(3);
+        }
+        StoreFiles.recorder = null;
+        try (final Store reopened = Store.open(root)) {
+            assertThat(read(reopened, "a")).hasSize(3);
+        }
+    }
+
+    /// A table given up for another reason during the forces made ahead has no more of its folders forced.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aTableGivenUpEndsTheForcesAhead(final boolean suspended, @TempDir final Path root)
+            throws InterruptedException {
+        try (final HeldForce held = new HeldForce(root.resolve("a"), false); final Store store = open(root, "a")) {
+            store.aheadForces = 0;
+            commitDays(store, 3);
+            held.awaitEntered();
+            final TableState a = state(store, "a");
+            if (suspended) {
+                a.suspend("injected apply failure");
+            } else {
+                a.poison("injected log failure", new IOException("injected log failure"));
+            }
+            held.release();
+            // a table handed over after it: the checkpointer is done with `a`
+            store.create(def("b"), false);
+            commit(store, "b", 0, 1);
+            awaitCheckpointed(store, "b", 1L);
+            assertThat(held.forces()).as("forces of one folder").isEqualTo(2);
+        }
+    }
+
+    /// A direct commit that waits for the forces made ahead when its table is given up is refused with the reason, not
+    /// with a failed force that never was.
+    @Test
+    void aCommitThatWaitsIsRefusedWithTheReason(@TempDir final Path root) throws InterruptedException {
+        try (final HeldForce held = new HeldForce(root.resolve("a"), false); final Store store = open(root, "a")) {
+            store.aheadForces = 0;
+            commitDays(store, 3);
+            held.awaitEntered();
+            store.directRows = DIRECT_ROWS;
+            final TableState a = state(store, "a");
+            final Attempt direct = new Attempt(() -> assertThatThrownBy(() -> commit(store, "a", 1, DIRECT_ROWS))
+                    .isInstanceOf(CdbException.class).hasMessageContaining("injected log failure"));
+            assertEventually(() -> a.forceLock.hasQueuedThread(direct.thread), "the direct commit waits");
+            a.poison("injected log failure", new IOException("injected log failure"));
+            held.release();
+            direct.awaitAnswered();
+        }
+    }
+
+    /// A drop and a close during the forces made ahead wait for one folder at most: the forces of the others are not
+    /// made. The dropped table's folder goes once the forces let go of it; the closed one's rows are all there.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aDropAndACloseEndTheForcesAhead(final boolean drop, @TempDir final Path root) throws InterruptedException {
+        final Store store = open(root, "a");
+        try (final HeldForce held = new HeldForce(root.resolve("a"), false)) {
+            store.aheadForces = 0;
+            commitDays(store, 3);
+            held.awaitEntered();
+            if (drop) {
+                assertThat(store.dropTable("a", WAIT_MILLIS)).isTrue();
+                held.release();
+                assertEventually(() -> !Files.exists(root.resolve("a")), "a's folder deleted");
+                assertThat(held.forces()).as("forces of one folder").isEqualTo(2);
+            } else {
+                final Attempt close = new Attempt(store::close);
+                assertEventually(() -> close.thread.getState() == Thread.State.TIMED_WAITING, "the close waits");
+                held.release();
+                close.awaitAnswered();
+                assertThat(held.threads()).filteredOn(name -> !name.equals(Attempt.NAME))
+                        .as("forces of the checkpointer, one folder's").hasSize(2);
+            }
+        } finally {
+            store.close();
+        }
+        StoreFiles.recorder = null;
+        try (final Store reopened = Store.open(root)) {
+            assertThat(reopened.tables()).hasSize(drop ? 0 : 1);
+            if (!drop) {
+                assertThat(state(reopened, "a").wal.records()).isZero();
+                assertThat(read(reopened, "a")).hasSize(3);
+            }
+        }
+    }
+
     // a store whose tables' checkpoints are due after each applied commit
     private static Store open(final Path root, final String... tables) {
         final Store store = Store.open(root);
@@ -524,6 +699,18 @@ class CheckpointerTest {
             for (int r = 0; r < rows; r++) {
                 writer.newRow(TS + first + r);
                 writer.putDouble(0, first + r);
+                writer.endRow();
+            }
+            writer.commit();
+        }
+    }
+
+    // one commit to `a` of a row a day, so of as many new partitions
+    private static void commitDays(final Store store, final int days) {
+        try (final TableWriter writer = store.writer("a", WAIT_MILLIS)) {
+            for (int d = 0; d < days; d++) {
+                writer.newRow(TS - d * Retention.DAY_MICROS);
+                writer.putDouble(0, d);
                 writer.endRow();
             }
             writer.commit();
@@ -613,6 +800,64 @@ class CheckpointerTest {
 
         void release() {
             release.countDown();
+        }
+
+        @Override
+        public void close() {
+            release();
+        }
+    }
+
+    /// The recorder that holds the first force of a column file under a folder until released or closed, and then fails
+    /// it when asked to. It keeps the name of the thread of each force of those files.
+    private static final class HeldForce extends SilentRecorder implements AutoCloseable {
+
+        private final CountDownLatch entered = new CountDownLatch(1);
+        private final CountDownLatch release = new CountDownLatch(1);
+        private final AtomicBoolean first = new AtomicBoolean(true);
+        private final Queue<String> threads = new ConcurrentLinkedQueue<>();
+        private final Path folder;
+        private final boolean fails;
+
+        HeldForce(final Path folder, final boolean fails) {
+            this.folder = folder;
+            this.fails = fails;
+            StoreFiles.recorder = this;
+        }
+
+        @Override
+        public void forcing(final Path file) throws IOException {
+            if (!file.startsWith(folder) || !file.getFileName().toString().endsWith(".d")) {
+                return;
+            }
+            threads.add(Thread.currentThread().getName());
+            if (first.getAndSet(false)) {
+                entered.countDown();
+                try {
+                    release.await(LATCH_SECONDS, TimeUnit.SECONDS);
+                } catch (final InterruptedException _) {
+                    Thread.currentThread().interrupt();
+                }
+                if (fails) {
+                    throw new IOException("injected force failure [file=" + file + ']');
+                }
+            }
+        }
+
+        void awaitEntered() throws InterruptedException {
+            assertThat(entered.await(LATCH_SECONDS, TimeUnit.SECONDS)).as("a force held").isTrue();
+        }
+
+        void release() {
+            release.countDown();
+        }
+
+        int forces() {
+            return threads.size();
+        }
+
+        List<String> threads() {
+            return List.copyOf(threads);
         }
 
         @Override

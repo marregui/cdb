@@ -14,7 +14,8 @@ import java.util.concurrent.locks.LockSupport;
  * it tables, and stops it.
  *
  * <p>It holds the table's apply lock through the checkpoint, as every other path that writes the table's files does,
- * and decides under it whether the checkpoint is still due. A table handed over stays the checkpointer's until the
+ * and decides under it whether the checkpoint is still due. A checkpoint of many files has them forced before it,
+ * without that lock ({@link Applier#checkpointHanded}). A table handed over stays the checkpointer's until the
  * checkpoint ended or was found not due: the applier sets no deadline for it meanwhile, and is told to look at it
  * again after.</p>
  */

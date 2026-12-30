@@ -302,6 +302,8 @@ class StoreTimedPowerCutTest {
         final Store store = Store.open(root, TIMED);
         store.checkpointRecords = 3;
         store.directRows = DIRECT_ROWS;
+        // every checkpoint's files are forced ahead of it, beside the commits
+        store.aheadForces = 0;
         return store;
     }
 

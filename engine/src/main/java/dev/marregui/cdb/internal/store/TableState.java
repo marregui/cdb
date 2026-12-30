@@ -54,6 +54,12 @@ final class TableState {
      * {@link #lock}.
      */
     final ReentrantLock applyLock = new ReentrantLock();
+    /**
+     * Held by whoever forces the column files: a checkpoint for all of them, and the checkpointer for one folder at a
+     * time when it forces them ahead, without {@link #applyLock}. Taken after {@link #applyLock} and the log's
+     * monitors, before {@link #lock}. The wait for it has no bound: the holder does what the waiter needs done.
+     */
+    final ReentrantLock forceLock = new ReentrantLock();
     // the store's mappings, shared by every table's versions
     final Mappings mappings;
 
@@ -145,6 +151,10 @@ final class TableState {
     // applyLock's: the folders applies wrote to since the last checkpoint, and those of them they created
     private final Set<String> written = new HashSet<>();
     private final Set<String> created = new HashSet<>();
+    // guarded by lock: the folders of written whose files and entries the checkpointer forced after their last write
+    private final Set<String> forcedAhead = new HashSet<>();
+    // guarded by lock: the folder the checkpointer forces now, null once it is forced or a commit wrote to it meanwhile
+    private String forcingAhead;
     // Set under lock by the writer, the applier, the checkpointer or the log forcer and read by commits and status. The
     // lock orders a failed force with WAL enqueue, which is the point at which the writer may answer its commit.
     private volatile Poison poison;
@@ -605,11 +615,69 @@ final class TableState {
      * Records {@code versions}, written by a commit, for the next checkpoint to force; {@code fresh} if it made them.
      */
     void wrote(final List<Version> versions, final boolean fresh) {
-        for (final Version v : versions) {
-            written.add(v.folder);
-            if (fresh) {
-                created.add(v.folder);
+        lock.lock();
+        try {
+            for (final Version v : versions) {
+                written.add(v.folder);
+                if (fresh) {
+                    created.add(v.folder);
+                }
+                // a force under way may have missed these bytes, and one before them did
+                forcedAhead.remove(v.folder);
+                if (v.folder.equals(forcingAhead)) {
+                    forcingAhead = null;
+                }
             }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Marks {@code folder} as being forced ahead of the next checkpoint, the caller holding {@link #forceLock}. */
+    void forcingAhead(final String folder) {
+        lock.lock();
+        try {
+            forcingAhead = folder;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Records that the folder given to {@link #forcingAhead(String)} is forced, unless a commit wrote to it since: the
+     * next checkpoint then forces it again.
+     */
+    void recordForcedAhead() {
+        lock.lock();
+        try {
+            if (forcingAhead != null) {
+                forcedAhead.add(forcingAhead);
+                forcingAhead = null;
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** True when the files and entries of {@code folder} were forced after its last write. */
+    boolean forcedAhead(final String folder) {
+        lock.lock();
+        try {
+            return forcedAhead.contains(folder);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Forgets the folders written, the caller holding {@link #applyLock}: a checkpoint made them durable. */
+    void clearWritten() {
+        written.clear();
+        created.clear();
+        lock.lock();
+        try {
+            forcedAhead.clear();
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -1089,12 +1157,28 @@ final class TableState {
      * table open, answering the commits of a writer it was closing under.
      */
     boolean tryApplyLock(final long waitMillis) {
+        return tryLock(applyLock, waitMillis);
+    }
+
+    /**
+     * Waits as {@link #tryApplyLock} does for the folder the checkpointer forces ahead; false when the wait ran out. No
+     * other follows it once the store closes.
+     */
+    boolean awaitForceAhead(final long waitMillis) {
+        if (!tryLock(forceLock, waitMillis)) {
+            return false;
+        }
+        forceLock.unlock();
+        return true;
+    }
+
+    private static boolean tryLock(final ReentrantLock lock, final long waitMillis) {
         boolean interrupted = Thread.interrupted();
         try {
             final long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMillis);
             while (true) {
                 try {
-                    return applyLock.tryLock(Math.max(0L, deadlineNanos - System.nanoTime()), TimeUnit.NANOSECONDS);
+                    return lock.tryLock(Math.max(0L, deadlineNanos - System.nanoTime()), TimeUnit.NANOSECONDS);
                 } catch (final InterruptedException _) {
                     interrupted = true;
                 }

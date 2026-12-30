@@ -276,6 +276,8 @@ class StorePowerCutTest {
         final Store store = Store.open(root);
         store.checkpointRecords = 3;
         store.directRows = DIRECT_ROWS;
+        // m's checkpoints of two folders or more are forced ahead, those of one folder and e's are not
+        store.aheadForces = M.columns().size() + 2;
         return store;
     }
 

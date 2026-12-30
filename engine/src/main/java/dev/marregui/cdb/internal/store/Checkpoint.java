@@ -24,7 +24,8 @@ import dev.marregui.cdb.internal.store.schema.TimeSpans;
  * snapshot names, the entries of those of them created, the symbol dictionaries, {@code _meta} when the definition
  * changed, the table's folder when it holds new partition folders {@code _meta}'s replace did not force, what the
  * materialised views that read the table have yet to store, then {@code _txn}. A {@code _txn} that names no definition
- * is replaced before {@code _meta} by one that names the old. Runs under the table's apply lock.
+ * is replaced before {@code _meta} by one that names the old. Runs under the table's apply lock, and leaves out the
+ * folders the checkpointer forced ahead of it ({@link Applier#checkpointHanded}).
  */
 final class Checkpoint {
 
@@ -74,23 +75,7 @@ final class Checkpoint {
             final WriteFrames frames
     ) throws IOException {
         state.recordCheckpointForced(false);
-        final List<Path> unforced = new ArrayList<>();
-        for (final String folder : state.written()) {
-            if (TableState.names(snapshot, folder)) {
-                try (final DirectoryStream<Path> files = Files.newDirectoryStream(state.dir.resolve(folder))) {
-                    files.forEach(unforced::add);
-                }
-            }
-        }
-        frames.run(unforced.size(), i -> StoreFiles.force(unforced.get(i)));
-        final List<Path> created = new ArrayList<>();
-        for (final String folder : state.created()) {
-            if (TableState.names(snapshot, folder)) {
-                created.add(state.dir.resolve(folder));
-            }
-        }
-        frames.run(created.size(), i -> StoreFiles.forceFolder(created.get(i)));
-        boolean entries = !created.isEmpty();
+        boolean entries = forceWritten(state, snapshot, frames);
         final TableDef def = snapshot.def();
         final List<ColumnDef> columns = def.columns();
         final long[] symbolBytes = new long[columns.size()];
@@ -167,6 +152,60 @@ final class Checkpoint {
     }
 
     /**
+     * The folders written since the last checkpoint that {@code snapshot} names, those already forced ahead left out;
+     * the caller holds the table's apply lock.
+     */
+    static List<String> unforced(final TableState state, final TableState.Snapshot snapshot) {
+        final List<String> folders = new ArrayList<>();
+        for (final String folder : state.written()) {
+            if (TableState.names(snapshot, folder) && !state.forcedAhead(folder)) {
+                folders.add(folder);
+            }
+        }
+        return folders;
+    }
+
+    /**
+     * Forces the files of the folders written since the last checkpoint that {@code snapshot} names, then the entries
+     * of those created; true when the table's folder holds the entry of a created one, not forced here.
+     */
+    private static boolean forceWritten(
+            final TableState state,
+            final TableState.Snapshot snapshot,
+            final WriteFrames frames
+    ) throws IOException {
+        // the checkpointer may be forcing this table's files ahead: it lets go after the folder it is at
+        state.forceLock.lock();
+        try {
+            if (state.poisoned()) {
+                // a force of those files may have failed, and one here could hold and hide the pages it lost
+                throw state.failedCommit();
+            }
+            final List<Path> files = new ArrayList<>();
+            for (final String folder : unforced(state, snapshot)) {
+                try (final DirectoryStream<Path> held = Files.newDirectoryStream(state.dir.resolve(folder))) {
+                    held.forEach(files::add);
+                }
+            }
+            frames.run(files.size(), i -> StoreFiles.force(files.get(i)));
+            final List<Path> created = new ArrayList<>();
+            boolean entries = false;
+            for (final String folder : state.created()) {
+                if (TableState.names(snapshot, folder)) {
+                    entries = true;
+                    if (!state.forcedAhead(folder)) {
+                        created.add(state.dir.resolve(folder));
+                    }
+                }
+            }
+            frames.run(created.size(), i -> StoreFiles.forceFolder(created.get(i)));
+            return entries;
+        } finally {
+            state.forceLock.unlock();
+        }
+    }
+
+    /**
      * Makes sure that the durable {@code _txn} names the columns and the TTL of the table's last checkpoint, which one
      * its {@code CREATE TABLE} wrote, or an engine from before the log, does not. {@code _meta} is replaced next: until
      * the new {@code _txn} is in place, an open must be able to tell the old definition from the new one, whose change
@@ -215,8 +254,7 @@ final class Checkpoint {
             return failure;
         }
         state.recordCheckpoint(snapshot);
-        state.written().clear();
-        state.created().clear();
+        state.clearWritten();
         state.countCheckpoint(snapshot.txn());
         try {
             // a commit logged after the snapshot keeps the log until a checkpoint with none after it

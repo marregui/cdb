@@ -488,12 +488,12 @@ class StoreApplyTest {
             store.create(M, false);
             store.create(other, false);
             final TableState held = stateOf(store, M.name());
-            held.applyLock.lock();
+            assertThat(held.tryApplyLock(TimeUnit.NANOSECONDS.toMillis(Eventually.EVENTUALLY_NANOS))).isTrue();
             try {
                 commit(store, 1.0, TS);
                 store.readWaitNanos = SHORT_WAIT_NANOS;
                 assertThatThrownBy(() -> read(store)).isInstanceOf(CdbException.class);
-                store.readWaitNanos = TimeUnit.SECONDS.toNanos(5L);
+                store.readWaitNanos = Eventually.EVENTUALLY_NANOS;
                 try (final TableWriter writer = store.writer(other.name(), WAIT_MILLIS)) {
                     row(writer, 2.0, TS);
                     writer.commit();
@@ -516,15 +516,19 @@ class StoreApplyTest {
         try (final Store store = Store.open(root)) {
             store.create(M, false);
             store.create(other, false);
-            store.checkpointIdleNanos = SHORT_WAIT_NANOS;
+            store.readWaitNanos = Eventually.EVENTUALLY_NANOS;
             commit(store, 1.0, TS);
             assertThat(read(store)).hasSize(1);
             final TableState held = stateOf(store, M.name());
-            held.applyLock.lock();
+            assertThat(held.tryApplyLock(TimeUnit.NANOSECONDS.toMillis(Eventually.EVENTUALLY_NANOS))).isTrue();
             try {
+                // due only now: a checkpoint before the lock was taken would leave the thread nothing to turn to
+                store.checkpointIdleNanos = 1L;
                 final long turns = store.applier().turns();
-                assertEventually(() -> store.applier().turns() > turns, "the thread turned to the held table");
-                store.readWaitNanos = TimeUnit.SECONDS.toNanos(5L);
+                store.applier().wake();
+                // a scan asked for before the wake may still give each of the two tables a turn, then the wake's does:
+                // the fifth turn starts once the held table had one after the wake
+                assertEventually(() -> store.applier().turns() > turns + 4L, "the thread turned to the held table");
                 try (final TableWriter writer = store.writer(other.name(), WAIT_MILLIS)) {
                     row(writer, 2.0, TS);
                     writer.commit();

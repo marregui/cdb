@@ -118,6 +118,15 @@ public final class Store implements AutoCloseable {
     @TestOnly
     int checkpointRecords = 256;
 
+    /**
+     * A checkpoint that has more forces than this to make has the checkpointer make them ahead of it, without the
+     * table's apply lock, so reads of new commits do not wait for them. 64 take about 0.3 s on a Mac's disk at rest,
+     * at 4 to 5 ms each, and 2 s on a busy one: well under {@link #readWaitNanos}.
+     */
+    // written by a test before it commits, read by the checkpointer
+    @TestOnly
+    volatile int aheadForces = 64;
+
     /** The table is checkpointed once its log holds this many bytes: 16 MiB, as {@link #checkpointRecords}. */
     @TestOnly
     long checkpointBytes = 16L << 20;
@@ -1415,10 +1424,12 @@ public final class Store implements AutoCloseable {
 
     // closes a table at the store's close, after its checkpoint when the close holds its lease and no earlier close
     // of it threw (an Error may have left its files half-written: the next open replays its log instead); false when
-    // an apply held the table's apply lock past the wait: the table is left open, and a later close tries again
+    // an apply held the table's apply lock, or the checkpointer was still forcing a folder, past the wait: the table is
+    // left open, and a later close tries again
     private boolean closeTable(final Unclosed table, final long deadlineNanos) {
         final TableState state = table.state();
-        return (!table.leased() || table.threw() || checkpointOnClose(state, deadlineNanos))
+        return state.awaitForceAhead(millisUntil(deadlineNanos))
+                && (!table.leased() || table.threw() || checkpointOnClose(state, deadlineNanos))
                 && state.close(table.leased(), millisUntil(deadlineNanos));
     }
 
@@ -1467,8 +1478,8 @@ public final class Store implements AutoCloseable {
     }
 
     // the close's refusal, naming each cause and its tables: a writer it holds no lease from, an apply it could not
-    // close the table under, a table whose close threw. The throws are suppressed in it; an Error among them is
-    // thrown as itself, the refusal suppressed in it, so the caller still sees an Error
+    // close the table under or a checkpoint's force, a table whose close threw. The throws are suppressed in it; an
+    // Error among them is thrown as itself, the refusal suppressed in it, so the caller still sees an Error
     private RuntimeException unclosedFailure(final List<CloseFailure> failures) {
         final List<String> failed = new ArrayList<>(failures.size());
         for (final CloseFailure failure : failures) {
@@ -1489,7 +1500,7 @@ public final class Store implements AutoCloseable {
             causes.add("writer still open");
         }
         if (!applying.isEmpty()) {
-            causes.add("apply still running");
+            causes.add("apply or checkpoint still running");
         }
         if (!failed.isEmpty()) {
             causes.add("table close failed");

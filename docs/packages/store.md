@@ -145,6 +145,13 @@ tables.
 only then replaces `_txn`. It runs under `applyLock`, so nobody writes column files meanwhile. New commits still go into
 the log.
 
+A row is visible once it is applied, which needs that lock. So when more than 64 forces are due, `Applier.forceAhead`
+makes them first, on the checkpointer's thread and without `applyLock`. It holds the snapshot, so no folder goes under it.
+`TableState` keeps the folders forced this way in `forcedAhead`, and `Checkpoint` leaves them out. `wrote` takes a folder
+off again, also while its force still runs. Each folder is forced under `forceLock`, which a checkpoint holds for all its forces of column files.
+A direct commit or the close therefore waits for one folder, then forces the rest itself
+([record 36](../adr/0036-cdb-forces-ahead.md)).
+
 The applier does not do this work, because a force can take seconds and every table would wait. It *hands* the table to
 `Checkpointer`, whose own thread takes one table after another. Each table is handed over once until its checkpoint
 ends. When the lock stays busy for 100 ms, the table goes to the end of the line. Direct commits and the close call
@@ -326,7 +333,8 @@ down.
 | 2 | `TableState.applyLock` | column files, dictionaries, the sets `torn`, `written` and `created`, and every checkpoint |
 | 3 | the monitor of `Wal` | the end of the log |
 | 4 | the force monitor in `Wal` | one `Wal.force` at a time, and none beside a cut of the last record |
-| 5 | the state lock, `TableState.lock` | both snapshots, the holds, the queue, the lease's own flag; never held while files are unmapped or deleted |
+| 5 | `TableState.forceLock` | the forces of the column files: all of a checkpoint's, or those of one folder forced ahead of it |
+| 6 | the state lock, `TableState.lock` | both snapshots, the holds, the queue, the folders forced ahead, the lease's own flag; never held while files are unmapped or deleted |
 
 `Store.dropTable` takes `createLock`, which guards the catalog of tables, after the first two. `Store.create` takes it for
 a view after the `applyLock` of each table the view reads, those in the order of their keys. The small monitor of each log
