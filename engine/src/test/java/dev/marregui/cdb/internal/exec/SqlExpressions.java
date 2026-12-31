@@ -102,6 +102,10 @@ final class SqlExpressions {
                         + random.between(-2, SqlTables.DAYS * 48 + 2) * 30 * SqlTables.MINUTE_MICROS;
                 yield SqlDialects.time(SqlTables.instant(micros) + "::TIMESTAMP", micros + "::BIGINT");
             }
+            case BOOLEAN -> {
+                final String word = random.percent(20) ? "NULL::BOOLEAN" : String.valueOf(random.nextBoolean());
+                yield SqlDialects.bool(word, word);
+            }
             case UUID -> SqlDialects.uuid(SqlTables.uuid(random), true);
             case DOUBLE_ARRAY, LONG_ARRAY -> SqlDialects.array(x.type(), SqlTables.array(random, x.type()));
             default -> {
@@ -160,10 +164,11 @@ final class SqlExpressions {
             return SqlDialects.isNull(x, negated);
         }
         if (x.type() == CdbType.BOOLEAN) {
-            return switch (random.nextInt(4)) {
-                case 0 -> SqlDialects.not(x);
-                case 1 -> SqlDialects.compare("=", x, SqlDialects.bool(negated ? "false" : "true",
-                        negated ? "false" : "true"));
+            final SqlExpr other = random.nextBoolean() ? column(scope, x::pairsWith) : null;
+            return switch (random.nextInt(6)) {
+                case 0, 1 -> SqlDialects.not(x);
+                case 2 -> SqlDialects.compare(negated ? "!=" : "=", x, other == null ? constant(x) : other);
+                case 3 -> SqlDialects.inList(x, List.of(constant(x), constant(x)), negated);
                 default -> x;
             };
         }
@@ -207,7 +212,7 @@ final class SqlExpressions {
             final SqlExpr other = random.percent(30) ? null : sameKind(x, scope);
             return SqlDialects.caseWhen(test(scope, 0), x, other);
         }
-        if (random.percent(8) && x.type() != CdbType.BOOLEAN) {
+        if (random.percent(8)) {
             return SqlDialects.coalesce(x, sameKind(x, scope));
         }
         return switch (x.type()) {
@@ -266,7 +271,7 @@ final class SqlExpressions {
 
     private SqlExpr sameKind(final SqlExpr x, final List<SqlExpr> scope) {
         final SqlExpr other = random.nextBoolean() ? column(scope, x::pairsWith) : null;
-        return other != null || x.type() == CdbType.BOOLEAN || x.type() == CdbType.JSON ? other : constant(x);
+        return other != null || x.type() == CdbType.JSON ? other : constant(x);
     }
 
     private String step() {

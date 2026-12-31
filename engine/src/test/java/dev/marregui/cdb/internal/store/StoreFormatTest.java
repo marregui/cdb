@@ -16,7 +16,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbException;
@@ -71,8 +71,9 @@ class StoreFormatTest {
     /// checkpoint names, which an open that went on would change. Either table is the unknown one in turn, so in one of
     /// the two cases the folder's listing names the known table first.
     @ParameterizedTest
-    @ValueSource(strings = {"a", "b"})
-    void aRefusedRootIsLeftAsItWas(final String newer, @TempDir final Path scratch) throws IOException {
+    @CsvSource({"a,99", "b,99", "a,12", "b,12"})
+    void aRefusedRootIsLeftAsItWas(final String newer, final int format, @TempDir final Path scratch)
+            throws IOException {
         final Path live = scratch.resolve("live");
         final Path root = scratch.resolve("root");
         try (final Cdb cdb = Cdb.open(live)) {
@@ -91,10 +92,10 @@ class StoreFormatTest {
         }
         final Path meta = root.resolve(newer).resolve(TableFiles.META);
         final String known = Files.readString(meta);
-        Files.writeString(meta, known.replace("format=2", "format=99"));
+        Files.writeString(meta, known.replace("format=2", "format=" + format));
         final Map<String, String> before = contents(root);
         assertThatThrownBy(() -> Cdb.open(root)).isInstanceOf(CdbException.class)
-                .hasMessageContaining("refuse table of unknown format").hasMessageContaining("format=99");
+                .hasMessageContaining("refuse table of unknown format").hasMessageContaining("format=" + format);
         assertThat(contents(root)).isEqualTo(before);
         Files.writeString(meta, known);
         try (final Cdb cdb = Cdb.open(root)) {

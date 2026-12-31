@@ -319,7 +319,7 @@ class LateReadSortTest {
             }
 
             @Override
-            public void booleans(final int column, final long from, final int n, final boolean[] dst) {
+            public void booleans(final int column, final long from, final int n, final byte[] dst) {
                 values.addAndGet(column, n);
                 p.booleans(column, from, n, dst);
             }
@@ -391,7 +391,7 @@ class LateReadSortTest {
 
             @Override
             public void booleansAt(final int column, final long from, final int[] sel, final int count,
-                    final boolean[] dst) {
+                    final byte[] dst) {
                 values.addAndGet(column, count);
                 p.booleansAt(column, from, sel, count, dst);
             }

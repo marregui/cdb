@@ -168,6 +168,11 @@ final class DefaultWriter implements TableWriter {
         replacePending(capacity);
         final int c = def.columns().size() - 1;
         fillNull(pending, c, 0, inRow ? pending.size + 1 : pending.size);
+        if (column.nullAsFalse()) {
+            for (final Version version : state.current().orderedVersions()) {
+                version.addNullAsFalse(c);
+            }
+        }
         // the applier reads the dictionaries of the columns before it
         state.applyLock.lock();
         try {
@@ -211,7 +216,8 @@ final class DefaultWriter implements TableWriter {
     @Override
     public void setRefresh(final RefreshPolicy refresh) {
         checkOpen();
-        def = def.withView(new ViewDef(def.view().query(), refresh, def.view().inputs()));
+        final ViewDef view = def.view();
+        def = def.withView(new ViewDef(view.query(), refresh, view.inputs(), view.nullBooleans()));
     }
 
     /**
@@ -2900,7 +2906,7 @@ final class DefaultWriter implements TableWriter {
             }
             case BOOLEAN -> {
                 for (final int r : order) {
-                    buffer.put(block.getBoolean(c, r) ? (byte) 1 : (byte) 0);
+                    buffer.put(block.getBits(c, r));
                 }
             }
             case SYMBOL -> {

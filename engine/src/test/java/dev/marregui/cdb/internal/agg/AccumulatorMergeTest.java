@@ -90,8 +90,8 @@ class AccumulatorMergeTest {
         }
     }
 
-    /// An input of NULLs only (BOOLEAN, which has none, of random values) merges to the serial result: counts 0, the
-    /// rest NULL, `first` and `last` the NULL of their row.
+    /// An input of NULLs only merges to the serial result: counts 0, the rest NULL, `first` and `last` the NULL of
+    /// their row.
     @Test
     void nullsOnlyMergeToTheSerialResult() {
         for (final Case c : cases()) {
@@ -466,7 +466,7 @@ class AccumulatorMergeTest {
         return switch (v.type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> v.getLong(row);
             case DOUBLE -> Double.doubleToRawLongBits(v.getDouble(row));
-            case BOOLEAN -> v.getBoolean(row);
+            case BOOLEAN -> v.getBits(row);
             case SYMBOL, VARCHAR, JSON -> String.valueOf(v.textAt(row));
             case UUID -> Uuids.text(v.uuidHigh(row), v.uuidLow(row));
             case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> ArraySamples.at(v, row);
@@ -514,11 +514,7 @@ class AccumulatorMergeTest {
 
     private void set(final Vector v, final int i, final boolean nullsOnly, final boolean nonNegative) {
         if (nullsOnly) {
-            if (v.type == CdbType.BOOLEAN) {
-                v.setBoolean(i, random.nextBoolean());
-            } else {
-                v.setNull(i);
-            }
+            v.setNull(i);
             return;
         }
         final int pick = random.nextInt(100);
@@ -535,7 +531,7 @@ class AccumulatorMergeTest {
                 case 22 -> Double.MIN_VALUE;
                 default -> pick < 60 ? random.nextInt(20) / 4.0 : random.nextGaussian() * 1e6;
             });
-            case BOOLEAN -> v.setBoolean(i, random.nextBoolean());
+            case BOOLEAN -> v.setBits(i, pick < 10 ? Vector.NULL_BOOLEAN : (byte) (pick & 1));
             case SYMBOL, VARCHAR, JSON -> v.setText(i, pick < 10 ? null : "s" + random.nextInt(12));
             case UUID -> UuidSamples.set(v, i, UuidSamples.next(random));
             case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> ArraySamples.set(v, i, ArraySamples.next(random, v.type));

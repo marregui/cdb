@@ -48,7 +48,7 @@ class IlpAppenderTest {
                 try (final TableReader r = store.reader("cpu")) {
                     assertThat(rows(r)).containsExactly(
                             "\"h1\"|\"x\"|3|0.5|true|" + t + "|null",
-                            "\"h2\"|null|null|2.0|false|" + (t + 1L) + "|9");
+                            "\"h2\"|null|null|2.0|null|" + (t + 1L) + "|9");
                 }
             }
             store.writer("cpu", 0L).close();

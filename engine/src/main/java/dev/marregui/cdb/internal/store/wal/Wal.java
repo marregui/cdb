@@ -24,6 +24,7 @@ import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.files.TableFiles;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.TableDef;
+import dev.marregui.cdb.internal.vector.Vector;
 
 /**
  * The write-ahead log of one table, {@code <table>/_wal}: a header (magic, format version, salt), then one frame per
@@ -960,7 +961,7 @@ public final class Wal {
                 }
                 case BOOLEAN -> {
                     for (int r = 0; r < n; r++) {
-                        frame.put((byte) (rows.getBoolean(c, r) ? 1 : 0));
+                        frame.put(rows.getBits(c, r));
                     }
                 }
                 case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> {
@@ -1054,10 +1055,10 @@ public final class Wal {
                 case BOOLEAN -> {
                     for (int r = 0; r < size; r++) {
                         final byte b = body.get();
-                        if (b != 0 && b != 1) {
-                            throw undecodable("boolean other than 0 or 1", offset, txn, b);
+                        if (b != 0 && b != 1 && b != Vector.NULL_BOOLEAN) {
+                            throw undecodable("boolean other than 0, 1 or 3", offset, txn, b);
                         }
-                        rows.setBoolean(c, r, b == 1);
+                        rows.setBits(c, r, b);
                     }
                 }
                 case SYMBOL, VARCHAR, JSON -> {

@@ -86,10 +86,13 @@ public final class ViewPlanner {
         for (final Field f : query.fields()) {
             columns.add(new ColumnDef(f.name(), f.type()));
         }
+        // a view the older rule would answer otherwise, now or with a column more, says that it follows this one
+        final boolean nullBooleans = differsUnderNullAsFalse(c.query(), bases, nowMicros)
+                || comparesRows(query) && differsUnderNullAsFalse(c.query(), withNullBoolean(bases), nowMicros);
         final PartitionBy partitionBy = c.partitionBy() == null
                 ? bases.apply(inputs.getFirst().table()).partitionBy() : Ddl.partitionBy(c.partitionBy(), pos);
         final TableDef def = new TableDef(c.name(), columns, timestamp, partitionBy, List.of(), 0)
-                .withView(new ViewDef(c.queryText(), policy(c.refresh()), inputs));
+                .withView(new ViewDef(c.queryText(), policy(c.refresh()), inputs, nullBooleans));
         return new Plan.CreateView(def, c.ifNotExists(), query);
     }
 
@@ -281,6 +284,33 @@ public final class ViewPlanner {
     }
 
     /**
+     * True when {@code plan} compares whole rows, by DISTINCT or a set operation: over a {@code *} a column added to
+     * the table later is then a part of what is compared.
+     */
+    private static boolean comparesRows(final Plan plan) {
+        return plan instanceof Plan.Distinct || plan instanceof final Plan.SetOp s && !"union all".equals(s.op())
+                || children(plan).stream().anyMatch(ViewPlanner::comparesRows);
+    }
+
+    /** True when {@link NullAsFalse} changes an expression of {@code body}, or {@code body} does not plan. */
+    private static boolean differsUnderNullAsFalse(
+            final Ast.QueryBody body,
+            final Function<String, TableDef> tables,
+            final long nowMicros
+    ) {
+        final NullAsFalse rule = new NullAsFalse();
+        try {
+            ScopedValue.where(NullAsFalse.RULE, rule)
+                    .run(() -> Planner.of(tables, nowMicros, false).query(body, Map.of()));
+        } catch (final CdbException _) {
+            // with a column more in every table two sides of a set operation can differ in width, which says nothing of
+            // a column more in one of them: the mark is the safe answer
+            return true;
+        }
+        return rule.applied();
+    }
+
+    /**
      * The bucket of a {@code timestamp_floor} of {@code spec}, a unit after an optional count; null for none. The
      * function takes the unit: {@link #never(List)} has refused any other.
      */
@@ -346,6 +376,30 @@ public final class ViewPlanner {
             }
         }
         return refused;
+    }
+
+    /**
+     * True when {@code body}, the query of {@code view}, names a BOOLEAN of a table that can be NULL. The view was made
+     * without one, so a column of that name was replaced since, and that change marked every stored row to be computed
+     * again: no row of the older rule has to be matched. A view with a BOOLEAN of its own that stores false for NULL
+     * keeps the rule all the same, as it could not store the new answer. The query names such a column when it does not
+     * plan, or gives other columns, over tables without them; a {@code *} in a subquery names none.
+     */
+    private static boolean leavesNullAsFalse(final Planner own, final TableDef view, final Ast.QueryBody body) {
+        if (view.columns().stream().anyMatch(ColumnDef::nullAsFalse) || view.view().inputs().stream()
+                .map(i -> own.tables().apply(i.table())).allMatch(t -> t == null || withoutNullBooleans(t) == t)) {
+            return false;
+        }
+        final Function<String, TableDef> older = name -> {
+            final TableDef def = own.tables().apply(name);
+            return def == null ? null : withoutNullBooleans(def);
+        };
+        try {
+            return !Planner.of(older, own.nowMicros(), false).query(body, Map.of()).plan().fields()
+                    .equals(Planner.scan(view).fields());
+        } catch (final CdbException _) {
+            return true;
+        }
     }
 
     private static List<Bound> joined(final List<? extends Bound> first, final List<? extends Bound> second) {
@@ -443,7 +497,10 @@ public final class ViewPlanner {
 
     /**
      * The query of {@code view} planned by {@code own}, a planner of its own; null when its columns are no longer the
-     * ones the view stores, as after a column of a {@code SELECT *} table was added or changed its type.
+     * ones the view stores, as after a column of a {@code SELECT *} table was added or changed its type. In a view
+     * without {@link ViewDef#nullBooleans} a BOOLEAN is false for NULL throughout the query: a row computed now is
+     * then the one an earlier release stored. {@link #leavesNullAsFalse} tells the views for which that no longer
+     * holds.
      */
     private static Plan query(final Planner own, final TableDef view) {
         // what a wire knows of its parameters is by position in the statement it runs, which is not this text
@@ -452,7 +509,10 @@ public final class ViewPlanner {
                     if (!(Parser.parse(view.view().query()) instanceof Ast.Query(final Ast.QueryBody body))) {
                         return null;
                     }
-                    final Plan plan = own.shared(own.query(body, Map.of()).plan());
+                    final Plan plan = view.view().nullBooleans() || leavesNullAsFalse(own, view, body)
+                            ? own.shared(own.query(body, Map.of()).plan())
+                            : ScopedValue.where(NullAsFalse.RULE, new NullAsFalse())
+                                    .call(() -> own.shared(own.query(body, Map.of()).plan()));
                     return plan.fields().equals(Planner.scan(view).fields()) ? plan : null;
                 });
     }
@@ -611,6 +671,25 @@ public final class ViewPlanner {
 
     private static Plan.ViewScan viewScan(final TableDef view, final Plan query) {
         return new Plan.ViewScan(view.name(), Planner.scan(view), query, view.timestampIndex(), view.view().inputs());
+    }
+
+    /** {@code tables}, each with a BOOLEAN column more that can be NULL, of a name no table has. */
+    private static Function<String, TableDef> withNullBoolean(final Function<String, TableDef> tables) {
+        return name -> {
+            final TableDef def = tables.apply(name);
+            return def == null ? null : def.withColumn(new ColumnDef(" ", CdbType.BOOLEAN));
+        };
+    }
+
+    /** {@code def} without its BOOLEAN columns that can be NULL; {@code def} itself when it has none. */
+    private static TableDef withoutNullBooleans(final TableDef def) {
+        TableDef fewer = def;
+        for (int c = def.columns().size() - 1; c >= 0; c--) {
+            if (def.columns().get(c).type() == CdbType.BOOLEAN && !def.columns().get(c).nullAsFalse()) {
+                fewer = fewer.withoutColumn(c);
+            }
+        }
+        return fewer;
     }
 
     /** The tables a view being created reads, by name: {@code tables} but for the views among them, refused. */

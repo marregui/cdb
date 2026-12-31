@@ -164,7 +164,7 @@ ts                    city    temp
 |---|---|---|
 | `=` `!=` `<>` `<` `<=` `>` `>=` | compare two values | `temp > 25`: 3 rows |
 | `AND`, `OR`, `NOT` | combine tests | `city = 'Oslo' AND rain > 0`: 4 rows |
-| a `BOOLEAN` column alone | true where the column is true | `WHERE NOT sunny`: 6 rows |
+| a `BOOLEAN` column alone | keeps the rows where the column is true; `NOT` keeps those where it is false | `WHERE NOT sunny`: 6 rows |
 | `IN (a, b, …)` | equal to one of a list | `city IN ('Lima', 'Oslo')`: 7 rows |
 | `BETWEEN a AND b` | from a to b, both included | `temp BETWEEN 18 AND 19.5`: 4 rows |
 | `LIKE` | text pattern: `%` any run, `_` one character, `\` escapes; an empty pattern matches nothing | `note LIKE 'dr%'`: the two drizzles |
@@ -210,15 +210,68 @@ A time filter on the designated timestamp is cheap: cdb opens only the partition
 | Rule | Example |
 |---|---|
 | A calculation with `NULL` gives `NULL` | `1 + NULL` is `NULL` |
-| A test is always true or false, never `NULL` | `temp > 10` is false where `temp` is `NULL` |
-| So the opposite test is true there | `temp != 31.0` and `NOT (temp > 10)` keep the `NULL` row |
+| A comparison is always true or false, never `NULL` | `temp > 10` is false where `temp` is `NULL` |
+| So the opposite comparison is true there | `temp != 31.0` and `NOT (temp > 10)` keep the `NULL` row |
 | `NULL` equals `NULL` | `note = NULL` finds the row without a note, as `note IS NULL` does |
 | `coalesce(a, b, …)` gives the first value that is present | `coalesce(note, 'none')` |
 | `||` reads `NULL` as an empty text | `'a' || NULL || 'b'` is `ab` |
-| A `BOOLEAN` has no `NULL` | a missing `BOOLEAN` reads `false` |
+| `NOT`, `AND` and `OR` can give `NULL`, from a `BOOLEAN` that is `NULL` | `NOT alarm` is `NULL` where `alarm` is `NULL`: [below](#a-boolean-that-is-null) |
 | Division by zero gives `NULL` | `1 / 0` is `NULL` |
 
-Other databases give tests a third answer, "unknown". cdb does not, so check these rules when you port a query.
+Other databases give comparisons a third answer, "unknown". cdb does not, so check these rules when you port a query.
+
+#### A BOOLEAN that is NULL
+
+A pump that sent no `alarm` has not said "no alarm". Its `alarm` is `NULL`:
+
+```sql
+CREATE TABLE pumps (pump SYMBOL, alarm BOOLEAN);
+INSERT INTO pumps VALUES ('p1', true), ('p2', false), ('p3', NULL);
+SELECT pump, alarm, NOT alarm AS negated, alarm != true AS differs FROM pumps;
+```
+
+```text
+pump  alarm  negated  differs
+p1    true   false    false
+p2    false  true     true
+p3    NULL   NULL     true
+```
+
+`WHERE` keeps a row only when its condition is true, so `NULL` drops it. **`NOT alarm` and `alarm != true` are therefore
+not the same:** the first is `NULL` for `p3`, the second is a comparison and true.
+
+| You want | Write | Finds |
+|---|---|---|
+| the pumps with an alarm | `WHERE alarm` | `p1` |
+| the pumps that said "no alarm" | `WHERE NOT alarm`, or `alarm = false` | `p2` |
+| every pump without an alarm, the silent ones too | `WHERE alarm != true` | `p2`, `p3` |
+| the silent pumps | `WHERE alarm IS NULL` | `p3` |
+
+`AND` and `OR` give `NULL` only when the `NULL` decides the answer:
+
+| `alarm` is `NULL` | Answer |
+|---|---|
+| `alarm AND false` | `false` |
+| `alarm AND true` | `NULL` |
+| `alarm OR true` | `true` |
+| `alarm OR false` | `NULL` |
+
+`count(alarm)` leaves the silent pump out, as it does for every type, and so does an average:
+
+```sql
+SELECT count(*) AS pumps, count(alarm) AS answered, count_if(alarm) AS alarms, avg(alarm::LONG) AS share FROM pumps;
+```
+
+```text
+pumps  answered  alarms  share
+3      2         1       0.5
+```
+
+`GROUP BY` and `DISTINCT` take `NULL` as a value of its own. `ORDER BY alarm` gives `NULL`, `false`, `true`. A `CASE`
+takes a branch only when its condition is true.
+
+In a column [made before 1.17.0](upgrading.md#32-a-boolean-made-before-1170) a missing value is `false`. A query can
+still make a `NULL` from it: a `LEFT JOIN` gives one to a row without a partner.
 
 ## 5. ORDER BY and LIMIT: sort and cut
 
@@ -974,7 +1027,7 @@ What it saves, what it costs and what an older cdb says to it: [cdb §5.5](cdb.m
 
 | Statement | Effect |
 |---|---|
-| `ALTER TABLE weather ADD COLUMN wind DOUBLE` | a new column; old rows read `NULL` (`false` for `BOOLEAN`) |
+| `ALTER TABLE weather ADD COLUMN wind DOUBLE` | a new column; old rows read `NULL` |
 | `ALTER TABLE weather ADD humidity LONG, station SYMBOL` | several columns; `COLUMN` is optional |
 | `ALTER TABLE machine_events ADD COLUMN site SYMBOL GENERATED ALWAYS AS (doc ->> 'site') STORED` | a [generated column](json.md#3-keep-a-value-of-a-document-in-its-own-column), computed for the old rows too |
 | `ALTER TABLE weather RENAME COLUMN wind TO gust` | a new name |
@@ -1050,8 +1103,12 @@ ts                    city    high  rain
 **A read of a view answers what its query answers on the tables as they are now.** The stored rows are a cache. When a
 row of `weather` is written, changed or deleted, cdb marks the days it touches. A read takes the unmarked days from the
 store and computes the marked ones from `weather`, so an old answer is never handed out, whatever the refresh clause.
-There is one exception, and it is deliberate: a view keeps its rows when the partitions they came from are dropped,
-unless its mapping is `FULL` ([below](#when-the-tables-under-a-view-change)).
+There are two exceptions, and they are deliberate:
+
+- A view keeps its rows when the partitions they came from are dropped, unless its mapping is `FULL`
+  ([below](#when-the-tables-under-a-view-change)).
+- A view made before 1.17.0 takes `false` for a `BOOLEAN` that is `NULL`, everywhere in its query
+  ([upgrading §3.2](upgrading.md#32-a-boolean-made-before-1170)). Drop it and create it again to get the `NULL`.
 
 > **Learn: a materialised view.** A plain view is a saved query: every read computes it again. A materialised view
 > also saves the answer. The hard part is to notice when the answer is out of date. Many rows arrive in time order, so
@@ -1580,7 +1637,7 @@ no file is refused. As in a shell, `*` skips names that start with a dot. No oth
 
 | In the file | In cdb |
 |---|---|
-| `BOOLEAN` | `BOOLEAN`; an absent value is `false`, as cdb's `BOOLEAN` has no `NULL` |
+| `BOOLEAN` | `BOOLEAN` |
 | `INT32`, `INT64` and the integer types on them, except unsigned 64-bit | `LONG` |
 | `FLOAT`, `DOUBLE`, `DECIMAL` | `DOUBLE` |
 | `STRING` | `VARCHAR`, which must be UTF-8 |
@@ -1849,7 +1906,8 @@ Written in the statement as a constant, or sent as a parameter, it fails the sta
 `DELETE FROM requests WHERE id = 'typo'::UUID` would otherwise delete every row without an `id`.
 
 Casts from text to `BOOLEAN` or `BOOL` return true for `true` in any case. They accept every other text value
-and return false.
+and return false, for an empty text too. `NULL::BOOLEAN` is `NULL`, and a `BOOLEAN` that is `NULL` stays `NULL` in every
+cast.
 
 Casting or inserting a `TIMESTAMP` into `TIMESTAMP_NS` scales exactly and rejects overflow. Converting
 `TIMESTAMP_NS` to `TIMESTAMP` floors to the preceding whole microsecond, including before 1970.

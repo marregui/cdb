@@ -23,6 +23,7 @@ class TableFilesViewTest {
 
     private static final String SOURCE = "test";
     private static final int VIEW_FORMAT = 10;
+    private static final int NULL_BOOLEAN_FORMAT = 11;
 
     /// A table without a view keeps the format it had, so an earlier release still opens it.
     @Test
@@ -49,6 +50,24 @@ class TableFilesViewTest {
         }
     }
 
+    /// A view whose query computes a BOOLEAN that can be NULL has a line and a format of its own, and reads back.
+    @Test
+    void readsBackAViewOfNullBooleans() {
+        final ViewDef plain = MV.view();
+        final TableDef view = MV.withView(new ViewDef(plain.query(), plain.refresh(), plain.inputs(), true));
+        final String text = TableFiles.encodeMeta(view);
+
+        assertThat(text).startsWith("format=" + NULL_BOOLEAN_FORMAT + "\n").contains("\nnullBooleans=true\n");
+        assertThat(TableFiles.decodeMeta(text, SOURCE)).isEqualTo(view).isNotEqualTo(MV);
+        for (final String broken : List.of(
+                text.replace("format=" + NULL_BOOLEAN_FORMAT, "format=" + VIEW_FORMAT),
+                text.replace("nullBooleans=true", "nullBooleans=false"),
+                without(without(without(text, "view="), "refresh="), "viewInput="))) {
+            assertThatThrownBy(() -> TableFiles.decodeMeta(broken, SOURCE)).as(broken)
+                    .isInstanceOf(CdbException.class);
+        }
+    }
+
     /// A view's line in an earlier format, a part of a definition without the others, and a part that is not one are
     /// refused.
     @Test
@@ -56,7 +75,7 @@ class TableFilesViewTest {
         final String text = TableFiles.encodeMeta(MV);
         for (final String broken : List.of(
                 text.replace("format=" + VIEW_FORMAT, "format=" + (VIEW_FORMAT - 1)),
-                text.replace("format=" + VIEW_FORMAT, "format=" + (VIEW_FORMAT + 1)),
+                text.replace("format=" + VIEW_FORMAT, "format=" + (NULL_BOOLEAN_FORMAT + 1)),
                 without(text, "view="),
                 without(text, "refresh="),
                 without(text, "viewInput="),

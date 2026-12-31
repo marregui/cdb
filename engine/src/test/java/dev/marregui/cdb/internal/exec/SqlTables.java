@@ -190,14 +190,12 @@ record SqlTables(long baseMicros, List<Table> tables) {
 
         private static String literal(final Object value, final CdbType type, final boolean reference) {
             return switch (type) {
-                // cdb: "A BOOLEAN has no NULL: a missing BOOLEAN reads false"
-                case BOOLEAN -> value == null && reference ? "false" : String.valueOf(value);
                 case TIMESTAMP -> value == null || reference ? String.valueOf(value) : instant((Long) value);
                 case SYMBOL, VARCHAR, JSON -> value == null ? "NULL" : quoted((String) value);
                 // "`80000000-0000-0000-8000-000000000000` is `NULL`"
                 case UUID -> value == null || reference && value.equals(UuidSamples.NULL.toString()) ? "NULL"
                         : quoted((String) value);
-                case LONG, DOUBLE, TIMESTAMP_NS -> String.valueOf(value);
+                case BOOLEAN, LONG, DOUBLE, TIMESTAMP_NS -> String.valueOf(value);
                 case DOUBLE_ARRAY, LONG_ARRAY -> value == null ? "NULL" : reference
                         ? SqlDialects.array(type, (String) value).ref() : SqlDialects.array(type, (String) value).cdb();
                 case BINARY -> throw new IllegalArgumentException("no generated table has a BINARY column");

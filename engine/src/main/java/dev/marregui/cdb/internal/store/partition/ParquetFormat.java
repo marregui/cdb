@@ -3,7 +3,9 @@ package dev.marregui.cdb.internal.store.partition;
 import java.io.IOException;
 import java.nio.file.Path;
 
+import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.TableDef;
+import dev.marregui.cdb.internal.vector.Vector;
 
 /**
  * Writes and reads the Parquet file of a detached partition. The store finds it on the classpath
@@ -42,7 +44,11 @@ public interface ParquetFormat {
         /** An array's elements, 8 little-endian bytes each; null for NULL. */
         byte[] arrayValue(int column);
 
-        boolean booleanValue(int column);
+        /**
+         * 1 for true, 0 for false, {@link Vector#NULL_BOOLEAN} for NULL; 0 for NULL in a column that keeps false for it
+         * ({@link ColumnDef#nullAsFalse}).
+         */
+        byte booleanValue(int column);
 
         @Override
         void close() throws IOException;

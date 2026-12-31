@@ -78,6 +78,54 @@ class CompatTest {
         }
     }
 
+    /// The release's BOOLEAN column still keeps false for a missing value, inserted or updated, and its other answers
+    /// stand, also after a BOOLEAN that can be NULL joins it and moves the table to that column's format.
+    @ParameterizedTest(name = "cdb {0}")
+    @MethodSource("releases")
+    void aBooleanOfAnEarlierReleaseKeepsFalse(final String release, @TempDir final Path scratch)
+            throws IOException, URISyntaxException {
+        final Path fixture = compatFolder().resolve(release);
+        final Expected expected = Expected.read(fixture.resolve("EXPECTED"));
+        final Path root = scratch.resolve("root");
+        copy(fixture.resolve("root"), root);
+        final String lastDay = expected.days().getLast();
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run(insert(expected, NEW_DAY, 0).replace("true", "NULL"));
+            cdb.run("UPDATE " + TABLE + " SET b = NULL WHERE ts >= '" + lastDay + "T00:00:00.000000Z'");
+            assertOldBoolean(release, cdb, expected, lastDay);
+            cdb.run("ALTER TABLE " + TABLE + " ADD COLUMN fresh BOOLEAN");
+        }
+        assertThat(Files.readString(root.resolve(TABLE).resolve("_meta"))).startsWith("format=11\n")
+                .contains("\ncol=b:BOOLEAN\n", "\ncol=fresh:BOOLEAN:nullable\n");
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertOldBoolean(release, cdb, expected, lastDay);
+            assertThat(cdb.run("SELECT fresh FROM " + TABLE + " WHERE fresh IS NOT NULL").rowCount()).isZero();
+        }
+    }
+
+    private static void assertOldBoolean(final String release, final Cdb cdb, final Expected expected,
+            final String lastDay) {
+        for (final String day : expected.days()) {
+            if (day.equals(expected.parquet())) {
+                continue;
+            }
+            final CdbResult rows = dayRows(cdb, day);
+            final int b = index(rows, "b");
+            if (!day.equals(lastDay)) {
+                assertThat(digest(rows, b)).as("cdb %s: b on %s", release, day).isEqualTo(expected.digest(day, "b"));
+                continue;
+            }
+            for (int row = 0; row < rows.rowCount(); row++) {
+                assertThat(cell(rows, row, b)).as("cdb %s: b updated to NULL", release).isEqualTo("false");
+            }
+        }
+        final CdbResult inserted = dayRows(cdb, NEW_DAY);
+        assertThat(inserted.rowCount()).isOne();
+        assertThat(cell(inserted, 0, index(inserted, "b"))).as("cdb %s: b inserted as NULL", release)
+                .isEqualTo("false");
+        assertThat(cdb.run("SELECT b FROM " + TABLE + " WHERE b IS NULL").rowCount()).isZero();
+    }
+
     private static void check(final String release, final Expected expected, final Path root) {
         final String lastDay = expected.days().getLast();
         try (final Cdb cdb = Cdb.open(root)) {

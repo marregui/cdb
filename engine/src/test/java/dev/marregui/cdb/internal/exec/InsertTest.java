@@ -41,13 +41,13 @@ class InsertTest {
     }
 
     /// A column list in another order than the table's maps each value by name, and the columns it leaves out read
-    /// NULL (BOOLEAN, which has no NULL, reads false).
+    /// NULL.
     @Test
     void columnsLeftOutAreNull() {
         try (final Cdb cdb = Cdb.open(root)) {
             cdb.run(TABLE);
             cdb.run("INSERT INTO t (n, ts) VALUES (7, '2026-11-15T10:07:00.000000Z')");
-            assertThat(rows(cdb.run("SELECT * FROM t"))).containsExactly("2026-11-15T10:07:00Z|||7||false");
+            assertThat(rows(cdb.run("SELECT * FROM t"))).containsExactly("2026-11-15T10:07:00Z|||7||");
         }
     }
 

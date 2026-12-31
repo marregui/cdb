@@ -161,7 +161,7 @@ final class EachQueryBinder {
         return expr -> {
             if (expr instanceof final Ast.Call call && SelectPlanner.isAggregate(call)) {
                 final int a = texts.indexOf(Names.text(call, true));
-                return new Bound.Column(a, aggs.get(a).type());
+                return NullAsFalse.column(new Bound.Column(a, aggs.get(a).type()));
             }
             if (expr instanceof Ast.Ident(final List<String> parts, final int at)) {
                 if (rel.find(parts, at) >= 0) {

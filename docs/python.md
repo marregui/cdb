@@ -154,7 +154,8 @@ dtype: object
 For a result too large for one frame, call `to_pandas()` on each batch of a reader.
 
 pandas has no NULL for whole numbers and truth values of its own: a `LONG` column with a NULL becomes `float64`, and
-large numbers lose digits. Keep Arrow's types to avoid it:
+large numbers lose digits. A `BOOLEAN` column with a NULL becomes `object`, which holds `True`, `False` and `None`. Keep
+Arrow's types to avoid both:
 
 ```python
 import pandas as pd
@@ -239,7 +240,7 @@ DuckDB prints times in your computer's time zone; the instants are the same.
 
 A SQL `NULL` is an Arrow null, and `None` in Python, for every type and for an array's elements. cdb has no NaN: a
 calculation without a result is NULL. An infinite `DOUBLE` arrives as `inf`, where `/exec` gives `null`, as JSON has no
-infinity. cdb's `BOOLEAN` has no NULL either, so one reads back as `false`.
+infinity. In Python `not None` is true, so ask `value is False` when a missing `BOOLEAN` must not count as false.
 
 ```python
 one = client.table("""SELECT cast('{"rpm": 1800}' AS JSON) AS state,

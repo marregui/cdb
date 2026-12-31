@@ -35,7 +35,7 @@ three defects fixed and every security gap closed.
 | `DROP TABLE [IF EXISTS] t` | Removes the table in one step that a crash finishes or undoes; a reader that holds a snapshot reads on until it closes |
 | `TRUNCATE TABLE t` | Removes every row in one transaction; the definition stays |
 | `ALTER TABLE t DROP PARTITION LIST 'p'[, …]` / `… WHERE <condition on the designated timestamp>` | Removes whole partitions in one transaction, a direct commit named by a checkpoint, as a truncate is, so no logged record can bring a dropped row back |
-| `DELETE FROM t [WHERE …]` | Rewrites the table without the matching rows in one transaction, as UPDATE does; the rows whose condition is TRUE go (a condition is never NULL: `x != 3` is TRUE where `x` is NULL) |
+| `DELETE FROM t [WHERE …]` | Rewrites the table without the matching rows in one transaction, as UPDATE does; the rows whose condition is TRUE go (a comparison is never NULL: `x != 3` is TRUE where `x` is NULL) |
 | `SHOW PARTITIONS FROM t`, `table_partitions(t)` | One row per partition, under the camelCase field names existing clients and dashboards already read (`numRows`, `diskSize`, `minTimestamp`, `active`, …), kept as a client contract |
 | `SHOW WAL [FROM t]`, `show_wal()` | The write-ahead log's state per table |
 | `EXPLAIN <statement>` | One row per line: the plan tree and the executor's choices (columns read after pruning, parallel or serial, late read, join build side); a change is planned, not run |

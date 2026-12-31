@@ -38,8 +38,8 @@ class CdbServeRestoreTest {
                     + " TTL 2 DAYS DEDUP UPSERT KEYS(ts, host)");
             cdb.run("INSERT INTO metrics VALUES ('2026-11-14T10:00:00.000000Z', 'a', 1.5),"
                     + " ('2026-11-15T10:00:00.000000Z', NULL, NULL)");
-            cdb.run("CREATE TABLE loose (x LONG, s VARCHAR)");
-            cdb.run("INSERT INTO loose VALUES (2, 'b'), (1, NULL)");
+            cdb.run("CREATE TABLE loose (x LONG, s VARCHAR, ok BOOLEAN)");
+            cdb.run("INSERT INTO loose VALUES (2, 'b', true), (1, NULL, NULL), (3, 'c', false)");
             cdb.run("BACKUP TO '" + backup + "'");
         }
     }
@@ -231,6 +231,8 @@ class CdbServeRestoreTest {
     private void assertSameData(final Path data) {
         try (final Cdb from = Cdb.open(backup); final Cdb to = Cdb.open(data)) {
             assertThat(to.tables()).isEqualTo(from.tables());
+            assertThat(text(to.run("SELECT x FROM loose WHERE ok IS NULL"))).containsExactly("1");
+            assertThat(text(to.run("SELECT x FROM loose WHERE ok = false"))).containsExactly("3");
             for (final String table : from.tables()) {
                 assertThat(text(to.run("SHOW CREATE TABLE " + table))).as(table)
                         .isEqualTo(text(from.run("SHOW CREATE TABLE " + table)));

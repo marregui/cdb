@@ -16,7 +16,7 @@ import dev.marregui.cdb.internal.vector.Vector;
 
 /**
  * Conversions between the types, with QuestDB's results: DOUBLE to LONG truncates and is NULL when NaN or out of
- * range; text is read as {@link TextValues} says; numbers to BOOLEAN are true when nonzero and not NULL; text to UUID
+ * range; text is read as {@link TextValues} says; numbers to BOOLEAN are true when nonzero; text to UUID
  * reads {@link Uuids#isText} and anything else is NULL, and a UUID converts to nothing but text
  * ({@link Signatures#castable}). Unlike QuestDB, which prints a NULL LONG or a NaN as {@code null} or {@code NaN},
  * NULL stays NULL. An array converts element by element; its text is {@code [1.0,null,2.0]}, and a text that is none is
@@ -148,7 +148,11 @@ public final class Cast {
                 }
                 case BOOLEAN -> {
                     for (int i = 0; i < n; i++) {
-                        out.setBoolean(i, asBoolean(in, i));
+                        if (in.isNull(i)) {
+                            out.setNull(i);
+                        } else {
+                            out.setBoolean(i, asBoolean(in, i));
+                        }
                     }
                 }
                 case SYMBOL, VARCHAR, JSON -> {
@@ -262,7 +266,7 @@ public final class Cast {
         return switch (in.type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> in.getLong(i);
             case DOUBLE -> doubleToLong(in.getDouble(i));
-            case BOOLEAN -> in.getBoolean(i) ? 1 : 0;
+            case BOOLEAN -> in.isNull(i) ? Vector.NULL_LONG : in.getBoolean(i) ? 1 : 0;
             case SYMBOL, VARCHAR, JSON -> {
                 final byte[] utf8 = timestamp ? null : in.utf8(i);
                 if (utf8 != null && TextValues.isShortNumber(utf8, in.utf8Start(i), in.utf8Length(i))) {
@@ -283,7 +287,7 @@ public final class Cast {
         return switch (in.type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> longToDouble(in.getLong(i));
             case DOUBLE -> in.getDouble(i);
-            case BOOLEAN -> in.getBoolean(i) ? 1 : 0;
+            case BOOLEAN -> in.isNull(i) ? Double.NaN : in.getBoolean(i) ? 1 : 0;
             case SYMBOL, VARCHAR, JSON -> {
                 final String text = in.textAt(i);
                 yield text == null ? Double.NaN : TextValues.toDouble(text);
@@ -320,7 +324,7 @@ public final class Cast {
                 yield sink.toString();
             }
             case DOUBLE -> Double.isNaN(in.getDouble(i)) ? null : Double.toString(in.getDouble(i));
-            case BOOLEAN -> in.getBoolean(i) ? "true" : "false";
+            case BOOLEAN -> in.isNull(i) ? null : in.getBoolean(i) ? "true" : "false";
             case SYMBOL, VARCHAR, JSON -> in.textAt(i);
             case UUID -> in.isNull(i) ? null : Uuids.text(in.uuidHigh(i), in.uuidLow(i));
             case DOUBLE_ARRAY, LONG_ARRAY -> {
@@ -353,7 +357,11 @@ public final class Cast {
                     sink.append(in.getDouble(i));
                 }
             }
-            case BOOLEAN -> sink.append(in.getBoolean(i));
+            case BOOLEAN -> {
+                if (!in.isNull(i)) {
+                    sink.append(in.getBoolean(i));
+                }
+            }
             case SYMBOL, VARCHAR, JSON -> {
                 if (!in.isNull(i)) {
                     sink.append(in.textAt(i));

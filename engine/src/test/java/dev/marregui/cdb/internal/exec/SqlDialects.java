@@ -130,14 +130,17 @@ final class SqlDialects {
         return SqlExpr.of(CdbType.BOOLEAN, cdb, ref);
     }
 
-    /// `CASE WHEN test THEN a ELSE b END`, or without `ELSE` for a null `b`: "A `BOOLEAN` has no `NULL`", so a BOOLEAN
-    /// that no branch answers is false.
+    /// `x` as a call that answers it, NULL included.
+    static SqlExpr asCall(final SqlExpr x) {
+        return bool(x.cdb(), "coalesce(" + x.ref() + ", NULL)");
+    }
+
+    /// `CASE WHEN test THEN a ELSE b END`, or without `ELSE` for a null `b`: NULL where no branch answers.
     static SqlExpr caseWhen(final SqlExpr test, final SqlExpr a, final SqlExpr b) {
         final String cdbElse = b == null ? "" : " ELSE " + b.cdb();
         final String refElse = b == null ? "" : " ELSE " + b.ref();
-        final String ref = "(CASE WHEN " + test.ref() + " THEN " + a.ref() + refElse + " END)";
         return unify(a, b == null ? a : b, "(CASE WHEN " + test.cdb() + " THEN " + a.cdb() + cdbElse + " END)",
-                a.type() == CdbType.BOOLEAN ? missingIsFalse(ref) : ref);
+                "(CASE WHEN " + test.ref() + " THEN " + a.ref() + refElse + " END)");
     }
 
     /// `upper` or `lower`.
@@ -236,7 +239,7 @@ final class SqlDialects {
                 negated);
     }
 
-    /// "A `BOOLEAN` has no `NULL`", so `IS NULL` of one is false.
+    /// `IS NULL`, or `IS NOT NULL`: true or false for any type.
     static SqlExpr isNull(final SqlExpr x, final boolean negated) {
         return bool('(' + x.cdb() + (negated ? " IS NOT NULL)" : " IS NULL)"),
                 '(' + x.ref() + (negated ? " IS NOT NULL)" : " IS NULL)"));
@@ -295,16 +298,6 @@ final class SqlDialects {
 
     static SqlExpr minus(final SqlExpr x) {
         return SqlExpr.number(x.type(), "(-" + x.cdb() + ')', "(-" + x.ref() + ')', x.bound(), x.bits());
-    }
-
-    /// A BOOLEAN of the reference that may be NULL, as cdb reads it: "A `BOOLEAN` has no `NULL`".
-    static String missingIsFalse(final String ref) {
-        return "coalesce(" + ref + ", false)";
-    }
-
-    /// `x`, its NULL read as false when it is a BOOLEAN; any other type stays as it is.
-    static SqlExpr missingIsFalse(final SqlExpr x) {
-        return x.type() == CdbType.BOOLEAN ? bool(x.cdb(), missingIsFalse(x.ref())) : x;
     }
 
     static SqlExpr not(final SqlExpr x) {

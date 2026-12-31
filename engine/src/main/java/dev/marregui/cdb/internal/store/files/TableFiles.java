@@ -36,8 +36,11 @@ import dev.marregui.cdb.internal.store.schema.ViewMapping;
  * by itself has a line {@code compressed=true}, only in format 9. A materialised view's table, only in format 10, has
  * {@code view=<Base64 of its query>}, {@code refresh=<kind>:<period in microseconds>} and, per table it reads,
  * {@code viewInput=<mapping>,<bucket count>,<bucket unit, - for none>,<before>,<after>,<table>}, the last two times in
- * microseconds. Format 1 is still read, its SYMBOL columns taking cdb's defaults. {@code _txn}: the transaction
- * number, then one {@code <folder>\t<rows>\t<columns>} line per partition. The checkpoint writes attached
+ * microseconds, and {@code nullBooleans=true}, only in format 11, for a view with {@link ViewDef#nullBooleans}. A
+ * BOOLEAN column that can be NULL adds {@code :nullable}, only in format 11; one without it was made by an earlier
+ * release and keeps {@code false} for a missing value. Format 1 is still read, its SYMBOL columns taking
+ * cdb's defaults. {@code _txn}: the transaction number, then one {@code <folder>\t<rows>\t<columns>} line per
+ * partition. The checkpoint writes attached
  * partitions in time order, then detached partitions in time order. The third field counts the leading columns with
  * files and defaults to -1 when absent. A detached entry has an {@code @detached=} prefix, which older readers
  * refuse. A partition whose column files are compressed has an {@code @packed=} prefix, before the detached one if
@@ -79,7 +82,10 @@ public final class TableFiles {
     private static final int BINARY_FORMAT = 8;
     private static final int COMPRESSED_FORMAT = 9;
     private static final int VIEW_FORMAT = 10;
-    private static final int NEWEST_FORMAT = VIEW_FORMAT;
+    private static final int NULL_BOOLEAN_FORMAT = 11;
+    private static final int NEWEST_FORMAT = NULL_BOOLEAN_FORMAT;
+    // the option of a BOOLEAN column that can be NULL; one without it keeps false for a missing value
+    private static final String NULLABLE = "nullable";
     private static final String NO_UNIT = "-";
     private static final int VIEW_INPUT_FIELDS = 6;
     // the last option of a generated column, then how its lookup gives the value
@@ -173,6 +179,9 @@ public final class TableFiles {
                         .append(input.beforeMicros()).append(',').append(input.afterMicros()).append(',')
                         .append(input.table()).append('\n');
             }
+            if (view.nullBooleans()) {
+                sb.append("nullBooleans=true\n");
+            }
         }
         for (final ColumnDef column : def.columns()) {
             sb.append("col=").append(column.name()).append(':').append(column.type().name());
@@ -184,6 +193,9 @@ public final class TableFiles {
                 if (column.indexed()) {
                     sb.append(":index=").append(column.indexBlockCapacity());
                 }
+            }
+            if (canBeNull(column)) {
+                sb.append(':').append(NULLABLE);
             }
             if (column.schema() != null) {
                 sb.append(column.pending() ? ":stagedSchema=" : ":schema=").append(Base64.getEncoder()
@@ -209,6 +221,7 @@ public final class TableFiles {
         boolean compressed = false;
         String query = null;
         RefreshPolicy refresh = null;
+        boolean nullBooleans = false;
         final List<ViewInput> inputs = new ArrayList<>();
         final List<ColumnDef> columns = new ArrayList<>();
         int format = 0;
@@ -242,6 +255,12 @@ public final class TableFiles {
                         }
                         compressed = true;
                     }
+                    case "nullBooleans" -> {
+                        if (format < NULL_BOOLEAN_FORMAT || !value.equals("true")) {
+                            throw corrupt(source, line);
+                        }
+                        nullBooleans = true;
+                    }
                     case "view", "refresh", "viewInput" -> {
                         if (format < VIEW_FORMAT) {
                             throw corrupt(source, line);
@@ -264,12 +283,13 @@ public final class TableFiles {
             throw new CdbException("cannot read table definition [file=" + source
                     + ", missing=format|name|partitionBy]", -1);
         }
-        if ((query == null) != (refresh == null) || (query == null) != inputs.isEmpty()) {
+        if ((query == null) != (refresh == null) || (query == null) != inputs.isEmpty()
+                || query == null && nullBooleans) {
             throw new CdbException("cannot read materialized view definition [file=" + source
                     + ", missing=view|refresh|viewInput]", -1);
         }
         final TableDef def = new TableDef(name, columns, timestamp, partitionBy, dedup, ttlMicrosOrMonths,
-                compressed, query == null ? null : new ViewDef(query, refresh, inputs));
+                compressed, query == null ? null : new ViewDef(query, refresh, inputs, nullBooleans));
         for (final ColumnDef column : columns) {
             if (column.generated() != null) {
                 checkSource(def, column, source);
@@ -307,6 +327,10 @@ public final class TableFiles {
 
     /** The format {@code _meta} is written in for {@code def}: the lowest that has all it declares. */
     public static int format(final TableDef def) {
+        if (def.columns().stream().anyMatch(TableFiles::canBeNull)
+                || def.view() != null && def.view().nullBooleans()) {
+            return NULL_BOOLEAN_FORMAT;
+        }
         if (def.view() != null) {
             return VIEW_FORMAT;
         }
@@ -481,6 +505,10 @@ public final class TableFiles {
         }
     }
 
+    private static boolean canBeNull(final ColumnDef column) {
+        return column.type() == CdbType.BOOLEAN && !column.nullAsFalse();
+    }
+
     // the first format whose readers know type: a table is written in the lowest, from FORMAT on, its columns allow
     private static int leastFormat(final CdbType type) {
         return switch (type) {
@@ -603,6 +631,11 @@ public final class TableFiles {
             throw corrupt(source, line);
         }
         if (parts.length == 2) {
+            final ColumnDef column = new ColumnDef(parts[0], type);
+            return type == CdbType.BOOLEAN ? column.asNullAsFalse() : column;
+        }
+        if (format >= NULL_BOOLEAN_FORMAT && type == CdbType.BOOLEAN && parts.length == 3
+                && parts[2].equals(NULLABLE)) {
             return new ColumnDef(parts[0], type);
         }
         if (format >= JSON_SCHEMA_FORMAT && type == CdbType.JSON && parts.length == 3) {

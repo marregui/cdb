@@ -84,6 +84,9 @@ public final class Version implements PartitionReader {
     public final Path parquetFile;
 
     private final CdbType[] types;
+    // per column, whether it is a BOOLEAN one that reads false where it has no file; longer than types once
+    // addNullAsFalse ran; the table's writer replaces the array there, whole, and reader threads read it
+    private volatile boolean[] nullAsFalse;
     private final Path[] dataFiles;
     private final Path[] indexFiles;
     private final long[] dataLength;
@@ -122,6 +125,7 @@ public final class Version implements PartitionReader {
     private Version(
             final Path dir,
             final CdbType[] types,
+            final boolean[] nullAsFalse,
             final Path[] dataFiles,
             final Path[] indexFiles,
             final long[] dataLength,
@@ -145,6 +149,7 @@ public final class Version implements PartitionReader {
         this.packed = packed;
         this.parquetFile = parquetFile;
         this.types = types;
+        this.nullAsFalse = nullAsFalse;
         this.dataFiles = dataFiles;
         this.indexFiles = indexFiles;
         this.dataLength = dataLength;
@@ -182,7 +187,8 @@ public final class Version implements PartitionReader {
 
     /**
      * Opens the version in {@code dir} of {@code rowCount} rows, mapping nothing: each column maps on its first read,
-     * every mapping counted in {@code mappings}. A column of {@code def} with no file there (added later) reads NULL.
+     * every mapping counted in {@code mappings}. A column of {@code def} with no file there (added later) reads NULL,
+     * false when it is {@link ColumnDef#nullAsFalse}.
      * Columns are only added last, so the columns without a file must be a tail of {@code def}'s, and a partition
      * holding rows has the files of its first column and of its designated timestamp: a folder or a file missing
      * otherwise is refused, not read as NULL. Every file is checked to hold what the row count needs before a byte of
@@ -229,6 +235,7 @@ public final class Version implements PartitionReader {
         final List<ColumnDef> columnDefs = def.columns();
         final int n = columnDefs.size();
         final CdbType[] types = new CdbType[n];
+        final boolean[] nullAsFalse = new boolean[n];
         final Path[] dataFiles = new Path[n];
         final Path[] indexFiles = new Path[n];
         final long[] dataLength = new long[n];
@@ -247,6 +254,7 @@ public final class Version implements PartitionReader {
             for (int c = 0; c < n; c++) {
                 final ColumnDef column = columnDefs.get(c);
                 types[c] = column.type();
+                nullAsFalse[c] = column.nullAsFalse();
                 symbols[c] = symbolsByColumn.get(c);
                 final Path d = dir.resolve(column.name() + ".d");
                 if (!Files.exists(d)) {
@@ -318,8 +326,8 @@ public final class Version implements PartitionReader {
                 max = Long.MIN_VALUE;
             }
             final long lower = ts >= 0 ? Retention.floor(def.timestampMicros(min), def.partitionBy()) : Long.MIN_VALUE;
-            return new Version(dir, types, dataFiles, indexFiles, dataLength, packedFiles, symbols, mappings, rowCount,
-                    lower, min, max, mapped, plain, present, packed, appendedTo, null);
+            return new Version(dir, types, nullAsFalse, dataFiles, indexFiles, dataLength, packedFiles, symbols,
+                    mappings, rowCount, lower, min, max, mapped, plain, present, packed, appendedTo, null);
         } catch (final IOException e) {
             throw new CdbException("cannot map partition [dir=" + dir + ']', e);
         }
@@ -343,12 +351,15 @@ public final class Version implements PartitionReader {
         final List<ColumnDef> columnDefs = def.columns();
         final int n = columnDefs.size();
         final CdbType[] types = new CdbType[n];
+        final boolean[] nullAsFalse = new boolean[n];
         for (int c = 0; c < n; c++) {
             types[c] = columnDefs.get(c).type();
+            nullAsFalse[c] = columnDefs.get(c).nullAsFalse();
         }
-        return new Version(dir, types, new Path[n], new Path[n], new long[n], new boolean[n], new SymbolTable[n],
-                mappings, rowCount, Retention.floor(def.timestampMicros(minTimestamp), def.partitionBy()),
-                minTimestamp, maxTimestamp, bytes, bytes, fileColumns, false, null, file);
+        return new Version(dir, types, nullAsFalse, new Path[n], new Path[n], new long[n], new boolean[n],
+                new SymbolTable[n], mappings, rowCount,
+                Retention.floor(def.timestampMicros(minTimestamp), def.partitionBy()), minTimestamp, maxTimestamp,
+                bytes, bytes, fileColumns, false, null, file);
     }
 
     /**
@@ -650,18 +661,15 @@ public final class Version implements PartitionReader {
     }
 
     @Override
-    public void booleans(final int column, final long from, final int n, final boolean[] dst) {
+    public void booleans(final int column, final long from, final int n, final byte[] dst) {
         final Mapped m = acquire(column, CdbType.BOOLEAN, CdbType.BOOLEAN);
         try {
             if (m == null) {
-                Arrays.fill(dst, 0, n, false);
+                Arrays.fill(dst, 0, n, nullBits(column));
                 return;
             }
-            final MemorySegment segment = m.data();
-            // a loop, not MemorySegment.copy: the copy takes no boolean[] (JDK 25: "Not a supported array class")
-            for (int i = 0; i < n; i++) {
-                dst[i] = segment.get(ValueLayout.JAVA_BYTE, from + i) != 0;
-            }
+            MemorySegment.copy(m.data(), ValueLayout.JAVA_BYTE, from, dst, 0, n);
+            Vector.repairBooleans(dst, 0, n, !nullAsFalse[column]);
         } finally {
             release();
         }
@@ -751,9 +759,7 @@ public final class Version implements PartitionReader {
         final Mapped m = acquire(column, dst.type);
         try {
             if (m == null) {
-                for (int i = 0; i < n; i++) {
-                    dst.setNull(at + i);
-                }
+                setMissing(column, dst, at, n);
                 return;
             }
             if (m.packed() != null) {
@@ -765,11 +771,7 @@ public final class Version implements PartitionReader {
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> dst.readLongs(at, segment, from * Long.BYTES, n);
                 case UUID -> dst.readUuids(at, segment, from * Uuids.BYTES, n);
                 case DOUBLE -> dst.readDoubles(at, segment, from * Double.BYTES, n);
-                case BOOLEAN -> {
-                    for (int i = 0; i < n; i++) {
-                        dst.setBoolean(at + i, segment.get(ValueLayout.JAVA_BYTE, from + i) != 0);
-                    }
-                }
+                case BOOLEAN -> dst.readBooleans(at, segment, from, n, !nullAsFalse[column]);
                 case SYMBOL -> {
                     if (!dst.readSymbols(at, segment, from * Integer.BYTES, n, symbols[column],
                             keySizes[column])) {
@@ -861,9 +863,7 @@ public final class Version implements PartitionReader {
         final Mapped m = acquire(column, dst.type);
         try {
             if (m == null) {
-                for (int k = 0; k < n; k++) {
-                    dst.setNull(at + k);
-                }
+                setMissing(column, dst, at, n);
                 return;
             }
             if (m.packed() != null) {
@@ -889,8 +889,10 @@ public final class Version implements PartitionReader {
                     }
                 }
                 case BOOLEAN -> {
+                    final boolean nullable = !nullAsFalse[column];
                     for (int k = 0; k < n; k++) {
-                        dst.setBoolean(at + k, segment.get(ValueLayout.JAVA_BYTE, rows[from + k]) != 0);
+                        dst.setBits(at + k,
+                                Vector.repairBoolean(segment.get(ValueLayout.JAVA_BYTE, rows[from + k]), nullable));
                     }
                 }
                 case SYMBOL -> {
@@ -1268,17 +1270,18 @@ public final class Version implements PartitionReader {
     @Override
     @TestOnly
     public void booleansAt(final int column, final long from, final int[] sel, final int count,
-            final boolean[] dst) {
+            final byte[] dst) {
         final Mapped m = acquire(column, CdbType.BOOLEAN, CdbType.BOOLEAN);
         try {
             if (m == null) {
-                Arrays.fill(dst, 0, count, false);
+                Arrays.fill(dst, 0, count, nullBits(column));
                 return;
             }
             final MemorySegment segment = m.data();
             for (int i = 0; i < count; i++) {
-                dst[i] = segment.get(ValueLayout.JAVA_BYTE, from + sel[i]) != 0;
+                dst[i] = segment.get(ValueLayout.JAVA_BYTE, from + sel[i]);
             }
+            Vector.repairBooleans(dst, 0, count, !nullAsFalse[column]);
         } finally {
             release();
         }
@@ -1732,6 +1735,36 @@ public final class Version implements PartitionReader {
             throw corruptKey(column, row, key);
         }
         return key;
+    }
+
+    /**
+     * Makes {@code column}, a {@link ColumnDef#nullAsFalse} one added to the table after this version was opened, read
+     * false here. Only the replay of a log an earlier release wrote adds such a column.
+     */
+    public void addNullAsFalse(final int column) {
+        final boolean[] added = Arrays.copyOf(nullAsFalse, Math.max(nullAsFalse.length, column + 1));
+        added[column] = true;
+        nullAsFalse = added;
+    }
+
+    // the byte a BOOLEAN column reads where it has no file
+    private byte nullBits(final int column) {
+        final boolean[] old = nullAsFalse;
+        return column < old.length && old[column] ? 0 : Vector.NULL_BOOLEAN;
+    }
+
+    // the values [at, at + n) of dst, read from a column with no file here
+    private void setMissing(final int column, final Vector dst, final int at, final int n) {
+        if (dst.type == CdbType.BOOLEAN) {
+            final byte bits = nullBits(column);
+            for (int i = 0; i < n; i++) {
+                dst.setBits(at + i, bits);
+            }
+            return;
+        }
+        for (int i = 0; i < n; i++) {
+            dst.setNull(at + i);
+        }
     }
 
     // m, the mapping a copy of a rewrite acquired: refused when the column has no files here

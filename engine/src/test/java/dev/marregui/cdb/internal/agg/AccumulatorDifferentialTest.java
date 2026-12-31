@@ -320,7 +320,7 @@ class AccumulatorDifferentialTest {
         return switch (v.type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> v.getLong(row);
             case DOUBLE -> Double.doubleToRawLongBits(v.getDouble(row));
-            case BOOLEAN -> v.getBoolean(row);
+            case BOOLEAN -> v.getBits(row);
             case SYMBOL, VARCHAR, JSON -> String.valueOf(v.textAt(row));
             case UUID -> Uuids.text(v.uuidHigh(row), v.uuidLow(row));
             case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> ArraySamples.at(v, row);
@@ -432,7 +432,7 @@ class AccumulatorDifferentialTest {
                 case 22 -> Double.MIN_VALUE;
                 default -> pick < 60 ? random.nextInt(20) / 4.0 : random.nextGaussian() * 1e6;
             });
-            case BOOLEAN -> v.setBoolean(i, random.nextBoolean());
+            case BOOLEAN -> v.setBits(i, pick < 10 ? Vector.NULL_BOOLEAN : (byte) (pick & 1));
             case SYMBOL, VARCHAR, JSON -> v.setText(i, pick < 10 ? null : "s" + random.nextInt(50));
             case UUID -> UuidSamples.set(v, i, UuidSamples.next(random));
             case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> ArraySamples.set(v, i, ArraySamples.next(random, v.type));

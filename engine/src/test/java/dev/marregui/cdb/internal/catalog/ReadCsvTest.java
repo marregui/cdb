@@ -79,10 +79,23 @@ class ReadCsvTest {
                 + " ok BOOLEAN, doc JSON, sym SYMBOL, ns TIMESTAMP_NS, \"odd \"\"name, x\" LONG')");
         assertThat(FileFixture.rows(result)).containsExactly(
                 "1780272001000000|1.25|7|true|{\"a\": 1}|BTC|1780272001000000001|9|007",
-                "null|null|null|false|null|null|null|null|null");
+                "null|null|null|null|null|null|null|null|null");
         assertThat(result.type(2)).isEqualTo(CdbType.LONG);
         assertThat(result.type(5)).isEqualTo(CdbType.SYMBOL);
         assertThat(result.type(8)).isEqualTo(CdbType.VARCHAR);
+    }
+
+    /// A missing BOOLEAN between true and false is NULL, which a comparison never finds and `!=` always does.
+    @Test
+    void aMissingBooleanIsNull() throws IOException {
+        write("b.csv", "id,ok\n1,true\n2,\n3,false\n4,\n");
+        final String from = " FROM read_csv('b.csv', 'id LONG, ok BOOLEAN')";
+        assertThat(FileFixture.rows(cdb.run("SELECT *" + from))).containsExactly("1|true", "2|null", "3|false",
+                "4|null");
+        assertThat(FileFixture.rows(cdb.run("SELECT id" + from + " WHERE ok IS NULL"))).containsExactly("2", "4");
+        assertThat(FileFixture.rows(cdb.run("SELECT id" + from + " WHERE ok = false"))).containsExactly("3");
+        assertThat(FileFixture.rows(cdb.run("SELECT id" + from + " WHERE ok != true"))).containsExactly("2", "3", "4");
+        assertThat(FileFixture.rows(cdb.run("SELECT count(ok)" + from))).containsExactly("2");
     }
 
     /// Listed values convert exactly as CAST converts the same text.

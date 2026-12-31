@@ -16,9 +16,9 @@ import dev.marregui.cdb.internal.vector.TextValues;
 /**
  * Computes the generated columns of one table definition as a row ends: each value is what a query's {@code CAST} of
  * the column's lookup gives on the row's document, by the same {@link JsonLookup} and {@link TextValues}. A path that
- * names nothing, a NULL document and a text its type does not read give NULL, {@code false} in a BOOLEAN column; so
- * does, in a JSON column, a text that is not JSON, which {@code CAST} refuses. One writer's, not safe for concurrent
- * use.
+ * names nothing, a NULL document and a text its type does not read give NULL, and so does, in a JSON column, a text
+ * that is not JSON, which {@code CAST} refuses. A BOOLEAN column reads every text other than {@code true} as
+ * {@code false}. One writer's, not safe for concurrent use.
  */
 final class GeneratedColumns {
 

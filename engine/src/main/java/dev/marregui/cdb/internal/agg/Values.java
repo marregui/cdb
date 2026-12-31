@@ -29,7 +29,7 @@ public final class Values {
     // the heap of the arrays in binaryValues, doubleArrays or longArrays
     private long arrayBytes;
     private byte[][] binaryValues;
-    private boolean[] booleanValues;
+    private byte[] booleanValues;
     private int capacity;
     private double[][] doubleArrays;
     private double[] doubleValues;
@@ -83,7 +83,7 @@ public final class Values {
         return switch (v.type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> v.getLong(a) == v.getLong(b);
             case DOUBLE -> sameDouble(v.getDouble(a), v.getDouble(b));
-            case BOOLEAN -> v.getBoolean(a) == v.getBoolean(b);
+            case BOOLEAN -> v.getBits(a) == v.getBits(b);
             case SYMBOL, VARCHAR, JSON -> sameText(v, a, v, b);
             case UUID -> v.uuidHigh(a) == v.uuidHigh(b) && v.uuidLow(a) == v.uuidLow(b);
             case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Vector.arrayRefused("group by", v.type, -1);
@@ -133,7 +133,7 @@ public final class Values {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> Hashing.of(v.getLong(row));
             // folds every NaN into one and tells -0.0 from 0.0, as sameDouble does
             case DOUBLE -> Hashing.of(Double.doubleToLongBits(v.getDouble(row)));
-            case BOOLEAN -> Hashing.of(v.getBoolean(row) ? 1L : 0L);
+            case BOOLEAN -> Hashing.of(v.getBits(row));
             case SYMBOL, VARCHAR, JSON -> v.isNull(row) ? Hashing.NULL : v.textHash(row);
             case UUID -> Hashing.of(v.uuidHigh(row), v.uuidLow(row));
             case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Vector.arrayRefused("group by", v.type, -1);
@@ -163,7 +163,7 @@ public final class Values {
         return switch (type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> longValues[index] == source.getLong(row);
             case DOUBLE -> sameDouble(doubleValues[index], source.getDouble(row));
-            case BOOLEAN -> booleanValues[index] == source.getBoolean(row);
+            case BOOLEAN -> booleanValues[index] == source.getBits(row);
             case SYMBOL, VARCHAR, JSON -> sameText(textValues[index], source, row);
             case UUID -> longValues[index] == source.uuidHigh(row) && lowValues[index] == source.uuidLow(row);
             case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Vector.arrayRefused("keep in a group", type, -1);
@@ -191,7 +191,7 @@ public final class Values {
         switch (type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> longValues[index] = source.getLong(row);
             case DOUBLE -> doubleValues[index] = source.getDouble(row);
-            case BOOLEAN -> booleanValues[index] = source.getBoolean(row);
+            case BOOLEAN -> booleanValues[index] = source.getBits(row);
             // a String of its own, as the page's backing may be bytes it does not keep
             case SYMBOL, VARCHAR, JSON -> setText(index, source.textAt(row),
                     // a copied text has bytes in its vector, but for the empty one, which takes no heap of its own
@@ -236,7 +236,7 @@ public final class Values {
         switch (type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> out.setLong(row, longValues[index]);
             case DOUBLE -> out.setDouble(row, doubleValues[index]);
-            case BOOLEAN -> out.setBoolean(row, booleanValues[index]);
+            case BOOLEAN -> out.setBits(row, booleanValues[index]);
             case SYMBOL, VARCHAR, JSON -> out.setText(row, textValues[index]);
             case UUID -> out.setUuid(row, longValues[index], lowValues[index]);
             case DOUBLE_ARRAY -> out.setDoubleArray(row, doubleArrays[index]);
@@ -263,7 +263,7 @@ public final class Values {
                     ? new double[newCapacity]
                     : Arrays.copyOf(doubleValues, newCapacity);
             case BOOLEAN -> booleanValues = booleanValues == null
-                    ? new boolean[newCapacity]
+                    ? new byte[newCapacity]
                     : Arrays.copyOf(booleanValues, newCapacity);
             case SYMBOL, VARCHAR, JSON -> textValues = textValues == null
                     ? new String[newCapacity]

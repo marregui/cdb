@@ -1,10 +1,17 @@
 package dev.marregui.cdb.internal.catalog;
 
+import java.nio.file.Path;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.CdbResult;
+import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Page;
@@ -12,7 +19,8 @@ import dev.marregui.cdb.internal.vector.Page;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/// The rows of `long_sequence(n)` and `one_row`, which read no table: their pages, their end and their close.
+/// The rows of `long_sequence(n)` and `one_row`, which read no table: their pages, their end and their close; and the
+/// BOOLEAN columns of the listings, which always say true or false.
 class CatalogSourcesTest {
 
     private static Cursor open(final String function, final String... args) {
@@ -84,5 +92,31 @@ class CatalogSourcesTest {
         assertThat(page.size).isEqualTo(1);
         assertThat(page.columns).isEmpty();
         assertThat(cursor.next()).isNull();
+    }
+
+    /// No listing answers NULL in a BOOLEAN column, also about a table whose own BOOLEAN is NULL.
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "SELECT * FROM tables()", "SELECT * FROM wal_tables()", "SELECT * FROM wal_apply_stats()",
+            "SELECT * FROM table_columns('flags')", "SELECT * FROM table_partitions('flags')",
+            "SHOW COLUMNS FROM flags", "SHOW PARTITIONS FROM flags",
+    })
+    void aListingsBooleanIsTrueOrFalse(final String listing, @TempDir final Path root) {
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE flags (ts TIMESTAMP, b BOOLEAN) TIMESTAMP(ts) PARTITION BY DAY");
+            cdb.run("INSERT INTO flags VALUES (1, NULL), (2, true)");
+            final CdbResult result = cdb.run(listing);
+            assertThat(result.rowCount()).isPositive();
+            int flags = 0;
+            for (int c = 0; c < result.columnCount(); c++) {
+                if (result.type(c) == CdbType.BOOLEAN) {
+                    flags++;
+                    for (int r = 0; r < result.rowCount(); r++) {
+                        assertThat(result.isNull(r, c)).as("%s in row %d", result.columnName(c), r).isFalse();
+                    }
+                }
+            }
+            assertThat(flags).isPositive();
+        }
     }
 }

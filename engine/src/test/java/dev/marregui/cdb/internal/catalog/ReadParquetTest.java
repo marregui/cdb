@@ -212,6 +212,31 @@ class ReadParquetTest {
         assertThat(FileFixture.rows(cdb.run("SELECT sym, count()" + from + " ORDER BY sym"))).isEqualTo(grouped);
     }
 
+    /// An absent BOOLEAN is NULL to every condition on the file, in row groups that hold no value and in ones that hold
+    /// all three.
+    @ParameterizedTest
+    @CsvSource({
+            "b IS NULL,13333", "b IS NOT NULL,6667", "b,3334", "NOT b,3333", "b = true,3334", "b = false,3333",
+            "b != true,16666", "b != false,16667",
+    })
+    void anAbsentBooleanIsNullToEveryCondition(final String condition, final long count) throws IOException {
+        final Path file = files.resolve("b.parquet");
+        final int rows = 20_000;
+        FileFixture.parquet(file, "message t { required int64 n; optional boolean b; }",
+                CompressionCodecName.UNCOMPRESSED, WriterVersion.PARQUET_1_0, 16L << 10, rows, (group, i) -> {
+                    group.append("n", (long) i);
+                    // no value in the first half; true, false and none in turn in the second
+                    if (i >= rows / 2 && i % 3 != 0) {
+                        group.append("b", i % 3 == 1);
+                    }
+                });
+        try (final ParquetFileReader reader = ParquetFileReader.open(new LocalInputFile(file))) {
+            assertThat(reader.getFooter().getBlocks()).hasSizeGreaterThan(2);
+        }
+        assertThat(cdb.run("SELECT count() FROM read_parquet('b.parquet') WHERE " + condition).getLong(0, 0))
+                .isEqualTo(count);
+    }
+
     /// Archived days joined by a pattern keep the designated timestamp when their names follow their times, and are one
     /// table without one when they do not.
     @Test
@@ -718,7 +743,7 @@ class ReadParquetTest {
 
     private static String expected(final int i) {
         if (i % NULL_EVERY == 0) {
-            return "false|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|"
+            return "null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|"
                     + Integer.toUnsignedLong(-i);
         }
         final long sign = i % 2 == 0 ? 1L : -1L;
@@ -800,7 +825,7 @@ class ReadParquetTest {
                 final String at = Instant.EPOCH.plus(START_MICROS + day * DAY_MICROS + i * 20_000_000L,
                         ChronoUnit.MICROS).toString();
                 insert.append(i == 0 ? "" : ", ").append(i % NULL_EVERY == 0
-                        ? "(NULL, NULL, NULL, NULL, false, NULL, NULL, NULL, '" + at + "')"
+                        ? "(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '" + at + "')"
                         : "('S" + i % 5 + "', " + i + ", " + i / 8.0 + ", 'text " + i + "', " + (i % 2 == 0)
                                 + ", '{\"i\": " + i + "}', '" + new UUID(-i, i) + "', '" + at + "', '" + at + "')");
             }

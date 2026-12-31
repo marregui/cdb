@@ -54,7 +54,8 @@ table's file may still hold a higher format than `formats` says. Fix the cause a
 A program that embeds cdb gets the same line through `System.Logger`, at level `INFO`.
 
 **No data is rewritten because of an upgrade.** What an older release wrote stays as it is and is read as it is. A
-table's definition changes only when you use something new in that table.
+table's definition changes only when you use something new in that table. A new `BOOLEAN` column is such a thing, and
+the data of a client can make one: [§3.2](#32-a-boolean-made-before-1170).
 
 ## 3. Table formats
 
@@ -67,7 +68,7 @@ older releases, whatever cdb you run.
 
 | Format | A table needs it for | Opened by |
 |---|---|---|
-| 2 | every other column | every release |
+| 2 | every other column, also a `BOOLEAN` one made before 1.17.0 | every release |
 | 3 | a `JSON` column with a schema | 1.4.0 and later |
 | 4 | a `TIMESTAMP_NS` column | 1.10.0 and later |
 | 5 | a `UUID` column | 1.12.0 and later |
@@ -76,6 +77,7 @@ older releases, whatever cdb you run.
 | 8 | a `BINARY` column | 1.14.0 and later |
 | 9 | [compression](cdb.md#55-compressed-partitions), `COMPRESSION ON` | 1.15.0 and later |
 | 10 | being the table of a [materialised view](cdb-sql.md#114-materialised-views); the tables the view reads keep their format | 1.16.0 and later |
+| 11 | a `BOOLEAN` column made by 1.17.0 or later: it [can be `NULL`](#32-a-boolean-made-before-1170) | 1.17.0 and later |
 
 A table with several of them has the highest of their formats. **One table decides for the whole data root:** a release
 that does not know its format refuses to start, for the other tables too.
@@ -105,6 +107,56 @@ created table in a format new to the data root, cdb releases without it refuse t
 Dropping the columns, or the table, that need a format lowers it again, and so does `SET COMPRESSION OFF`.
 The partitions compressed until then still hold the root back: [§4](#4-go-back-to-an-older-release) has the steps.
 
+### 3.2 A BOOLEAN made before 1.17.0
+
+Up to 1.16.0 cdb stored a missing `BOOLEAN` as `false`. From 1.17.0 on it is `NULL`, in the columns made from then on:
+
+| The `BOOLEAN` column was made by | A missing value | Its table |
+|---|---|---|
+| 1.16.0 or before | is `false`, also in rows written after the upgrade | keeps its format |
+| 1.17.0 or later | is `NULL` | has format 11 |
+
+So the columns you have answer as before. A `BOOLEAN` that a query makes itself is now `NULL` where it was `false`: the
+right side of a `LEFT JOIN` without a match, `NULL::BOOLEAN`, a `CASE` with no branch taken and no `ELSE`, and a missing
+JSON member. `WHERE NOT r.ok` after a `LEFT JOIN` therefore drops the rows without a match; `r.ok != true` keeps them.
+
+A [materialised view](cdb-sql.md#114-materialised-views) you have keeps the old rule for all of its query, so the rows
+it stores and the rows it computes agree: a missing `BOOLEAN` is `false` in it, also inside a `count` or a `WHERE`. To
+move a view to the new rule, drop it and create it again.
+
+**The first new `BOOLEAN` column closes the data root to every older release.**
+You need not write a `CREATE TABLE` for that. A client makes one when it sends `true` or `false` in a field that its
+table lacks, or to a table that does not exist, over [`/write`](cdb.md#32-post-write-rows-in-as-line-protocol) or
+[`/ingest`](cdb.md#35-post-ingesttable-json-lines-in). So does a new materialised view with a `BOOLEAN` in its answer,
+or one that can be `NULL` anywhere in its query, and a view that compares whole rows of a `SELECT *` by `DISTINCT` or a
+set operation such as `UNION`. The log names the table each time its format goes up ([§3.1](#31-the-log-says-when-a-format-goes-up)).
+
+An older release would read the byte of a `NULL` as `true`, and a missing alarm would become an alarm. That is why it
+has to refuse. The way back is the backup from before the upgrade: [§4](#4-go-back-to-an-older-release).
+
+**To let an old column be `NULL`,** put a new one in its place. Stop what writes to the table, attach its detached
+partitions, and send:
+
+```sql
+ALTER TABLE pumps ADD COLUMN alarm_new BOOLEAN;
+UPDATE pumps SET alarm_new = alarm;
+ALTER TABLE pumps DROP COLUMN alarm;
+ALTER TABLE pumps RENAME COLUMN alarm_new TO alarm;
+```
+
+The column is now the last one of the table, so an `INSERT` without a list of columns takes its value last. A
+materialised view that reads the column is `invalid` until the rename, then it works again. One with a `BOOLEAN` in its
+answer keeps `false` for `NULL`; one without follows the new rule while it reads such a column. A `DEDUP` key cannot be
+dropped.
+
+A [generated column](cdb-sql.md#generated-columns) needs its expression again, or it becomes a plain one that new rows
+leave `NULL`. Give it in the first statement,
+`ALTER TABLE pumps ADD COLUMN alarm_new BOOLEAN GENERATED ALWAYS AS (doc ->> 'alarm') STORED`, and leave out the
+`UPDATE`: cdb computes the old rows from their documents, with `NULL` where the member is missing.
+
+The copied `false` values stay `false`: cdb cannot tell which of them were sent and which were missing. Where you know,
+say so: `UPDATE pumps SET alarm = NULL WHERE pump = 'p2'`.
+
 ## 4. Go back to an older release
 
 **With the backup.** This always works. Take it with the old release, before you upgrade:
@@ -130,8 +182,10 @@ To make the root fit, start the newer release again and:
 1. For 1.15.0 or before, drop every materialised view with `DROP MATERIALIZED VIEW …`, with the names from
    `SELECT view_name, query FROM materialized_views()`. Keep the queries: they make the views again later. Buckets whose
    rows a table no longer has are lost, so copy those into a table first.
-2. Drop the columns or tables that need a higher format. A table with a detached partition refuses to drop a
-   column, so attach its partitions first.
+2. Drop the columns or tables that need a higher format. A table with a detached partition refuses to drop a column, so
+   attach its partitions first. For 1.16.0 or before, that means every `BOOLEAN` column made since 1.17.0, with its
+   values: nothing turns it into one of the old kind. Drop every materialised view made since 1.17.0 that has a
+   `BOOLEAN` in its query or its answer too. Restore the backup instead if you need them there.
 3. For a release before 1.3.0, attach every Parquet partition, found with
    `SELECT name FROM table_partitions('rooms') WHERE format = 'parquet'`. Keep the disk space of
    [cdb §7.2](cdb.md#72-remove-data-yourself) free. For one before 1.2.0, attach or drop every detached partition.

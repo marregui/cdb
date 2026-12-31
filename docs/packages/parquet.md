@@ -42,8 +42,9 @@ hands out an `ExternalParquetReader`, for the files of others.
 
 `write(file, def, source)` gets the table's definition and a reader of the partition.
 
-1. `schema` makes the Parquet schema. The designated timestamp and `BOOLEAN` columns are required, as neither can be
-   `NULL`. All others are optional. An array is an optional list of optional elements.
+1. `schema` makes the Parquet schema. The designated timestamp is required, as it is never `NULL`, and so is a `BOOLEAN`
+   column that keeps `false` for a missing value (`nullAsFalse`). All others are optional. An array is an optional list
+   of optional elements.
 2. `metadata` makes the notes for the footer: the version of cdb's layout, the partition's start, which column is the
    designated timestamp, and each column's cdb type. Parquet marks a `JSON` text, but it has one type for `SYMBOL` and
    `VARCHAR`, so without the note a `SYMBOL` would come back as a `VARCHAR`. A
@@ -70,7 +71,8 @@ at which a mistake costs nothing.
 
 `open` gets the file and what the catalogue says of it: rows, smallest and largest timestamp. It reads the footer and
 refuses the file unless the schema, the notes and the number of rows are what the table expects. A table may have gained
-columns since, so a file with fewer columns is good. The later columns read as `NULL`, or `false` for a `BOOLEAN`.
+columns since, so a file with fewer columns is good. The later columns read as `NULL`, or `false` for a `BOOLEAN` that
+cannot be `NULL`.
 
 The result is a cursor, `ParquetPartitionCodec.FileRows`: `next` moves to the next row, and `longValue`, `textValue` and
 the like read a column of it. It only goes forward. While it goes, it checks what the footer cannot promise:

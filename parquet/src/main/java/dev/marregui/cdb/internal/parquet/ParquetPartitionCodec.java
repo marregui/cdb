@@ -402,11 +402,13 @@ public final class ParquetPartitionCodec implements ParquetFormat {
         return metadata;
     }
 
+    // a BOOLEAN column that keeps false for NULL is required, as the releases that made such columns wrote it; the
+    // column's mark goes with its table's definition into a backup and back, so a file never has the other shape
     private static MessageType schema(final TableDef def, final int columns) {
         final List<Type> fields = new ArrayList<>(columns);
         for (int c = 0; c < columns; c++) {
             final ColumnDef column = def.columns().get(c);
-            final Type.Repetition repetition = c == def.timestampIndex() || column.type() == CdbType.BOOLEAN
+            final Type.Repetition repetition = c == def.timestampIndex() || column.nullAsFalse()
                     ? Type.Repetition.REQUIRED : Type.Repetition.OPTIONAL;
             if (column.type().isArray()) {
                 fields.add(Types.optionalList()
@@ -587,8 +589,11 @@ public final class ParquetPartitionCodec implements ParquetFormat {
         }
 
         @Override
-        public boolean booleanValue(final int column) {
-            return hasValue(column) && columns[column].getBoolean();
+        public byte booleanValue(final int column) {
+            if (hasValue(column)) {
+                return (byte) (columns[column].getBoolean() ? 1 : 0);
+            }
+            return definitions.get(column).nullAsFalse() ? 0 : Vector.NULL_BOOLEAN;
         }
 
         @Override
@@ -787,7 +792,7 @@ public final class ParquetPartitionCodec implements ParquetFormat {
         private static final int CACHEABLE_SYMBOL_CHARS = 128;
         private static final int CACHED_SYMBOLS = 1_024;
 
-        private final boolean[] booleans = new boolean[1];
+        private final byte[] booleans = new byte[1];
         private final List<ColumnDef> columns;
         private final double[] doubles = new double[1];
         private final long[] longs = new long[1];
@@ -820,7 +825,11 @@ public final class ParquetPartitionCodec implements ParquetFormat {
             read(c, row);
             return switch (columns.get(c).type()) {
                 case BOOLEAN -> {
-                    column.write(booleans[0], 0, defined);
+                    if (booleans[0] == Vector.NULL_BOOLEAN) {
+                        column.writeNull(0, 0);
+                    } else {
+                        column.write(booleans[0] == 1, 0, defined);
+                    }
                     yield 1;
                 }
                 case DOUBLE -> {
@@ -936,7 +945,12 @@ public final class ParquetPartitionCodec implements ParquetFormat {
 
         private void read(final int c, final long row) {
             switch (columns.get(c).type()) {
-                case BOOLEAN -> source.booleans(c, row, 1, booleans);
+                case BOOLEAN -> {
+                    source.booleans(c, row, 1, booleans);
+                    if (booleans[0] == Vector.NULL_BOOLEAN && columns.get(c).nullAsFalse()) {
+                        booleans[0] = 0;
+                    }
+                }
                 case DOUBLE -> source.doubles(c, row, 1, doubles);
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> source.longs(c, row, 1, longs);
                 case UUID -> source.uuids(c, row, 1, uuidHalves);

@@ -55,6 +55,7 @@ import dev.marregui.cdb.internal.store.schema.ViewInput;
 import dev.marregui.cdb.internal.store.wal.RowBlock;
 import dev.marregui.cdb.internal.store.wal.Wal;
 import dev.marregui.cdb.internal.store.wal.WalStatus;
+import dev.marregui.cdb.internal.vector.Vector;
 
 /**
  * The tables under one root folder: {@code <root>/<table>/} holds {@code _meta} (the {@link TableDef}), {@code _txn}
@@ -2299,7 +2300,11 @@ public final class Store implements AutoCloseable {
                 switch (rows.types[c]) {
                     case LONG, TIMESTAMP, TIMESTAMP_NS -> writer.putLong(c, rows.getLong(c, r));
                     case DOUBLE -> writer.putDouble(c, rows.getDouble(c, r));
-                    case BOOLEAN -> writer.putBoolean(c, rows.getBoolean(c, r));
+                    case BOOLEAN -> {
+                        if (rows.getBits(c, r) != Vector.NULL_BOOLEAN) {
+                            writer.putBoolean(c, rows.getBoolean(c, r));
+                        }
+                    }
                     case SYMBOL, VARCHAR, JSON -> writer.putText(c, rows.textAt(c, r));
                     case UUID -> writer.putUuid(c, rows.uuidHigh(c, r), rows.uuidLow(c, r));
                     case DOUBLE_ARRAY -> writer.putDoubleArray(c, rows.doubleArrayAt(c, r));

@@ -107,8 +107,8 @@ class SqlTimeLoopsTest {
     }
 
     /// Calculations, tests and functions over a missing value, row by row: "a calculation with NULL gives NULL", "a
-    /// test is always true or false", "NULL equals NULL", "`||` reads NULL as an empty text", "a missing BOOLEAN reads
-    /// false", "division by zero gives NULL".
+    /// test is always true or false", "NULL equals NULL", "`||` reads NULL as an empty text", "division by
+    /// zero gives NULL".
     @Test
     void missingValuesFollowTheRulesOfNull() {
         final TwoSeedRandom random = random("missingValuesFollowTheRulesOfNull");
@@ -125,7 +125,7 @@ class SqlTimeLoopsTest {
                             l != null && l > 2, l == null || l <= 2, l == null || l != 2, l == null, l == null,
                             l != null, l == null ? 7L : l, v == null ? -1L : (long) v.length(),
                             "a" + (v == null ? "" : v) + 'b', v == null || v.isEmpty() ? "none" : v,
-                            row.get(B) == Boolean.TRUE, l == null || l == 1 ? 1L : 0L));
+                            row.get(B), l == null || l == 1 ? 1L : 0L));
                 }
                 check(tables, "SELECT l + 1, -l, l / 0, d * 2, l > 2, NOT (l > 2), l != 2, l = NULL, l IS NULL,"
                         + " l IS NOT NULL, coalesce(l, 7), length(v), 'a' || v || 'b', CASE WHEN v IS NULL OR v = ''"
@@ -283,10 +283,9 @@ class SqlTimeLoopsTest {
         return TwoSeedRandom.of("cdb.sql", "SqlTimeLoopsTest." + test);
     }
 
-    // "a missing BOOLEAN reads false", and the UUID of NULL's pattern reads NULL
+    // the UUID of NULL's pattern reads NULL
     private static List<Object> read(final List<Object> row) {
         final List<Object> read = new ArrayList<>(row);
-        read.set(B, row.get(B) == Boolean.TRUE);
         read.set(U, UuidSamples.NULL.toString().equals(row.get(U)) ? null : row.get(U));
         return read;
     }

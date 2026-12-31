@@ -25,6 +25,7 @@ import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.Compare;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
+import dev.marregui.cdb.internal.vector.Vector;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -46,8 +47,10 @@ class VersionKernelsTest {
     private static final int LATE_B = 8;
     private static final int LATE_S = 9;
     private static final int LATE_V = 10;
+    /// A late BOOLEAN that keeps false for a missing value.
+    private static final int LATE_OLD = 11;
     /// A column past the version's definition, added after the version was opened.
-    private static final int BEYOND = 11;
+    private static final int BEYOND = 12;
     private static final int[] ROWS = {0, 1, 4_095, 4_096, 4_097, 9_000};
     private static final String[] WORDS = {"ok", "warning", "error", "", "ñandú", "日本語", "😀 emoji", "€"};
     /// The tag of the refine kernels' tests, whose seed replays through its own property.
@@ -66,7 +69,8 @@ class VersionKernelsTest {
             new ColumnDef("late_d", CdbType.DOUBLE),
             new ColumnDef("late_b", CdbType.BOOLEAN),
             new ColumnDef("late_s", CdbType.SYMBOL),
-            new ColumnDef("late_v", CdbType.VARCHAR)), TS, PartitionBy.DAY, List.of(), 0L);
+            new ColumnDef("late_v", CdbType.VARCHAR),
+            new ColumnDef("late_old", CdbType.BOOLEAN).asNullAsFalse()), TS, PartitionBy.DAY, List.of(), 0L);
 
     @TempDir
     private Path dir;
@@ -98,8 +102,8 @@ class VersionKernelsTest {
                         f.version.doubles(c, w[0], n, actual);
                         assertThat(bits(actual)).containsExactly(bits(f.expectedDoubles(c, w[0], n)));
                     }
-                    for (final int c : new int[] {B, LATE_B, BEYOND}) {
-                        final boolean[] actual = new boolean[n];
+                    for (final int c : new int[] {B, LATE_B, LATE_OLD, BEYOND}) {
+                        final byte[] actual = new byte[n];
                         f.version.booleans(c, w[0], n, actual);
                         assertThat(actual).containsExactly(f.expectedBooleans(c, w[0], n));
                     }
@@ -361,9 +365,9 @@ class VersionKernelsTest {
                         f.defaults.doublesAt(c, w[0], sel, count, expected);
                         assertThat(bits(actual)).containsExactly(bits(expected));
                     }
-                    for (final int c : new int[] {B, LATE_B, BEYOND}) {
-                        final boolean[] actual = new boolean[count];
-                        final boolean[] expected = new boolean[count];
+                    for (final int c : new int[] {B, LATE_B, LATE_OLD, BEYOND}) {
+                        final byte[] actual = new byte[count];
+                        final byte[] expected = new byte[count];
                         f.version.booleansAt(c, w[0], sel, count, actual);
                         f.defaults.booleansAt(c, w[0], sel, count, expected);
                         assertThat(actual).containsExactly(expected);
@@ -731,10 +735,14 @@ class VersionKernelsTest {
             return values;
         }
 
-        boolean[] expectedBooleans(final int column, final long from, final int n) {
-            final boolean[] values = new boolean[n];
+        byte[] expectedBooleans(final int column, final long from, final int n) {
+            final byte[] values = new byte[n];
             for (int i = 0; i < n; i++) {
-                values[i] = column == B && data.b[(int) from + i];
+                values[i] = switch (column) {
+                    case B -> data.b[(int) from + i] ? (byte) 1 : (byte) 0;
+                    case LATE_OLD -> (byte) 0;
+                    default -> Vector.NULL_BOOLEAN;
+                };
             }
             return values;
         }
@@ -839,7 +847,7 @@ class VersionKernelsTest {
         }
 
         @Override
-        public void booleans(final int column, final long from, final int n, final boolean[] dst) {
+        public void booleans(final int column, final long from, final int n, final byte[] dst) {
             reader.booleans(column, from, n, dst);
         }
 

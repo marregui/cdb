@@ -33,7 +33,8 @@ from others: `GENERATED ALWAYS AS (…) STORED`.
 - Older engines refuse a table with definition format 7.
 - `ADD COLUMN` of a generated column reads every document and holds the table's writer meanwhile, while any other
   `ADD COLUMN` writes no rows. It needs disk space, so a full disk or a storage limit can refuse it.
-- A `BOOLEAN` has no NULL, so a missing member reads `false`.
+- A `BOOLEAN` had no NULL, so a missing member read `false`. Columns made since [record 37](0037-cdb-null-boolean.md)
+  read NULL.
 - Text that is not JSON gives NULL in a generated `JSON` column. The cast in a query fails on it.
 - A document that a deduplication key is generated from cannot be updated, since the key would change.
 - A generated column cannot read another one, and cannot have a JSON schema.

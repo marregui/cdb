@@ -13,7 +13,7 @@ that works on them is in [cdb SQL](cdb-sql.md).
 
 | Type | Holds | Write a value as | Bytes per row |
 |---|---|---|---|
-| `BOOLEAN` | true or false | `true`, `false` | 1 |
+| `BOOLEAN` | true or false; `NULL` for not known | `true`, `false` | 1 |
 | `LONG` | a whole number, 64 bits | `42`, `-7` | 8 |
 | `DOUBLE` | a number with a fraction, 64 bits | `3.5`, `1e3`, `.5` | 8 |
 | `TIMESTAMP` | an instant, to the microsecond, in UTC | `'2026-06-01T06:00:00Z'`, or a `LONG` of microseconds since 1970 | 8 |
@@ -74,8 +74,7 @@ JSON show it as `null`, as they show `NULL`. A division by zero gives `NULL`, no
 | money | `LONG`, in the smallest unit, such as cents | a `DOUBLE` cannot hold `0.1` exactly, so sums drift |
 | the time of an event | `TIMESTAMP` | microseconds are enough for most sources, and it reaches further than 2262 |
 | the time of an event from a source that counts nanoseconds | `TIMESTAMP_NS` | it keeps all nine digits of the second |
-| yes or no | `BOOLEAN` | one byte |
-| yes, no or not known | `SYMBOL`, or a `LONG` of 0 and 1, with `NULL` for not known | a `BOOLEAN` has no `NULL` |
+| yes or no, also when it may be not known | `BOOLEAN` | one byte, and `NULL` says "not known" |
 | a document whose fields change from row to row | `JSON` | you can query inside it; a field you filter by often can have [its own column](json.md#3-keep-a-value-of-a-document-in-its-own-column) |
 | many readings taken at one time | `DOUBLE[]` or `LONG[]` | one row holds them all, in order. Long arrays fill a partition sooner: see [section 4](#4-how-large-a-value-can-be) |
 | a payload that is not text | `BINARY` | cdb keeps the bytes as they are |
@@ -93,7 +92,7 @@ it. How it is kept depends on the type:
 
 | Type | `NULL` is kept as | So |
 |---|---|---|
-| `BOOLEAN` | nothing: the type has no `NULL` | a value left out, or written as `NULL`, is stored as `false`, and `IS NULL` is never true |
+| `BOOLEAN` | the byte 3; `false` is 0 and `true` is 1 | `NULL` and `false` are different, and no value is lost to it. A column [made before 1.17.0](upgrading.md#32-a-boolean-made-before-1170) keeps `false` in place of `NULL` |
 | `LONG`, `TIMESTAMP`, `TIMESTAMP_NS` | the smallest 64-bit number, `-9223372036854775808` | that number reads back as `NULL` |
 | `DOUBLE` | NaN, "not a number" | cdb has no NaN beside `NULL`: `0.0 / 0` is `NULL` |
 | `UUID` | `80000000-0000-0000-8000-000000000000` | that identifier reads back as `NULL` |
@@ -113,9 +112,12 @@ SELECT motor, running, starts, temp, note IS NULL AS no_note FROM motors;
 
 ```text
 motor    running  starts  temp  no_note
-motor-7  false    NULL    NULL  true
-motor-7  false    NULL    NULL  false
+motor-7  NULL     NULL    NULL  true
+motor-7  NULL     NULL    NULL  false
 ```
+
+A motor that did not say whether it runs is not a motor that stands still. `WHERE NOT running` finds neither row, and
+`WHERE running != true` finds both: [cdb SQL §4.2](cdb-sql.md#a-boolean-that-is-null) says why.
 
 A `JSON` column has two kinds of nothing. SQL `NULL` means that the row has no document. JSON `null` is a document, so
 `IS NULL` is false for it.
@@ -123,8 +125,8 @@ A `JSON` column has two kinds of nothing. SQL `NULL` means that the row has no d
 > **Learn: a reserved value.** A column of numbers is a row of boxes, all of one size. To say "this box is empty" you
 > can keep a second list of which boxes are empty, or agree on one number that means "empty" and never use it for
 > anything else. The second way needs no extra list, so reading is quicker, and it costs one number out of all those
-> the box could hold. cdb does this for its numbers, instants and identifiers. A `BOOLEAN` has only two values and both
-> are needed, so it has none to spare.
+> the box could hold. cdb does this for its numbers, instants and identifiers. A `BOOLEAN` pays nothing for it: its box
+> is a byte, which could hold 256 values, and true and false need only two.
 
 ## 4. How large a value can be
 

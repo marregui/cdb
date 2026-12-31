@@ -353,6 +353,50 @@ class ColumnAddPowerCutTest {
         }
     }
 
+    /// A cut around the first write to a table with a BOOLEAN that can be NULL, and around the checkpoint after it,
+    /// leaves all of the write's rows or none, NULL among them, and the table's format as it was created.
+    @Test
+    void theFirstNullOfABooleanSurvivesACut() throws IOException {
+        final Path root = dir.resolve("store");
+        final DiskModel model = new DiskModel(root);
+        final int from;
+        final int answered;
+        final int last;
+        StoreFiles.recorder = model;
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE b (ts TIMESTAMP, v LONG, f BOOLEAN) TIMESTAMP(ts) PARTITION BY DAY");
+            from = model.operations();
+            cdb.run("INSERT INTO b VALUES (1, 1, true), (2, 2, false), (3, 3, NULL)");
+            answered = model.operations();
+            cdb.run(CHECKPOINT);
+            last = model.operations();
+        } finally {
+            StoreFiles.recorder = null;
+        }
+        final Set<String> opened = new HashSet<>();
+        for (int k = from; k <= last; k++) {
+            for (final boolean strict : new boolean[] {true, false}) {
+                final SortedMap<String, byte[]> files = strict ? model.at(k).strictImage()
+                        : model.at(k).adversarialImage(k * 31L);
+                if (!opened.add((k >= answered) + ":" + fingerprint(files))) {
+                    continue;
+                }
+                final Path image = dir.resolve("image-" + k + '-' + strict);
+                DiskModel.write(image, files);
+                try (final Cdb cdb = Cdb.open(image)) {
+                    final List<Long> rows = longs(cdb, "SELECT v FROM b ORDER BY ts");
+                    if (k >= answered || !rows.isEmpty()) {
+                        assertThat(rows).as("cut at %d after %s", k, model.describe(k - 1)).containsExactly(1L, 2L, 3L);
+                        assertThat(longs(cdb, "SELECT v FROM b WHERE f IS NULL")).containsExactly(3L);
+                        assertThat(longs(cdb, "SELECT v FROM b WHERE f")).containsExactly(1L);
+                    }
+                }
+                assertThat(Files.readString(image.resolve("b").resolve(TableFiles.META))).startsWith("format=11\n");
+                delete(image);
+            }
+        }
+    }
+
     /// A log whose first record is not whole tells no definition: the table opens as its `_meta` defines it, the record
     /// cut.
     @Test

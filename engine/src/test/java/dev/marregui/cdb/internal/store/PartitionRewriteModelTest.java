@@ -143,7 +143,7 @@ class PartitionRewriteModelTest {
             row[2] = TEXTS[random.nextInt(TEXTS.length)];
             row[3] = SYMBOLS[random.nextInt(SYMBOLS.length)];
             row[4] = DOUBLES[random.nextInt(DOUBLES.length)];
-            row[5] = random.nextBoolean();
+            row[5] = flag(random);
             row[6] = JSONS[random.nextInt(JSONS.length)];
             row[7] = commit == HUGE_AT && i == 0 ? "N".repeat(HUGE_CHARS) + 'é' : note(random);
             row[8] = uuid(random);
@@ -164,12 +164,16 @@ class PartitionRewriteModelTest {
         row[c] = random.nextInt(4) == 0 ? null : random.nextLong();
         row[c + 1] = random.nextInt(4) == 0 ? null : note(random);
         row[c + 2] = SYMBOLS[random.nextInt(SYMBOLS.length)];
-        row[c + 3] = random.nextBoolean();
+        row[c + 3] = flag(random);
         row[c + 4] = DOUBLES[random.nextInt(DOUBLES.length)];
         row[c + 5] = JSONS[random.nextInt(JSONS.length)];
         row[c + 6] = uuid(random);
         row[c + 7] = ArraySamples.next(random, CdbType.LONG_ARRAY);
         row[c + 8] = ArraySamples.next(random, CdbType.BINARY);
+    }
+
+    private static Boolean flag(final Random random) {
+        return random.nextInt(4) == 0 ? null : random.nextBoolean();
     }
 
     private static String note(final Random random) {
@@ -248,14 +252,12 @@ class PartitionRewriteModelTest {
                     .toArray();
         }
 
-        // a column added: the committed rows read NULL there, false for a BOOLEAN
+        // a column added: the committed rows read NULL there
         void add(final CdbType type) {
             types.add(type);
             final List<Object[]> widened = new ArrayList<>(rows.size());
             for (final Object[] row : rows) {
-                final Object[] wide = Arrays.copyOf(row, types.size());
-                wide[types.size() - 1] = type == CdbType.BOOLEAN ? Boolean.FALSE : null;
-                widened.add(wide);
+                widened.add(Arrays.copyOf(row, types.size()));
             }
             rows = widened;
         }
@@ -263,13 +265,7 @@ class PartitionRewriteModelTest {
         void commit(final List<Object[]> batch) {
             final List<Object[]> all = new ArrayList<>(rows);
             for (final Object[] row : batch) {
-                final Object[] copy = row.clone();
-                for (int c = 0; c < copy.length; c++) {
-                    if (copy[c] == null && types.get(c) == CdbType.BOOLEAN) {
-                        copy[c] = Boolean.FALSE;
-                    }
-                }
-                all.add(copy);
+                all.add(row.clone());
             }
             // List.sort is stable: the committed rows, then the new in written order, on each timestamp
             all.sort(Comparator.comparingLong(row -> (Long) row[0]));

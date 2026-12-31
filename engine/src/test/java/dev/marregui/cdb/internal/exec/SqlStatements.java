@@ -88,11 +88,6 @@ final class SqlStatements {
                 + keys.stream().map(key -> reversed ? key + " DESC" : key).collect(Collectors.joining(", "));
     }
 
-    // "every left row without a partner, its right side NULL", and "a missing BOOLEAN reads false"
-    private static List<SqlExpr> padded(final List<SqlExpr> columns) {
-        return columns.stream().map(SqlDialects::missingIsFalse).toList();
-    }
-
     // the outputs of a query as the columns `c0`, `c1`, … of the query around it
     private static List<SqlExpr> renamed(final String prefix, final List<SqlExpr> outputs) {
         return IntStream.range(0, outputs.size()).mapToObj(i -> {
@@ -224,7 +219,7 @@ final class SqlStatements {
         final String ref = left.ref + " LEFT JOIN LATERAL (SELECT * FROM " + refRight + " z WHERE " + match
                 + " ORDER BY z.rn DESC LIMIT 1) b ON true";
         return new Source(cdb.toString(), ref,
-                concat(left.columns, padded(columns("b", SqlTables.COLUMNS))), left.order, false);
+                concat(left.columns, columns("b", SqlTables.COLUMNS)), left.order, false);
     }
 
     private SqlExpr call(final String name, final SqlExpr x) {
@@ -339,7 +334,7 @@ final class SqlStatements {
         }
         // `HAVING` may repeat a key: the reference reads `(a OR b) OR c` as one list of three and no longer finds the
         // key `(a OR b)` in it, but it finds a call
-        keys.replaceAll(SqlDialects::missingIsFalse);
+        keys.replaceAll(key -> key.type() == CdbType.BOOLEAN ? SqlDialects.asCall(key) : key);
         final List<SqlExpr> aggregates = new ArrayList<>();
         for (int i = random.between(1, 4); i > 0; i--) {
             final SqlExpr aggregate = aggregate(source);
@@ -380,9 +375,9 @@ final class SqlStatements {
 
     // the value of the first or last row in the stored order, a NULL included
     private SqlExpr inOrder(final String name, final SqlExpr x, final Source source) {
-        final String ref = name + '(' + x.ref() + " ORDER BY " + String.join(", ", source.order) + ')';
         return new SqlExpr(x.type(), name + '(' + x.cdb() + ')',
-                x.type() == CdbType.BOOLEAN ? SqlDialects.missingIsFalse(ref) : ref, x.bound(), x.bits(), null);
+                name + '(' + x.ref() + " ORDER BY " + String.join(", ", source.order) + ')', x.bound(), x.bits(),
+                null);
     }
 
     private Source join(final boolean outer) {
@@ -427,7 +422,7 @@ final class SqlStatements {
                 : Stream.concat(left.order.stream(), right.order.stream()).toList();
         return new Source(left.cdb + word + right.cdb + (bare ? "" : " ON " + on.cdb()),
                 left.ref + word + right.ref + (bare ? "" : " ON " + on.ref()),
-                outer ? concat(left.columns, padded(right.columns)) : both, order, false);
+                both, order, false);
     }
 
     private Body json() {
@@ -704,11 +699,9 @@ final class SqlStatements {
         final String refOver = by + partitions.stream().map(SqlExpr::ref).collect(Collectors.joining(", "))
                 + (ordered ? " ORDER BY " + String.join(", ", refKeys) : "") + frame;
         final String window = " OVER (" + refOver + ')';
-        final String over = ref + window;
         final String tolerance = summed == null ? null
                 : rounding("count(" + summed + ')' + window, "sum(abs(" + summed + "))" + window);
-        return new SqlExpr(type, cdb + " OVER (" + cdbOver.strip() + ')',
-                type == CdbType.BOOLEAN ? SqlDialects.missingIsFalse(over) : over, bound, bits, tolerance);
+        return new SqlExpr(type, cdb + " OVER (" + cdbOver.strip() + ')', ref + window, bound, bits, tolerance);
     }
 
     private SqlExpr windowFunction(final Source source) {

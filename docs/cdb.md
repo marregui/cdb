@@ -206,7 +206,8 @@ If a committed INSERT is waiting for its durable write, it reports the outcome o
 A `CdbResult` gives `columnCount()`, `columnName(c)`, `type(c)`, `rowCount()`, `updateCount()` (the statement's
 change count or `-1` for a query), `truncated()`, and the values through `isNull`, `getLong`, `getDouble`, `getBoolean`,
 `getText` and `getUuid`. `getUuidHigh` and `getUuidLow` answer a UUID's halves without making an object.
-`getDoubleArray`, `getLongArray` and `getBinary` answer a new array, or `null` for a `NULL`.
+`getDoubleArray`, `getLongArray` and `getBinary` answer a new array, or `null` for a `NULL`. `getBoolean` answers
+`false` for one, so ask `isNull` first where the difference matters.
 A statement cdb refuses throws `CdbException`; its `position()` is the offset in the SQL text, or `-1`.
 `Cdb` is safe to share between threads: any number of queries run at once, and one writer at a time changes a table.
 
@@ -862,7 +863,8 @@ Compression is off until you ask for it, because an older cdb cannot open a data
 
 cdb opens every data root written by an earlier release, from 1.0.0 on, with no migration. An older release may refuse
 a root, or a backup, that a newer one wrote. [Upgrading cdb](upgrading.md) says what cdb checks on start, which feature
-needs which release, and how to go back. A root that holds a materialised view is one that an older release refuses.
+needs which release, and how to go back. A root that holds a materialised view, or a `BOOLEAN` column made by 1.17.0
+or later, is one that an older release refuses.
 
 ## 6. How a write becomes durable
 
@@ -1038,8 +1040,8 @@ A materialised view keeps the buckets it stored of a partition you drop or detac
 computed again from the rows that are back
 ([cdb SQL §11.4](cdb-sql.md#when-the-tables-under-a-view-change)).
 
-`ADD COLUMN` works while partitions are detached; after an attach, their older rows read the new column's missing
-value (`false` for `BOOLEAN`). `ADD COLUMN` of a generated column, `DROP COLUMN`, `RENAME COLUMN` and JSON schema DDL
+`ADD COLUMN` works while partitions are detached; after an attach, their older rows read `NULL` in the new column.
+`ADD COLUMN` of a generated column, `DROP COLUMN`, `RENAME COLUMN` and JSON schema DDL
 (`SET SCHEMA`, including `FOR NEW WRITES`, `VALIDATE SCHEMA` and `DROP SCHEMA`) require all partitions to be attached.
 `SHOW PARTITIONS` lists attached and detached partitions with their state and format ([§8](#8-watch-it)). The
 statements, their answers and the names they skip: [cdb SQL](cdb-sql.md#113-alter-truncate-drop).

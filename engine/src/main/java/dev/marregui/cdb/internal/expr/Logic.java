@@ -8,9 +8,10 @@ import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
- * {@code and}, {@code or}, {@code not}, the NULL tests, {@code case} and {@code coalesce}. BOOLEAN has no NULL (a NULL
- * BOOLEAN is false), so the connectives are two-valued, as in QuestDB. {@code case} without {@code else} gives NULL;
- * {@code coalesce} gives the first operand that is not NULL.
+ * {@code and}, {@code or}, {@code not}, the NULL tests, {@code case} and {@code coalesce}. The connectives are
+ * three-valued, unlike QuestDB's: a NULL operand gives NULL unless the other one decides the answer, and {@code not} of
+ * NULL is NULL. A {@code case} branch whose test is NULL is not taken, and {@code case} without {@code else} gives
+ * NULL; {@code coalesce} gives the first operand that is not NULL.
  */
 final class Logic {
 
@@ -25,7 +26,10 @@ final class Logic {
             final Vector x = a.eval(page);
             final Vector y = b.eval(page);
             for (int i = 0, n = page.size; i < n; i++) {
-                out.setBoolean(i, and ? x.getBoolean(i) && y.getBoolean(i) : x.getBoolean(i) || y.getBoolean(i));
+                final int p = x.getBits(i);
+                final int q = y.getBits(i);
+                final int t = ((p & ~(p >> 1)) | (q & ~(q >> 1))) & 1;
+                out.setBits(i, (byte) (and ? (p | q) & -(p & q & 1) : t | (p | q) & (t - 1)));
             }
             return out;
         }, CdbType.BOOLEAN, type);
@@ -37,7 +41,7 @@ final class Logic {
         return Cast.exact(page -> {
             final Vector x = a.eval(page);
             for (int i = 0, n = page.size; i < n; i++) {
-                out.setBoolean(i, !x.getBoolean(i));
+                out.setBits(i, (byte) (x.getBits(i) ^ 1 ^ (x.getBits(i) >> 1)));
             }
             return out;
         }, CdbType.BOOLEAN, type);

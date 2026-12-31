@@ -15,8 +15,9 @@ import dev.marregui.cdb.internal.store.schema.TableDef;
  * Writes the column files of a partition from the rows of its Parquet file, in their order, as {@link Version} reads
  * them: one file per fixed-width column, a {@code .i} end-offset file beside the UTF-8 {@code .d} file of a text
  * column, a SYMBOL column as keys of the table's dictionary (values it lacks added). Every column of the current
- * definition gets files; one added after the file was written takes the codec's NULL. Memory is bounded by one buffer
- * per file, whatever the partition's size. Files are written unforced; the checkpoint naming the folder forces them.
+ * definition gets files; one added after the file was written takes the codec's NULL, false for a BOOLEAN column that
+ * keeps false for it. Memory is bounded by one buffer per file, whatever the partition's size. Files are written
+ * unforced; the checkpoint naming the folder forces them.
  */
 public final class ParquetInflate {
 
@@ -74,7 +75,7 @@ public final class ParquetInflate {
                         data[c].putLong(rows.uuidLow(c));
                     }
                     case DOUBLE -> data[c].putLong(Double.doubleToRawLongBits(rows.doubleValue(c)));
-                    case BOOLEAN -> data[c].putByte(rows.booleanValue(c) ? (byte) 1 : (byte) 0);
+                    case BOOLEAN -> data[c].putByte(rows.booleanValue(c));
                     case SYMBOL -> {
                         final String value = rows.textValue(c);
                         if (full != null && value != null && symbols.get(c).keyOf(value) < 0) {

@@ -200,6 +200,8 @@ Four small classes hold rows for the operators that need more than a page.
 | the `=` of a join | equal | equal to NULL |
 | `ORDER BY`, ascending; `DESC` turns it round | equal | before every value, but a `DOUBLE` NULL after every number |
 
+A BOOLEAN is compared and hashed by its byte, so NULL is never taken for false. In order it comes as NULL, false, true.
+
 ### 2.7 Sorting, and reading late
 
 ![ORDER BY with a small limit reads only the sort key and each row's position, then fetches the other columns for the rows it kept](../images/pkg-exec-late.svg)

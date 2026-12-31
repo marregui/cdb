@@ -54,11 +54,14 @@ A `ColumnDef` has a name and a type, and for some types more:
   and `table_columns(t)` lists them. The two-argument constructor gives a SYMBOL the capacity 256.
 - **JSON**: a `JsonSchema` that new values must satisfy, and `pending` for a schema that old rows were not checked
   against.
+- **BOOLEAN**: `nullAsFalse`, true for a column made before a BOOLEAN could be NULL. It stores and reads `false` for a
+  missing value. `new ColumnDef(name, BOOLEAN)` can be NULL, and `asNullAsFalse()` answers the old kind, which only
+  `TableFiles` needs when it reads an old definition.
 - **Generated columns**: a `Generated` with the JSON column it reads and the path. `clause(name)` gives the SQL text
   again: `GENERATED ALWAYS AS (json_extract(doc, '$.name')) STORED`.
 
 The constructor refuses combinations that make no sense: a schema on a column that is not JSON, a schema on a
-generated column, a pending mark without a schema.
+generated column, a pending mark without a schema, `nullAsFalse` on a column that is not BOOLEAN.
 
 ### 2.3 Changing a definition
 
@@ -118,7 +121,9 @@ col=doc:JSON
 `format` is the lowest number that has all that the columns need. A table without newer column types therefore keeps
 an older number, and a cdb that knows no newer one can read it. A table with `COMPRESSION ON` has one line more,
 `compressed=true` after `dedup`, and format 9. The table of a materialised view has the lines `view=`, `refresh=` and
-`viewInput=`, and format 10.
+`viewInput=`, and format 10. A BOOLEAN column that can be NULL is written `col=alarm:BOOLEAN:nullable`, in format 11. So
+is `nullBooleans=true`, for a view whose query has a BOOLEAN that can be NULL, or compares whole rows of a `SELECT *`,
+where a column added later can be one.
 
 A column change writes the new `_meta` first and the table's new state, `_txn`, second. When it drops or renames a
 column, or changes a JSON schema, the old text is kept in `_meta.prev` until `_txn` holds. If the process dies in
@@ -141,6 +146,7 @@ terms and the readers of the column files both need it, and `holds(order)` turns
 A `ViewDef` is the definition of a materialised view: the text of its query, a `RefreshPolicy` and one `ViewInput` for
 each table the query reads. A `ViewInput` says how a changed row of that table maps to buckets of the view. Its
 `ViewMapping` is `EXACT` (its own bucket), `BOUNDED` (up to a fixed distance before or after) or `FULL` (all of them).
+`nullBooleans` is false in a view an earlier release made, whose query then takes `false` for NULL.
 `TimeSpans` is a set of time ranges, sorted and apart, with the arithmetic on them: join, cut out, intersect.
 
 ### 2.7 Threads

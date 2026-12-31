@@ -239,8 +239,11 @@ final class RowsFakes {
         }
 
         @Override
-        public void booleans(final int column, final long from, final int n, final boolean[] dst) {
-            System.arraycopy(columns[column], (int) from, dst, 0, n);
+        public void booleans(final int column, final long from, final int n, final byte[] dst) {
+            final boolean[] values = (boolean[]) columns[column];
+            for (int i = 0; i < n; i++) {
+                dst[i] = values[(int) from + i] ? (byte) 1 : (byte) 0;
+            }
         }
 
         @Override
@@ -301,7 +304,7 @@ final class RowsFakes {
         }
 
         @Override
-        public void booleans(final int column, final long from, final int n, final boolean[] dst) {
+        public void booleans(final int column, final long from, final int n, final byte[] dst) {
             p.booleans(column, from, n, dst);
         }
 
