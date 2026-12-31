@@ -192,7 +192,7 @@ class ScanSpansTest {
     /// `-Dcdb.timespans.seed=<seed>`.
     @Test
     void randomSpansAnswerAsTheFilter() {
-        System.out.println("cdb.timespans.seed=" + SEED);
+        System.out.printf("%s=%d%n", "cdb.timespans.seed", SEED);
         final Random random = new Random(SEED);
         int withSpans = 0;
         for (int i = 0; i < 200; i++) {
