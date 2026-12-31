@@ -13,16 +13,27 @@ import dev.marregui.cdb.internal.store.schema.Compare;
 import dev.marregui.cdb.internal.vector.Field;
 
 /**
- * The pre-filter terms of a scan, read from its filter's top-level AND terms that compare a scan column with a value
- * known at plan time, in the domain the filter's comparison uses: a LONG or TIMESTAMP column with a LONG or TIMESTAMP
- * value ({@link Pruning#longValue}), a DOUBLE column with a DOUBLE or LONG constant, a SYMBOL or VARCHAR column with a
- * text constant whose UTF-8 bytes decode back to it ({@code =} and {@code !=} only, and not a JSON column met by a JSON
- * value, which compares by value); {@code BETWEEN} as two terms, its bounds swapped when reversed. Left out: a NULL or
- * NaN value, a DOUBLE zero (a scan may compare doubles by {@link Double#compare}, which orders -0.0 below 0.0 where the
- * filter finds them equal), OR, NOT, functions of a column, and the designated timestamp's bounds, which the scan's
- * time range already holds.
+ * The terms of a scan, read from its filter's top-level AND terms that compare a scan column with a value known at plan
+ * time, in the domain the filter's comparison uses: a LONG or TIMESTAMP column with a LONG or TIMESTAMP value
+ * ({@link Pruning#longValue}), a DOUBLE column with a DOUBLE or LONG constant, a UUID column with a UUID constant
+ * ({@code =} only), a text column with a text constant whose UTF-8 bytes decode back to it ({@code =} and {@code !=}
+ * only, and not a JSON column met by a JSON value, which compares by value); {@code BETWEEN} as two terms, its bounds
+ * swapped when reversed. For a table scan {@link #comparison} adds two shapes: a LONG column ordered against a DOUBLE
+ * constant below 2^53 in magnitude, as a LONG term with the whole number next to it, and a SYMBOL's {@code IN} of one
+ * such text, as its equality.
+ *
+ * <p>A term never drops a row the filter keeps. Only a text term, the {@code IN} of one text included, also drops every
+ * row the filter drops ({@link #exact}), so a table scan's filter can leave it out. Every other term is a prefilter and
+ * its condition stays in the filter: a LONG's order against a DOUBLE, for one, may let a NULL through.
+ *
+ * <p>Left out: a NULL or NaN value, a zero for a DOUBLE column (a scan may compare doubles by {@link Double#compare},
+ * which orders -0.0 below 0.0 where the filter finds them equal), OR, NOT, functions of a column, and the designated
+ * timestamp's bounds, which the scan's time range takes ({@link Pruning#held} tells when their filter can go).
  */
 final class ScanTerms {
+
+    /** 2^53: below it in magnitude every whole number is a double, so no other LONG rounds onto one. */
+    private static final double WHOLE_LIMIT = 0x1p53;
 
     private ScanTerms() {
     }
@@ -69,6 +80,50 @@ final class ScanTerms {
         } else if (args.getLast() instanceof Bound.Column(final int column, final CdbType _)) {
             compare(column, Pruning.flip(function), args.getFirst(), fields, ts, nowMicros, out);
         }
+    }
+
+    /**
+     * The comparison {@link #of} reads a table scan's term from, for the AND term {@code term}: a SYMBOL's {@code IN}
+     * of one text as its equality, the same condition; a LONG column ordered against a DOUBLE constant as the
+     * comparison with the whole number next to it, which holds for every LONG the term holds for, though a NULL is
+     * still the filter's to drop; any other term as it is.
+     */
+    static Bound comparison(final Bound term, final List<Field> fields) {
+        if (!(term instanceof Bound.Call(final String function, final List<Bound> args, final CdbType type))
+                || args.size() != 2) {
+            return term;
+        }
+        final Bound first = args.getFirst();
+        final Bound last = args.getLast();
+        if ("in".equals(function)) {
+            return isOf(first, CdbType.SYMBOL, fields) && last.type() != CdbType.JSON
+                    && exactText(CdbType.SYMBOL, last) != null ? new Bound.Call("=", args, type) : term;
+        }
+        if (isOf(first, CdbType.LONG, fields)) {
+            final Bound whole = whole(function, last);
+            return whole == null ? term : new Bound.Call(function, List.of(first, whole), type);
+        }
+        if (isOf(last, CdbType.LONG, fields)) {
+            final Bound whole = whole(Pruning.flip(function), first);
+            return whole == null ? term : new Bound.Call(function, List.of(whole, last), type);
+        }
+        return term;
+    }
+
+    private static boolean isOf(final Bound b, final CdbType type, final List<Field> fields) {
+        return b instanceof Bound.Column(final int index, final CdbType _) && fields.get(index).type() == type;
+    }
+
+    // the LONG that stands for a DOUBLE constant to the right of an ordering; null for another operator or value
+    private static Bound whole(final String function, final Bound value) {
+        if (!(value instanceof Bound.Constant(final Double v, final CdbType _)) || !(Math.abs(v) < WHOLE_LIMIT)) {
+            return null;
+        }
+        return switch (function) {
+            case ">", "<=" -> new Bound.Constant((long) Math.floor(v), CdbType.LONG);
+            case "<", ">=" -> new Bound.Constant((long) Math.ceil(v), CdbType.LONG);
+            default -> null;
+        };
     }
 
     /**

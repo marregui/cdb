@@ -86,6 +86,14 @@ What sits on top of a segment decides what a frame gives back:
 | `ORDER BY` | its rows, sorted | merges the sorted lists with a heap |
 | a join | its joined pages | hands them out in frame order |
 
+An unkeyed `SAMPLE BY` without `FILL`, ordered by its bucket descending with a positive `LIMIT`, can start with the
+last frame. When more rows are needed to find enough complete buckets, it retries with twice as many frames. These
+passes together read at most a quarter of the scan's rows, counted before filters, and a quarter of its frames. When the
+next one would go past either, one full scan answers instead, so a limit that is not met early reads at most a quarter
+more than the full scan. Each pass uses the same snapshot and merges the original frames in time order. The full scan
+runs from the start when the scan has fewer than four frames, or when leaving rows unread could skip an expression or
+aggregate error.
+
 `ExchangeCursor` starts its job at the first `next`, not when it is built. Pages that wait for their turn count against
 the query's memory (`AheadPages`). When there is no room for more, the frame gives up its pages, and the query's thread
 reads that frame itself when its turn comes. A query short of memory gets slower, not refused, for this part.

@@ -66,8 +66,9 @@ So when you add a node, the build fails at every such `switch` that does not han
 - **terms**, simple comparisons such as `$3 > 1`, that the scan checks while it reads;
 - `newestFirst`, to read from the end of the table.
 
-For numbers, a term is only a help: rows with NULL pass it, and the `Filter` above decides. For text a term is exact.
-So a filter made of nothing but text terms disappears from the plan.
+A numeric scan term is a prefilter. Rows with NULL pass it, and the `Filter` above decides. The planner removes an
+exact text term or a designated timestamp condition that the scan range fully enforces from the `Filter`. When every
+condition is enforced by the scan, the `Filter` disappears.
 
 ### 2.3 The nodes of a change
 
@@ -124,12 +125,13 @@ which columns are read. This is a real answer:
 Limit 0, 10 -- serial
   Sort [$0] -- serial
     Aggregate keys=[symbol:SYMBOL=$1] aggs=[avg(price):DOUBLE=avg($2)] -- parallel over frames
-      Filter and(>=($0, 2026-01-03T00:00:00Z), >($3, 1)) -- per frame on the pool
-        Scan trades [0, 1, 2, 3, 4, 5, 6] [2026-01-03T00:00:00Z, +inf) terms [$3 > 1] -- reads [ts, symbol, price, qty], …
+      Filter >($3, 1) -- per frame on the pool
+        Scan trades [0, 1, 2, 3, 4, 5, 6] [2026-01-03T00:00:00Z, +inf) terms [$3 > 1] -- reads [symbol, price, qty], selects on [qty], frames on the pool
 ```
 
-Read it from the bottom. The scan has all seven positions and reads four columns. The filter names the time column
-`$0` and the quantity `$3`. The aggregate gives two columns, so in the sort above it `$0` is `symbol`.
+Read it from the bottom. The scan has all seven positions and reads three columns. Its range enforces the time
+condition, and the filter checks quantity at `$3`. The aggregate gives two columns, so in the sort above it `$0` is
+`symbol`.
 
 A plan is also printed for a change, and is not run: `Update trades set $2=*($2, 2) where =($1, 'ETH')`. A file scan
 prints at most 8 file names. An `EXPLAIN` of an `EXPLAIN` is allowed; each one is a level of nesting, and the parser

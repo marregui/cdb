@@ -12,6 +12,7 @@ import org.jetbrains.annotations.TestOnly;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Timestamps;
+import dev.marregui.cdb.internal.agg.Aggregates;
 import dev.marregui.cdb.internal.exec.pool.QueryContext;
 import dev.marregui.cdb.internal.expr.Functions;
 import dev.marregui.cdb.internal.expr.VectorFn;
@@ -29,7 +30,8 @@ import dev.marregui.cdb.internal.vector.Vector;
  * order over the whole input, an empty one filled per aggregate: {@code NULL}, {@code PREV} (the key's last value),
  * {@code LINEAR} (QuestDB's: along the key's neighbours by bucket start time, beyond its first or last along the
  * nearest two; in double, then truncated for a whole-number type) or a number.
- * Rows with a NULL timestamp are dropped. Reads the whole input on the first {@link #next}.
+ * Rows with a NULL timestamp are dropped. Reads the input on the first {@link #next}, starting with the latest
+ * frames when the caller can use only the last few buckets.
  */
 final class SampleByCursor implements Cursor {
 
@@ -38,6 +40,10 @@ final class SampleByCursor implements Cursor {
     // a FILL with a stride far finer than the data's span emits one row per bucket and key; this bounds the memory of
     // a mistyped stride, at about 16 bytes of bookkeeping per output row
     private static final long MAX_FILL_ROWS = 10_000_000L;
+    // the passes over the latest frames read at most one part in this many of the scan's rows, and of its frames,
+    // before the full pass: a limit they do not meet reads at most a quarter more than the full scan. Chosen for that
+    // bound, not tuned; timings of met and missed limits on real tables would settle a better share
+    private static final int LATEST_SHARE = 4;
 
     // the input of the serial operator, null over frames
     private final Cursor child;
@@ -59,7 +65,6 @@ final class SampleByCursor implements Cursor {
     private final Plan.SampleBy spec;
     // the bucket length of a fixed stride, 0 for a calendar one: in nanoseconds when nanosStride, else microseconds
     private final long strideInUnit;
-    private final AggTable table;
     // the bucket's start, then the keys
     private final List<CdbType> tableTypes;
     private final int timestampColumn;
@@ -78,6 +83,7 @@ final class SampleByCursor implements Cursor {
     private int[] order;
     private int[] prevCell;
     private int rows = -1;
+    private AggTable table;
 
     @TestOnly
     SampleByCursor(final Cursor child, final Plan.SampleBy spec, final long nowMicros) {
@@ -118,7 +124,7 @@ final class SampleByCursor implements Cursor {
             }
             keyTable = new AggKeys(keyTypes);
             table = new AggTable(tableTypes, spec.aggs(), nowMicros);
-            serial = new Accumulation(table, false);
+            serial = source == null ? new Accumulation(table, false) : null;
             fillValues = new double[spec.aggs().size()];
             fillLongs = new long[spec.aggs().size()];
             fill = parseFill(spec.fill());
@@ -144,7 +150,7 @@ final class SampleByCursor implements Cursor {
     @Override
     public Page next() {
         if (rows < 0) {
-            readAll();
+            readInput();
         }
         if (emitted >= rows) {
             return null;
@@ -237,18 +243,26 @@ final class SampleByCursor implements Cursor {
                 source.context().check();
                 partial.add(page);
             }
+        } catch (final RuntimeException | Error e) {
+            partial.table.release();
+            throw e;
         }
         return partial.table;
     }
 
-    private void readAll() {
+    private void readInput() {
+        final long latest;
         if (source == null) {
             Page page;
             while ((page = child.borrow()) != null) {
                 serial.add(page);
             }
+            latest = 0;
+        } else if (canReadLatest()) {
+            latest = readLatest();
         } else {
             table.mergeFrames(source, this::partial);
+            latest = 0;
         }
         final int groups = table.groups();
         // the bucket of each group, a long, and an int each: with FILL its key, else its place in the order, the
@@ -269,12 +283,72 @@ final class SampleByCursor implements Cursor {
             final int[] sorted = AggSort.sorted(groups, (a, b) -> Long.compare(groupBucket[a], groupBucket[b]),
                     ctx);
             // NULL_LONG sorts first: the groups of NULL timestamps lead and are skipped
-            order = Arrays.copyOfRange(sorted, groups - withBucket, groups);
+            final int kept = latest > 0 ? (int) Math.min(latest, withBucket) : withBucket;
+            order = Arrays.copyOfRange(sorted, groups - kept, groups);
             rows = order.length;
             layout.set((long) Integer.BYTES * rows);
         } else {
             layOutFill(groups, groupBucket, withBucket);
             layout.add(-groupBytes);
+        }
+    }
+
+    private boolean canReadLatest() {
+        if (spec.latestBuckets() <= 0 || spec.latestBuckets() >= Integer.MAX_VALUE || fill != null
+                || !spec.keys().isEmpty() || source.frames() <= 1
+                || !source.risesByRow(timestampColumn) || !source.canSkipRows()) {
+            return false;
+        }
+        for (final Bound.Agg agg : spec.aggs()) {
+            if (!Aggregates.cannotFail(agg) || !Functions.neverFails(agg.args())) {
+                return false;
+            }
+        }
+        if (nanosStride) {
+            // floorNanos clamps rather than wrapping at the oldest representable bucket.
+            return true;
+        }
+        final long oldestColumnUnit = Math.max(Vector.NULL_LONG + 1, source.oldestTimestampBound());
+        final long oldestMicros = nanos ? Timestamps.microsFloor(oldestColumnUnit) : oldestColumnUnit;
+        try {
+            // The checked floor rules out the wrapping fixed-stride case and errors in the calendar floor.
+            return AggBuckets.floor(oldestMicros, count, unit) != Vector.NULL_LONG;
+        } catch (final CdbException _) {
+            return false;
+        }
+    }
+
+    /**
+     * Doubles the suffix while its earliest bucket might still be one the caller needs, and reads every frame instead
+     * once the next suffix would take the passes past their share of the scan.
+     */
+    private long readLatest() {
+        final int frames = source.frames();
+        final long limit = spec.latestBuckets();
+        final Vector first = Vector.of(CdbType.TIMESTAMP, 1);
+        int framesLeft = frames / LATEST_SHARE;
+        long rowsLeft = source.rowsFrom(0) / LATEST_SHARE;
+        for (int length = 1;; length *= 2) {
+            framesLeft -= length;
+            if (framesLeft >= 0) {
+                rowsLeft -= source.rowsFrom(frames - length);
+            }
+            if (framesLeft < 0 || rowsLeft < 0) {
+                table.mergeFrames(source, this::partial);
+                return limit;
+            }
+            table.mergeFrames(source, frames - length, this::partial);
+            final int groups = table.groups();
+            if (groups > limit) {
+                table.writeKey(0, 0, first, 0);
+                final int buckets = first.getLong(0) == Vector.NULL_LONG ? groups - 1 : groups;
+                // In time order, only the first non-NULL bucket can have any rows in the unread frames.
+                if (buckets > limit) {
+                    return limit;
+                }
+            }
+            table.release();
+            table = new AggTable(tableTypes, spec.aggs(), nowMicros);
         }
     }
 

@@ -191,6 +191,38 @@ public final class FrameSource implements AutoCloseable, FrameInput {
         return !scan.newestFirst() && timestamp >= 0 && scan.columns()[position] == timestamp;
     }
 
+    /** A lower bound on the timestamps of the scan, in their column's unit, before filters. */
+    long oldestTimestampBound() {
+        if (frames.isEmpty()) {
+            return scan.fromColumnUnit();
+        }
+        return Math.max(scan.fromColumnUnit(), reader.partitions().get(frames.getFirst().partition()).minTimestamp());
+    }
+
+    /** The rows of the frames from {@code firstFrame} on, before filters. */
+    long rowsFrom(final int firstFrame) {
+        long rows = 0;
+        for (int i = firstFrame; i < frames.size(); i++) {
+            rows += frames.get(i).toRow() - frames.get(i).fromRow();
+        }
+        return rows;
+    }
+
+    /** True when leaving a frame unread cannot hide an error evaluating its filters or projections. */
+    boolean canSkipRows() {
+        Plan plan = segment;
+        while (!(plan instanceof Plan.Scan)) {
+            if (plan instanceof Plan.Filter f && Functions.neverFails(f.predicate())) {
+                plan = f.child();
+            } else if (plan instanceof Plan.Project p && Functions.neverFails(p.exprs())) {
+                plan = p.child();
+            } else {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /**
      * Lets the scans of the frames leave out rows {@code runtimeBound} rules out, as it stands when they read each
      * chunk; called once at most, before the first frame opens. Does nothing, and answers false, where the bounded

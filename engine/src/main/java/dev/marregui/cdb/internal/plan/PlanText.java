@@ -177,13 +177,16 @@ public final class PlanText {
             }
             case Plan.SampleBy(final Plan child, final int ts, final long count, final String unit,
                                final List<Bound> keys, final List<Bound.Agg> aggs, final List<String> fill,
-                               final List<Field> fields) -> {
+                               final List<Field> fields, final long latest) -> {
                 sink.append("SampleBy ").append(count).append(unit).append(" ts=$").append(ts).append(" keys=");
                 named(sink, keys, fields, 1);
                 sink.append(" aggs=");
                 named(sink, List.copyOf(aggs), fields, 1 + keys.size());
                 if (!fill.isEmpty()) {
                     sink.append(" fill=").append(fill);
+                }
+                if (latest > 0) {
+                    sink.append(" latest=").append(latest);
                 }
                 child(sink, plan, child, depth, notes);
             }

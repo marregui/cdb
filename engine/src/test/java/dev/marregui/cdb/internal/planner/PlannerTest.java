@@ -261,14 +261,14 @@ class PlannerTest {
                 """);
     }
 
-    /// Comparisons of the designated timestamp with string literals bound the scan to `[from, to)`; the filter stays.
+    /// Comparisons of the designated timestamp with string literals bound the scan to `[from, to)`, which holds exactly
+    /// the rows they keep, so no filter stays.
     @Test
     void timeRangePruning() {
         final Ast.Expr p = bin("and", bin(">=", id("ts"), lit("2026-11-01")), bin("<", id("ts"), lit("2026-11-14")));
         assertPlan(query(where(select(table("trades"), item(id("price"))), p)), """
                 Project [price:DOUBLE=$2]
-                  Filter and(>=($0, 2026-11-01T00:00:00Z), <($0, 2026-11-14T00:00:00Z))
-                    Scan trades [0, 1, 2, 3] [2026-11-01T00:00:00Z, 2026-11-14T00:00:00Z)
+                  Scan trades [0, 1, 2, 3] [2026-11-01T00:00:00Z, 2026-11-14T00:00:00Z)
                 """);
     }
 
@@ -284,14 +284,13 @@ class PlannerTest {
                 """);
     }
 
-    /// `ts IN '2026-11'` is the month's range, and bounds the scan to it.
+    /// `ts IN '2026-11'` is the month's range, and bounds the scan to it with no filter above.
     @Test
     void timeRangePruningFromInterval() {
         final Ast.Expr p = new Ast.In(id("ts"), List.of(lit("2026-11")), false, 0);
         assertPlan(query(where(select(table("trades"), item(id("price"))), p)), """
                 Project [price:DOUBLE=$2]
-                  Filter and(>=($0, 2026-11-01T00:00:00Z), <($0, 2026-12-01T00:00:00Z))
-                    Scan trades [0, 1, 2, 3] [2026-11-01T00:00:00Z, 2026-12-01T00:00:00Z)
+                  Scan trades [0, 1, 2, 3] [2026-11-01T00:00:00Z, 2026-12-01T00:00:00Z)
                 """);
     }
 

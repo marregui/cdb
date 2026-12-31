@@ -16,7 +16,9 @@ import dev.marregui.cdb.internal.vector.Vector;
 /**
  * The {@code [from, to)} a filter allows on the designated timestamp, read from its top-level AND terms that compare
  * the timestamp column with a value known at plan time: a constant, {@code now()}, {@code dateadd} of those, a
- * timestamp plus or minus a constant. Other terms leave the range as it is; the filter itself still runs.
+ * timestamp plus or minus a constant. Other terms leave the range as it is. The range never loses a row the filter
+ * keeps, but it may hold rows the filter drops, so a term stays in the filter unless {@link #held} says the range
+ * alone decides it. A table scan drops the held terms from its filter, and nothing may widen its range afterwards.
  */
 final class Pruning {
 
@@ -113,6 +115,31 @@ final class Pruning {
         }
         narrow(range, where, ts, type, nowMicros);
         return true;
+    }
+
+    /**
+     * True when a range {@link #narrow} narrowed by {@code term} holds no row that {@code term} drops: a bound on
+     * column {@code ts} by constants of its type {@code type}. False from the last instant but one on, as a range that
+     * should end there ends at {@link Long#MAX_VALUE}, its open end, and holds the last instant too.
+     */
+    static boolean held(final Bound term, final int ts, final CdbType type) {
+        if (!(term instanceof Bound.Call(final String function, final List<Bound> args, final CdbType _))) {
+            return false;
+        }
+        if ("between".equals(function)) {
+            return isColumn(args.getFirst(), ts) && beforeOpenEnd(args.get(1), type)
+                    && beforeOpenEnd(args.get(2), type);
+        }
+        if (!Signatures.isComparison(function) || "!=".equals(function)) {
+            return false;
+        }
+        return isColumn(args.getFirst(), ts) ? beforeOpenEnd(args.getLast(), type)
+                : isColumn(args.getLast(), ts) && beforeOpenEnd(args.getFirst(), type);
+    }
+
+    private static boolean beforeOpenEnd(final Bound value, final CdbType column) {
+        return value instanceof Bound.Constant(final Long v, final CdbType type) && type == column
+                && v != Long.MIN_VALUE && v < Long.MAX_VALUE - 1;
     }
 
     /**

@@ -13,7 +13,8 @@ import dev.marregui.cdb.internal.vector.Field;
 
 /**
  * Where a WHERE's predicate runs. Over a table scan, its bounds on the designated timestamp also bound the scan and,
- * unless one of its AND terms can fail on a row, its comparisons of a column with a constant become the scan's terms.
+ * unless one of its AND terms can fail on a row, its comparisons of a column with a constant become the scan's terms;
+ * the AND terms the scan then decides exactly leave the filter.
  * Over a join, each top-level AND term that reads
  * one side's columns only runs on that side, recursively: either side of an inner or cross join, the left side of a
  * left join (a right-side term above a left join also drops the padded rows, below it would not). A term that reads
@@ -68,11 +69,19 @@ final class Pushdown {
                     scan.newestFirst(), fields, scan.nanosecondBounds()), predicate);
         }
         final List<Plan.ScanTerm> all = new ArrayList<>(scan.terms());
-        all.addAll(ScanTerms.of(predicate, fields, timestamp, planner.nowMicros()));
+        final List<Bound> above = new ArrayList<>();
+        for (final Bound term : terms) {
+            final Bound compared = ScanTerms.comparison(term, fields);
+            all.addAll(ScanTerms.of(compared, fields, timestamp, planner.nowMicros()));
+            // the filter keeps a term unless the scan keeps exactly the rows it would
+            if (!ScanTerms.exact(compared, fields)
+                    && !(timestamp >= 0 && Pruning.held(term, timestamp, fields.get(timestamp).type()))) {
+                above.add(term);
+            }
+        }
         final Plan.Scan narrowed = new Plan.Scan(scan.table(), scan.columns(), range[0], range[1], List.copyOf(all),
                 scan.newestFirst(), fields, scan.nanosecondBounds());
-        // the scan's terms keep exactly the rows the filter would
-        return ScanTerms.exact(predicate, fields) ? narrowed : new Plan.Filter(narrowed, predicate);
+        return above.isEmpty() ? narrowed : new Plan.Filter(narrowed, and(above));
     }
 
     private static Plan viewScan(final Planner planner, final Plan.ViewScan view, final Bound predicate) {

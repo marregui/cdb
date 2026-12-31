@@ -77,11 +77,7 @@ final class Sharing {
                 final Plan c = to.apply(a.child());
                 yield c == a.child() ? a : new Plan.Aggregate(c, a.keys(), a.aggs(), a.fields());
             }
-            case final Plan.SampleBy s -> {
-                final Plan c = to.apply(s.child());
-                yield c == s.child() ? s : new Plan.SampleBy(c, s.timestampColumn(), s.count(), s.unit(), s.keys(),
-                        s.aggs(), s.fill(), s.fields());
-            }
+            case final Plan.SampleBy s -> s.withChild(to.apply(s.child()));
             case final Plan.LatestOn l -> {
                 final Plan c = to.apply(l.child());
                 yield c == l.child() ? l

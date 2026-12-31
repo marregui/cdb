@@ -120,6 +120,23 @@ class ViewNullBooleanTest {
         }
     }
 
+    /// A test of b beside a time range, which the scan takes over: an older view keeps the row without a value.
+    @ParameterizedTest
+    @CsvSource({"true, 2", "false, 1"})
+    void aTestBesideATimeRangeFollowsTheViewsAge(final boolean old, final String expected) {
+        try (final ViewRefreshTest.Db db = new ViewRefreshTest.Db(root)) {
+            create(db, old, "SELECT ts AS hour, count() AS n FROM t WHERE ts >= '2026-11-11' AND NOT b SAMPLE BY 1h");
+            insert(db, DAY1, false);
+            insert(db, DAY2, true);
+            insert(db, DAY2 + 1L, null);
+            insert(db, DAY2 + 2L, false);
+            assertThat(read(db, ALL_ROWS)).containsExactly(expected);
+
+            db.run("REFRESH MATERIALIZED VIEW mv");
+            assertThat(stored(db)).containsExactly(expected);
+        }
+    }
+
     /// Grouped by b, an older view has one row for false, the rows without a value among them; a new one has both.
     @ParameterizedTest
     @ValueSource(booleans = {true, false})

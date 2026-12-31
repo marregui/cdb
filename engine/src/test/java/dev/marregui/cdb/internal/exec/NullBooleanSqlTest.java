@@ -58,6 +58,34 @@ class NullBooleanSqlTest {
         cdb.close();
     }
 
+    /// The newest buckets read first give the rows the whole scan gives, NULL first and last in each bucket, from a
+    /// table and from a materialised view of it. Of 60 days the short read may take a quarter, which two buckets fit.
+    @ParameterizedTest
+    @CsvSource({"d, alarm", "v, a"})
+    void theLatestBucketsKeepNull(final String from, final String column) {
+        writeDays(60);
+        cdb.run("CREATE MATERIALIZED VIEW v AS SELECT ts, last(alarm) a FROM d SAMPLE BY 1h");
+        cdb.run("REFRESH MATERIALIZED VIEW v");
+        final String sample = "SELECT ts, first(" + column + ") f, last(" + column + ") l, count(" + column
+                + ") c, count_if(NOT " + column + ") n FROM " + from + " SAMPLE BY 1d ORDER BY ts";
+
+        assertThat(cdb.explain(sample + " DESC LIMIT 2")).contains("latest=2");
+        final List<String> all = rows(cdb.run(sample));
+        assertThat(all).hasSize(60).last().asString().endsWith("|||1|0");
+        assertThat(rows(cdb.run(sample + " DESC LIMIT 2"))).containsExactly(all.get(59), all.get(58));
+    }
+
+    /// A time range the scan takes over leaves the test of a BOOLEAN beside it as it was.
+    @ParameterizedTest
+    @CsvSource({"alarm, 2", "NOT alarm, 2", "alarm != true, 10", "alarm IS NULL, 8", "NOT alarm AND k > 0.5, 2",
+        "alarm = false OR alarm IS NULL, 10"})
+    void aTimeRangeBesideATestOfNull(final String test, final long expected) {
+        writeDays(8);
+
+        assertThat(cdb.run("SELECT count() FROM d WHERE ts >= '2026-11-05' AND (" + test + ')').getLong(0, 0))
+                .isEqualTo(expected);
+    }
+
     /// One expression over `alarm` true, false and NULL, in this order.
     @ParameterizedTest
     @CsvSource(delimiter = ';', value = {
@@ -323,5 +351,18 @@ class NullBooleanSqlTest {
                 Executor.open(plan, store, NOW_MICROS, new QueryContext(null, pool)));
         assertThat(parallel.differenceFrom(serial, false)).as(sql).isNull();
         return parallel.bits();
+    }
+
+    // days of three rows from 2026-11-01 on: NULL, true on an even day and false on an odd one, NULL
+    private void writeDays(final int days) {
+        cdb.run("CREATE TABLE d (ts TIMESTAMP, k LONG, alarm BOOLEAN) TIMESTAMP(ts) PARTITION BY DAY");
+        final StringBuilder values = new StringBuilder();
+        for (int day = 1; day <= days; day++) {
+            final long at = NOW_MICROS + (day - 1) * DAY_MICROS;
+            values.append(day == 1 ? "(" : ", (").append(at).append(", 1, NULL), (").append(at + 3_600_000_000L)
+                    .append(", 1, ").append(day % 2 == 0).append("), (").append(at + 7_200_000_000L)
+                    .append(", 1, NULL)");
+        }
+        cdb.run("INSERT INTO d VALUES " + values);
     }
 }

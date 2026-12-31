@@ -72,6 +72,15 @@ class ScanTermsTest {
         return find(plan("SELECT * FROM t WHERE " + where, true), Plan.Scan.class).terms();
     }
 
+    private static Plan filtered(final String function, final Bound... args) {
+        return Pushdown.filter(Planner.of(TABLES::get, NOW, true), Planner.scan(TABLES.get("t")),
+                new Bound.Call(function, List.of(args), CdbType.BOOLEAN), 0);
+    }
+
+    private static Bound predicate(final String where) {
+        return find(plan("SELECT * FROM t WHERE " + where, true), Plan.Filter.class).predicate();
+    }
+
     private static Plan.ScanTerm longTerm(final int column, final Compare op, final long value) {
         return new Plan.ScanTerm(column, op, value, Double.NaN, null);
     }
@@ -160,6 +169,91 @@ class ScanTermsTest {
         assertThat(terms("s = '\uD800'")).isEmpty();
         assertThat(plan("SELECT * FROM t WHERE s = 'a'", false)).isInstanceOf(Plan.Filter.class);
         assertThat(find(plan("SELECT * FROM t WHERE s = 'a'", false), Plan.Scan.class).terms()).isEmpty();
+    }
+
+    /// A bound on the designated timestamp by a constant leaves the filter, as the scan's range holds it, on either
+    /// side of the operator and in BETWEEN; the terms the scan does not decide stay, in their order.
+    @Test
+    void theFilterKeepsOnlyWhatTheScanDoesNotDecide() {
+        final String from = "'2026-11-14T00:00:00.000000Z'";
+        final String to = "'2026-11-15T00:00:00.000000Z'";
+        final long day = Times.parse("2026-11-15T00:00:00", 0);
+        for (final String where : List.of("ts >= " + from + " AND ts < " + to, from + " <= ts AND " + to + " > ts",
+                "ts >= " + from + " AND s = 'a' AND ts < " + to)) {
+            final Plan plan = plan("SELECT * FROM t WHERE " + where, true);
+            assertThat(plan).as(where).isInstanceOf(Plan.Scan.class);
+            assertThat(((Plan.Scan) plan).fromColumnUnit()).as(where).isEqualTo(AT);
+            assertThat(((Plan.Scan) plan).toColumnUnit()).as(where).isEqualTo(day);
+        }
+        for (final String where : List.of("ts BETWEEN " + to + " AND " + from, "ts = " + from, "ts > " + from,
+                "ts <= " + from)) {
+            assertThat(plan("SELECT * FROM t WHERE " + where, true)).as(where).isInstanceOf(Plan.Scan.class);
+        }
+        assertThat(predicate("ts >= " + from + " AND x > 1 AND s = 'a' AND ts < " + to + " AND d < 2.5"))
+                .isEqualTo(predicate("x > 1 AND d < 2.5"));
+    }
+
+    /// The filter keeps a time bound that the range may not hold exactly: one at the last instant or just before it,
+    /// where the range's end is open, `!=`, NULL, and a value that is not a constant. With a term that can fail, and
+    /// with the shortcuts off, it keeps every term.
+    @Test
+    void aTimeBoundTheRangeMayNotHoldStaysInTheFilter() {
+        final String at = "'2026-11-14T00:00:00.000000Z'";
+        for (final String where : List.of("ts != " + at, "ts = NULL", "ts BETWEEN NULL AND " + at, "ts < now()",
+                "at < " + at)) {
+            assertThat(plan("SELECT * FROM t WHERE " + where, true)).as(where).isInstanceOf(Plan.Filter.class);
+        }
+        final Bound ts = new Bound.Column(0, CdbType.TIMESTAMP);
+        for (final long value : new long[] {Long.MIN_VALUE, Long.MAX_VALUE - 1, Long.MAX_VALUE}) {
+            final Bound edge = new Bound.Constant(value, CdbType.TIMESTAMP);
+            for (final String op : List.of("=", "<", "<=", ">", ">=")) {
+                assertThat(filtered(op, ts, edge)).as("ts %s %d", op, value).isInstanceOf(Plan.Filter.class);
+                assertThat(filtered(op, edge, ts)).as("%d %s ts", value, op).isInstanceOf(Plan.Filter.class);
+            }
+            assertThat(filtered("between", ts, new Bound.Constant(1L, CdbType.TIMESTAMP), edge))
+                    .as("ts between 1 and %d", value).isInstanceOf(Plan.Filter.class);
+        }
+        assertThat(filtered("<=", ts, new Bound.Constant(Long.MAX_VALUE - 2, CdbType.TIMESTAMP)))
+                .isInstanceOf(Plan.Scan.class);
+        final String unsafe = "ts >= " + at + " AND s IN ('a') AND x > 90.5 AND substring(v, 1, x) = 'p'";
+        assertThat(predicate(unsafe)).isEqualTo(
+                find(plan("SELECT * FROM t WHERE " + unsafe, false), Plan.Filter.class).predicate());
+        assertThat(terms(unsafe)).isEmpty();
+        assertThat(plan("SELECT * FROM t WHERE ts >= " + at, false)).isInstanceOf(Plan.Filter.class);
+    }
+
+    /// A SYMBOL's IN of one text is its equality: the scan alone answers it. IN of more values, of NULL or of a text
+    /// that does not survive UTF-8, NOT IN, and IN over a VARCHAR stay a filter without a term.
+    @Test
+    void aSymbolInOneTextIsAnEquality() {
+        final Plan plan = plan("SELECT * FROM t WHERE s IN ('a')", true);
+        assertThat(plan).isInstanceOf(Plan.Scan.class);
+        assertThat(((Plan.Scan) plan).terms()).containsExactly(textTerm(3, Compare.EQ, "a"));
+        for (final String where : List.of("s IN ('a', 'b')", "s IN (NULL)", "s IN ('\uD800')", "s NOT IN ('a')",
+                "v IN ('p')")) {
+            assertThat(plan("SELECT * FROM t WHERE " + where, true)).as(where).isInstanceOf(Plan.Filter.class);
+            assertThat(terms(where)).as(where).isEmpty();
+        }
+    }
+
+    /// A LONG column ordered against a fraction gives a term with the whole number next to it that loses no row, and
+    /// the filter keeps the comparison; none from 2^53 on, where doubles skip whole numbers, nor for `=` and `!=`.
+    @Test
+    void aLongAgainstAFractionGivesAWholeTerm() {
+        assertThat(terms("x > 90.5 AND x <= 90.5 AND x < 90.5 AND x >= 90.5")).containsExactly(
+                longTerm(1, Compare.GT, 90), longTerm(1, Compare.LE, 90), longTerm(1, Compare.LT, 91),
+                longTerm(1, Compare.GE, 91));
+        assertThat(terms("-90.5 < x AND -90.5 >= x AND -90.5 > x AND -90.5 <= x")).containsExactly(
+                longTerm(1, Compare.GT, -91), longTerm(1, Compare.LE, -91), longTerm(1, Compare.LT, -90),
+                longTerm(1, Compare.GE, -90));
+        assertThat(terms("x > 90.0 AND x < 9007199254740991.0")).containsExactly(longTerm(1, Compare.GT, 90),
+                longTerm(1, Compare.LT, 9_007_199_254_740_991L));
+        assertThat(predicate("x > 90.5")).isEqualTo(
+                find(plan("SELECT * FROM t WHERE x > 90.5", false), Plan.Filter.class).predicate());
+        for (final String where : List.of("x < 9007199254740992.0", "x > -9007199254740992.0", "x > 1e300",
+                "x = 90.5", "x != 90.5")) {
+            assertThat(terms(where)).as(where).isEmpty();
+        }
     }
 
     /// `ORDER BY … LIMIT n` and `LIMIT lo, hi` tell the sort the first n or the larger bound's rows are read (bounds
