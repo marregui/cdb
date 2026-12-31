@@ -50,7 +50,11 @@ final class LongCountDistinctAccumulator implements Accumulator {
                     insert(group, Double.doubleToLongBits(v), 0L);
                 }
             }
-            case BOOLEAN -> insert(group, value.getBoolean(row) ? 1L : 0L, 0L);
+            case BOOLEAN -> {
+                if (!value.isNull(row)) {
+                    insert(group, value.getBoolean(row) ? 1L : 0L, 0L);
+                }
+            }
             case UUID -> {
                 final long high = value.uuidHigh(row);
                 final long low = value.uuidLow(row);

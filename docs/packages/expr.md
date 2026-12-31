@@ -72,8 +72,13 @@ A NULL argument gives a NULL answer. The main exceptions are `coalesce`, `is nul
 Arithmetic on numbers and times does not fail on a row. A division by zero gives NULL. A LONG that grows past its range
 wraps around, as in Java. Adding to a TIMESTAMP_NS past its range gives NULL.
 
-A BOOLEAN has no NULL, so `and`, `or` and `not` know only true and false. A comparison with a missing value must then
-pick one of the two.
+`and`, `or` and `not` know three values. `not` of NULL is NULL. `and` is false when one side is false, `or` is true when
+one side is true, whatever the other is; otherwise a NULL on either side makes the answer NULL. `Logic` works on the two
+bits of a BOOLEAN's byte ([vector](vector.md), 2.1). A filter, a join's `ON` and a `case` take a row only when the
+condition is true.
+
+A comparison never gives NULL. With a missing value it picks true or false, as the next section says. So `alarm != true`
+is true where `alarm` is NULL, and `not alarm` is NULL there.
 
 `case` and `coalesce` evaluate every branch for the whole page and then pick one per row. So a `case` does not protect
 a branch from a row it would not choose: a branch that fails on that row fails the statement.

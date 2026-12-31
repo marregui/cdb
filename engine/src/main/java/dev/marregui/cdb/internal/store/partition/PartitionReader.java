@@ -40,7 +40,7 @@ public interface PartitionReader {
     void doubles(int column, long from, int n, double[] dst);
 
     /** BOOLEAN columns. */
-    void booleans(int column, long from, int n, boolean[] dst);
+    void booleans(int column, long from, int n, byte[] dst);
 
     /**
      * UUID columns: the value of row {@code from + i} has its high half at {@code dst[2 * i]}, its low half after it.
@@ -81,10 +81,10 @@ public interface PartitionReader {
                 }
             }
             case BOOLEAN -> {
-                final boolean[] values = new boolean[n];
+                final byte[] values = new byte[n];
                 booleans(column, from, n, values);
                 for (int i = 0; i < n; i++) {
-                    dst.setBoolean(at + i, values[i]);
+                    dst.setBits(at + i, values[i]);
                 }
             }
             case SYMBOL, VARCHAR, JSON -> {
@@ -278,8 +278,8 @@ public interface PartitionReader {
     /** {@link #longsAt} for {@link #booleans}. */
     @TestOnly
     default void booleansAt(final int column, final long from, final int[] sel, final int count,
-            final boolean[] dst) {
-        final boolean[] one = new boolean[1];
+            final byte[] dst) {
+        final byte[] one = new byte[1];
         for (int i = 0; i < count; i++) {
             booleans(column, from + sel[i], 1, one);
             dst[i] = one[0];

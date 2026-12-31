@@ -118,9 +118,10 @@ table, and `CdbLayersTest` checks it. How each works inside is on a page of its 
 | `dev.marregui.cdb` | The server's `main` (module `server`); its name is the one every start command uses | `CdbServe` |
 
 `CdbType` has twelve types: `BOOLEAN`, `LONG`, `DOUBLE`, `TIMESTAMP`, `SYMBOL`, `VARCHAR`, `JSON`, `TIMESTAMP_NS`,
-`UUID`, `DOUBLE_ARRAY`, `LONG_ARRAY` and `BINARY`. Each type but `BOOLEAN` has a reserved NULL value. Both timestamp
-types reserve the smallest signed long. A `TIMESTAMP_NS` column needs `_meta` format 4 or later. The column layout
-and WAL still hold one long for a timestamp, in the unit declared by its type.
+`UUID`, `DOUBLE_ARRAY`, `LONG_ARRAY` and `BINARY`. Each type has a reserved NULL value; that of a `BOOLEAN` is the byte
+3, and a column that can hold it needs `_meta` format 11 ([decision](../adr/0037-cdb-null-boolean.md)). Both timestamp
+types reserve the smallest signed long. A `TIMESTAMP_NS` column needs `_meta` format 4 or later. The column layout and
+WAL still hold one long for a timestamp, in the unit declared by its type.
 
 A `UUID` is two longs, the high half first, in column files, the log, row blocks and vectors. NULL is the smallest
 signed long in both halves, so one half alone never decides it. `Uuids` holds the type's text form, its order (both
@@ -141,10 +142,11 @@ A `BINARY` is stored as a text is, with a unit of 1 byte and no UTF-8 check. It 
 so code that asks only those two passes it by: ask `isVariable()` to move a value, and `Vector.isKeyType` before
 ordering or hashing one. `BinaryColumn` holds the values of a vector and `BinaryFns` the functions. A
 `BINARY` column needs `_meta` format 8. A table is written in the lowest format that has all it declares; one with
-`COMPRESSION ON` needs format 9, and the table of a materialised view format 10.
+`COMPRESSION ON` needs format 9, the table of a materialised view format 10, and one with a `BOOLEAN` column that can
+be NULL format 11.
 
 `JSON` is stored, read and compared as `VARCHAR` (`CdbType.isVarchar()`). The schema lives once per column in `_meta`
-formats 3 to 10, with a marker for pending history validation. cdb still reads definitions in formats 1 and 2. Schema
+formats 3 to 11, with a marker for pending history validation. cdb still reads definitions in formats 1 and 2. Schema
 rules compile when a definition is created or loaded. The row writer checks JSON grammar and, for new values, the
 compiled rules before copying the bytes into the pending row block. WAL replay restores values admitted under the
 definition in force at the time.

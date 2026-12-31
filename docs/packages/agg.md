@@ -60,9 +60,9 @@ Some requests are refused:
 - `min` and `max` of a BOOLEAN, an array or a BINARY, and distinct counts of the last two, which have no order or no
   key.
 
-NULLs are left out of every sum, count, extreme and percentile. `first` and `last` take them as they come, and
-`json_array_agg` writes `null`. `count(*)` has no argument and counts rows. A group without any value gives NULL, or 0
-for a count.
+NULLs are left out of every sum, count, extreme and percentile, those of a BOOLEAN too. `first` and `last` take them as
+they come, and `json_array_agg` writes `null`. `count(*)` has no argument and counts rows. A group without any value
+gives NULL, or 0 for a count.
 
 ### 2.3 Two threads, one answer
 

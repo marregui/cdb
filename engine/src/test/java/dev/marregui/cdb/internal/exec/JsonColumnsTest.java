@@ -78,7 +78,7 @@ class JsonColumnsTest {
     }
 
     /// Every type over a right value, a text holding one, a wrong kind, JSON null and a missing member: what does not
-    /// convert is NULL (false for BOOLEAN), never an error, and no row is lost.
+    /// convert is NULL (a text that is no BOOLEAN reads false), never an error, and no row is lost.
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
             "long | 7 | 7", "long | \"7\" | 7", "long | 1.5 | ''", "long | \"x\" | ''", "long | true | ''",
@@ -86,7 +86,7 @@ class JsonColumnsTest {
             "long | 9223372036854775808 | ''", "long | -3 | -3", "long | \"\" | ''",
             "double | 1.5 | 1.5", "double | 2 | 2.0", "double | \"1e3\" | 1000.0", "double | \"x\" | ''",
             "double | null | ''", "double | [] | ''",
-            "boolean | true | true", "boolean | false | false", "boolean | \"true\" | true", "boolean | null | false",
+            "boolean | true | true", "boolean | false | false", "boolean | \"true\" | true", "boolean | null | ''",
             "boolean | \"x\" | false",
             "varchar | \"a\\nb\" | 'a\nb'", "varchar | \"\" | ''", "varchar | 7 | 7", "varchar | true | true",
             "varchar | null | ''", "varchar | [1,2] | [1,2]", "varchar | {\"k\":1} | {\"k\":1}",
@@ -95,12 +95,11 @@ class JsonColumnsTest {
             "timestamp | null | ''",
             "json | \"a\" | '\"a\"'", "json | null | null", "json | {\"k\":[1]} | {\"k\":[1]}"})
     void valuesOfEachType(final String type, final String json, final String expected) {
-        final String missing = "boolean".equals(type) ? "false" : "";
         final String document = "[{\"a\":" + json + "},{\"b\":1}]";
         assertThat(rows(cdb.run("select a from json_each('" + document + "' columns(a " + type + ", b long))")))
-                .containsExactly(expected, missing);
+                .containsExactly(expected, "");
         assertThat(rows(cdb.run("select * from json_each('" + document + "' columns(a " + type + "))")))
-                .containsExactly(expected, missing);
+                .containsExactly(expected, "");
     }
 
     /// One column over plain values takes the elements themselves; an object among them still gives its member, and a
@@ -347,7 +346,7 @@ class JsonColumnsTest {
                   columns(sku symbol, qty long, price double, gift boolean, at timestamp, tags json)) i
                 """);
         assertThat(rows(cdb.run("select sku, qty, price, gift, at, tags from line"))).containsExactly(
-                "lamp|2|9.5|true|2026-06-01T09:00:00Z|[\"a\"]", "7|||false||");
+                "lamp|2|9.5|true|2026-06-01T09:00:00Z|[\"a\"]", "7|||||");
     }
 
     /// The word stays free: a table, a column and an alias may be called `columns`.

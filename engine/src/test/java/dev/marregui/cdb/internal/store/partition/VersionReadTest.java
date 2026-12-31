@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 import java.util.UUID;
@@ -131,6 +132,56 @@ class VersionReadTest {
         }
     }
 
+    /// Every read of a BOOLEAN's file gives true for a byte no BOOLEAN has, wherever it is in the page, and so for the
+    /// byte of NULL in a column that keeps false for a missing value.
+    @Test
+    void aByteNoBooleanHasReadsAsTrue() throws IOException {
+        final List<SymbolTable> symbols = new ArrayList<>();
+        writeVersion(dir.resolve("p"), ROWS, random, symbols);
+        final Path file = dir.resolve("p").resolve("b.d");
+        final byte[] sound = Files.readAllBytes(file);
+        final List<ColumnDef> columns = new ArrayList<>(DEF.columns());
+        columns.set(B, columns.get(B).asNullAsFalse());
+        final TableDef old = new TableDef("t", columns, TS, PartitionBy.DAY, List.of(), 0L);
+        for (int value = 0; value < 256; value++) {
+            final int row = random.nextInt(ROWS);
+            final byte[] damaged = sound.clone();
+            damaged[row] = (byte) value;
+            Files.write(file, damaged);
+            for (final TableDef def : List.of(DEF, old)) {
+                final byte[] expected = sound.clone();
+                expected[row] = value == 0 || (value == Vector.NULL_BOOLEAN && def == DEF) ? (byte) value : 1;
+                final Version version = Version.open(dir.resolve("p"), def, ROWS, symbols);
+                try {
+                    assertBooleans(version, expected, value);
+                } finally {
+                    version.unmap();
+                }
+            }
+        }
+    }
+
+    // the four reads of all rows of the BOOLEAN column
+    private static void assertBooleans(final Version version, final byte[] expected, final int value) {
+        final int[] sel = new int[ROWS];
+        final long[] rows = new long[ROWS];
+        Arrays.setAll(sel, i -> i);
+        Arrays.setAll(rows, i -> i);
+        final byte[] actual = new byte[ROWS];
+        version.booleans(B, 0L, ROWS, actual);
+        assertThat(actual).as("booleans of byte %d", value).isEqualTo(expected);
+        version.booleansAt(B, 0L, sel, ROWS, actual);
+        assertThat(actual).as("booleansAt of byte %d", value).isEqualTo(expected);
+        final Vector read = Vector.of(CdbType.BOOLEAN, ROWS);
+        version.read(B, 0L, ROWS, read, 0);
+        final Vector fetched = Vector.of(CdbType.BOOLEAN, ROWS);
+        version.fetch(B, rows, 0, ROWS, fetched, 0);
+        for (int i = 0; i < ROWS; i++) {
+            assertThat(read.getBits(i)).as("read of byte %d", value).isEqualTo(expected[i]);
+            assertThat(fetched.getBits(i)).as("fetch of byte %d", value).isEqualTo(expected[i]);
+        }
+    }
+
     /// A SYMBOL read into a vector carries, when the vector keeps keys, the key of the table's own dictionary.
     @Test
     void symbolsAreKeysOfTheTablesDictionary() throws IOException {
@@ -179,9 +230,9 @@ class VersionReadTest {
                             .isEqualTo(Double.doubleToRawLongBits(one[0]));
                 }
                 case BOOLEAN -> {
-                    final boolean[] one = new boolean[1];
+                    final byte[] one = new byte[1];
                     version.booleans(c, row, 1, one);
-                    assertThat(dst.getBoolean(at + k)).as("column %d row %d", c, row).isEqualTo(one[0]);
+                    assertThat(dst.getBits(at + k)).as("column %d row %d", c, row).isEqualTo(one[0]);
                 }
                 case UUID -> {
                     final long[] one = new long[2];

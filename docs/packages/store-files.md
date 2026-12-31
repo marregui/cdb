@@ -48,12 +48,15 @@ at the answer. `Checkpoint` calls the two halves apart, because it must note bet
 
 `TableFiles` turns records into text and text into records. It opens no file.
 
-**`_meta`** says what the table *is*: its columns, time column, partitioning, TTL, dedup keys and compression. Its first line is a
-format number. `encodeMeta` picks the lowest number, from 2 up, that has every type the columns use: JSON with a schema
-needs 3, `TIMESTAMP_NS` 4, `UUID` 5, arrays 6, generated columns 7, `BINARY` 8, a table with compression 9 and the table
-of a materialised view 10. So an older cdb can still open a table that uses nothing new, and refuses one it would
-misread. Only a view's `_meta` has the lines `view=` (the query), `refresh=` and one `viewInput=` for each table it
-reads.
+**`_meta`** says what the table *is*: its columns, time column, partitioning, TTL, dedup keys and compression. Its first
+line is a format number. `encodeMeta` picks the lowest number, from 2 up, that has every type the columns use: JSON with
+a schema needs 3, `TIMESTAMP_NS` 4, `UUID` 5, arrays 6, generated columns 7, `BINARY` 8, a table with compression 9, the
+table of a materialised view 10, and a BOOLEAN column that can be NULL 11. The line of such a column ends in
+`:nullable`. One without it was made by an earlier release and keeps `false` for a missing value. So an older cdb can
+still open a table that uses nothing new, and refuses one it would misread. Only a view's `_meta` has the lines `view=`
+(the query), `refresh=` and one `viewInput=` for each table it reads. A view whose query has a BOOLEAN that can be
+NULL, or compares whole rows of a `SELECT *`, has `nullBooleans=true` and format 11 too. Without that line cdb plans the query with `false` for NULL, as the
+release did that stored the view's rows.
 
 **`_txn`** says what the last checkpoint *reached*: the number of the last commit in the column files, and one line per
 partition with its folder, its rows and how many of its columns have files. The lines that begin with `@` came later:

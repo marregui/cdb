@@ -56,6 +56,12 @@ class ParquetPartitionStoreTest {
             new ColumnDef("v", CdbType.VARCHAR),
             new ColumnDef("j", CdbType.JSON),
             new ColumnDef("ts", CdbType.TIMESTAMP)), 6, PartitionBy.DAY, List.of(), 0L);
+    // a table made before a BOOLEAN could be NULL, and a column it got since
+    private static final TableDef BOTH = new TableDef("both", List.of(
+            new ColumnDef("ts", CdbType.TIMESTAMP),
+            new ColumnDef("n", CdbType.LONG),
+            new ColumnDef("old", CdbType.BOOLEAN).asNullAsFalse(),
+            new ColumnDef("fresh", CdbType.BOOLEAN)), 0, PartitionBy.DAY, List.of(), 0L);
     private static final long DAY1 = micros("2026-11-01T00:00:00Z");
     private static final long DAY2 = DAY1 + Retention.DAY_MICROS;
     private static final long DAY3 = DAY2 + Retention.DAY_MICROS;
@@ -183,6 +189,57 @@ class ParquetPartitionStoreTest {
             for (int i = 0; i < before.size(); i++) {
                 assertThat(after.get(i)).isEqualTo(before.get(i) + "|null");
             }
+        }
+    }
+
+    /// A BOOLEAN added while a partition is in Parquet reads NULL for its rows once attached.
+    @Test
+    void aBooleanAddedWhileDetachedReadsNull(@TempDir final Path root) {
+        try (final Store store = Store.open(root)) {
+            store.create(ALL, false);
+            final List<String> before = fill(store, new Random(SEED + 14), 60);
+            try (final TableWriter w = store.writer("all", WAIT_MILLIS)) {
+                w.changePartitionMembership(PartitionAction.DETACH_PARQUET, new long[] {DAY1});
+                w.addColumn(new ColumnDef("extra", CdbType.BOOLEAN));
+                w.commit();
+                w.changePartitionMembership(PartitionAction.ATTACH, new long[] {DAY1});
+            }
+            assertThat(allRows(store)).isEqualTo(before.stream().map(row -> row + "|null").toList());
+        }
+    }
+
+    /// In one table, a BOOLEAN that can be NULL keeps NULL through a detach to Parquet, a restart, an attach, an
+    /// UPDATE of the attached rows and another restart; one made before NULL reads false for a value it misses.
+    @Test
+    void eachBooleanColumnKeepsItsNullRule(@TempDir final Path root) {
+        try (final Store store = Store.open(root)) {
+            store.create(BOTH, false);
+            try (final TableWriter w = store.writer(BOTH.name(), WAIT_MILLIS)) {
+                for (int i = 0; i < 3; i++) {
+                    w.newRow(DAY1 + i);
+                    w.putLong(1, i);
+                    if (i < 2) {
+                        w.putBoolean(2, i == 0);
+                        w.putBoolean(3, i == 0);
+                    }
+                    w.endRow();
+                }
+                w.commit();
+                w.changePartitionMembership(PartitionAction.DETACH_PARQUET, new long[] {DAY1});
+            }
+        }
+        try (final Store store = Store.open(root)) {
+            try (final TableWriter w = store.writer(BOTH.name(), WAIT_MILLIS)) {
+                assertThat(w.changePartitionMembership(PartitionAction.ATTACH, new long[] {DAY1})).isEqualTo(1L);
+            }
+            assertThat(bothRows(store)).containsExactly("0|true|true", "1|false|false", "2|false|null");
+            ViewDirtyPowerCutTest.change(store, "UPDATE both SET n = n + 10");
+            assertThat(bothRows(store)).containsExactly("10|true|true", "11|false|false", "12|false|null");
+            ViewDirtyPowerCutTest.change(store, "UPDATE both SET fresh = NULL WHERE n = 10");
+        }
+        try (final Store store = Store.open(root)) {
+            assertThat(store.def(BOTH.name())).isEqualTo(BOTH);
+            assertThat(bothRows(store)).containsExactly("10|true|null", "11|false|false", "12|false|null");
         }
     }
 
@@ -652,7 +709,9 @@ class ParquetPartitionStoreTest {
             case 0 -> { }
             default -> w.putDouble(2, random.nextGaussian());
         }
-        w.putBoolean(3, random.nextBoolean());
+        if (shape != 0) {
+            w.putBoolean(3, random.nextBoolean());
+        }
         switch (shape) {
             case 1 -> w.putText(4, "");
             case 2 -> w.putText(4, "caf\u00e9 \ud83d\ude00 \u4e2d\u6587");
@@ -668,6 +727,13 @@ class ParquetPartitionStoreTest {
     private static List<String> allRows(final Store store) {
         try (final TableReader r = store.reader(ALL.name())) {
             return rows(r);
+        }
+    }
+
+    // every row of the table BOTH without its time
+    private static List<String> bothRows(final Store store) {
+        try (final TableReader r = store.reader(BOTH.name())) {
+            return rows(r).stream().map(row -> row.substring(row.indexOf('|') + 1)).toList();
         }
     }
 

@@ -59,7 +59,7 @@ final class ParallelRows {
                         switch (v.type) {
                             case LONG, TIMESTAMP, TIMESTAMP_NS -> bits[c][at + i] = v.getLong(i);
                             case DOUBLE -> bits[c][at + i] = Double.doubleToRawLongBits(v.getDouble(i));
-                            case BOOLEAN -> bits[c][at + i] = v.getBoolean(i) ? 1L : 0L;
+                            case BOOLEAN -> bits[c][at + i] = v.getBits(i);
                             case SYMBOL, VARCHAR, JSON -> texts[c][at + i] = v.textAt(i);
                             case UUID -> texts[c][at + i] = Uuids.text(v.uuidHigh(i), v.uuidLow(i));
                             case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> texts[c][at + i] = ArraySamples.at(v, i);
@@ -76,8 +76,8 @@ final class ParallelRows {
         return type.isText() || type == CdbType.UUID || type.isArray();
     }
 
-    /// A query's rows by column: `bits[c]` for a number, a boolean (1 or 0) or a timestamp, `texts[c]` for text and
-    /// for the text of a UUID or an array.
+    /// A query's rows by column: `bits[c]` for a number, a boolean (its byte, so NULL is not false) or a timestamp,
+    /// `texts[c]` for text and for the text of a UUID or an array.
     record Answer(List<Field> fields, int rows, long[][] bits, String[][] texts) {
 
         /// The first difference from `expected`, null when none. A DOUBLE column whose name starts with `sum_` or

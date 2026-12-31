@@ -62,11 +62,15 @@ final class Binder {
 
     /** {@code expr} bound; a NULL alone is VARCHAR. */
     Bound bindValue(final Ast.Expr expr) {
-        return typed(bind(expr), CdbType.VARCHAR);
+        return NullAsFalse.constant(typed(bind(expr), CdbType.VARCHAR));
     }
 
     /** {@code expr} bound; a bare NULL is a constant of no type yet, which its caller types. */
     Bound bind(final Ast.Expr expr) {
+        return NullAsFalse.computed(bound(expr));
+    }
+
+    private Bound bound(final Ast.Expr expr) {
         if (hook != null) {
             final Bound hooked = hook.apply(expr);
             if (hooked != null) {
@@ -243,7 +247,7 @@ final class Binder {
         if (b.type() == to) {
             return b;
         }
-        return new Bound.Call("cast", List.of(b), to);
+        return NullAsFalse.computed(new Bound.Call("cast", List.of(b), to));
     }
 
     /**
@@ -300,6 +304,7 @@ final class Binder {
         if (timestamp != CdbType.TIMESTAMP_NS && !mixedJsonTimestamp && (Signatures.isComparison(function) || listed)) {
             textsAsNumbers(function, out, pos);
         }
+        out.replaceAll(NullAsFalse::constant);
         return new Bound.Call(function, List.copyOf(out), type(function, out, pos));
     }
 
@@ -697,7 +702,7 @@ final class Binder {
             t = args.getLast().type();
         }
         final CdbType valueType = t == null ? CdbType.VARCHAR : t;
-        args.replaceAll(b -> typed(b, valueType));
+        args.replaceAll(b -> NullAsFalse.constant(typed(b, valueType)));
         textsAsBytes(args);
         return new Bound.Call("case", List.copyOf(args), type("case", args, pos));
     }

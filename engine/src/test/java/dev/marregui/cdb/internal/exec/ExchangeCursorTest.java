@@ -122,7 +122,7 @@ class ExchangeCursorTest {
             }
 
             @Override
-            public void booleans(final int column, final long from, final int n, final boolean[] dst) {
+            public void booleans(final int column, final long from, final int n, final byte[] dst) {
                 rows.booleans(column, from, n, dst);
             }
 

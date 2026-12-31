@@ -182,7 +182,7 @@ public final class Dedup {
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> block.getLong(c, row);
                 case UUID -> Uuids.hash(block.uuidHigh(c, row), block.uuidLow(c, row));
                 case DOUBLE -> Double.doubleToLongBits(block.getDouble(c, row));
-                case BOOLEAN -> block.getBoolean(c, row) ? 1L : 0L;
+                case BOOLEAN -> block.getBits(c, row);
                 case SYMBOL, VARCHAR, JSON -> block.textHash(c, row);
                 case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw arrayKey(c);
             };
@@ -200,7 +200,7 @@ public final class Dedup {
                         && block.uuidLow(c, a) == block.uuidLow(c, b);
                 case DOUBLE -> Double.doubleToLongBits(block.getDouble(c, a))
                         == Double.doubleToLongBits(block.getDouble(c, b));
-                case BOOLEAN -> block.getBoolean(c, a) == block.getBoolean(c, b);
+                case BOOLEAN -> block.getBits(c, a) == block.getBits(c, b);
                 case SYMBOL, VARCHAR, JSON -> block.textEquals(c, a, b);
                 case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw arrayKey(c);
             };

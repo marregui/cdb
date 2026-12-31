@@ -22,6 +22,8 @@ import dev.marregui.cdb.Uuids;
  */
 public final class Vector {
 
+    /** A NULL BOOLEAN's byte: a second bit beside true's, read by AND, OR and NOT. */
+    public static final byte NULL_BOOLEAN = 3;
     /** The NULL of LONG and TIMESTAMP. */
     public static final long NULL_LONG = Long.MIN_VALUE;
     /** {@link #symbolKey} of a value whose dictionary key the vector does not carry. */
@@ -37,7 +39,7 @@ public final class Vector {
     public final CdbType type;
     private final ArrayColumn arrays;
     private final BinaryColumn binaries;
-    private final boolean[] booleans;
+    private final byte[] booleans;
     private final double[] doubles;
     // a UUID takes two: value i's high half at 2i, its low half at 2i + 1
     private final long[] longs;
@@ -54,7 +56,7 @@ public final class Vector {
             case BOOLEAN, DOUBLE, SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> null;
         };
         doubles = type == CdbType.DOUBLE ? new double[capacity] : null;
-        booleans = type == CdbType.BOOLEAN ? new boolean[capacity] : null;
+        booleans = type == CdbType.BOOLEAN ? new byte[capacity] : null;
         texts = type.isText() ? new TextColumn(capacity, keyed, full, kept) : null;
         arrays = type.isArray() ? new ArrayColumn(type, capacity, full, kept) : null;
         binaries = type == CdbType.BINARY ? new BinaryColumn(capacity, full, kept) : null;
@@ -167,6 +169,48 @@ public final class Vector {
         src.doubles(from, n, doubles, at);
     }
 
+    /** {@link #readLongs} for BOOLEAN, a byte a value: {@link #repairBooleans} of what it copied. */
+    public void readBooleans(
+            final int at,
+            final MemorySegment src,
+            final long offset,
+            final int n,
+            final boolean nullable
+    ) {
+        MemorySegment.copy(src, ValueLayout.JAVA_BYTE, offset, booleans, at, n);
+        repairBooleans(booleans, at, n, nullable);
+    }
+
+    /**
+     * Makes true of every byte of {@code values[at, at + n)}, read from a file, that no BOOLEAN has: a damaged one,
+     * and {@link #NULL_BOOLEAN} unless {@code nullable}.
+     */
+    public static void repairBooleans(final byte[] values, final int at, final int n, final boolean nullable) {
+        // one pass without a branch, as nearly every page is sound: 2 is the one byte below 4 no BOOLEAN has
+        int bad = 0;
+        if (nullable) {
+            for (int i = at; i < at + n; i++) {
+                final int b = values[i];
+                bad |= (b & ~NULL_BOOLEAN) | (b & 2 & ~(b << 1));
+            }
+        } else {
+            for (int i = at; i < at + n; i++) {
+                bad |= values[i] & ~1;
+            }
+        }
+        if (bad == 0) {
+            return;
+        }
+        for (int i = at; i < at + n; i++) {
+            values[i] = repairBoolean(values[i], nullable);
+        }
+    }
+
+    /** {@link #repairBooleans} of one byte. */
+    public static byte repairBoolean(final byte value, final boolean nullable) {
+        return value == 0 || (nullable && value == NULL_BOOLEAN) ? value : 1;
+    }
+
     /**
      * Copies {@code n} little-endian int keys of {@code dictionary} from byte {@code offset} of {@code src} to indexes
      * {@code at} on, a negative key as NULL: as {@link #setSymbol} per value, in one bulk copy when the vector's
@@ -208,11 +252,7 @@ public final class Vector {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> MemorySegment.copy(longs, 0, dst, ValueLayout.JAVA_LONG, offset, n);
             case UUID -> MemorySegment.copy(longs, 0, dst, ValueLayout.JAVA_LONG, offset, 2 * n);
             case DOUBLE -> MemorySegment.copy(doubles, 0, dst, ValueLayout.JAVA_DOUBLE, offset, n);
-            case BOOLEAN -> {
-                for (int i = 0; i < n; i++) {
-                    dst.set(ValueLayout.JAVA_BYTE, offset + i, booleans[i] ? (byte) 1 : (byte) 0);
-                }
-            }
+            case BOOLEAN -> MemorySegment.copy(booleans, 0, dst, ValueLayout.JAVA_BYTE, offset, n);
             case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw new IllegalArgumentException(
                     "refuse bulk copy of values that vary in length [type=" + type + ']');
         }
@@ -231,7 +271,7 @@ public final class Vector {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> Arrays.fill(longs, 0, n, POISON_LONG);
             case UUID -> Arrays.fill(longs, 0, 2 * n, POISON_LONG);
             case DOUBLE -> Arrays.fill(doubles, 0, n, POISON_DOUBLE);
-            case BOOLEAN -> Arrays.fill(booleans, 0, n, true);
+            case BOOLEAN -> Arrays.fill(booleans, 0, n, (byte) 1);
             case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> variable.poison(n);
         }
     }
@@ -286,10 +326,19 @@ public final class Vector {
     }
 
     public boolean getBoolean(final int i) {
-        return booleans[i];
+        return booleans[i] == 1;
     }
 
     public void setBoolean(final int i, final boolean value) {
+        booleans[i] = value ? (byte) 1 : (byte) 0;
+    }
+
+    /** A BOOLEAN's byte: 0 false, 1 true, {@link #NULL_BOOLEAN} NULL. */
+    public byte getBits(final int i) {
+        return booleans[i];
+    }
+
+    public void setBits(final int i, final byte value) {
         booleans[i] = value;
     }
 
@@ -480,7 +529,7 @@ public final class Vector {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> longs[i] == NULL_LONG;
             case UUID -> Uuids.isNull(longs[2 * i], longs[2 * i + 1]);
             case DOUBLE -> Double.isNaN(doubles[i]);
-            case BOOLEAN -> false;
+            case BOOLEAN -> booleans[i] == NULL_BOOLEAN;
             case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> variable.isNull(i);
         };
     }
@@ -506,7 +555,7 @@ public final class Vector {
                     doubles[j] = t;
                 }
                 case BOOLEAN -> {
-                    final boolean t = booleans[i];
+                    final byte t = booleans[i];
                     booleans[i] = booleans[j];
                     booleans[j] = t;
                 }
@@ -610,13 +659,13 @@ public final class Vector {
         return variable == null ? 0L : variable.writtenBytes();
     }
 
-    /** Sets value {@code i} to NULL (false for BOOLEAN). */
+    /** Sets value {@code i} to NULL. */
     public void setNull(final int i) {
         switch (type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> longs[i] = NULL_LONG;
             case UUID -> setUuid(i, Uuids.NULL_HALF, Uuids.NULL_HALF);
             case DOUBLE -> doubles[i] = Double.NaN;
-            case BOOLEAN -> booleans[i] = false;
+            case BOOLEAN -> booleans[i] = NULL_BOOLEAN;
             case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> variable.setNull(i);
         }
     }

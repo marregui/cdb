@@ -43,3 +43,4 @@ record takes the next number.
 | [0034](0034-cdb-compressed-partitions.md) | 2026-12-28 | cdb compresses the partitions it no longer writes to, in a form that filters read without unpacking |
 | [0035](0035-cdb-materialised-views.md) | 2026-12-29 | cdb stores the answer of a query as a materialised view, and computes the changed buckets when it is read |
 | [0036](0036-cdb-forces-ahead.md) | 2026-12-30 | cdb forces the files of a large checkpoint before it takes the table's lock |
+| [0037](0037-cdb-null-boolean.md) | 2026-12-30 | A `BOOLEAN` column made from now on can be NULL; one that exists keeps `false` for a missing value |

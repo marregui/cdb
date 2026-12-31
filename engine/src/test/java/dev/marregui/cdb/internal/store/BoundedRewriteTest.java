@@ -90,7 +90,7 @@ class BoundedRewriteTest {
         final String[] j = new String[READ_ROWS];
         final String[] s = new String[READ_ROWS];
         final double[] d = new double[READ_ROWS];
-        final boolean[] b = new boolean[READ_ROWS];
+        final byte[] b = new byte[READ_ROWS];
         long previousTs = Long.MIN_VALUE;
         boolean previousNew = false;
         for (long at = 0L; at < total; at += READ_ROWS) {
@@ -119,7 +119,7 @@ class BoundedRewriteTest {
                 assertThat(j[x]).as(where).isEqualTo(BoundedRewriteChild.json(id));
                 assertThat(s[x]).as(where).isEqualTo(BoundedRewriteChild.symbol(id));
                 assertThat(d[x]).as(where).isEqualTo(BoundedRewriteChild.number(id));
-                assertThat(b[x]).as(where).isEqualTo(BoundedRewriteChild.flag(id));
+                assertThat(b[x] == 1).as(where).isEqualTo(BoundedRewriteChild.flag(id));
                 previousTs = ts[x];
                 previousNew = isNew;
             }

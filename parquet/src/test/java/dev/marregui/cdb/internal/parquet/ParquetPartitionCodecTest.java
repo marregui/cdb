@@ -9,6 +9,7 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
@@ -32,8 +33,11 @@ import org.apache.parquet.schema.LogicalTypeAnnotation;
 import org.apache.parquet.schema.MessageType;
 import org.apache.parquet.schema.PrimitiveType;
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName;
+import org.apache.parquet.schema.Type;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbType;
@@ -80,6 +84,39 @@ class ParquetPartitionCodecTest {
             assertThat(cdb.run("ALTER TABLE probe ATTACH PARTITION LIST '2026-11-14'").updateCount()).isEqualTo(1);
             assertThat(cdb.run("SELECT count() FROM probe").getLong(0, 0)).isEqualTo(WIDE_ROWS);
         }
+    }
+
+    // the Parquet file of a day of three rows of def, a table of booleans: true, false and no value in each column
+    private static Path booleanFile(final Path root, final TableDef def) throws IOException {
+        final Path file = root.resolve("data.parquet");
+        try (final Store store = Store.open(root.resolve("store"))) {
+            store.create(def, false);
+            // The timeout bounds fixture failures. Only this test owns the writer.
+            try (final TableWriter writer = store.writer(def.name(), 5_000L)) {
+                for (int i = 0; i < 3; i++) {
+                    writer.newRow(DAY_MICROS + i);
+                    for (int c = 1; i < 2 && c < def.columns().size(); c++) {
+                        writer.putBoolean(c, i == 0);
+                    }
+                    writer.endRow();
+                }
+                writer.commit();
+            }
+            try (final TableReader reader = store.backupReader(def.name())) {
+                CODEC.write(file, def, reader.partitions().getFirst());
+            }
+        }
+        return file;
+    }
+
+    private static TableDef booleans(final ColumnDef... columns) {
+        final List<ColumnDef> all = new ArrayList<>(List.of(new ColumnDef("ts", CdbType.TIMESTAMP)));
+        all.addAll(List.of(columns));
+        return new TableDef("flags", all, 0, PartitionBy.DAY, List.of(), 0L);
+    }
+
+    private static ParquetFormat.Rows openBooleans(final Path file, final TableDef def) throws IOException {
+        return CODEC.open(file, def, DAY_MICROS, 3, DAY_MICROS, DAY_MICROS + 2, ParquetPartition.Origin.CDB);
     }
 
     /// Converts the same wide partition in both directions inside a heap smaller than its native files.
@@ -172,6 +209,52 @@ class ParquetPartitionCodecTest {
             assertThat(new UUID(rows.uuidHigh(1), rows.uuidLow(1))).isEqualTo(UuidSamples.NULL);
             assertThat(rows.next()).isFalse();
         }
+    }
+
+    /// In one file, a BOOLEAN column made before NULL is required, as the releases that made it wrote it and still
+    /// demand, and reads false for a value it misses; one that can be NULL is optional and keeps NULL. Each kind of
+    /// column the file does not hold reads what a missing value of it reads.
+    @Test
+    void writesEachBooleanColumnByItsNullRule(@TempDir final Path root) throws IOException {
+        final TableDef def = booleans(new ColumnDef("old", CdbType.BOOLEAN).asNullAsFalse(),
+                new ColumnDef("fresh", CdbType.BOOLEAN));
+        final Path file = booleanFile(root, def);
+
+        try (final ParquetFileReader reader = ParquetFileReader.open(new LocalInputFile(file),
+                ParquetReadOptions.builder().build())) {
+            final MessageType schema = reader.getFileMetaData().getSchema();
+            assertThat(schema.getType("old").getRepetition()).isEqualTo(Type.Repetition.REQUIRED);
+            assertThat(schema.getType("fresh").getRepetition()).isEqualTo(Type.Repetition.OPTIONAL);
+        }
+        final TableDef grown = booleans(def.columns().get(1), def.columns().get(2),
+                new ColumnDef("old_later", CdbType.BOOLEAN).asNullAsFalse(),
+                new ColumnDef("fresh_later", CdbType.BOOLEAN));
+        try (final ParquetFormat.Rows rows = openBooleans(file, grown)) {
+            final byte[][] expected = {{1, 1}, {0, 0}, {0, Vector.NULL_BOOLEAN}};
+            for (final byte[] row : expected) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.booleanValue(1)).isEqualTo(row[0]);
+                assertThat(rows.booleanValue(2)).isEqualTo(row[1]);
+                assertThat(rows.booleanValue(3)).isZero();
+                assertThat(rows.booleanValue(4)).isEqualTo(Vector.NULL_BOOLEAN);
+            }
+            assertThat(rows.next()).isFalse();
+        }
+    }
+
+    /// A file whose BOOLEAN column follows the other NULL rule than the table's is refused, either way round: no
+    /// release writes one, and an optional column read as false would hide that the file is another table's.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void refusesABooleanColumnOfTheOtherNullRule(final boolean oldFile, @TempDir final Path root) throws IOException {
+        final ColumnDef fresh = new ColumnDef("b", CdbType.BOOLEAN);
+        final ColumnDef old = fresh.asNullAsFalse();
+        final ColumnDef value = new ColumnDef("other", CdbType.BOOLEAN);
+        final Path file = booleanFile(root, booleans(oldFile ? old : fresh, value));
+
+        assertThatThrownBy(() -> openBooleans(file, booleans(oldFile ? fresh : old, value)).close())
+                .isInstanceOf(IOException.class).hasMessageContaining("invalid detached Parquet schema");
+        openBooleans(file, booleans(oldFile ? old : fresh, value)).close();
     }
 
     /// An array is a LIST of optional numbers in the three levels the format asks for, the element NULL where cdb's is,

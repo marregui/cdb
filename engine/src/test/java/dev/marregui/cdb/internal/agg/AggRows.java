@@ -53,7 +53,7 @@ public final class AggRows {
     }
 
     private static Object value(final Vector v, final int i) {
-        if (v.isNull(i) && v.type != CdbType.BOOLEAN) {
+        if (v.isNull(i)) {
             return null;
         }
         return switch (v.type) {

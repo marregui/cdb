@@ -99,8 +99,9 @@ final class SelectPlanner {
         return in.with(Pushdown.filter(planner, in.plan(), predicate, in.timestamp()));
     }
 
-    private Rel latestOn(final Rel in) {
+    private Rel latestOn(final Rel input) {
         final Ast.LatestOn latest = select.latestOn();
+        Rel in = input;
         final int ts = latestColumn(in, latest.timestamp());
         if (!in.cols().get(ts).type().isTimestamp()) {
             throw new CdbException("cannot take latest on non-timestamp column [column=" + latest.timestamp() + ']',
@@ -110,6 +111,7 @@ final class SelectPlanner {
         for (int i = 0; i < partition.length; i++) {
             partition[i] = latestColumn(in, latest.partitionBy().get(i));
             Binder.refuseArray("partition by", in.cols().get(partition[i]).type(), select.pos());
+            in = in.nullAsFalse(partition[i]);
         }
         final Plan newest = ts == in.timestamp() && planner.scanShortcuts() ? newestFirst(in.plan()) : null;
         return in.with(new Plan.LatestOn(newest == null ? in.plan() : newest, ts, partition, newest != null));
@@ -246,7 +248,9 @@ final class SelectPlanner {
             }
             if (expr instanceof Ast.Call c && AGGREGATE.test(c)) {
                 final int a = aggTexts.indexOf(text);
-                return new Bound.Column(offset + keys.size() + a, aggs.get(a).type());
+                final Bound value = new Bound.Column(offset + keys.size() + a, aggs.get(a).type());
+                // only the one group of a query without keys can have no row: a view takes no FILL
+                return sample == null && keys.isEmpty() ? NullAsFalse.column(value) : value;
             }
             // a parameter's type makes no difference to a name, which the branch below finds
             if (!(expr instanceof Ast.Ident) && Parser.PARAMETER_NULL_TYPES.isBound() && !keys.isEmpty()) {
@@ -373,7 +377,16 @@ final class SelectPlanner {
     }
 
     /** One window per distinct call: the input's columns, then the calls'; the select list reads them back. */
-    private static Stage window(final Rel in, final List<Ast.Call> calls) {
+    private static Stage window(final Rel input, final List<Ast.Call> calls) {
+        Rel ordered = input;
+        for (final Ast.Call c : calls) {
+            for (final Ast.OrderItem o : c.over().orderBy()) {
+                if (o.expr() instanceof Ast.Ident(final List<String> parts, final int pos)) {
+                    ordered = ordered.nullAsFalse(ordered.resolve(parts, pos));
+                }
+            }
+        }
+        final Rel in = ordered;
         final Binder binder = new Binder(in, null);
         final List<Bound.WindowCall> bound = new ArrayList<>();
         final List<String> texts = new ArrayList<>();
@@ -432,7 +445,7 @@ final class SelectPlanner {
         final Function<Ast.Expr, Bound> hook = expr -> {
             if (expr instanceof Ast.Call c && WINDOW.test(c)) {
                 final int k = texts.indexOf(Names.text(c, true));
-                return new Bound.Column(width + k, bound.get(k).type());
+                return NullAsFalse.column(new Bound.Column(width + k, bound.get(k).type()));
             }
             return null;
         };

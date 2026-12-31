@@ -47,7 +47,7 @@ INSERT INTO alarms VALUES ('2026-06-01T11:00:01Z', 'attic',
 - **`COMPRESSION ON`** makes closed partitions about a quarter of their size. A cdb before 1.15 cannot open the data after that.
 - **`DEDUP UPSERT KEYS`** makes a new row replace the whole row with the same keys: a column you leave out becomes `NULL`. The
   time column must be a key. Without it, a load that runs twice stores its rows twice.
-- **Types:** `BOOLEAN` (no `NULL`), `LONG`, `DOUBLE`, `TIMESTAMP` (UTC, microseconds), `TIMESTAMP_NS`, `SYMBOL` (text with few
+- **Types:** `BOOLEAN`, `LONG`, `DOUBLE`, `TIMESTAMP` (UTC, microseconds), `TIMESTAMP_NS`, `SYMBOL` (text with few
   different values), `VARCHAR`, `JSON`, `UUID`, `DOUBLE[]`, `LONG[]`, `BINARY`.
 
 ## 2. What cdb refuses
@@ -99,8 +99,11 @@ hall | 20.5 | 3
   is midnight only. `ts::DATE` keeps the time of day and gives wrong groups: a day is `timestamp_floor('d', ts)`.
   `BETWEEN` includes both ends, so write `ts >= a AND ts < b` for a span without its end.
   A filter on the table's time column reads only the partitions it needs: give one whenever you can.
-- **`NULL`.** A test is true or false, never unknown: `temp != 20` and `NOT (temp > 20)` keep the rows without a `temp`.
+- **`NULL`.** A comparison is true or false, never unknown: `temp != 20` and `NOT (temp > 20)` keep the rows without a `temp`.
   Add `AND temp IS NOT NULL` where that matters. `NULL = NULL` is true. Aggregates skip `NULL`.
+- **A `BOOLEAN` that is `NULL`.** `WHERE NOT alarm` finds only the rows that said `false`; `alarm != true` finds those
+  and the ones that said nothing. `count(alarm)` counts the rows that have a value. A column made by a cdb before 1.17
+  has `false` where the value was missing.
 - **Whole numbers.** `7 / 2` is `3`. Write `sum(people)::DOUBLE / count()` for a fraction. `x::LONG` cuts, it does not round.
 - **Grouping.** `GROUP BY` and `ORDER BY` take the names given in `SELECT`; `WHERE` and `HAVING` do not.
 - **Order.** With `ORDER BY x DESC`, `NULL` comes first: leave those rows out before you take the top. Without `ORDER BY`, the

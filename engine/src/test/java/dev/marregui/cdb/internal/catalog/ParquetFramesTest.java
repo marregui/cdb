@@ -555,9 +555,7 @@ class ParquetFramesTest {
 
     private static List<Object> expected(final int i) {
         if (i % 7 == 0) {
-            final List<Object> absent = new ArrayList<>(Collections.nCopies(15, null));
-            absent.set(0, false);
-            return absent;
+            return Collections.nCopies(15, null);
         }
         final long v = value(i, 12_000);
         return List.of(v % 2 == 0, -v, 0xFFFF_FFFFL - v, v * DAY_MICROS, v * 10_000_000_000L, v * 1_000L,

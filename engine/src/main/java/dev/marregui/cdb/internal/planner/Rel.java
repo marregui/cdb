@@ -7,6 +7,8 @@ import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.plan.Plan;
+import dev.marregui.cdb.internal.store.schema.ColumnDef;
+import dev.marregui.cdb.internal.store.schema.TableDef;
 import dev.marregui.cdb.internal.vector.Field;
 
 /**
@@ -42,6 +44,39 @@ record Rel(Plan plan, List<Col> cols, int timestamp, List<Typed> typed, List<Unr
         return new Rel(plan, cols, timestamp);
     }
 
+    /** The columns of table {@code def}, all that {@code scan} reads, qualified by {@code qualifier}. */
+    static Rel of(final Plan.Scan scan, final String qualifier, final TableDef def) {
+        final List<Col> cols = new ArrayList<>(def.columns().size());
+        for (final ColumnDef c : def.columns()) {
+            cols.add(new Col(qualifier, c.name(), c.type(),
+                    c.type() == CdbType.BOOLEAN && !c.nullAsFalse()));
+        }
+        return new Rel(scan, cols, def.timestampIndex());
+    }
+
+    /** {@code cols} as the side of an outer join that a row may lack: each BOOLEAN of it can then be NULL. */
+    static List<Col> outer(final List<Col> cols) {
+        return cols.stream().map(c -> c.type() == CdbType.BOOLEAN
+                ? new Col(c.qualifier(), c.name(), c.type(), true) : c).toList();
+    }
+
+    /**
+     * This, or while {@link NullAsFalse#RULE} is bound and column {@code i} may hold NULL, this under a projection of
+     * the rule: for an operator that reads the column itself and takes no expression.
+     */
+    Rel nullAsFalse(final int i) {
+        if (i >= cols.size() || !cols.get(i).nullable() || !NullAsFalse.RULE.isBound()) {
+            return this;
+        }
+        final List<Bound> exprs = new ArrayList<>(cols.size());
+        final List<Col> out = new ArrayList<>(cols.size());
+        for (int c = 0; c < cols.size(); c++) {
+            exprs.add(bound(c));
+            out.add(new Col(cols.get(c).qualifier(), cols.get(c).name(), cols.get(c).type()));
+        }
+        return new Rel(new Plan.Project(plan, List.copyOf(exprs), plan.fields()), out, timestamp, typed, unreadable);
+    }
+
     /** The same names over {@code other}, a plan with the same columns. */
     Rel with(final Plan other) {
         return new Rel(other, cols, timestamp, typed, unreadable);
@@ -54,7 +89,7 @@ record Rel(Plan plan, List<Col> cols, int timestamp, List<Typed> typed, List<Unr
         }
         final List<Col> out = new ArrayList<>();
         for (final Col c : cols) {
-            out.add(new Col(qualifier, c.name(), c.type()));
+            out.add(new Col(qualifier, c.name(), c.type(), c.nullable()));
         }
         return new Rel(plan, out, timestamp);
     }
@@ -106,7 +141,11 @@ record Rel(Plan plan, List<Col> cols, int timestamp, List<Typed> typed, List<Unr
 
     /** The value of the column {@link #find} numbered {@code i}. */
     Bound bound(final int i) {
-        return i < cols.size() ? new Bound.Column(i, cols.get(i).type()) : typed.get(i - cols.size()).value();
+        if (i >= cols.size()) {
+            return typed.get(i - cols.size()).value();
+        }
+        final Bound column = new Bound.Column(i, cols.get(i).type());
+        return cols.get(i).nullable() ? NullAsFalse.column(column) : column;
     }
 
     /**
@@ -171,8 +210,16 @@ record Rel(Plan plan, List<Col> cols, int timestamp, List<Typed> typed, List<Unr
         return false;
     }
 
-    /** One output column of a {@link Rel}. */
-    record Col(String qualifier, String name, CdbType type) {
+    /**
+     * One output column of a {@link Rel}. {@code nullable} is true for a BOOLEAN that its table stores as one that can
+     * be NULL, or that an outer join gives a row without a match. It is false for any other type, and for a column a
+     * query computes, whose expression {@link NullAsFalse} has seen.
+     */
+    record Col(String qualifier, String name, CdbType type, boolean nullable) {
+
+        Col(final String qualifier, final String name, final CdbType type) {
+            this(qualifier, name, type, false);
+        }
     }
 
     /** A column of a {@code json_each}'s COLUMNS: its value, and the index of that {@code json_each}'s {@code pos}. */

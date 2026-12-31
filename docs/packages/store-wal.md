@@ -131,8 +131,8 @@ decoded into `Wal.Entry` records, each with a block of rows. Two kinds of troubl
   file and `cutRecords()` answers true. A copy that fails is logged, and the cut goes on. The table is not refused:
   with the timed force, a power cut alone can leave a whole record after a broken one.
 - **A whole frame that makes no sense** is refused and nothing is cut: a commit number that is not the next one, columns
-  that do not fit the definition, a boolean that is neither 0 nor 1. The checksum shows that these bytes are the ones
-  written, so a cut would throw away a commit.
+  that do not fit the definition, a boolean that is not 0, 1 or, for NULL, 3. The checksum shows that these bytes are
+  the ones written, so a cut would throw away a commit.
 
 The scan reads through a window of 1 MiB on the heap and does not map the file. It may cut that file, and a cut under a
 mapping ends the JVM.
@@ -155,7 +155,8 @@ that is `close`, and whoever holds the block last has to call it. A read after `
 bytes of the next block.
 
 One thing surprises: memory that is used again is not wiped. A fixed-width value holds old bytes until it is set. A
-writer therefore sets every fixed-width column of a row, with `setNull` where there is no value.
+writer therefore sets every fixed-width column of a row, with `setNull` where there is no value. In a BOOLEAN column
+that cannot be NULL, `setNull` stores `false`.
 
 ### 2.7 Many blocks, one arena
 

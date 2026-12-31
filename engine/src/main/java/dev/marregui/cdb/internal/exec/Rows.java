@@ -76,7 +76,7 @@ final class Rows {
                 // 0.0 and -0.0 are one value; doubleToLongBits folds every NaN into one, and NaN is the one NULL
                 yield Hashing.of(d == 0.0 ? 0L : Double.doubleToLongBits(d));
             }
-            case BOOLEAN -> Hashing.of(v.getBoolean(i) ? 1L : 0L);
+            case BOOLEAN -> Hashing.of(v.getBits(i));
             case SYMBOL, VARCHAR, JSON -> v.isNull(i) ? Hashing.NULL : v.textHash(i);
             case UUID -> Hashing.of(v.uuidHigh(i), v.uuidLow(i));
             case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Vector.arrayRefused("join on", v.type, -1);
@@ -111,7 +111,7 @@ final class Rows {
                 final double y = b.getDouble(ib);
                 yield x == y || Double.isNaN(x) && Double.isNaN(y);
             }
-            case BOOLEAN -> a.getBoolean(ia) == b.getBoolean(ib);
+            case BOOLEAN -> a.getBits(ia) == b.getBits(ib);
             case SYMBOL, VARCHAR, JSON -> sameText(a, ia, b, ib);
             case UUID -> a.uuidHigh(ia) == b.uuidHigh(ib) && a.uuidLow(ia) == b.uuidLow(ib);
             case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Vector.arrayRefused("join on", a.type, -1);
@@ -136,7 +136,7 @@ final class Rows {
                 }
                 yield x < y ? -1 : x > y ? 1 : 0;
             }
-            case BOOLEAN -> Boolean.compare(a.getBoolean(ia), b.getBoolean(ib));
+            case BOOLEAN -> Integer.compare(a.getBits(ia) + 1 & 3, b.getBits(ib) + 1 & 3);
             case SYMBOL, VARCHAR, JSON -> {
                 if (a.isNull(ia)) {
                     yield b.isNull(ib) ? 0 : -1;

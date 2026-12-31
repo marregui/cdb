@@ -88,10 +88,10 @@ public final class StoreRows {
                 }
             }
             case BOOLEAN -> {
-                final boolean[] booleans = new boolean[n];
+                final byte[] booleans = new byte[n];
                 partition.booleans(c, 0L, n, booleans);
                 for (int r = 0; r < n; r++) {
-                    out[r] = Boolean.toString(booleans[r]);
+                    out[r] = booleans[r] == Vector.NULL_BOOLEAN ? "null" : Boolean.toString(booleans[r] == 1);
                 }
             }
             case UUID -> {

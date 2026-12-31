@@ -63,6 +63,8 @@ public final class RowBlock implements AutoCloseable {
      * {@link #clear} empties the block.
      */
     public int size;
+    // per column, whether it is a BOOLEAN one that keeps false for a value it misses
+    private final boolean[] nullAsFalse;
     private final String tag;
     private final BlockArenas arenas;
     private final BlockArenas.Epoch epoch;
@@ -93,10 +95,12 @@ public final class RowBlock implements AutoCloseable {
         }
         final int n = columns.size();
         final CdbType[] columnTypes = new CdbType[n];
+        final boolean[] falseColumns = new boolean[n];
         for (int c = 0; c < n; c++) {
             columnTypes[c] = columns.get(c).type();
+            falseColumns[c] = columns.get(c).nullAsFalse();
         }
-        this(tag, columnTypes, BlockArenas.shared(), null);
+        this(tag, columnTypes, falseColumns, BlockArenas.shared(), null);
         try {
             for (int c = 0; c < n; c++) {
                 allocateColumn(c, capacity, capacity * VALUE_BYTES_PER_ROW);
@@ -109,10 +113,17 @@ public final class RowBlock implements AutoCloseable {
 
     // a block of columns with no memory yet: each throws when touched until allocateColumn; it joins the epoch of
     // beside, an open block of the same arenas, when there is one
-    private RowBlock(final String tag, final CdbType[] types, final BlockArenas arenas, final RowBlock beside) {
+    private RowBlock(
+            final String tag,
+            final CdbType[] types,
+            final boolean[] nullAsFalse,
+            final BlockArenas arenas,
+            final RowBlock beside
+    ) {
         final int n = types.length;
         this.tag = tag;
         this.types = types;
+        this.nullAsFalse = nullAsFalse;
         this.arenas = arenas;
         values = new MemorySegment[n];
         starts = new MemorySegment[n];
@@ -159,7 +170,22 @@ public final class RowBlock implements AutoCloseable {
     }
 
     public boolean getBoolean(final int column, final int row) {
-        return values[column].get(ValueLayout.JAVA_BYTE, row) != 0;
+        return values[column].get(ValueLayout.JAVA_BYTE, row) == 1;
+    }
+
+    /** A BOOLEAN's byte, as {@link Vector#getBits} gives it. */
+    public byte getBits(final int column, final int row) {
+        return values[column].get(ValueLayout.JAVA_BYTE, row);
+    }
+
+    /** Sets a BOOLEAN's byte; {@link Vector#NULL_BOOLEAN} becomes {@link #nullBits}. */
+    public void setBits(final int column, final int row, final byte value) {
+        values[column].set(ValueLayout.JAVA_BYTE, row, value == Vector.NULL_BOOLEAN ? nullBits(column) : value);
+    }
+
+    /** The byte BOOLEAN {@code column} keeps for NULL: that of {@code false} when it was made without one. */
+    public byte nullBits(final int column) {
+        return nullAsFalse[column] ? 0 : Vector.NULL_BOOLEAN;
     }
 
     public void setBoolean(final int column, final int row, final boolean value) {
@@ -314,7 +340,15 @@ public final class RowBlock implements AutoCloseable {
         switch (types[column]) {
             case LONG, TIMESTAMP, TIMESTAMP_NS, DOUBLE -> v.copyTo(values[column], (long) row * Long.BYTES, n);
             case UUID -> v.copyTo(values[column], (long) row * Uuids.BYTES, n);
-            case BOOLEAN -> v.copyTo(values[column], row, n);
+            case BOOLEAN -> {
+                if (nullAsFalse[column]) {
+                    for (int i = 0; i < n; i++) {
+                        setBits(column, row + i, v.getBits(i));
+                    }
+                } else {
+                    v.copyTo(values[column], row, n);
+                }
+            }
             case SYMBOL, VARCHAR -> setTexts(column, row, v, n);
             case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> {
                 for (int i = 0; i < n; i++) {
@@ -400,13 +434,13 @@ public final class RowBlock implements AutoCloseable {
         setUtf8(column, row, utf8, from, length, utf16Length);
     }
 
-    /** Sets the value to NULL, {@code false} in a BOOLEAN column. */
+    /** Sets the value to NULL, in a BOOLEAN column to its {@link #nullBits}. */
     public void setNull(final int column, final int row) {
         switch (types[column]) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> setLong(column, row, Long.MIN_VALUE);
             case UUID -> setUuid(column, row, Uuids.NULL_HALF, Uuids.NULL_HALF);
             case DOUBLE -> setDouble(column, row, Double.NaN);
-            case BOOLEAN -> setBoolean(column, row, false);
+            case BOOLEAN -> setBits(column, row, Vector.NULL_BOOLEAN);
             case SYMBOL, VARCHAR, JSON -> setText(column, row, null);
             case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> setArray(column, row, null);
         }
@@ -624,7 +658,7 @@ public final class RowBlock implements AutoCloseable {
      * columns throw when read or written. The caller closes both.
      */
     public RowBlock copyOf(final int[] columns, final RowBlock beside) {
-        final RowBlock copy = new RowBlock(tag, types, BlockArenas.kept(), beside);
+        final RowBlock copy = new RowBlock(tag, types, nullAsFalse, BlockArenas.kept(), beside);
         try {
             for (final int c : columns) {
                 copy.allocateColumn(c, size, used[c]);

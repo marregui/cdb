@@ -253,7 +253,7 @@ public final class Planner {
                     throw new CdbException("cannot find table [table=" + name + ']', pos);
                 }
                 final String qualifier = alias == null ? def.name() : alias;
-                yield def.view() == null ? Rel.of(scan(def), qualifier, def.timestampIndex())
+                yield def.view() == null ? Rel.of(scan(def), qualifier, def)
                         : ViewPlanner.read(this, def).qualified(qualifier);
             }
             case Ast.TableFunction(final String name, final List<Ast.Expr> _, final List<Ast.EachColumn> _,
@@ -546,7 +546,7 @@ public final class Planner {
     private Rel join(final Rel left, final Rel right, final String kind, final Ast.Expr on, final int pos) {
         count(right.width(), pos);
         final List<Rel.Col> cols = new ArrayList<>(left.cols());
-        cols.addAll(right.cols());
+        cols.addAll("left".equals(kind) ? Rel.outer(right.cols()) : right.cols());
         final List<Field> fields = joinedFields(cols, pos);
         // only the left side has typed columns, over its own: a json_each on the right is a step of its own
         final List<Rel.Unreadable> unreadable = left.unreadableWith(right);
@@ -565,7 +565,7 @@ public final class Planner {
     private Rel asOfJoin(final Ast.AsOfJoin join, final Rel left, final Rel right) {
         count(right.width(), join.pos());
         final List<Rel.Col> cols = new ArrayList<>(left.cols());
-        cols.addAll(right.cols());
+        cols.addAll(Rel.outer(right.cols()));
         final List<Plan.AsOfKey> keys = new ArrayList<>();
         for (final String name : join.names()) {
             final List<String> column = List.of(name);
@@ -577,7 +577,13 @@ public final class Planner {
             asOfKeys(join.on(), left, right,
                     new Rel(left.plan(), cols, -1, left.typed(), left.unreadableWith(right)), keys);
         }
-        final Plan plan = new Plan.AsOfJoin(left.plan(), right.plan(), left.timestamp(), right.timestamp(),
+        Rel l = left;
+        Rel r = right;
+        for (final Plan.AsOfKey key : keys) {
+            l = l.nullAsFalse(key.left());
+            r = r.nullAsFalse(key.right());
+        }
+        final Plan plan = new Plan.AsOfJoin(l.plan(), r.plan(), left.timestamp(), right.timestamp(),
                 List.copyOf(keys), join.toleranceMicros(), joinedFields(cols, join.pos()));
         return new Rel(plan, cols, left.timestamp(), left.typed(), left.unreadableWith(right));
     }

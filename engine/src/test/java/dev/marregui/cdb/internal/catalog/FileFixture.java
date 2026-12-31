@@ -139,7 +139,7 @@ public final class FileFixture {
 
     private static Object value(final CdbResult result, final int row, final int column) {
         return switch (result.type(column)) {
-            case BOOLEAN -> result.getBoolean(row, column);
+            case BOOLEAN -> result.isNull(row, column) ? "null" : result.getBoolean(row, column);
             case LONG, TIMESTAMP, TIMESTAMP_NS -> result.isNull(row, column) ? "null" : result.getLong(row, column);
             case DOUBLE -> result.isNull(row, column) ? "null" : result.getDouble(row, column);
             case SYMBOL, VARCHAR, JSON -> result.getText(row, column);

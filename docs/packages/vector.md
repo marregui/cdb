@@ -39,7 +39,7 @@ A `Vector` has a type and, for that type, one kind of storage:
 |---|---|---|
 | LONG, TIMESTAMP, TIMESTAMP_NS | `long[]` | `Long.MIN_VALUE` |
 | DOUBLE | `double[]` | NaN |
-| BOOLEAN | `boolean[]` | none: true or false |
+| BOOLEAN | `byte[]`, 0 for false and 1 for true | 3, `NULL_BOOLEAN` |
 | UUID | `long[]`, two per value | the two halves that `Uuids.isNull` knows |
 | SYMBOL, VARCHAR, JSON | a `TextColumn` | length −1 |
 | DOUBLE_ARRAY, LONG_ARRAY | an `ArrayColumn` | length −1 |
@@ -48,9 +48,13 @@ A `Vector` has a type and, for that type, one kind of storage:
 No extra bitmap says which values are NULL. That keeps every loop to one array, and it has a price: the smallest LONG
 cannot be stored as a number, and a DOUBLE that is not a number reads as NULL.
 
-The store copies numbers, times, UUIDs and symbol keys in bulk: `Version.read` calls `readLongs`, `readDoubles`,
-`readUuids` or `readSymbols`, which copy a run of values out of a mapped file into the array. It sets BOOLEANs, texts,
-arrays and bytes one by one.
+A BOOLEAN's byte is two bits. The low one is the value, the high one says NULL, so `and`, `or` and `not` need no branch.
+`getBits` and `setBits` move the byte as it is. `getBoolean` answers false for NULL: code that has to tell the two apart
+asks `isNull` or takes the byte.
+
+The store copies numbers, times, UUIDs, symbol keys and BOOLEANs in bulk: `Version.read` calls `readLongs`,
+`readDoubles`, `readUuids`, `readSymbols` or `readBooleans`, which copy a run of values out of a mapped file into the array. It sets
+texts, arrays and bytes one by one.
 
 A [compressed column](store-partition.md) is not laid out as an array, so there is nothing to copy. It implements
 `ColumnSource`, whose methods `longs`, `doubles` and `keys` write a run of values straight into the vector's array, and
@@ -176,8 +180,8 @@ month is the last day of February), cuts a time to a step, and reads and writes 
 the second are dropped for a TIMESTAMP. `parseNanos` keeps nine for a TIMESTAMP_NS and gives NULL when there are more.
 
 `TextValues` reads a text as a BOOLEAN, a DOUBLE, a LONG or a time and never throws. A text that is no number or time is
-NULL, and any text but `true` is the BOOLEAN false. Who wants an error instead must ask for one, as comparisons in
-[expr](expr.md) do.
+NULL, and any text but `true` is the BOOLEAN false. NULL itself stays NULL: the cast asks before it reads. Who wants an
+error instead must ask for one, as comparisons in [expr](expr.md) do.
 
 ### 2.7 Threads and locks
 

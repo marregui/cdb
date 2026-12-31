@@ -14,7 +14,11 @@ import dev.marregui.cdb.internal.store.partition.Retention;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.Generated;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
+import dev.marregui.cdb.internal.store.schema.RefreshPolicy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
+import dev.marregui.cdb.internal.store.schema.ViewDef;
+import dev.marregui.cdb.internal.store.schema.ViewInput;
+import dev.marregui.cdb.internal.store.schema.ViewMapping;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -139,15 +143,60 @@ class TableFilesTest {
         }
     }
 
+    /// A BOOLEAN column that can be NULL needs its own format number and comes back as one; without the option it
+    /// keeps false for a missing value, in the format the table had. The option is refused in an earlier format, on
+    /// another type and twice.
+    @Test
+    void aBooleanThatCanBeNullHasItsOwnFormat() {
+        final String formatTwo = "format=2\nname=t\npartitionBy=DAY\ntimestamp=0\nttl=0\ndedup=\n"
+                + "col=ts:TIMESTAMP\ncol=old:BOOLEAN\n";
+        final TableDef old = TableFiles.decodeMeta(formatTwo, "_meta");
+        assertThat(old.columns().get(1).nullAsFalse()).isTrue();
+        assertThat(TableFiles.encodeMeta(old)).isEqualTo(formatTwo);
+        final String line = "col=b:BOOLEAN:nullable";
+        assertCorrupt(formatTwo + line + '\n', line);
+        assertCorrupt(formatTwo.replace("format=2", "format=10") + line + '\n', line);
+        final String formatEleven = formatTwo.replace("format=2", "format=11");
+        final TableDef mixed = TableFiles.decodeMeta(formatEleven + line + '\n', "_meta");
+        assertThat(mixed.columns()).extracting(ColumnDef::nullAsFalse).containsExactly(false, true, false);
+        assertThat(TableFiles.encodeMeta(mixed)).isEqualTo(formatEleven + line + '\n');
+        assertThat(TableFiles.encodeMeta(TableFiles.decodeMeta(formatEleven, "_meta"))).as("without the column")
+                .isEqualTo(formatTwo);
+        for (final String bad : List.of("col=v:LONG:nullable", "col=v:SYMBOL:nullable", "col=v:JSON:nullable",
+                line + ":nullable", "col=b:BOOLEAN:Nullable")) {
+            assertCorrupt(formatEleven + bad + '\n', bad);
+        }
+    }
+
+    /// A compressed table, one with a generated BOOLEAN and a materialised view's each write that format for a BOOLEAN
+    /// that can be NULL, and read back equal.
+    @Test
+    void aBooleanThatCanBeNullStandsBesideEveryOtherOption() {
+        final ColumnDef flag = new ColumnDef("b", CdbType.BOOLEAN);
+        final ColumnDef made = new ColumnDef("made", CdbType.BOOLEAN)
+                .withGenerated(new Generated("doc", JsonPath.parse("$.a"), true));
+        final TableDef def = new TableDef("t", List.of(new ColumnDef("ts", CdbType.TIMESTAMP),
+                new ColumnDef("doc", CdbType.JSON), flag, made, made.withName("old").asNullAsFalse()), 0,
+                PartitionBy.DAY, List.of(), 0L);
+        final ViewDef view = new ViewDef("SELECT ts, b FROM base", new RefreshPolicy(RefreshPolicy.Kind.ON_READ, 0L),
+                List.of(new ViewInput("base", ViewMapping.EXACT, 0L, "", 0L, 0L)));
+        for (final TableDef each : List.of(def, def.withCompressed(true), def.withView(view))) {
+            final String text = TableFiles.encodeMeta(each);
+            assertThat(text).startsWith("format=11\n").contains("\ncol=made:BOOLEAN:nullable:generated=text,doc,")
+                    .contains("\ncol=old:BOOLEAN:generated=text,doc,");
+            assertThat(TableFiles.decodeMeta(text, "_meta")).isEqualTo(each);
+        }
+    }
+
     /// A format newer than this build is refused, naming the formats it reads.
     @Test
     void unknownFormatIsRefused() {
-        for (final int format : List.of(0, 11)) {
+        for (final int format : List.of(0, 12)) {
             assertThatThrownBy(() -> TableFiles.decodeMeta(FORMAT_ONE.replace("format=1", "format=" + format),
                     "_meta"))
                     .isInstanceOf(CdbException.class)
                     .hasMessage("refuse table of unknown format [file=_meta, format=" + format
-                            + ", supported=1..10]");
+                            + ", supported=1..11]");
         }
     }
 

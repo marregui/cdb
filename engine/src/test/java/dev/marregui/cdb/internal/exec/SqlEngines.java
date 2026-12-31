@@ -159,14 +159,11 @@ final class SqlEngines implements AutoCloseable {
     }
 
     private static Object cell(final CdbResult result, final int row, final int column) {
-        final CdbType type = result.type(column);
-        if (type == CdbType.BOOLEAN) {
-            return result.getBoolean(row, column);
-        }
         if (result.isNull(row, column)) {
             return null;
         }
-        return switch (type) {
+        return switch (result.type(column)) {
+            case BOOLEAN -> result.getBoolean(row, column);
             case LONG, TIMESTAMP, TIMESTAMP_NS -> result.getLong(row, column);
             case DOUBLE -> result.getDouble(row, column);
             case UUID -> result.getUuid(row, column).toString();
@@ -400,14 +397,13 @@ final class SqlEngines implements AutoCloseable {
                 for (int c = 0; c < statement.columns().size(); c++) {
                     final SqlExpr column = statement.columns().get(c);
                     final Object value = switch (column.type()) {
-                        // "a missing BOOLEAN reads false"
                         case BOOLEAN -> result.getBoolean(c + 1);
                         case LONG, TIMESTAMP, TIMESTAMP_NS -> result.getLong(c + 1);
                         case DOUBLE -> result.getDouble(c + 1);
                         case DOUBLE_ARRAY, LONG_ARRAY -> elements(result.getArray(c + 1), column.type());
                         default -> result.getString(c + 1);
                     };
-                    final boolean missing = result.wasNull() && !(value instanceof Boolean);
+                    final boolean missing = result.wasNull();
                     cells.add(missing ? null : column.exact() ? value
                             : new Approximate((Double) value, result.getDouble("t" + c)));
                 }

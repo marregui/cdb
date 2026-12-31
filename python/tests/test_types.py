@@ -108,14 +108,27 @@ def test_random_tables_equal_the_json_answer(server: Server) -> None:
     table = assert_same(server, f"SELECT * FROM {name}", ROWS)
 
     assert dict(zip(table.schema.names, table.schema.types, strict=True)) == TYPES
-    # a table stores a NULL BOOLEAN as false, and its first column has no NULL
-    assert all(table.column(column).null_count > 0 for column in TYPES if column not in {"ts", "b"})
+    # the designated timestamp alone has no NULL
+    assert all(table.column(column).null_count > 0 for column in TYPES if column != "ts")
+    assert set(table.column("b").to_pylist()) == {None, True, False}
     kept = sum(value is not None and value % 2 == 0 for value in table.column("n").to_pylist())
     assert_same(server, f"SELECT * FROM {name} WHERE n % 2 = 0", kept)
     groups = len({value for value in table.column("s").to_pylist()})
     assert_same(server, f"SELECT s, count() c, avg(d) a, min(v) v, max(ns) ns FROM {name} ORDER BY s", groups)
     assert_same(server, f"SELECT * FROM {name} WHERE n = 5 AND n = 6", 0)
     assert_same(server, f"SELECT u, bin, da, j, la, v FROM {name} ORDER BY ts DESC LIMIT 7", 7)
+
+
+def test_a_null_boolean_is_none(server: Server) -> None:
+    name = f"flags_{time.time_ns()}"
+    server.execute(f"CREATE TABLE {name} (ts TIMESTAMP, n LONG, b BOOLEAN) TIMESTAMP(ts) PARTITION BY DAY")
+    server.execute(f"INSERT INTO {name} VALUES (1, 1, true), (2, 2, null), (3, 3, false)")
+    server.execute(f"INSERT INTO {name} (ts, n) VALUES (4, 4)")
+
+    table = assert_same(server, f"SELECT n, b FROM {name}", 4)
+
+    assert table.to_pydict() == {"n": [1, 2, 3, 4], "b": [True, None, False, None]}
+    assert assert_same(server, f"SELECT n FROM {name} WHERE b IS NULL", 2).to_pydict() == {"n": [2, 4]}
 
 
 def test_a_double_that_is_no_number_is_null(server: Server) -> None:

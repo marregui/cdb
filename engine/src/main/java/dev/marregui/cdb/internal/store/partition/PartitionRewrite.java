@@ -67,7 +67,7 @@ public final class PartitionRewrite {
     // per dedup key, the committed rows' values of one chunk, of the array its type reads into
     private long[][] keyLongs;
     private double[][] keyDoubles;
-    private boolean[][] keyBooleans;
+    private byte[][] keyBooleans;
     private String[][] keyTexts;
 
     private PartitionRewrite(final TableDef def, final List<SymbolTable> symbols, final Version old,
@@ -272,14 +272,14 @@ public final class PartitionRewrite {
         if (keyLongs == null) {
             keyLongs = new long[keys.length][];
             keyDoubles = new double[keys.length][];
-            keyBooleans = new boolean[keys.length][];
+            keyBooleans = new byte[keys.length][];
             keyTexts = new String[keys.length][];
             for (int kk = 0; kk < keys.length; kk++) {
                 switch (rows.types[keys[kk]]) {
                     case LONG, TIMESTAMP, TIMESTAMP_NS -> keyLongs[kk] = new long[CHUNK_ROWS];
                     case UUID -> keyLongs[kk] = new long[2 * CHUNK_ROWS];
                     case DOUBLE -> keyDoubles[kk] = new double[CHUNK_ROWS];
-                    case BOOLEAN -> keyBooleans[kk] = new boolean[CHUNK_ROWS];
+                    case BOOLEAN -> keyBooleans[kk] = new byte[CHUNK_ROWS];
                     case SYMBOL, VARCHAR, JSON -> keyTexts[kk] = new String[CHUNK_ROWS];
                     case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Dedup.arrayKey(keys[kk]);
                 }
@@ -305,7 +305,7 @@ public final class PartitionRewrite {
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> rows.getLong(c, r);
                 case UUID -> Uuids.hash(rows.uuidHigh(c, r), rows.uuidLow(c, r));
                 case DOUBLE -> Double.doubleToLongBits(rows.getDouble(c, r));
-                case BOOLEAN -> rows.getBoolean(c, r) ? 1L : 0L;
+                case BOOLEAN -> rows.getBits(c, r);
                 case SYMBOL, VARCHAR, JSON -> Objects.hashCode(rows.textAt(c, r));
                 case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Dedup.arrayKey(c);
             };
@@ -321,7 +321,7 @@ public final class PartitionRewrite {
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> keyLongs[kk][x];
                 case UUID -> Uuids.hash(keyLongs[kk][2 * x], keyLongs[kk][2 * x + 1]);
                 case DOUBLE -> Double.doubleToLongBits(keyDoubles[kk][x]);
-                case BOOLEAN -> keyBooleans[kk][x] ? 1L : 0L;
+                case BOOLEAN -> keyBooleans[kk][x];
                 case SYMBOL, VARCHAR, JSON -> Objects.hashCode(keyTexts[kk][x]);
                 case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Dedup.arrayKey(keys[kk]);
             };
@@ -339,7 +339,7 @@ public final class PartitionRewrite {
                         && keyLongs[kk][2 * x + 1] == rows.uuidLow(c, r);
                 case DOUBLE -> Double.doubleToLongBits(keyDoubles[kk][x])
                         == Double.doubleToLongBits(rows.getDouble(c, r));
-                case BOOLEAN -> keyBooleans[kk][x] == rows.getBoolean(c, r);
+                case BOOLEAN -> keyBooleans[kk][x] == rows.getBits(c, r);
                 case SYMBOL, VARCHAR, JSON -> Objects.equals(keyTexts[kk][x], rows.textAt(c, r));
                 case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Dedup.arrayKey(c);
             };
@@ -400,7 +400,7 @@ public final class PartitionRewrite {
             if (a < 0L) {
                 newFixed(c, type, (int) ~a, (int) b, interned);
             } else if (!filed(c)) {
-                nullFixed(type, b - a);
+                nullFixed(c, type, b - a);
             } else if (type == CdbType.SYMBOL) {
                 oldSymbols(c, a, b);
             } else {
@@ -459,7 +459,7 @@ public final class PartitionRewrite {
                     data.putLong(rows.uuidLow(c, r));
                 }
                 case DOUBLE -> data.putLong(Double.doubleToRawLongBits(rows.getDouble(c, r)));
-                case BOOLEAN -> data.putByte(rows.getBoolean(c, r) ? (byte) 1 : (byte) 0);
+                case BOOLEAN -> data.putByte(rows.getBits(c, r));
                 case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw new IllegalArgumentException(
                         "refuse variable-length value as fixed width [column=" + c + ']');
             }
@@ -467,7 +467,7 @@ public final class PartitionRewrite {
     }
 
     // count NULLs of a column the committed version has no file of, as a commit's block holds them
-    private void nullFixed(final CdbType type, final long count) throws IOException {
+    private void nullFixed(final int c, final CdbType type, final long count) throws IOException {
         for (long i = 0L; i < count; i++) {
             switch (type) {
                 case LONG, TIMESTAMP, TIMESTAMP_NS -> data.putLong(Long.MIN_VALUE);
@@ -476,7 +476,7 @@ public final class PartitionRewrite {
                     data.putLong(Uuids.NULL_HALF);
                 }
                 case DOUBLE -> data.putLong(Double.doubleToRawLongBits(Double.NaN));
-                case BOOLEAN -> data.putByte((byte) 0);
+                case BOOLEAN -> data.putByte(rows.nullBits(c));
                 case SYMBOL -> data.putInt(-1);
                 case VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw new IllegalArgumentException(
                         "refuse variable-length value as fixed width [type=" + type + ']');

@@ -7,7 +7,8 @@ import dev.marregui.cdb.internal.json.JsonSchema;
  * One column of a table: its name, as written, its type and, for a SYMBOL, its dictionary
  * capacity, whether the dictionary is cached, whether the column is indexed and the index's value block capacity. They
  * are 0 and false for the other types. {@code generated} is non-null for a column whose value the writer computes from
- * a JSON column of the same row; such a column has no JSON schema.
+ * a JSON column of the same row; such a column has no JSON schema. {@code nullAsFalse} is true for a BOOLEAN column
+ * made before a BOOLEAN could be NULL: a value it misses is stored and read as {@code false}.
  */
 public record ColumnDef(
         String name,
@@ -18,7 +19,8 @@ public record ColumnDef(
         int indexBlockCapacity,
         JsonSchema schema,
         boolean pending,
-        Generated generated
+        Generated generated,
+        boolean nullAsFalse
 ) {
 
     /** The inherited SQL compatibility default for SYMBOL dictionary capacity when CREATE TABLE names none. */
@@ -37,6 +39,9 @@ public record ColumnDef(
         if (schema != null && generated != null) {
             throw new IllegalArgumentException("refuse JSON schema of a generated column [column=" + name + ']');
         }
+        if (nullAsFalse && type != CdbType.BOOLEAN) {
+            throw new IllegalArgumentException("refuse false for NULL [column=" + name + ", type=" + type + ']');
+        }
     }
 
     public ColumnDef(
@@ -47,7 +52,7 @@ public record ColumnDef(
             final boolean indexed,
             final int indexBlockCapacity
     ) {
-        this(name, type, symbolCapacity, symbolCached, indexed, indexBlockCapacity, null, false, null);
+        this(name, type, symbolCapacity, symbolCached, indexed, indexBlockCapacity, null, false, null, false);
     }
 
     /** A column created without options. A SYMBOL defaults to cached and unindexed. */
@@ -56,18 +61,24 @@ public record ColumnDef(
                 type == CdbType.SYMBOL ? DEFAULT_INDEX_BLOCK_CAPACITY : 0);
     }
 
+    /** This BOOLEAN column as one made before a BOOLEAN could be NULL. */
+    public ColumnDef asNullAsFalse() {
+        return new ColumnDef(name, type, symbolCapacity, symbolCached, indexed, indexBlockCapacity, schema, pending,
+                generated, true);
+    }
+
     public ColumnDef withGenerated(final Generated value) {
         return new ColumnDef(name, type, symbolCapacity, symbolCached, indexed, indexBlockCapacity, schema, pending,
-                value);
+                value, nullAsFalse);
     }
 
     public ColumnDef withName(final String value) {
         return new ColumnDef(value, type, symbolCapacity, symbolCached, indexed, indexBlockCapacity, schema, pending,
-                generated);
+                generated, nullAsFalse);
     }
 
     public ColumnDef withSchema(final JsonSchema value, final boolean pending) {
         return new ColumnDef(name, type, symbolCapacity, symbolCached, indexed, indexBlockCapacity, value, pending,
-                generated);
+                generated, nullAsFalse);
     }
 }

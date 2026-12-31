@@ -220,7 +220,7 @@ class SampleByLatestCursorTest {
     private static PartitionReader watched(final PartitionReader source, final AtomicInteger reads) {
         return new PartitionReader() {
             @Override
-            public void booleans(final int column, final long from, final int n, final boolean[] dst) {
+            public void booleans(final int column, final long from, final int n, final byte[] dst) {
                 source.booleans(column, from, n, dst);
             }
 

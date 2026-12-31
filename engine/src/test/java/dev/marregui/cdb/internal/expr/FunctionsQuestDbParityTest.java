@@ -20,7 +20,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /// Each expression evaluates to what QuestDB returned for it. The expected values were captured from the local
 /// QuestDB with read-only `GET /exec` queries; the comment above each group is the query that was run, and each row
-/// is named by its expression in that query. INT and CHAR results of QuestDB are LONG and VARCHAR here.
+/// is named by its expression in that query. INT and CHAR results of QuestDB are LONG and VARCHAR here. QuestDB's
+/// BOOLEAN has no NULL and answers false where cdb answers NULL: such a row expects NULL.
 class FunctionsQuestDbParityTest {
 
     private static final CdbType L = CdbType.LONG;
@@ -128,7 +129,7 @@ class FunctionsQuestDbParityTest {
                 row("true AND false", call("and", B, lit(true), lit(false)), "false"),
                 row("true OR false", call("or", B, lit(true), lit(false)), "true"),
                 row("NOT true", call("not", B, lit(true)), "false"),
-                row("NULL AND true", call("and", B, nul(B), lit(true)), "false"),
+                row("NULL AND true", call("and", B, nul(B), lit(true)), "null"),
                 // SELECT 'kit_abc' LIKE 'kit_%', 'kitXabc' LIKE 'kit\_%', 'Week 3' LIKE 'Week%', 'week 3' LIKE 'Week%',
                 // 'week 3' ILIKE 'WEEK%', 'a.b' LIKE 'a_b', CAST(NULL AS VARCHAR) LIKE 'a%', 'abc' NOT LIKE 'a%'
                 // -> [true, false, true, false, true, true, false, false]
@@ -194,11 +195,11 @@ class FunctionsQuestDbParityTest {
                 row("CAST(2.5 AS BOOLEAN)", call("cast", B, lit(2.5)), "true"),
                 row("CAST('yes' AS BOOLEAN)", call("cast", B, lit("yes")), "false"),
                 row("CAST('x' AS SYMBOL)", call("cast", CdbType.SYMBOL, lit("x")), "x"),
-                row("CAST(NULL LONG AS BOOLEAN)", call("cast", B, nul(L)), "false"),
+                row("CAST(NULL LONG AS BOOLEAN)", call("cast", B, nul(L)), "null"),
                 // SELECT CAST('TRUE' AS BOOLEAN), CAST('True' AS BOOLEAN), CAST(CAST(NULL AS DOUBLE) AS BOOLEAN), ...
                 // -> [true, true, false, ...]
                 row("CAST('True' AS BOOLEAN)", call("cast", B, lit("True")), "true"),
-                row("CAST(NULL DOUBLE AS BOOLEAN)", call("cast", B, nul(D)), "false"),
+                row("CAST(NULL DOUBLE AS BOOLEAN)", call("cast", B, nul(D)), "null"),
                 // SELECT CAST('abc' AS LONG) -> [null]; SELECT CAST('abc' AS DOUBLE) -> [null]
                 row("CAST('abc' AS LONG)", call("cast", L, lit("abc")), "null"),
                 row("CAST('abc' AS DOUBLE)", call("cast", D, lit("abc")), "null"),

@@ -170,7 +170,8 @@ class ParallelEquivalenceTest {
             case DISTINCT -> "SELECT DISTINCT " + pick("sym", "sym, flag", "s", "n", "flag, sym, n", "u", "u, flag")
                     + " FROM " + table + where(t);
             case SORT -> "SELECT * FROM " + table + where(t) + " ORDER BY "
-                    + pick("n DESC, ts", "s, ts DESC", "sym, n", "d", "at DESC", "p, sym", "u, ts", "u DESC, n")
+                    + pick("n DESC, ts", "s, ts DESC", "sym, n", "d", "at DESC", "p, sym", "u, ts", "u DESC, n",
+                            "flag, ts", "flag DESC, n")
                     + limit(true);
             case LIMIT -> "SELECT * FROM " + table + where(t) + limit(false);
             case SET_OP -> {
@@ -211,7 +212,8 @@ class ParallelEquivalenceTest {
                     "max(at) max_at", "first(n) first_n", "last(s) last_s", "first(sym) first_sym", "last(d) last_d",
                     "count_distinct(s) cd_s", "count_distinct(n) cd_n", "approx_percentile(p, 0.9) ap_p",
                     "count(u) cu", "count_distinct(u) cd_u", "min(u) min_u", "max(u) max_u", "first(u) first_u",
-                    "last(u) last_u",
+                    "last(u) last_u", "count(flag) cf", "count_distinct(flag) cd_f", "first(flag) first_f",
+                    "last(flag) last_f",
                     "percentile_disc(n, 0.5) pd_n", "percentile_cont(p, 0.5) pc_p") + i);
         }
         final StringBuilder sql = new StringBuilder("SELECT ").append(String.join(", ", select));
@@ -240,7 +242,7 @@ class ParallelEquivalenceTest {
 
     // a WHERE clause of table t, or none
     private static String where(final int t) {
-        return switch (random.nextInt(9)) {
+        return switch (random.nextInt(11)) {
             case 0 -> " WHERE n > " + random.between(-1_000, 1_000);
             case 1 -> " WHERE sym = 's" + random.nextInt(DIM_KEYS) + '\'';
             case 2 -> {
@@ -253,6 +255,8 @@ class ParallelEquivalenceTest {
             case 4 -> " WHERE s IS NOT NULL AND p < 500";
             case 5 -> " WHERE u = '" + pool[random.nextInt(pool.length)] + '\'';
             case 6 -> " WHERE u >= '" + pool[random.nextInt(pool.length)] + '\'';
+            case 7 -> " WHERE NOT (flag AND n > 0)";
+            case 8 -> " WHERE flag IS NULL OR flag != true";
             default -> "";
         };
     }
@@ -313,7 +317,9 @@ class ParallelEquivalenceTest {
                 if (!random.percent(nullPercent)) {
                     writer.putDouble(4, random.nextDouble() * 1_000);
                 }
-                writer.putBoolean(5, random.nextBoolean());
+                if (!random.percent(nullPercent)) {
+                    writer.putBoolean(5, random.nextBoolean());
+                }
                 if (!random.percent(nullPercent)) {
                     writer.putText(6, "v" + random.nextInt(texts));
                 }

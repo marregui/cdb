@@ -33,16 +33,16 @@ How days and columns divide a table is drawn in [cdb, section 5](../cdb.md#53-pa
 
 ### 2.1 What is in the folder
 
-A column of fixed width has one file, `<column>.d`: value after value, 8 bytes each, 16 for a UUID, 1 for a boolean. A
-symbol column holds 4-byte keys. A column of texts, JSON, arrays or bytes has two. `<column>.d` holds the bytes of all
-values one after another, and `<column>.i` holds for each row the 8-byte offset where its value ends. A NULL is stored
-as the bitwise complement of that offset, which is negative, so the next value still knows where it starts. A compressed
-partition can have `<column>.z` in the place of the `.d` file of a number, a time or a symbol
+A column of fixed width has one file, `<column>.d`: value after value, 8 bytes each, 16 for a UUID, 1 for a boolean: 0
+false, 1 true, 3 NULL. A symbol column holds 4-byte keys. A column of texts, JSON, arrays or bytes has two. `<column>.d`
+holds the bytes of all values one after another, and `<column>.i` holds for each row the 8-byte offset where its value
+ends. A NULL is stored as the bitwise complement of that offset, which is negative, so the next value still knows where
+it starts. A compressed partition can have `<column>.z` in the place of the `.d` file of a number, a time or a symbol
 ([2.9](#29-compressed-columns)).
 
 `Version.open` maps nothing. It checks that every file is long enough for the row count and reads the first and the last
-timestamp. A folder may lack its *last* columns: they were added to the table later, and their rows are NULL. A missing
-file in the middle is refused.
+timestamp. A folder may lack its *last* columns: they were added to the table later, and their rows are NULL, or
+`false` in a BOOLEAN column that cannot be NULL. A missing file in the middle is refused.
 
 A version reads by its row count and never by a file's size. A commit that failed may have left bytes past the end.
 
