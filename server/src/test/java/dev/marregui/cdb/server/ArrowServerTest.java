@@ -37,6 +37,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbAppender;
@@ -74,7 +76,7 @@ class ArrowServerTest {
     private static final Pattern PORT = Pattern.compile("cdb serving \\[.*, port=(\\d+)");
     /// Its 5,000th row holds no JSON: some batches are out by then.
     private static final String FAILS_LATER = "SELECT x, cast(CASE WHEN x = 5000 THEN 'no' ELSE '[]' END AS json) j"
-            + " FROM long_sequence(100000)";
+            + ", cast('repeated' AS SYMBOL) s FROM long_sequence(100000)";
 
     @TempDir
     private Path root;
@@ -165,6 +167,17 @@ class ArrowServerTest {
         assertThat(text(arrow)).contains("\"position\":11").isEqualTo(text(query));
     }
 
+    /// An invalid dictionary option is a request error. An explicit false produces the default stream.
+    @Test
+    void validatesSymbolDictionaryOption() throws Exception {
+        final String sql = "SELECT s FROM t";
+        assertThat(get(sql, "&symbol_dictionary=1", owner).statusCode()).isEqualTo(400);
+        assertThat(get(sql, "&symbol_dictionary=false", owner).body()).isEqualTo(get(sql, "", owner).body());
+        final HttpResponse<byte[]> invalid = send(request("/arrow?symbol_dictionary=1", owner)
+                .POST(HttpRequest.BodyPublishers.ofString(sql)));
+        assertThat(invalid.statusCode()).isEqualTo(400);
+    }
+
     /// The secrets and roles of `/exec` hold: none is 401, the read-only one reads and is refused a change with 403,
     /// a page's `Origin` and another machine's name are 403.
     @Test
@@ -211,12 +224,13 @@ class ArrowServerTest {
 
     /// A query that fails once batches are out has its connection cut: the client's read fails, what came has no end
     /// marker, the log holds the reason and `/metrics` counts the answer as cut.
-    @Test
-    void aFailureLaterCutsTheConnection() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"", "&symbol_dictionary=true"})
+    void aFailureLaterCutsTheConnection(final String option) throws Exception {
         final List<LogRecord> records = new CopyOnWriteArrayList<>();
         final Handler capture = capture(records);
         try {
-            assertThatThrownBy(() -> get(FAILS_LATER, "", owner)).isInstanceOf(ExecutionException.class)
+            assertThatThrownBy(() -> get(FAILS_LATER, option, owner)).isInstanceOf(ExecutionException.class)
                     .hasCauseInstanceOf(IOException.class);
         } finally {
             Logger.getLogger(CdbServer.class.getName()).removeHandler(capture);
@@ -225,7 +239,7 @@ class ArrowServerTest {
         assertThat(records).anySatisfy(record -> assertThat(record.getThrown()).isInstanceOf(CdbException.class)
                 .hasMessageContaining("JSON"));
         awaitMetric("cdb_http_requests_total{path=\"/arrow\",status=\"cut\"} 1");
-        final byte[] body = rawBody(FAILS_LATER);
+        final byte[] body = rawBody(FAILS_LATER, option);
         assertThat(body.length).isGreaterThan(1_024 * Long.BYTES);
         assertThat(new String(body, StandardCharsets.ISO_8859_1)).doesNotEndWith("\r\n0\r\n\r\n");
         assertThat(get("SELECT 1", "", owner).statusCode()).isEqualTo(200);
@@ -258,14 +272,19 @@ class ArrowServerTest {
 
     /// A client that stops reading holds its query for the write bound and no longer: the query ends, the memory it
     /// held is given back, `/metrics` counts the answer as cut, and other clients are answered meanwhile.
-    @Test
-    void aClientThatStopsReadingIsGivenUp() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"", "&symbol_dictionary=true"})
+    void aClientThatStopsReadingIsGivenUp(final String option) throws Exception {
         final Paced backend = new Paced();
+        if (!option.isEmpty()) {
+            // A repeated narrow symbol packs too tightly to fill the socket promptly.
+            backend.batch = FakeRows.query(-1, List.of("s", CdbType.SYMBOL), List.of(List.of("x".repeat(8 << 20))));
+        }
         final long usedBefore = QueryMemory.budget().usedBytes();
         try (final CdbServer paced = CdbServer.start(backend, loopback(), null, SHORT);
              final Socket silent = CdbServerAccessTest.Raw.open(paced.port())) {
             backend.batches = Integer.MAX_VALUE;
-            CdbServerAccessTest.Raw.head(silent.getOutputStream(), "GET", "/arrow?query=SELECT%201",
+            CdbServerAccessTest.Raw.head(silent.getOutputStream(), "GET", "/arrow?query=SELECT%201" + option,
                     Map.of("Host", "127.0.0.1:" + paced.port()), 0);
             assertThat(silent.getInputStream().read()).isEqualTo('H');
 
@@ -281,7 +300,7 @@ class ArrowServerTest {
                     URI.create("http://127.0.0.1:" + paced.port() + "/metrics")).GET());
             assertThat(text(metrics)).contains("cdb_http_requests_total{path=\"/arrow\",status=\"cut\"} 1\n");
             backend.batches = 1;
-            assertThat(open(paced, "").statusCode()).isEqualTo(200);
+            assertThat(open(paced, option).statusCode()).isEqualTo(200);
         }
     }
 
@@ -467,16 +486,18 @@ class ArrowServerTest {
 
     /// A deadline that passes just as a batch arrives still cancels the query once the batch is sent, and the log says
     /// it was the deadline, not the server's stop.
-    @Test
-    void aDeadlineThatPassesAsABatchArrivesIsNamed() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"", "&symbol_dictionary=true"})
+    void aDeadlineThatPassesAsABatchArrivesIsNamed(final String option) throws Exception {
         final List<LogRecord> records = new CopyOnWriteArrayList<>();
         final Handler capture = capture(records);
         final Paced backend = new Paced();
+        backend.batch = Paced.SYMBOL_BATCH;
         backend.batches = 3;
         backend.stuckAt = 1;
         backend.late = true;
         try (final CdbServer paced = CdbServer.start(backend, loopback(), null, SHORT)) {
-            assertThatThrownBy(() -> open(paced, "")).isInstanceOf(ExecutionException.class)
+            assertThatThrownBy(() -> open(paced, option)).isInstanceOf(ExecutionException.class)
                     .hasCauseInstanceOf(IOException.class);
             await(() -> records.stream().anyMatch(record -> record.getThrown() instanceof CdbException));
         } finally {
@@ -661,9 +682,9 @@ class ArrowServerTest {
     }
 
     // the body as it came on the socket, its chunks' sizes included, to where the server closed it
-    private byte[] rawBody(final String sql) throws IOException {
+    private byte[] rawBody(final String sql, final String option) throws IOException {
         try (final Socket socket = CdbServerAccessTest.Raw.open(server.port())) {
-            CdbServerAccessTest.Raw.head(socket.getOutputStream(), "GET", "/arrow?query=" + encoded(sql),
+            CdbServerAccessTest.Raw.head(socket.getOutputStream(), "GET", "/arrow?query=" + encoded(sql) + option,
                     Map.of("Host", "127.0.0.1:" + server.port(), "Authorization", "Bearer " + owner), 0);
             final InputStream in = socket.getInputStream();
             final ByteArrayOutputStream answer = new ByteArrayOutputStream();
@@ -701,6 +722,8 @@ class ArrowServerTest {
 
         static final int BATCH_ROWS = 1_000;
         private static final Rows BATCH = texts(BATCH_ROWS, 2_000);
+        private static final Rows SYMBOL_BATCH = FakeRows.query(-1, List.of("n", CdbType.LONG, "s", CdbType.SYMBOL),
+                Collections.nCopies(BATCH_ROWS, List.of(1L, "x".repeat(2_000))));
 
         // the statements of /exec that wait
         final AtomicInteger running = new AtomicInteger();

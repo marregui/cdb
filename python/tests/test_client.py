@@ -3,6 +3,7 @@ that dies, a relay, and a stand-in that cuts its answers or falls silent. The se
 
 import contextlib
 import http.server
+import json
 import re
 import socket
 import ssl
@@ -15,7 +16,10 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlencode
 
+import duckdb
+import polars as pl
 import pyarrow as pa
 import pytest
 from conftest import Server
@@ -51,7 +55,7 @@ class StandIn:
 @contextmanager
 def answering(body: bytes, *, status: int = 200, content_type: str = "application/vnd.apache.arrow.stream",
               version: str = "HTTP/1.1", chunked: bool = True, ends: bool = True,
-              silent_seconds: float = 0.0) -> Iterator[StandIn]:
+              silent_seconds: float = 0.0, path: str | None = None) -> Iterator[StandIn]:
     """A server that answers `body` and leaves the connection open, as a server does. `ends` false: it closes the
     connection without the chunk that ends the body. `silent_seconds`: how long it waits before either."""
 
@@ -60,6 +64,9 @@ def answering(body: bytes, *, status: int = 200, content_type: str = "applicatio
 
         def do_POST(self) -> None:
             self.rfile.read(int(self.headers["Content-Length"]))
+            if path is not None and self.path != path:
+                self.send_error(404)
+                return
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             if chunked:
@@ -171,6 +178,156 @@ def test_reads_a_table_without_rows(server: Server) -> None:
 
     assert table.num_rows == 0
     assert table.schema == pa.schema([("x", pa.int64()), ("s", pa.string())])
+
+
+@pytest.mark.parametrize(("enabled", "path"), ((False, "/arrow"), (True, "/arrow?symbol_dictionary=true")))
+def test_client_requests_dictionaries_only_when_enabled(enabled: bool, path: str) -> None:
+    body, _ = three_batches()
+    with answering(body, path=path) as stand_in:
+        client = cdb_client.connect(stand_in.url, **({"symbol_dictionary": True} if enabled else {}))
+        assert client.table("SELECT 1").num_rows == 9
+
+
+def test_tools_read_replacement_dictionaries_from_a_stream() -> None:
+    first = pa.record_batch({"s": pa.array(["é", None, "é"], type=pa.string()).dictionary_encode()})
+    last = pa.record_batch({"s": pa.array(["", None], type=pa.string()).dictionary_encode()})
+    sink = pa.BufferOutputStream()
+    with pa.ipc.new_stream(sink, first.schema) as stream:
+        stream.write_batch(first)
+        stream.write_batch(last)
+    with answering(sink.getvalue().to_pybytes(), path="/arrow?symbol_dictionary=true") as stand_in:
+        client = cdb_client.connect(stand_in.url, symbol_dictionary=True)
+        _assert_tools_read_symbols(client, "SELECT 1", ["é", None, "é", "", None])
+
+
+def test_arrow_symbol_dictionaries_are_opt_in_and_keep_the_rows(server: Server) -> None:
+    sql = ("SELECT cast(CASE WHEN x % 3 = 0 THEN null WHEN x < 1025 THEN 'é' ELSE '' END AS SYMBOL) s,"
+           " cast(CASE WHEN x % 2 = 0 THEN 'even' ELSE 'odd' END AS SYMBOL) side"
+           " FROM long_sequence(2050)")
+    plain = cdb_client.connect(server.url).table(sql)
+    assert all(pa.types.is_string(field.type) for field in plain.schema)
+
+    url = f"{server.url}/arrow?" + urlencode({"query": sql, "symbol_dictionary": "true"})
+    with urllib.request.urlopen(url, timeout=30) as response, pa.ipc.open_stream(response) as reader:
+        encoded = reader.read_all()
+    assert all(pa.types.is_dictionary(field.type) for field in encoded.schema)
+    assert encoded.to_pydict() == plain.to_pydict()
+    client = cdb_client.connect(server.url, symbol_dictionary=True)
+    _assert_tools_read_symbols(client, sql, plain["s"].to_pylist())
+
+
+def test_arrow_symbol_encodings_hold_as_cardinality_and_nulls_change(server: Server) -> None:
+    sql = ("SELECT cast(CASE WHEN x <= 1024 THEN 'repeat' WHEN x <= 2048 THEN null"
+           " ELSE 'value-' || x END AS SYMBOL) s,"
+           " cast(CASE WHEN x <= 1024 THEN 'value-' || x ELSE 'repeat' END AS SYMBOL) plain_symbol,"
+           " CASE WHEN x <= 1024 THEN true WHEN x <= 2048 THEN null ELSE false END flag"
+           " FROM long_sequence(3072)")
+    client = cdb_client.connect(server.url, symbol_dictionary=True)
+    with client.reader(sql) as reader:
+        assert pa.types.is_dictionary(reader.schema.field("s").type)
+        assert reader.schema.field("plain_symbol").type == pa.string()
+        assert reader.schema.field("flag").type == pa.bool_()
+        first, middle, last = list(reader)
+
+    assert first["s"].to_pylist() == ["repeat"] * 1024
+    assert middle["s"].to_pylist() == [None] * 1024
+    assert last["s"].to_pylist() == [f"value-{x}" for x in range(2049, 3073)]
+    assert first["plain_symbol"].to_pylist() == [f"value-{x}" for x in range(1, 1025)]
+    assert middle["plain_symbol"].to_pylist() == ["repeat"] * 1024
+    assert last["plain_symbol"].to_pylist() == ["repeat"] * 1024
+    assert first["flag"].to_pylist() == [True] * 1024
+    assert middle["flag"].to_pylist() == [None] * 1024
+    assert last["flag"].to_pylist() == [False] * 1024
+
+
+def test_arrow_symbol_dictionary_uses_unique_wire_values(server: Server) -> None:
+    sql = ("SELECT cast(substring(e, 1, 1) || 'aaaaaaaaaaaa' AS SYMBOL) s FROM ("
+           "SELECT CASE WHEN x % 2 = 0 THEN '\N{EARTH GLOBE EUROPE-AFRICA}'"
+           " ELSE '\N{SLIGHTLY SMILING FACE}' END e FROM long_sequence(2050))")
+    plain = cdb_client.connect(server.url).table(sql)
+    assert plain["s"].to_pylist() == ["?aaaaaaaaaaaa"] * 2050
+
+    client = cdb_client.connect(server.url, symbol_dictionary=True)
+    _assert_tools_read_symbols(client, sql, plain["s"].to_pylist())
+    groups = client.table(sql).group_by("s").aggregate([("s", "count")])
+    assert groups.to_pylist() == [{"s": "?aaaaaaaaaaaa", "s_count": 2050}]
+
+
+def test_arrow_symbol_dictionary_preserves_distinct_symbols_with_equal_hashes(server: Server) -> None:
+    # Each part has the same Java String hash, but each resulting symbol has different text.
+    parts = ["CASE WHEN floor((x - 1) / " + str(2**bit) + ") % 2 = 0 THEN 'Aa' ELSE 'BB' END"
+             for bit in range(6)]
+    sql = "SELECT cast(" + " || ".join(f"({part})" for part in parts) + " AS SYMBOL) s FROM long_sequence(2048)"
+    plain = cdb_client.connect(server.url).table(sql)["s"].to_pylist()
+    assert len(set(plain)) == 64
+
+    client = cdb_client.connect(server.url, symbol_dictionary=True)
+    _assert_tools_read_symbols(client, sql, plain)
+
+
+def test_arrow_keeps_dictionaries_after_a_short_null_partition(server: Server) -> None:
+    server.execute("CREATE TABLE sparse_symbols (ts TIMESTAMP, s SYMBOL) TIMESTAMP(ts) PARTITION BY DAY")
+    server.execute("INSERT INTO sparse_symbols VALUES ('2026-01-01T00:00:00Z', null)")
+    server.execute("INSERT INTO sparse_symbols SELECT '2026-01-02T00:00:00Z'::timestamp, 'repeat'"
+                   " FROM long_sequence(2048)")
+    client = cdb_client.connect(server.url, symbol_dictionary=True)
+    _assert_tools_read_symbols(client, "SELECT s FROM sparse_symbols", [None] + ["repeat"] * 2048)
+
+
+def test_arrow_keeps_dictionaries_after_a_full_sparse_batch(server: Server) -> None:
+    sql = ("SELECT cast(CASE WHEN x <= 1023 THEN null ELSE 'repeated-text' END AS SYMBOL) s"
+           " FROM long_sequence(4096)")
+    client = cdb_client.connect(server.url, symbol_dictionary=True)
+    _assert_tools_read_symbols(client, sql, [None] * 1023 + ["repeated-text"] * 3073)
+
+
+def test_arrow_uses_plain_symbols_without_rows(server: Server) -> None:
+    client = cdb_client.connect(server.url, symbol_dictionary=True)
+    table = client.table("SELECT cast(null AS SYMBOL) s FROM long_sequence(10) WHERE x > 10")
+
+    assert table.schema.field("s").type == pa.string()
+    assert table.num_rows == 0
+
+
+def test_arrow_dictionary_reads_a_wide_symbol_with_a_small_budget(start_server: Callable[..., Server]) -> None:
+    server = start_server()
+    server.execute("CREATE TABLE wide_symbol (s SYMBOL)")
+    piece = "x" * 187_500
+    expression = "$1"
+    for _ in range(6):
+        expression = f"({expression} || {expression})"
+    body = json.dumps({"sql": f"INSERT INTO wide_symbol VALUES ({expression})", "params": [piece]}).encode()
+    request = urllib.request.Request(f"{server.url}/query", data=body, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        assert response.status == 200
+    server.kill()
+
+    server = start_server("--query-memory", "20m")
+    sql = "SELECT s FROM wide_symbol"
+    plain = cdb_client.connect(server.url).table(sql)
+    encoded = cdb_client.connect(server.url, symbol_dictionary=True).table(sql)
+    assert pa.types.is_dictionary(encoded.schema.field("s").type)
+    assert encoded["s"].to_pylist() == plain["s"].to_pylist() == [piece * 64]
+    server.kill()
+
+    server = start_server("--query-memory", "9m")
+    for dictionary in (False, True):
+        with pytest.raises(cdb_client.CdbError, match="cannot hold the query's rows in memory") as caught:
+            cdb_client.connect(server.url, symbol_dictionary=dictionary).table(sql)
+        assert caught.value.status == 400
+
+
+def _assert_tools_read_symbols(client: cdb_client.Client, sql: str, expected: list[str | None]) -> None:
+    table = client.table(sql)
+    assert pa.types.is_dictionary(table.schema.field("s").type)
+    series = table.to_pandas()["s"]
+    assert series.astype(object).where(series.notna(), None).tolist() == expected
+
+    with client.reader(sql) as reader:
+        assert pl.from_arrow(reader)["s"].to_list() == expected
+
+    with duckdb.connect() as db, client.reader(sql) as reader:
+        assert db.from_arrow(reader).project("s").fetchall() == [(value,) for value in expected]
 
 
 def test_an_error_has_the_servers_message_status_and_position(server: Server) -> None:

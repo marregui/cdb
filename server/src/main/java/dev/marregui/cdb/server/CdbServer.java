@@ -652,7 +652,8 @@ public final class CdbServer implements AutoCloseable {
         try {
             if (format == Format.ARROW) {
                 // every row the client asked for, as none is kept
-                final ArrowAnswer answer = new ArrowAnswer(deadline, exchange);
+                final boolean symbolDictionary = "true".equals(flag(exchange, "symbol_dictionary"));
+                final ArrowAnswer answer = new ArrowAnswer(deadline, exchange, symbolDictionary);
                 backend.stream(located.sql(), offset(limit), requested, ReadLag.parse("max_lag_ms", lag),
                         deadline.cancel, answer);
                 answer.end();
@@ -1302,17 +1303,19 @@ public final class CdbServer implements AutoCloseable {
     // stream's own within the bound of a whole response, as a page of long texts makes many; its deadline counts again
     // from there. So a query may last as long as its client reads, and one whose client stops is given up. The status
     // goes out with the first batch: a query that fails before it is answered with an error
-    private static final class ArrowAnswer implements Batches {
+    private static final class ArrowAnswer extends OutputStream implements Batches {
 
         private final Deadline deadline;
         private final HttpExchange exchange;
+        private final ArrowWriter writer;
         // the row the next batch starts at, among those last handed over
         private int from;
-        private ArrowWriter writer;
+        private OutputStream body;
 
-        private ArrowAnswer(final Deadline deadline, final HttpExchange exchange) {
+        private ArrowAnswer(final Deadline deadline, final HttpExchange exchange, final boolean symbolDictionary) {
             this.deadline = deadline;
             this.exchange = exchange;
+            this.writer = new ArrowWriter(this, symbolDictionary);
         }
 
         @Override
@@ -1321,16 +1324,31 @@ public final class CdbServer implements AutoCloseable {
             from = 0;
             do {
                 write(() -> {
-                    if (writer == null) {
-                        exchange.getResponseHeaders().set("Content-Type", ArrowWriter.CONTENT_TYPE);
-                        exchange.sendResponseHeaders(200, 0);
-                        writer = new ArrowWriter(exchange.getResponseBody());
-                    }
                     from = writer.batch(rows, from);
-                    exchange.getResponseBody().flush();
+                    body.flush();
                 });
             } while (from < rows.rowCount());
             deadline.start();
+        }
+
+        @Override
+        public void write(final int value) throws IOException {
+            body().write(value);
+        }
+
+        @Override
+        public void write(final byte[] bytes, final int offset, final int count) throws IOException {
+            body().write(bytes, offset, count);
+        }
+
+        private OutputStream body() throws IOException {
+            if (body == null) {
+                // Preparing the first batch can fail. The first write is when the response becomes an Arrow stream.
+                exchange.getResponseHeaders().set("Content-Type", ArrowWriter.CONTENT_TYPE);
+                exchange.sendResponseHeaders(200, 0);
+                body = exchange.getResponseBody();
+            }
+            return body;
         }
 
         // the query ran to its end: the end marker, and the end of the body
@@ -1338,7 +1356,7 @@ public final class CdbServer implements AutoCloseable {
             deadline.end();
             write(() -> {
                 writer.end();
-                exchange.getResponseBody().close();
+                body.close();
             });
         }
 

@@ -571,8 +571,14 @@ curl -G http://127.0.0.1:9000/arrow -H "Authorization: Bearer $SECRET" \
 [`/query`](#34-post-query-sql-in-the-body) and its parameters `limit` and `max_lag_ms`. It runs reads only: a statement
 that changes the store is refused with `400`, for the owner too.
 
-The answer's type is `application/vnd.apache.arrow.stream`: one schema, then a record batch for each page of up to 1,024
-rows, then the end marker. A page that takes more than 1 MiB goes as several batches. cdb sends each batch as the query
+The answer uses `application/vnd.apache.arrow.stream`, with one schema, record batches of up to 1,024 rows and an end
+marker. Either method accepts `symbol_dictionary=true` or `symbol_dictionary=false` in the URL. A true value asks for
+dictionary indices on `SYMBOL` columns. An empty result uses UTF-8. A column also uses UTF-8 if its first batch is
+full, at least half its rows have values and the dictionary would save too little space. The encoding is fixed for
+the stream. The current dictionary for each encoded column precedes each record batch. The default sends `SYMBOL`
+as UTF-8.
+
+A page that takes more than 1 MiB goes as several batches. cdb sends each batch as the query
 finds it and does not keep the answer, so its limits differ from the other doors':
 
 | What | On `/arrow` |
@@ -592,7 +598,8 @@ what it holds until it ends: the files it reads, its place among the 16 streams,
 - the batch made from it, about 1 MiB at most
 - the pages read ahead, 2 MiB at most
 
-Together that is some 3 MiB for each stream, and 50 MiB for all 16. These queries keep more:
+Together that is some 3 MiB for each stream, and 50 MiB for all 16. Dictionary encoding adds per-batch scratch space
+for the selected columns, also charged to query memory. These queries keep more:
 
 | Query | Keeps as well |
 |---|---|

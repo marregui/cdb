@@ -12,7 +12,7 @@ requires-python = ">=3.13"
 dependencies = ["pyarrow>=19"]
 
 [project.optional-dependencies]
-test = ["pytest>=8"]
+test = ["pytest>=8", "pandas", "polars", "duckdb"]
 
 [tool.setuptools]
 packages = ["cdb_client"]

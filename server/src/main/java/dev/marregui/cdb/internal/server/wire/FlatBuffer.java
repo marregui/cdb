@@ -102,6 +102,14 @@ final class FlatBuffer {
         return length;
     }
 
+    /** Writes a one-element vector of longs and returns its position. */
+    int longVector(final long value) {
+        align(Long.BYTES, 0);
+        putLong(value);
+        putInt(1);
+        return length;
+    }
+
     /**
      * Writes a vector of structs of two longs each, the first {@code count} pairs of {@code pairs}; answers its
      * position.

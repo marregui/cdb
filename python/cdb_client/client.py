@@ -57,6 +57,7 @@ class Client:
     tls: ssl.SSLContext | None
     secret: str | None = field(repr=False)
     timeout_seconds: float
+    symbol_dictionary: bool = field(default=False, kw_only=True)
 
     def reader(self, sql: str) -> pa.RecordBatchReader:
         """The rows of a query as they arrive, one batch in memory at a time.
@@ -88,7 +89,8 @@ class Client:
         headers = {"Content-Type": "application/json"}
         if self.secret is not None:
             headers["Authorization"] = f"Bearer {self.secret}"
-        connection.request("POST", "/arrow", json.dumps({"sql": sql}).encode("utf-8"), headers)
+        path = "/arrow?symbol_dictionary=true" if self.symbol_dictionary else "/arrow"
+        connection.request("POST", path, json.dumps({"sql": sql}).encode("utf-8"), headers)
         response = connection.getresponse()
         if response.status != http.client.OK:
             with response:
@@ -235,12 +237,13 @@ class _Reader(pa.ipc.RecordBatchStreamReader):
 
 
 def connect(url: str, secret: str | None = None, *, timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
-            tls: ssl.SSLContext | None = None) -> Client:
+            tls: ssl.SSLContext | None = None, symbol_dictionary: bool = False) -> Client:
     """A client of the server at `url`, such as `http://127.0.0.1:9000`; nothing is sent until the first query.
 
     `secret` is the content of one of the server's secret files, needed when the server asks for one.
     `timeout_seconds` is how long to wait for the server's next bytes. `tls` replaces the default checks of an `https`
-    server's certificate, for one signed by an authority of your own. Raises `ValueError` for a URL that names no
+    server's certificate, for one signed by an authority of your own. `symbol_dictionary` requests Arrow dictionary
+    encoding for SYMBOL columns. Raises `ValueError` for a URL that names no
     server, a secret that cannot be one, or a timeout that is not positive or is over 24 days.
     """
     # urlsplit drops tabs and line ends without a word
@@ -264,8 +267,9 @@ def connect(url: str, secret: str | None = None, *, timeout_seconds: float = DEF
     if not 0 < timeout_seconds <= MAX_TIMEOUT_SECONDS:
         raise ValueError(f"the timeout must be positive and at most {MAX_TIMEOUT_SECONDS} seconds")
     if parts.scheme == "https":
-        return Client(host, port or 443, tls or ssl.create_default_context(), secret, timeout_seconds)
-    return Client(host, port or 80, None, secret, timeout_seconds)
+        return Client(host, port or 443, tls or ssl.create_default_context(), secret, timeout_seconds,
+                      symbol_dictionary=symbol_dictionary)
+    return Client(host, port or 80, None, secret, timeout_seconds, symbol_dictionary=symbol_dictionary)
 
 
 def _broken(error: Exception, timeout_seconds: float) -> CdbError:

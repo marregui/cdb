@@ -15,7 +15,7 @@ tools share one layout for columns in memory, Apache Arrow, and Arrow has a stre
 | Question | Decision |
 |---|---|
 | Door | `GET` and `POST /arrow`, with the parameters, secrets and roles of `/exec` and `/query`, on the same code. Read statements only: any other is refused before a byte is sent. |
-| Format | The Arrow IPC streaming format: one schema, a record batch for each page the engine hands over, the end marker. The server writes it with the JDK alone. The Arrow Java libraries would bring Netty or `Unsafe` memory and FlatBuffers for a format of three message kinds. |
+| Format | The Arrow IPC streaming format has one schema, record batches and an end marker. When a column uses dictionary encoding, its dictionary batch precedes each record batch. The server writes the stream with the JDK alone. |
 | Memory | A query holds the page it sends, the batch made from that page, about 1 MiB at most, and at most 2 MiB of pages its threads read ahead of the client, however many threads run it. That is some 3 MiB: a page ends at 1,024 rows or 960 KiB of texts and arrays, so only a single longer value takes more. The batch's buffers serve the next batch too, and are let go once they pass 2 MiB. While the client does not take a batch, the query and its threads stand still, so a slow client slows its own query and nothing more piles up. All of it counts in the query memory ([record 23](0023-cdb-query-memory.md)). What a plan itself must keep comes on top; §3 names those plans. |
 | Streams at once | 16, counted apart from the 64 requests in flight, so slow readers cannot keep `/exec`, `/ready` or `/metrics` from answering. One more waits up to 250 ms for a place, then is refused with `503` and the limit: the server learns that a client has left only when it next writes to it, and a program that reads one answer after another would else be refused. That takes some milliseconds while the query keeps finding rows. A query that searches long for its next row runs on without its client, and keeps its place, until it finds one or 60 s have passed. The wait takes none of the 64 places and no snapshot, and a stop of the server ends it. 16 streams with 3 MiB each hold some 50 MiB, less than half the query memory of a heap of 256 MiB. The gauge `cdb_arrow_streams` counts them. |
 | Rows | No limit: the bound on the other doors protects memory that this one does not use. |
@@ -47,6 +47,13 @@ tools share one layout for columns in memory, Apache Arrow, and Arrow has a stre
   ([record 23](0023-cdb-query-memory.md)).
 - A batch is a page of the engine, up to 1,024 rows, and smaller where a partition ends, a filter drops rows or the
   page takes more than 1 MiB.
-- `SYMBOL` columns are sent as text, not as Arrow dictionaries, so a symbol that repeats is sent each time.
-- The format is written by hand, so its tests read it back twice: with a decoder of their own in Java, and with
-  `pyarrow` in Python.
+- `SYMBOL` columns use UTF-8 by default. With `symbol_dictionary=true` on either HTTP method, the writer chooses signed
+  32-bit dictionary indices. An empty result uses UTF-8. A column also uses UTF-8 if its first batch is full, at
+  least half its rows have values and a dictionary would save too few bytes to cover its message overhead. A shorter
+  or sparse first batch can occur at the start of a repetitive column, so the writer keeps the requested encoding.
+- The schema fixes the encoding for the stream. Each encoded column has its own dictionary ID and may use a different
+  set of values in each batch. The schema declares Arrow's dictionary replacement feature. The writer converts each
+  distinct symbol to UTF-8 once per batch. Its indices, offsets, lookup table and any retained strings count towards
+  query memory. The lookup buffers serve the next batch too.
+- The tests read plain streams with both a Java test decoder and PyArrow. PyArrow reads the dictionary streams and
+  passes them to pandas, Polars and DuckDB. The HTTP tests also cover request validation and first-batch memory refusal.

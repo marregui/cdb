@@ -61,6 +61,7 @@ temperature: double
 | `secret` | the text of one of the server's secret files, without its line end; left out for a server without secrets |
 | `timeout_seconds` | how long to wait for the server's next bytes; 90 by default |
 | `tls` | an `ssl.SSLContext`, for a certificate your system does not trust by itself: `ssl.create_default_context(cafile="cdb.pem")` |
+| `symbol_dictionary` | set to `True` to let the server dictionary-encode repeated `SYMBOL` values. The default is `False`. |
 
 `connect` sends nothing yet: a wrong address or secret shows at the first query. Each query opens a connection of its
 own, so threads can share one client. Over plain `http` the secret can be read on the network: use `https` for a server
@@ -153,6 +154,12 @@ dtype: object
 
 For a result too large for one frame, call `to_pandas()` on each batch of a reader.
 
+With `cdb_client.connect(url, secret, symbol_dictionary=True)`, pandas shows a dictionary-encoded `SYMBOL` column as
+`category`. The server picks an encoding for each `SYMBOL` column from the first batch and uses it for the whole
+result. Empty results use UTF-8. A column also uses UTF-8 if its first batch is full, at least half its rows have
+values and a dictionary would save too little space. Dictionary-encoded values come out as strings from
+`to_pylist()`.
+
 pandas has no NULL for whole numbers and truth values of its own: a `LONG` column with a NULL becomes `float64`, and
 large numbers lose digits. A `BOOLEAN` column with a NULL becomes `object`, which holds `True`, `False` and `None`. Keep
 Arrow's types to avoid both:
@@ -232,7 +239,8 @@ DuckDB prints times in your computer's time zone; the instants are the same.
 | `BOOLEAN` | `bool` | `bool` |
 | `TIMESTAMP` | `timestamp[us, UTC]` | `datetime`, in UTC |
 | `TIMESTAMP_NS` | `timestamp[ns, UTC]` | `pandas.Timestamp`, as `datetime` has no nanoseconds; without pandas, an instant finer than a microsecond is an error |
-| `VARCHAR`, `SYMBOL` | `utf8` | `str` |
+| `VARCHAR` | `utf8` | `str` |
+| `SYMBOL` | `utf8`, or `dictionary<int32, utf8>` when requested and selected | `str` |
 | `JSON` | `utf8`, named `arrow.json` | `str`, the document's text; `json.loads` reads it |
 | `UUID` | 16 bytes, named `arrow.uuid` | `uuid.UUID` |
 | `DOUBLE[]`, `LONG[]` | `list<double>`, `list<int64>` | a `list` of `float` or of `int` |
