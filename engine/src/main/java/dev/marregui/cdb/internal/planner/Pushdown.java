@@ -14,7 +14,8 @@ import dev.marregui.cdb.internal.vector.Field;
 /**
  * Where a WHERE's predicate runs. Over a table scan, its bounds on the designated timestamp also bound the scan and,
  * unless one of its AND terms can fail on a row, its comparisons of a column with a constant become the scan's terms;
- * the AND terms the scan then decides exactly leave the filter.
+ * the AND terms the scan then decides exactly leave the filter. A term that allows several stretches of the designated
+ * timestamp, an OR or an IN list, gives the scan its {@link Pruning#spans} and stays.
  * Over a join, each top-level AND term that reads
  * one side's columns only runs on that side, recursively: either side of an inner or cross join, the left side of a
  * left join (a right-side term above a left join also drops the padded rows, below it would not). A term that reads
@@ -66,7 +67,13 @@ final class Pushdown {
         // of the range, which the step above narrowed before any term runs, with scan shortcuts on and off alike
         if (!planner.scanShortcuts() || !safe(terms, false)) {
             return new Plan.Filter(new Plan.Scan(scan.table(), scan.columns(), range[0], range[1], scan.terms(),
-                    scan.newestFirst(), fields, scan.nanosecondBounds()), predicate);
+                    scan.newestFirst(), fields, scan.nanosecondBounds(), scan.spans()), predicate);
+        }
+        Plan.TimeRanges spans = null;
+        if (timestamp >= 0) {
+            // folding a step of years or months can fail where the filter would not
+            final List<Bound> foldable = terms.stream().filter(term -> safe(term, true)).toList();
+            spans = Pruning.spans(range, foldable, timestamp, fields.get(timestamp).type(), planner.nowMicros());
         }
         final List<Plan.ScanTerm> all = new ArrayList<>(scan.terms());
         final List<Bound> above = new ArrayList<>();
@@ -80,7 +87,7 @@ final class Pushdown {
             }
         }
         final Plan.Scan narrowed = new Plan.Scan(scan.table(), scan.columns(), range[0], range[1], List.copyOf(all),
-                scan.newestFirst(), fields, scan.nanosecondBounds());
+                scan.newestFirst(), fields, scan.nanosecondBounds(), spans == null ? scan.spans() : spans);
         return above.isEmpty() ? narrowed : new Plan.Filter(narrowed, and(above));
     }
 
@@ -90,7 +97,7 @@ final class Pushdown {
         Pruning.narrow(range, predicate, view.timestamp(), stored.fields().get(view.timestamp()).type(),
                 planner.nowMicros());
         final Plan.Scan narrowed = new Plan.Scan(stored.table(), stored.columns(), range[0], range[1], stored.terms(),
-                stored.newestFirst(), stored.fields(), stored.nanosecondBounds());
+                stored.newestFirst(), stored.fields(), stored.nanosecondBounds(), stored.spans());
         return new Plan.Filter(new Plan.ViewScan(view.view(), narrowed, view.query(), view.timestamp(), view.inputs()),
                 predicate);
     }

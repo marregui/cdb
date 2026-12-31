@@ -145,7 +145,8 @@ final class SelectPlanner {
         return switch (plan) {
             case Plan.Scan(final String table, final int[] columns, final long from, final long to,
                            final List<Plan.ScanTerm> terms, final boolean _, final List<Field> fields,
-                           final boolean nanos) -> new Plan.Scan(table, columns, from, to, terms, true, fields, nanos);
+                           final boolean nanos, final Plan.TimeRanges spans) ->
+                    new Plan.Scan(table, columns, from, to, terms, true, fields, nanos, spans);
             case Plan.Filter(final Plan child, final Bound predicate) -> {
                 final Plan scan = child instanceof Plan.Scan ? newestFirst(child) : null;
                 yield scan == null ? null : new Plan.Filter(scan, predicate);
@@ -581,8 +582,8 @@ final class SelectPlanner {
         return switch (plan) {
             case Plan.Scan(final String table, final int[] columns, final long from, final long to,
                            final List<Plan.ScanTerm> terms, final boolean newestFirst, final List<Field> fields,
-                           final boolean nanos) ->
-                    newestFirst ? null : new Plan.Scan(table, columns, from, to, terms, true, fields, nanos);
+                           final boolean nanos, final Plan.TimeRanges spans) ->
+                    newestFirst ? null : new Plan.Scan(table, columns, from, to, terms, true, fields, nanos, spans);
             case Plan.Filter(final Plan child, final Bound predicate) -> {
                 final Plan reversed = backward(child);
                 yield reversed == null ? null : new Plan.Filter(reversed, predicate);

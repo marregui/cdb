@@ -141,7 +141,10 @@ A row that will be dropped costs least when it is never read. `Pushdown.filter` 
 *terms* and puts each as low as it can run:
 
 1. **Over a scan**, `Pruning.narrow` turns bounds on the designated timestamp into the scan's time range. The scan then
-   skips whole partitions. This happens even when no other term can move.
+   skips whole partitions. This happens even when no other term can move. A term that allows several stretches of time,
+   `ts < a OR ts >= b` or `ts IN (…)`, gives the scan a list of *spans* inside that range (`Pruning.spans`), and the
+   scan reads the rows of those only. The term stays in the filter. Above 64 spans the scan keeps the range from the
+   first to the last. No term may be one that can fail on a row, as for the scan terms below.
 2. **Over a scan**, `ScanTerms.of` turns comparisons of a column with a constant into *scan terms*, which the scan
    tests against the lowest and highest value of a block, or against its stored texts.
 3. **Over a join**, a term that reads only the left side goes to the left. One that reads only the right goes to the
@@ -226,7 +229,8 @@ it. The plan it answers does not change afterwards, so the frames of a query can
   backwards and without shared queries, and tests compare the two.
 - A time range is never too narrow for a scan: nothing brings back a row that was not read. It may be too wide only for
   a condition that is still in the filter above, which drops the extra rows. Where the filter left a condition out, the
-  range alone decides it, so a later step may narrow that range and never widen it.
+  range alone decides it, so a later step may narrow that range and never widen it. A scan's spans may be left out
+  anywhere, since their condition is always in the filter; an empty list of them is a scan of no row.
 - The canonical text of two expressions is the same only when they mean the same, since equal texts share one column.
 - A refusal that comes from the text carries its position wherever the syntax tree has one, so a user sees where.
 - `now()` has one value in a statement. With two, a time range and the filter above it could disagree.
@@ -245,7 +249,7 @@ it. The plan it answers does not change afterwards, so the frames of a query can
 | `Names` | Expressions back to text: the name of an output column, and the canonical text that tells whether two are the same. |
 | `Sharing` | Finds the `WITH` queries a finished plan holds more than once and marks them to run once. |
 | `Pushdown` | Decides where each `AND` term of a `WHERE` runs, and whether it is safe to move. |
-| `Pruning` | A condition on the designated timestamp to time ranges: wide enough for a scan, exact for a deletion. Tells which conditions a scan's range holds exactly, so that the filter can leave them out. Computes constant times. |
+| `Pruning` | A condition on the designated timestamp to time ranges: wide enough for a scan, exact for a deletion. Finds the spans of an `OR` or an `IN` list. Tells which conditions a scan's range holds exactly, so that the filter can leave them out. Computes constant times. |
 | `ScanTerms` | A comparison of a column with a constant to a test the scan does by itself. |
 | `Times` | Timestamp texts, intervals such as `2026-12`, `dateadd` and times to live. Knows no plan. |
 | `Ddl` | The statements that define: `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `BACKUP`. Checks them against the definition. |
@@ -263,7 +267,7 @@ it. The plan it answers does not change afterwards, so the frames of a query can
 | let a comparison skip blocks | `ScanTerms.of` | `ScanTermsTest`, `ScanDifferentialTest`: the same answer with and without |
 | move more terms below a join | `Pushdown.join`, `Pushdown.safe`, `Pushdown.cannotFail` | `JoinPushdownTest`, `JoinPushdownErrorTest`, `CannotFailTest` |
 | share more, or fewer, `WITH` queries | `Sharing.isWorth`, `Sharing.repeats` | `SharedWithTest` |
-| recognise a new way to write a time range | `Pruning.narrow`; `Pruning.held` if the filter can leave it out; `Pruning.exact` if a deletion may use it | `PlannerTest`, `ScanDifferentialTest`, `DestructivePlanTest`, `ReplaceWhereTest` |
+| recognise a new way to write a time range | `Pruning.narrow`; `Pruning.held` if the filter can leave it out; `Pruning.exact` if a deletion or an `OR` may use it | `PlannerTest`, `ScanSpansTest`, `ScanDifferentialTest`, `DestructivePlanTest`, `ReplaceWhereTest` |
 | read a new timestamp format | `Times.parse` | `TimesTest` |
 | allow more in a subquery per row | `EachQueryBinder.supported` | `JsonSubqueryTest` |
 | allow another expression in a generated column | `GeneratedColumn.lookup` | `GeneratedColumnDdlTest`, `GeneratedColumnTest` |

@@ -123,10 +123,14 @@ public final class PlanText {
         switch (plan) {
             case Plan.Scan(final String table, final int[] columns, final long from, final long to,
                            final List<Plan.ScanTerm> terms, final boolean newestFirst, final List<Field> fields,
-                           final boolean nanos) -> {
+                           final boolean nanos, final Plan.TimeRanges spans) -> {
                 sink.append("Scan ").append(table).append(' ').append(Arrays.toString(columns));
                 sink.append(' ');
                 range(sink, from, to == Long.MAX_VALUE ? null : Long.valueOf(to), nanos);
+                if (spans != null) {
+                    sink.append(" spans");
+                    ranges(sink, spans.from(), spans.to(), spans.nanos());
+                }
                 terms(sink, terms, fields);
                 if (newestFirst) {
                     sink.append(" newest first");

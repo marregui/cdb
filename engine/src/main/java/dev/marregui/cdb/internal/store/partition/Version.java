@@ -1082,6 +1082,24 @@ public final class Version implements PartitionReader {
         }
     }
 
+    @Override
+    public SymbolDictionary symbolKeys(final int column, final long from, final int n, final int[] dst) {
+        final Mapped m = acquire(column, CdbType.SYMBOL);
+        try {
+            if (m == null) {
+                return null;
+            }
+            if (m.packed() != null) {
+                m.packed().keys(from, n, dst, 0);
+            } else {
+                MemorySegment.copy(m.data(), INT_LE, from * Integer.BYTES, dst, 0, n);
+            }
+            return symbols[column];
+        } finally {
+            release();
+        }
+    }
+
     // refineText of every row of a SYMBOL chunk: a NULL row (key below 0) is never equal, a key of -1 equals no row
     private static int symbolChunk(
             final MemorySegment segment,
@@ -1206,6 +1224,35 @@ public final class Version implements PartitionReader {
             kept += (raw >= 0L && equal ? keepEqual : keepOther) ? 1 : 0;
         }
         return kept;
+    }
+
+    @Override
+    public void checkRows(final int column, final long from, final int[] sel, final int count) {
+        final Mapped m = acquire(column, column < types.length ? types[column] : CdbType.VARCHAR);
+        try {
+            if (m == null || count == 0 || types[column] == CdbType.SYMBOL && soundKeyRows.get(column) >= rowCount) {
+                return;
+            }
+            final int[] keys = m.packed() == null ? null : new int[count];
+            int i = 0;
+            while (i < count) {
+                final int first = i++;
+                while (i < count && sel[i] == sel[i - 1] + 1) {
+                    i++;
+                }
+                final long row = from + sel[first];
+                if (types[column] != CdbType.SYMBOL) {
+                    checkEnds(column, m.index(), m.data(), row, i - first);
+                } else if (keys == null) {
+                    checkKeys(column, m.data(), row, i - first);
+                } else {
+                    m.packed().keys(row, i - first, keys, 0);
+                    checkKeys(column, keys, row, i - first);
+                }
+            }
+        } finally {
+            release();
+        }
     }
 
     @Override

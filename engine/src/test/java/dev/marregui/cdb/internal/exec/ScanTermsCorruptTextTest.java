@@ -32,7 +32,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /// A VARCHAR column whose end offsets are corrupt at one row, scanned with a term that keeps no row of that row's
 /// chunk: the query is refused in every order of its terms, serial and parallel, as the text term checks the chunk's
-/// offsets even once no row is left to compare. The same table uncorrupted answers every one of those queries.
+/// offsets even once no row is left to compare. The same table uncorrupted answers every one of those queries. A filter
+/// that the scan decides refuses a damaged text or SYMBOL key among the rows the scan's terms left it, and no other.
 class ScanTermsCorruptTextTest {
 
     // three frames; the corrupt row sits in the second, past the chunks a frame runs before it first re-orders
@@ -57,10 +58,16 @@ class ScanTermsCorruptTextTest {
         try {
             write(written, "good");
             write(written, "bad");
+            write(written, "badkey");
         } finally {
             written.close();
         }
-        corrupt(root.resolve("bad"));
+        // the text of row BAD ends before it starts
+        corrupt(root.resolve("bad"), "v.i", (long) BAD * Long.BYTES,
+                ByteBuffer.allocate(Long.BYTES).order(ByteOrder.LITTLE_ENDIAN).putLong(0, 1L));
+        // the key of row BAD is past the dictionary's two values
+        corrupt(root.resolve("badkey"), "s.d", (long) BAD * Integer.BYTES,
+                ByteBuffer.allocate(Integer.BYTES).order(ByteOrder.LITTLE_ENDIAN).putInt(0, 1_000_000));
         store = Store.open(root);
         pool = QueryPool.of(3);
     }
@@ -74,6 +81,18 @@ class ScanTermsCorruptTextTest {
         } finally {
             if (store != null) {
                 store.close();
+            }
+        }
+    }
+
+    /// A term of the scan drops the damaged row and keeps later rows of its chunk, so that the filter never sees the
+    /// damage: the query answers.
+    @Test
+    void answersWhenAScanTermDropsTheRow() {
+        final String after = "l > " + (BAD + 10) + " AND ";
+        for (final String table : List.of("bad", "badkey")) {
+            for (final String filter : List.of("l + 0 = " + (BAD + 20), "s LIKE 'la%'")) {
+                assertThat(rows("*", table, after + filter)).as("%s: %s", table, filter).isEqualTo(1);
             }
         }
     }
@@ -105,6 +124,21 @@ class ScanTermsCorruptTextTest {
         }
     }
 
+    /// A filter that the scan decides on its own columns drops the row with the damaged text or key: refused as when
+    /// every column was read first.
+    @Test
+    void refusedWhenTheFilterDropsTheRow() {
+        for (final String where : List.of("l < 0 OR l = " + (ROWS - 1), "l + 0 = " + (ROWS - 1), "s LIKE 'la%'")) {
+            assertThat(rows("*", "good", where)).as(where).isEqualTo(1);
+            for (final String table : List.of("bad", "badkey")) {
+                assertThatThrownBy(() -> rows("*", table, where)).as("%s: %s", table, where)
+                        .isInstanceOf(CdbException.class);
+            }
+        }
+        // a key that only the filter reads
+        assertThatThrownBy(() -> rows("l", "badkey", "s LIKE 'la%'")).isInstanceOf(CdbException.class);
+    }
+
     private static void assertRefusedEverywhere(final String where) {
         final Plan good = ParallelRows.plan(store, "SELECT l FROM good WHERE " + where, START_MICROS);
         final Plan bad = ParallelRows.plan(store, "SELECT l FROM bad WHERE " + where, START_MICROS);
@@ -119,32 +153,42 @@ class ScanTermsCorruptTextTest {
                 .as("parallel: %s", where).isInstanceOf(CdbException.class);
     }
 
+    // writes over a place in the table's one file of that name
+    private static void corrupt(final Path table, final String name, final long at, final ByteBuffer bytes)
+            throws IOException {
+        final List<Path> found;
+        try (final Stream<Path> files = Files.walk(table)) {
+            found = files.filter(p -> p.getFileName().toString().equals(name)).toList();
+        }
+        assertThat(found).as("the files %s of %s", name, table).hasSize(1);
+        try (final FileChannel channel = FileChannel.open(found.getFirst(), StandardOpenOption.WRITE)) {
+            assertThat(channel.size()).isGreaterThanOrEqualTo(at + bytes.remaining());
+            channel.write(bytes, at);
+        }
+    }
+
+    // how many rows the workers answer
+    private static long rows(final String columns, final String table, final String where) {
+        final Plan plan = ParallelRows.plan(store, "SELECT " + columns + " FROM " + table + " WHERE " + where,
+                START_MICROS);
+        return ParallelRows.drain(Executor.open(plan, store, START_MICROS, new QueryContext(null, pool))).rows();
+    }
+
     private static void write(final Store target, final String table) {
         target.create(new TableDef(table, List.of(
                 new ColumnDef("ts", CdbType.TIMESTAMP),
                 new ColumnDef("l", CdbType.LONG),
-                new ColumnDef("v", CdbType.VARCHAR)), 0, PartitionBy.DAY, List.of(), 0L), false);
+                new ColumnDef("v", CdbType.VARCHAR),
+                new ColumnDef("s", CdbType.SYMBOL)), 0, PartitionBy.DAY, List.of(), 0L), false);
         try (final TableWriter writer = target.writer(table, WAIT_MILLIS)) {
             for (int r = 0; r < ROWS; r++) {
                 writer.newRow(START_MICROS + r);
                 writer.putLong(1, r);
                 writer.putText(2, "ok");
+                writer.putText(3, r == ROWS - 1 ? "last" : "x");
                 writer.endRow();
             }
             writer.commit();
-        }
-    }
-
-    // row BAD of the table's one VARCHAR column ends before it starts
-    private static void corrupt(final Path table) throws IOException {
-        final List<Path> indexes;
-        try (final Stream<Path> files = Files.walk(table)) {
-            indexes = files.filter(p -> p.getFileName().toString().equals("v.i")).toList();
-        }
-        assertThat(indexes).as("the column's offset files").hasSize(1);
-        final ByteBuffer end = ByteBuffer.allocate(Long.BYTES).order(ByteOrder.LITTLE_ENDIAN).putLong(0, 1L);
-        try (final FileChannel channel = FileChannel.open(indexes.getFirst(), StandardOpenOption.WRITE)) {
-            channel.write(end, (long) BAD * Long.BYTES);
         }
     }
 }

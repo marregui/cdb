@@ -79,7 +79,8 @@ class ScanDifferentialTest {
     private static Plan plain(final Plan plan) {
         return switch (plan) {
             case Plan.Scan(final String table, final int[] columns, final long from, final long to,
-                           final List<Plan.ScanTerm> _, final boolean _, final List<?> _, final boolean nanos) ->
+                           final List<Plan.ScanTerm> _, final boolean _, final List<?> _, final boolean nanos,
+                           final Plan.TimeRanges _) ->
                     new Plan.Scan(table, columns, from, to, List.of(), false, plan.fields(), nanos);
             case Plan.Filter(final Plan child, final Bound predicate) -> new Plan.Filter(plain(child), predicate);
             case Plan.Project(final Plan child, final List<Bound> exprs, final List<?> _) ->
@@ -107,8 +108,8 @@ class ScanDifferentialTest {
     private static int termCount(final Plan plan) {
         return switch (plan) {
             case Plan.Scan(final String _, final int[] _, final long _, final long _,
-                           final List<Plan.ScanTerm> terms, final boolean _, final List<?> _, final boolean _) ->
-                    terms.size();
+                           final List<Plan.ScanTerm> terms, final boolean _, final List<?> _, final boolean _,
+                           final Plan.TimeRanges _) -> terms.size();
             case Plan.Filter(final Plan child, final Bound _) -> termCount(child);
             case Plan.Project(final Plan child, final List<Bound> _, final List<?> _) -> termCount(child);
             case Plan.LatestOn(final Plan child, final int _, final int[] _, final boolean _) -> termCount(child);
@@ -161,7 +162,7 @@ class ScanDifferentialTest {
     private static String term(final Random random, final long first, final long last) {
         final String op = pick(random, OPS);
         final long at = first + random.nextLong(Math.max(1, last - first + 2));
-        return switch (random.nextInt(16)) {
+        return switch (random.nextInt(18)) {
             case 0 -> "x " + op + ' ' + (random.nextInt(13) - 6);
             case 1 -> (random.nextInt(13) - 6) + " " + op + " x";
             case 2 -> "d " + op + ' ' + pick(random, "1.5", "-2.5", "0.0", "-0.0", "2", "0", "3.0", "-1");
@@ -178,6 +179,9 @@ class ScanDifferentialTest {
             case 13 -> "x " + op + ' ' + pick(random, "1.5", "-2.5", "0.0", "-0.0", "3.0");
             case 14 -> "s " + pick(random, "IN", "NOT IN") + ' '
                     + pick(random, "('a')", "('zz')", "(NULL)", "('a', 'b')");
+            case 15 -> "(ts < " + iso(at) + " OR ts " + pick(random, "=", ">", ">=") + ' '
+                    + iso(first + random.nextLong(Math.max(1, last - first + 2))) + ')';
+            case 16 -> "ts IN (" + iso(at) + ", " + iso(first + random.nextLong(Math.max(1, last - first + 2))) + ')';
             default -> "ts BETWEEN " + iso(at) + " AND " + iso(first + random.nextLong(Math.max(1, last - first + 2)));
         };
     }
@@ -242,8 +246,8 @@ class ScanDifferentialTest {
     }
 
     /// Bounds on a designated timestamp of either unit at its first, last and inner instants, alone and in pairs, over
-    /// rows stamped with them: the scan's range answers as the filter does. The bounds are built, not written, as SQL
-    /// has no text for the last microseconds.
+    /// rows stamped with them: the scan's range and its spans answer as the filter does. The bounds are built, not
+    /// written, as SQL has no text for the last microseconds.
     @Test
     void aTimeBoundAnswersAsTheFilterAtEveryEdge() {
         final long max = Long.MAX_VALUE;
@@ -260,6 +264,7 @@ class ScanDifferentialTest {
                 final Bound other = call(">", new Bound.Column(1, CdbType.LONG),
                         new Bound.Constant(2.5, CdbType.DOUBLE));
                 final List<Bound> predicates = new ArrayList<>();
+                final List<Bound> lists = new ArrayList<>();
                 for (final long instant : instants) {
                     final Bound one = new Bound.Constant(instant, type);
                     for (final String op : OPS) {
@@ -271,6 +276,9 @@ class ScanDifferentialTest {
                         final Bound two = new Bound.Constant(second, type);
                         predicates.add(call("between", ts, one, two));
                         predicates.add(call("and", call(">=", ts, one), call("<", ts, two)));
+                        lists.add(call("in", ts, one, two));
+                        lists.add(call("or", call("<=", ts, one), call(">", ts, two)));
+                        lists.add(call("or", call("<", ts, one), call("=", ts, two)));
                     }
                 }
                 int scansAlone = 0;
@@ -282,6 +290,16 @@ class ScanDifferentialTest {
                     scansAlone += planned instanceof Plan.Scan ? 1 : 0;
                 }
                 assertThat(scansAlone).as(name).isGreaterThan(predicates.size() / 4);
+                int withSpans = 0;
+                for (final Bound predicate : lists) {
+                    final Plan.Scan scan = Planner.scan(store.def(name));
+                    final Plan planned = Pushdown.filter(Planner.of(store::def, NOW, true), scan, predicate, 0);
+                    assertThat(rows(planned, store)).as("%s", predicate)
+                            .isEqualTo(rows(new Plan.Filter(scan, predicate), store));
+                    withSpans += planned instanceof Plan.Filter(final Plan.Scan read, final Bound _)
+                            && read.spans() != null ? 1 : 0;
+                }
+                assertThat(withSpans).as(name).isGreaterThan(lists.size() / 4);
             }
         }
     }

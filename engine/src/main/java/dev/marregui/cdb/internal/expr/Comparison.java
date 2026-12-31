@@ -100,8 +100,14 @@ final class Comparison {
             } else {
                 final Vector x = a.eval(page);
                 final Vector y = b.eval(page);
-                for (int i = 0; i < n; i++) {
-                    out.setBoolean(i, outcome(op, order(x, y, i)));
+                if (Cast.isLongs(domain)) {
+                    longs(op, x, y, n, out);
+                } else if (domain == CdbType.DOUBLE) {
+                    doubles(op, x, y, n, out);
+                } else {
+                    for (int i = 0; i < n; i++) {
+                        out.setBoolean(i, outcome(op, order(x, y, i)));
+                    }
                 }
             }
             return out;
@@ -171,6 +177,14 @@ final class Comparison {
             final Vector x = operand.eval(page);
             final Vector lo = low.eval(page);
             final Vector hi = high.eval(page);
+            if (Cast.isLongs(domain)) {
+                longsBetween(x, lo, hi, page.size, out);
+                return out;
+            }
+            if (domain == CdbType.DOUBLE) {
+                doublesBetween(x, lo, hi, page.size, out);
+                return out;
+            }
             for (int i = 0, n = page.size; i < n; i++) {
                 final int toLow = json == null ? order(x, lo, i) : json.of(x, lo, i);
                 final int toHigh = json == null ? order(x, hi, i) : json.of(x, hi, i);
@@ -185,6 +199,105 @@ final class Comparison {
             }
             return out;
         }, CdbType.BOOLEAN, type);
+    }
+
+    // compare of two columns of longs: NULL is the smallest one, so of two unlike values it can only be the smaller,
+    // and the tests beside the orderings drop the row that holds for that reason alone
+    private static void longs(final int op, final Vector x, final Vector y, final int n, final Vector out) {
+        final long none = Vector.NULL_LONG;
+        switch (op) {
+            case EQ -> {
+                for (int i = 0; i < n; i++) {
+                    out.setBoolean(i, x.getLong(i) == y.getLong(i));
+                }
+            }
+            case NE -> {
+                for (int i = 0; i < n; i++) {
+                    out.setBoolean(i, x.getLong(i) != y.getLong(i));
+                }
+            }
+            case LT -> {
+                for (int i = 0; i < n; i++) {
+                    out.setBoolean(i, x.getLong(i) < y.getLong(i) & x.getLong(i) != none);
+                }
+            }
+            case LE -> {
+                for (int i = 0; i < n; i++) {
+                    out.setBoolean(i, x.getLong(i) == y.getLong(i)
+                            | x.getLong(i) < y.getLong(i) & x.getLong(i) != none);
+                }
+            }
+            case GT -> {
+                for (int i = 0; i < n; i++) {
+                    out.setBoolean(i, x.getLong(i) > y.getLong(i) & y.getLong(i) != none);
+                }
+            }
+            default -> {
+                for (int i = 0; i < n; i++) {
+                    out.setBoolean(i, x.getLong(i) == y.getLong(i)
+                            | x.getLong(i) > y.getLong(i) & y.getLong(i) != none);
+                }
+            }
+        }
+    }
+
+    // compare of two columns of doubles: a NaN, the NULL, holds in no comparison but !=, so only two of them are tested
+    private static void doubles(final int op, final Vector x, final Vector y, final int n, final Vector out) {
+        switch (op) {
+            case EQ -> {
+                for (int i = 0; i < n; i++) {
+                    out.setBoolean(i, x.getDouble(i) == y.getDouble(i) | bothNaN(x, y, i));
+                }
+            }
+            case NE -> {
+                for (int i = 0; i < n; i++) {
+                    out.setBoolean(i, !(x.getDouble(i) == y.getDouble(i) | bothNaN(x, y, i)));
+                }
+            }
+            case LT -> {
+                for (int i = 0; i < n; i++) {
+                    out.setBoolean(i, x.getDouble(i) < y.getDouble(i));
+                }
+            }
+            case LE -> {
+                for (int i = 0; i < n; i++) {
+                    out.setBoolean(i, x.getDouble(i) <= y.getDouble(i) | bothNaN(x, y, i));
+                }
+            }
+            case GT -> {
+                for (int i = 0; i < n; i++) {
+                    out.setBoolean(i, x.getDouble(i) > y.getDouble(i));
+                }
+            }
+            default -> {
+                for (int i = 0; i < n; i++) {
+                    out.setBoolean(i, x.getDouble(i) >= y.getDouble(i) | bothNaN(x, y, i));
+                }
+            }
+        }
+    }
+
+    private static boolean bothNaN(final Vector x, final Vector y, final int i) {
+        return Double.isNaN(x.getDouble(i)) & Double.isNaN(y.getDouble(i));
+    }
+
+    private static void longsBetween(final Vector x, final Vector lo, final Vector hi, final int n, final Vector out) {
+        for (int i = 0; i < n; i++) {
+            final long v = x.getLong(i);
+            final long low = Math.min(lo.getLong(i), hi.getLong(i));
+            // a NULL bound is the smallest long, so it is the low one
+            out.setBoolean(i, low != Vector.NULL_LONG & v >= low & v <= Math.max(lo.getLong(i), hi.getLong(i)));
+        }
+    }
+
+    private static void doublesBetween(final Vector x, final Vector lo, final Vector hi, final int n,
+            final Vector out) {
+        for (int i = 0; i < n; i++) {
+            final double v = x.getDouble(i);
+            // a NaN, the NULL, makes both of these NaN and every comparison false
+            out.setBoolean(i, v >= Math.min(lo.getDouble(i), hi.getDouble(i))
+                    & v <= Math.max(lo.getDouble(i), hi.getDouble(i)));
+        }
     }
 
     private static VectorFn jsonOrdering(final int op, final VectorFn a, final VectorFn b, final CdbType type) {

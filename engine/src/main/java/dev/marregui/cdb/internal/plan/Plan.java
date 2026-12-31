@@ -36,6 +36,8 @@ public sealed interface Plan {
      * Numeric {@code terms} keep NULL and NaN rows for the {@link Filter} above to decide.
      * Text terms are exact, so a filter made entirely of them is elided.
      * {@code newestFirst} reads in descending timestamp order, starting with the newest partition.
+     * {@code spans} not null leaves out the rows of that range that lie in none of them; the filter above still decides
+     * every row in them, so a plan without them reads more and answers the same. An empty list is a scan of no row.
      */
     record Scan(
             String table,
@@ -45,8 +47,23 @@ public sealed interface Plan {
             List<ScanTerm> terms,
             boolean newestFirst,
             List<Field> fields,
-            boolean nanosecondBounds
+            boolean nanosecondBounds,
+            TimeRanges spans
     ) implements Plan {
+
+        /** A scan of every row in its range. */
+        public Scan(
+                final String table,
+                final int[] columns,
+                final long fromColumnUnit,
+                final long toColumnUnit,
+                final List<ScanTerm> terms,
+                final boolean newestFirst,
+                final List<Field> fields,
+                final boolean nanosecondBounds
+        ) {
+            this(table, columns, fromColumnUnit, toColumnUnit, terms, newestFirst, fields, nanosecondBounds, null);
+        }
 
         /** A scan with microsecond bounds. */
         @TestOnly

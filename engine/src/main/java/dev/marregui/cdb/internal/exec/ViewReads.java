@@ -258,14 +258,14 @@ final class ViewReads {
                 : new Plan.SetOp("union all", inOrder(plans.subList(0, n / 2)), inOrder(plans.subList(n / 2, n)));
     }
 
-    // scan within the times from fromMicros to toMicros, both included
+    // scan within the times from fromMicros to toMicros, both included; its spans only leave out rows of that range
     private static Plan.Scan narrowed(final Plan.Scan scan, final long fromMicros, final long toMicros) {
         final boolean nanos = scan.nanosecondBounds();
         final long to = Math.min(scan.toColumnUnit(), end(toMicros, nanos));
         // Keep a disjoint interval empty: Long.MAX_VALUE as an upper bound includes the final instant.
         final long from = Math.min(to, Math.max(scan.fromColumnUnit(), start(fromMicros, nanos)));
         return new Plan.Scan(scan.table(), scan.columns(), from, to, scan.terms(), scan.newestFirst(), scan.fields(),
-                nanos);
+                nanos, scan.spans());
     }
 
     // scan narrowed to the rows that the output from fromMicros to toMicros reads of its table, whichever its input

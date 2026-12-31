@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import org.jetbrains.annotations.TestOnly;
 
 import dev.marregui.cdb.internal.store.schema.Compare;
+import dev.marregui.cdb.internal.vector.SymbolDictionary;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
@@ -247,6 +248,31 @@ public interface PartitionReader {
             }
         }
         return kept;
+    }
+
+    /**
+     * Refuses a damaged text, array or BINARY offset, or SYMBOL key, in the rows {@code from + sel[i]}, {@code i} from
+     * 0 to {@code count}, ascending, as reading them would; this one knows no damaged key.
+     */
+    default void checkRows(final int column, final long from, final int[] sel, final int count) {
+        int i = 0;
+        while (i < count) {
+            final int first = i++;
+            while (i < count && sel[i] == sel[i - 1] + 1) {
+                i++;
+            }
+            checkText(column, from + sel[first], i - first);
+        }
+    }
+
+    /**
+     * The keys of the {@code n} rows of SYMBOL column {@code column} from row {@code from}, into {@code dst} from index
+     * 0, below 0 for NULL and as stored: {@link #checkRows} tells whether one is damaged. Returns the dictionary that
+     * gave them; null, with {@code dst} left as it is, when the column is missing from the partition, so that every
+     * row is NULL.
+     */
+    default SymbolDictionary symbolKeys(final int column, final long from, final int n, final int[] dst) {
+        throw new UnsupportedOperationException("SYMBOL keys are unsupported");
     }
 
     /**

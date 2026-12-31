@@ -63,6 +63,8 @@ So when you add a node, the build fails at every such `switch` that does not han
 `Scan` carries more than a table's name, because the cheapest row is one that is never read:
 
 - a **time range** `[from, to)`, so that whole partitions are left out;
+- **spans**, a `TimeRanges` inside that range, when the condition allows several stretches of time: the rows between
+  them are not read. The condition stays in the `Filter`, so a scan without its spans answers the same;
 - **terms**, simple comparisons such as `$3 > 1`, that the scan checks while it reads;
 - `newestFirst`, to read from the end of the table.
 

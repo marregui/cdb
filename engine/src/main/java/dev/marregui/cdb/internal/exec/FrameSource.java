@@ -39,6 +39,8 @@ public final class FrameSource implements AutoCloseable, FrameInput {
     private final QueryContext ctx;
     private final TableReader reader;
     private final List<Frames.Frame> frames;
+    // what the scan decides of the filter just above it; null when there is none or it decides nothing
+    private final ScanFilter scanFilter;
     // false when the reader is borrowed and its lender closes it
     private final boolean ownsReader;
     // the bounds the frames' scans apply, null for none, and the scan position they are on; set before a frame opens
@@ -63,6 +65,7 @@ public final class FrameSource implements AutoCloseable, FrameInput {
         this.reader = reader;
         try {
             scan = scan(segment);
+            scanFilter = scanFilter(segment, scan, nowMicros);
             frames = List.copyOf(Frames.of(scan, reader, frameRows));
         } catch (final RuntimeException | Error e) {
             close();
@@ -125,8 +128,22 @@ public final class FrameSource implements AutoCloseable, FrameInput {
         };
     }
 
+    /** True when segment {@code plan} gives a row for each of its scan's, and none can fail. */
+    static boolean keepsEveryRow(final Plan plan) {
+        Plan below = plan;
+        while (below instanceof Plan.Project p && Functions.neverFails(p.exprs())) {
+            below = p.child();
+        }
+        return below instanceof Plan.Scan scan && scan.terms().isEmpty();
+    }
+
     public List<Field> fields() {
         return segment.fields();
+    }
+
+    /** The plan each frame's rows go through. */
+    Plan segment() {
+        return segment;
     }
 
     /** The context the source's frames run in. */
@@ -283,6 +300,21 @@ public final class FrameSource implements AutoCloseable, FrameInput {
         }
     }
 
+    private static ScanFilter scanFilter(final Plan segment, final Plan.Scan scan, final long nowMicros) {
+        Plan plan = segment;
+        while (!(plan instanceof Plan.Scan)) {
+            if (plan instanceof Plan.Filter(final Plan child, final Bound predicate)) {
+                if (child == scan) {
+                    return ScanFilter.of(predicate, scan, nowMicros);
+                }
+                plan = child;
+            } else {
+                plan = ((Plan.Project) plan).child();
+            }
+        }
+        return null;
+    }
+
     /** The scan at the bottom of segment {@code plan}. */
     private static Plan.Scan scan(final Plan plan) {
         return switch (plan) {
@@ -301,7 +333,12 @@ public final class FrameSource implements AutoCloseable, FrameInput {
     // each frame compiles its own expressions: a compiled function reuses its vectors, so two frames never share one
     private Cursor chain(final Plan plan, final Frames.Frame frame) {
         return switch (plan) {
-            case Plan.Scan s -> new ScanCursor(s, reader, reads.get(s), frame, bound, boundPosition);
+            case Plan.Scan s -> new ScanCursor(s, reader, reads.get(s), frame,
+                    scanFilter == null ? null : scanFilter.open(), bound, boundPosition);
+            case Plan.Filter f when f.child() == scan && scanFilter != null -> scanFilter.above() == null
+                    ? chain(scan, frame)
+                    : Executor.over(chain(scan, frame),
+                            c -> Executor.filter(new Plan.Filter(scan, scanFilter.above()), c, nowMicros));
             case Plan.Filter f -> Executor.over(chain(f.child(), frame), c -> Executor.filter(f, c, nowMicros));
             case Plan.Project p -> Executor.over(chain(p.child(), frame), c -> Executor.project(p, c, nowMicros));
             case Plan.Source _, Plan.FileScan _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _,

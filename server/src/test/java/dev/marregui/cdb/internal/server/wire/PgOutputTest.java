@@ -132,7 +132,37 @@ class PgOutputTest {
         assertThat(socket.toByteArray()).isEqualTo(rows.toByteArray());
     }
 
-    private static byte[] written(final String text) throws IOException {
+    /// ASCII is copied out of a text a piece at a time: texts around one and two pieces long, whole ASCII, then with
+    /// a char of each UTF-8 width and an unpaired surrogate at each place beside a piece's edge, at the start and at
+    /// the end, from a String and from a builder, are the bytes of `String.getBytes(UTF_8)`.
+    @Test
+    void writesTextLongerThanOneCopyAsTheUtf8OfGetBytes() throws IOException {
+        final int bulk = PgOutput.BULK_CHARS;
+        final String[] odd = {"é", "日", "😀", String.valueOf((char) 0xD83D), String.valueOf((char) 0xDE00)};
+        for (final int length : new int[] {1, bulk - 1, bulk, bulk + 1, 2 * bulk - 1, 2 * bulk, 2 * bulk + 1, 20_000}) {
+            final StringBuilder ascii = new StringBuilder();
+            for (int i = 0; i < length; i++) {
+                ascii.append((char) (i % 0x80));
+            }
+            assertWritten(ascii.toString(), "ascii, length " + length);
+            for (final int at : new int[] {0, 1, bulk - 2, bulk - 1, bulk, bulk + 1, 2 * bulk - 1, 2 * bulk, length}) {
+                if (at <= length) {
+                    for (final String c : odd) {
+                        assertWritten(new StringBuilder(ascii).insert(at, c).toString(),
+                                "length " + length + ", U+" + Integer.toHexString(c.codePointAt(0)) + " at " + at);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void assertWritten(final String text, final String what) throws IOException {
+        final byte[] expected = expected(text);
+        assertThat(written(text)).as("%s", what).isEqualTo(expected);
+        assertThat(written(new StringBuilder(text))).as("builder, %s", what).isEqualTo(expected);
+    }
+
+    private static byte[] written(final CharSequence text) throws IOException {
         final ByteArrayOutputStream socket = new ByteArrayOutputStream();
         final PgOutput out = new PgOutput(socket);
         out.text(text).flush();

@@ -28,6 +28,8 @@ public final class PgOutput {
     private static final int WRITE_BYTES = 16 << 10;
     private static final HexFormat HEX = HexFormat.of();
     private static final int INITIAL_BYTES = 8 << 10;
+    /** A sizing choice: longer than nearly every number, timestamp and symbol, so one copy takes the whole text. */
+    static final int BULK_CHARS = 256;
     /**
      * A sizing choice, not measured: a buffer grown past this by one large message goes back to {@link #INITIAL_BYTES}
      * once sent, so an idle connection does not keep its largest row's memory.
@@ -39,6 +41,8 @@ public final class PgOutput {
     private final OutputStream out;
     // formats one number or timestamp at a time: append(long) and append(double) write into it without a String
     private final StringBuilder scratch = new StringBuilder(32);
+    // a text's next chars, copied out of it at once: charAt checks its index and its text's coder at every char
+    private final char[] bulk = new char[BULK_CHARS];
     private byte[] buffer = new byte[INITIAL_BYTES];
     // the bytes the socket took, in all
     private long sent;
@@ -118,10 +122,7 @@ public final class PgOutput {
         ensure(4L + length);
         final int at = size;
         size += 4;
-        int i = 0;
-        while (i < length && text.charAt(i) < 0x80) {
-            buffer[size++] = (byte) text.charAt(i++);
-        }
+        int i = asciiPrefix(text, length);
         if (i < length) {
             // three bytes per char at most: a surrogate pair is four bytes for two chars
             ensure(3L * (length - i));
@@ -248,6 +249,30 @@ public final class PgOutput {
         if (buffer.length > SHRINK_BYTES) {
             buffer = new byte[INITIAL_BYTES];
         }
+    }
+
+    // writes the chars of text before its first non-ASCII one, room for them ensured; returns that one's index, or the
+    // length
+    private int asciiPrefix(final CharSequence text, final int length) {
+        for (int from = 0; from < length; from += BULK_CHARS) {
+            final int n = Math.min(BULK_CHARS, length - from);
+            text.getChars(from, from + n, bulk, 0);
+            int seen = 0;
+            for (int i = 0; i < n; i++) {
+                seen |= bulk[i];
+                buffer[size + i] = (byte) bulk[i];
+            }
+            if (seen >= 0x80) {
+                int ascii = 0;
+                while (bulk[ascii] < 0x80) {
+                    ascii++;
+                }
+                size += ascii;
+                return from + ascii;
+            }
+            size += n;
+        }
+        return length;
     }
 
     // the char at i, with the one after it for a surrogate pair, in UTF-8; returns the index of the next char

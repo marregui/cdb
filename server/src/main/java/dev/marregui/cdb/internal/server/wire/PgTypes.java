@@ -106,51 +106,74 @@ public final class PgTypes {
     }
 
     /**
-     * Writes the value at {@code row, column} into {@code out} as a DataRow carries it: its byte length, then its
-     * {@code format} (0 text, 1 binary) form, the bytes {@link #text} or {@link #binary} make; the length -1 for NULL.
+     * Writes the value in {@code column} of the row {@code row} is on into {@code out} as a DataRow carries it: its
+     * byte length, then its {@code format} (0 text, 1 binary) form, the bytes {@link #text} or {@link #binary} make;
+     * the length -1 for NULL.
      */
     public static PgOutput value(
             final PgOutput out,
-            final CdbResult result,
-            final int row,
+            final CdbResult.Reader row,
             final int column,
             final int format
     ) {
-        if (result.isNull(row, column)) {
-            return out.int32(-1);
-        }
-        if (format == 0) {
-            return switch (result.type(column)) {
-                case BOOLEAN -> out.text(result.getBoolean(row, column) ? "t" : "f");
-                case LONG -> out.text(out.scratch().append(result.getLong(row, column)));
+        final boolean text = format == 0;
+        // NULL is told from the value read, but for the two types that have no value of their own for it
+        return switch (row.type(column)) {
+            case BOOLEAN -> {
+                if (row.isNull(column)) {
+                    yield out.int32(-1);
+                }
+                final boolean value = row.getBooleanQuick(column);
+                yield out.int32(1).int8(text ? (value ? 't' : 'f') : (value ? 1 : 0));
+            }
+            case LONG -> {
+                final long value = row.getLongQuick(column);
+                yield value == Long.MIN_VALUE ? out.int32(-1)
+                        : text ? out.text(out.scratch().append(value)) : out.int32(Long.BYTES).int64(value);
+            }
+            case DOUBLE -> {
+                final double value = row.getDoubleQuick(column);
                 // StringBuilder.append(double) writes what Double.toString does
-                case DOUBLE -> out.text(out.scratch().append(result.getDouble(row, column)));
-                case TIMESTAMP -> out.text(timestampText(out.scratch(), result.getLong(row, column)));
-                case TIMESTAMP_NS ->
-                        out.text(JsonWriter.dateTimeNanos(out.scratch(), result.getLong(row, column), ' '));
-                case SYMBOL, VARCHAR, JSON -> out.text(result.getText(row, column));
-                case UUID -> out.text(Uuids.append(out.scratch(), result.getUuidHigh(row, column),
-                        result.getUuidLow(row, column)));
-                case DOUBLE_ARRAY -> arrayText(out, result.getDoubleArray(row, column));
-                case LONG_ARRAY -> arrayText(out, result.getLongArray(row, column));
-                case BINARY -> out.hex(result.getBinary(row, column));
-            };
-        }
-        return switch (result.type(column)) {
-            case BOOLEAN -> out.int32(1).int8(result.getBoolean(row, column) ? 1 : 0);
-            case LONG -> out.int32(Long.BYTES).int64(result.getLong(row, column));
-            case DOUBLE -> out.int32(Double.BYTES).float8(result.getDouble(row, column));
-            case TIMESTAMP -> out.int32(Long.BYTES).int64(result.getLong(row, column) - PG_EPOCH_MICROS);
-            case TIMESTAMP_NS -> out.int32(Long.BYTES)
-                    .int64(Math.floorDiv(result.getLong(row, column), Timestamps.NANOS_PER_MICRO) - PG_EPOCH_MICROS);
-            case SYMBOL, VARCHAR, JSON -> out.text(result.getText(row, column));
-            case UUID -> out.int32(Uuids.BYTES).int64(result.getUuidHigh(row, column))
-                    .int64(result.getUuidLow(row, column));
-            case DOUBLE_ARRAY -> arrayBinary(out, result.getDoubleArray(row, column));
-            case LONG_ARRAY -> arrayBinary(out, result.getLongArray(row, column));
+                yield Double.isNaN(value) ? out.int32(-1)
+                        : text ? out.text(out.scratch().append(value)) : out.int32(Double.BYTES).float8(value);
+            }
+            case TIMESTAMP -> {
+                final long micros = row.getLongQuick(column);
+                yield micros == Long.MIN_VALUE ? out.int32(-1)
+                        : text ? out.text(timestampText(out.scratch(), micros))
+                                : out.int32(Long.BYTES).int64(micros - PG_EPOCH_MICROS);
+            }
+            case TIMESTAMP_NS -> {
+                final long nanos = row.getLongQuick(column);
+                yield nanos == Long.MIN_VALUE ? out.int32(-1)
+                        : text ? out.text(JsonWriter.dateTimeNanos(out.scratch(), nanos, ' '))
+                                : out.int32(Long.BYTES)
+                                        .int64(Math.floorDiv(nanos, Timestamps.NANOS_PER_MICRO) - PG_EPOCH_MICROS);
+            }
+            case SYMBOL, VARCHAR, JSON -> {
+                final String value = row.getTextQuick(column);
+                yield value == null ? out.int32(-1) : out.text(value);
+            }
+            case UUID -> {
+                if (row.isNull(column)) {
+                    yield out.int32(-1);
+                }
+                final long high = row.getUuidHighQuick(column);
+                final long low = row.getUuidLowQuick(column);
+                yield text ? out.text(Uuids.append(out.scratch(), high, low))
+                        : out.int32(Uuids.BYTES).int64(high).int64(low);
+            }
+            case DOUBLE_ARRAY -> {
+                final double[] values = row.getDoubleArrayQuick(column);
+                yield values == null ? out.int32(-1) : text ? arrayText(out, values) : arrayBinary(out, values);
+            }
+            case LONG_ARRAY -> {
+                final long[] values = row.getLongArrayQuick(column);
+                yield values == null ? out.int32(-1) : text ? arrayText(out, values) : arrayBinary(out, values);
+            }
             case BINARY -> {
-                final byte[] bytes = result.getBinary(row, column);
-                yield out.int32(bytes.length).bytes(bytes);
+                final byte[] bytes = row.getBinaryQuick(column);
+                yield bytes == null ? out.int32(-1) : text ? out.hex(bytes) : out.int32(bytes.length).bytes(bytes);
             }
         };
     }

@@ -41,6 +41,13 @@ public final class Executor {
      */
     static final int VIEW_REBUILDS_MAX = 3;
 
+    /**
+     * A limit from the end is read from the end while it names at most one in this many of its scan's rows: 32.
+     * Measured over 1,000,000 rows on 11 threads: three fixed-width columns cost about the same at 31,000 rows and
+     * 18 % more from the end at 62,000, as every page is turned twice; with texts the two meet at 100,000.
+     */
+    static final int TAIL_SHARE = 32;
+
     private Executor() {
     }
 
@@ -274,6 +281,7 @@ public final class Executor {
             case Plan.Sort s -> parallel(s.child(), true, store, nowMicros, use, shared, ctx,
                     src -> SortCursor.parallel(src, s.keys(), s.limit()),
                     c -> new SortCursor(c, s.keys(), s.limit(), ctx));
+            case Plan.Limit l when readsFromEnd(l, reads) -> lastRows(l, store, nowMicros, reads, ctx);
             case Plan.Limit l -> parallel(l.child(), true, store, nowMicros, use, shared, ctx,
                     src -> LimitCursor.parallel(src, l.lo(), l.hi()),
                     c -> new LimitCursor(c, l.lo(), l.hi()));
@@ -329,6 +337,72 @@ public final class Executor {
     }
 
     /**
+     * The rows of {@code limit}, for which {@link #readsFromEnd} holds: its segment read newest first, which is table
+     * order turned round, ties included, until it gave as many rows as the limit names, and those turned back. A limit
+     * of more than a page and more than one in {@link #TAIL_SHARE} of the scan's rows reads the segment as it is.
+     */
+    private static Cursor lastRows(
+            final Plan.Limit limit,
+            final Store store,
+            final long nowMicros,
+            final Map<Plan.Scan, boolean[]> reads,
+            final QueryContext ctx
+    ) {
+        final Map<Plan.Scan, boolean[]> newestFirstReads = new IdentityHashMap<>();
+        final Plan segment = newestFirst(limit.child(), reads, newestFirstReads);
+        // Long.MIN_VALUE, which has no positive, names more rows than any table has
+        final long rows = -Math.max(limit.lo(), -Long.MAX_VALUE);
+        final FrameSource source = FrameSource.of(segment, store, nowMicros, newestFirstReads, ctx);
+        if (rows > Math.max(Page.CAPACITY, source.rowsFrom(0) / TAIL_SHARE)) {
+            source.close();
+            return overSource(FrameSource.of(limit.child(), store, nowMicros, reads, ctx),
+                    src -> LimitCursor.parallel(src, limit.lo(), limit.hi()));
+        }
+        return over(overSource(source, src -> LimitCursor.parallel(src, 0, rows)), ReversedCursor::new);
+    }
+
+    /**
+     * Segment {@code plan} with its scan turned to newest first, whose column use goes from {@code reads} into
+     * {@code newestFirstReads}; null when the scan is so already, or when a filter or a projection can fail: a row
+     * left unread must not hide an error.
+     */
+    private static Plan newestFirst(
+            final Plan plan,
+            final Map<Plan.Scan, boolean[]> reads,
+            final Map<Plan.Scan, boolean[]> newestFirstReads
+    ) {
+        return switch (plan) {
+            case Plan.Scan s when !s.newestFirst() -> {
+                final Plan.Scan scan = new Plan.Scan(s.table(), s.columns(), s.fromColumnUnit(), s.toColumnUnit(),
+                        s.terms(), true, s.fields(), s.nanosecondBounds(), s.spans());
+                newestFirstReads.put(scan, reads.get(s));
+                yield scan;
+            }
+            case Plan.Filter f when Functions.neverFails(f.predicate()) -> {
+                final Plan child = newestFirst(f.child(), reads, newestFirstReads);
+                yield child == null ? null : new Plan.Filter(child, f.predicate());
+            }
+            case Plan.Project p when Functions.neverFails(p.exprs()) -> {
+                final Plan child = newestFirst(p.child(), reads, newestFirstReads);
+                yield child == null ? null : new Plan.Project(child, p.exprs(), p.fields());
+            }
+            case Plan.Scan _, Plan.Filter _, Plan.Project _, Plan.Source _, Plan.FileScan _, Plan.Aggregate _,
+                 Plan.SampleBy _, Plan.LatestOn _, Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _,
+                 Plan.Join _, Plan.AsOfJoin _, Plan.JsonEach _, Plan.Shared _, Plan.Window _, Plan.ViewScan _,
+                 Plan.Explain _, Plan.Change _ -> null;
+        };
+    }
+
+    /**
+     * True when {@code limit} names the last rows of a segment, in table order, whose expressions cannot fail: they
+     * are then read from the end, the rows before them never, unless they are a large share ({@link #lastRows}).
+     */
+    private static boolean readsFromEnd(final Plan.Limit limit, final Map<Plan.Scan, boolean[]> reads) {
+        return limit.lo() < 0 && limit.hi() == 0 && FrameSource.isSegment(limit.child())
+                && newestFirst(limit.child(), reads, new IdentityHashMap<>()) != null;
+    }
+
+    /**
      * The operator over {@code child}: built by {@code perFrame} from a {@link FrameSource} when {@code child} is a
      * segment and {@code splittable} says the operator's own expressions may run once per frame
      * ({@link Functions#splittable}), else by {@code serial} over the child's cursor, so a generator in them keeps the
@@ -347,19 +421,23 @@ public final class Executor {
             final Function<Cursor, Cursor> serial
     ) {
         if (perFrame(splittable, child)) {
-            final FrameSource source = FrameSource.of(child, store, nowMicros, use.scans(), ctx);
-            try {
-                return perFrame.apply(source);
-            } catch (final RuntimeException | Error e) {
-                try {
-                    source.close();
-                } catch (final RuntimeException closeFailure) {
-                    e.addSuppressed(closeFailure);
-                }
-                throw e;
-            }
+            return overSource(FrameSource.of(child, store, nowMicros, use.scans(), ctx), perFrame);
         }
         return over(build(child, store, nowMicros, use, shared, ctx), serial);
+    }
+
+    /** The cursor {@code build} makes over {@code source}; a failure to build closes the source. */
+    private static Cursor overSource(final FrameSource source, final Function<FrameSource, Cursor> build) {
+        try {
+            return build.apply(source);
+        } catch (final RuntimeException | Error e) {
+            try {
+                source.close();
+            } catch (final RuntimeException closeFailure) {
+                e.addSuppressed(closeFailure);
+            }
+            throw e;
+        }
     }
 
     /**
@@ -459,10 +537,10 @@ public final class Executor {
     /**
      * {@code plan}'s text ({@link PlanText}) with the executor's choices as {@code -- } notes on each node's line: the
      * columns each scan reads ({@link ColumnUse}), whether each operator runs per frame on the query's pool or serially
-     * on the calling thread, a sort read late ({@link LateReadCursor#applies}), a join's build side and
-     * whether it finds its pairs by hash, how many stored and computed pieces a view's read has now. Nothing is opened
-     * or run, a change included; every other choice is made from the plan alone, so {@code store} is asked only for the
-     * state of a view and the partitions it and its inputs have, and {@code nowMicros} is not read.
+     * on the calling thread, a sort read late ({@link LateReadCursor#applies}), a limit read from the end, a join's
+     * build side and whether it finds its pairs by hash, how many stored and computed pieces a view's read has now.
+     * Nothing is opened or run, a change included; every other choice is made from the plan alone, so {@code store} is
+     * asked only for the state of a view and the partitions it and its inputs have, and {@code nowMicros} is not read.
      */
     public static String explain(final Plan plan, final Store store, final long nowMicros) {
         final Map<Plan, String> notes = new IdentityHashMap<>();
@@ -521,7 +599,7 @@ public final class Executor {
             final Map<Plan, String> notes
     ) {
         switch (plan) {
-            case Plan.Scan s -> notes.put(s, "reads " + names(s.fields(), reads.get(s))
+            case Plan.Scan s -> notes.put(s, columnsRead(s, reads)
                     + (s.terms().isEmpty() ? "" : ", selects on " + names(s.fields(), termColumns(s)))
                     + ", frames on the pool");
             case Plan.Filter f when FrameSource.isSegment(f) -> {
@@ -557,7 +635,7 @@ public final class Executor {
                 noteQuery(s.child(), reads, notes);
             }
             case Plan.Sort s -> noteOperator(s, s.child(), true, "", reads, notes);
-            case Plan.Limit l -> noteOperator(l, l.child(), true, "", reads, notes);
+            case Plan.Limit l -> noteLimit(l, reads, notes);
             case Plan.SetOp s -> {
                 noteOperator(s, s.left(), true, ", right read first", reads, notes);
                 noteQuery(s.right(), reads, notes);
@@ -625,6 +703,30 @@ public final class Executor {
         noteQuery(child, reads, notes);
     }
 
+    /** Notes a limit and, when the query's thread reads its page alone, the steps below it as serial. */
+    private static void noteLimit(
+            final Plan.Limit limit,
+            final Map<Plan.Scan, boolean[]> reads,
+            final Map<Plan, String> notes
+    ) {
+        final boolean fromEnd = readsFromEnd(limit, reads);
+        final boolean paged = limit.lo() >= -Page.CAPACITY;
+        final String more = !fromEnd ? "" : paged ? ", read from the end"
+                : ", read from the end unless over 1/" + TAIL_SHARE + " of the scan";
+        noteOperator(limit, limit.child(), true, more, reads, notes);
+        if (!FrameSource.isSegment(limit.child()) || !LimitCursor.stopsWithinAPage(limit.child(),
+                fromEnd ? 0 : limit.lo(), fromEnd ? -limit.lo() : limit.hi())) {
+            return;
+        }
+        notes.put(limit, "serial, as a page holds its rows" + more);
+        Plan below = limit.child();
+        while (below instanceof final Plan.Project p) {
+            notes.put(p, "serial");
+            below = p.child();
+        }
+        notes.put(below, columnsRead((Plan.Scan) below, reads) + ", serial");
+    }
+
     /** As {@link #noteOperator}, for an operator that also works on the frames of a join below it. */
     private static void noteOverFrames(
             final Plan operator,
@@ -644,6 +746,10 @@ public final class Executor {
             notes.put(below, "per frame on the pool");
             below = below instanceof final Plan.Filter f ? f.child() : ((Plan.Project) below).child();
         }
+    }
+
+    private static String columnsRead(final Plan.Scan scan, final Map<Plan.Scan, boolean[]> reads) {
+        return "reads " + names(scan.fields(), reads.get(scan));
     }
 
     /** The names of {@code fields} where {@code pick} is true, all of them when it is null: {@code [ts, v]}. */
