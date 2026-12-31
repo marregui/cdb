@@ -33,6 +33,7 @@ import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.files.TableFiles;
 import dev.marregui.cdb.internal.store.partition.ColumnPacker;
+import dev.marregui.cdb.internal.store.partition.PartitionReader;
 import dev.marregui.cdb.internal.store.partition.Retention;
 import dev.marregui.cdb.internal.store.partition.Version;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
@@ -290,10 +291,14 @@ class CompressedPartitionTest {
     }
 
     /// The store compresses the closed partitions of a table that asks for it, never the newest, and leaves the
-    /// partitions of a table that does not.
-    @Test
-    void theStoreCompressesClosedPartitionsByItself() throws InterruptedException {
+    /// partitions of a table that does not; also when late rows cut them, and the newest, into parts.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theStoreCompressesClosedPartitionsByItself(final boolean cut) throws InterruptedException {
         try (final Store store = Store.open(root)) {
+            if (cut) {
+                store.partLimits = new LateTail.Limits(8, 2);
+            }
             store.compressor().quietNanos = TimeUnit.MILLISECONDS.toNanos(20L);
             store.create(ALL.withCompressed(true), false);
             store.create(new TableDef("plain", ALL.columns(), TS, PartitionBy.DAY, List.of(), 0L), false);
@@ -303,15 +308,21 @@ class CompressedPartitionTest {
             assertThat(allRows(store)).isEqualTo(before);
             assertThat(store.partitionListing("plain").partitions()).extracting(PartitionInfo::format)
                     .containsOnly("native");
-            // a late row: plain, then compressed again once quiet
+            // a late row in a closed day and one in the newest: plain, then the closed day compressed again once quiet
             try (final TableWriter w = store.writer("all", WAIT_MILLIS)) {
                 row(w, new Random(SEED), 1, DAY1 + 3L);
+                row(w, new Random(SEED), 1, DAY3 + 3L);
                 w.commit();
             }
             final List<String> late = allRows(store);
-            assertThat(late).hasSize(before.size() + 1);
+            assertThat(late).hasSize(before.size() + 2);
             await(store, "compressed", "compressed", "native");
             assertThat(allRows(store)).isEqualTo(late);
+            try (final TableReader r = store.reader("all")) {
+                final List<PartitionReader> newest = r.partitions().stream().filter(v -> v.minTimestamp() >= DAY3)
+                        .toList();
+                assertThat(newest).hasSizeGreaterThan(cut ? 1 : 0).noneMatch(v -> ((Version) v).packed);
+            }
             // a day later the partition that was the newest is closed
             try (final TableWriter w = store.writer("all", WAIT_MILLIS)) {
                 row(w, new Random(SEED), 1, DAY3 + Retention.DAY_MICROS);
@@ -324,7 +335,7 @@ class CompressedPartitionTest {
         try (final Store store = Store.open(root)) {
             assertThat(store.def("all").compressed()).isTrue();
             assertThat(store.def("plain").compressed()).isFalse();
-            assertThat(allRows(store)).hasSize(3 * PER_DAY + 2);
+            assertThat(allRows(store)).hasSize(3 * PER_DAY + 3);
         }
     }
 

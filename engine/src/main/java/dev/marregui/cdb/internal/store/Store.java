@@ -44,6 +44,7 @@ import dev.marregui.cdb.internal.store.files.TableFiles;
 import dev.marregui.cdb.internal.store.partition.Mappings;
 import dev.marregui.cdb.internal.store.partition.ParquetFormat;
 import dev.marregui.cdb.internal.store.partition.ParquetFormats;
+import dev.marregui.cdb.internal.store.partition.PartitionReader;
 import dev.marregui.cdb.internal.store.partition.Retention;
 import dev.marregui.cdb.internal.store.partition.SymbolBudget;
 import dev.marregui.cdb.internal.store.partition.Version;
@@ -92,6 +93,11 @@ public final class Store implements AutoCloseable {
     /** False makes every commit rewrite the partitions it touches, never append in place: the tests' reference. */
     @TestOnly
     boolean appendInPlace = true;
+
+    /** The sizes a partition that takes late rows is cut by; lowered by tests, so few rows make many parts. */
+    // written by a test before it commits, read under each table's apply lock
+    @TestOnly
+    volatile LateTail.Limits partLimits = LateTail.Limits.DEFAULT;
 
     /** Run by a logged commit right before it appends its record to the table's log. */
     @TestOnly
@@ -764,12 +770,24 @@ public final class Store implements AutoCloseable {
             final Set<Version> detached = includeDetached ? Set.copyOf(snapshot.detached()) : Set.of();
             final Version active = attached.isEmpty() ? null : attached.getLast();
             final List<PartitionInfo> out = new ArrayList<>(versions.size());
-            for (final Version v : versions) {
+            int end;
+            for (int i = 0; i < versions.size(); i = end) {
+                end = PartitionReader.partsEnd(versions, i);
+                final Version v = versions.get(i);
+                final Version last = versions.get(end - 1);
+                long rows = 0L;
+                long bytes = 0L;
+                boolean packed = true;
+                for (final Version part : versions.subList(i, end)) {
+                    rows += part.rowCount();
+                    bytes += part.mappedBytes();
+                    packed &= part.packed;
+                }
                 out.add(new PartitionInfo(TableFiles.partitionName(v.lowerBound(), partitionBy),
-                        def.timestampMicros(v.minTimestamp()), def.timestampMicros(v.maxTimestamp()),
-                        v.rowCount(), v.mappedBytes(), v == active, detached.contains(v),
+                        def.timestampMicros(v.minTimestamp()), def.timestampMicros(last.maxTimestamp()),
+                        rows, bytes, last == active, detached.contains(v),
                         v.isParquet() ? PartitionInfo.PARQUET
-                                : v.packed ? PartitionInfo.COMPRESSED : PartitionInfo.NATIVE));
+                                : packed ? PartitionInfo.COMPRESSED : PartitionInfo.NATIVE));
             }
             return new PartitionListing(snapshot.def(), out);
         } finally {

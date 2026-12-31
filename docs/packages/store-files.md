@@ -60,8 +60,8 @@ release did that stored the view's rows.
 
 **`_txn`** says what the last checkpoint *reached*: the number of the last commit in the column files, and one line per
 partition with its folder, its rows and how many of its columns have files. The lines that begin with `@` came later:
-detached partitions, partitions kept as Parquet, compressed ones, the number of columns, the TTL, and how many bytes of each symbol
-dictionary count. `@detached=`, `@parquet=` and `@packed=` begin a partition's line, with tabs between its fields; the others hold
+detached partitions, partitions kept as Parquet, compressed ones, parts of one partition, the number of columns, the TTL, and how many bytes of each symbol
+dictionary count. `@detached=`, `@parquet=`, `@packed=` and `@part=` begin a partition's line, with tabs between its fields; the others hold
 no tab. An engine that does not know a line refuses the file.
 
 `decodeMeta` and `decodeTxn` refuse what they do not know: another format, an unknown key, a partition of zero rows. A

@@ -89,6 +89,7 @@ Partitions can hold a root back as well, and no log line says so:
 | a [detached partition](cdb.md#72-remove-data-yourself) | 1.2.0 and later |
 | a partition detached `TO PARQUET` | 1.3.0 and later |
 | a [compressed partition](cdb.md#55-compressed-partitions) | 1.15.0 and later |
+| a partition [in parts](cdb.md#53-partitions): a late row reached one of more than 65,536 rows | 1.17.0 and later |
 
 ### 3.1 The log says when a format goes up
 
@@ -194,7 +195,14 @@ To make the root fit, start the newer release again and:
    `SELECT name FROM table_partitions('rooms') WHERE format = 'compressed'`. An older release that meets a
    compressed partition starts, but that table cannot be used: `cannot use table, startup recovery failed [table=rooms,
    cause=… cannot read table file line [file=…/_txn, line=@packed=…`. It leaves the table's files as they are.
-5. Stop it, and start the older one.
+   A day in parts that is compressed only in part has the format `native`: step 5 makes it plain.
+5. For 1.16.0 or before, write every partition in parts as one again. First stop what writes to the tables: a late row
+   would cut one again. Then stop the newer release and start it once more, as `_txn` files are brought up to date when
+   it stops. Now the `_txn` file of a table has a line that begins with `@part=` for each part. For each such partition,
+   send `ALTER TABLE rooms DETACH PARTITION LIST '2026-11-18' TO PARQUET`, then
+   `ALTER TABLE rooms ATTACH PARTITION LIST '2026-11-18'`. An older release that meets such a line starts, but that
+   table cannot be used, as in step 4. It leaves the table's files as they are.
+6. Stop it, and start the older one.
 
 A backup has the formats of the tables it was taken from, so an older release may refuse a newer one's backup for the
 same reasons.

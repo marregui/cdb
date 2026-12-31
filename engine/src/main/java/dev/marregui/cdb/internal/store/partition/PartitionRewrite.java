@@ -16,7 +16,6 @@ import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.store.files.Growth;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.files.TableFiles;
-import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 import dev.marregui.cdb.internal.store.wal.RowBlock;
 
@@ -31,6 +30,10 @@ import dev.marregui.cdb.internal.store.wal.RowBlock;
  * files, through one buffer per file being written that goes to the file each time it fills, so a rewrite holds a
  * bounded number of bytes whatever the partition's size: the plan grows with the new rows only. Files are written
  * unforced, as the commit's other files are.
+ * <p>
+ * A partition can be of several parts, each a version folder ({@link #of}): the plan of a part and its new rows is then
+ * written in slices, each as a folder of its own ({@link #writeSlice}) or after the rows of the part before it
+ * ({@link #appendSlice}).
  */
 public final class PartitionRewrite {
 
@@ -60,10 +63,21 @@ public final class PartitionRewrite {
     private final String[] texts = new String[CHUNK_ROWS];
     private final Sink data = new Sink();
     private final Sink index = new Sink();
-    // the plan, as pairs: a >= 0 the committed rows [a, b), a < 0 the new rows order[~a, b); runs[0, runCount)
+    // the plan, or the slice of it being written, as pairs: a >= 0 the committed rows [a, b), a < 0 the new rows
+    // order[~a, b); runs[0, runCount)
     private long[] runs = new long[16];
     private int runCount;
     private long mergedRows;
+    // the whole plan and its rows, kept while slices of it are written
+    private long[] planRuns;
+    private int planRunCount;
+    private long planRows;
+    // per run of the plan, its rows and those of the runs before it
+    private long[] planEnds;
+    // the first committed row of the plan: those before it stay where they are
+    private final long oldFrom;
+    // the part a slice is appended to; null when it is written as new files
+    private Version target;
     // per dedup key, the committed rows' values of one chunk, of the array its type reads into
     private long[][] keyLongs;
     private double[][] keyDoubles;
@@ -71,10 +85,11 @@ public final class PartitionRewrite {
     private String[][] keyTexts;
 
     private PartitionRewrite(final TableDef def, final List<SymbolTable> symbols, final Version old,
-            final RowBlock rows, final int[] order, final int[] keys, final int[] symbolKeys) {
+            final long oldFrom, final RowBlock rows, final int[] order, final int[] keys, final int[] symbolKeys) {
         this.symbols = symbols;
         this.old = old;
         this.oldRows = old == null ? 0L : old.rowCount();
+        this.oldFrom = oldFrom;
         this.rows = rows;
         this.order = order;
         this.keys = keys;
@@ -95,14 +110,132 @@ public final class PartitionRewrite {
             throw new CdbException("refuse partition over capacity [table=" + def.name() + ", rows="
                     + (oldRows + order.length) + ']', -1);
         }
-        final PartitionRewrite rewrite = new PartitionRewrite(def, symbols, old, rows, order, keys, null);
+        final PartitionRewrite rewrite = new PartitionRewrite(def, symbols, old, 0L, rows, order, keys, null);
         rewrite.plan();
         createFolder(dir);
-        final List<ColumnDef> columns = def.columns();
-        for (int c = 0; c < columns.size(); c++) {
-            rewrite.column(c, dir, columns.get(c).name());
-        }
+        rewrite.columns(dir, def);
         return (int) rewrite.mergedRows;
+    }
+
+    /**
+     * The plan of the committed rows of {@code old} from row {@code from} and the rows {@code order} of {@code rows},
+     * as {@link #write} merges them, to be written in slices. No committed row before {@code from} has the timestamp of
+     * a new row. The table has a designated timestamp.
+     */
+    public static PartitionRewrite of(final TableDef def, final List<SymbolTable> symbols, final Version old,
+            final long from, final RowBlock rows, final int[] order, final int[] keys) {
+        final PartitionRewrite rewrite = new PartitionRewrite(def, symbols, old, from, rows, order, keys, null);
+        rewrite.plan();
+        rewrite.planRuns = rewrite.runs;
+        rewrite.planRunCount = rewrite.runCount;
+        rewrite.planRows = rewrite.mergedRows;
+        rewrite.planEnds = new long[rewrite.runCount / 2];
+        long end = 0L;
+        for (int s = 0; s < rewrite.runCount; s += 2) {
+            final long a = rewrite.runs[s];
+            end += rewrite.runs[s + 1] - (a < 0L ? ~a : a);
+            rewrite.planEnds[s / 2] = end;
+        }
+        rewrite.runs = new long[16];
+        return rewrite;
+    }
+
+    /** The rows of the whole plan. */
+    public long rowCount() {
+        return planRows;
+    }
+
+    /**
+     * The first row of the plan, from {@code row} on, whose timestamp is not that of the row before it, or the row
+     * count when there is none: where a slice can end, as the rows of one timestamp stay in one part.
+     */
+    public long boundary(final long row) {
+        if (row <= 0L || row >= planRows) {
+            return Math.clamp(row, 0L, planRows);
+        }
+        final long before = timestamp(row - 1L);
+        if (timestamp(row) != before) {
+            return row;
+        }
+        // one timestamp can have most of the rows
+        long lo = row + 1L;
+        long hi = planRows;
+        while (lo < hi) {
+            final long mid = (lo + hi) >>> 1;
+            if (timestamp(mid) == before) {
+                lo = mid + 1L;
+            } else {
+                hi = mid;
+            }
+        }
+        return lo;
+    }
+
+    /** The timestamp of the plan's row {@code row}. */
+    public long timestamp(final long row) {
+        if (row < 0L || row >= planRows) {
+            throw new IllegalArgumentException("refuse row outside the plan [row=" + row + ", rows=" + planRows + ']');
+        }
+        // the first run that ends after row
+        final int found = Arrays.binarySearch(planEnds, row);
+        final int run = found < 0 ? ~found : found + 1;
+        final long a = planRuns[2 * run];
+        final long fromEnd = planEnds[run] - row;
+        if (a < 0L) {
+            return rows.getLong(ts, order[(int) (planRuns[2 * run + 1] - fromEnd)]);
+        }
+        old.longs(ts, planRuns[2 * run + 1] - fromEnd, 1, one);
+        return one[0];
+    }
+
+    /** Writes the plan's rows {@code [from, to)} as the version folder {@code dir}; on a throw as {@link #write}. */
+    public void writeSlice(final Path dir, final TableDef def, final long from, final long to) throws IOException {
+        slice(from, to);
+        createFolder(dir);
+        columns(dir, def);
+    }
+
+    /**
+     * Writes the plan's rows {@code [from, to)} after the committed rows of {@code part}, which has files for every
+     * column and no byte past them, and whose rows all come before these. On a throw bytes may lie past its rows.
+     */
+    public void appendSlice(final Version part, final TableDef def, final long from, final long to)
+            throws IOException {
+        slice(from, to);
+        target = part;
+        try {
+            columns(part.dir, def);
+        } finally {
+            target = null;
+        }
+    }
+
+    private void columns(final Path dir, final TableDef def) throws IOException {
+        for (int c = 0; c < def.columns().size(); c++) {
+            column(c, dir, def.columns().get(c).name());
+        }
+    }
+
+    // makes runs the rows [from, to) of the plan
+    private void slice(final long from, final long to) {
+        runCount = 0;
+        mergedRows = 0L;
+        long at = 0L;
+        for (int s = 0; s < planRunCount && at < to; s += 2) {
+            final long a = planRuns[s];
+            final long first = a < 0L ? ~a : a;
+            final long length = planRuns[s + 1] - first;
+            final long skip = Math.max(0L, from - at);
+            final long end = Math.min(length, to - at);
+            if (skip < end) {
+                if (a < 0L) {
+                    addNew((int) (first + skip), (int) (first + end));
+                } else {
+                    addOld(first + skip, first + end);
+                }
+            }
+            at += length;
+        }
     }
 
     /** Makes {@code dir} an empty folder: one of this name is an orphan of a commit that crashed before naming it. */
@@ -120,7 +253,7 @@ public final class PartitionRewrite {
     public static void writeColumn(final Path dir, final TableDef def, final RowBlock rows, final int[] order,
             final int c, final int[] symbolKeys) throws IOException {
         final PartitionRewrite rewrite =
-                new PartitionRewrite(def, List.of(), null, rows, order, new int[0], symbolKeys);
+                new PartitionRewrite(def, List.of(), null, 0L, rows, order, new int[0], symbolKeys);
         rewrite.plan();
         rewrite.column(c, dir, def.columns().get(c).name());
     }
@@ -137,7 +270,7 @@ public final class PartitionRewrite {
         for (int r = 0; r < order.length; r++) {
             order[r] = r;
         }
-        final PartitionRewrite rewrite = new PartitionRewrite(def, symbols, null, rows, order, new int[0],
+        final PartitionRewrite rewrite = new PartitionRewrite(def, symbols, null, 0L, rows, order, new int[0],
                 null);
         rewrite.plan();
         for (final int c : columns) {
@@ -156,11 +289,11 @@ public final class PartitionRewrite {
     private void plan() {
         final int k = order.length;
         if (ts < 0 || oldRows == 0L) {
-            addOld(0L, oldRows);
+            addOld(oldFrom, oldRows);
             addNew(0, k);
             return;
         }
-        long i = 0L;
+        long i = oldFrom;
         int j = 0;
         while (j < k) {
             final long t = rows.getLong(ts, order[j]);
@@ -393,7 +526,7 @@ public final class PartitionRewrite {
         final int width = TableFiles.width(type);
         final SymbolKeys interned = type == CdbType.SYMBOL && symbolKeys == null
                 ? new SymbolKeys(symbols.get(c), rows, c) : null;
-        data.open(file, mergedRows * width);
+        data.open(file, mergedRows * width, target == null ? -1L : target.rowCount() * width);
         for (int s = 0; s < runCount; s += 2) {
             final long a = runs[s];
             final long b = runs[s + 1];
@@ -525,25 +658,15 @@ public final class PartitionRewrite {
      * byte is written when its values pass 2 GB, the most an offset of its readers can reach.
      */
     private void variable(final int c, final Path dataFile, final Path indexFile) throws IOException {
-        long total = 0L;
-        for (int s = 0; s < runCount; s += 2) {
-            final long a = runs[s];
-            final long b = runs[s + 1];
-            if (a < 0L) {
-                for (int pos = (int) ~a; pos < b; pos++) {
-                    total += Math.max(0, rows.valueLength(c, order[pos]));
-                }
-            } else if (filed(c)) {
-                total += old.valueEnd(c, b - 1L) - old.valueEnd(c, a - 1L);
-            }
-        }
-        if (total > Integer.MAX_VALUE) {
+        final long total = valueBytes(c);
+        final long base = target == null ? 0L : target.dataBytes(c);
+        if (base + total > Integer.MAX_VALUE) {
             throw new CdbException("refuse " + TableFiles.valueName(rows.types[c])
-                    + " column over 2 GB in one partition [file=" + dataFile + ", bytes=" + total + ']', -1);
+                    + " column over 2 GB in one partition [file=" + dataFile + ", bytes=" + (base + total) + ']', -1);
         }
-        index.open(indexFile, mergedRows * Long.BYTES);
-        data.open(dataFile, total);
-        long out = 0L;
+        index.open(indexFile, mergedRows * Long.BYTES, target == null ? -1L : target.rowCount() * Long.BYTES);
+        data.open(dataFile, total, target == null ? -1L : base);
+        long out = base;
         for (int s = 0; s < runCount; s += 2) {
             final long a = runs[s];
             final long b = runs[s + 1];
@@ -559,6 +682,23 @@ public final class PartitionRewrite {
         }
         index.finish();
         data.finish();
+    }
+
+    // the bytes of the values of variable-length column c in the rows of runs
+    private long valueBytes(final int c) {
+        long total = 0L;
+        for (int s = 0; s < runCount; s += 2) {
+            final long a = runs[s];
+            final long b = runs[s + 1];
+            if (a < 0L) {
+                for (int pos = (int) ~a; pos < b; pos++) {
+                    total += Math.max(0, rows.valueLength(c, order[pos]));
+                }
+            } else if (filed(c)) {
+                total += old.valueEnd(c, b - 1L) - old.valueEnd(c, a - 1L);
+            }
+        }
+        return total;
     }
 
     // the new rows order[from, to) of variable-length column c, the first starting at out; returns where the next
@@ -626,8 +766,9 @@ public final class PartitionRewrite {
 
     /**
      * One file being written: bytes gather in a buffer that is written to the file, unforced, each time it fills,
-     * the first time as a new file. The buffer is kept for the next file, grown to what a file needs up to
-     * {@link #BUFFER_BYTES}; its length stays a multiple of 8. {@link ParquetInflate} writes through one per file too.
+     * the first time as a new file, or each time at its place in a file that exists. The buffer is kept for the next
+     * file, grown to what a file needs up to {@link #BUFFER_BYTES}; its length stays a multiple of 8.
+     * {@link ParquetInflate} writes through one per file too.
      */
     static final class Sink {
 
@@ -635,9 +776,17 @@ public final class PartitionRewrite {
         private int used;
         private Path file;
         private boolean created;
+        // where the next bytes go in a file that exists; -1 for a new file
+        private long position;
 
         // starts the file, of about bytes bytes
         void open(final Path file, final long bytes) {
+            open(file, bytes, -1L);
+        }
+
+        // as open, the bytes written from position on in a file that exists; -1 for a new file
+        void open(final Path file, final long bytes, final long position) {
+            this.position = position;
             final int want = (int) Math.min(BUFFER_BYTES, Math.max(Long.BYTES, (bytes + 7L) & ~7L));
             if (buffer.length < want) {
                 buffer = new byte[want];
@@ -714,7 +863,10 @@ public final class PartitionRewrite {
 
         private void flush() throws IOException {
             final ByteBuffer pending = ByteBuffer.wrap(buffer, 0, used);
-            if (created) {
+            if (position >= 0L) {
+                StoreFiles.writeAt(file, position, pending, false);
+                position += used;
+            } else if (created) {
                 StoreFiles.append(file, pending, false);
             } else {
                 StoreFiles.writeNew(file, pending, false);

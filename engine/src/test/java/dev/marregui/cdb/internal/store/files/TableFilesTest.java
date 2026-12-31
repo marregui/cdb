@@ -143,6 +143,25 @@ class TableFilesTest {
         }
     }
 
+    /// The parts of one partition each have a mark an older release refuses, before any other, and come back as they
+    /// were; a partition in one part has none.
+    @Test
+    void partsOfAPartitionComeBackMarked() {
+        final String lines = "5\n2026-11-01.3\t10\t2\n@part=@packed=2026-11-02.1\t7\t2\n@part=2026-11-02.4\t5\t2\n"
+                + "@part=2026-11-02.4.1\t2\t2\n@part=@detached=2026-11-03.2\t1\t2\n"
+                + "@part=@detached=2026-11-03.4\t1\t2\n";
+        final TableFiles.Txn txn = TableFiles.decodeTxn(lines, "_txn");
+        assertThat(txn.partitions()).extracting(TableFiles.Entry::folder).containsExactly("2026-11-01.3",
+                "2026-11-02.1", "2026-11-02.4", "2026-11-02.4.1", "2026-11-03.2", "2026-11-03.4");
+        assertThat(txn.partitions()).extracting(TableFiles.Entry::packed)
+                .containsExactly(false, true, false, false, false, false);
+        assertThat(txn.partitions()).extracting(TableFiles.Entry::detached)
+                .containsExactly(false, false, false, false, true, true);
+        assertThat(TableFiles.encodeTxn(5L, txn.partitions())).isEqualTo(lines);
+        assertThat(TableFiles.encodeTxn(5L, txn.partitions().subList(0, 2))).as("one part each")
+                .isEqualTo("5\n2026-11-01.3\t10\t2\n@packed=2026-11-02.1\t7\t2\n");
+    }
+
     /// A BOOLEAN column that can be NULL needs its own format number and comes back as one; without the option it
     /// keeps false for a missing value, in the format the table had. The option is refused in an earlier format, on
     /// another type and twice.

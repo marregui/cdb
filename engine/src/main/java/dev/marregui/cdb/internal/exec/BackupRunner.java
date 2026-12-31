@@ -222,12 +222,12 @@ public final class BackupRunner {
             final List<PartitionReader> detached = reader.detachedPartitions();
             // A reattached partition can already be due for expiry. Keep every partition out of the TTL commit.
             final List<PartitionReader> toDetach = ttl == 0L ? detached : reader.partitions();
-            final long[] detach = toDetach.stream().mapToLong(PartitionReader::lowerBound).toArray();
+            final long[] detach = toDetach.stream().mapToLong(PartitionReader::lowerBound).distinct().toArray();
             final long[] attach;
             if (ttl != 0L) {
                 final Set<PartitionReader> archived = Set.copyOf(detached);
                 attach = toDetach.stream().filter(p -> !archived.contains(p)).mapToLong(PartitionReader::lowerBound)
-                        .toArray();
+                        .distinct().toArray();
             } else {
                 attach = null;
             }

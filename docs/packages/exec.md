@@ -336,12 +336,13 @@ which the writer refuses.
 
 `UpdateRunner` and `DeleteRunner` take the writer first, for which they wait up to 30 s, and only then open a reader.
 No other commit can fall between those two. The `IN` subqueries of the statement have run before that, on snapshots
-taken earlier. `rewritePartitions` then goes partition by partition:
+taken earlier. `rewritePartitions` then goes partition by partition. `UPDATE` treats each part of one
+([cdb, section 5.3](../cdb.md#53-partitions)) alone, `DELETE` takes them together:
 
 1. `matches` reads only the condition's columns. No match: the partition keeps its files.
-2. `UPDATE` writes the assigned columns, and the generated columns that read one of them, for the whole partition.
+2. `UPDATE` writes the assigned columns, and the generated columns that read one of them, for the whole part.
    The other columns keep their files. New values are computed only for the rows that match.
-3. `DELETE` drops the partition and appends the rows that stay.
+3. `DELETE` drops the partition, all its parts, and appends the rows that stay.
 4. One commit publishes everything. Without a single match it rolls back.
 
 A table without partitions has nothing to drop, so it is emptied and written again. `DELETE` without `WHERE` is a

@@ -1,6 +1,7 @@
 package dev.marregui.cdb.internal.store.partition;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 import org.jetbrains.annotations.TestOnly;
 
@@ -14,6 +15,27 @@ import dev.marregui.cdb.internal.vector.Vector;
  * from row {@code from} into {@code dst} from index 0; {@code from + n} is at most {@link #rowCount()}.
  */
 public interface PartitionReader {
+
+    /**
+     * The end of the run of {@code partitions} from {@code i} that are parts of one partition: late rows cut a
+     * partition into several, neighbours in time order, no two with a row of one timestamp.
+     */
+    static int partsEnd(final List<? extends PartitionReader> partitions, final int i) {
+        int end = i + 1;
+        while (end < partitions.size() && partitions.get(end).lowerBound() == partitions.get(i).lowerBound()) {
+            end++;
+        }
+        return end;
+    }
+
+    /** The partitions that {@code partitions}, the parts of each one after another, are of. */
+    static int countPartitions(final List<? extends PartitionReader> partitions) {
+        int count = 0;
+        for (int i = 0; i < partitions.size(); i = partsEnd(partitions, i)) {
+            count++;
+        }
+        return count;
+    }
 
     /** The inclusive start of the partition's time range, microseconds (its floor by the table's partitioning). */
     long lowerBound();

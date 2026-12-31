@@ -8,8 +8,10 @@ import java.time.temporal.IsoFields;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
@@ -44,7 +46,9 @@ import dev.marregui.cdb.internal.store.schema.ViewMapping;
  * partitions in time order, then detached partitions in time order. The third field counts the leading columns with
  * files and defaults to -1 when absent. A detached entry has an {@code @detached=} prefix, which older readers
  * refuse. A partition whose column files are compressed has an {@code @packed=} prefix, before the detached one if
- * both, so that a release that cannot read those files refuses the table rather than miss them. A detached
+ * both, so that a release that cannot read those files refuses the table rather than miss them. A partition that late
+ * rows cut into parts has one line per part, in time order, each with an {@code @part=} prefix before any other, which
+ * a release that knows one folder per partition refuses. A detached
  * partition kept as Parquet has an {@code @parquet=} prefix and two more fields, its smallest and largest designated
  * timestamps, as its folder holds only {@link #PARQUET_FILE}.
  * A commit that drops or renames a column writes {@code _meta.prev} before it replaces {@code _meta}. It contains
@@ -68,6 +72,7 @@ public final class TableFiles {
     private static final String DETACHED = "@detached=";
     private static final String PARQUET = "@parquet=";
     private static final String PACKED = "@packed=";
+    private static final String PART = "@part=";
     /** What the compressed file of a column is named after the column, in the place of {@code .d}. */
     public static final String PACKED_SUFFIX = ".z";
     /** The one file of a detached partition kept as Parquet. */
@@ -345,7 +350,18 @@ public final class TableFiles {
     public static String encodeTxn(final long number, final List<Entry> partitions) {
         final StringBuilder sb = new StringBuilder(32 + 32 * partitions.size());
         sb.append(number).append('\n');
+        final Set<String> names = new HashSet<>();
+        final Set<String> parted = new HashSet<>();
         for (final Entry entry : partitions) {
+            final String name = partitionName(entry.folder());
+            if (!names.add(name)) {
+                parted.add(name);
+            }
+        }
+        for (final Entry entry : partitions) {
+            if (parted.contains(partitionName(entry.folder()))) {
+                sb.append(PART);
+            }
             if (entry.parquet()) {
                 sb.append(PARQUET).append(entry.folder()).append('\t').append(entry.rows()).append('\t')
                         .append(entry.columns()).append('\t').append(entry.minTimestamp()).append('\t')
@@ -424,6 +440,8 @@ public final class TableFiles {
                     symbols.add(new long[] {column, bytes});
                     continue;
                 }
+                // the folders tell the parts of one partition; the mark only has an older engine refuse the file
+                lines[i] = lines[i].startsWith(PART) ? lines[i].substring(PART.length()) : lines[i];
                 if (lines[i].startsWith(PARQUET)) {
                     partitions.add(parquetEntry(lines[i], source));
                     continue;
@@ -549,6 +567,22 @@ public final class TableFiles {
     /** The folder of the partition starting at {@code lowerBound}, version {@code txn}, named as QuestDB names it. */
     public static String folder(final long lowerBound, final PartitionBy partitionBy, final long txn) {
         return partitionName(lowerBound, partitionBy) + '.' + txn;
+    }
+
+    /**
+     * The folder of part {@code part} of those one transaction writes of a partition: {@link #folder(long, PartitionBy,
+     * long)} for the first, 0, then that with a second number.
+     */
+    public static String folder(final long lowerBound, final PartitionBy partitionBy, final long txn,
+            final int part) {
+        final String first = folder(lowerBound, partitionBy, txn);
+        return part == 0 ? first : first + '.' + part;
+    }
+
+    // the partition a folder is a version of: no partition's name has a dot
+    private static String partitionName(final String folder) {
+        final int dot = folder.indexOf('.');
+        return dot < 0 ? folder : folder.substring(0, dot);
     }
 
     /** The name of the partition starting at {@code lowerBound}, as QuestDB names it: its folder without the txn. */

@@ -110,6 +110,36 @@ class ColumnShareTest {
         }
     }
 
+    /// A late row cuts a day, and a rename gives the part before the cut a new folder with the same files, in which the
+    /// rows after the cut still follow. A row that comes at the end of that part is not written over them: a reader
+    /// from before the cut keeps its rows.
+    @Test
+    void aRowAtTheEndOfACutAndRenamedPartLeavesAHeldReadersRows() {
+        try (final Store store = Store.open(root)) {
+            store.partLimits = new LateTail.Limits(8, 2);
+            store.directRows = 0;
+            store.create(new TableDef("m", List.of(new ColumnDef("ts", CdbType.TIMESTAMP),
+                    new ColumnDef("v", CdbType.VARCHAR)), 0, PartitionBy.DAY, List.of(), 0L), false);
+            final List<Long> times = new ArrayList<>();
+            for (long i = 0L; i < 40L; i++) {
+                times.add(DAY1 + 10L * i);
+            }
+            commitTimes(store, times);
+            try (final TableReader held = store.reader("m")) {
+                final List<String> before = rows(held);
+                commitTimes(store, List.of(DAY1 + 155L));
+                assertThat(sql(store, "ALTER TABLE m RENAME COLUMN v TO w")).isZero();
+                commitTimes(store, List.of(DAY1 + 152L));
+                assertThat(rows(held)).isEqualTo(before);
+            }
+            times.addAll(List.of(DAY1 + 152L, DAY1 + 155L));
+            times.sort(null);
+            try (final TableReader r = store.reader("m")) {
+                assertThat(rows(r)).containsExactlyElementsOf(times.stream().map(t -> t + "|\"v" + t + '"').toList());
+            }
+        }
+    }
+
     /// A DELETE of rows of one day rewrites that day alone; the other days keep their folders.
     @Test
     void deleteRewritesTheMatchedDayAlone() throws IOException {
@@ -237,6 +267,16 @@ class ColumnShareTest {
         }
         // the commits went to the log; the checkpoint writes the version folders the tests look at
         store.checkpoint(table);
+    }
+
+    // one commit of a row at each of times
+    private static void commitTimes(final Store store, final List<Long> times) {
+        try (final TableWriter w = store.writer("m", WAIT_MILLIS)) {
+            for (final Long t : times) {
+                row(w, t, "v" + t);
+            }
+            w.commit();
+        }
     }
 
     // runs sql as a client's statement runs; its update count

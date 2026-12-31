@@ -5,6 +5,7 @@ import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.store.Store;
 import dev.marregui.cdb.internal.store.TableReader;
 import dev.marregui.cdb.internal.store.TableWriter;
+import dev.marregui.cdb.internal.store.partition.PartitionReader;
 import dev.marregui.cdb.internal.store.schema.PartitionAction;
 
 /** Executes truncation, partition changes and table drops through the table's writer. */
@@ -64,7 +65,7 @@ final class DropRunner {
 
     private static long partitionCount(final Store store, final String table) {
         try (final TableReader reader = store.freshReader(table)) {
-            return reader.partitions().size();
+            return PartitionReader.countPartitions(reader.partitions());
         }
     }
 }

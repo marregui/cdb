@@ -101,12 +101,13 @@ the commit, but it may not survive a power cut. The table is poisoned, and the t
 A column drop, a rename or a schema change first forces `_meta.prev`, a copy of the old definition. A failure restores
 it, and an open after a crash uses it when `_txn` is still older than the change.
 
-`write` serves the applier as well. For each partition that gets rows it takes one of two ways:
+`write` serves the applier as well. For each partition that gets rows it takes one of three ways:
 
 | `appendable` says | What happens |
 |---|---|
 | yes: no new row belongs before a committed one, every column has its files, and no failed commit left bytes there | they are written past the committed end of the same files; the new `Version` has a higher row count |
-| no | `PartitionRewrite` writes a new folder, named after the partition and the transaction |
+| no, and the partition is small | `PartitionRewrite` writes a new folder, named after the partition and the transaction |
+| no, and it has more than 65,536 rows | `PartsWrite` keeps the rows before the first late one in their folder, and writes the rest in new ones. The partition is then in parts ([ADR 0038](../adr/0038-cdb-partition-parts.md)) |
 
 The rows of a commit are read where the writer collected them, also when they go to several partitions.
 
@@ -187,8 +188,8 @@ of versions no read used for 60 s. The next read maps them again.
 
 ### 2.7 Compression by itself
 
-`Compressor` looks at the tables every 10 s. In one defined with compression it notes each partition that is attached,
-not the newest and still plain, with the time it first saw that `Version`. Every commit that touches a partition makes a
+`Compressor` looks at the tables every 10 s. In one defined with compression it notes each partition, or part of one, that is attached,
+not of the newest and still plain, with the time it first saw that `Version`. Every commit that touches a partition makes a
 new `Version`, so 60 s with the same one mean that the partition is quiet.
 
 1. It holds the snapshot, and with it the files.
@@ -198,7 +199,8 @@ new `Version`, so 60 s with the same one mean that the partition is quiet.
    `Version` that was read, nothing happens. Else it links the files into a new version folder and checkpoints.
 4. The folder `<partition>.0` is deleted, whatever happened.
 
-Steps 1 and 2 take no lock, however large the partition is.
+Steps 1 and 2 take no lock, however large the partition is. A partition in parts takes these steps, and a commit, for
+each part.
 
 ### 2.8 A read
 
@@ -254,7 +256,7 @@ change that made it fails.
 ### 2.11 Room on the disk
 
 `StorageBudget.admit` answers before a commit writes anything. Free space must hold what is being applied, what is
-queued, this commit with the partitions it rewrites, and a reserve of 64 MiB. With a storage limit, the size of the root
+queued, this commit with the parts of partitions it writes anew, and a reserve of 64 MiB. With a storage limit, the size of the root
 counts too. A thread measures it every 10 s and after a refusal by that limit. Between two measurements the budget adds
 the bytes it has admitted. The applier is never refused. Neither is a commit that only drops, nor the rewrite of a
 `DELETE`, as both free space. For the user's side see [cdb, section 7.6](../cdb.md#76-disk-space).

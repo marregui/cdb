@@ -61,8 +61,10 @@ class ParallelLifecycleTest {
     private static final long TIMEOUT_SECONDS = 60L;
     // the bound of a wait for a let-go folder to be deleted: the applier publishes within its 5 s schedule
     private static final long EVENTUALLY_NANOS = TimeUnit.SECONDS.toNanos(30L);
-    // the store's direct-commit threshold: a commit this large rewrites an out-of-order partition into a new folder
+    // the store's direct-commit threshold: a commit this large writes the parts its late rows fall in to new folders
     private static final int REWRITE_ROWS = 100_000;
+    // REWRITE_ROWS of these span the 79,043 s of the failing table's rows
+    private static final long REWRITE_STEP_MICROS = 790_000L;
     private static final String D = "SELECT * FROM b LATEST ON time PARTITION BY status";
     private static final String F = "SELECT count() FROM b WHERE status = 'warning'";
     private static final String FAILING = "SELECT count() c FROM f WHERE s < ts";
@@ -423,11 +425,12 @@ class ParallelLifecycleTest {
         return left;
     }
 
-    // out-of-order rows into the table's one day, in a commit large enough to write a new partition folder
+    // out-of-order rows over all of the table's one day, in a commit large enough to be written at once: every part
+    // of the partition takes some, from its first rows on, so each goes to a new folder
     private static void rewrite() {
         try (final TableWriter writer = store.writer("f", WAIT_MILLIS)) {
             for (int r = 0; r < REWRITE_ROWS; r++) {
-                writer.newRow(START_MICROS + 1 + r);
+                writer.newRow(START_MICROS + 1 + r * REWRITE_STEP_MICROS);
                 writer.putText(1, "2026-11-01T00:00:00Z");
                 writer.putLong(2, r);
                 writer.endRow();

@@ -155,8 +155,8 @@ The second quarter and the last are measured on two processes, as the server was
 Start from your own rates and scale one figure at a time.
 
 - **Disk.** Rows a second × seconds kept × bytes a row. These rows take 64 bytes each on average, three in ten of them
-  with a JSON document. At the rate above, 30 days are 1.46 billion rows, or 93 GB. Add the largest partition you
-  rewrite, for late rows, and the room for a backup if it goes to the same disk. Set `--storage-limit` below the disk's
+  with a JSON document. At the rate above, 30 days are 1.46 billion rows, or 93 GB. Add the largest partition,
+  which its first late row or a `DELETE` can write anew, and the room for a backup if it goes to the same disk. Set `--storage-limit` below the disk's
   size ([cdb §7.6](cdb.md#76-disk-space)).
 - **Memory.** This load keeps 309 MiB of its 1 GiB heap in use. Resident memory was 1.1 GiB here, and up to 1.5 GiB in
   runs of two minutes: the heap, and beside it the column files the queries map. Give a container twice the heap.
