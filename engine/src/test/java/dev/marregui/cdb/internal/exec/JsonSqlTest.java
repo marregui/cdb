@@ -637,13 +637,16 @@ class JsonSqlTest {
         final int passes = 200;
         final int expected = passes * page.size;
         assertThat(countNumericMatches(any, all, page, passes)).isEqualTo(expected);
-        assertThat(countNumericMatches(any, all, page, passes)).isEqualTo(expected);
 
-        final long before = memory.getCurrentThreadAllocatedBytes();
-        final int matches = countNumericMatches(any, all, page, passes);
-        final long allocated = memory.getCurrentThreadAllocatedBytes() - before;
-
-        assertThat(matches).isEqualTo(expected);
+        // the compiled code may arrive during any round, on a busy machine a late one, and that round allocates some
+        // 34 kB once; an allocation per page, row or element shows in every round
+        long allocated = Long.MAX_VALUE;
+        for (int round = 0; round < 20 && allocated != 0L; round++) {
+            final long before = memory.getCurrentThreadAllocatedBytes();
+            final int matches = countNumericMatches(any, all, page, passes);
+            allocated = memory.getCurrentThreadAllocatedBytes() - before;
+            assertThat(matches).isEqualTo(expected);
+        }
         assertThat(allocated).as("bytes over %s rows for each quantifier", expected).isZero();
     }
 
