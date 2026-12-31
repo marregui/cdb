@@ -250,6 +250,12 @@ final class AggTable {
         mergeFrames(source, work, work);
     }
 
+    /** The suffix starting at {@code firstFrame}, with the same frame boundaries and merge order as a full scan. */
+    void mergeFrames(final FrameInput source, final int firstFrame, final IntFunction<AggTable> work) {
+        final IntFunction<AggTable> suffix = frame -> work.apply(firstFrame + frame);
+        mergeFrames(source.context(), source.frames() - firstFrame, suffix, suffix);
+    }
+
     /**
      * {@link #mergeFrames(FrameInput, IntFunction)} where {@code work} may give null for a frame it had no room for:
      * {@code again} then makes the partial on the calling thread, and it is merged in its turn, to the same bits.
@@ -259,8 +265,16 @@ final class AggTable {
             final IntFunction<AggTable> work,
             final IntFunction<AggTable> again
     ) {
-        final QueryContext ctx = source.context();
-        try (final Job<AggTable> job = ctx.pool().submit(source.frames(), work, ctx)) {
+        mergeFrames(source.context(), source.frames(), work, again);
+    }
+
+    private void mergeFrames(
+            final QueryContext ctx,
+            final int frames,
+            final IntFunction<AggTable> work,
+            final IntFunction<AggTable> again
+    ) {
+        try (final Job<AggTable> job = ctx.pool().submit(frames, work, ctx)) {
             for (int frame = 0; frame < job.frames(); frame++) {
                 final AggTable made = job.await(frame);
                 final AggTable partial = made == null ? again.apply(frame) : made;

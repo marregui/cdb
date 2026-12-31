@@ -791,7 +791,8 @@ Days are UTC days.
 
 ### 5.4 What a query touches
 
-The picture shows the whole trick. This query needs one day and two columns, so cdb opens two files:
+The scan range selects one day. cdb uses timestamp metadata to locate the rows, then reads `temperature` to calculate
+the average.
 
 ```sql
 EXPLAIN SELECT avg(temperature) FROM rooms WHERE ts >= '2026-11-19' AND ts < '2026-11-20'
@@ -799,8 +800,7 @@ EXPLAIN SELECT avg(temperature) FROM rooms WHERE ts >= '2026-11-19' AND ts < '20
 
 ```text
 Aggregate keys=[] aggs=[avg(temperature):DOUBLE=avg($2)] -- parallel over frames
-  Filter and(>=($0, 2026-11-19T00:00:00Z), <($0, 2026-11-20T00:00:00Z)) -- per frame on the pool
-    Scan rooms [0, 1, 2] [2026-11-19T00:00:00Z, 2026-11-20T00:00:00Z) -- reads [ts, temperature], frames on the pool
+  Scan rooms [0, 1, 2] [2026-11-19T00:00:00Z, 2026-11-20T00:00:00Z) -- reads [temperature], frames on the pool
 ```
 
 The scan line says it all: the time range it reads, and the columns it reads. `EXPLAIN` is your tool to check

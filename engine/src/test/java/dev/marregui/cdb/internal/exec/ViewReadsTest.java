@@ -18,6 +18,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.plan.PlanText;
 import dev.marregui.cdb.internal.planner.Planner;
@@ -30,6 +31,7 @@ import dev.marregui.cdb.internal.store.schema.TimeSpans;
 import dev.marregui.cdb.internal.store.schema.ViewInput;
 import dev.marregui.cdb.internal.store.schema.ViewMapping;
 import dev.marregui.cdb.internal.vector.Cursor;
+import dev.marregui.cdb.internal.vector.Field;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -211,6 +213,28 @@ class ViewReadsTest {
             assertSame(store, "SELECT * FROM v", query);
             assertSame(store, "SELECT * FROM v WHERE ts > '2026-11-01T02:00:00.000000001Z'",
                     "SELECT * FROM (" + query + ") WHERE ts > '2026-11-01T02:00:00.000000001Z'");
+        }
+    }
+
+    /// A view's last-instant slice includes the last row only when the input scan's upper end is open.
+    @Test
+    void narrowingAtTheLastInstantKeepsTheInputsUpperBound() {
+        try (final Store store = Store.open(root)) {
+            run(store, "CREATE TABLE t (ts TIMESTAMP) TIMESTAMP(ts) PARTITION BY YEAR");
+            run(store, "INSERT INTO t VALUES (5), (9223372036854775807)");
+            final List<Field> fields = List.of(new Field("ts", CdbType.TIMESTAMP));
+            final Plan.Scan stored = new Plan.Scan("v", new int[] {0}, Long.MIN_VALUE, Long.MAX_VALUE, List.of(),
+                    false, fields);
+            final List<ViewInput> inputs = List.of(new ViewInput("t", ViewMapping.EXACT, 1, "U", 0L, 0L));
+            // These input scans enforce their timestamp bounds without a residual predicate.
+            for (final long upper : new long[] {Long.MAX_VALUE, 10L}) {
+                final Plan.Scan scan = new Plan.Scan("t", new int[] {0}, Long.MIN_VALUE, upper, List.of(),
+                        false, fields);
+                final Plan.ViewScan view = new Plan.ViewScan("v", stored, scan, 0, inputs);
+                final Plan last = ViewReads.restricted(view, Long.MAX_VALUE, Long.MAX_VALUE);
+                assertThat(ParallelRows.drain(Executor.open(last, store, NOW)).rows())
+                        .as("input upper bound %s", upper).isEqualTo(upper == Long.MAX_VALUE ? 1 : 0);
+            }
         }
     }
 

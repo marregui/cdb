@@ -66,10 +66,10 @@ class JoinPushdownTest {
     @TempDir
     private Path root;
 
-    /// An inner join's WHERE in three parts: the left's time bound becomes the left scan's range (and a filter on it),
-    /// the right's text comparison the right scan's term (exact, so no filter there), and only the term that reads
-    /// both sides stays in a filter above the join. The scans read the columns the select list, the condition and the
-    /// filters read, and not `extra` nor the right's `ts`.
+    /// An inner join's WHERE in three parts: the left's time bound becomes the left scan's range, the right's text
+    /// comparison the right scan's term (both exact, so neither side has a filter), and only the term that reads both
+    /// sides stays in a filter above the join. The scans read the columns the select list, the condition, the filter
+    /// and their own bounds read, and not `extra` nor the right's `ts`.
     @Test
     void innerJoinTermsRunOnTheirSide() {
         final Plan explain = plan("EXPLAIN SELECT l.ts, r.k FROM l JOIN r ON l.k = r.k"
@@ -79,12 +79,11 @@ class JoinPushdownTest {
                 Project [ts:TIMESTAMP=$0, k:SYMBOL=$5]
                   Filter >($2, $6)
                     Join inner on =($1, $5)
-                      Filter >=($0, 2026-12-14T00:00:00Z)
-                        Scan l [0, 1, 2, 3] [2026-12-14T00:00:00Z, +inf)
+                      Scan l [0, 1, 2, 3] [2026-12-14T00:00:00Z, +inf)
                       Scan r [0, 1, 2, 3] [-inf, +inf) terms [$1 = 'a']
                 """);
         final Plan.Join join = (Plan.Join) ((Plan.Filter) ((Plan.Project) plan).child()).child();
-        final Plan.Scan left = (Plan.Scan) ((Plan.Filter) join.left()).child();
+        final Plan.Scan left = (Plan.Scan) join.left();
         final Plan.Scan right = (Plan.Scan) join.right();
         final Map<Plan.Scan, boolean[]> reads = ColumnUse.of(plan);
         assertThat(reads.get(left)).containsExactly(true, true, true, false);
@@ -246,18 +245,17 @@ class JoinPushdownTest {
         }
     }
 
-    /// A key equality in the join's condition cannot fail, so the left's time bound still narrows the left scan; a
-    /// condition that reads a text as a TIMESTAMP can fail on a pair, so the whole WHERE stays above that join, and
-    /// above a cross join over it too: a right term below the cross join could empty its right, and then the failing
-    /// join on its left would not run at all.
+    /// A key equality in the join's condition cannot fail, so the left's time bound becomes the left scan's range
+    /// and leaves no filter; a condition that reads a text as a TIMESTAMP can fail on a pair, so the whole WHERE stays
+    /// above that join, and above a cross join over it too: a right term below the cross join could empty its right,
+    /// and then the failing join on its left would not run at all.
     @Test
     void failingJoinConditionKeepsTheWhereAbove() {
         assertThat(PlanText.of(plan("SELECT count() FROM l JOIN r ON l.k = r.k WHERE l.ts >= '2026-12-14'")))
                 .isEqualTo("""
                         Aggregate keys=[] aggs=[count():LONG=count()]
                           Join inner on =($1, $5)
-                            Filter >=($0, 2026-12-14T00:00:00Z)
-                              Scan l [0, 1, 2, 3] [2026-12-14T00:00:00Z, +inf)
+                            Scan l [0, 1, 2, 3] [2026-12-14T00:00:00Z, +inf)
                             Scan r [0, 1, 2, 3] [-inf, +inf)
                         """);
         assertThat(PlanText.of(plan("SELECT * FROM l JOIN r ON l.extra > r.ts WHERE l.ts >= '2026-12-14'")))

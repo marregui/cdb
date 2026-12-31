@@ -148,8 +148,20 @@ A row that will be dropped costs least when it is never read. `Pushdown.filter` 
    right, except in a left join, where a left row without a partner must still appear.
 4. **Over `json_each` and an `ASOF` join**, only terms on the left input move.
 
-The `Filter` stays above the scan, since a scan term may let some rows through. It goes away only when every term is
-an equality, or its opposite, of a text column with a constant (`ScanTerms.exact`), which the scan answers exactly.
+Over a table scan, the filter keeps each term the scan cannot decide exactly. Three kinds can leave it:
+
+- **A bound on the designated timestamp that the range holds exactly** (`Pruning.held`): a comparison other than `!=`,
+  or a `BETWEEN`, with constants of the column's own type.
+- **A text equality or inequality** that `ScanTerms.exact` accepts.
+- **A `SYMBOL IN` with a single non-NULL text constant** that can use the same equality test.
+
+Any other bound on the timestamp narrows the range where it can and stays in the filter too. Such a bound is a computed
+value, as in `ts < now()`, a constant of another type, or one of the last two instants a timestamp can hold. A range
+that should end there gets the open end, `Long.MAX_VALUE`, which lets the last instant in. The whole condition stays
+when one of its terms can fail, and over a view or a file.
+
+A LONG column ordered against a DOUBLE constant can get a whole number scan bound where rounding is safe. Its filter
+still checks the rows the scan kept, including NULLs.
 
 > **Learn: why a term must be safe to move.** A guard at the door checks tickets, and a second one inside checks bags.
 > If you swap them, other people reach each guard. Nobody minds, unless a check can end the show: a guard who
@@ -196,7 +208,7 @@ value, sources other than `json_each`, and functions that make a new value at ea
   is `EXACT` or `BOUNDED`; where it does not, the statement is refused with the reason, or made `FULL` if it says
   `FULL REFRESH`. The output columns of the query become the columns of the view's table.
 - **DROP PARTITION WHERE** uses `Pruning.exact`, which answers nothing unless the condition is exactly a time range. A
-  range that is too wide is right for a scan and wrong for a deletion.
+  range that is too wide is right for a scan with the condition still in the filter above it, and wrong for a deletion.
 
 ### 2.9 Threads and locks
 
@@ -212,8 +224,9 @@ it. The plan it answers does not change afterwards, so the frames of a query can
 
 - Moving a term never changes an answer or an error. `Planner.Mode.PLAIN` plans without scan terms, without reading
   backwards and without shared queries, and tests compare the two.
-- A time range may be too wide for a scan, never too narrow. The filter above drops the extra rows; nothing brings back
-  a row that was not read.
+- A time range is never too narrow for a scan: nothing brings back a row that was not read. It may be too wide only for
+  a condition that is still in the filter above, which drops the extra rows. Where the filter left a condition out, the
+  range alone decides it, so a later step may narrow that range and never widen it.
 - The canonical text of two expressions is the same only when they mean the same, since equal texts share one column.
 - A refusal that comes from the text carries its position wherever the syntax tree has one, so a user sees where.
 - `now()` has one value in a statement. With two, a time range and the filter above it could disagree.
@@ -232,7 +245,7 @@ it. The plan it answers does not change afterwards, so the frames of a query can
 | `Names` | Expressions back to text: the name of an output column, and the canonical text that tells whether two are the same. |
 | `Sharing` | Finds the `WITH` queries a finished plan holds more than once and marks them to run once. |
 | `Pushdown` | Decides where each `AND` term of a `WHERE` runs, and whether it is safe to move. |
-| `Pruning` | A condition on the designated timestamp to time ranges: wide enough for a scan, exact for a deletion. Computes constant times. |
+| `Pruning` | A condition on the designated timestamp to time ranges: wide enough for a scan, exact for a deletion. Tells which conditions a scan's range holds exactly, so that the filter can leave them out. Computes constant times. |
 | `ScanTerms` | A comparison of a column with a constant to a test the scan does by itself. |
 | `Times` | Timestamp texts, intervals such as `2026-12`, `dateadd` and times to live. Knows no plan. |
 | `Ddl` | The statements that define: `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `BACKUP`. Checks them against the definition. |
@@ -250,7 +263,7 @@ it. The plan it answers does not change afterwards, so the frames of a query can
 | let a comparison skip blocks | `ScanTerms.of` | `ScanTermsTest`, `ScanDifferentialTest`: the same answer with and without |
 | move more terms below a join | `Pushdown.join`, `Pushdown.safe`, `Pushdown.cannotFail` | `JoinPushdownTest`, `JoinPushdownErrorTest`, `CannotFailTest` |
 | share more, or fewer, `WITH` queries | `Sharing.isWorth`, `Sharing.repeats` | `SharedWithTest` |
-| recognise a new way to write a time range | `Pruning.narrow`; `Pruning.exact` if a deletion may use it | `PlannerTest`, `ScanDifferentialTest`, `DestructivePlanTest`, `ReplaceWhereTest` |
+| recognise a new way to write a time range | `Pruning.narrow`; `Pruning.held` if the filter can leave it out; `Pruning.exact` if a deletion may use it | `PlannerTest`, `ScanDifferentialTest`, `DestructivePlanTest`, `ReplaceWhereTest` |
 | read a new timestamp format | `Times.parse` | `TimesTest` |
 | allow more in a subquery per row | `EachQueryBinder.supported` | `JsonSubqueryTest` |
 | allow another expression in a generated column | `GeneratedColumn.lookup` | `GeneratedColumnDdlTest`, `GeneratedColumnTest` |

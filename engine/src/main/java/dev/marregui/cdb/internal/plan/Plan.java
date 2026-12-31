@@ -136,9 +136,11 @@ public sealed interface Plan {
     }
 
     /**
-     * {@code SAMPLE BY}: buckets of {@code strideMicros} (or calendar months and years for units {@code M} and
+     * {@code SAMPLE BY}: buckets of {@code count} {@code unit}s (calendar months and years for units {@code M} and
      * {@code y}) of column {@code timestampColumn}, aligned to calendar (UTC); output the bucket's start, the keys,
-     * then the aggregates; {@code fill} as written, empty for none.
+     * then the aggregates; {@code fill} as written, empty for none. A positive {@code latestBuckets} allows the
+     * executor to read only enough input for that many newest buckets when it can keep their results and every SQL
+     * expression and aggregate error. An older partition may stay unread, so an I/O error there may not surface.
      */
     record SampleBy(
             Plan child,
@@ -148,8 +150,28 @@ public sealed interface Plan {
             List<Bound> keys,
             List<Bound.Agg> aggs,
             List<String> fill,
-            List<Field> fields
+            List<Field> fields,
+            long latestBuckets
     ) implements Plan {
+
+        public SampleBy(
+                final Plan child,
+                final int timestampColumn,
+                final long count,
+                final String unit,
+                final List<Bound> keys,
+                final List<Bound.Agg> aggs,
+                final List<String> fill,
+                final List<Field> fields
+        ) {
+            this(child, timestampColumn, count, unit, keys, aggs, fill, fields, 0);
+        }
+
+        /** The same sampling over a rewritten input, retaining the caller's bucket limit. */
+        public SampleBy withChild(final Plan input) {
+            return input == child ? this : new SampleBy(input, timestampColumn, count, unit, keys, aggs, fill,
+                    fields, latestBuckets);
+        }
     }
 
     /**

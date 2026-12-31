@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.ArraySamples;
+import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.UuidSamples;
 import dev.marregui.cdb.internal.catalog.Catalog;
 import dev.marregui.cdb.internal.exec.Executor;
@@ -160,7 +161,7 @@ class ScanDifferentialTest {
     private static String term(final Random random, final long first, final long last) {
         final String op = pick(random, OPS);
         final long at = first + random.nextLong(Math.max(1, last - first + 2));
-        return switch (random.nextInt(14)) {
+        return switch (random.nextInt(16)) {
             case 0 -> "x " + op + ' ' + (random.nextInt(13) - 6);
             case 1 -> (random.nextInt(13) - 6) + " " + op + " x";
             case 2 -> "d " + op + ' ' + pick(random, "1.5", "-2.5", "0.0", "-0.0", "2", "0", "3.0", "-1");
@@ -174,6 +175,9 @@ class ScanDifferentialTest {
             case 10 -> "x * 2 " + op + " 2";
             case 11 -> "x " + op + " NULL";
             case 12 -> "b = " + random.nextBoolean();
+            case 13 -> "x " + op + ' ' + pick(random, "1.5", "-2.5", "0.0", "-0.0", "3.0");
+            case 14 -> "s " + pick(random, "IN", "NOT IN") + ' '
+                    + pick(random, "('a')", "('zz')", "(NULL)", "('a', 'b')");
             default -> "ts BETWEEN " + iso(at) + " AND " + iso(first + random.nextLong(Math.max(1, last - first + 2)));
         };
     }
@@ -199,6 +203,87 @@ class ScanDifferentialTest {
             sql.append(" LATEST ON ts PARTITION BY ").append(pick(random, "s", "v", "s, v"));
         }
         return sql.toString();
+    }
+
+    private static int sameAnswers(final Store store, final String table, final String where) {
+        final String sql = "SELECT * FROM " + table + " WHERE " + where;
+        final Plan planned = Planner.plan(Parser.parse(sql), store::def, NOW);
+        final Plan reference = Planner.plan(Parser.parse(sql), store::def, NOW, Catalog::fields, false);
+        final List<List<Object>> want = rows(plain(reference), store);
+        assertThat(rows(planned, store)).as(sql).isEqualTo(want);
+        return want.size();
+    }
+
+    /// Every operator, either way round, between a LONG column and fractions, whole doubles, both zeros and the doubles
+    /// around 2^53, over rows on both sides of each, NULL and the largest LONG: as the filter alone answers.
+    @Test
+    void aLongAgainstADoubleAnswersAsTheFilterAtEveryEdge() {
+        try (final Store store = Store.open(root)) {
+            run(store, "CREATE TABLE e (ts TIMESTAMP, x LONG) TIMESTAMP(ts) PARTITION BY HOUR");
+            run(store, "INSERT INTO e VALUES (1, NULL), (2, -9223372036854775807), (3, -9007199254740993),"
+                    + " (4, -9007199254740992), (5, -9007199254740991), (6, -91), (7, -90), (8, -1), (9, 0), (10, 1),"
+                    + " (11, 90), (12, 91), (13, 9007199254740990), (14, 9007199254740991), (15, 9007199254740992),"
+                    + " (16, 9007199254740993), (17, 9223372036854775807)");
+            int answered = 0;
+            for (final String value : List.of("90.0", "90.5", "-90.0", "-90.5", "0.0", "-0.0", "0.5", "-0.5",
+                    "9007199254740990.0", "9007199254740991.0", "9007199254740992.0", "9007199254740994.0",
+                    "-9007199254740991.0", "-9007199254740992.0", "1e300", "-1e300")) {
+                for (final String op : OPS) {
+                    answered += sameAnswers(store, "e", "x " + op + ' ' + value);
+                    answered += sameAnswers(store, "e", value + ' ' + op + " x");
+                }
+            }
+            assertThat(answered).isPositive();
+        }
+    }
+
+    private static Bound call(final String function, final Bound... args) {
+        return new Bound.Call(function, List.of(args), CdbType.BOOLEAN);
+    }
+
+    /// Bounds on a designated timestamp of either unit at its first, last and inner instants, alone and in pairs, over
+    /// rows stamped with them: the scan's range answers as the filter does. The bounds are built, not written, as SQL
+    /// has no text for the last microseconds.
+    @Test
+    void aTimeBoundAnswersAsTheFilterAtEveryEdge() {
+        final long max = Long.MAX_VALUE;
+        final long[] instants = {Long.MIN_VALUE + 1, -1, 0, 999, 1_000, 1_001, max - 808, max - 807, max - 2, max - 1,
+                max};
+        try (final Store store = Store.open(root)) {
+            for (final CdbType type : List.of(CdbType.TIMESTAMP, CdbType.TIMESTAMP_NS)) {
+                final String name = type + "_edges";
+                run(store, "CREATE TABLE " + name + " (ts " + type + ", x LONG) TIMESTAMP(ts) PARTITION BY YEAR");
+                run(store, "INSERT INTO " + name + " VALUES (-1, 1), (0, 2), (999, 3), (1000, 4), (1000, 5), (1001, 6),"
+                        + " (9223372036854775000, 7), (9223372036854775805, 8), (9223372036854775806, 9),"
+                        + " (9223372036854775807, 10)");
+                final Bound ts = new Bound.Column(0, type);
+                final Bound other = call(">", new Bound.Column(1, CdbType.LONG),
+                        new Bound.Constant(2.5, CdbType.DOUBLE));
+                final List<Bound> predicates = new ArrayList<>();
+                for (final long instant : instants) {
+                    final Bound one = new Bound.Constant(instant, type);
+                    for (final String op : OPS) {
+                        predicates.add(call(op, ts, one));
+                        predicates.add(call(op, one, ts));
+                        predicates.add(call("and", call(op, ts, one), other));
+                    }
+                    for (final long second : instants) {
+                        final Bound two = new Bound.Constant(second, type);
+                        predicates.add(call("between", ts, one, two));
+                        predicates.add(call("and", call(">=", ts, one), call("<", ts, two)));
+                    }
+                }
+                int scansAlone = 0;
+                for (final Bound predicate : predicates) {
+                    final Plan.Scan scan = Planner.scan(store.def(name));
+                    final Plan planned = Pushdown.filter(Planner.of(store::def, NOW, true), scan, predicate, 0);
+                    assertThat(rows(planned, store)).as("%s", predicate)
+                            .isEqualTo(rows(new Plan.Filter(scan, predicate), store));
+                    scansAlone += planned instanceof Plan.Scan ? 1 : 0;
+                }
+                assertThat(scansAlone).as(name).isGreaterThan(predicates.size() / 4);
+            }
+        }
     }
 
     /// 600 queries over 10 tables, half with equal timestamps: the planned plan and the plain one (planned without scan

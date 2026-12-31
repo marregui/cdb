@@ -63,12 +63,12 @@ final class Subqueries {
             }
             case Plan.SampleBy(final Plan child, final int timestampColumn, final long count, final String unit,
                                final List<Bound> keys, final List<Bound.Agg> aggs, final List<String> fill,
-                               final List<Field> fields) -> {
+                               final List<Field> fields, final long latest) -> {
                 final Plan c = run(child);
                 final List<Bound> k = run(keys);
                 final List<Bound.Agg> a = run(aggs);
                 yield c == child && k == keys && a == aggs ? plan
-                        : new Plan.SampleBy(c, timestampColumn, count, unit, k, a, fill, fields);
+                        : new Plan.SampleBy(c, timestampColumn, count, unit, k, a, fill, fields, latest);
             }
             case Plan.LatestOn(final Plan child, final int timestampColumn, final int[] partitionColumns,
                                final boolean newestFirst) -> {

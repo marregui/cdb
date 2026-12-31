@@ -261,8 +261,9 @@ final class ViewReads {
     // scan within the times from fromMicros to toMicros, both included
     private static Plan.Scan narrowed(final Plan.Scan scan, final long fromMicros, final long toMicros) {
         final boolean nanos = scan.nanosecondBounds();
-        final long from = Math.max(scan.fromColumnUnit(), start(fromMicros, nanos));
-        final long to = Math.max(from, Math.min(scan.toColumnUnit(), end(toMicros, nanos)));
+        final long to = Math.min(scan.toColumnUnit(), end(toMicros, nanos));
+        // Keep a disjoint interval empty: Long.MAX_VALUE as an upper bound includes the final instant.
+        final long from = Math.min(to, Math.max(scan.fromColumnUnit(), start(fromMicros, nanos)));
         return new Plan.Scan(scan.table(), scan.columns(), from, to, scan.terms(), scan.newestFirst(), scan.fields(),
                 nanos);
     }
@@ -312,13 +313,7 @@ final class ViewReads {
                 final Plan c = rewritten(child, leaf, shared);
                 yield c == child ? plan : new Plan.Aggregate(c, keys, aggs, fields);
             }
-            case Plan.SampleBy(final Plan child, final int timestampColumn, final long count, final String unit,
-                               final List<Bound> keys, final List<Bound.Agg> aggs, final List<String> fill,
-                               final List<Field> fields) -> {
-                final Plan c = rewritten(child, leaf, shared);
-                yield c == child ? plan
-                        : new Plan.SampleBy(c, timestampColumn, count, unit, keys, aggs, fill, fields);
-            }
+            case final Plan.SampleBy s -> s.withChild(rewritten(s.child(), leaf, shared));
             case Plan.LatestOn(final Plan child, final int timestampColumn, final int[] partitionColumns,
                                final boolean newestFirst) -> {
                 final Plan c = rewritten(child, leaf, shared);

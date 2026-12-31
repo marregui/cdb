@@ -47,7 +47,8 @@ services:
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
       interval: 1s
-      retries: 60
+      # On first boot Grafana migrates a fresh SQLite database before it serves /api/health.
+      retries: 240
 
 volumes:
   data:

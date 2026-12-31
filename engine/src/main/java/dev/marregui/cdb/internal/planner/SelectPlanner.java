@@ -8,6 +8,7 @@ import java.util.function.Predicate;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.expr.Functions;
 import dev.marregui.cdb.internal.expr.Signatures;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.plan.Plan;
@@ -502,6 +503,7 @@ final class SelectPlanner {
             plan = new Plan.Sort(plan, List.copyOf(sort), -1);
         }
         plan = planner.limit(plan, select.limit());
+        plan = latestSample(plan, stage.rel().plan(), exprs);
         if (plan.fields().size() > names.size()) {
             final List<Bound> keep = new ArrayList<>(names.size());
             for (int i = 0; i < names.size(); i++) {
@@ -524,6 +526,26 @@ final class SelectPlanner {
             cols.add(new Rel.Col(null, names.get(i), fields.get(i).type()));
         }
         return new Rel(plan, cols, timestamp);
+    }
+
+    /**
+     * The newest whole buckets suffice for one descending bucket sort under a positive LIMIT. Keep the sort and
+     * limit even when marked: they also serve the full scan when the input cannot be shortened.
+     */
+    private Plan latestSample(final Plan plan, final Plan stage, final List<Bound> exprs) {
+        if (!planner.scanShortcuts() || select.distinct() || select.limit() == null || select.limit().hi() != null
+                || !(stage instanceof final Plan.SampleBy s) || !s.keys().isEmpty() || !s.fill().isEmpty()
+                || !(plan instanceof Plan.Limit(final Plan.Sort order, final long _, final long limit))
+                || limit <= 0 || order.keys().size() != 1 || !order.keys().getFirst().descending()
+                || !(exprs.get(order.keys().getFirst().column()) instanceof Bound.Column(final int index,
+                        final CdbType _)) || index != 0
+                || !Functions.rowLocal(exprs) || !Functions.neverFails(exprs)) {
+            return plan;
+        }
+        final Plan sample = new Plan.SampleBy(s.child(), s.timestampColumn(), s.count(), s.unit(), s.keys(),
+                s.aggs(), s.fill(), s.fields(), limit);
+        final Plan projected = projection(sample, exprs, order.child().fields());
+        return new Plan.Limit(new Plan.Sort(projected, order.keys(), order.limit()), 0, limit);
     }
 
     /**
@@ -587,8 +609,8 @@ final class SelectPlanner {
             }
             if (input instanceof Plan.SampleBy(final Plan child, final int ts, final long count, final String unit,
                                                final List<Bound> keys, final List<Bound.Agg> aggs,
-                                               final List<String> fill, final List<Field> _)) {
-                return new Plan.SampleBy(child, ts, count, unit, keys, aggs, fill, List.copyOf(fields));
+                                               final List<String> fill, final List<Field> _, final long latest)) {
+                return new Plan.SampleBy(child, ts, count, unit, keys, aggs, fill, List.copyOf(fields), latest);
             }
         }
         return new Plan.Project(input, List.copyOf(exprs), List.copyOf(fields));
