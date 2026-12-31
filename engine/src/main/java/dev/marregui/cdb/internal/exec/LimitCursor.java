@@ -4,6 +4,7 @@ import java.util.ArrayDeque;
 import java.util.List;
 
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Page;
@@ -70,11 +71,21 @@ final class LimitCursor implements Cursor {
      * LIMIT over {@code source}'s frames: their pages in frame order through an {@link ExchangeCursor}, which runs the
      * frames ahead of the one read on the pool within its bounded window. With non-negative bounds the exchange is
      * closed as soon as the page holding row {@code hi} is pulled, so no later frame is started; bounds from the end
-     * read every frame, holding what the serial operator holds. The answer is the serial operator's, the same bits
+     * read every frame, holding what the serial operator holds. A limit that {@link #stopsWithinAPage} reads its
+     * frames in turn. The answer is the serial operator's, the same bits
      * whatever the pool's size. Owns and closes the source.
      */
     static Cursor parallel(final FrameSource source, final long lo, final long hi) {
-        return new LimitCursor(new ExchangeCursor(source), lo, hi);
+        return new LimitCursor(stopsWithinAPage(source.segment(), lo, hi)
+                ? ExchangeCursor.inTurn(source) : new ExchangeCursor(source), lo, hi);
+    }
+
+    /**
+     * True when the rows up to {@code hi} of segment {@code plan} are the first of its scan and a page holds them: the
+     * workers would each read a whole frame for them.
+     */
+    static boolean stopsWithinAPage(final Plan plan, final long lo, final long hi) {
+        return lo >= 0 && hi >= 0 && Math.max(lo, hi) <= Page.CAPACITY && FrameSource.keepsEveryRow(plan);
     }
 
     @Override

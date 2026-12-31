@@ -23,7 +23,8 @@ import dev.marregui.cdb.internal.vector.Vector;
  * Each partition's rows in range are found by binary search on the timestamp. With pre-filter terms,
  * each chunk of up to {@link Page#CAPACITY} rows is selected term by term, each term after the first comparing only
  * the rows the earlier ones kept, and only the kept rows are read; a row a
- * numeric term keeps for its NULL or NaN may still fail it, so the filter above decides (text terms are exact). The
+ * numeric term keeps for its NULL or NaN may still fail it, so the filter decides (text terms are exact), above the
+ * scan or, given as a {@link ScanFilter.Selector}, in it after the terms. The
  * terms run in an order the cursor adapts as it goes, the one that keeps the smallest share of the rows first, a term
  * measured on whole chunks once it has run first, and each term that runs after another runs first on a chunk now and
  * then to be measured again; the rows kept are those every term keeps, so the order changes only
@@ -66,6 +67,8 @@ final class ScanCursor implements Cursor {
     private final long[] starts;
     private final long[] ends;
     private final Plan.ScanTerm[] terms;
+    // chooses among the rows the terms keep; null for none
+    private final ScanFilter.Selector selector;
     // the bounds the operator above puts on the scan's position boundPosition as it runs; null for none
     private final RuntimeBound bound;
     private final int boundPosition;
@@ -113,24 +116,28 @@ final class ScanCursor implements Cursor {
     }
 
     ScanCursor(final Plan.Scan scan, final TableReader reader, final boolean[] reads) {
-        this(scan, reader, reads, null, true, null, -1);
+        this(scan, reader, reads, null, null, true, null, -1);
     }
 
     /** The rows of {@code frame} alone, in scan order; the cursor does not close {@code reader}. */
     ScanCursor(final Plan.Scan scan, final TableReader reader, final boolean[] reads, final Frames.Frame frame) {
-        this(scan, reader, reads, frame, null, -1);
+        this(scan, reader, reads, frame, null, null, -1);
     }
 
-    /** The rows of {@code frame} but some that {@code bound}, null for none, rules out by scan position {@code at}. */
+    /**
+     * The rows of {@code frame} that {@code selector} keeps, null for all, but some that {@code bound}, null for none,
+     * rules out by scan position {@code at}.
+     */
     ScanCursor(
             final Plan.Scan scan,
             final TableReader reader,
             final boolean[] reads,
             final Frames.Frame frame,
+            final ScanFilter.Selector selector,
             final RuntimeBound bound,
             final int at
     ) {
-        this(scan, reader, reads, frame, false, bound, at);
+        this(scan, reader, reads, frame, selector, false, bound, at);
     }
 
     // frame null: every partition's rows in range
@@ -139,10 +146,12 @@ final class ScanCursor implements Cursor {
             final TableReader reader,
             final boolean[] reads,
             final Frames.Frame frame,
+            final ScanFilter.Selector selector,
             final boolean ownsReader,
             final RuntimeBound bound,
             final int boundPosition
     ) {
+        this.selector = selector;
         this.bound = bound;
         this.boundPosition = boundPosition;
         this.reader = reader;
@@ -166,7 +175,7 @@ final class ScanCursor implements Cursor {
             textColumns = textColumns(columns, types, live);
             terms = scan.terms().toArray(new Plan.ScanTerm[0]);
             newestFirst = scan.newestFirst();
-            final boolean selects = terms.length > 0 || bound != null;
+            final boolean selects = terms.length > 0 || selector != null || bound != null;
             sel = selects ? new int[Page.CAPACITY] : null;
             order = new int[terms.length];
             // equalities first, each group as written: a first guess, as an equality most often keeps fewer rows than
@@ -382,7 +391,7 @@ final class ScanCursor implements Cursor {
             }
         }
         if (order.length == 0) {
-            return PartitionReader.keepAll(sel, n, count);
+            return choose(p, from, n, PartitionReader.keepAll(sel, n, count));
         }
         for (int k = 0; k < order.length; k++) {
             final int t = order[k == 0 ? lead : k <= lead ? k - 1 : k];
@@ -409,7 +418,21 @@ final class ScanCursor implements Cursor {
         if (order.length > 1 && ++chunks == REORDER_CHUNKS) {
             reorder();
         }
-        return count;
+        return choose(p, from, n, count);
+    }
+
+    private int choose(final PartitionReader p, final long from, final int n, final int count) {
+        if (selector == null || count == 0) {
+            return count;
+        }
+        // the rows the selector drops are read by no one else, so a damaged value among those it is given is refused
+        // here
+        for (final int c : live) {
+            if (types[c].isText() || types[c].isVariable()) {
+                p.checkRows(columns[c], from, sel, count);
+            }
+        }
+        return selector.select(p, from, n, sel, count);
     }
 
     // the place in order of the term this probe runs first; moves the next probe to the place after it
@@ -533,7 +556,9 @@ final class ScanCursor implements Cursor {
     private void read(final PartitionReader p, final long from, final int n, final Page dst) {
         for (final int c : live) {
             final Vector v = dst.columns[c];
-            if (columns[c] == POSITION) {
+            if (selector != null && selector.holds(c)) {
+                selector.copy(c, 0, n, v);
+            } else if (columns[c] == POSITION) {
                 for (int i = 0; i < n; i++) {
                     v.setLong(i, LateReadCursor.position(partitionIndexes[partition], from + i));
                 }
@@ -553,7 +578,9 @@ final class ScanCursor implements Cursor {
         }
         for (final int c : live) {
             final Vector v = dst.columns[c];
-            if (columns[c] == POSITION) {
+            if (selector != null && selector.holds(c)) {
+                selector.copy(c, first, count, v);
+            } else if (columns[c] == POSITION) {
                 for (int i = 0; i < count; i++) {
                     v.setLong(i, LateReadCursor.position(partitionIndexes[partition], rows[i]));
                 }

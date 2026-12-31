@@ -19,8 +19,15 @@ import dev.marregui.cdb.internal.vector.Vector;
  * timestamp plus or minus a constant. Other terms leave the range as it is. The range never loses a row the filter
  * keeps, but it may hold rows the filter drops, so a term stays in the filter unless {@link #held} says the range
  * alone decides it. A table scan drops the held terms from its filter, and nothing may widen its range afterwards.
+ * Terms that allow several stretches of time give the scan {@link #spans} inside its range.
  */
 final class Pruning {
+
+    /**
+     * The most spans a scan gets. Chosen, not measured: every partition a span meets costs two binary searches on its
+     * timestamps and a frame of its own, so a long list of instants would cut a scan into frames of a few rows.
+     */
+    private static final int MAX_SPANS = 64;
 
     private Pruning() {
     }
@@ -148,9 +155,52 @@ final class Pruning {
      */
     static Plan.TimeRanges ranges(final Bound where, final int ts, final CdbType type, final long nowMicros) {
         final List<long[]> found = union(where, ts, type, nowMicros);
-        if (found == null) {
+        return found == null ? null : timeRanges(found, type);
+    }
+
+    /**
+     * Narrows {@code range}, a scan's {@code [from, to)}, to what those of {@code terms}, its filter's AND terms, that
+     * are an OR or an IN list on column {@code ts} leave of it. Returns the parts they leave when there are several and
+     * no more than {@link #MAX_SPANS}, else null: the range alone then holds them. No part loses a row the filter
+     * keeps.
+     */
+    static Plan.TimeRanges spans(
+            final long[] range,
+            final List<Bound> terms,
+            final int ts,
+            final CdbType type,
+            final long nowMicros
+    ) {
+        List<long[]> parts = new ArrayList<>();
+        addRange(parts, range[0], range[1] == Long.MAX_VALUE ? range[1] : range[1] - 1);
+        boolean narrowed = false;
+        for (final Bound term : terms) {
+            final List<long[]> one = isList(term, ts) ? union(term, ts, type, nowMicros) : null;
+            if (one != null) {
+                parts = intersection(parts, one);
+                narrowed = true;
+            }
+        }
+        if (!narrowed) {
             return null;
         }
+        if (parts.isEmpty()) {
+            // any empty range but one at Long.MAX_VALUE, the open end, which holds the last instant
+            range[0] = 0;
+            range[1] = 0;
+            return null;
+        }
+        range[0] = parts.getFirst()[0];
+        range[1] = after(parts.getLast()[1]);
+        return parts.size() == 1 || parts.size() > MAX_SPANS ? null : timeRanges(parts, type);
+    }
+
+    private static boolean isList(final Bound term, final int ts) {
+        return term instanceof Bound.Call(final String function, final List<Bound> args, final CdbType _)
+                && ("or".equals(function) || "in".equals(function) && isColumn(args.getFirst(), ts));
+    }
+
+    private static Plan.TimeRanges timeRanges(final List<long[]> found, final CdbType type) {
         final long[] from = new long[found.size()];
         final long[] to = new long[found.size()];
         for (int i = 0; i < from.length; i++) {

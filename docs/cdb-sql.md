@@ -1564,6 +1564,7 @@ Read it from the bottom up. It is the picture of section 2, drawn by cdb.
 | `$2` | column number 2 of the step below, counted from 0 |
 | `Scan weather … reads [city, temp]` | of six columns, cdb opens the two the query names |
 | `[-inf, +inf)` | the time range the scan covers: here, all of it |
+| `spans [a, b), [c, d)` | the stretches of time inside that range that the scan reads, for a condition such as `ts < a OR ts >= b` |
 | `terms [$2 > 10.0]` | a test the scan applies while it reads |
 | `-- parallel over frames`, `-- serial` | whether the step runs on several cores or one |
 

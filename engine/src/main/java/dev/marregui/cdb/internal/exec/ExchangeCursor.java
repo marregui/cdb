@@ -21,6 +21,9 @@ import dev.marregui.cdb.internal.vector.Page;
  * frames not started and waits for the ones running before it closes the source. The first failure of a frame closes
  * the job and the source and is thrown by this call and every later one. The pages handed out are the caller's
  * ({@link Page}).</p>
+ *
+ * <p>One that reads {@link #inTurn in turn} uses no worker: for a reader that stops after a page, which would wait for
+ * whole frames of rows it leaves unread.</p>
  */
 public final class ExchangeCursor implements FramedCursor {
 
@@ -31,6 +34,7 @@ public final class ExchangeCursor implements FramedCursor {
     // what each frame's rows go through before they are read, on the thread that reads the frame; null for nothing
     private final Function<Cursor, Cursor> perFrame;
     private final FrameSource source;
+    private final boolean inTurn;
     // submitted at the first next, so a cursor never read costs the pool nothing
     private Job<List<Page>> job;
     private int frame;
@@ -44,7 +48,7 @@ public final class ExchangeCursor implements FramedCursor {
 
     /** The rows of {@code source}; the cursor owns the source. */
     public ExchangeCursor(final FrameSource source) {
-        this(source, source.fields(), null);
+        this(source, source.fields(), null, false);
     }
 
     /**
@@ -52,9 +56,24 @@ public final class ExchangeCursor implements FramedCursor {
      * once. The cursor owns the source.
      */
     ExchangeCursor(final FrameSource source, final List<Field> fields, final Function<Cursor, Cursor> perFrame) {
+        this(source, fields, perFrame, false);
+    }
+
+    private ExchangeCursor(
+            final FrameSource source,
+            final List<Field> fields,
+            final Function<Cursor, Cursor> perFrame,
+            final boolean inTurn
+    ) {
         this.source = source;
         this.fields = fields;
         this.perFrame = perFrame;
+        this.inTurn = inTurn;
+    }
+
+    /** The rows of {@code source}, each page read on the calling thread when it is asked for; owns the source. */
+    static ExchangeCursor inTurn(final FrameSource source) {
+        return new ExchangeCursor(source, source.fields(), null, true);
     }
 
     @Override
@@ -105,6 +124,10 @@ public final class ExchangeCursor implements FramedCursor {
                     return null;
                 }
                 source.context().check();
+                if (inTurn) {
+                    streaming = open(frame++);
+                    continue;
+                }
                 if (job == null) {
                     job = source.context().pool().submit(source.frames(), this::pages, source.context());
                 }

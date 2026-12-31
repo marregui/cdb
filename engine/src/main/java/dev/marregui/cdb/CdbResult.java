@@ -5,6 +5,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 
 import org.jetbrains.annotations.TestOnly;
@@ -21,24 +22,35 @@ import dev.marregui.cdb.internal.vector.Vector;
  * returned; read from any thread. A statement that changes the store has no columns and its {@link #updateCount()}.
  * <p>
  * Each accessor reads the column types its comment names; one of another type is refused with a {@link CdbException}.
+ * A caller that reads every value in row order does it cheaper through a {@link #reader()}.
  */
 public final class CdbResult {
 
     private final List<Field> fields;
-    private final List<Page> pages;
+    private final Page[] pages;
+    // the row each page starts at, then the row count
     private final int[] starts;
+    // each column's type, so that no value looks its field up
+    private final CdbType[] types;
     private final int rowCount;
     private final long updateCount;
     private final boolean truncated;
     private final int timestampIndex;
+    // the page of the row read last, where the next one most likely is. A guess any thread reads and writes with no
+    // ordering: pageOf takes it only when that page holds the row, so a stale one costs a search, never a wrong value
+    private int recentPage;
 
     private CdbResult(final List<Field> fields, final List<Page> pages, final long updateCount, final boolean truncated,
             final int timestampIndex) {
         this.fields = List.copyOf(fields);
-        this.pages = List.copyOf(pages);
+        this.pages = pages.toArray(new Page[0]);
         this.updateCount = updateCount;
         this.truncated = truncated;
         this.timestampIndex = timestampIndex;
+        types = new CdbType[fields.size()];
+        for (int i = 0; i < types.length; i++) {
+            types[i] = fields.get(i).type();
+        }
         starts = new int[pages.size() + 1];
         for (int i = 0; i < pages.size(); i++) {
             starts[i + 1] = starts[i] + pages.get(i).size;
@@ -166,7 +178,7 @@ public final class CdbResult {
 
     /** This result with {@code index}, a column of the planned query, as its designated timestamp (-1: none). */
     CdbResult withTimestampIndex(final int index) {
-        return new CdbResult(fields, pages, updateCount, truncated, index);
+        return new CdbResult(fields, List.of(pages), updateCount, truncated, index);
     }
 
     private static int designated(final List<Field> fields) {
@@ -197,11 +209,16 @@ public final class CdbResult {
     }
 
     public CdbType type(final int column) {
-        return fields.get(column).type();
+        return types[column];
     }
 
     public int rowCount() {
         return rowCount;
+    }
+
+    /** A reader of these rows, on none of them yet; for one thread, while others read the result or their own. */
+    public Reader reader() {
+        return new Reader(this);
     }
 
     /** The rows changed by a statement that changes the store; -1 for a query. */
@@ -224,35 +241,35 @@ public final class CdbResult {
 
     public boolean isNull(final int row, final int column) {
         final int p = pageOf(row);
-        return pages.get(p).columns[column].isNull(row - starts[p]);
+        return pages[p].columns[column].isNull(row - starts[p]);
     }
 
     /** LONG, TIMESTAMP (microseconds) and TIMESTAMP_NS (nanoseconds); {@link Long#MIN_VALUE} for NULL. */
     public long getLong(final int row, final int column) {
         require(column, type(column) == CdbType.LONG || type(column).isTimestamp(), "getLong");
         final int p = pageOf(row);
-        return pages.get(p).columns[column].getLong(row - starts[p]);
+        return pages[p].columns[column].getLong(row - starts[p]);
     }
 
     /** DOUBLE; NaN for NULL. */
     public double getDouble(final int row, final int column) {
         require(column, type(column) == CdbType.DOUBLE, "getDouble");
         final int p = pageOf(row);
-        return pages.get(p).columns[column].getDouble(row - starts[p]);
+        return pages[p].columns[column].getDouble(row - starts[p]);
     }
 
     /** BOOLEAN; false for NULL. */
     public boolean getBoolean(final int row, final int column) {
         require(column, type(column) == CdbType.BOOLEAN, "getBoolean");
         final int p = pageOf(row);
-        return pages.get(p).columns[column].getBoolean(row - starts[p]);
+        return pages[p].columns[column].getBoolean(row - starts[p]);
     }
 
     /** UUID; null for NULL. */
     public UUID getUuid(final int row, final int column) {
         require(column, type(column) == CdbType.UUID, "getUuid");
         final int p = pageOf(row);
-        final Vector values = pages.get(p).columns[column];
+        final Vector values = pages[p].columns[column];
         final int i = row - starts[p];
         return values.isNull(i) ? null : new UUID(values.uuidHigh(i), values.uuidLow(i));
     }
@@ -261,42 +278,42 @@ public final class CdbResult {
     public long getUuidHigh(final int row, final int column) {
         require(column, type(column) == CdbType.UUID, "getUuidHigh");
         final int p = pageOf(row);
-        return pages.get(p).columns[column].uuidHigh(row - starts[p]);
+        return pages[p].columns[column].uuidHigh(row - starts[p]);
     }
 
     /** See {@link #getUuidHigh}. */
     public long getUuidLow(final int row, final int column) {
         require(column, type(column) == CdbType.UUID, "getUuidLow");
         final int p = pageOf(row);
-        return pages.get(p).columns[column].uuidLow(row - starts[p]);
+        return pages[p].columns[column].uuidLow(row - starts[p]);
     }
 
     /** BINARY: a copy of the bytes, null for NULL. */
     public byte[] getBinary(final int row, final int column) {
         require(column, type(column) == CdbType.BINARY, "getBinary");
         final int p = pageOf(row);
-        return pages.get(p).columns[column].arrayBytes(row - starts[p]);
+        return pages[p].columns[column].arrayBytes(row - starts[p]);
     }
 
     /** DOUBLE[]: a copy of the elements, NaN for a NULL one; null for a NULL array. */
     public double[] getDoubleArray(final int row, final int column) {
         require(column, type(column) == CdbType.DOUBLE_ARRAY, "getDoubleArray");
         final int p = pageOf(row);
-        return pages.get(p).columns[column].doubleArrayAt(row - starts[p]);
+        return pages[p].columns[column].doubleArrayAt(row - starts[p]);
     }
 
     /** LONG[]: a copy of the elements, {@link Long#MIN_VALUE} for a NULL one; null for a NULL array. */
     public long[] getLongArray(final int row, final int column) {
         require(column, type(column) == CdbType.LONG_ARRAY, "getLongArray");
         final int p = pageOf(row);
-        return pages.get(p).columns[column].longArrayAt(row - starts[p]);
+        return pages[p].columns[column].longArrayAt(row - starts[p]);
     }
 
     /** SYMBOL, VARCHAR and JSON; null for NULL. */
     public String getText(final int row, final int column) {
         require(column, type(column).isText(), "getText");
         final int p = pageOf(row);
-        return pages.get(p).columns[column].textAt(row - starts[p]);
+        return pages[p].columns[column].textAt(row - starts[p]);
     }
 
     /**
@@ -307,7 +324,7 @@ public final class CdbResult {
         require(column, type(column).isText(), "writeText");
         final int p = pageOf(row);
         final int i = row - starts[p];
-        final Vector texts = pages.get(p).columns[column];
+        final Vector texts = pages[p].columns[column];
         final byte[] bytes = texts.utf8(i);
         if (bytes != null && !hasSurrogate(bytes, texts.utf8Start(i), texts.utf8Length(i))) {
             out.write(bytes, texts.utf8Start(i), texts.utf8Length(i));
@@ -326,15 +343,29 @@ public final class CdbResult {
         return false;
     }
 
-    // short texts fill every page but the last to its row capacity, so the division finds the page; pages of long texts
-    // hold fewer rows, and the search finds theirs
     private int pageOf(final int row) {
-        final int guess = Math.min(row / Page.CAPACITY, pages.size() - 1);
-        if (guess >= 0 && starts[guess] <= row && row < starts[guess + 1]) {
+        final int recent = recentPage;
+        if (holds(recent, row)) {
+            return recent;
+        }
+        final int page = search(row);
+        recentPage = page;
+        return page;
+    }
+
+    private boolean holds(final int page, final int row) {
+        return page < pages.length && starts[page] <= row && row < starts[page + 1];
+    }
+
+    // short texts fill every page but the last to its row capacity, so the division finds the page; pages of long texts
+    // hold fewer rows, as do those of a filter, and the halving finds theirs
+    private int search(final int row) {
+        final int guess = Math.min(row / Page.CAPACITY, pages.length - 1);
+        if (guess >= 0 && holds(guess, row)) {
             return guess;
         }
         int lo = 0;
-        int hi = pages.size() - 1;
+        int hi = pages.length - 1;
         while (lo < hi) {
             final int mid = (lo + hi + 1) >>> 1;
             if (starts[mid] <= row) {
@@ -352,6 +383,102 @@ public final class CdbResult {
 
         /** Takes the next rows; {@code batch} stays valid, and is the callee's to keep or drop. */
         void accept(CdbResult batch) throws X;
+    }
+
+    /**
+     * Reads the values of one row after another, for a caller that writes a whole result out: {@link #moveTo} finds
+     * the row's page once, and each value is then two array loads. The accessors answer as the result's own of that
+     * name do, but check the column's type with {@code assert} only: on a column of another type they fail or answer
+     * another value. They need a row moved to. One thread only.
+     */
+    public static final class Reader {
+
+        private final CdbResult result;
+        // the columns of the page the row is in, whose rows are [first, end)
+        private Vector[] columns;
+        private int first;
+        private int end;
+        // the row's index in the page
+        private int index;
+
+        private Reader(final CdbResult result) {
+            this.result = result;
+        }
+
+        /** Moves to {@code row}, in any order; an {@link IndexOutOfBoundsException} when the result has no such row. */
+        public void moveTo(final int row) {
+            if (row < first || row >= end) {
+                Objects.checkIndex(row, result.rowCount);
+                final int page = result.search(row);
+                columns = result.pages[page].columns;
+                first = result.starts[page];
+                end = result.starts[page + 1];
+            }
+            index = row - first;
+        }
+
+        public CdbType type(final int column) {
+            return result.types[column];
+        }
+
+        /** Of a column of any type. */
+        public boolean isNull(final int column) {
+            return columns[column].isNull(index);
+        }
+
+        /** See {@link CdbResult#getLong}. */
+        public long getLongQuick(final int column) {
+            assert type(column) == CdbType.LONG || type(column).isTimestamp();
+            return columns[column].getLong(index);
+        }
+
+        /** See {@link CdbResult#getDouble}. */
+        public double getDoubleQuick(final int column) {
+            assert type(column) == CdbType.DOUBLE;
+            return columns[column].getDouble(index);
+        }
+
+        /** See {@link CdbResult#getBoolean}. */
+        public boolean getBooleanQuick(final int column) {
+            assert type(column) == CdbType.BOOLEAN;
+            return columns[column].getBoolean(index);
+        }
+
+        /** See {@link CdbResult#getUuidHigh}. */
+        public long getUuidHighQuick(final int column) {
+            assert type(column) == CdbType.UUID;
+            return columns[column].uuidHigh(index);
+        }
+
+        /** See {@link CdbResult#getUuidLow}. */
+        public long getUuidLowQuick(final int column) {
+            assert type(column) == CdbType.UUID;
+            return columns[column].uuidLow(index);
+        }
+
+        /** See {@link CdbResult#getBinary}. */
+        public byte[] getBinaryQuick(final int column) {
+            assert type(column) == CdbType.BINARY;
+            return columns[column].arrayBytes(index);
+        }
+
+        /** See {@link CdbResult#getDoubleArray}. */
+        public double[] getDoubleArrayQuick(final int column) {
+            assert type(column) == CdbType.DOUBLE_ARRAY;
+            return columns[column].doubleArrayAt(index);
+        }
+
+        /** See {@link CdbResult#getLongArray}. */
+        public long[] getLongArrayQuick(final int column) {
+            assert type(column) == CdbType.LONG_ARRAY;
+            return columns[column].longArrayAt(index);
+        }
+
+        /** See {@link CdbResult#getText}. */
+        public String getTextQuick(final int column) {
+            assert type(column).isText();
+            return columns[column].textAt(index);
+        }
     }
 
     /** Takes the pages {@link #each} hands over, each its own to keep. */

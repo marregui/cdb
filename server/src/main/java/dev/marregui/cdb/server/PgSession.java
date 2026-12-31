@@ -1024,11 +1024,17 @@ final class PgSession {
 
     private void rows(final CdbResult result, final int from, final int to, final short[] formats) throws IOException {
         final int columns = result.columnCount();
+        final short[] columnFormats = new short[columns];
+        for (int column = 0; column < columns; column++) {
+            columnFormats[column] = format(formats, column);
+        }
+        final CdbResult.Reader reader = result.reader();
         for (int row = from; row < to; row++) {
+            reader.moveTo(row);
             out.begin('D').int16(columns);
             try {
                 for (int column = 0; column < columns; column++) {
-                    PgTypes.value(out, result, row, column, format(formats, column));
+                    PgTypes.value(out, reader, column, columnFormats[column]);
                 }
             } catch (final OutOfMemoryError e) {
                 // the message needs its length first, so a row is held whole; the error takes its place in the buffer

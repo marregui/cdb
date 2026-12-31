@@ -10,6 +10,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.EnumMap;
+import java.util.Map;
 import java.util.Random;
 import java.util.SplittableRandom;
 
@@ -40,6 +42,8 @@ class PgValueTest {
     /// Enough random rows to meet each branch of each encoding many times; a second or two of appends.
     private static final int RANDOM_ROWS = 5_000;
     private static final int RANDOM_ARRAYS = 40;
+    /// Rows of every type: more than two pages of at most 1,024.
+    private static final int PAGED_ROWS = 2_500;
     private static final int FLOAT8_ARRAY_OID = 1022;
     /// Enough random timestamps to cross every month, leap day and era boundary of the hand-written calendar.
     private static final int TIMESTAMPS = 200_000;
@@ -138,6 +142,40 @@ class PgValueTest {
         }
         assertThat(new String(PgTypes.text(result, 2, 0), StandardCharsets.UTF_8))
                 .isEqualTo("{NULL,Infinity,-Infinity,-0.0,4.9E-324,1.7976931348623157E308}");
+    }
+
+    /// Every type, NULL in every third row, over several pages: one reader moved from row to row writes in both formats
+    /// the bytes of the array encoding, and the length -1 for the NULLs.
+    @Test
+    void writesNullsOfEveryTypeOverSeveralPages() throws IOException {
+        final Map<CdbType, String> values = new EnumMap<>(CdbType.class);
+        values.put(CdbType.BOOLEAN, "x % 2 = 0");
+        values.put(CdbType.LONG, "x");
+        values.put(CdbType.DOUBLE, "x / 8.0");
+        values.put(CdbType.TIMESTAMP, "(x * 1000003)::TIMESTAMP");
+        values.put(CdbType.TIMESTAMP_NS, "(x * 1000003)::TIMESTAMP_NS");
+        values.put(CdbType.SYMBOL, "('host-' || (x % 7))::SYMBOL");
+        values.put(CdbType.VARCHAR, "'é日😀' || x");
+        values.put(CdbType.JSON, "'[1]'::JSON");
+        values.put(CdbType.UUID, "rnd_uuid4()");
+        values.put(CdbType.DOUBLE_ARRAY, "ARRAY[1.5, 2.5]");
+        values.put(CdbType.LONG_ARRAY, "ARRAY[1, 2]");
+        values.put(CdbType.BINARY, "'\\x01'::BINARY");
+        assertThat(values).containsOnlyKeys(CdbType.values());
+        for (final Map.Entry<CdbType, String> value : values.entrySet()) {
+            final CdbResult result = cdb.run("SELECT CASE WHEN x % 3 = 0 THEN NULL ELSE " + value.getValue()
+                    + " END AS v FROM long_sequence(" + PAGED_ROWS + ')');
+            assertThat(result.type(0)).isEqualTo(value.getKey());
+            assertThat(result.rowCount()).isEqualTo(PAGED_ROWS);
+            for (int format = 0; format <= 1; format++) {
+                final CdbResult.Reader reader = result.reader();
+                for (int row = 0; row < PAGED_ROWS; row++) {
+                    assertThat(result.isNull(row, 0)).isEqualTo((row + 1) % 3 == 0);
+                    assertThat(written(result, reader, row, format)).as("%s, row %d, format %d", value.getKey(), row,
+                            format).isEqualTo(expected(result, row, format));
+                }
+            }
+        }
     }
 
     /// A binary array parameter is the text its cast reads; one of more dimensions, of another lower bound, of other
@@ -241,10 +279,12 @@ class PgValueTest {
 
     private static void encode(final PgOutput out, final CdbResult result) throws IOException {
         for (int format = 0; format <= 1; format++) {
+            final CdbResult.Reader reader = result.reader();
             for (int row = 0; row < result.rowCount(); row++) {
+                reader.moveTo(row);
                 out.begin('D').int16(result.columnCount());
                 for (int column = 0; column < result.columnCount(); column++) {
-                    PgTypes.value(out, result, row, column, format);
+                    PgTypes.value(out, reader, column, format);
                 }
                 out.end();
             }
@@ -253,11 +293,17 @@ class PgValueTest {
     }
 
     private static byte[] written(final CdbResult result, final int row, final int format) throws IOException {
+        return written(result, result.reader(), row, format);
+    }
+
+    private static byte[] written(final CdbResult result, final CdbResult.Reader reader, final int row,
+            final int format) throws IOException {
         final ByteArrayOutputStream socket = new ByteArrayOutputStream();
         final PgOutput out = new PgOutput(socket);
+        reader.moveTo(row);
         out.begin('D').int16(result.columnCount());
         for (int column = 0; column < result.columnCount(); column++) {
-            PgTypes.value(out, result, row, column, format);
+            PgTypes.value(out, reader, column, format);
         }
         out.end();
         out.flush();

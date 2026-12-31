@@ -148,7 +148,8 @@ every table, and copies the tables to a folder that must be absent or empty. The
 | State | Guarded by |
 |---|---|
 | the tables, their files and their logs | `Store`, not this package: the field of `Cdb` that holds the store never changes |
-| a `CdbResult` | nothing needed: it is not changed after it is built, so any thread may read it |
+| a `CdbResult` | nothing needed: it is not changed after it is built, so any thread may read it. The page read last is kept as a guess without order, and checked before use |
+| a `CdbResult.Reader` | nothing: one thread uses it |
 | the flag in `CdbCancel` | `volatile`: written by the cancelling thread, read by the statement and its workers |
 | a `CdbAppender` | nothing: one thread uses it |
 | the definitions, the cancel and the read lag of one statement | scoped values: bound for the call, not shared |
@@ -170,7 +171,7 @@ every table, and copies the tables to a folder that must be absent or empty. The
 | Class | Role |
 |---|---|
 | `Cdb` | The open database: `run`, `stream`, `describe`, `explain`, `appender`, `tables`, `health`, `close`. Takes a statement from text to rows and plans it again when a column changed. |
-| `CdbResult` | The answer: columns and pages of a query, or the row count of a change. Finds a cell by row and column. Its nested `Batches` is what you give to `stream`. |
+| `CdbResult` | The answer: columns and pages of a query, or the row count of a change. Finds a cell by row and column. Its nested `Reader` reads row after row for a caller that writes a whole answer out, and checks a column's type with `assert` only. Its nested `Batches` is what you give to `stream`. |
 | `CdbAppender` | The interface for writing rows without SQL: a table, values by column name, a time, `flush()`. Creates missing tables and columns. `IlpAppender` in `internal.store` implements it. |
 | `CdbOptions` | How a database is opened: forced commits or timed ones, storage limit, files folder. A record that refuses negative numbers. |
 | `CdbCancel` | The flag that asks one running statement to stop. |

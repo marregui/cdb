@@ -59,13 +59,24 @@ A *segment* is a scan with any filters and projections on top that look at one r
 decides. A function whose value depends on the order of the calls, such as `rnd_double()`, is not row-local, and what
 holds it runs serially.
 
-`Frames.of` cuts the scan. A frame has at most 65,536 rows, 64 pages, and never crosses a partition. The cuts depend on
+`Frames.of` cuts the scan. A frame has at most 65,536 rows, 64 pages, and never crosses a partition. When the
+scan has spans, stretches of time inside its range, each span with rows in a partition is cut on its own and the rows
+between two spans are in no frame. Like the rows outside the range, they are not read, so a damaged value among them
+goes unnoticed until a query reads it. The cuts depend on
 the snapshot and the scan, never on the number of threads. So the answer does not depend on
 that number either.
 
 `FrameSource` holds one snapshot for all frames. For each frame, `open(f)` builds a small tree of its own: a
 `ScanCursor`, then a `FilterCursor` or `ProjectCursor` per step. Each tree compiles its own expressions, because a
 compiled expression reuses its memory and two threads must not share it.
+
+The scan takes over what it can of the filter just above it (`ScanFilter`), so that it copies the columns of the kept
+rows only. An `AND` term that reads one `SYMBOL` column is computed once per value of the column's dictionary, whatever
+the term is: `IN`, `LIKE`, an `OR` of equalities. The rows are then chosen by their keys. A term over columns of fixed
+size is computed on those columns alone, for the rows still kept, and what it read is not read again for the answer. A
+term over a `VARCHAR`, `JSON`, array or `BINARY` column stays in a `FilterCursor` above. Only a filter that no row can
+fail is split: one that can fail must see every row. The split is made when the frames are opened, so the plan and
+`EXPLAIN` show the whole filter.
 
 A join over a segment can hand its frames on as well. `FramedCursor.frames()` reads the right side, then gives the
 joined rows frame by frame, through any filters and projections above the join (`FrameStageCursor`). `GROUP BY` and a
@@ -231,6 +242,18 @@ cannot fail: a row left out must not hide an error.
 `LateReadCursor` takes over when the limit is at most 10,000, the input is a scan or a filtered scan, and there is a
 column the sort does not need. It scans only the columns of the keys and the filter, plus each row's position:
 `partition << 40 | row`. After the sort it fetches the rest for the rows that won.
+
+`LIMIT -n` over a scan, filtered or projected, is read from the end. The scan runs newest first, which is table order
+turned round, ties included. `LimitCursor` stops it after `n` rows, and `ReversedCursor` turns those back, so the rows
+before them are never read. The filters and expressions must not be able to fail, as a row left unread must not hide an
+error. In every other case `LimitCursor` reads the whole input and keeps the pages of the last `n` rows; so it does for
+bounds that leave out rows at the end. It does too when `n` is more than a page and more than 1/32 of the scan's rows
+before filters (`Executor.TAIL_SHARE`): turning so many pages twice costs more than the rows left unread save. That
+share is known only once the table is open, so `EXPLAIN` notes
+`read from the end unless over 1/32 of the scan` for a limit of more than a page.
+
+A limit of at most a page, from either end, over a scan that no condition thins out is read by the query's thread alone
+(`LimitCursor.stopsWithinAPage`). The workers would read whole frames, twelve on eleven threads, for a page of rows.
 
 ### 2.8 Joins
 
@@ -421,7 +444,7 @@ it was.
 |---|---|
 | `Executor` | the entry: a plan to a tree of cursors, to a runner, or to the text of `EXPLAIN` |
 | `Subqueries` | runs the `IN` subqueries of a plan before its cursors are built |
-| `Frames` | cuts a scan into frames of at most 65,536 rows inside one partition |
+| `Frames` | cuts a scan into frames of at most 65,536 rows inside one partition, and inside one span when the scan has spans |
 | `FrameSource` | one snapshot and its frames; opens a frame's scan, filters and projections |
 | `FrameInput` | rows cut in frames, each read on any thread; a `FrameSource` is one, `StagedFrames` another |
 | `StagedFrames` | the frames of another input, each through one more step, such as a filter or a projection |
@@ -431,9 +454,11 @@ it was.
 | `ScanCursor` | reads a table: selects by terms, then copies the columns needed |
 | `ExchangeCursor` | hands out the pages of parallel frames in frame order |
 | `AheadPages` | counts the bytes of pages read before their turn |
+| `ScanFilter` | the part of a filter its scan decides: by dictionary value, or on the filter's own columns |
 | `FilterCursor` | keeps the rows whose condition is true, packed into full pages |
 | `ProjectCursor` | computes the output columns, passing plain ones on |
 | `LimitCursor` | cuts the rows by position, from the start or from the end, and closes its input early; leaving out the last `b` rows, it holds a page only until `b` rows follow it |
+| `ReversedCursor` | the rows of its input from last to first, for a limit read from the end |
 | `JsonEachCursor` | one row per element of a JSON value |
 | `EachRows` | a subquery over each outer row's JSON elements, a page of outer rows at once |
 | `GroupByCursor` | `GROUP BY` and aggregates without keys, in order of first appearance |
@@ -485,6 +510,8 @@ serial answer, and `SqlDifferentialTest` compares random queries with the answer
 | change how groups are found | `AggKeys`, `AggTable.add` | `AggSymbolKeyTest`, `AggTableMergeTest`, `GroupLimitTest` |
 | add a bucket unit or a fill | `AggBuckets`, `SampleByCursor.layOutFill` | `AggBucketsTest`, `SampleByCursorTest`, `SampleByRunsTest` |
 | change an order or a limit | `SortCursor`, `LateReadCursor.applies` | `SortCursorTest`, `SortCursorTopKTest`, `LateReadSortTest`, `RuntimeBoundTest`, `ParallelSortTest` |
+| change what a scan decides of its filter | `ScanFilter.of` | `ScanFilterTest`, `ParallelEquivalenceTest`, `SampleByLatestCursorTest` |
+| change a limit from the end | `Executor.lastRows`, `ReversedCursor` | `LimitCursorTest`, `ReversedCursorTest`, `TailLimitTest` |
 | change a join | `JoinCursor`, `AsOfJoinCursor`, `AsOfFramesCursor` | `JoinCursorTest`, `JoinKeyBoundTest`, `ParallelJoinWindowTest`, `AsOfJoinTest`, `AsOfFramesCursorTest` |
 | change what a repeated `WITH` query keeps | `SharedRows`; `Sharing` in `internal.planner` for which are shared | `SharedRowsTest`, `SharedWithTest` |
 | change `LATEST ON` | `LatestOnCursor.newestFirst` | `LatestOnCursorDifferentialTest`, `LatestOnEarlyStopTest` |

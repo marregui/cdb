@@ -1,6 +1,7 @@
 package dev.marregui.cdb.internal.exec;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import dev.marregui.cdb.Timestamps;
@@ -11,7 +12,8 @@ import dev.marregui.cdb.internal.vector.Page;
 
 /**
  * The frames a scan's rows split into for parallel work: per partition in the scan's time range, its rows in range cut
- * at the multiples of {@link #FRAME_ROWS} counted from the partition's first row. The split depends only on the
+ * at the multiples of {@link #FRAME_ROWS} counted from the partition's first row; for a scan with spans the rows of
+ * each span are cut so, and those between two spans are in no frame. The split depends only on the
  * snapshot and the scan, never on the pool's size, so the merged answer is the same bits on every run. In time order,
  * or newest first for a {@code newestFirst} scan (the newest partition first, each partition's last frame first).
  */
@@ -55,7 +57,8 @@ public final class Frames {
 
     /**
      * Per partition of {@code reader}'s snapshot, the rows inside {@code scan}'s time range, found by binary search on
-     * the timestamp: one frame per partition holding any, in time order whatever the scan's order.
+     * the timestamp: one frame per partition holding any, or per span with rows in the partition when the scan has
+     * spans, in time order whatever the scan's order.
      */
     static List<Frame> ranges(final Plan.Scan scan, final TableReader reader) {
         final int ts = reader.def().timestampIndex();
@@ -78,9 +81,35 @@ public final class Frames {
             final long start = ts < 0 || p.minTimestamp() >= from ? 0 : p.rowAtOrAfter(ts, from);
             final long end = ts < 0 || !bounded || p.maxTimestamp() < to ? p.rowCount() : p.rowAtOrAfter(ts, to);
             if (start < end) {
-                ranges.add(new Frame(i, start, end));
+                if (scan.spans() == null) {
+                    ranges.add(new Frame(i, start, end));
+                } else {
+                    addSpans(ranges, scan.spans(), new Frame(i, start, end), p, ts);
+                }
             }
         }
         return ranges;
+    }
+
+    // adds the rows of range, some of partition p, that lie in each of spans: both have an end of their own
+    private static void addSpans(
+            final List<Frame> ranges,
+            final Plan.TimeRanges spans,
+            final Frame range,
+            final PartitionReader p,
+            final int ts
+    ) {
+        final long min = p.minTimestamp();
+        final long max = p.maxTimestamp();
+        final int found = Arrays.binarySearch(spans.to(), min);
+        for (int k = found >= 0 ? found : -found - 1; k < spans.from().length && spans.from()[k] <= max; k++) {
+            final long from = spans.from()[k];
+            final long to = spans.to()[k];
+            final long start = from <= min ? range.fromRow() : Math.max(range.fromRow(), p.rowAtOrAfter(ts, from));
+            final long end = to >= max ? range.toRow() : Math.min(range.toRow(), p.rowAtOrAfter(ts, to + 1));
+            if (start < end) {
+                ranges.add(new Frame(range.partition(), start, end));
+            }
+        }
     }
 }

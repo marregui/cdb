@@ -10,6 +10,7 @@ import java.util.Base64;
 
 import org.jetbrains.annotations.TestOnly;
 
+import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.json.Json;
@@ -94,12 +95,13 @@ public final class JsonWriter {
         final StringBuilder json = new StringBuilder(2 * CHUNK_CHARS);
         final char[] chunk = new char[CHUNK_CHARS];
         header(json, query, rows).append(",\"dataset\":[");
+        final CdbType[] types = types(rows);
         final int count = rows.rowCount();
         for (int row = 0; row < count; row++) {
             if (row > 0) {
                 json.append(',');
             }
-            row(json, rows, row, raw, out, chunk);
+            row(json, rows, types, row, raw, out, chunk);
         }
         json.append("],\"count\":").append(skipped + count).append('}');
         drain(json, out, chunk);
@@ -120,9 +122,10 @@ public final class JsonWriter {
         final StringBuilder json = new StringBuilder(2 * CHUNK_CHARS);
         final char[] chunk = new char[CHUNK_CHARS];
         header(json, query, rows).append("}\n");
+        final CdbType[] types = types(rows);
         final int count = rows.rowCount();
         for (int row = 0; row < count; row++) {
-            row(json, rows, row, true, out, chunk);
+            row(json, rows, types, row, true, out, chunk);
             json.append('\n');
         }
         drain(json, out, chunk);
@@ -185,6 +188,15 @@ public final class JsonWriter {
         return json.append("],\"timestamp\":").append(rows.timestampIndex());
     }
 
+    // each column's type, asked once for all rows
+    private static CdbType[] types(final Rows rows) {
+        final CdbType[] types = new CdbType[rows.columnCount()];
+        for (int column = 0; column < types.length; column++) {
+            types[column] = rows.type(column);
+        }
+        return types;
+    }
+
     private static void number(final StringBuilder json, final double value) {
         if (Double.isFinite(value)) {
             json.append(value);
@@ -235,18 +247,18 @@ public final class JsonWriter {
     private static void row(
             final StringBuilder json,
             final Rows rows,
+            final CdbType[] types,
             final int row,
             final boolean raw,
             final Writer out,
             final char[] chunk
     ) throws IOException {
         json.append('[');
-        final int columns = rows.columnCount();
-        for (int column = 0; column < columns; column++) {
+        for (int column = 0; column < types.length; column++) {
             if (column > 0) {
                 json.append(',');
             }
-            value(json, rows, row, column, raw, out, chunk);
+            value(json, rows, types[column], row, column, raw, out, chunk);
             if (json.length() >= CHUNK_CHARS) {
                 drain(json, out, chunk);
             }
@@ -284,17 +296,19 @@ public final class JsonWriter {
     private static void value(
             final StringBuilder json,
             final Rows rows,
+            final CdbType type,
             final int row,
             final int column,
             final boolean raw,
             final Writer out,
             final char[] chunk
     ) throws IOException {
-        if (rows.isNull(row, column)) {
+        // number writes null for the NULL of its type
+        if (type != CdbType.LONG && type != CdbType.DOUBLE && rows.isNull(row, column)) {
             json.append("null");
             return;
         }
-        switch (rows.type(column)) {
+        switch (type) {
             case LONG -> number(json, rows.getLong(row, column));
             case DOUBLE -> number(json, rows.getDouble(row, column));
             case TIMESTAMP -> dateTime(json.append('"'), rows.getLong(row, column), 'T').append("Z\"");
@@ -337,22 +351,24 @@ public final class JsonWriter {
         final long month = monthIndex < 10L ? monthIndex + 3L : monthIndex - 9L;
         final long year = yearOfEra + era * 400L + (month <= 2L ? 1L : 0L);
         if (fourDigitYear(micros)) {
-            digits(sink, year, 4);
+            pair(pair(sink, year / 100L), year % 100L);
         } else {
             sink.append(year);
         }
         sink.append('-');
-        digits(sink, month, 2).append('-');
-        digits(sink, day, 2).append(separator);
-        digits(sink, ofDay / MICROS_PER_HOUR, 2).append(':');
-        digits(sink, ofDay % MICROS_PER_HOUR / MICROS_PER_MINUTE, 2).append(':');
-        digits(sink, ofDay % MICROS_PER_MINUTE / MICROS_PER_SECOND, 2).append('.');
-        return digits(sink, ofDay % MICROS_PER_SECOND, 6);
+        pair(sink, month).append('-');
+        pair(sink, day).append(separator);
+        pair(sink, ofDay / MICROS_PER_HOUR).append(':');
+        pair(sink, ofDay % MICROS_PER_HOUR / MICROS_PER_MINUTE).append(':');
+        pair(sink, ofDay % MICROS_PER_MINUTE / MICROS_PER_SECOND).append('.');
+        final long fraction = ofDay % MICROS_PER_SECOND;
+        return pair(pair(pair(sink, fraction / 10_000L), fraction / 100L % 100L), fraction % 100L);
     }
 
     static StringBuilder dateTimeNanos(final StringBuilder sink, final long nanos, final char separator) {
-        return digits(dateTime(sink, Math.floorDiv(nanos, Timestamps.NANOS_PER_MICRO), separator),
-                Math.floorMod(nanos, Timestamps.NANOS_PER_MICRO), 3);
+        final long rest = Math.floorMod(nanos, Timestamps.NANOS_PER_MICRO);
+        dateTime(sink, Math.floorDiv(nanos, Timestamps.NANOS_PER_MICRO), separator).append((char) ('0' + rest / 100L));
+        return pair(sink, rest % 100L);
     }
 
     /** Whether {@code micros} since the epoch falls in the years 0 to 9999, in UTC. */
@@ -360,16 +376,8 @@ public final class JsonWriter {
         return micros >= MICROS_OF_YEAR_0 && micros < MICROS_OF_YEAR_10000;
     }
 
-    /** Appends {@code value}, {@code 0 <= value < 10^width}, in {@code width} digits with leading zeros. */
-    static StringBuilder digits(final StringBuilder sink, final long value, final int width) {
-        long scale = 1L;
-        for (int i = 1; i < width; i++) {
-            scale *= 10L;
-        }
-        for (long rest = value; scale > 0L; scale /= 10L) {
-            sink.append((char) ('0' + rest / scale));
-            rest %= scale;
-        }
-        return sink;
+    // value, 0 to 99, in two digits
+    private static StringBuilder pair(final StringBuilder sink, final long value) {
+        return sink.append((char) ('0' + value / 10L)).append((char) ('0' + value % 10L));
     }
 }

@@ -242,7 +242,7 @@ class ParallelEquivalenceTest {
 
     // a WHERE clause of table t, or none
     private static String where(final int t) {
-        return switch (random.nextInt(11)) {
+        return switch (random.nextInt(17)) {
             case 0 -> " WHERE n > " + random.between(-1_000, 1_000);
             case 1 -> " WHERE sym = 's" + random.nextInt(DIM_KEYS) + '\'';
             case 2 -> {
@@ -257,6 +257,12 @@ class ParallelEquivalenceTest {
             case 6 -> " WHERE u >= '" + pool[random.nextInt(pool.length)] + '\'';
             case 7 -> " WHERE NOT (flag AND n > 0)";
             case 8 -> " WHERE flag IS NULL OR flag != true";
+            case 9 -> " WHERE sym IN ('s1', 's" + random.nextInt(DIM_KEYS) + "', 'absent')";
+            case 10 -> " WHERE sym NOT IN ('s1', 's2') AND n < " + random.between(-1_000, 1_000);
+            case 11 -> " WHERE sym LIKE 's1%' OR sym IS NULL";
+            case 12 -> " WHERE (p > 990 OR n < -950) AND sym != 's3'";
+            case 13 -> " WHERE sym = 's1' OR n = 7";
+            case 14 -> " WHERE sym >= 's2' AND s LIKE '%1%' AND d BETWEEN 100 AND -100";
             default -> "";
         };
     }
