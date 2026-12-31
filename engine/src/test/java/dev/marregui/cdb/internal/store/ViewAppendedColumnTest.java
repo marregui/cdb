@@ -56,7 +56,7 @@ class ViewAppendedColumnTest {
             createTable(cdb);
             createStored(cdb);
             cdb.run("ALTER TABLE b DROP COLUMN v");
-            assertThat(statusOf(cdb, "mv").reason()).isNotNull();
+            assertEventually(() -> statusOf(cdb, "mv").reason() != null, "the view is invalid");
             append(cdb, "w");
             assertEventually(() -> statusOf(cdb, "mv").reason() == null, "the view is valid again");
             cdb.run("REFRESH MATERIALIZED VIEW mv");
