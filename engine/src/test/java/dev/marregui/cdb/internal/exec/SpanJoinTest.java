@@ -230,10 +230,7 @@ class SpanJoinTest {
                 "(SELECT * FROM many LIMIT 30000) a")) {
             final String sql = "SELECT count(), sum(b.i) FROM " + left + " JOIN r b ON a.s = b.s AND b.ts = a.ts";
             assertThat(way(sql)).isEqualTo("right first");
-            final Plan plan = ParallelRows.plan(store, sql, NOW);
-            final ParallelRows.Answer want = answer(ParallelRows.plan(store, "SELECT count(), sum(b.i) FROM " + left
-                    + " JOIN r b ON a.ts = b.ts WHERE a.s = b.s", NOW), 3);
-            assertThat(answer(plan, 3).differenceFrom(want, false)).isNull();
+            checkAgainst(sql, "SELECT count(), sum(b.i) FROM " + left + " JOIN r b ON a.ts = b.ts WHERE a.s = b.s");
         }
     }
 
@@ -247,18 +244,19 @@ class SpanJoinTest {
         assertThat(leftRowsRead(left + right + on)).isPositive().isLessThan(MANY_ROWS / 10);
         assertThat(leftRowsRead(left + " LEFT" + right + on)).isGreaterThan(MANY_ROWS / 2);
         // a right without a filter: unless its keys come first, the left has too many rows to be held
-        final String high = left + " JOIN high b ON a.i = b.i AND b.ts <= a.ts";
+        final String paired = left + " JOIN high b ON a.i = b.i";
+        // about half of the pairs of a key are in it
+        final String cut = "b.ts BETWEEN dateadd('h', -16, a.ts) AND a.ts";
+        final String high = paired + " AND " + cut;
         assertThat(leftRowsRead(high)).isPositive().isLessThan(MANY_ROWS / 10);
         assertThat(way(high)).isEqualTo("left first");
-        for (final String sql : List.of(high, left + right + on, left + " LEFT" + right + on,
+        // paired by the key alone and filtered: testing every pair of the two would take minutes
+        checkAgainst(high, paired + " WHERE " + cut);
+        for (final String sql : List.of(left + right + on, left + " LEFT" + right + on,
                 left + " JOIN (SELECT * FROM r WHERE i < 0)" + on,
                 left + " JOIN (SELECT * FROM r WHERE k IS NULL AND i % 100 < 9) b ON a.k = b.k AND b.ts = a.ts")) {
             assertThat(explain(sql)).as(sql).contains(NOTE);
-            final Plan plan = ParallelRows.plan(store, sql, NOW);
-            final ParallelRows.Answer want = ParallelRows.drain(SerialPlans.open(plan, store, NOW));
-            for (final int threads : POOLS) {
-                assertThat(answer(plan, threads).differenceFrom(want, false)).as("%s pool=%d", sql, threads).isNull();
-            }
+            checkAgainst(sql, sql);
         }
     }
 
@@ -458,8 +456,14 @@ class SpanJoinTest {
     }
 
     private static void checkOne(final String sql) {
+        checkAgainst(sql, sql);
+    }
+
+    /// The query at every pool size against what `reference` answers on one thread, without the join under test.
+    private static void checkAgainst(final String sql, final String reference) {
         final Plan plan = ParallelRows.plan(store, sql, NOW);
-        final ParallelRows.Answer want = ParallelRows.drain(SerialPlans.open(plan, store, NOW));
+        final ParallelRows.Answer want =
+                ParallelRows.drain(SerialPlans.open(ParallelRows.plan(store, reference, NOW), store, NOW));
         for (final int threads : POOLS) {
             assertThat(answer(plan, threads).differenceFrom(want, false)).as("%s pool=%d", sql, threads).isNull();
         }
