@@ -78,6 +78,8 @@ final class DefaultWriter implements TableWriter {
     private static final long QUESTION_MARKS = '?' * BYTE_ONES;
     private static final System.Logger LOG = System.getLogger(DefaultWriter.class.getName());
     private static final int INITIAL_ROWS = 1024;
+    // 0001-01-01: the partition starts of Retention are exact from year 0 on
+    private static final long YEAR_ONE_MICROS = -62_135_596_800_000_000L;
     private static final long[] NO_DETACHED_STARTS = new long[0];
 
     private final Store store;
@@ -2482,9 +2484,10 @@ final class DefaultWriter implements TableWriter {
             final long floor = ts < 0 ? Long.MIN_VALUE : partitionFloor(t);
             final int at = partAt(partitions, floor, t);
             from = t;
-            // each row is searched in a table without partitions, and before 1970: near the start of the range a
-            // partition's start or end wraps, and the start of a month or year before year 0 is not exact
-            endMicros = floor >= 0L && floor <= micros ? Retention.next(floor, def.partitionBy()) : Long.MIN_VALUE;
+            // each row before year 1 of a table with partitions is searched: near the start of the range a partition's
+            // start or end wraps, and the start of a month or year before year 0 is not exact
+            endMicros = floor == Long.MIN_VALUE || floor >= YEAR_ONE_MICROS && floor <= micros
+                    ? Retention.next(floor, def.partitionBy()) : Long.MIN_VALUE;
             until = at >= 0 && at + 1 < partitions.size() && partitions.get(at + 1).lowerBound() == floor
                     ? partitions.get(at + 1).minTimestamp() : Long.MAX_VALUE;
             if (at >= 0 && (!hit[at] || t < earliest[at])) {
