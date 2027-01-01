@@ -718,8 +718,8 @@ folder is trusted: a hard link in it reaches the file it names.
 ## 5. How data is stored
 
 A database in cdb is a folder, the data root. Each table is a folder inside it. Each partition has its own folder
-with column files, or with one Parquet file when you archived it ([§7.2](#72-remove-data-yourself)). The diagram
-shows a table partitioned by day.
+with column files, or several when late rows cut it ([§5.3](#53-partitions)), or a folder with one Parquet file when
+you archived it ([§7.2](#72-remove-data-yourself)). The diagram shows a table partitioned by day.
 
 ![A cdb table on disk: one folder per day, one file per column, and the few files a query reads](images/cdb-storage.svg)
 
@@ -751,9 +751,9 @@ began below the limit is not refused, so one large batch can pass it. `DELETE` a
 
 ### 5.3 Partitions
 
-`PARTITION BY` chooses how much time one folder holds.
+`PARTITION BY` chooses how much time one partition holds.
 
-| `PARTITION BY` | One folder holds | A folder's name |
+| `PARTITION BY` | One partition holds | Its folder's name |
 |---|---|---|
 | `HOUR` | one hour | `2026-11-19T14` |
 | `DAY` | one day | `2026-11-19` |
@@ -763,14 +763,28 @@ began below the limit is not refused, so one large batch can pass it. `DELETE` a
 | `NONE` | the whole table | `default` |
 
 On disk each name ends with the number of the transaction that wrote the folder, as in `2026-11-19.2`. When cdb
-must rewrite a day, it writes a new folder under a new number. A reader that began earlier keeps the old folder
+must write rows anew, it writes a new folder under a new number. A reader that began earlier keeps the old folder
 until it finishes.
 
-A day is rewritten when a commit's rows land among rows it already holds. cdb then streams the old folder and the
-new rows into the new folder, column by column, a MiB at a time: the heap a rewrite needs grows with the commit,
-not with the day, so a day many times the size of the heap rewrites within it. If the rewrite fails part way,
-cdb deletes the new folder before the commit reports the failure, and the old folder stays the table's. Opening a
-table deletes any folder its `_txn` file does not name.
+**Late rows.** Rows that come in time order are added to the end of the day's files. A row that is late lands among rows
+the day already holds. A small day, of up to 65,536 rows, is then written anew. A larger one is cut into *parts*: the
+rows before the late one stay in their folder, and only those after it are written again, with the new row in its place.
+A day in parts has several folders, as in `2026-11-19.2`, `2026-11-19.7` and `2026-11-19.7.1`. Each holds a stretch of
+the day, and no two hold the same time. It is still one partition in every statement and listing.
+
+While late rows keep coming, cdb keeps the newest rows of the day in a short last part, the *tail*. A commit with late
+rows writes that part anew and leaves the rest of the day alone. The tail grows with how late the rows are, from 16,384
+rows up to 65,536, or up to a 64th of the day when that is more. A row later than the tail reaches cuts the part it
+falls in, which writes more: up to that part's rows. Batches from every hour of a day, in no order, cost the most.
+
+cdb writes a part column by column, a MiB at a time: the heap this needs grows with the commit, not with the day, so a
+day many times the size of the heap is written within it. If it fails part way, cdb deletes the new folders before the
+commit reports the failure, and the old ones stay the table's. Opening a table deletes any folder its `_txn` file does
+not name. A folder that was cut keeps the bytes of the rows after the cut until the store is next opened.
+
+**A day in parts closes its table to 1.16.0 and before.** No setting asks for it and no log line tells of it: the
+first late row into a day of more than 65,536 rows does it. [Upgrading cdb](upgrading.md#4-go-back-to-an-older-release)
+has the way back.
 
 A new folder shares the files of the columns that did not change with the folder before it: they are hard links to
 the same files, so they cost no write and no disk space. cdb never writes into a file below the rows its last commit
@@ -779,12 +793,15 @@ must:
 
 | Statement | Writes |
 |---|---|
-| `UPDATE` | the assigned columns, and the generated columns that read one of them, of each partition that holds a matching row; other partitions keep their folders |
+| `UPDATE` | the assigned columns, and the generated columns that read one of them, of each partition, or part of one, that holds a matching row; the others keep their folders |
 | `COMPRESS`, `DECOMPRESS PARTITION LIST` | the columns that change their form, of each partition named ([§5.5](#55-compressed-partitions)) |
 | `ADD COLUMN` of a generated column | that column, in every partition |
-| `DELETE` | each partition that holds a matching row, whole; other partitions keep their folders |
-| `INSERT … REPLACE WHERE` | the partitions the new rows go to, and those the range cuts, whole; a partition wholly in the range is dropped, one outside it keeps its folder |
+| `DELETE` | each partition that holds a matching row, whole and in one part; other partitions keep their folders |
+| `INSERT … REPLACE WHERE` | the partitions the new rows go to, and those the range cuts, whole; a partition wholly in the range is dropped, one outside it keeps its folder. With no old row in the range it writes what an `INSERT` does |
 | `DROP COLUMN`, `RENAME COLUMN` | no rows: each partition gets a new folder of links to the files it keeps |
+
+A day in parts gets one such folder per part, about 3 ms each: a `RENAME COLUMN` took 232 ms on a day in 64 parts, and
+47 ms on the same 8.6 million rows in one. Queries over that day took up to a fifth longer.
 
 A table without partitions (`PARTITION BY NONE`, or no designated timestamp) is one folder, so `UPDATE` and `DELETE`
 write it whole. A `WHERE` that calls a generator (`rnd_double`, `rnd_symbol`, `timestamp_sequence`) must see every row
@@ -854,9 +871,9 @@ What it does to 6.2 million readings of a wind farm, three days in hourly partit
 |---|---|
 | Which columns | `LONG`, `TIMESTAMP`, `TIMESTAMP_NS`, `DOUBLE` and `SYMBOL`. Texts, JSON, UUIDs, arrays, bytes and booleans stay as they are |
 | Which numbers gain | those of a few digits and those that lie close together: 21.5, counters, times. Numbers that use every digit, such as `rnd_double()`, gain nothing, and cdb keeps their plain file |
-| Which partitions are compressed | `SELECT name, format, diskSize FROM table_partitions('rooms')`. `format` is `compressed`, or `native` for a plain one; `diskSize` is in bytes |
+| Which partitions are compressed | `SELECT name, format, diskSize FROM table_partitions('rooms')`. `format` is `compressed`, or `native` for one that is plain, or plain in part after a late row; `diskSize` is in bytes |
 | One partition, now | `ALTER TABLE rooms COMPRESS PARTITION LIST '2026-11-18'`. Other writes to the table wait until it ends, about a tenth of a second for a million rows. When cdb compresses by itself, they do not wait |
-| A row that arrives late | is saved as ever. Its partition is written anew, plain, and compressed again a minute later |
+| A row that arrives late | is saved as ever. The part of the partition it falls in ([§5.3](#53-partitions)) is written anew, plain, and compressed again a minute later |
 | `UPDATE` | the partition stays compressed. After a `DELETE` it is plain until cdb compresses it again |
 | Disk space | cdb writes the small files before it deletes the large ones, so it needs room for both for a moment |
 | Backup | It holds the rows, in plain files, and the setting. A restored table compresses itself again |
@@ -870,8 +887,8 @@ Compression is off until you ask for it, because an older cdb cannot open a data
 
 cdb opens every data root written by an earlier release, from 1.0.0 on, with no migration. An older release may refuse
 a root, or a backup, that a newer one wrote. [Upgrading cdb](upgrading.md) says what cdb checks on start, which feature
-needs which release, and how to go back. A root that holds a materialised view, or a `BOOLEAN` column made by 1.17.0
-or later, is one that an older release refuses.
+needs which release, and how to go back. An older release refuses a root that holds a materialised view, or a `BOOLEAN`
+column made by 1.17.0 or later, and cannot use a table with a day that late rows cut ([§5.3](#53-partitions)).
 
 ## 6. How a write becomes durable
 
@@ -997,7 +1014,7 @@ it their averages for years. A row written later into a dropped day
 | remove the table | `DROP TABLE rooms` | removes the table and all its partitions; refused while a materialised view reads it |
 | remove a materialised view | `DROP MATERIALIZED VIEW room_hours` | removes the view and its rows; the tables it reads stay |
 | set days aside and keep their files | `ALTER TABLE rooms DETACH PARTITION LIST '2026-11-18'` | a checkpoint |
-| archive days as Parquet | `ALTER TABLE rooms DETACH PARTITION LIST '2026-11-18' TO PARQUET` | writes each day as one Parquet file and reads it back |
+| archive days as Parquet | `ALTER TABLE rooms DETACH PARTITION LIST '2026-11-18' TO PARQUET` | writes each day as one Parquet file and reads it back; a day in parts is first joined in a plain copy, which needs its space for a moment |
 | bring them back | `ALTER TABLE rooms ATTACH PARTITION LIST '2026-11-18'` | a checkpoint plus a rewrite to column files for any Parquet partitions |
 | delete days set aside | `ALTER TABLE rooms DROP DETACHED PARTITION LIST '2026-11-18'` | deletes folders |
 
@@ -1146,10 +1163,12 @@ changes nothing, and reads go on.
 - **Free space**, always on. A commit that adds rows needs free space for what it writes: its rows twice when they go
   through the log (once in the log, once in the table when the log is applied), once when the commit is large enough to
   be written directly. It also needs space for the commits still waiting in the log and a reserve of 64 MiB. Some rows
-  make cdb write their partition anew, whole: a row older than the partition's last row, a row at its last timestamp on
-  a table with dedup keys, and any row into a partition written before an `ADD COLUMN`. A commit with such rows also
-  needs space for those partitions. A restore that copies a Parquet partition from a backup needs space for the file, or
-  the restore fails. Without the space a commit needs, the commit is refused:
+  make cdb write old rows anew: a row older than the partition's last row, a row at its last timestamp on a table with
+  dedup keys, and any row into files written before an `ADD COLUMN`. A commit with such rows also needs space for the
+  parts they fall in ([§5.3](#53-partitions)): a whole partition when it is small or not cut yet. A row in a gap between
+  two parts counts the part after it, and any row at the end of a partition in several parts counts its last part. A
+  restore that copies a Parquet partition from a backup needs space for the file, or the restore fails. Without the
+  space a commit needs, the commit is refused:
   `refuse write, the disk is nearly full [table=rooms, freeBytes=74162176, neededBytes=76708864]`.
 - **A storage limit**, when you set one: `--storage-limit 50G`, or `new CdbOptions(0, limitBytes)` in a program.
   An `INSERT`, a line-protocol or JSON write, an `UPDATE`, an `ADD COLUMN` of a
@@ -1199,7 +1218,7 @@ How the limit counts:
 - A statement's size is the size of the values it writes, as they take the disk: 8 bytes a number, 16 a `UUID`, 1 a
   boolean, a text's UTF-8 bytes plus 8, a symbol's too (counted as if new to the table), 8 an array's element plus 8 the
   array, a `BINARY`'s bytes plus 8. Rows that go through the log count twice: once when logged, once more, with any
-  partition their apply writes anew, until the applier writes them.
+  part of a partition their apply writes anew, until the applier writes them.
 - An `UPDATE` is checked once, at its commit, by the new column files of every partition it rewrites together, columns
   added since a partition was written included (they are written NULL). On a table without partitions it writes the
   whole table anew, and is checked by the size of the table's new values. A `DELETE` writes fewer rows than it frees,

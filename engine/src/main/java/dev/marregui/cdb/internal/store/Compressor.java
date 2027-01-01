@@ -155,9 +155,9 @@ final class Compressor {
     private Map<Version, Long> serve(final TableState state, final List<Version> partitions,
             final Map<Version, Long> before) {
         final Map<Version, Long> waiting = new IdentityHashMap<>();
-        for (int i = 0; i < partitions.size() - 1 && !stopped; i++) {
+        for (int i = 0; i < partitions.size() && !stopped; i++) {
             final Version v = partitions.get(i);
-            if (v.packed) {
+            if (v.packed || v.lowerBound() == partitions.getLast().lowerBound()) {
                 continue;
             }
             final long nowNanos = System.nanoTime();

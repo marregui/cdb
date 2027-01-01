@@ -1,6 +1,8 @@
 package dev.marregui.cdb.internal.exec;
 
 import java.nio.file.Path;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 
 import org.junit.jupiter.api.AfterEach;
@@ -78,6 +80,7 @@ class CosaStatementsTest {
     /// `LATEST ON`, which see only a topic's newest row, and the query for another topic on the same table.
     @Test
     void tableRegistry() {
+        final long startMicros = ChronoUnit.MICROS.between(Instant.EPOCH, Instant.now());
         cdb.run("INSERT INTO poc_tables (ts, topic, table_name, schema_json, time_property, retention)"
                 + " VALUES ('2026-01-01T00:00:00.000000Z', 'factory/line1/environment', '" + LINE1 + "',"
                 + " '{\"type\":\"object\"}', 'time', '24 HOURS')");
@@ -95,8 +98,10 @@ class CosaStatementsTest {
                 "retention:VARCHAR", "updated_at:TIMESTAMP");
         final List<String> topics = rows(registry);
         assertThat(topics).hasSize(2);
-        assertThat(topics.get(0)).startsWith("factory/line1/environment|" + LINE1 + "|time|48 HOURS|2026-");
-        assertThat(topics.get(1)).startsWith("factory/line2/environment|" + LINE2 + "|time||2026-");
+        assertThat(topics.get(0)).startsWith("factory/line1/environment|" + LINE1 + "|time|48 HOURS|");
+        assertThat(topics.get(1)).startsWith("factory/line2/environment|" + LINE2 + "|time||");
+        assertThat(registry.getLong(0, 4)).isGreaterThanOrEqualTo(startMicros);
+        assertThat(registry.getLong(1, 4)).isGreaterThanOrEqualTo(startMicros);
         assertThat(rows(cdb.run("SELECT topic FROM (poc_tables LATEST ON ts PARTITION BY topic)"
                 + " WHERE table_name = '" + LINE1 + "' AND topic <> 'factory/line9/environment'")))
                 .containsExactly("factory/line1/environment");

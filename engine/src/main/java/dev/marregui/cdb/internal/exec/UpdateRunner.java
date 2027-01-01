@@ -192,20 +192,28 @@ final class UpdateRunner {
             // a generator in the condition keeps state across rows: evaluated once a row, it skips no partition
             final boolean probe = condition != null && Functions.rowLocal(where);
             long hits = 0;
-            for (int i = 0; i < partitions.size(); i++) {
+            int end;
+            for (int i = 0; i < partitions.size(); i = end) {
                 final PartitionReader p = partitions.get(i);
-                final Frames.Frame frame = new Frames.Frame(i, 0L, p.rowCount());
-                if (probe && !matches(all, reader, probed, frame, condition, hit, statement, table)) {
+                // a drop takes every part of the partition, so their rows are appended again together
+                end = inPlace == null ? PartitionReader.partsEnd(partitions, i) : i + 1;
+                boolean matched = !probe;
+                for (int part = i; !matched && part < end; part++) {
+                    matched = matches(all, reader, probed, whole(partitions, part), condition, hit, statement, table);
+                }
+                if (!matched) {
                     continue;
                 }
                 if (inPlace == null) {
                     writer.dropPartition(p.lowerBound());
                 }
-                try (final Cursor scan = new ScanCursor(all, reader, read, frame)) {
-                    Page page;
-                    while ((page = scan.next()) != null) {
-                        hits += mark(condition, page, hit, statement, table);
-                        edit.apply(page, hit);
+                for (int part = i; part < end; part++) {
+                    try (final Cursor scan = new ScanCursor(all, reader, read, whole(partitions, part))) {
+                        Page page;
+                        while ((page = scan.next()) != null) {
+                            hits += mark(condition, page, hit, statement, table);
+                            edit.apply(page, hit);
+                        }
                     }
                 }
                 if (inPlace != null) {
@@ -219,6 +227,10 @@ final class UpdateRunner {
             }
             return hits;
         }
+    }
+
+    private static Frames.Frame whole(final List<PartitionReader> partitions, final int i) {
+        return new Frames.Frame(i, 0L, partitions.get(i).rowCount());
     }
 
     // true when condition holds for a row of frame, reading only the columns it reads

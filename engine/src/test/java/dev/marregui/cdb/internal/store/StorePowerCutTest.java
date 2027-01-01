@@ -276,6 +276,8 @@ class StorePowerCutTest {
         final Store store = Store.open(root);
         store.checkpointRecords = 3;
         store.directRows = DIRECT_ROWS;
+        // a day of more than 8 rows is cut into parts by its late rows, a smaller one is rewritten whole
+        store.partLimits = new LateTail.Limits(8, 2);
         // m's checkpoints of two folders or more are forced ahead, those of one folder and e's are not
         store.aheadForces = M.columns().size() + 2;
         return store;

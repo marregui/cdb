@@ -34,7 +34,9 @@ sub-folder. Rows sit in timestamp order, so "the last hour" is a short walk, not
 | `<partition>.<txn>/data.parquet` | A detached partition kept as Parquet: the folder's only file, GZIP pages with checksums, cdb's column types in the file's key-value metadata. |
 
 A detached partition keeps its version folder, and `_txn` names it in an `@detached=` entry. A compressed partition's
-entry begins with `@packed=`, before `@detached=` if it has both. A detached partition kept
+entry begins with `@packed=`, before `@detached=` if it has both. A partition that late rows cut into parts has one
+entry per part, in time order, each begun with `@part=` before any other mark. The folders one commit writes for a
+partition after the first have a second number, `<partition>.<txn>.<k>`. A detached partition kept
 as Parquet is named in an `@parquet=` entry instead, with its row count, its column count and its smallest and largest
 timestamps in the designated column's unit. A Parquet `TIMESTAMP_NS` column is `INT64` with logical type
 `TIMESTAMP(NANOS)`, a `UUID` column is `FIXED_LEN_BYTE_ARRAY(16)` with logical type `UUID`, its bytes in the order of
@@ -250,8 +252,8 @@ A commit takes one of two paths.
 
 Before either path, a commit that adds or rewrites rows passes `StorageBudget` (`DefaultWriter.admit`): the file
 system's free space must hold the bytes its values take on disk (`diskBytes`), twice for a logged commit; the committed
-partitions its apply writes anew (`rewriteBytes`, by `appendable`, the rule `writePartitions` uses, with the columns a
-partition lacks written NULL); the bytes the queued commits' applies will write (`TableState.Queued.diskBytes`); and a
+rows its apply writes anew (`rewriteBytes`: the part each row falls in and the partition's tail, by `appendable`, the
+rule `writePartitions` uses, with the columns a partition lacks written NULL); the bytes the queued commits' applies will write (`TableState.Queued.diskBytes`); and a
 64 MiB reserve. With a storage limit (`CdbOptions.storageLimitBytes`), the root's measured bytes plus the queued bytes
 plus the commit must fit. An `UPDATE`, or an `ADD COLUMN` of a generated column, passes it once at its commit, for the
 columns it writes in all its partitions (by its new values when the table has no partitions); a commit that truncates or
@@ -317,6 +319,16 @@ the checkpointer, a second thread of the store: it checkpoints one table after a
 lock, so a slow force of one table does not hold back the applies of the others. A table that waits its turn is still
 applied, so its log grows: past four checkpoints' worth, 64 MiB, each commit into it waits up to 10 s for the
 checkpoint.
+
+**Late rows.** A snapshot lists a partition as one `Version` or as several, its *parts*: neighbours with the same lower
+bound, in time order, no timestamp in two. A query reads them as it reads partitions, so nothing on the read path knows
+of them; `PartitionReader.partsEnd` finds where a partition ends for the statements that take it whole.
+`DefaultWriter.PartsWrite` gives each new row to the last part that starts at or before it. Rows in the gap after a part
+that takes no more go to the part after it while that one is short, so a gap filled newest first does not leave a part
+per commit. A late row cuts its part: the rows before it stay, as a `Version` of the same folder with fewer rows, and
+nothing is appended to that folder again (`TableState.torn`). The rest is written in pieces of 65,536 rows, or a 64th of
+the partition. The last part, the tail, is written anew by each batch with late rows. When it holds twice the rows
+`LateTail` keeps, the oldest move to the end of the part before it. See [ADR 0038](../adr/0038-cdb-partition-parts.md).
 
 **Changes to committed rows.** No path writes into a column file below the rows its version committed: appends go past
 the end, and anything else writes a new version folder. So a new version hard-links the files of every column it does
@@ -473,6 +485,8 @@ test prints: `CDB_ASOF_SEED0=7` is `-Dcdb.asof.seed0=7`. One rule in `build.grad
 | `CorruptArrayTest` | An array offset that cuts an element, passes its file or goes backwards is refused by name. | |
 | `ArrayWireTest` | Random arrays written through each door and by SQL read back equal through each door, up to 100,000 elements; a malformed one is refused or read right, and nothing of a refused request is stored. | `CDB_ARRAY_WIRE_SEED` |
 | `StoreApplyEquivalenceTest` | Applying in batches equals applying one commit at a time. | `CDB_APPLY_SEED` |
+| `PartitionRewriteModelTest` | Seeded commits, late ones among them, read back as a plain list does, for partitions written whole and for ones cut into parts of a few rows, through reopens, renames, compression, detach and attach. | `-Dcdb.rewrite.seed` |
+| `CutPartitionTest` | Every statement and a backup answer on a partition in parts as on the same rows in one. | |
 | `ColumnShareTest` | `UPDATE`, `DELETE`, `DROP COLUMN` and `RENAME COLUMN` rewrite only the partitions and columns they change; the rest keep their files (same inode), the rows match a table written directly, and a held reader keeps its rows. | |
 | `GeneratedColumnTest`, `GeneratedStoreTest`, `GeneratedColumnWireTest` | For random documents written through every door, each generated column equals the `CAST` of its lookup in a query, row by row and for every type, also after an `UPDATE`, `ADD COLUMN`, a reopen from the log, deduplication, a restore, a detach and attach, and a rename. | `CDB_GENERATED_SEED` |
 | `GeneratedColumnDdlTest` | What a generated column's declaration accepts and refuses; `SHOW CREATE TABLE` creates the same table. | |

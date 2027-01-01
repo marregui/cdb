@@ -71,11 +71,20 @@ final class ReplaceRunner {
             final List<PartitionReader> partitions = reader.partitions();
             final List<Frames.Frame> kept = new ArrayList<>();
             boolean found = false;
-            for (int i = 0; i < partitions.size(); i++) {
-                final PartitionReader p = partitions.get(i);
-                final boolean cut = keep(p, i, def.timestampIndex(), from, to, partitioned, kept);
+            int end;
+            for (int i = 0; i < partitions.size(); i = end) {
+                // a drop takes every part of the partition, those without a row in the ranges too
+                end = PartitionReader.partsEnd(partitions, i);
+                final List<Frames.Frame> rest = new ArrayList<>();
+                boolean cut = false;
+                for (int part = i; part < end; part++) {
+                    cut |= keep(partitions.get(part), part, def.timestampIndex(), from, to, rest);
+                }
                 if (cut && partitioned) {
-                    writer.dropPartition(p.lowerBound());
+                    writer.dropPartition(partitions.get(i).lowerBound());
+                }
+                if (cut || !partitioned) {
+                    kept.addAll(rest);
                 }
                 found |= cut;
             }
@@ -104,7 +113,7 @@ final class ReplaceRunner {
 
     /**
      * Adds to {@code kept} the rows of partition {@code p}, the reader's {@code index}, that lie in none of the ranges;
-     * true when one lies in them. A partition without such a row adds nothing when {@code skipWhole}.
+     * true when one lies in them.
      */
     private static boolean keep(
             final PartitionReader p,
@@ -112,7 +121,6 @@ final class ReplaceRunner {
             final int timestamp,
             final long[] from,
             final long[] to,
-            final boolean skipWhole,
             final List<Frames.Frame> kept
     ) {
         long next = 0;
@@ -131,7 +139,7 @@ final class ReplaceRunner {
                 found = true;
             }
         }
-        if ((found || !skipWhole) && next < p.rowCount()) {
+        if (next < p.rowCount()) {
             kept.add(new Frames.Frame(index, next, p.rowCount()));
         }
         return found;

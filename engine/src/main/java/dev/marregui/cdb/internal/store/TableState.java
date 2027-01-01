@@ -145,9 +145,11 @@ final class TableState {
     private long symbolWaitFailedNanos;
     private long symbolWaitFailedTxn = -1L;
     private long symbolWaitNanos;
-    // written under applyLock, read by a commit's storage estimate without it: folders a failed apply left bytes in
-    // past their committed ends, cut only at the next open
+    // written under applyLock, read by a commit's storage estimate without it: folders with bytes past their
+    // committed ends, cut only at the next open
     private final Set<String> torn = ConcurrentHashMap.newKeySet();
+    // applyLock's
+    private final LateTail lateTail = new LateTail();
     // applyLock's: the folders applies wrote to since the last checkpoint, and those of them they created
     private final Set<String> written = new HashSet<>();
     private final Set<String> created = new HashSet<>();
@@ -235,11 +237,17 @@ final class TableState {
     }
 
     /**
-     * The folders a failed commit appended to: their files run past the committed ends until the store opens again and
-     * cuts them, so a commit rewrites them rather than append, which a shorter append would leave a stale tail in.
+     * The folders no commit appends to until the store opens again and cuts their files to the committed ends, which
+     * they run past: a failed commit appended to them, or a part keeps only their first rows, the others still read
+     * there by the snapshots before it.
      */
     Set<String> torn() {
         return torn;
+    }
+
+    /** The length of the tails of the table's partitions, the caller holding {@link #applyLock}. */
+    LateTail lateTail() {
+        return lateTail;
     }
 
     /** Adds the dictionary of {@code column}, the next column, opening its file. */

@@ -1483,7 +1483,7 @@ documents to a proven second run. Why it has this shape: [ADR 0029](adr/0029-cdb
 | `active` | `BOOLEAN` | `true` for the newest attached partition only; a detached partition is never active |
 | `tableName` | `VARCHAR` | the table's name |
 | `state` | `SYMBOL` | `attached`, or `detached` for a partition hidden from new queries |
-| `format` | `SYMBOL` | `native` for plain column files, `compressed` for compressed ones, or `parquet` for a partition detached `TO PARQUET` |
+| `format` | `SYMBOL` | `native` for plain column files, or for a mix of plain and compressed parts, `compressed` for compressed ones, or `parquet` for a partition detached `TO PARQUET` |
 
 The same facts come as table functions, which you can filter, join and sort like any table:
 

@@ -11,6 +11,7 @@ import java.util.List;
 import dev.marregui.cdb.internal.store.files.StoreDiagnostics;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.files.TableFiles;
+import dev.marregui.cdb.internal.store.partition.PartitionReader;
 import dev.marregui.cdb.internal.store.partition.SymbolTable;
 import dev.marregui.cdb.internal.store.partition.Version;
 import dev.marregui.cdb.internal.store.partition.WriteFrames;
@@ -268,7 +269,8 @@ final class Checkpoint {
                     + ", txn=" + snapshot.txn() + ", cause=" + StoreDiagnostics.cause(e) + ']');
         }
         LOG.log(System.Logger.Level.DEBUG, "checkpointed table [table=" + snapshot.def().name() + ", txn="
-                + snapshot.txn() + ", partitions=" + (snapshot.partitions().size() + snapshot.detached().size()) + ']');
+                + snapshot.txn() + ", partitions=" + (PartitionReader.countPartitions(snapshot.partitions())
+                + PartitionReader.countPartitions(snapshot.detached())) + ']');
         return null;
     }
 }

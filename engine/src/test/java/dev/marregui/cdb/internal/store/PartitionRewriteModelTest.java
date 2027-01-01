@@ -1,6 +1,7 @@
 package dev.marregui.cdb.internal.store;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -9,7 +10,9 @@ import java.util.List;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.LongStream;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -17,14 +20,17 @@ import org.junit.jupiter.params.provider.EnumSource;
 import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.UuidSamples;
+import dev.marregui.cdb.internal.store.partition.PartitionReader;
 import dev.marregui.cdb.internal.store.partition.Retention;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
+import dev.marregui.cdb.internal.store.schema.PartitionAction;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 
 import static dev.marregui.cdb.internal.store.StoreRows.micros;
 import static dev.marregui.cdb.internal.store.StoreRows.rows;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 /// Every commit to a store that always rewrites (`appendInPlace` off) reads as a model of the commit's rules: the
 /// committed rows and the new, in written order, sorted by timestamp, stable, then with dedup keys every row a later
@@ -36,6 +42,11 @@ class PartitionRewriteModelTest {
     private static final long DAY1 = micros("2026-11-01T00:00:00Z");
     private static final long DAY2 = DAY1 + Retention.DAY_MICROS;
     private static final int COMMITS = 40;
+    private static final int CUT_COMMITS = 60;
+    // a hundred times what the commit takes on a laptop, half of what it took row by row
+    private static final Duration ONE_TIMESTAMP_BOUND = Duration.ofSeconds(10L);
+    private static final TableDef TIMES = new TableDef("m", List.of(new ColumnDef("ts", CdbType.TIMESTAMP)), 0,
+            PartitionBy.DAY, List.of(), 0L);
     // the commit of more committed rows at one timestamp than a rewrite reads at a time, and the one that replaces some
     private static final int GROUP_AT = 5;
     private static final int GROUP_REPLACED_AT = 25;
@@ -109,6 +120,225 @@ class PartitionRewriteModelTest {
         try (final Store store = Store.open(root)) {
             assertThat(read(store)).as("seed=%d reopened", seed).isEqualTo(model.lines());
         }
+    }
+
+    /// Seeded commits, most rows a little late, some hours late, to a store that cuts partitions into parts of few
+    /// rows: the table reads as the model after each, the parts of a partition stay in time order with no timestamp in
+    /// two, a listing has one line per partition, and a reader held across commits keeps its rows; through reopens, a
+    /// column rename, compression and a detach and attach. Replay with `-Dcdb.rewrite.seed=<seed>`.
+    @ParameterizedTest
+    @EnumSource(Keys.class)
+    void everyCutPartitionReadsAsTheModel(final Keys keys, @TempDir final Path root) {
+        final long seed = Long.getLong("cdb.rewrite.seed", System.nanoTime());
+        System.out.println("everyCutPartitionReadsAsTheModel keys=" + keys + " seed=" + seed);
+        final Random random = new Random(seed);
+        final Model model = new Model(keys);
+        final long[] days = {DAY1, DAY2};
+        int mostParts = 0;
+        Store store = cutting(root, random);
+        // a reader of the table as it was some commits ago, and the rows it had then
+        TableReader held = null;
+        List<String> heldLines = List.of();
+        try {
+            store.create(new TableDef("m", COLUMNS, 0, PartitionBy.DAY, keys.columns, 0L), false);
+            for (int commit = 0; commit < CUT_COMMITS; commit++) {
+                try (final TableWriter w = store.writer("m", WAIT_MILLIS)) {
+                    if (commit == ADD_AT) {
+                        for (final ColumnDef late : LATE) {
+                            w.addColumn(late);
+                            model.add(late.type());
+                        }
+                    }
+                    // the rows of a commit of the other test, moved to times that rise with the commits
+                    final List<Object[]> batch = batch(random, HUGE_AT + 1 + commit, model.types.size());
+                    for (final Object[] row : batch) {
+                        final int at = random.nextInt(12) == 0 ? random.nextInt(commit + 1) : commit;
+                        row[0] = days[at * 2 / CUT_COMMITS] + (at * 10L + random.nextInt(14)) * 1_000L;
+                        write(w, model.types, row);
+                    }
+                    w.commit();
+                    model.commit(batch);
+                }
+                final String as = "seed=" + seed + " commit=" + commit;
+                mostParts = Math.max(mostParts, checkParts(store, as));
+                assertThat(read(store)).as(as).isEqualTo(model.lines());
+                if (held != null && random.nextInt(4) == 0) {
+                    assertThat(rows(held)).as(as + " held reader").isEqualTo(heldLines);
+                    held.close();
+                    held = null;
+                }
+                if (held == null) {
+                    held = store.reader("m");
+                    heldLines = rows(held);
+                }
+                switch (random.nextInt(12)) {
+                    case 0 -> {
+                        held.close();
+                        held = null;
+                        store.close();
+                        store = cutting(root, random);
+                    }
+                    case 1 -> change(store, PartitionAction.COMPRESS);
+                    case 2 -> change(store, PartitionAction.DECOMPRESS);
+                    case 3 -> {
+                        change(store, PartitionAction.DETACH);
+                        change(store, PartitionAction.ATTACH);
+                    }
+                    case 4 -> {
+                        // shares the parts' files under another name, and back
+                        rename(store, "note", "noted");
+                        rename(store, "noted", "note");
+                    }
+                    default -> {
+                        continue;
+                    }
+                }
+                checkParts(store, as + " changed");
+                assertThat(read(store)).as(as + " changed").isEqualTo(model.lines());
+            }
+        } finally {
+            if (held != null) {
+                held.close();
+            }
+            store.close();
+        }
+        assertThat(mostParts).as("seed=%d most parts of a partition", seed).isGreaterThan(3);
+    }
+
+    /// A day without its middle takes it newest first, a commit a row: the rows gather in parts of a piece, not in one
+    /// part each, and read back in order.
+    @Test
+    void aGapFilledNewestFirstKeepsFewParts(@TempDir final Path root) {
+        try (final Store store = Store.open(root)) {
+            store.partLimits = new LateTail.Limits(8, 2);
+            store.directRows = 0;
+            store.create(TIMES, false);
+            commitTimes(store, LongStream.concat(LongStream.range(0L, 40L), LongStream.range(440L, 480L)));
+            for (long row = 439L; row >= 40L; row--) {
+                commitTimes(store, LongStream.of(row));
+            }
+            assertTimes(store, 480);
+            // 480 rows, a piece of 8, each part at least half of one
+            assertThat(checkParts(store, "gap")).isLessThanOrEqualTo(120);
+        }
+    }
+
+    /// Commits of more rows than a piece, each with one row before the day's first: those rows gather in the first
+    /// part, not in one part per commit, and read back in order.
+    @Test
+    void rowsBeforeTheFirstPartInLargeCommitsKeepFewParts(@TempDir final Path root) {
+        try (final Store store = Store.open(root)) {
+            store.partLimits = new LateTail.Limits(8, 2);
+            store.directRows = 0;
+            store.create(TIMES, false);
+            commitTimes(store, LongStream.range(40L, 60L));
+            for (long commit = 1L; commit <= 40L; commit++) {
+                final long live = 40L + 20L * commit;
+                commitTimes(store, LongStream.concat(LongStream.of(40L - commit), LongStream.range(live, live + 20L)));
+            }
+            assertTimes(store, 860);
+            // the 40 early rows in pieces of 8, each part at least half of one, and the live rows after them
+            assertThat(checkParts(store, "early rows")).isLessThanOrEqualTo(12);
+        }
+    }
+
+    /// One commit far larger than the day it falls in, its first row late, is cut by the size of the day it makes.
+    @Test
+    void aLargeCommitWithALateRowMakesPartsOfTheNewDaysSize(@TempDir final Path root) {
+        try (final Store store = Store.open(root)) {
+            store.partLimits = new LateTail.Limits(8, 2);
+            store.directRows = 0;
+            store.create(TIMES, false);
+            commitTimes(store, LongStream.range(0L, 10L).filter(row -> row != 8L));
+            commitTimes(store, LongStream.concat(LongStream.of(8L), LongStream.range(10L, 10_000L)));
+            assertTimes(store, 10_000);
+            // 64 pieces of 156 rows
+            assertThat(checkParts(store, "large commit")).isBetween(32, 65);
+        }
+    }
+
+    /// Most rows of a day at one timestamp, half of them replaced by one commit: the end of the timestamp is found in
+    /// few steps. A walk of it row by row took 23 s where this takes a tenth of one.
+    @Test
+    void aCommitThatReplacesManyRowsOfOneTimestampIsQuick(@TempDir final Path root) {
+        final int ids = 200_000;
+        try (final Store store = Store.open(root)) {
+            store.directRows = 0;
+            store.create(new TableDef("m", List.of(new ColumnDef("ts", CdbType.TIMESTAMP),
+                    new ColumnDef("n", CdbType.LONG)), 0, PartitionBy.DAY, List.of("ts", "n"), 0L), false);
+            for (final int step : new int[] {1, 2}) {
+                assertTimeoutPreemptively(ONE_TIMESTAMP_BOUND, () -> {
+                    try (final TableWriter w = store.writer("m", WAIT_MILLIS)) {
+                        for (int id = 0; id < ids; id += step) {
+                            w.newRow(DAY1);
+                            w.putLong(1, id);
+                            w.endRow();
+                        }
+                        w.commit();
+                    }
+                });
+            }
+            try (final TableReader r = store.reader("m")) {
+                assertThat(r.rowCount()).isEqualTo(ids);
+            }
+        }
+    }
+
+    private static void commitTimes(final Store store, final LongStream rows) {
+        try (final TableWriter w = store.writer("m", WAIT_MILLIS)) {
+            rows.forEach(row -> {
+                w.newRow(DAY1 + row * 1_000L);
+                w.endRow();
+            });
+            w.commit();
+        }
+    }
+
+    private static void assertTimes(final Store store, final int count) {
+        try (final TableReader r = store.reader("m")) {
+            assertThat(StoreRows.timestamps(r)).containsExactlyElementsOf(
+                    LongStream.range(0L, count).map(row -> DAY1 + row * 1_000L).boxed().toList());
+        }
+    }
+
+    // a store whose partitions are cut into pieces of 8 rows, its commits logged or direct
+    private static Store cutting(final Path root, final Random random) {
+        final Store store = Store.open(root);
+        store.partLimits = new LateTail.Limits(8, 2);
+        store.directRows = random.nextBoolean() ? 0 : Integer.MAX_VALUE;
+        return store;
+    }
+
+    private static void change(final Store store, final PartitionAction action) {
+        try (final TableWriter w = store.writer("m", WAIT_MILLIS)) {
+            w.changePartitionMembership(action, new long[] {DAY1});
+        }
+    }
+
+    private static void rename(final Store store, final String from, final String to) {
+        try (final TableWriter w = store.writer("m", WAIT_MILLIS)) {
+            w.renameColumn(from, to);
+            w.commit();
+        }
+    }
+
+    // the most parts of one partition
+    private static int checkParts(final Store store, final String as) {
+        int most = 0;
+        try (final TableReader r = store.reader("m")) {
+            final List<PartitionReader> parts = r.partitions();
+            int end;
+            for (int i = 0; i < parts.size(); i = end) {
+                end = PartitionReader.partsEnd(parts, i);
+                most = Math.max(most, end - i);
+                for (int part = i + 1; part < end; part++) {
+                    assertThat(parts.get(part).minTimestamp()).as(as)
+                            .isGreaterThan(parts.get(part - 1).maxTimestamp());
+                }
+            }
+            assertThat(store.partitions("m")).as(as).hasSize(PartitionReader.countPartitions(parts));
+        }
+        return most;
     }
 
     // the rows of one commit, of width columns

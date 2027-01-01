@@ -328,6 +328,42 @@ class StorageBudgetTest {
         }
     }
 
+    /// A late row at the edges of time needs free space for its partition as any other does, alone or in one commit
+    /// with a row of the partition before: in the first partition of the microsecond range, whose start lies before the
+    /// range and wraps to its other end, in a month whose end is computed to wrap, and at the turn of a year before
+    /// year 0.
+    @ParameterizedTest
+    @CsvSource({"DAY, -9223372036854775807, -9223372022400000000", "MONTH, -9223372036854775807, -9223371158400000000",
+            "MONTH, -9223134768000000000, -9223134681600000000", "YEAR, -62261913600000000, -62261827200000000"})
+    void aLateRowLongBeforeTheEpochNeedsFreeSpaceForItsPartition(final PartitionBy partitionBy, final long first,
+            final long second) {
+        try (final Store store = Store.open(root)) {
+            store.create(new TableDef("m", List.of(
+                    new ColumnDef("l", CdbType.LONG),
+                    new ColumnDef("v", CdbType.VARCHAR),
+                    new ColumnDef("ts", CdbType.TIMESTAMP)), 2, partitionBy, List.of(), 0L), false);
+            insert(store, "m", second, 10_000);
+            insert(store, "m", DAY1, 1);
+            insert(store, "m", first, 10_000);
+            store.checkpoint("m");
+            final StorageBudget budget = store.budget();
+            budget.reserveBytes = 1_024L;
+            budget.usableBytes = () -> 64L << 10;
+            assertThatThrownBy(() -> insert(store, "m", first + 10 * 1_000_000L, 1))
+                    .isInstanceOf(CdbException.class).hasMessageContaining("refuse write, the disk is nearly full");
+            try (final TableWriter w = store.writer("m", WAIT_MILLIS)) {
+                for (final long t : new long[] {first + 10_000 * 1_000_000L, second + 10 * 1_000_000L}) {
+                    w.newRow(t);
+                    w.endRow();
+                }
+                assertThatThrownBy(w::commit)
+                        .isInstanceOf(CdbException.class).hasMessageContaining("refuse write, the disk is nearly full");
+            }
+            insert(store, "m", first + 10_000 * 1_000_000L, 1);
+            assertThat(count(store, "m")).isEqualTo(20_002);
+        }
+    }
+
     /// A row at the partition's last timestamp on a table with dedup keys may replace a row, so the apply writes the
     /// partition anew; so does any row into a partition that lacks a column added since. Each needs free space for the
     /// partition, and is refused without it.

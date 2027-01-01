@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
@@ -65,24 +66,30 @@ class BoundedRewriteTest {
         final TableFiles.Txn txn = TableFiles.decodeTxn(
                 StoreFiles.readText(table.resolve(TableFiles.TXN)), table.toString());
         final long floor = BoundedRewriteChild.DAY1;
-        // the in-order commits append to the first folder; the last commit rewrites it as its own
-        assertThat(txn.partitions().stream().map(TableFiles.Entry::folder).toList())
-                .containsExactly(TableFiles.folder(floor, PartitionBy.DAY, txn.number()));
-        assertThat(bytes(table.resolve(TableFiles.folder(floor, PartitionBy.DAY, txn.number()))))
-                .isGreaterThanOrEqualTo(PARTITION_BYTES);
+        // the in-order commits append to the first folder; the last commit, late from its first rows on, rewrites it
+        // as its own, in parts
+        final List<String> named = txn.partitions().stream().map(TableFiles.Entry::folder).toList();
+        final List<String> written = IntStream.range(0, named.size())
+                .mapToObj(part -> TableFiles.folder(floor, PartitionBy.DAY, txn.number(), part)).toList();
+        assertThat(named).isNotEmpty().isEqualTo(written);
+        long partitionBytes = 0L;
+        for (final String folder : named) {
+            partitionBytes += bytes(table.resolve(folder));
+        }
+        assertThat(partitionBytes).isGreaterThanOrEqualTo(PARTITION_BYTES);
 
         try (final Store store = Store.open(root); final TableReader r = store.reader("m")) {
-            assertThat(folders(table)).containsExactly(TableFiles.folder(floor, PartitionBy.DAY, txn.number()));
-            final List<PartitionReader> partitions = r.partitions();
-            assertThat(partitions).hasSize(1);
-            check(partitions.getFirst());
+            assertThat(folders(table)).containsExactlyInAnyOrderElementsOf(named);
+            final List<PartitionReader> parts = r.partitions();
+            assertThat(PartitionReader.countPartitions(parts)).isOne();
+            check(parts);
         }
     }
 
     // every row once, in timestamp order, each with the values the child wrote for its id
-    private static void check(final PartitionReader p) {
+    private static void check(final List<PartitionReader> parts) {
         final int total = ROWS + BETWEEN + TIES;
-        assertThat(p.rowCount()).isEqualTo(total);
+        assertThat(parts.stream().mapToLong(PartitionReader::rowCount).sum()).isEqualTo(total);
         final BitSet seen = new BitSet(total);
         final long[] ts = new long[READ_ROWS];
         final long[] ids = new long[READ_ROWS];
@@ -93,35 +100,37 @@ class BoundedRewriteTest {
         final byte[] b = new byte[READ_ROWS];
         long previousTs = Long.MIN_VALUE;
         boolean previousNew = false;
-        for (long at = 0L; at < total; at += READ_ROWS) {
-            final int n = (int) Math.min(READ_ROWS, total - at);
-            p.longs(0, at, n, ts);
-            p.longs(ID, at, n, ids);
-            p.texts(V, at, n, v);
-            p.texts(J, at, n, j);
-            p.texts(S, at, n, s);
-            p.doubles(D, at, n, d);
-            p.booleans(B, at, n, b);
-            for (int x = 0; x < n; x++) {
-                final long id = ids[x];
-                final String where = "row " + (at + x) + ", id " + id;
-                assertThat(id).as(where).isBetween(0L, total - 1L);
-                assertThat(seen.get((int) id)).as(where + " read twice").isFalse();
-                seen.set((int) id);
-                assertThat(ts[x]).as(where).isEqualTo(BoundedRewriteChild.timestamp(id));
-                assertThat(ts[x]).as(where + " out of order").isGreaterThanOrEqualTo(previousTs);
-                // the replacement and every other new row come after the committed rows of their timestamp
-                final boolean isNew = id >= ROWS || id == REPLACED;
-                if (ts[x] == previousTs && previousNew) {
-                    assertThat(isNew).as(where + " committed row after a new one").isTrue();
+        for (final PartitionReader p : parts) {
+            for (long at = 0L; at < p.rowCount(); at += READ_ROWS) {
+                final int n = (int) Math.min(READ_ROWS, p.rowCount() - at);
+                p.longs(0, at, n, ts);
+                p.longs(ID, at, n, ids);
+                p.texts(V, at, n, v);
+                p.texts(J, at, n, j);
+                p.texts(S, at, n, s);
+                p.doubles(D, at, n, d);
+                p.booleans(B, at, n, b);
+                for (int x = 0; x < n; x++) {
+                    final long id = ids[x];
+                    final String where = "row " + (at + x) + " of its part, id " + id;
+                    assertThat(id).as(where).isBetween(0L, total - 1L);
+                    assertThat(seen.get((int) id)).as(where + " read twice").isFalse();
+                    seen.set((int) id);
+                    assertThat(ts[x]).as(where).isEqualTo(BoundedRewriteChild.timestamp(id));
+                    assertThat(ts[x]).as(where + " out of order").isGreaterThanOrEqualTo(previousTs);
+                    // the replacement and every other new row come after the committed rows of their timestamp
+                    final boolean isNew = id >= ROWS || id == REPLACED;
+                    if (ts[x] == previousTs && previousNew) {
+                        assertThat(isNew).as(where + " committed row after a new one").isTrue();
+                    }
+                    assertThat(v[x]).as(where).isEqualTo(BoundedRewriteChild.text(id, id == REPLACED));
+                    assertThat(j[x]).as(where).isEqualTo(BoundedRewriteChild.json(id));
+                    assertThat(s[x]).as(where).isEqualTo(BoundedRewriteChild.symbol(id));
+                    assertThat(d[x]).as(where).isEqualTo(BoundedRewriteChild.number(id));
+                    assertThat(b[x] == 1).as(where).isEqualTo(BoundedRewriteChild.flag(id));
+                    previousTs = ts[x];
+                    previousNew = isNew;
                 }
-                assertThat(v[x]).as(where).isEqualTo(BoundedRewriteChild.text(id, id == REPLACED));
-                assertThat(j[x]).as(where).isEqualTo(BoundedRewriteChild.json(id));
-                assertThat(s[x]).as(where).isEqualTo(BoundedRewriteChild.symbol(id));
-                assertThat(d[x]).as(where).isEqualTo(BoundedRewriteChild.number(id));
-                assertThat(b[x] == 1).as(where).isEqualTo(BoundedRewriteChild.flag(id));
-                previousTs = ts[x];
-                previousNew = isNew;
             }
         }
         assertThat(seen.cardinality()).isEqualTo(total);

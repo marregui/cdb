@@ -16,7 +16,7 @@ reads the rows of a commit from the `RowBlock` of `store.wal`.
 |---|---|
 | maps column files and reads values from them | which versions a query sees: `TableState.Snapshot` in `internal.store` |
 | skips rows by bounds and by constants | the query's filter, which still runs: `internal.exec` |
-| merges new rows into a partition, in time order, a key's last row winning | the choice between appending in place and rewriting: `DefaultWriter` |
+| merges new rows into a partition, in time order, a key's last row winning | the choice between appending in place, cutting and rewriting: `DefaultWriter` |
 | maps texts to keys and back | forcing files and naming folders in `_txn`: `Checkpoint` |
 | says when a version may be unmapped for a while | when a folder is deleted: `TableState` |
 | says what a Parquet module must offer | the Parquet format: the module `cdb-parquet` |
@@ -130,12 +130,15 @@ compare of dedup keys in a rewrite, a `TextCache` keeps up to 1,024 short values
 
 ### 2.6 Merging new rows into a partition
 
-`DefaultWriter` first sorts the pending rows by partition. For each partition `Dedup.order` gives the order of the new
+`DefaultWriter` first sorts the pending rows by partition. A partition is one version, or several *parts* that late rows
+cut it into ([cdb, section 5.3](../cdb.md#53-partitions)). For each partition `Dedup.order` gives the order of the new
 rows: by timestamp, rows of one timestamp in the order written. With dedup keys, only the last row of each key stays.
 
 If no new row belongs before an old one, the writer adds them to the end of the old files and calls `Version.appended`.
 With dedup keys they must be later than every old row, because an equal timestamp could replace one. Otherwise the
-writer calls `PartitionRewrite.write`, which makes a new folder:
+writer writes a part anew. `PartitionRewrite` can start its plan at any old row, so a large part keeps the rows before
+the first late one. It can write the plan in slices, one folder each, or append a slice to a version. A slice never
+ends between two rows of one timestamp. A small partition is one slice, one new folder:
 
 ![Five committed rows and two new ones become five runs; with the dedup keys ts and room one old row is left out](../images/pkg-store-partition-merge.svg)
 
@@ -150,8 +153,9 @@ Without dedup keys a new row goes after the old rows of its timestamp. With keys
 compared by a hash of their keys and then by value, and a replaced row is left out of the runs.
 
 A rewrite holds one buffer of 1 MiB per file being written, whatever the size of the day. The files are not forced; the
-checkpoint does that. A partition of more than 2^31 − 1 rows is refused before the folder is made, and a column whose
-values would pass 2 GB before its files are. If the rewrite fails, its caller deletes the folder.
+checkpoint does that. A partition of more than 2^31 − 1 rows is refused before a folder is made, and so is a column
+whose values would pass 2 GB: both limits hold for all parts of a partition together. If the rewrite fails, its caller
+deletes the folders it made.
 
 `writeColumns` writes only the files of some columns into a folder. It serves changes that leave the others as they
 were; those are linked, not copied.
@@ -234,7 +238,7 @@ readers that make room could wait for each other.
 - Zone maps are carried only for an append in place, and only for full blocks.
 - A key of a dictionary keeps its text for ever, and a key is on the disk before a `_txn` names rows that use it.
 - `Mappings.reserve` is called without a pin.
-- A packed file is never appended to. A partition with one is written anew, plain, by the first row that reaches it.
+- A packed file is never appended to. A version with one is written anew, plain, by the first row that reaches it.
 - Reads go by the row count. A file may be longer.
 
 ## 3. The classes
@@ -252,7 +256,7 @@ readers that make room could wait for each other.
 | `SymbolBudget` | Counts what the dictionaries of a store hold of the heap, and says when they are full. |
 | `SymbolKeys` | The keys of one symbol column of a commit's rows, found by bytes or by the place of a shared text; asks the `SymbolTable` once per text. |
 | `Dedup` | The order of a commit's new rows and which of them a later one replaces. Knows only the `RowBlock`. |
-| `PartitionRewrite` | Merges those rows with the old version into a new folder. |
+| `PartitionRewrite` | Merges those rows with an old version, or with its end, into new folders or onto another version. |
 | `WriteFrames` | Who writes and forces the files of a commit: the calling thread, or the threads that an `INSERT` lends. |
 | `Retention` | Where a partition starts and ends, and whether the TTL has passed. |
 | `ParquetFormat` | What the Parquet module offers for cdb's own partitions: write one, open one. Its nested `Rows` gives the values in order. |

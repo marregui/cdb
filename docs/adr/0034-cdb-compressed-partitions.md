@@ -32,7 +32,7 @@ One thread waits for the arithmetic. Eight threads wait for the memory, and a co
 | Filters | compare the stored codes. Each block's entry has its smallest and largest value, so a filter passes over blocks as it does with a zone map |
 | Which partitions | those a statement names (`COMPRESS PARTITION LIST`), or, with `COMPRESSION ON`, every partition but the newest, 60 s after its last change |
 | Who does the second | a thread of the store. It writes the compressed files without a lock and takes the table's writer only to put them in place |
-| A row that arrives late | writes the partition anew, plain. With `COMPRESSION ON` it is compressed again |
+| A row that arrives late | writes the partition anew, plain (since [ADR 0038](0038-cdb-partition-parts.md), the part it falls in). With `COMPRESSION ON` it is compressed again |
 | `UPDATE` | compresses the columns it writes in the same commit |
 | Default | off. A release before this one refuses a data root with a table of `COMPRESSION ON` (format 9), and cannot use a table with a compressed partition (`@packed=` in `_txn`). An upgrade must not close the way back by itself |
 

@@ -19,6 +19,7 @@ import org.jetbrains.annotations.TestOnly;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.CommitInDoubtException;
+import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.json.Json;
 import dev.marregui.cdb.internal.json.JsonSchema;
@@ -32,6 +33,7 @@ import dev.marregui.cdb.internal.store.partition.ParquetFormat;
 import dev.marregui.cdb.internal.store.partition.ParquetFormats;
 import dev.marregui.cdb.internal.store.partition.ParquetInflate;
 import dev.marregui.cdb.internal.store.partition.ParquetPartition;
+import dev.marregui.cdb.internal.store.partition.PartitionReader;
 import dev.marregui.cdb.internal.store.partition.PartitionRewrite;
 import dev.marregui.cdb.internal.store.partition.Retention;
 import dev.marregui.cdb.internal.store.partition.SymbolBudget;
@@ -60,8 +62,9 @@ import dev.marregui.cdb.internal.vector.Vector;
  * {@link Checkpoint}, as every commit was before the log. Writing a batch (the applier's writer, in replay mode, also
  * the recovery's) orders and deduplicates the rows of each partition they fall in, then appends them in place to the
  * partition's column files when they all come after its committed rows, else rewrites the partition as a new version
- * folder (its committed rows merged with the new, streamed by {@link PartitionRewrite} in memory bounded whatever the
- * partition's size), all unforced, its symbols interned in memory. A failed commit deletes the folders it wrote. A
+ * folder, a large one in part ({@link PartsWrite}), its committed rows merged with the new and streamed by
+ * {@link PartitionRewrite} in memory bounded whatever the partition's size. All is unforced, its symbols interned in
+ * memory. A failed commit deletes the folders it wrote. A
  * crash leaves the last checkpoint and the log: the store's next open cuts the bytes appended past the committed ends,
  * deletes the orphan folders and replays the log.
  */
@@ -75,6 +78,8 @@ final class DefaultWriter implements TableWriter {
     private static final long QUESTION_MARKS = '?' * BYTE_ONES;
     private static final System.Logger LOG = System.getLogger(DefaultWriter.class.getName());
     private static final int INITIAL_ROWS = 1024;
+    // 0001-01-01: the partition starts of Retention are exact from year 0 on
+    private static final long YEAR_ONE_MICROS = -62_135_596_800_000_000L;
     private static final long[] NO_DETACHED_STARTS = new long[0];
 
     private final Store store;
@@ -806,14 +811,13 @@ final class DefaultWriter implements TableWriter {
             throw new CdbException("refuse column replacement with another change pending [table=" + def.name()
                     + ']', -1);
         }
-        Version old = null;
-        for (final Version v : committed().partitions()) {
-            if (v.lowerBound() == lowerBound) {
-                old = v;
-            }
-        }
+        final int ts = def.timestampIndex();
+        final List<Version> partitions = committed().partitions();
+        // the rows tell which part of the partition they are
+        final int at = partAt(partitions, lowerBound, pending.size == 0 ? Long.MIN_VALUE : pending.getLong(ts, 0));
+        Version old = at < 0 ? null : partitions.get(at);
         for (final Replacement replacement : replacements) {
-            if (replacement.lowerBound() == lowerBound) {
+            if (old != null && replacement.isOf(old)) {
                 old = null;
             }
         }
@@ -821,7 +825,6 @@ final class DefaultWriter implements TableWriter {
             throw new CdbException("cannot replace columns of a partition the table lacks or replaces already [table="
                     + def.name() + ", lowerBound=" + lowerBound + ']', -1);
         }
-        final int ts = def.timestampIndex();
         if (pending.size != old.rowCount() || pending.size == 0 || pending.getLong(ts, 0) != old.minTimestamp()
                 || pending.getLong(ts, pending.size - 1) != old.maxTimestamp()) {
             throw new CdbException("refuse column replacement whose rows are not the partition's [table=" + def.name()
@@ -846,7 +849,7 @@ final class DefaultWriter implements TableWriter {
         try {
             kept = pending.copyOf(written(columns, old.fileColumns, def.columns().size()),
                     replacements.isEmpty() ? null : replacements.getLast().rows());
-            replacements.add(new Replacement(lowerBound, columns.clone(), kept));
+            replacements.add(new Replacement(lowerBound, old.minTimestamp(), columns.clone(), kept));
         } catch (final Throwable t) {
             fresh.close();
             if (kept != null) {
@@ -1101,9 +1104,10 @@ final class DefaultWriter implements TableWriter {
             store.landed(attachBytes);
             store.applyQueued(attachBytes);
         }
+        final int count = PartitionReader.countPartitions(moved);
         LOG.log(System.Logger.Level.INFO, "changed partition membership [table=" + def.name() + ", action=" + action
-                + ", count=" + moved.size() + ", txn=" + txn + ']');
-        return moved.size();
+                + ", count=" + count + ", txn=" + txn + ']');
+        return count;
     }
 
     // a view's rows come from its query alone: only a partition it detached itself holds such rows
@@ -1164,23 +1168,24 @@ final class DefaultWriter implements TableWriter {
         final List<Version> attached = new ArrayList<>(current.partitions());
         final List<Version> detached = new ArrayList<>(current.detached());
         long bytes = 0L;
-        int changing = 0;
+        final List<Version> changing = new ArrayList<>();
         for (final Version v : current.orderedVersions()) {
             if (changesFormat(v, compress, starts)) {
-                changing++;
+                changing.add(v);
                 bytes += v.plainBytes();
             }
         }
-        if (changing == 0) {
+        if (changing.isEmpty()) {
             return 0L;
         }
+        final int count = PartitionReader.countPartitions(changing);
         // plain files take more than those they replace; compressed ones less, so writing them is not refused for want
         // of the room it makes
         final long growth = compress ? 0L : bytes;
         if (growth > 0L) {
             store.admitGrowth(def.name(), 0L, growth);
         }
-        final List<Path> written = new ArrayList<>(changing);
+        final List<Path> written = new ArrayList<>(changing.size());
         try {
             for (final List<Version> versions : List.of(attached, detached)) {
                 for (int i = 0; i < versions.size(); i++) {
@@ -1213,8 +1218,8 @@ final class DefaultWriter implements TableWriter {
             store.applyQueued(growth);
         }
         LOG.log(System.Logger.Level.INFO, "changed partition format [table=" + def.name() + ", action=" + action
-                + ", count=" + changing + ", plainBytes=" + bytes + ", txn=" + txn + ']');
-        return changing;
+                + ", count=" + count + ", plainBytes=" + bytes + ", txn=" + txn + ']');
+        return count;
     }
 
     /**
@@ -1237,7 +1242,7 @@ final class DefaultWriter implements TableWriter {
             final TableState.Snapshot current = committed();
             final List<Version> attached = new ArrayList<>(current.partitions());
             final int at = attached.indexOf(v);
-            if (at < 0 || at == attached.size() - 1) {
+            if (at < 0 || v.lowerBound() == attached.getLast().lowerBound()) {
                 return false;
             }
             final long txn = current.txn() + 1L;
@@ -1270,8 +1275,12 @@ final class DefaultWriter implements TableWriter {
         return !v.isParquet() && v.packed != compress && Arrays.binarySearch(starts, v.lowerBound()) >= 0;
     }
 
-    // the version in dir that holds old's rows, compressed or not
+    // the version in dir that holds old's rows, compressed or not. dir may share old's files, so what keeps old from
+    // being appended to keeps dir too
     private Version open(final Path dir, final Version old, final boolean packed) {
+        if (state.torn().contains(old.folder)) {
+            state.torn().add(dir.getFileName().toString());
+        }
         return packed
                 ? Version.openPacked(dir, def, old.rowCount(), state.symbols(), -1, state.mappings)
                 : Version.open(dir, def, old.rowCount(), state.symbols(), state.mappings);
@@ -1330,14 +1339,17 @@ final class DefaultWriter implements TableWriter {
     private List<Version> convert(final PartitionAction action, final List<Version> moved, final long txn,
             final List<Path> written) throws IOException {
         final List<Version> out = new ArrayList<>(moved.size());
-        for (final Version v : moved) {
-            if (action == PartitionAction.DETACH_PARQUET) {
-                out.add(toParquet(v, txn, written));
-            } else if (v.isParquet()) {
-                out.add(toNative(v, txn, written));
-            } else {
-                out.add(v);
+        if (action == PartitionAction.DETACH_PARQUET) {
+            int end;
+            for (int i = 0; i < moved.size(); i = end) {
+                end = PartitionReader.partsEnd(moved, i);
+                out.add(end == i + 1 ? toParquet(moved.get(i), txn, written)
+                        : joinedToParquet(moved.subList(i, end), txn, written));
             }
+            return out;
+        }
+        for (final Version v : moved) {
+            out.add(v.isParquet() ? toNative(v, txn, written) : v);
         }
         return out;
     }
@@ -1380,6 +1392,41 @@ final class DefaultWriter implements TableWriter {
         }
     }
 
+    // the parts of one partition as one Parquet file, joined first in a folder that is gone when this returns, or is
+    // left in written for the caller to delete
+    private Version joinedToParquet(final List<Version> parts, final long txn, final List<Path> written)
+            throws IOException {
+        final Path dir = newFolder(parts.getFirst().lowerBound(), txn, written);
+        final int[] none = new int[0];
+        Version joined = null;
+        final Version parquet;
+        try {
+            for (final Version part : parts) {
+                // the pending block has no rows here, only the columns' types
+                final PartitionRewrite plan =
+                        PartitionRewrite.of(def, state.symbols(), part, 0L, pending, none, none);
+                if (joined == null) {
+                    plan.writeSlice(dir, def, 0L, plan.rowCount());
+                    joined = Version.open(dir, def, plan.rowCount(), state.symbols(), state.mappings);
+                } else {
+                    plan.appendSlice(joined, def, 0L, plan.rowCount());
+                    final Version longer = Version.appended(joined, def, joined.rowCount() + plan.rowCount(),
+                            state.symbols(), state.mappings);
+                    joined.unmap();
+                    joined = longer;
+                }
+            }
+            parquet = toParquet(joined, txn, written);
+        } finally {
+            if (joined != null) {
+                joined.unmap();
+            }
+        }
+        StoreFiles.deleteFolder(dir);
+        written.remove(dir);
+        return parquet;
+    }
+
     // v, a native version, written as one Parquet file in a new folder, which joins written once it exists
     private Version toParquet(final Version v, final long txn, final List<Path> written) throws IOException {
         final Path dir = newFolder(v.lowerBound(), txn, written);
@@ -1420,7 +1467,12 @@ final class DefaultWriter implements TableWriter {
 
     // a new, empty version folder of the partition at lowerBound for transaction txn, added to written
     private Path newFolder(final long lowerBound, final long txn, final List<Path> written) throws IOException {
-        final Path dir = state.dir.resolve(TableFiles.folder(lowerBound, def.partitionBy(), txn));
+        int part = 0;
+        Path dir = state.dir.resolve(TableFiles.folder(lowerBound, def.partitionBy(), txn));
+        while (written.contains(dir)) {
+            part++;
+            dir = state.dir.resolve(TableFiles.folder(lowerBound, def.partitionBy(), txn, part));
+        }
         // a folder of this name is an orphan of a change that crashed before naming it in _txn
         StoreFiles.deleteFolder(dir);
         StoreFiles.createFolder(dir);
@@ -1967,11 +2019,15 @@ final class DefaultWriter implements TableWriter {
         final int committedColumns = current.def().columns().size();
         long rows = 0L;
         final long[] values = new long[columns.size()];
-        for (final Version v : current.partitions()) {
-            rows = Math.max(rows, v.rowCount());
+        final List<Version> partitions = current.partitions();
+        int end;
+        for (int i = 0; i < partitions.size(); i = end) {
+            end = PartitionReader.partsEnd(partitions, i);
+            final List<Version> parts = partitions.subList(i, end);
+            rows = Math.max(rows, rowCount(parts));
             for (int c = 0; c < committedColumns; c++) {
                 if (columns.get(c).type().isVariable()) {
-                    values[c] = Math.max(values[c], v.dataBytes(c));
+                    values[c] = Math.max(values[c], dataBytes(parts, c));
                 }
             }
         }
@@ -1996,6 +2052,22 @@ final class DefaultWriter implements TableWriter {
                         + ", limit=" + store.textLimitBytes + ']', -1);
             }
         }
+    }
+
+    private static long rowCount(final List<Version> parts) {
+        long rows = 0L;
+        for (final Version part : parts) {
+            rows += part.rowCount();
+        }
+        return rows;
+    }
+
+    private static long dataBytes(final List<Version> parts, final int column) {
+        long bytes = 0L;
+        for (final Version part : parts) {
+            bytes += part.dataBytes(column);
+        }
+        return bytes;
     }
 
     // called with the apply lock held, or by the recovery: writes the pending rows as transaction txn and publishes it,
@@ -2111,7 +2183,7 @@ final class DefaultWriter implements TableWriter {
         final List<ColumnDef> after = def.columns();
         for (int i = 0; i < next.size(); i++) {
             final Version old = next.get(i);
-            final Path dir = state.dir.resolve(TableFiles.folder(old.lowerBound(), def.partitionBy(), txn));
+            final Path dir = versionFolder(old.lowerBound(), txn, written);
             final Version v;
             try {
                 // a folder of this name is an orphan of a commit that crashed before naming it in _txn
@@ -2143,7 +2215,7 @@ final class DefaultWriter implements TableWriter {
         for (final Replacement replacement : replacements) {
             int at = -1;
             for (int i = 0; i < next.size(); i++) {
-                if (next.get(i).lowerBound() == replacement.lowerBound()) {
+                if (replacement.isOf(next.get(i))) {
                     at = i;
                 }
             }
@@ -2157,7 +2229,7 @@ final class DefaultWriter implements TableWriter {
             for (final int c : writes) {
                 write[c] = true;
             }
-            final Path dir = state.dir.resolve(TableFiles.folder(old.lowerBound(), def.partitionBy(), txn));
+            final Path dir = versionFolder(old.lowerBound(), txn, written);
             final Version v;
             try {
                 StoreFiles.deleteFolder(dir);
@@ -2197,8 +2269,15 @@ final class DefaultWriter implements TableWriter {
         replacements.clear();
     }
 
-    /** A partition's columns replaced at the next commit, by the values of {@code rows}, its rows in its order. */
-    private record Replacement(long lowerBound, int[] columns, RowBlock rows) {
+    /**
+     * The columns of a partition, or of the part of it that starts at {@code minTimestamp}, replaced at the next commit
+     * by the values of {@code rows}, its rows in its order.
+     */
+    private record Replacement(long lowerBound, long minTimestamp, int[] columns, RowBlock rows) {
+
+        boolean isOf(final Version v) {
+            return v.lowerBound() == lowerBound && v.minTimestamp() == minTimestamp;
+        }
     }
 
     // a failed write's versions: unmapped, the new folders deleted; each cleanup failure added to failure
@@ -2374,10 +2453,10 @@ final class DefaultWriter implements TableWriter {
     }
 
     /**
-     * The bytes of the committed partitions the apply of the pending rows writes anew, whole, beside the version it
-     * replaces: each partition the rows fall in that {@link #appendable} refuses, by the earliest of its rows, as
-     * {@link #writePartitions} decides. Read from the published snapshot: a queued commit not yet applied may change
-     * a partition's end.
+     * The most bytes of the committed partitions the apply of the pending rows writes anew beside the versions it
+     * replaces: each part of a partition that the rows fall in and {@link #appendable} refuses, by the earliest of its
+     * rows, as if written whole, and the tail of several parts, whose rows may move, as {@link #writePartitions}
+     * decides. Read from the published snapshot: a queued commit not yet applied may change a partition's end.
      */
     private long rewriteBytes() {
         final List<Version> partitions = committed().partitions();
@@ -2386,15 +2465,31 @@ final class DefaultWriter implements TableWriter {
         }
         final int ts = def.timestampIndex();
         final int keyCount = keyColumns().length;
-        // per committed partition, by position, whether a pending row falls in it, and the earliest that does
+        // per committed part, by position, whether a pending row falls in it, and the earliest that does
         final boolean[] hit = new boolean[partitions.size()];
         final long[] earliest = new long[partitions.size()];
-        for (int r = 0; r < pending.size; r++) {
+        // a row in [from, until) and before its partition's end falls in the part searched last: rows mostly come in
+        // order, and a search for each of a million took a quarter of their INSERT in a JFR profile
+        final boolean nanos = def.hasNanosecondTimestamp();
+        long from = Long.MAX_VALUE;
+        long until = Long.MIN_VALUE;
+        long endMicros = Long.MIN_VALUE;
+        final int count = ts < 0 ? 1 : pending.size;
+        for (int r = 0; r < count; r++) {
             final long t = ts < 0 ? Long.MIN_VALUE : pending.getLong(ts, r);
-            if (r > 0 && (ts < 0 || t == pending.getLong(ts, r - 1))) {
+            final long micros = nanos ? Timestamps.microsFloor(t) : t;
+            if (t >= from && t < until && micros < endMicros) {
                 continue;
             }
-            final int at = partitionAt(partitions, ts < 0 ? Long.MIN_VALUE : partitionFloor(t));
+            final long floor = ts < 0 ? Long.MIN_VALUE : partitionFloor(t);
+            final int at = partAt(partitions, floor, t);
+            from = t;
+            // each row before year 1 of a table with partitions is searched: near the start of the range a partition's
+            // start or end wraps, and the start of a month or year before year 0 is not exact
+            endMicros = floor == Long.MIN_VALUE || floor >= YEAR_ONE_MICROS && floor <= micros
+                    ? Retention.next(floor, def.partitionBy()) : Long.MIN_VALUE;
+            until = at >= 0 && at + 1 < partitions.size() && partitions.get(at + 1).lowerBound() == floor
+                    ? partitions.get(at + 1).minTimestamp() : Long.MAX_VALUE;
             if (at >= 0 && (!hit[at] || t < earliest[at])) {
                 hit[at] = true;
                 earliest[at] = t;
@@ -2404,8 +2499,12 @@ final class DefaultWriter implements TableWriter {
         for (int i = 0; i < hit.length; i++) {
             // a dropped partition is not written anew: the rows in its range start a new one
             if (hit[i] && !dropped(partitions.get(i).lowerBound())
-                    && (!store.appendInPlace || !appendable(partitions.get(i), earliest[i], ts, keyCount))) {
-                bytes += partitions.get(i).plainBytes() + missingBytes(partitions.get(i));
+                    && (tail(partitions, i) || !appendable(partitions.get(i), earliest[i], ts, keyCount))) {
+                // rows after a part that takes none are written with the next part of the partition, or alone
+                final boolean next = i + 1 < PartitionReader.partsEnd(partitions, i)
+                        && earliest[i] > partitions.get(i).maxTimestamp();
+                final Version anew = partitions.get(next ? i + 1 : i);
+                bytes += anew.plainBytes() + missingBytes(anew);
             }
         }
         return bytes;
@@ -2423,23 +2522,31 @@ final class DefaultWriter implements TableWriter {
         return bytes;
     }
 
-    // the position of the partition starting at floor in partitions, ordered by start; -1 when none does
-    private static int partitionAt(final List<Version> partitions, final long floor) {
+    // the position, in partitions in the order of their starts, of the part of the partition starting at floor that a
+    // row at t falls in: the last that starts at or before it, else the partition's first; -1 when the partition has no
+    // rows
+    private static int partAt(final List<Version> partitions, final long floor, final long t) {
         int lo = 0;
         int hi = partitions.size() - 1;
         while (lo <= hi) {
             final int mid = (lo + hi) >>> 1;
-            final long start = partitions.get(mid).lowerBound();
-            if (start == floor) {
-                return mid;
-            }
-            if (start < floor) {
+            final Version part = partitions.get(mid);
+            if (part.lowerBound() < floor || part.lowerBound() == floor && part.minTimestamp() <= t) {
                 lo = mid + 1;
             } else {
                 hi = mid - 1;
             }
         }
-        return -1;
+        if (hi >= 0 && partitions.get(hi).lowerBound() == floor) {
+            return hi;
+        }
+        return lo < partitions.size() && partitions.get(lo).lowerBound() == floor ? lo : -1;
+    }
+
+    // whether the part at i is the last of a partition in several
+    private static boolean tail(final List<Version> partitions, final int i) {
+        return i > 0 && partitions.get(i - 1).lowerBound() == partitions.get(i).lowerBound()
+                && PartitionReader.partsEnd(partitions, i) == i + 1;
     }
 
     /**
@@ -2463,7 +2570,7 @@ final class DefaultWriter implements TableWriter {
         if (!replacements.isEmpty()) {
             final List<Version> partitions = committed().partitions();
             for (final Replacement replacement : replacements) {
-                final int at = partitionAt(partitions, replacement.lowerBound());
+                final int at = partAt(partitions, replacement.lowerBound(), replacement.minTimestamp());
                 // a partition the snapshot lacks is refused by replace before it writes
                 if (at >= 0) {
                     final int[] writes = written(replacement.columns(), partitions.get(at).fileColumns,
@@ -2631,10 +2738,10 @@ final class DefaultWriter implements TableWriter {
     }
 
     /**
-     * Writes every partition the pending rows fall in, replacing it in {@code next}: appended in place when the rows
-     * come after its committed ones, else rewritten as version {@code txn}. Partitions without committed rows are
-     * written last, their columns shared out by {@code frames}. A write that fails deletes its folders before the
-     * failure leaves, once no part of it runs.
+     * Writes every partition the pending rows fall in, replacing its parts in {@code next}: appended in place when the
+     * rows come after its committed ones, else as {@link PartsWrite} decides, a small partition rewritten whole.
+     * Partitions without committed rows are written last, their columns shared out by {@code frames}. A write that
+     * fails deletes its folders before the failure leaves, once no part of it runs.
      */
     private void writePartitions(final long txn, final List<Version> next, final List<Version> written,
             final List<Version> appended, final WriteFrames frames) throws IOException {
@@ -2657,17 +2764,18 @@ final class DefaultWriter implements TableWriter {
                 }
                 final int[] order = Dedup.order(pending, ts, keys, Arrays.copyOfRange(byFloor, from, to));
                 from = to;
-                Version old = null;
+                final List<Version> old = new ArrayList<>();
                 for (final Version v : next) {
                     if (v.lowerBound() == floor) {
-                        old = v;
-                        break;
+                        old.add(v);
                     }
                 }
-                if (old != null) {
-                    final Version v = writeOver(txn, old, order, written, appended);
-                    next.remove(old);
-                    next.add(v);
+                if (!old.isEmpty()) {
+                    final List<Version> parts = old.size() == 1 && !cuts(old.getFirst(), order)
+                            ? List.of(writeOver(txn, old.getFirst(), order, written, appended))
+                            : new PartsWrite(txn, old, order, written, appended).run();
+                    next.removeAll(old);
+                    next.addAll(parts);
                     continue;
                 }
                 final Path dir = state.dir.resolve(TableFiles.folder(floor, def.partitionBy(), txn));
@@ -2696,7 +2804,16 @@ final class DefaultWriter implements TableWriter {
             }
             throw e;
         }
-        next.sort(Comparator.comparingLong(Version::lowerBound));
+        next.sort(Comparator.comparingLong(Version::lowerBound).thenComparingLong(Version::minTimestamp));
+    }
+
+    // whether v, a partition in one part, with the rows of order, is to be cut into parts: a long one of a time unit is
+    // when the rows cannot go after its own
+    private boolean cuts(final Version v, final int[] order) {
+        final int ts = def.timestampIndex();
+        return ts >= 0 && def.partitionBy() != PartitionBy.NONE
+                && v.rowCount() + order.length > store.partLimits.pieceRows(v.rowCount())
+                && !appendable(v, pending.getLong(ts, order[0]), ts, keyColumns().length);
     }
 
     // the start of the partition each pending row falls in
@@ -2724,15 +2841,11 @@ final class DefaultWriter implements TableWriter {
             final List<Version> appended) throws IOException {
         final int ts = def.timestampIndex();
         final int[] keys = keyColumns();
-        final Version v;
-        if (store.appendInPlace
-                && appendable(old, ts < 0 ? Long.MIN_VALUE : pending.getLong(ts, order[0]), ts, keys.length)) {
-            append(old, pending, order);
-            v = Version.appended(old, def, old.rowCount() + order.length, state.symbols(), state.mappings);
-            appended.add(v);
-            return v;
+        if (appendable(old, ts < 0 ? Long.MIN_VALUE : pending.getLong(ts, order[0]), ts, keys.length)) {
+            return appendTo(old, order, appended);
         }
-        final Path dir = state.dir.resolve(TableFiles.folder(old.lowerBound(), def.partitionBy(), txn));
+        final Version v;
+        final Path dir = versionFolder(old.lowerBound(), txn, written);
         try {
             final int merged = PartitionRewrite.write(dir, def, state.symbols(), old, pending, order, keys);
             v = Version.open(dir, def, merged, state.symbols(), state.mappings);
@@ -2744,6 +2857,22 @@ final class DefaultWriter implements TableWriter {
         }
         written.add(v);
         return v;
+    }
+
+    private Version appendTo(final Version old, final int[] order, final List<Version> appended) throws IOException {
+        append(old, pending, order);
+        final Version v = Version.appended(old, def, old.rowCount() + order.length, state.symbols(), state.mappings);
+        appended.add(v);
+        return v;
+    }
+
+    // the folder of the next version transaction txn writes of the partition at lowerBound, those before in written
+    private Path versionFolder(final long lowerBound, final long txn, final List<Version> written) {
+        int part = 0;
+        for (final Version v : written) {
+            part += v.lowerBound() == lowerBound ? 1 : 0;
+        }
+        return state.dir.resolve(TableFiles.folder(lowerBound, def.partitionBy(), txn, part));
     }
 
     // the dictionary keys of the pending rows order, in symbolKeys by column and row: new values join the dictionaries
@@ -2836,11 +2965,14 @@ final class DefaultWriter implements TableWriter {
 
     /**
      * True when rows whose earliest designated timestamp is {@code min} can go after the committed rows of {@code old}
-     * unchanged: every column has its files there, no failed commit left bytes past their ends, and every row comes
+     * unchanged: every column has its files there, with no bytes past their committed ends, and every row comes
      * after the committed ones, or at the same timestamp when no dedup key can make it replace one. Without a
      * designated timestamp rows keep their written order, so they always can. Else the partition is written anew.
      */
     private boolean appendable(final Version old, final long min, final int ts, final int keyCount) {
+        if (!store.appendInPlace) {
+            return false;
+        }
         final List<ColumnDef> columns = def.columns();
         for (int c = 0; c < columns.size(); c++) {
             final String name = columns.get(c).name();
@@ -3062,6 +3194,241 @@ final class DefaultWriter implements TableWriter {
     private static void fillNull(final RowBlock block, final int c, final int from, final int to) {
         for (int r = from; r < to; r++) {
             block.setNull(c, r);
+        }
+    }
+
+    /**
+     * The write of one commit's rows into a partition long enough to be cut into parts, each a version folder, in time
+     * order, no two with a row of one timestamp. A row goes to the last part that starts at or before it, else to the
+     * first. Rows after a part are appended to it; late ones have it cut before them, the rows before the cut kept in
+     * their files and the rest written anew with them, in pieces. Rows between a part that takes none and a short one
+     * are written with the short one. The last of several parts is the tail while it is short: written anew with its
+     * late rows, and once it is too long its oldest rows move to the end of the part before it, all of them when none
+     * was late since the last move.
+     */
+    private final class PartsWrite {
+
+        private final long txn;
+        private final List<Version> parts;
+        private final int[] order;
+        private final List<Version> written;
+        private final List<Version> appended;
+        // the parts after the write, in time order
+        private final List<Version> out;
+        private final LateTail.Limits limits = store.partLimits;
+        private final LateTail tail = state.lateTail();
+        private final int ts = def.timestampIndex();
+        private final int[] keys = keyColumns();
+        private final long pieceRows;
+        private final long[] one = new long[1];
+
+        PartsWrite(final long txn, final List<Version> parts, final int[] order, final List<Version> written,
+                final List<Version> appended) {
+            this.txn = txn;
+            this.parts = parts;
+            this.order = order;
+            this.written = written;
+            this.appended = appended;
+            this.out = new ArrayList<>(parts.size() + 2);
+            this.pieceRows = limits.pieceRows(rowCount(parts) + order.length);
+        }
+
+        List<Version> run() throws IOException {
+            checkPartition();
+            int from = 0;
+            final Version first = parts.getFirst();
+            final int early = before(0, first.minTimestamp());
+            if (early > 0 && first.rowCount() + early > pieceRows) {
+                // the first part stays as it is
+                writeAlone(Arrays.copyOf(order, early));
+                from = early;
+            }
+            long later = rowCount(parts);
+            for (int i = 0; i < parts.size(); i++) {
+                final Version part = parts.get(i);
+                final boolean last = i == parts.size() - 1;
+                final int to = last ? order.length : before(from, parts.get(i + 1).minTimestamp());
+                later -= part.rowCount();
+                if (from == to || !last && joinsNext(part, parts.get(i + 1), from, to)) {
+                    // rows left for the next part keep their place in order
+                    out.add(part);
+                } else {
+                    write(part, last, from == 0 && to == order.length ? order : Arrays.copyOfRange(order, from, to),
+                            later);
+                    from = to;
+                }
+            }
+            return out;
+        }
+
+        // whether the rows [from, to) of order, all after part, go to the part after it: part takes no more rows, and
+        // next is short. Rows that fill a gap newest first would else be a part of their own per commit
+        private boolean joinsNext(final Version part, final Version next, final int from, final int to) {
+            final long first = pending.getLong(ts, order[from]);
+            return first > part.maxTimestamp() && next.rowCount() + (to - from) <= pieceRows
+                    && !appendable(part, first, ts, keys.length);
+        }
+
+        // refuses what one folder could not hold: a backup, a DELETE or a detach as Parquet writes the parts as one
+        private void checkPartition() {
+            final long rows = rowCount(parts) + order.length;
+            if (rows > Integer.MAX_VALUE) {
+                throw new CdbException("refuse partition over capacity [table=" + def.name() + ", rows=" + rows
+                        + ", limit=" + Integer.MAX_VALUE + ']', -1);
+            }
+            for (int c = 0; c < pending.types.length; c++) {
+                if (!pending.types[c].isVariable()) {
+                    continue;
+                }
+                long bytes = dataBytes(parts, c);
+                for (final int r : order) {
+                    bytes += Math.max(0, pending.valueLength(c, r));
+                }
+                if (bytes > Integer.MAX_VALUE) {
+                    throw new CdbException("refuse " + TableFiles.valueName(pending.types[c])
+                            + " column over 2 GB in one partition [table=" + def.name() + ", column="
+                            + def.columns().get(c).name() + ", bytes=" + bytes + ']', -1);
+                }
+            }
+        }
+
+        // the end of the rows of order, from from on, that come before t
+        private int before(final int from, final long t) {
+            int lo = from;
+            int hi = order.length;
+            while (lo < hi) {
+                final int mid = (lo + hi) >>> 1;
+                if (pending.getLong(ts, order[mid]) < t) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            return lo;
+        }
+
+        // the rows added, which fall in part, with it; later committed rows come after it in the partition
+        private void write(final Version part, final boolean last, final int[] added, final long later)
+                throws IOException {
+            final long first = pending.getLong(ts, added[0]);
+            final boolean after = first > part.maxTimestamp();
+            final boolean isTail = last && parts.size() > 1 && part.rowCount() <= 2L * tail.rows(limits, pieceRows);
+            if (later > 0L || !after) {
+                tail.reached(later + part.rowCount() - part.rowAtOrAfter(ts, first), !isTail, limits, pieceRows);
+            }
+            final boolean full = isTail && part.rowCount() + added.length > 2L * tail.rows(limits, pieceRows);
+            if (appendable(part, first, ts, keys.length) && !(full && moves(part))) {
+                out.add(appendTo(part, added, appended));
+            } else if (full) {
+                move(part, added);
+            } else if (isTail || part.rowCount() + added.length <= pieceRows) {
+                final PartitionRewrite plan = plan(part, 0L, added);
+                writePart(plan, 0L, plan.rowCount());
+            } else if (after) {
+                out.add(part);
+                writeAlone(added);
+            } else {
+                cut(part, last, first, added);
+            }
+        }
+
+        // whether the rows of the tail part can go to the end of the part before it
+        private boolean moves(final Version part) {
+            return !out.isEmpty() && appendable(out.getLast(), part.minTimestamp(), ts, keys.length);
+        }
+
+        // the tail part and the rows added: the oldest to the end of the part before, or as a part of their own, and
+        // those a tail keeps as the new one
+        private void move(final Version part, final int[] added) throws IOException {
+            final PartitionRewrite plan = plan(part, 0L, added);
+            final long rows = plan.rowCount();
+            final long kept = plan.boundary(rows - Math.min(rows, tail.move(limits, pieceRows)));
+            if (kept > 0L) {
+                if (moves(part)) {
+                    appendPart(plan, kept);
+                } else {
+                    writePart(plan, 0L, kept);
+                }
+            }
+            if (kept < rows) {
+                writePart(plan, kept, rows);
+            }
+        }
+
+        // the part and the rows added, one of them late, at first: its rows before that kept in their files, when they
+        // are worth a part, and the rest in pieces, enough of them that the next late rows find them short
+        private void cut(final Version part, final boolean last, final long first, final int[] added)
+                throws IOException {
+            long at = 0L;
+            final long rest = last ? tail.rows(limits, pieceRows) : pieceRows / 2L;
+            if (!part.packed && (last || part.rowCount() > 2L * pieceRows) && part.rowCount() > rest) {
+                part.longs(ts, part.rowCount() - rest, 1, one);
+                at = part.rowAtOrAfter(ts, Math.min(first, one[0]));
+                at = at < pieceRows / 2L ? 0L : at;
+            }
+            final PartitionRewrite plan = plan(part, at, added);
+            if (at > 0L) {
+                // no commit writes there again: snapshots before this one read the rows past the cut
+                state.torn().add(part.folder);
+                final Version kept = Version.open(part.dir, def, at, state.symbols(), part.fileColumns,
+                        state.mappings);
+                appended.add(kept);
+                out.add(kept);
+            }
+            final long rows = plan.rowCount();
+            final long pieces = Math.max(1L, rows / pieceRows);
+            long from = 0L;
+            for (long piece = 1L; piece <= pieces; piece++) {
+                final long to = plan.boundary(rows * piece / pieces);
+                if (to > from) {
+                    writePart(plan, from, to);
+                    from = to;
+                }
+            }
+        }
+
+        private PartitionRewrite plan(final Version part, final long from, final int[] added) {
+            return PartitionRewrite.of(def, state.symbols(), part, from, pending, added, keys);
+        }
+
+        // rows no part has to be written with, as a part of their own
+        private void writeAlone(final int[] added) throws IOException {
+            final PartitionRewrite plan = plan(null, 0L, added);
+            writePart(plan, 0L, plan.rowCount());
+        }
+
+        private void writePart(final PartitionRewrite plan, final long from, final long to) throws IOException {
+            final Path dir = versionFolder(parts.getFirst().lowerBound(), txn, written);
+            final Version v;
+            try {
+                plan.writeSlice(dir, def, from, to);
+                v = Version.open(dir, def, to - from, state.symbols(), state.mappings);
+            } catch (final IOException | RuntimeException | Error e) {
+                deleteFailed(dir, e);
+                throw e;
+            }
+            written.add(v);
+            out.add(v);
+        }
+
+        // the first to rows of plan at the end of the last part out, which this commit may have written or appended to
+        private void appendPart(final PartitionRewrite plan, final long to) throws IOException {
+            final Version part = out.removeLast();
+            // while its files may run past its rows
+            state.torn().add(part.folder);
+            plan.appendSlice(part, def, 0L, to);
+            final Version v = Version.appended(part, def, part.rowCount() + to, state.symbols(), state.mappings);
+            state.torn().remove(part.folder);
+            if (written.remove(part)) {
+                written.add(v);
+                part.unmap();
+            } else {
+                if (appended.remove(part)) {
+                    part.unmap();
+                }
+                appended.add(v);
+            }
+            out.add(v);
         }
     }
 }
