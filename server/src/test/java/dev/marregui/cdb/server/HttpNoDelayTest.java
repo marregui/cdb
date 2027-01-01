@@ -13,9 +13,6 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import dev.marregui.cdb.CdbAppender;
-import dev.marregui.cdb.internal.server.wire.Rows;
-
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// The JDK's HTTP server sends without waiting (TCP_NODELAY) once a server of this module has started, also one a
@@ -42,17 +39,8 @@ class HttpNoDelayTest {
 
     /// The child: starts a server and prints what the JDK's HTTP server read of the setting.
     public static void main(final String[] args) throws ReflectiveOperationException {
-        try (final CdbServer _ = CdbServer.start(new CdbServer.Backend() {
+        try (final CdbServer _ = CdbServer.start(new FakeEngine() {
 
-            @Override
-            public Rows run(final String sql, final int maxRows, final Long maxLagMillis) {
-                throw new UnsupportedOperationException("refuse queries [backend=no delay]");
-            }
-
-            @Override
-            public CdbAppender appender() {
-                throw new UnsupportedOperationException("refuse writes [backend=no delay]");
-            }
         }, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))) {
             final Method noDelay = Class.forName("sun.net.httpserver.ServerConfig").getDeclaredMethod("noDelay");
             noDelay.setAccessible(true);

@@ -18,10 +18,18 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import dev.marregui.cdb.CdbAppender;
+import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Results;
+import dev.marregui.cdb.internal.entry.Answer;
+import dev.marregui.cdb.internal.entry.RowPage;
+import dev.marregui.cdb.internal.entry.StatementKind;
+import dev.marregui.cdb.internal.request.StatementOptions;
 import dev.marregui.cdb.internal.server.wire.JsonWriter;
-import dev.marregui.cdb.internal.server.wire.Rows;
+import dev.marregui.cdb.internal.vector.Field;
+import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.SymbolDictionary;
+import dev.marregui.cdb.internal.vector.Vector;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assumptions.assumeThat;
@@ -36,10 +44,10 @@ class ExecStreamTest {
     // the client's own timeout ends once the status is in, so a body left open would be read for ever
     private static final Duration DROP_WAIT = Duration.ofSeconds(10);
     private static Http http;
-    private static FakeRows rows;
+    private static Answer rows;
 
     private CdbServer server;
-    private volatile Rows answer;
+    private volatile Answer answer;
     private volatile Error failure;
 
     /// One client and one 200,000-row result of a 40-odd character text column, some of it escaped or non-ASCII, and
@@ -92,8 +100,9 @@ class ExecStreamTest {
         assertThat(out.writes).isGreaterThan(whole.length() / JsonWriter.CHUNK_CHARS);
     }
 
-    /// Streaming the answer allocates a small fraction of its size on the writing thread: no String, builder or
-    /// array of the answer's size is made. Measured after one warm-up run, so class loading does not count.
+    /// Streaming the answer allocates a small fraction of its size on the writing thread beside the values read: no
+    /// String, builder or array of the answer's size is made. Measured after one warm-up run, so class loading does not
+    /// count.
     @Test
     void streamingAllocatesFarLessThanTheAnswer() throws IOException {
         final com.sun.management.ThreadMXBean threads =
@@ -106,14 +115,17 @@ class ExecStreamTest {
 
         final long before = threads.getThreadAllocatedBytes(threadId);
         JsonWriter.result(QUERY, rows, 0L, out);
-        final long allocated = threads.getThreadAllocatedBytes(threadId) - before;
+        final long written = threads.getThreadAllocatedBytes(threadId);
+        readAll(rows);
+        final long read = threads.getThreadAllocatedBytes(threadId) - written;
+        final long allocated = written - before - read;
 
         assertThat(out.chars).isGreaterThan(10_000_000L);
         assertThat(allocated).as("bytes allocated for %d characters", out.chars).isLessThan(out.chars / 8);
     }
 
     /// One row of large arrays, or of many texts, is written a chunk at a time as rows are: the same characters, and
-    /// nothing of the row's size is allocated.
+    /// nothing of the row's size is allocated beside the values read.
     @Test
     void streamsInsideARow() throws IOException {
         final double[] doubles = new double[400_000];
@@ -128,7 +140,7 @@ class ExecStreamTest {
             columns.addAll(List.of("t" + i, CdbType.VARCHAR));
             cells.add("x".repeat(20_000));
         }
-        final FakeRows row = FakeRows.query(-1, columns, List.of(cells));
+        final Answer row = FakeRows.query(-1, columns, List.of(cells));
         final StringBuilder expected = new StringBuilder("[[");
         for (final double value : doubles) {
             expected.append(value).append(',');
@@ -155,7 +167,10 @@ class ExecStreamTest {
 
         final long before = threads.getThreadAllocatedBytes(threadId);
         JsonWriter.result(QUERY, row, 0L, out);
-        final long allocated = threads.getThreadAllocatedBytes(threadId) - before;
+        final long written = threads.getThreadAllocatedBytes(threadId);
+        readAll(row);
+        final long read = threads.getThreadAllocatedBytes(threadId) - written;
+        final long allocated = written - before - read;
 
         assertThat(out.longestWrite).isLessThanOrEqualTo(JsonWriter.CHUNK_CHARS);
         assertThat(allocated).as("bytes allocated for %d characters", out.chars).isLessThan(out.chars / 8);
@@ -178,14 +193,14 @@ class ExecStreamTest {
     /// the connection before the body's end, the client's read fails, and the server answers the next request.
     @Test
     void anExceptionMidStreamDropsTheConnection() throws IOException, InterruptedException {
-        assertDropped(new Failing(rows, ROWS / 2, false));
+        assertDropped(failing(new IllegalStateException("fail row")));
     }
 
     /// A row that throws an `Error` once the answer is streaming: the connection is dropped as for an exception, not
     /// left open with the client waiting.
     @Test
     void anErrorMidStreamDropsTheConnection() throws IOException, InterruptedException {
-        assertDropped(new Failing(rows, ROWS / 2, true));
+        assertDropped(failing(new AssertionError("fail row")));
     }
 
     /// An `Error` before the answer starts is answered 500, as an exception is, and the next request is answered.
@@ -200,7 +215,60 @@ class ExecStreamTest {
         assertThat(http.exec(server.port(), "select x", "").statusCode()).isEqualTo(200);
     }
 
-    private void assertDropped(final Rows failing) throws IOException, InterruptedException {
+    // `ROWS` rows whose symbols are keys: looking the one of the middle row up throws `thrown`
+    private static Answer failing(final Throwable thrown) {
+        final SymbolDictionary names = new SymbolDictionary() {
+            @Override
+            public String valueOf(final int key) {
+                if (key < ROWS / 2) {
+                    return "plain ascii text of about forty chars " + key;
+                }
+                if (thrown instanceof final Error error) {
+                    throw error;
+                }
+                throw (RuntimeException) thrown;
+            }
+
+            @Override
+            public int size() {
+                return ROWS;
+            }
+
+            @Override
+            public int keyOf(final String value) {
+                return -1;
+            }
+        };
+        final Vector name = Vector.of(CdbType.SYMBOL, ROWS);
+        for (int row = 0; row < ROWS; row++) {
+            name.setSymbol(row, names, row);
+        }
+        final RowPage page =
+                new RowPage(List.of(new Field("name", CdbType.SYMBOL)), new Page(new Vector[] {name}, ROWS), -1);
+        return new Answer(Results.of(page), StatementKind.READ);
+    }
+
+    // reads each value once, as the writer does, and drops it
+    private static void readAll(final Answer answered) {
+        final CdbResult.Reader reader = answered.result().reader();
+        long present = 0L;
+        for (int row = 0; row < answered.result().rowCount(); row++) {
+            reader.moveTo(row);
+            for (int column = 0; column < answered.result().columnCount(); column++) {
+                switch (reader.type(column)) {
+                    case VARCHAR -> present += reader.getTextQuick(column) == null ? 0 : 1;
+                    case DOUBLE_ARRAY -> present += reader.getDoubleArrayQuick(column) == null ? 0 : 1;
+                    case LONG_ARRAY -> present += reader.getLongArrayQuick(column) == null ? 0 : 1;
+                    default -> {
+                        // a number takes nothing
+                    }
+                }
+            }
+        }
+        assertThat(present).isPositive();
+    }
+
+    private void assertDropped(final Answer failing) throws IOException, InterruptedException {
         answer = failing;
 
         final FutureTask<HttpResponse<String>> call = new FutureTask<>(() -> http.exec(server.port(), QUERY, ""));
@@ -255,115 +323,15 @@ class ExecStreamTest {
         }
     }
 
-    /// `rows` whose text cell of row `failAt` throws, an `Error` when `error`, else an exception.
-    private record Failing(Rows rows, int failAt, boolean error) implements Rows {
-
-        @Override
-        public int columnCount() {
-            return rows.columnCount();
-        }
-
-        @Override
-        public String columnName(final int column) {
-            return rows.columnName(column);
-        }
-
-        @Override
-        public CdbType type(final int column) {
-            return rows.type(column);
-        }
-
-        @Override
-        public int rowCount() {
-            return rows.rowCount();
-        }
-
-        @Override
-        public boolean isNull(final int row, final int column) {
-            return rows.isNull(row, column);
-        }
-
-        @Override
-        public long getLong(final int row, final int column) {
-            return rows.getLong(row, column);
-        }
-
-        @Override
-        public double getDouble(final int row, final int column) {
-            return rows.getDouble(row, column);
-        }
-
-        @Override
-        public boolean getBoolean(final int row, final int column) {
-            return rows.getBoolean(row, column);
-        }
-
-        @Override
-        public double[] getDoubleArray(final int row, final int column) {
-            return rows.getDoubleArray(row, column);
-        }
-
-        @Override
-        public long[] getLongArray(final int row, final int column) {
-            return rows.getLongArray(row, column);
-        }
-
-        @Override
-        public byte[] getBinary(final int row, final int column) {
-            return rows.getBinary(row, column);
-        }
-
-        @Override
-        public String getText(final int row, final int column) {
-            if (row == failAt && error) {
-                throw new AssertionError("fail row [row=" + row + ']');
-            }
-            if (row == failAt) {
-                throw new IllegalStateException("fail row [row=" + row + ']');
-            }
-            return rows.getText(row, column);
-        }
-
-        @Override
-        public long getUuidHigh(final int row, final int column) {
-            return rows.getUuidHigh(row, column);
-        }
-
-        @Override
-        public long getUuidLow(final int row, final int column) {
-            return rows.getUuidLow(row, column);
-        }
-
-        @Override
-        public long updateCount() {
-            return rows.updateCount();
-        }
-
-        @Override
-        public boolean isDdl() {
-            return rows.isDdl();
-        }
-
-        @Override
-        public int timestampIndex() {
-            return rows.timestampIndex();
-        }
-    }
-
     /// Answers every query with the test's `answer`; takes no writes.
-    private final class Backend implements CdbServer.Backend {
+    private final class Backend extends FakeEngine {
 
         @Override
-        public Rows run(final String sql, final int maxRows, final Long maxLagMillis) {
+        public Answer run(final String sql, final StatementOptions options) {
             if (failure != null) {
                 throw failure;
             }
             return answer;
-        }
-
-        @Override
-        public CdbAppender appender() {
-            throw new UnsupportedOperationException("refuse writes [backend=exec]");
         }
     }
 }

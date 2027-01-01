@@ -41,6 +41,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbResult;
+import dev.marregui.cdb.internal.entry.Engine;
 import dev.marregui.cdb.internal.server.wire.Limits;
 import dev.marregui.cdb.internal.server.wire.Metrics;
 import dev.marregui.cdb.internal.server.wire.PgOutput;
@@ -1261,8 +1262,8 @@ class PgProtocolTest {
         final Metrics metrics = new Metrics();
         logger.addHandler(handler);
         try {
-            new PgSession(cdb, new DataInputStream(new ByteArrayInputStream(query)), new PgOutput(answer), 1, 1,
-                    new PgSession.Policy(null, 0L, Limits.MAX_ROWS, metrics), null, (_, _) -> {
+            new PgSession(Engine.of(cdb), new DataInputStream(new ByteArrayInputStream(query)), new PgOutput(answer), 1,
+                    1, new PgSession.Policy(null, 0L, Limits.MAX_ROWS, metrics), null, (_, _) -> {
                         throw outOfMemory ? new OutOfMemoryError("test") : new StackOverflowError("test");
                     }, null).run();
         } finally {
@@ -1599,9 +1600,9 @@ class PgProtocolTest {
     private List<Character> answers(final byte[] messages, final Semaphore bodies, final List<Integer> left,
             final AtomicLong kept) throws IOException {
         final ByteArrayOutputStream answer = new ByteArrayOutputStream();
-        new PgSession(cdb, new DataInputStream(new ByteArrayInputStream(messages)), new PgOutput(answer), 1, 1,
-                new PgSession.Policy(null, Limits.QUERY_DEADLINE_MILLIS, Limits.MAX_ROWS, new Metrics(), bodies, kept),
-                null,
+        new PgSession(Engine.of(cdb), new DataInputStream(new ByteArrayInputStream(messages)), new PgOutput(answer), 1,
+                1, new PgSession.Policy(null, Limits.QUERY_DEADLINE_MILLIS, Limits.MAX_ROWS, new Metrics(), bodies,
+                        kept), null,
                 (_, _) -> {
                     left.add(bodies.availablePermits());
                     return () -> { };

@@ -6,6 +6,7 @@ import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
@@ -67,6 +68,30 @@ public final class BackupRunner {
     static final long BATCH_ROWS = 262_144L;
 
     private BackupRunner() {
+    }
+
+    /**
+     * Restores the backup at {@code backup} to {@code root}, absent or an empty folder: opens the backup as a store,
+     * which proves it, and copies it as {@link #run} does. Answers the tables restored.
+     */
+    public static List<String> restore(final Path backup, final Path root) {
+        try (final Store store = Store.open(backup)) {
+            final List<String> tables = store.tables();
+            for (final String table : tables) {
+                // A degraded table can be listed but cannot be copied. Validate before touching the destination.
+                store.def(table);
+            }
+            try {
+                // the copy is renamed to the root, which must not exist then; a root filled meanwhile stays, refused
+                if (Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
+                    Files.delete(root);
+                }
+            } catch (final IOException e) {
+                throw new CdbException("refuse to restore into a data root that is not empty [root=" + root + ']', e);
+            }
+            run(new Plan.Backup(root.toString()), store, ParquetPartition.Origin.IMPORTED);
+            return tables;
+        }
     }
 
     /**

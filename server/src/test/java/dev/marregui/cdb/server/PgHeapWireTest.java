@@ -52,7 +52,7 @@ class PgHeapWireTest {
                     describe('P', "p"), message('S'), message('X'));
 
             assertThat(answers.subList(answers.indexOf("C"), answers.size()))
-                    .containsExactly("C", "Z", "1", "2", "E 54000", "Z", "E 42000", "Z");
+                    .containsExactly("C", "Z", "1", "2", "E 54000", "Z", "E 34000", "Z");
         }
     }
 

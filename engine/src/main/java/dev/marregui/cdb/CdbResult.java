@@ -2,7 +2,6 @@ package dev.marregui.cdb;
 
 import java.io.IOException;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -10,6 +9,8 @@ import java.util.UUID;
 
 import org.jetbrains.annotations.TestOnly;
 
+import dev.marregui.cdb.internal.entry.Engine;
+import dev.marregui.cdb.internal.entry.RowPage;
 import dev.marregui.cdb.internal.store.Store;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
@@ -58,6 +59,12 @@ public final class CdbResult {
         rowCount = starts[pages.size()];
     }
 
+    /** The rows of {@code page}, which {@link #stream} handed over. */
+    static CdbResult of(final RowPage page) {
+        return new CdbResult(page.fields(), page.rowCount() == 0 ? List.of() : List.of(page.rows()), -1, false,
+                page.timestampIndex());
+    }
+
     /** Drains {@code cursor} up to {@code maxRows} rows (no bound when not positive), then closes it. */
     @TestOnly
     static CdbResult drain(final Cursor cursor, final int maxRows) {
@@ -96,9 +103,9 @@ public final class CdbResult {
 
     /**
      * Hands the rows of {@code cursor}, skipped, bounded and cancelled as {@link #drain(Cursor, long, int, CdbCancel)}
-     * does, to {@code batches} a page at a time, counted in the query's memory until the next, then closes the cursor;
-     * one batch without rows when there are none. From the first on, the query holds no other back that needs memory,
-     * as {@code batches} may be slow. {@code timestampIndex} is each batch's {@link #timestampIndex()}.
+     * does, to {@code pages} a page at a time, counted in the query's memory until the next, then closes the cursor;
+     * one page without rows when there are none. From the first on, the query holds no other back that needs memory,
+     * as {@code pages} may be slow. {@code timestampIndex} is each page's.
      */
     static <X extends Throwable> void stream(
             final Cursor cursor,
@@ -106,7 +113,7 @@ public final class CdbResult {
             final int maxRows,
             final CdbCancel cancel,
             final int timestampIndex,
-            final Batches<X> batches
+            final Engine.Pages<X> pages
     ) throws X {
         try (cursor) {
             final List<Field> fields = List.copyOf(cursor.fields());
@@ -119,7 +126,7 @@ public final class CdbResult {
                         QueryMemory.current().startSending();
                     }
                     taken.set(page.heapBytes());
-                    batches.accept(new CdbResult(fields, List.of(page), -1, false, timestampIndex));
+                    pages.accept(new RowPage(fields, page, timestampIndex));
                 });
             } catch (final Store.DefinitionChanged e) {
                 if (handed[0]) {
@@ -131,7 +138,7 @@ public final class CdbResult {
                 taken.release();
             }
             if (!handed[0]) {
-                batches.accept(new CdbResult(fields, List.of(), -1, false, timestampIndex));
+                pages.accept(new RowPage(fields, new Page(new Vector[0], 0), timestampIndex));
             }
         }
     }
@@ -323,24 +330,7 @@ public final class CdbResult {
     public void writeText(final int row, final int column, final OutputStream out) throws IOException {
         require(column, type(column).isText(), "writeText");
         final int p = pageOf(row);
-        final int i = row - starts[p];
-        final Vector texts = pages[p].columns[column];
-        final byte[] bytes = texts.utf8(i);
-        if (bytes != null && !hasSurrogate(bytes, texts.utf8Start(i), texts.utf8Length(i))) {
-            out.write(bytes, texts.utf8Start(i), texts.utf8Length(i));
-        } else if (!texts.isNull(i)) {
-            out.write(texts.textAt(i).getBytes(StandardCharsets.UTF_8));
-        }
-    }
-
-    // whether the text holds the 3 bytes of a lone surrogate, U+D800 to U+DFFF: 0xED, then 0xA0 or more
-    private static boolean hasSurrogate(final byte[] bytes, final int start, final int length) {
-        for (int i = start, last = start + length - 1; i < last; i++) {
-            if (bytes[i] == (byte) 0xED && (bytes[i + 1] & 0xFF) >= 0xA0) {
-                return true;
-            }
-        }
-        return false;
+        pages[p].columns[column].writeText(row - starts[p], out);
     }
 
     private int pageOf(final int row) {

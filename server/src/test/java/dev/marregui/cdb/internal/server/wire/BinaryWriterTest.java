@@ -17,6 +17,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.entry.RowPage;
 import dev.marregui.cdb.internal.vector.QueryMemory;
 import dev.marregui.cdb.server.FakeRows;
 
@@ -84,7 +85,7 @@ class BinaryWriterTest {
         final byte[] stream = QueryMemory.<byte[], IOException>scoped(() -> {
             final ByteArrayOutputStream out = new ByteArrayOutputStream();
             final ArrowWriter writer = new ArrowWriter(out);
-            final Rows batch = FakeRows.query(-1, COLUMN, rows);
+            final RowPage batch = FakeRows.page(-1, COLUMN, rows);
             int from = 0;
             do {
                 from = writer.batch(batch, from);

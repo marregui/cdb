@@ -49,7 +49,6 @@ import dev.marregui.cdb.internal.server.ingest.Precision;
 import dev.marregui.cdb.internal.server.ingest.Waits;
 import dev.marregui.cdb.internal.server.wire.JsonWriter;
 import dev.marregui.cdb.internal.server.wire.Limits;
-import dev.marregui.cdb.internal.server.wire.Rows;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
@@ -370,18 +369,13 @@ class CdbServerWritesTest {
 
     /// Recording appenders behind a server with no SQL; appender `n` (from 0) runs `onClose.apply(n)` on its close,
     /// after the flush.
-    private static final class FakeBackend implements CdbServer.Backend {
+    private static final class FakeBackend extends FakeEngine {
 
         final List<RecordingAppender> appenders = new CopyOnWriteArrayList<>();
         private final IntFunction<Runnable> onClose;
 
         FakeBackend(final IntFunction<Runnable> onClose) {
             this.onClose = onClose;
-        }
-
-        @Override
-        public Rows run(final String sql, final int maxRows, final Long maxLagMillis) {
-            throw new UnsupportedOperationException("refuse sql in this test [sql=" + sql + ']');
         }
 
         @Override

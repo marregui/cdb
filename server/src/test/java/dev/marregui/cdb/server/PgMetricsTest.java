@@ -155,8 +155,8 @@ class PgMetricsTest {
                 client.send('D', "P\0");
                 client.executeAndSync();
             }
-            final Map<String, Long> raw = Map.of("08P01", 1L, "42000", 2L, "53200", 0L, "54000", 0L, "55P03", 0L,
-                    "57014", 0L, "ok", 1L);
+            final Map<String, Long> raw = Map.of("08P01", 1L, "26000", 1L, "42000", 1L, "53200", 0L, "54000", 0L,
+                    "55P03", 0L, "57014", 0L, "ok", 1L);
             final String text = await(http, server, metrics -> statuses(metrics).equals(raw));
             assertThat(statuses(text)).isEqualTo(raw);
             assertThat(text).contains("cdb_pg_statement_duration_seconds_count 4\n");
@@ -166,8 +166,8 @@ class PgMetricsTest {
                 assertThatThrownBy(() -> statement.execute("select nope")).isInstanceOfSatisfying(SQLException.class,
                         e -> assertThat(e.getSQLState()).isEqualTo("42000"));
             }
-            assertThat(statuses(await(http, server, metrics -> statuses(metrics).get("42000") == 3L)))
-                    .containsEntry("42000", 3L);
+            assertThat(statuses(await(http, server, metrics -> statuses(metrics).get("42000") == 2L)))
+                    .containsEntry("42000", 2L);
         }
     }
 
@@ -192,7 +192,7 @@ class PgMetricsTest {
                 client.send('E', "nope\0\0\0\0\0");
                 client.send('S', "");
                 assertThat(client.untilReady()).isEqualTo("EZ");
-            })).as("unknown portal").isEqualTo(Map.of("42000", 1L));
+            })).as("unknown portal").isEqualTo(Map.of("34000", 1L));
             assertThat(counted(http, server, clients, client -> {
                 client.prepare("select 1");
                 client.send('E', "\0");

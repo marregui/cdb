@@ -39,10 +39,12 @@ Any number of threads may use one `Cdb`. Queries run side by side; changes of on
 
 ### 2.2 The way of one statement
 
-`run`, in all its forms, and `stream` go through the private method `planned`:
+`run`, in all its forms, and `stream` go through the private method `planned`. A server comes in through
+[`Engine`](entry.md), whose implementation here, `Cdb.ServerEngine`, binds the options of the request and then goes the
+same way:
 
 1. Read the clock once. `now()` has this value everywhere in the statement, also if it is planned again.
-2. `Parser.parse(sql)` makes the tree. It happens once.
+2. `Parser.parse(sql)` has made the tree. It happens once.
 3. `store.plannedDefs()` makes a table lookup that notes every definition it hands out.
 4. `Planner.planned(statement, defs, now)` makes the plan, with the cancel bound to `Store.READ_CANCEL`, as planning may
    search for files.
@@ -193,7 +195,7 @@ every table, and copies the tables to a folder that must be absent or empty. The
 | add a kind of failure that callers must tell apart | `CdbException.Kind`, a factory and a question beside it; then `CdbServer` and `PgSession`, which turn kinds into status codes | `QueryMemoryLimitTest`, `ReadLagTest` |
 | add a column type | `CdbType`; the compiler then shows you the switches without the new case | `UuidTest`, `TimestampNsTest` |
 | add a server option | `CdbServe.parse`, `CdbServe.Options`, `CdbServe.open` | `DurableWriteTest` |
-| change the restore | `CdbServe.restore` | `CdbServeRestoreTest` |
+| change the restore | `CdbServe.restore`, `BackupRunner.restore` | `CdbServeRestoreTest` |
 
 ## Where next
 

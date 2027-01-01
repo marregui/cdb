@@ -16,6 +16,7 @@ import dev.marregui.cdb.internal.json.JsonOperand;
 import dev.marregui.cdb.internal.json.JsonPath;
 import dev.marregui.cdb.internal.json.JsonPredicate;
 import dev.marregui.cdb.internal.json.TextPattern;
+import dev.marregui.cdb.internal.request.WireTexts;
 import dev.marregui.cdb.internal.store.schema.PartitionAction;
 
 /**

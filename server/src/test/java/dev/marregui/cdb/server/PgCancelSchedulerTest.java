@@ -39,8 +39,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbCancel;
+import dev.marregui.cdb.internal.entry.Answer;
+import dev.marregui.cdb.internal.request.StatementOptions;
 import dev.marregui.cdb.internal.server.wire.PgOutput;
-import dev.marregui.cdb.internal.server.wire.Rows;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -369,7 +370,7 @@ class PgCancelSchedulerTest {
         }
     }
 
-    private static final class LongQuery implements CdbServer.Backend {
+    private static final class LongQuery extends FakeEngine {
 
         private final AtomicReference<CdbCancel> cancel = new AtomicReference<>();
         private final Cdb cdb;
@@ -381,17 +382,11 @@ class PgCancelSchedulerTest {
         }
 
         @Override
-        public Rows run(final String sql, final int maxRows, final Long maxLagMillis) {
-            throw new IllegalStateException("query must receive a cancel token");
-        }
-
-        @Override
-        public Rows run(final String sql, final long offset, final int maxRows, final Long maxLagMillis,
-                final CdbCancel token) {
-            cancel.set(token);
+        public Answer run(final String sql, final StatementOptions options) {
+            cancel.set(options.cancel());
             started.countDown();
             try {
-                cdb.run(sql, offset, maxRows, token);
+                cdb.run(sql, options.offset(), options.maxRows(), options.cancel());
                 throw new IllegalStateException("query completed before cancellation");
             } finally {
                 finished.countDown();

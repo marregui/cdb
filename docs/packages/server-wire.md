@@ -1,13 +1,13 @@
 # The package `internal.server.wire`
 
-![The sixteen classes in three groups: what reads a request, what writes an answer, and what bounds and counts them](../images/pkg-server-wire-map.svg)
+![The fifteen classes in three groups: what reads a request, what writes an answer, and what bounds and counts them](../images/pkg-server-wire-map.svg)
 
 **In one paragraph.** This package knows the formats that go over the network and nothing of sockets or requests. It
 turns the text and parameters of a client into one SQL statement that cdb can run, and rows into JSON, Arrow or
 PostgreSQL messages. It also holds what both servers share: the numbers of their limits, the counters behind `/metrics`,
 and the question whether a statement only reads. `CdbServer` and `PgSession` in [`server`](server.md) call it, and
-[`server.ingest`](server-ingest.md) reads timestamps with its `TimestampTexts`. It calls the engine's parser to classify a statement, and
-`QueryMemory` to account for its buffers.
+[`server.ingest`](server-ingest.md) reads timestamps with its `TimestampTexts`. Of the engine it uses
+[`internal.entry`](entry.md): the kind of a statement, the pages of an answer, and the account its buffers count in.
 
 ## 1. What it does
 
@@ -58,10 +58,10 @@ row, and perhaps a change to the session, such as a new `cdb.max_lag_ms`.
 
 ### 2.2 Rows out, as text
 
-`Rows` is one page of an answer as a writer sees it: columns, types, and a value by row and column. `CdbServer` puts it
-around a `CdbResult`, so the writers do not depend on where rows come from, and tests hand them small fakes.
+`JsonWriter` takes an [`Answer`](entry.md): the rows, and what kind of statement gave them. It reads them with
+`CdbResult.Reader`, which finds a row's page once for all its values.
 
-`JsonWriter` appends to a `StringBuilder` and hands it on after 8,192 characters. It never holds a large answer whole.
+It appends to a `StringBuilder` and hands it on after 8,192 characters. It never holds a large answer whole.
 `result` writes the form that `/exec` has: the query, the columns, the rows in `dataset`, the count. `lines` writes a
 first line with the query and the columns, then one line with an array for each row. A number that JSON cannot say, such
 as an infinite one, becomes `null`. `dateTime` works a date out with whole numbers instead of `java.time`, since most
@@ -86,15 +86,20 @@ number that names a type to a driver, its *OID*, comes from `PgTypes.oid`.
 
 ![An Arrow stream is a schema message, record batches and an end mark; a batch's body holds each column's validity, offsets and values, padded to eight bytes](../images/pkg-server-wire-arrow.svg)
 
-`ArrowWriter` writes the Arrow stream format itself, without a library. `batch(rows, from)` writes one record batch and
+`ArrowWriter` writes the Arrow stream format itself, without a library. `batch(page, from)` writes one record batch and
 answers the next row to write. The caller calls it until all rows of the page are out. The first call also writes the
 schema, before its batch. When the client asked for dictionaries, the first batch decides which `SYMBOL` columns get
 one. Each call then writes a dictionary message for each of them, before its record batch: it holds the texts of that
 batch alone and replaces the one before. `end` writes the mark.
 
+It fills the buffers a column at a time. Numbers and times are copied as one block, and a `SYMBOL`'s text is encoded at
+its first row and copied from there for the next ones (`EncodedSymbols`).
+
 A batch ends once its buffers hold 1 MiB, so a page of long texts becomes several batches. Only a single row longer than
 that goes out as one large piece, so the server's buffers stay small too. They are counted in the query's memory
-(`QueryMemory.hold`). When all buffers together have grown past 2 MiB, they are let go before the next batch.
+(`AnswerMemory.hold`). Where a batch ends can only be told row by row. So when the columns turn out to fill it, the
+batch is started again a row at a time, and those after it start that way until a page fits in one batch. When all
+buffers together have grown past 2 MiB, they are let go before the next batch or the new start.
 
 A column is up to four buffers, one after the other:
 
@@ -131,7 +136,8 @@ are there with 0 from the start, because an alarm on a series that does not exis
 
 ### 2.6 Reading or changing
 
-`Access.readOnly` parses the statement with the engine's own parser and says yes to a query, `SHOW` and `EXPLAIN`. It
+`Access.readOnly` asks for the [`StatementKind`](entry.md#22-what-ran), which the engine's own parser tells, and says yes
+to a query, `SHOW` and `EXPLAIN`. It
 does not look at the first word, since `WITH` may begin either kind. A text that does not parse counts as reading: it
 changes nothing, and the engine then answers with the proper error.
 
@@ -168,7 +174,6 @@ here belongs to one thread, and most of the classes have only static methods.
 | `TimestampTexts` | The timestamp texts of clients, to the microsecond and the nanosecond. |
 | `ParameterTexts` | The parameters of one Bind, and which text constants are a `BINARY`'s own bytes: a parameter without a type is decided by its place. |
 | `PgOutput` | The buffer of PostgreSQL messages, with their lengths, their sending and how long a client has taken nothing. |
-| `Rows` | One page of an answer, as `JsonWriter` and `ArrowWriter` read it. |
 | `JsonWriter` | Answers and errors of the HTTP endpoints as JSON or JSON lines. |
 | `ArrowWriter` | Answers of `/arrow` as an Arrow stream: schema, then each batch after its dictionaries, end mark. |
 | `FlatBuffer` | The metadata of the Arrow messages, built from back to front. Only `ArrowWriter` uses it. |

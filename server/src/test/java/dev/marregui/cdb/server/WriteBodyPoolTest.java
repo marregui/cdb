@@ -26,7 +26,6 @@ import org.junit.jupiter.api.Test;
 import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.internal.server.ingest.Waits;
 import dev.marregui.cdb.internal.server.wire.Limits;
-import dev.marregui.cdb.internal.server.wire.Rows;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -252,7 +251,7 @@ class WriteBodyPoolTest {
     }
 
     /// Counts the rows written; with `holdFirst`, the first appender, the first commit's, waits for `release`.
-    private static final class Backend implements CdbServer.Backend {
+    private static final class Backend extends FakeEngine {
 
         final AtomicLong rows = new AtomicLong();
         // written by the test thread before its first request, read by the request threads
@@ -260,11 +259,6 @@ class WriteBodyPoolTest {
         final CountDownLatch committing = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
         private final AtomicInteger opened = new AtomicInteger();
-
-        @Override
-        public Rows run(final String sql, final int maxRows, final Long maxLagMillis) {
-            throw new UnsupportedOperationException("refuse queries [backend=write]");
-        }
 
         @Override
         public CdbAppender appender() {

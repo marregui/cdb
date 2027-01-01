@@ -32,6 +32,8 @@ internal/catalog 120 95
   FileTerms.java bc5f/2 1e96/2 3357 93d8 3860/2 960e/1 8c7c 9c08/1 6839 6839/2
   Listings.java 81d0/1 db78 df13/1 fd05 0087/1 d2da/1 81d0/1 db78 b72a/1 3922 283a/1 957d 5f44/1 3011
   ParquetFrames.java b731/1 ea3c 7454 7454/2 f84f 9d71 e1fd/1 8eb7 e877 e2f9 55ed 0599 af8f af8f/2 859f 859f/2 3f48 269f 269f/2 9b86 9b86/4 3459 074b c71a 706b e1eb 8112 8112/2 9bf7 9bf7/2 96fa 7d1e 146c 3e2c 32e5/4 dd4e 2b99/1 2a9b/1 2e3a c71a a885 9cd1 209a/1 a0f6/3 0baf ac70 ac70/2 3710 dbed bcfd ffc9 ffc9/4 c351 f62e aac0/1 f90b 0df4 16d3/1 b890 8118 dec2 8b6d 3656 3656/2 e605 f846 70e2/1 8eb7 e653/1 f4cd f4cd/2 2ab3 0df4 f0b5 7b4d 188b 9455/1 fc8e 808b 92de/1 cb6d 0c05 3c04 3c04/2 359d 6cca a86b a86b/2 9eaa 033d e60e fa43 0e10 f65c f65c/2 bba2 bba2/2 1336 c71a 0c90 da82 3d0a 3d0a/2 fd31 f62e 6c1f 9db1 35bb/1 760e 2351/1 35a4 fa40 e452 e452/6 ae85 ae85/2 df62 eaba 21d5 21d5/2 f32c 3db7 3f90 48da 48da/4 1d2b 1d2b/2 6146 6146/2 9954 0c11 5618 91c3
+internal/entry 0 2
+  StatementKind.java b568/1 f5aa/1
 internal/exec 178 404 +0 +1 two runs of one tree differed by this, as its tests race threads
   AggKeys.java 727d/1 90a2 1965/1 492b e1aa e135/1 50e8
   AggTable.java 14a5/2
@@ -130,15 +132,15 @@ internal/planner 23 115
   SelectPlanner.java ff80/3 4b7d/1 f334/10 e3e4/1 f774/1 89a0/1 d718/1 d888/1 1c21/1 6766/1 6d59/1 3725/1 6e20/2 9f8d/1 2cec/1 ff80/2 8eab/1 b5b0/1 2c2a/9 1658/1 8636/2 aecd/1 bd03/1 f368/1 8b8c/1 3e08/1 d0ef/1 ff7f/1 f463/1 3817/1 da57/1 c23c/2 1c8e/2 ec5f/2 d2a1/3 f01b/1
   Sharing.java 9597/1 40a5/1 7e17/1 d68f/1 fe11/1
   ViewPlanner.java 7d3c/9 c095/1 2e6f/1 d282/1 a962/1 5813 0ca3/2 fa7d/7 d3b3 f0d5 dae7/2 2f93 839a aa4a/5 f7fa/4 12c3/1 3ffc/2 6d30 c603 e010 ab82 ab82/4 cbbb/1 a8b2 8f0e/1
+internal/request 0 0
 internal/server/ingest 23 13 +5 +5 its tests race threads; the margin is an estimate
-  CommitQueue.java 2587/1 658b 7cb1/1 c7c8/1 e19a 966b 392d f54c bd42 6c03 287c 831d d8ab 4425 c6ca/2 47ce 0999/1 d464 8d51 c327/1
+  CommitQueue.java 2587/1 658b 7cb1/1 c7c8/1 e19a 966b 392d f54c bd42 6c03 287c 831d d8ab 4425 c6ca/2 bc43 0999/1 d464 8d51 c327/1
   IlpParser.java 4b90/1 914e/1 ddb6/1 3fee 174a b5e2 2348/2 77db eb1a d8ab 6380 98f7 4425
   JsonLines.java a58c/1
-internal/server/wire 8 15 +5 +5 its tests race threads; the margin is an estimate
-  Access.java f77b/1 48e7/1
-  ArrowWriter.java fb6b/1 ed31 bd4c/2 9f5b
+internal/server/wire 7 11 +5 +5 its tests race threads; the margin is an estimate
+  ArrowWriter.java fb6b/1 ed31
   FlatBuffer.java a818/1 438e/1 74c5 c6d5/2 95ff fb6b/1 0a46
-  JsonWriter.java 7b28 79a1 14d6/1
+  JsonWriter.java 3d14 79a1 14d6/1
   PgOutput.java afb2/1 61ab
   PgSql.java d761/1 538b/1
   QueryBody.java 6648/1
@@ -185,17 +187,16 @@ internal/store/wal 22 24 +5 +5 its tests race threads; the margin is an estimate
   BlockArenas.java 6e56/1 443a/1 ef9e/3 cdd5/1
   RowBlock.java 904e/1 4d42 4233 4675 4c6d 4127/1 9717/1 4233 6488 3a19 0d73/1 2ad1/1 fb35/1
   Wal.java a8ae/1 c2a6/1 a730 339c/2 69d6 fd11/1 b890 1fdb 9262 65dc/1 2b60 ee6f/1 c2a6/1 64e0 9c19/1 9c19/1 35bf aa46 215a c67e 5001 b66d 1984/1 3123 aeb0/1 7f12
-internal/vector 0 5
+internal/vector 0 7
   ArrayColumn.java a020/1
   Hashing.java e21f/1
   QueryMemory.java a466/1 224a/1
   TextColumn.java 51f2/1
-  Vector.java 1345/1 e757/1 ba51/1 e76e/1 1118/1 6568/1
-server 79 38 +10 +10 its tests race threads; the margin is an estimate
+  Vector.java 1345/1 b1d3/1 985f/1 e757/1 ba51/1 e76e/1 1118/1 6568/1
+server 74 36 +10 +10 its tests race threads; the margin is an estimate
   Admission.java 5d12 e24a 5516 0d98/2 58d4 bfeb dc8e
   BodyBuffers.java cb84 c257 d4cc
-  CdbBackend.java fd19 492d/1
-  CdbServer.java 4fba f1b3 6bc8 446f/1 1ed7 4d44/1 cd38 924a a82b 57a1 35a8/1 f1cf/1 85ad 7145 370b cebc c71a 2b62/1 4293/2 3d82 8dc1 1755 7884 0e28 6c93 2b0c 169a/1 e714/1 864e e875 2eac 0232/1 51fa c85b a322 aaaa 1ede c256 e839/2 dbf7
+  CdbServer.java 4fba f1b3 6bc8 446f/1 1ed7 4d44/1 cd38 924a a82b 57a1 35a8/1 f1cf/1 85ad 7145 370b cebc c71a 2b62/1 4293/2 b231 8dc1 1755 7884 0e28 6c93 2b0c 169a/1 e714/1 864e e875 2eac 1ede c256 e839/2 dbf7
   PgServer.java ad31 0750 a99b 9e20 defa 9b7f 6853/3 416d bfeb dc8e 20fd/1 0743 128e 128e/2 e4cc bc15 b0e8 a5d2/1 8801 ccb0 a0e6 49e9/1 93bb/1 8801 ccb0 a0e6 b719 d125 8c03 adf5 ada7
   PgSession.java dd47/1 9f88/1 5784 dc8e 2b0c 30d3/2 e963/1 bdb9/1 96c9 e5aa/1 fe1b/1 9e75/1
   QueryDeadlines.java d06e 155a d765 774d 774d/2 8e6f 23c8

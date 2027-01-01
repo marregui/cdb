@@ -10,9 +10,12 @@ import java.util.Base64;
 
 import org.jetbrains.annotations.TestOnly;
 
+import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.Uuids;
+import dev.marregui.cdb.internal.entry.Answer;
+import dev.marregui.cdb.internal.entry.StatementKind;
 import dev.marregui.cdb.internal.json.Json;
 
 /**
@@ -47,19 +50,19 @@ public final class JsonWriter {
      * changed rows, else the query's columns and rows.
      */
     @TestOnly
-    static String result(final String query, final Rows rows) {
-        return result(query, rows, 0L);
+    static String result(final String query, final Answer answer) {
+        return result(query, answer, 0L);
     }
 
     /**
-     * {@link #result(String, Rows)} for rows served after {@code skipped} rows a {@code limit=lo,hi} passed over:
+     * {@link #result(String, Answer)} for rows served after {@code skipped} rows a {@code limit=lo,hi} passed over:
      * {@code count} is the skipped rows plus the served ones, as QuestDB counts them.
      */
     @TestOnly
-    public static String result(final String query, final Rows rows, final long skipped) {
+    public static String result(final String query, final Answer answer, final long skipped) {
         final StringWriter json = new StringWriter();
         try {
-            result(query, rows, skipped, json);
+            result(query, answer, skipped, json);
         } catch (final IOException e) {
             throw new UncheckedIOException("could not write result to a string", e);
         }
@@ -67,26 +70,27 @@ public final class JsonWriter {
     }
 
     /**
-     * {@link #result(String, Rows, long)} written to {@code out} in writes of at most {@link #CHUNK_CHARS}
+     * {@link #result(String, Answer, long)} written to {@code out} in writes of at most {@link #CHUNK_CHARS}
      * characters, buffering about one chunk and the text or number that crosses it; {@code out} is neither flushed nor
      * closed. A failure of {@code out} leaves part of the answer written.
      */
-    public static void result(final String query, final Rows rows, final long skipped, final Writer out)
+    public static void result(final String query, final Answer answer, final long skipped, final Writer out)
             throws IOException {
-        result(query, rows, skipped, false, out);
+        result(query, answer, skipped, false, out);
     }
 
     /**
-     * {@link #result(String, Rows, long, Writer)}, a {@code JSON} column's value written as the JSON it holds when
+     * {@link #result(String, Answer, long, Writer)}, a {@code JSON} column's value written as the JSON it holds when
      * {@code raw}, else as a string of its text.
      */
-    public static void result(final String query, final Rows rows, final long skipped, final boolean raw,
+    public static void result(final String query, final Answer answer, final long skipped, final boolean raw,
             final Writer out)
             throws IOException {
-        if (rows.isDdl()) {
+        if (answer.kind() == StatementKind.CREATE_TABLE) {
             out.write("{\"ddl\":\"OK\"}");
             return;
         }
+        final CdbResult rows = answer.result();
         if (rows.updateCount() >= 0) {
             out.write("{\"dml\":\"OK\",\"updated\":" + rows.updateCount() + '}');
             return;
@@ -95,13 +99,15 @@ public final class JsonWriter {
         final StringBuilder json = new StringBuilder(2 * CHUNK_CHARS);
         final char[] chunk = new char[CHUNK_CHARS];
         header(json, query, rows).append(",\"dataset\":[");
-        final CdbType[] types = types(rows);
+        final CdbResult.Reader reader = rows.reader();
+        final int columns = rows.columnCount();
         final int count = rows.rowCount();
         for (int row = 0; row < count; row++) {
+            reader.moveTo(row);
             if (row > 0) {
                 json.append(',');
             }
-            row(json, rows, types, row, raw, out, chunk);
+            row(json, reader, columns, raw, out, chunk);
         }
         json.append("],\"count\":").append(skipped + count).append('}');
         drain(json, out, chunk);
@@ -110,22 +116,25 @@ public final class JsonWriter {
     /**
      * {@code rows} as JSON lines, each ended by {@code \n}: first {@code {"query","columns","timestamp"}}, then one
      * array per row, a {@code JSON} column as the JSON it holds; DDL and a statement that changed rows as the one line
-     * {@link #result(String, Rows, long, boolean, Writer)} writes. Written in chunks as that is; {@code out} is
+     * {@link #result(String, Answer, long, boolean, Writer)} writes. Written in chunks as that is; {@code out} is
      * neither flushed nor closed.
      */
-    public static void lines(final String query, final Rows rows, final Writer out) throws IOException {
-        if (rows.isDdl() || rows.updateCount() >= 0) {
-            result(query, rows, 0L, true, out);
+    public static void lines(final String query, final Answer answer, final Writer out) throws IOException {
+        final CdbResult rows = answer.result();
+        if (rows.updateCount() >= 0) {
+            result(query, answer, 0L, true, out);
             out.write('\n');
             return;
         }
         final StringBuilder json = new StringBuilder(2 * CHUNK_CHARS);
         final char[] chunk = new char[CHUNK_CHARS];
         header(json, query, rows).append("}\n");
-        final CdbType[] types = types(rows);
+        final CdbResult.Reader reader = rows.reader();
+        final int columns = rows.columnCount();
         final int count = rows.rowCount();
         for (int row = 0; row < count; row++) {
-            row(json, rows, types, row, true, out, chunk);
+            reader.moveTo(row);
+            row(json, reader, columns, true, out, chunk);
             json.append('\n');
         }
         drain(json, out, chunk);
@@ -172,7 +181,7 @@ public final class JsonWriter {
     }
 
     // {"query":…,"columns":[…],"timestamp":n, left open for what follows
-    private static StringBuilder header(final StringBuilder json, final String query, final Rows rows) {
+    private static StringBuilder header(final StringBuilder json, final String query, final CdbResult rows) {
         final int columns = rows.columnCount();
         json.append("{\"query\":");
         Json.appendQuoted(json, query);
@@ -186,15 +195,6 @@ public final class JsonWriter {
             json.append(",\"type\":\"").append(rows.type(column).sqlName()).append("\"}");
         }
         return json.append("],\"timestamp\":").append(rows.timestampIndex());
-    }
-
-    // each column's type, asked once for all rows
-    private static CdbType[] types(final Rows rows) {
-        final CdbType[] types = new CdbType[rows.columnCount()];
-        for (int column = 0; column < types.length; column++) {
-            types[column] = rows.type(column);
-        }
-        return types;
     }
 
     private static void number(final StringBuilder json, final double value) {
@@ -246,19 +246,18 @@ public final class JsonWriter {
     // one row, its full chunks handed to out as they fill
     private static void row(
             final StringBuilder json,
-            final Rows rows,
-            final CdbType[] types,
-            final int row,
+            final CdbResult.Reader reader,
+            final int columns,
             final boolean raw,
             final Writer out,
             final char[] chunk
     ) throws IOException {
         json.append('[');
-        for (int column = 0; column < types.length; column++) {
+        for (int column = 0; column < columns; column++) {
             if (column > 0) {
                 json.append(',');
             }
-            value(json, rows, types[column], row, column, raw, out, chunk);
+            value(json, reader, column, raw, out, chunk);
             if (json.length() >= CHUNK_CHARS) {
                 drain(json, out, chunk);
             }
@@ -295,40 +294,39 @@ public final class JsonWriter {
 
     private static void value(
             final StringBuilder json,
-            final Rows rows,
-            final CdbType type,
-            final int row,
+            final CdbResult.Reader reader,
             final int column,
             final boolean raw,
             final Writer out,
             final char[] chunk
     ) throws IOException {
+        final CdbType type = reader.type(column);
         // number writes null for the NULL of its type
-        if (type != CdbType.LONG && type != CdbType.DOUBLE && rows.isNull(row, column)) {
+        if (type != CdbType.LONG && type != CdbType.DOUBLE && reader.isNull(column)) {
             json.append("null");
             return;
         }
         switch (type) {
-            case LONG -> number(json, rows.getLong(row, column));
-            case DOUBLE -> number(json, rows.getDouble(row, column));
-            case TIMESTAMP -> dateTime(json.append('"'), rows.getLong(row, column), 'T').append("Z\"");
-            case TIMESTAMP_NS -> dateTimeNanos(json.append('"'), rows.getLong(row, column), 'T').append("Z\"");
-            case BOOLEAN -> json.append(rows.getBoolean(row, column));
-            case SYMBOL, VARCHAR -> Json.appendQuoted(json, rows.getText(row, column));
-            case UUID -> Uuids.append(json.append('"'), rows.getUuidHigh(row, column), rows.getUuidLow(row, column))
+            case LONG -> number(json, reader.getLongQuick(column));
+            case DOUBLE -> number(json, reader.getDoubleQuick(column));
+            case TIMESTAMP -> dateTime(json.append('"'), reader.getLongQuick(column), 'T').append("Z\"");
+            case TIMESTAMP_NS -> dateTimeNanos(json.append('"'), reader.getLongQuick(column), 'T').append("Z\"");
+            case BOOLEAN -> json.append(reader.getBooleanQuick(column));
+            case SYMBOL, VARCHAR -> Json.appendQuoted(json, reader.getTextQuick(column));
+            case UUID -> Uuids.append(json.append('"'), reader.getUuidHighQuick(column), reader.getUuidLowQuick(column))
                     .append('"');
-            case DOUBLE_ARRAY -> numbers(json, rows.getDoubleArray(row, column), out, chunk);
-            case LONG_ARRAY -> numbers(json, rows.getLongArray(row, column), out, chunk);
+            case DOUBLE_ARRAY -> numbers(json, reader.getDoubleArrayQuick(column), out, chunk);
+            case LONG_ARRAY -> numbers(json, reader.getLongArrayQuick(column), out, chunk);
             // a JSON column holds valid JSON, checked when written; a line break in it is whitespace, which a space
             // replaces so that a JSON line holds one row
             case JSON -> {
                 if (raw) {
-                    json.append(rows.getText(row, column).replace('\n', ' ').replace('\r', ' '));
+                    json.append(reader.getTextQuick(column).replace('\n', ' ').replace('\r', ' '));
                 } else {
-                    Json.appendQuoted(json, rows.getText(row, column));
+                    Json.appendQuoted(json, reader.getTextQuick(column));
                 }
             }
-            case BINARY -> base64(json, rows.getBinary(row, column), out, chunk);
+            case BINARY -> base64(json, reader.getBinaryQuick(column), out, chunk);
         }
     }
 

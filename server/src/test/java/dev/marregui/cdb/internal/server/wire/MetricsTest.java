@@ -9,7 +9,7 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 
 import dev.marregui.cdb.CdbHealth;
-import dev.marregui.cdb.internal.vector.QueryMemory;
+import dev.marregui.cdb.internal.entry.AnswerMemory;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -17,7 +17,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// the buckets cumulative, and the storage limit's families only when there is a limit.
 class MetricsTest {
 
-    private static final QueryMemory.Budget MEMORY = new QueryMemory.Budget(1L << 20);
+    private static final AnswerMemory.Use MEMORY = new AnswerMemory.Use(1L << 20, 0L, 0L);
     private static final CdbHealth NO_LIMIT = new CdbHealth(3, 1, 4L, 500L, 6_000L, 1_500L, 1L << 40, -1L, 0L, true,
             7L, 0L, 12L, 100L, 2L);
     private static final Pattern SAMPLE = Pattern.compile(

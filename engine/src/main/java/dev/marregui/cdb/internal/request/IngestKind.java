@@ -1,4 +1,4 @@
-package dev.marregui.cdb.internal.store;
+package dev.marregui.cdb.internal.request;
 
 /** The kind of a server ingest body, which decides how its rows meet the store. */
 public enum IngestKind {

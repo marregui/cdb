@@ -1,8 +1,11 @@
 package dev.marregui.cdb.internal.vector;
 
+import java.io.IOException;
+import java.io.OutputStream;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 import dev.marregui.cdb.CdbException;
@@ -31,6 +34,8 @@ public final class Vector {
     // what poison writes: a LONG no column holds by chance, a NaN whose payload no arithmetic produces
     public static final long POISON_LONG = Long.MIN_VALUE + 1L;
     static final double POISON_DOUBLE = Double.longBitsToDouble(0x7FF4_DEAD_BEEF_0001L);
+    private static final ValueLayout.OfLong LONG_BE =
+            ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.BIG_ENDIAN);
     private static final ValueLayout.OfLong LONG_LE =
             ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
     private static final ValueLayout.OfDouble DOUBLE_LE =
@@ -258,6 +263,45 @@ public final class Vector {
         }
     }
 
+    /**
+     * Copies {@code n} values from {@code from} on to {@code dst} from {@code at} on: a LONG, a timestamp and a DOUBLE
+     * as 8 little-endian bytes, a UUID as its 16 in the order it prints.
+     */
+    public void copyTo(final byte[] dst, final int at, final int from, final int n) {
+        final MemorySegment bytes = MemorySegment.ofArray(dst);
+        switch (type) {
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> MemorySegment.copy(longs, from, bytes, LONG_LE, at, n);
+            case UUID -> MemorySegment.copy(longs, 2 * from, bytes, LONG_BE, at, 2 * n);
+            case DOUBLE -> MemorySegment.copy(doubles, from, bytes, DOUBLE_LE, at, n);
+            case BOOLEAN, SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY ->
+                    throw new IllegalArgumentException("refuse bulk copy of values that take no 8 or 16 bytes [type="
+                            + type + ']');
+        }
+    }
+
+    /** How many of the {@code n} values from {@code from} on are NULL. */
+    public int nullCount(final int from, final int n) {
+        int nulls = 0;
+        switch (type) {
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> {
+                for (int i = from; i < from + n; i++) {
+                    nulls += longs[i] == NULL_LONG ? 1 : 0;
+                }
+            }
+            case DOUBLE -> {
+                for (int i = from; i < from + n; i++) {
+                    nulls += Double.isNaN(doubles[i]) ? 1 : 0;
+                }
+            }
+            case UUID, BOOLEAN, SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> {
+                for (int i = from; i < from + n; i++) {
+                    nulls += isNull(i) ? 1 : 0;
+                }
+            }
+        }
+        return nulls;
+    }
+
     /** Empties the vector for a refill: variable-length bytes let go, the dictionary unbound, the arrays kept. */
     public void clear() {
         if (variable != null) {
@@ -360,6 +404,19 @@ public final class Vector {
     /** Text value {@code i} as a String, null when NULL; it decodes the value's bytes, so call it at output. */
     public String textAt(final int i) {
         return texts.textAt(i);
+    }
+
+    /**
+     * Writes the UTF-8 bytes of text value {@code i} to {@code out}, nothing for NULL; always valid UTF-8, an unpaired
+     * surrogate as {@code ?}, as {@link String#getBytes(java.nio.charset.Charset)} writes it.
+     */
+    public void writeText(final int i, final OutputStream out) throws IOException {
+        final byte[] bytes = utf8(i);
+        if (bytes != null && !hasSurrogate(bytes, utf8Start(i), utf8Length(i))) {
+            out.write(bytes, utf8Start(i), utf8Length(i));
+        } else if (!isNull(i)) {
+            out.write(textAt(i).getBytes(StandardCharsets.UTF_8));
+        }
     }
 
     /** Sets text value {@code i}; null sets NULL. */
@@ -532,6 +589,16 @@ public final class Vector {
             case BOOLEAN -> booleans[i] == NULL_BOOLEAN;
             case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> variable.isNull(i);
         };
+    }
+
+    // whether the text holds the 3 bytes of a lone surrogate, U+D800 to U+DFFF: 0xED, then 0xA0 or more
+    private static boolean hasSurrogate(final byte[] bytes, final int start, final int length) {
+        for (int i = start, last = start + length - 1; i < last; i++) {
+            if (bytes[i] == (byte) 0xED && (bytes[i + 1] & 0xFF) >= 0xA0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Puts values {@code [at, at + n)} in reverse order, in place; a variable-length value's bytes stay put. */

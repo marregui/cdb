@@ -11,8 +11,9 @@ import java.util.Arrays;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Uuids;
-import dev.marregui.cdb.internal.vector.Page;
-import dev.marregui.cdb.internal.vector.QueryMemory;
+import dev.marregui.cdb.internal.entry.AnswerMemory;
+import dev.marregui.cdb.internal.entry.PageColumn;
+import dev.marregui.cdb.internal.entry.RowPage;
 
 /**
  * A query's rows in Arrow's IPC streaming format: a schema, then record batches with their optional symbol
@@ -25,11 +26,11 @@ import dev.marregui.cdb.internal.vector.QueryMemory;
  * nullable, as the NULL of an array's element is a null too. The values are little-endian, but a UUID's 16 bytes, which
  * are in the order it prints.
  *
- * <p>One batch at a time is held, in buffers kept for the next and counted in the query's {@link QueryMemory}; rows
+ * <p>One batch at a time is held, in buffers kept for the next and counted in the query's {@link AnswerMemory}; rows
  * that take much more than {@link #SPLIT_BYTES} go out in several batches of about that. The elements of the one array
  * and the bytes of the one binary being written are held as well, and not counted. The writer also holds one symbol's
  * decoded text and its temporary UTF-8 bytes while processing it. Retained dictionary keys count towards query
- * memory. Used by one thread.
+ * memory, and so do the symbols each column keeps encoded for the next rows that hold them. Used by one thread.
  */
 public final class ArrowWriter {
 
@@ -51,6 +52,7 @@ public final class ArrowWriter {
     private static final int HEADER_SCHEMA = 1;
     // what the buffers may take between two batches: a batch's bytes in buffers that double as they grow
     private static final int KEPT_BYTES = 2 * SPLIT_BYTES;
+    private static final long SPLIT_BITS = (long) Byte.SIZE * SPLIT_BYTES;
     private static final byte[] PADDING = new byte[Long.BYTES];
     private static final int PRECISION_DOUBLE = 2;
     private static final int TYPE_BINARY = 4;
@@ -77,6 +79,8 @@ public final class ArrowWriter {
     private long[] nodes;
     // what a row takes in the buffers beside its texts, binaries and arrays
     private int rowBits;
+    // whether the last page took more than one batch: the next one is likely to as well
+    private boolean split;
 
     /** Writes to {@code out}, which it neither flushes nor closes. */
     public ArrowWriter(final OutputStream out) {
@@ -97,17 +101,17 @@ public final class ArrowWriter {
      * Writes one batch of the rows from {@code from} on, as many as it takes, and answers the row after them: the rest
      * go in the next call. The rows have the same columns in every call; the first call writes the schema before them.
      */
-    public int batch(final Rows rows, final int from) throws IOException {
+    public int batch(final RowPage page, final int from) throws IOException {
         final boolean first = columns == null;
-        final int count = rows.rowCount();
+        final int count = page.rowCount();
         if (first) {
-            initColumns(rows, from < count);
+            initColumns(page, from < count);
         }
         if (from < count) {
-            return batch(rows, from, count, first);
+            return batch(page, from, count, first);
         }
         if (first) {
-            schema(rows);
+            schema(page);
         }
         return count;
     }
@@ -125,15 +129,17 @@ public final class ArrowWriter {
     }
 
     // writes the rows from `from` on that one record batch takes; answers the row after them
-    private int batch(final Rows rows, final int from, final int count, final boolean first) throws IOException {
-        final int to = variable(rows, from, count);
-        final int size = to - from;
+    private int batch(final RowPage page, final int from, final int count, final boolean first) throws IOException {
         for (int c = 0; c < columns.length; c++) {
-            final Column column = columns[c];
-            column.prepare(rows, c, from, to, first);
+            columns[c].values = page.column(c);
+        }
+        final int to = variable(from, count);
+        final int size = to - from;
+        for (final Column column : columns) {
+            column.prepare(from, to, first);
         }
         if (first) {
-            schema(rows);
+            schema(page);
         }
         for (int c = 0; c < columns.length; c++) {
             final Column column = columns[c];
@@ -166,6 +172,8 @@ public final class ArrowWriter {
         message.clear();
         header(HEADER_RECORD_BATCH, recordBatch(size, buffer, node / 2), body);
         for (final Column column : columns) {
+            // the engine counts a page no longer once it makes the next
+            column.values = null;
             column.validity.writeTo(out);
             if (column.dictionary != null) {
                 column.dictionary.indices.writeTo(out);
@@ -277,14 +285,14 @@ public final class ArrowWriter {
         return offset + bytes + padding(bytes);
     }
 
-    private void initColumns(final Rows rows, final boolean hasRows) {
-        final int count = rows.columnCount();
+    private void initColumns(final RowPage page, final boolean hasRows) {
+        final int count = page.columnCount();
         columns = new Column[count];
         // an array column has two nodes and four buffers, a text column one and three, any other one and two
         nodes = new long[2 * 2 * count];
         buffers = new long[2 * 4 * count];
         for (int c = 0; c < count; c++) {
-            final CdbType type = rows.type(c);
+            final CdbType type = page.type(c);
             columns[c] = new Column(type, hasRows && symbolDictionary && type == CdbType.SYMBOL);
             // a bit of validity each
             rowBits += columns[c].valueBits() + 1;
@@ -302,13 +310,26 @@ public final class ArrowWriter {
         return message.endTable();
     }
 
-    private void schema(final Rows rows) throws IOException {
+    // lets go of all buffers once they take more than is kept between two batches
+    private void releaseLarge() {
+        long kept = 0L;
+        for (final Column column : columns) {
+            kept += column.capacity();
+        }
+        if (kept > KEPT_BYTES) {
+            for (final Column column : columns) {
+                column.release();
+            }
+        }
+    }
+
+    private void schema(final RowPage page) throws IOException {
         final int[] fields = new int[columns.length];
         boolean dictionaries = false;
         for (int c = 0; c < columns.length; c++) {
             final Column column = columns[c];
             final long id = column.dictionary == null ? 0L : dictionaryId(c);
-            fields[c] = field(rows.columnName(c), column.type, id);
+            fields[c] = field(page.columnName(c), column.type, id);
             dictionaries |= id != 0L;
         }
         final int fieldVector = message.offsets(fields, fields.length);
@@ -322,42 +343,69 @@ public final class ArrowWriter {
         header(HEADER_SCHEMA, message.endTable(), 0L);
     }
 
-    // writes the texts, binaries and arrays of the rows from `from` on, a row at a time, until the batch's buffers are
-    // full; answers the row after the last, at least one after `from`
-    private int variable(final Rows rows, final int from, final int count) throws IOException {
-        long kept = 0L;
-        int limit = count;
+    // starts the batch again for the rows [from, to), its buffers empty
+    private void start(final int from, final int to) {
         for (final Column column : columns) {
-            kept += column.capacity();
-            if (column.dictionary != null) {
-                limit = from + Math.min(count - from, Page.CAPACITY);
-            }
-        }
-        for (final Column column : columns) {
-            if (kept > KEPT_BYTES) {
-                column.release();
-            }
             column.clear();
             if (column.dictionary != null) {
-                column.dictionary.start(limit - from);
+                column.dictionary.start(to - from);
             }
         }
+    }
+
+    // writes the texts, binaries and arrays of the rows from `from` on until the batch's buffers are full; answers the
+    // row after the last, at least one after `from`
+    private int variable(final int from, final int count) throws IOException {
+        int limit = count;
+        for (final Column column : columns) {
+            if (column.dictionary != null) {
+                limit = from + Math.min(count - from, RowPage.CAPACITY);
+            }
+        }
+        releaseLarge();
+        start(from, limit);
+        if (!split) {
+            if (variableByColumn(from, limit)) {
+                return limit;
+            }
+            for (final Column column : columns) {
+                if (column.dictionary != null) {
+                    column.dictionary.clearKeys();
+                }
+            }
+            // a long value of one column, which may not be of this batch, is not held beside that of another
+            releaseLarge();
+            start(from, limit);
+        }
+        final int to = variableByRow(from, limit);
+        split = from > 0 || to < limit;
+        return to;
+    }
+
+    // the whole of [from, to), a column at a time; false, with part of it written, when that fills the buffers
+    private boolean variableByColumn(final int from, final int to) throws IOException {
+        long bits = (long) rowBits * (to - from);
+        for (final Column column : columns) {
+            if (bits < SPLIT_BITS && column.isVariable()) {
+                bits += column.append(from, to, SPLIT_BITS - bits);
+            }
+        }
+        return bits < SPLIT_BITS;
+    }
+
+    // a row at a time, until the buffers are full: where a batch ends does not depend on the order of its columns
+    private int variableByRow(final int from, final int limit) throws IOException {
         int row = from;
         long bits = 0L;
         do {
-            for (int c = 0; c < columns.length; c++) {
-                final Column column = columns[c];
-                if (column.dictionary != null) {
-                    bits += (long) Byte.SIZE * column.dictionary.append(rows, c, row, column.data);
-                } else if (column.type.isArray()) {
-                    bits += column.array(rows, c, row);
-                } else if (column.isVariable()) {
-                    bits += (long) Byte.SIZE * column.bytes(rows, c, row);
+            for (final Column column : columns) {
+                if (column.isVariable()) {
+                    bits += column.append(row, row + 1, Long.MAX_VALUE);
                 }
             }
             bits += rowBits;
             row++;
-        } while (row < limit && bits < (long) Byte.SIZE * SPLIT_BYTES);
+        } while (row < limit && bits < SPLIT_BITS);
         return row;
     }
 
@@ -412,7 +460,7 @@ public final class ArrowWriter {
                 MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.LITTLE_ENDIAN);
         private static final int MAX_ARRAY_SIZE = Integer.MAX_VALUE - 8; // the largest every JVM allocates
 
-        private final QueryMemory.Holding held = QueryMemory.hold();
+        private final AnswerMemory.Held held = AnswerMemory.hold();
         private byte[] bytes = new byte[Long.BYTES];
         private int length;
 
@@ -494,26 +542,53 @@ public final class ArrowWriter {
         // of a text or binary column: where each value starts in data, and where the last one ends; of an array column
         // the same, as a count of elements
         private final Buffer offsets = new Buffer();
+        // of a SYMBOL column
+        private final EncodedSymbols symbols;
         private final CdbType type;
         private final Buffer validity = new Buffer();
         private Dictionary dictionary;
         private int nulls;
+        // the page's, while a batch of it is written, else null
+        private PageColumn values;
 
         private Column(final CdbType type, final boolean dictionary) {
             this.type = type;
+            symbols = type == CdbType.SYMBOL ? new EncodedSymbols() : null;
             this.dictionary = dictionary ? new Dictionary() : null;
         }
 
+        // adds the texts, binaries or arrays of rows [from, to), and no more once they take `room` bits; answers the
+        // bits they take against the limit of a batch
+        private long append(final int from, final int to, final long room) throws IOException {
+            long bits = 0L;
+            if (dictionary != null) {
+                for (int row = from; row < to && bits < room; row++) {
+                    bits += (long) Byte.SIZE * dictionary.append(values, row, data);
+                }
+            } else if (type == CdbType.SYMBOL) {
+                bits = symbols.write(values, from, to, room, data, offsets);
+            } else if (type.isArray()) {
+                for (int row = from; row < to && bits < room; row++) {
+                    bits += array(row);
+                }
+            } else {
+                for (int row = from; row < to && bits < room; row++) {
+                    bits += (long) Byte.SIZE * bytes(row);
+                }
+            }
+            return bits;
+        }
+
         // adds the row's array to those of the batch; answers the bits it takes, one of validity for each element
-        private long array(final Rows rows, final int column, final int row) {
+        private long array(final int row) {
             final int before = data.length;
-            if (!rows.isNull(row, column)) {
+            if (!values.isNull(row)) {
                 if (type == CdbType.DOUBLE_ARRAY) {
-                    for (final double value : rows.getDoubleArray(row, column)) {
+                    for (final double value : values.getDoubleArray(row)) {
                         data.putLong(Double.doubleToRawLongBits(value));
                     }
                 } else {
-                    for (final long value : rows.getLongArray(row, column)) {
+                    for (final long value : values.getLongArray(row)) {
                         data.putLong(value);
                     }
                 }
@@ -522,11 +597,11 @@ public final class ArrowWriter {
             return (data.length - before) / Long.BYTES * (Long.SIZE + 1L);
         }
 
-        private void bits(final Rows rows, final int column, final int from, final int to) {
+        private void bits(final int from, final int to) {
             int bits = 0;
             for (int row = from; row < to; row++) {
                 final int bit = row - from & 7;
-                if (rows.getBoolean(row, column)) {
+                if (values.getBoolean(row)) {
                     bits |= 1 << bit;
                 }
                 if (bit == 7 || row == to - 1) {
@@ -537,12 +612,12 @@ public final class ArrowWriter {
         }
 
         // adds the row's text or binary to those of the batch; answers its bytes
-        private int bytes(final Rows rows, final int column, final int row) throws IOException {
+        private int bytes(final int row) throws IOException {
             final int before = data.length;
             if (type.isText()) {
-                rows.writeText(row, column, data);
-            } else if (!rows.isNull(row, column)) {
-                final byte[] value = rows.getBinary(row, column);
+                values.writeText(row, data);
+            } else if (!values.isNull(row)) {
+                final byte[] value = values.getBinary(row);
                 data.write(value, 0, value.length);
             }
             offsets.putInt(data.length);
@@ -551,7 +626,7 @@ public final class ArrowWriter {
 
         private long capacity() {
             return (long) data.bytes.length + elements.bytes.length + offsets.bytes.length + validity.bytes.length
-                    + (dictionary == null ? 0L : dictionary.capacity());
+                    + (dictionary == null ? 0L : dictionary.capacity()) + (symbols == null ? 0L : symbols.capacity());
         }
 
         private void clear() {
@@ -586,29 +661,39 @@ public final class ArrowWriter {
             return nulls;
         }
 
+        // the values of rows [from, to) of any type but a text, a binary or an array; what is under a NULL means
+        // nothing to a reader
+        private void fixed(final int from, final int to) {
+            if (type == CdbType.BOOLEAN) {
+                bits(from, to);
+                return;
+            }
+            final int bytes = (to - from) * (valueBits() / Byte.SIZE);
+            data.reserve(bytes);
+            values.copyTo(data.bytes, 0, from, to - from);
+            data.length = bytes;
+        }
+
         // whether a value's length varies, so that the column has offsets
         private boolean isVariable() {
             return type.isText() || type.isArray() || type == CdbType.BINARY;
         }
 
-        private void prepare(final Rows rows, final int column, final int from, final int to, final boolean first)
-                throws IOException {
+        private void prepare(final int from, final int to, final boolean first) throws IOException {
             if (!isVariable()) {
-                values(rows, column, from, to);
+                fixed(from, to);
             }
-            nulls = validity(rows, column, from, to);
+            nulls = validity(from, to);
             if (dictionary != null) {
                 dictionary.clearKeys();
                 // A short batch can stop at a partition or byte limit. Require values in at least half a page
                 // before letting a sparse first batch rule out dictionaries for the rest of the stream.
-                if (first && to - from == Page.CAPACITY && to - from - nulls >= Page.CAPACITY / 2
+                if (first && to - from == RowPage.CAPACITY && to - from - nulls >= RowPage.CAPACITY / 2
                         && !dictionary.savesSpace(data.length)) {
                     dictionary.release();
                     dictionary = null;
                     clear();
-                    for (int row = from; row < to; row++) {
-                        bytes(rows, column, row);
-                    }
+                    append(from, to, Long.MAX_VALUE);
                 }
             }
         }
@@ -621,18 +706,22 @@ public final class ArrowWriter {
             if (dictionary != null) {
                 dictionary.release();
             }
+            if (symbols != null) {
+                symbols.release();
+            }
         }
 
         // the bits of rows [from, to), 1 for a value, kept only when there is a NULL; answers the count of NULLs
-        private int validity(final Rows rows, final int column, final int from, final int to) {
+        private int validity(final int from, final int to) {
             validity.clear();
-            int nulls = 0;
+            final int count = values.nullCount(from, to - from);
+            if (count == 0) {
+                return 0;
+            }
             int bits = 0;
             for (int row = from; row < to; row++) {
                 final int bit = row - from & 7;
-                if (rows.isNull(row, column)) {
-                    nulls++;
-                } else {
+                if (!values.isNull(row)) {
                     bits |= 1 << bit;
                 }
                 if (bit == 7 || row == to - 1) {
@@ -640,10 +729,7 @@ public final class ArrowWriter {
                     bits = 0;
                 }
             }
-            if (nulls == 0) {
-                validity.clear();
-            }
-            return nulls;
+            return count;
         }
 
         // what one row takes in the column's own buffers, a text's or binary's bytes and an array's elements aside
@@ -656,32 +742,6 @@ public final class ArrowWriter {
             };
         }
 
-        // the values of rows [from, to) of any type but a text, a binary or an array; what is under a NULL means
-        // nothing to a reader
-        private void values(final Rows rows, final int column, final int from, final int to) {
-            switch (type) {
-                case LONG, TIMESTAMP, TIMESTAMP_NS -> {
-                    for (int row = from; row < to; row++) {
-                        data.putLong(rows.getLong(row, column));
-                    }
-                }
-                case DOUBLE -> {
-                    for (int row = from; row < to; row++) {
-                        data.putLong(Double.doubleToRawLongBits(rows.getDouble(row, column)));
-                    }
-                }
-                case UUID -> {
-                    for (int row = from; row < to; row++) {
-                        data.putLong(Long.reverseBytes(rows.getUuidHigh(row, column)));
-                        data.putLong(Long.reverseBytes(rows.getUuidLow(row, column)));
-                    }
-                }
-                case BOOLEAN -> bits(rows, column, from, to);
-                case SYMBOL, VARCHAR, JSON, DOUBLE_ARRAY, LONG_ARRAY, BINARY ->
-                        throw new IllegalStateException("cannot write a value of any length as one of a fixed length"
-                                + " [type=" + type + ']');
-            }
-        }
     }
 
     /** A batch's dictionary, encoding each distinct symbol to UTF-8 once. */
@@ -690,18 +750,26 @@ public final class ArrowWriter {
         // Leave room for the extra message's FlatBuffers metadata and padding before preferring a dictionary.
         private static final int MESSAGE_ALLOWANCE_BYTES = 256;
         // Use binary search once hash probes would take more comparisons than twice the depth of a page-sized tree.
-        private static final int MAX_PROBES = 2 * (Integer.SIZE - Integer.numberOfLeadingZeros(Page.CAPACITY));
+        private static final int MAX_PROBES = 2 * (Integer.SIZE - Integer.numberOfLeadingZeros(RowPage.CAPACITY));
 
-        private final QueryMemory.Holding held = QueryMemory.hold();
+        private final AnswerMemory.Held held = AnswerMemory.hold();
         private final Buffer indices = new Buffer();
         private final Buffer offsets = new Buffer();
+        // by the page's key, one more than the index its text has in this batch; 0 for a key not seen in it
+        private int[] indexByKey = new int[0];
         private String[] keys = new String[0];
         private boolean ordered;
         private long plainBytes;
         private int[] slots = new int[0];
 
-        private int append(final Rows rows, final int column, final int row, final Buffer text) throws IOException {
-            final String value = rows.getText(row, column);
+        private int append(final PageColumn values, final int row, final Buffer text) throws IOException {
+            final int key = values.symbolKey(row);
+            if (key >= 0 && key < indexByKey.length && indexByKey[key] != 0) {
+                final int bytes = reuseIndex(indexByKey[key] - 1);
+                plainBytes += bytes;
+                return bytes;
+            }
+            final String value = values.getText(row);
             if (value == null) {
                 indices.putInt(0);
                 return 0;
@@ -710,19 +778,22 @@ public final class ArrowWriter {
             if (value.length() >= SPLIT_BYTES) {
                 // UTF-8 needs at least one byte per UTF-16 code unit. This value ends the batch.
                 final int before = text.length;
-                rows.writeText(row, column, text);
+                values.writeText(row, text);
                 indices.putInt(size());
                 offsets.putInt(text.length);
                 bytes = text.length - before;
             } else {
                 bytes = writeIndex(value, text);
+                if (key != PageColumn.NO_KEY && key < EncodedSymbols.MAX_KEYS) {
+                    noteIndex(key, indices.intAt(indices.length / Integer.BYTES - 1));
+                }
             }
             plainBytes += bytes;
             return bytes;
         }
 
-        private static long arrayBytes(final int slots, final int keys) {
-            return (long) slots * Integer.BYTES + (long) keys * Long.BYTES;
+        private long arrayBytes(final int slotCount, final int keyCount) {
+            return (long) (slotCount + indexByKey.length) * Integer.BYTES + (long) keyCount * Long.BYTES;
         }
 
         private long capacity() {
@@ -759,6 +830,15 @@ public final class ArrowWriter {
                 slot = (slot + 1) & mask;
             }
             return slot;
+        }
+
+        private void noteIndex(final int key, final int index) {
+            if (key >= indexByKey.length) {
+                final int capacity = Math.max(Long.BYTES, Integer.highestOneBit(key) << 1);
+                held.add((long) (capacity - indexByKey.length) * Integer.BYTES);
+                indexByKey = Arrays.copyOf(indexByKey, capacity);
+            }
+            indexByKey[key] = index + 1;
         }
 
         private int orderedIndex(final String key, final int size) {
@@ -804,6 +884,7 @@ public final class ArrowWriter {
 
         private void release() {
             held.release();
+            indexByKey = new int[0];
             indices.release();
             keys = new String[0];
             offsets.release();
@@ -823,6 +904,7 @@ public final class ArrowWriter {
             indices.clear();
             offsets.clear();
             offsets.putInt(0);
+            Arrays.fill(indexByKey, 0);
             ordered = false;
             plainBytes = 0L;
             final int capacity = Integer.highestOneBit(rows) << 2;
@@ -863,6 +945,124 @@ public final class ArrowWriter {
             offsets.putInt(text.length);
             indices.putInt(index);
             return utf8.length;
+        }
+    }
+
+    /**
+     * The UTF-8 of the symbols a column's rows held, by key, so that one is encoded at its first row alone. Takes the
+     * first symbols that fit, and writes the others from the page each time.
+     */
+    private static final class EncodedSymbols {
+
+        // Not measured: for each SYMBOL column of a query 32 KiB of places and 64 KiB of text, in a buffer that
+        // doubles as it grows and so takes up to 128.
+        private static final int MAX_KEYS = 1 << 12;
+        private static final int MAX_TEXT_BYTES = 1 << 16;
+        // what is copied as two longs, which takes less than a call for a few bytes
+        private static final int SHORT_BYTES = 2 * Long.BYTES;
+
+        private final AnswerMemory.Held held = AnswerMemory.hold();
+        private final Buffer texts = new Buffer();
+        // by key, where its text starts in texts and, in the low half, one more than its bytes; 0 for one not here
+        private long[] places = new long[0];
+        // what the keys belong to
+        private Object symbols;
+
+        private long capacity() {
+            return held.bytes() + texts.bytes.length;
+        }
+
+        // keeps the text of `key`, the `count` bytes of `source` from `start` on, when there is room
+        private void keep(final int key, final Buffer source, final int start, final int count) {
+            if (key >= MAX_KEYS || count > MAX_TEXT_BYTES - texts.length) {
+                return;
+            }
+            if (key >= places.length) {
+                final int capacity = Math.max(Long.BYTES, Integer.highestOneBit(key) << 1);
+                held.set((long) capacity * Long.BYTES);
+                places = Arrays.copyOf(places, capacity);
+            }
+            places[key] = (long) texts.length << Integer.SIZE | count + 1L;
+            texts.write(source.bytes, start, count);
+            // what the copy of a short text reads past it
+            texts.reserve(SHORT_BYTES);
+        }
+
+        private void of(final Object now) {
+            if (symbols != now) {
+                symbols = now;
+                Arrays.fill(places, 0L);
+                texts.clear();
+            }
+        }
+
+        private void release() {
+            held.release();
+            places = new long[0];
+            symbols = null;
+            texts.release();
+        }
+
+        // adds the texts of rows [from, to) to `target`, nothing for NULL, and where each ends to `ends`; no more once
+        // they take `room` bits. Answers the bits they take
+        private long write(
+                final PageColumn values,
+                final int from,
+                final int to,
+                final long room,
+                final Buffer target,
+                final Buffer ends
+        ) throws IOException {
+            of(values.symbols());
+            ends.reserve((to - from) * Integer.BYTES);
+            final int start = target.length;
+            // in locals, as a field read and written for each row is half of what a short text costs
+            byte[] bytes = target.bytes;
+            int length = start;
+            int end = ends.length;
+            for (int row = from; row < to && (long) Byte.SIZE * (length - start) < room; row++) {
+                final int key = values.symbolKey(row);
+                final long place = key >= 0 && key < places.length ? places[key] : 0L;
+                final int count = (int) place - 1;
+                if (place == 0L || count > SHORT_BYTES || length > bytes.length - SHORT_BYTES) {
+                    target.length = length;
+                    writeOne(values, row, key, place, target);
+                    bytes = target.bytes;
+                    length = target.length;
+                } else {
+                    final int at = (int) (place >>> Integer.SIZE);
+                    Buffer.LONG_LE.set(bytes, length, (long) Buffer.LONG_LE.get(texts.bytes, at));
+                    Buffer.LONG_LE.set(bytes, length + Long.BYTES,
+                            (long) Buffer.LONG_LE.get(texts.bytes, at + Long.BYTES));
+                    length += count;
+                }
+                Buffer.INT_LE.set(ends.bytes, end, length);
+                end += Integer.BYTES;
+            }
+            ends.length = end;
+            target.length = length;
+            return (long) Byte.SIZE * (length - start);
+        }
+
+        // adds the text of a row that is NULL, not kept here, long, or the first without room
+        private void writeOne(
+                final PageColumn values,
+                final int row,
+                final int key,
+                final long place,
+                final Buffer target
+        ) throws IOException {
+            // room for the short ones after it too
+            target.reserve(SHORT_BYTES);
+            if (place != 0L) {
+                target.write(texts.bytes, (int) (place >>> Integer.SIZE), (int) place - 1);
+                return;
+            }
+            final int before = target.length;
+            values.writeText(row, target);
+            if (key != PageColumn.NO_KEY) {
+                keep(key, target, before, target.length - before);
+            }
         }
     }
 }

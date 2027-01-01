@@ -47,10 +47,12 @@ import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbHealth;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.entry.Answer;
+import dev.marregui.cdb.internal.entry.RowPage;
+import dev.marregui.cdb.internal.request.StatementOptions;
 import dev.marregui.cdb.internal.server.wire.ArrowReader;
 import dev.marregui.cdb.internal.server.wire.ArrowWriter;
 import dev.marregui.cdb.internal.server.wire.Limits;
-import dev.marregui.cdb.internal.server.wire.Rows;
 import dev.marregui.cdb.internal.vector.QueryMemory;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -165,6 +167,12 @@ class ArrowServerTest {
         final HttpResponse<byte[]> arrow = post(body, owner);
         assertThat(arrow.statusCode()).isEqualTo(400).isEqualTo(query.statusCode());
         assertThat(text(arrow)).contains("\"position\":11").isEqualTo(text(query));
+        final String view = "{\"sql\":\"EXPLAIN CREATE MATERIALIZED VIEW v AS SELECT ts, max(n) m FROM t WHERE n > $1"
+                + " SAMPLE BY 1h\",\"params\":[3]}";
+        final HttpResponse<byte[]> refused = post(view, owner);
+        assertThat(refused.statusCode()).isEqualTo(400);
+        assertThat(text(refused)).contains("cannot create a materialized view with a parameter").isEqualTo(
+                text(send(request("/query", owner).POST(HttpRequest.BodyPublishers.ofString(view)))));
     }
 
     /// An invalid dictionary option is a request error. An explicit false produces the default stream.
@@ -278,7 +286,7 @@ class ArrowServerTest {
         final Paced backend = new Paced();
         if (!option.isEmpty()) {
             // A repeated narrow symbol packs too tightly to fill the socket promptly.
-            backend.batch = FakeRows.query(-1, List.of("s", CdbType.SYMBOL), List.of(List.of("x".repeat(8 << 20))));
+            backend.batch = FakeRows.page(-1, List.of("s", CdbType.SYMBOL), List.of(List.of("x".repeat(8 << 20))));
         }
         final long usedBefore = QueryMemory.budget().usedBytes();
         try (final CdbServer paced = CdbServer.start(backend, loopback(), null, SHORT);
@@ -668,8 +676,8 @@ class ArrowServerTest {
         return new String(response.body(), StandardCharsets.UTF_8);
     }
 
-    private static Rows texts(final int rows, final int length) {
-        return FakeRows.query(-1, List.of("n", CdbType.LONG, "s", CdbType.VARCHAR),
+    private static RowPage texts(final int rows, final int length) {
+        return FakeRows.page(-1, List.of("n", CdbType.LONG, "s", CdbType.VARCHAR),
                 Collections.nCopies(rows, List.of(1L, "x".repeat(length))));
     }
 
@@ -742,17 +750,17 @@ class ArrowServerTest {
     /// Hands over `batches` batches within a query's memory, `pauseMillis` before each; unless told otherwise they are
     /// of 1,000 rows and 2 MB, more than a query holds uncounted. At batch `stuckAt` it waits for its cancel as the
     /// engine does; when `late` it then hands the batch over all the same. Notes what ended a query early.
-    private static final class Paced implements CdbServer.Backend {
+    private static final class Paced extends FakeEngine {
 
         static final int BATCH_ROWS = 1_000;
-        private static final Rows BATCH = texts(BATCH_ROWS, 2_000);
-        private static final Rows SYMBOL_BATCH = FakeRows.query(-1, List.of("n", CdbType.LONG, "s", CdbType.SYMBOL),
+        private static final RowPage BATCH = texts(BATCH_ROWS, 2_000);
+        private static final RowPage SYMBOL_BATCH = FakeRows.page(-1, List.of("n", CdbType.LONG, "s", CdbType.SYMBOL),
                 Collections.nCopies(BATCH_ROWS, List.of(1L, "x".repeat(2_000))));
 
         // the statements of /exec that wait
         final AtomicInteger running = new AtomicInteger();
         // written by the test thread between requests, read by the request's
-        volatile Rows batch = BATCH;
+        volatile RowPage batch = BATCH;
         volatile int batches;
         // written by the test thread, read by the requests' of /exec, which wait while it is set
         volatile boolean held;
@@ -764,7 +772,7 @@ class ArrowServerTest {
         volatile int maxRows = -1;
 
         @Override
-        public Rows run(final String sql, final int maxRows, final Long maxLagMillis) {
+        public Answer run(final String sql, final StatementOptions options) {
             running.incrementAndGet();
             final long startNanos = System.nanoTime();
             while (held && System.nanoTime() - startNanos < WAIT.toNanos()) {
@@ -775,15 +783,15 @@ class ArrowServerTest {
         }
 
         @Override
-        public void stream(final String sql, final long offset, final int maxRows, final Long maxLagMillis,
-                final CdbCancel cancel, final CdbServer.Batches sink) throws IOException {
-            this.maxRows = maxRows;
+        public <X extends Throwable> void stream(final String sql, final StatementOptions options, final Pages<X> pages)
+                throws X {
+            maxRows = options.maxRows();
             try {
-                QueryMemory.<Void, IOException>scoped(() -> {
-                    deliver(cancel, sink);
+                QueryMemory.<Void, X>scoped(() -> {
+                    deliver(options.cancel(), pages);
                     return null;
                 });
-            } catch (final IOException | RuntimeException e) {
+            } catch (final Throwable e) {
                 failure = e;
                 throw e;
             }
@@ -799,7 +807,7 @@ class ArrowServerTest {
             return new CdbHealth(1, 0, 0L, 0L, 0L, 0L, 1L << 30, -1L, 0L, true, 0L, 0L, 0L, 100L, 0L);
         }
 
-        private void deliver(final CdbCancel cancel, final CdbServer.Batches sink) throws IOException {
+        private <X extends Throwable> void deliver(final CdbCancel cancel, final Pages<X> pages) throws X {
             for (int i = 0; i < batches; i++) {
                 LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(pauseMillis));
                 final long startNanos = System.nanoTime();
@@ -810,7 +818,7 @@ class ArrowServerTest {
                 if (cancel.cancelled() && !(late && i == stuckAt)) {
                     throw CdbException.queryCancelled();
                 }
-                sink.accept(batch);
+                pages.accept(batch);
             }
         }
     }

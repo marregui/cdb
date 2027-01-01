@@ -9,7 +9,7 @@ import java.util.Set;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
-import dev.marregui.cdb.internal.sql.WireTexts;
+import dev.marregui.cdb.internal.request.WireTexts;
 
 /**
  * The parameters of one Bind as SQL literals, and what the engine asks about them while it plans. A parameter sent in

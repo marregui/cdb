@@ -23,11 +23,10 @@ import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Timestamps;
-import dev.marregui.cdb.internal.exec.InsertRunner;
+import dev.marregui.cdb.internal.entry.IngestRows;
+import dev.marregui.cdb.internal.request.IngestKind;
 import dev.marregui.cdb.internal.server.wire.Limits;
 import dev.marregui.cdb.internal.server.wire.TimestampTexts;
-import dev.marregui.cdb.internal.store.IngestKind;
-import dev.marregui.cdb.internal.store.Store;
 
 /**
  * Group commit of {@code /write} bodies, one queue per table. A request queues its body's rows of each table as a
@@ -50,7 +49,7 @@ import dev.marregui.cdb.internal.store.Store;
  *
  * <p>A durable body is answered only once its rows are durable. The committer closes its appender, marks the group done
  * and lets the table go as for any group, then hands the closed appender to the group's durable batches: each of their
- * requests waits on its own thread, holding no lock of this class, at most {@link InsertRunner#DURABLE_WAIT_MILLIS} in
+ * requests waits on its own thread, holding no lock of this class, at most {@link IngestRows#DURABLE_WAIT_MILLIS} in
  * all for the store's force ({@link CdbAppender#awaitDurable}, which answers after the close for the rows the appender
  * flushed). A batch without the flag and the table's next group never wait for that force. Under the force per commit
  * the wait returns at once. A wait that runs out, or a force that failed, answers the request with a
@@ -137,7 +136,7 @@ public final class CommitQueue implements AutoCloseable {
     // once every one held. A force that failed outweighs a wait that ran out: those rows may be lost, the others are
     // on their way
     private static NotDurableException awaitDurable(final List<Batch> batches) {
-        final long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(InsertRunner.DURABLE_WAIT_MILLIS);
+        final long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(IngestRows.DURABLE_WAIT_MILLIS);
         NotDurableException outcome = null;
         for (final Batch batch : batches) {
             if (batch.durability == null) {
@@ -264,7 +263,7 @@ public final class CommitQueue implements AutoCloseable {
 
         // the wait ran out: the rows are written and on their way to the device
         private NotDurableException notYet() {
-            final long waitMillis = InsertRunner.DURABLE_WAIT_MILLIS;
+            final long waitMillis = IngestRows.DURABLE_WAIT_MILLIS;
             LOG.log(Level.WARNING, "wrote rows, not yet durable [table=" + table + ", waitMillis=" + waitMillis + ']');
             return new NotDurableException("wrote rows, not yet durable [table=" + table + ", waitMillis=" + waitMillis
                     + ']', false, null);
@@ -526,7 +525,7 @@ public final class CommitQueue implements AutoCloseable {
                     for (int f = rowFields[r]; f < rowFields[r + 1]; f++) {
                         switch (types[f]) {
                             case SYMBOL -> sink.symbol(names[f], texts[f]);
-                            case VARCHAR -> Store.ingestText(sink, names[f], texts[f]);
+                            case VARCHAR -> IngestRows.text(sink, names[f], texts[f]);
                             case LONG -> sink.longColumn(names[f], longs[f]);
                             case DOUBLE -> sink.doubleColumn(names[f], doubles[f]);
                             case BOOLEAN -> sink.booleanColumn(names[f], longs[f] != 0L);
@@ -535,12 +534,12 @@ public final class CommitQueue implements AutoCloseable {
                             case DOUBLE_ARRAY -> sink.doubleArrayColumn(names[f], (double[]) arrays[f]);
                             case LONG_ARRAY -> sink.longArrayColumn(names[f], (long[]) arrays[f]);
                             // the text of a JSON array, which its column reads
-                            case JSON -> Store.ingestJsonArray(sink, names[f], texts[f]);
+                            case JSON -> IngestRows.jsonArray(sink, names[f], texts[f]);
                             case UUID, BINARY -> throw new IllegalStateException("no reader makes a field of this type"
                                     + " [type=" + types[f] + ']');
                         }
                     }
-                    Store.appendIngestRow(sink, rowMicros[r], rowNanos[r], rowExplicitTimestamp[r], kind,
+                    IngestRows.append(sink, rowMicros[r], rowNanos[r], rowExplicitTimestamp[r], kind,
                             timestampText);
                 } catch (final CdbException e) {
                     refusal = new Refusal(rowNumbers[r], e);

@@ -1,7 +1,12 @@
 package dev.marregui.cdb;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import com.tngtech.archunit.core.domain.Dependency;
@@ -24,12 +29,20 @@ class CdbLayersTest {
     private static final String INTERNAL = CDB + ".internal.";
     /// The API's entry points, which stand above the engine; the API's other types are values the engine itself uses.
     private static final Set<String> FACADE = Set.of(CDB + ".Cdb", CDB + ".CdbResult");
+    /// The server's door to the engine, one layer with the facade: each of the two names the other.
+    private static final String ENTRY = INTERNAL + "entry";
     /// The launcher, which keeps the name every start command gives it.
     private static final String LAUNCHER = CDB + ".CdbServe";
     /// Lowest first.
-    private static final List<String> LAYERS = List.of("api", "json", "vector", "store.schema", "store.files",
-            "store.wal", "store.partition", "parquet", "store", "sql", "plan", "expr", "agg", "exec.pool", "catalog",
-            "planner", "exec", "facade", "server.wire", "server.ingest", "server", "launcher");
+    private static final List<String> LAYERS = List.of("api", "json", "request", "vector", "store.schema",
+            "store.files", "store.wal", "store.partition", "parquet", "store", "sql", "plan", "expr", "agg",
+            "exec.pool", "catalog", "planner", "exec", "facade", "server.wire", "server.ingest", "server", "launcher");
+    /// What the server names of the engine, beside the API.
+    private static final Set<String> OPEN_TO_SERVER = Set.of(INTERNAL + "json", INTERNAL + "request", ENTRY);
+    /// The package of an internal class that a source imports.
+    private static final Pattern IMPORT =
+            Pattern.compile("^import (?:static )?(dev\\.marregui\\.cdb\\.internal\\.[a-z.]+)\\.[A-Z]",
+                    Pattern.MULTILINE);
     private static final JavaClasses MAIN = new ClassFileImporter()
             .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
             .importPackages(CDB);
@@ -43,6 +56,35 @@ class CdbLayersTest {
                 .map(Dependency::getDescription)
                 .toList();
         assertThat(upward).isEmpty();
+    }
+
+    /// The server and the launcher reach the engine through its API and the packages made for them: none of their
+    /// classes names one of the parser, the store or the query memory.
+    @Test
+    void theServerNamesOnlyTheEntry() {
+        final int facade = LAYERS.indexOf("facade");
+        final List<String> past = MAIN.stream()
+                .filter(c -> layer(c) > facade)
+                .flatMap(c -> c.getDirectDependenciesFromSelf().stream())
+                .filter(d -> isOurs(d.getTargetClass()) && layer(d.getTargetClass()) <= facade)
+                .filter(d -> !d.getTargetClass().getPackageName().equals(CDB)
+                        && !OPEN_TO_SERVER.contains(d.getTargetClass().getPackageName()))
+                .map(Dependency::getDescription)
+                .toList();
+        assertThat(past).isEmpty();
+    }
+
+    /// Nor does an import of theirs: the compiler leaves no trace of a constant taken from another class.
+    @Test
+    void theServerImportsOnlyTheEntry() throws IOException {
+        final List<String> imports = new ArrayList<>();
+        try (final Stream<Path> sources = Files.walk(Path.of("server/src/main/java"))) {
+            for (final Path source : sources.filter(file -> file.toString().endsWith(".java")).toList()) {
+                IMPORT.matcher(Files.readString(source)).results().forEach(match -> imports.add(match.group(1)));
+            }
+        }
+        assertThat(imports).contains(ENTRY).filteredOn(name -> !name.startsWith(INTERNAL + "server."))
+                .allMatch(OPEN_TO_SERVER::contains);
     }
 
     /// Every layer has classes, so a renamed package cannot leave the order unchecked.
@@ -76,7 +118,7 @@ class CdbLayersTest {
     private static int layer(final JavaClass type) {
         final String outermost = type.getName().replaceFirst("\\$.*", "");
         final String name;
-        if (FACADE.contains(outermost)) {
+        if (FACADE.contains(outermost) || type.getPackageName().equals(ENTRY)) {
             name = "facade";
         } else if (outermost.equals(LAUNCHER)) {
             name = "launcher";

@@ -9,6 +9,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Random;
 import java.util.UUID;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -16,7 +17,12 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.ArraySamples;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.entry.RowPage;
+import dev.marregui.cdb.internal.vector.Field;
+import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.QueryMemory;
+import dev.marregui.cdb.internal.vector.SymbolDictionary;
+import dev.marregui.cdb.internal.vector.Vector;
 import dev.marregui.cdb.server.FakeRows;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -51,7 +57,7 @@ class ArrowWriterTest {
                 List.of(Long.MIN_VALUE + 1L, -0.0, true, Long.MAX_VALUE, Long.MAX_VALUE, "x".repeat(300), "é",
                         "null", new UUID(-1L, -1L)));
 
-        final ArrowReader.Stream read = ArrowReader.read(written(FakeRows.query(3, EVERY_TYPE, rows)));
+        final ArrowReader.Stream read = ArrowReader.read(written(FakeRows.page(3, EVERY_TYPE, rows)));
 
         assertThat(read.columns()).isEqualTo(EVERY_COLUMN);
         assertThat(read.batchRows()).containsExactly(4);
@@ -64,7 +70,7 @@ class ArrowWriterTest {
         final List<List<Object>> rows = List.of(Arrays.asList(1L, null), Arrays.asList(2L, null));
 
         final ArrowReader.Stream read = ArrowReader.read(written(
-                FakeRows.query(-1, List.of("n", CdbType.LONG, "s", CdbType.VARCHAR), rows)));
+                FakeRows.page(-1, List.of("n", CdbType.LONG, "s", CdbType.VARCHAR), rows)));
 
         assertThat(read.validityBytes()).containsExactly(0, 1);
         assertThat(read.rows()).isEqualTo(rows);
@@ -73,7 +79,7 @@ class ArrowWriterTest {
     /// A query without rows is its schema and the end marker, with no record batch.
     @Test
     void noRowsAreTheSchemaAlone() throws IOException {
-        final ArrowReader.Stream read = ArrowReader.read(written(FakeRows.query(3, EVERY_TYPE, List.of())));
+        final ArrowReader.Stream read = ArrowReader.read(written(FakeRows.page(3, EVERY_TYPE, List.of())));
 
         assertThat(read.columns()).isEqualTo(EVERY_COLUMN);
         assertThat(read.batchRows()).isEmpty();
@@ -84,7 +90,7 @@ class ArrowWriterTest {
     void emptyTextsAreNotNull() throws IOException {
         final List<List<Object>> rows = Collections.nCopies(9, List.of("", "", ""));
 
-        final ArrowReader.Stream read = ArrowReader.read(written(FakeRows.query(-1,
+        final ArrowReader.Stream read = ArrowReader.read(written(FakeRows.page(-1,
                 List.of("v", CdbType.VARCHAR, "s", CdbType.SYMBOL, "j", CdbType.JSON), rows)));
 
         assertThat(read.rows()).isEqualTo(rows);
@@ -99,8 +105,8 @@ class ArrowWriterTest {
         final List<List<Object>> first = random(random, count);
         final List<List<Object>> second = random(random, 1);
 
-        final ArrowReader.Stream read = ArrowReader.read(written(FakeRows.query(3, EVERY_TYPE, first),
-                FakeRows.query(3, EVERY_TYPE, second)));
+        final ArrowReader.Stream read = ArrowReader.read(written(FakeRows.page(3, EVERY_TYPE, first),
+                FakeRows.page(3, EVERY_TYPE, second)));
 
         assertThat(read.batchRows()).containsExactly(count, 1);
         assertThat(read.rows().subList(0, count)).isEqualTo(first);
@@ -121,7 +127,7 @@ class ArrowWriterTest {
         columns.add(CdbType.LONG);
         row.add(18L);
 
-        final ArrowReader.Stream read = ArrowReader.read(written(FakeRows.query(-1, columns, List.of(row))));
+        final ArrowReader.Stream read = ArrowReader.read(written(FakeRows.page(-1, columns, List.of(row))));
 
         assertThat(read.columns()).extracting(ArrowReader.Column::name).hasSize(19).startsWith("", "n", "nn")
                 .endsWith("größe");
@@ -140,8 +146,8 @@ class ArrowWriterTest {
                 List.of(3L, new double[0], new long[] {Long.MAX_VALUE, Long.MIN_VALUE + 1L}, ""),
                 Arrays.asList(4L, new double[] {2.5}, null, "b"));
 
-        final byte[] stream = written(FakeRows.query(-1, columns, rows),
-                FakeRows.query(-1, columns, rows.subList(2, 3)));
+        final byte[] stream = written(FakeRows.page(-1, columns, rows),
+                FakeRows.page(-1, columns, rows.subList(2, 3)));
         final ArrowReader.Stream read = ArrowReader.read(stream);
 
         assertThat(read.columns()).extracting(ArrowReader.Column::type).containsExactly(CdbType.LONG,
@@ -160,7 +166,7 @@ class ArrowWriterTest {
         final long seed = Long.getLong("cdb.arrow.seed", System.nanoTime());
         System.out.println("ArrowWriterTest.randomArraysReadBack seed=" + seed);
         final Random random = new Random(seed);
-        final List<Rows> batches = new ArrayList<>();
+        final List<RowPage> batches = new ArrayList<>();
         final List<List<Object>> expected = new ArrayList<>();
         for (int i = 0; i < 50; i++) {
             final List<List<Object>> rows = new ArrayList<>();
@@ -170,10 +176,10 @@ class ArrowWriterTest {
                 rows.add(Arrays.asList(doubles, longs));
                 expected.add(Arrays.asList(elements(doubles), elements(longs)));
             }
-            batches.add(FakeRows.query(-1, List.of("d", CdbType.DOUBLE_ARRAY, "l", CdbType.LONG_ARRAY), rows));
+            batches.add(FakeRows.page(-1, List.of("d", CdbType.DOUBLE_ARRAY, "l", CdbType.LONG_ARRAY), rows));
         }
 
-        final ArrowReader.Stream read = ArrowReader.read(written(batches.toArray(new Rows[0])));
+        final ArrowReader.Stream read = ArrowReader.read(written(batches.toArray(new RowPage[0])));
 
         assertThat(read.rows()).as("seed %d", seed).isEqualTo(expected);
     }
@@ -186,7 +192,7 @@ class ArrowWriterTest {
         final int rowBits = elements * (Long.SIZE + 1) + Integer.SIZE + 1;
         final int full = Math.ceilDiv(8 * ArrowWriter.SPLIT_BYTES, rowBits);
 
-        final ArrowReader.Stream read = ArrowReader.read(written(FakeRows.query(-1, List.of("l", CdbType.LONG_ARRAY),
+        final ArrowReader.Stream read = ArrowReader.read(written(FakeRows.page(-1, List.of("l", CdbType.LONG_ARRAY),
                 Collections.nCopies(2 * full, List.of(new long[elements])))));
 
         assertThat(full).isLessThan(Math.ceilDiv(8 * ArrowWriter.SPLIT_BYTES, rowBits - elements));
@@ -198,8 +204,8 @@ class ArrowWriterTest {
         Arrays.fill(nulls, Long.MIN_VALUE);
         final String text = "t".repeat(ArrowWriter.SPLIT_BYTES - count / Byte.SIZE / 2);
         final List<Object> columns = List.of("l", CdbType.LONG_ARRAY, "v", CdbType.VARCHAR);
-        final Rows large = FakeRows.query(-1, columns, List.of(List.of(nulls, text)));
-        final Rows small = FakeRows.query(-1, columns, List.of(List.of(new long[] {Long.MIN_VALUE}, "")));
+        final RowPage large = FakeRows.page(-1, columns, List.of(List.of(nulls, text)));
+        final RowPage small = FakeRows.page(-1, columns, List.of(List.of(new long[] {Long.MIN_VALUE}, "")));
 
         assertThat(heldAfter(large)).isGreaterThan(2L * ArrowWriter.SPLIT_BYTES)
                 .isLessThan(2L * ArrowWriter.SPLIT_BYTES + count / Byte.SIZE);
@@ -213,7 +219,7 @@ class ArrowWriterTest {
         final int half = ArrowWriter.SPLIT_BYTES / 2 / Long.BYTES;
         final List<List<Object>> rows = List.of(
                 List.of(new long[half]), List.of(new long[half]), List.of(new long[4 * half]), List.of(new long[1]));
-        final Rows page = FakeRows.query(-1, List.of("l", CdbType.LONG_ARRAY), rows);
+        final RowPage page = FakeRows.page(-1, List.of("l", CdbType.LONG_ARRAY), rows);
 
         final ArrowReader.Stream read = ArrowReader.read(written(page));
 
@@ -243,7 +249,7 @@ class ArrowWriterTest {
                 List.of(4L, half + half + half, "d"),
                 List.of(5L, "e", ""));
 
-        final ArrowReader.Stream read = ArrowReader.read(written(FakeRows.query(-1,
+        final ArrowReader.Stream read = ArrowReader.read(written(FakeRows.page(-1,
                 List.of("n", CdbType.LONG, "v", CdbType.VARCHAR, "w", CdbType.VARCHAR), rows)));
 
         assertThat(read.rows()).isEqualTo(rows);
@@ -275,7 +281,7 @@ class ArrowWriterTest {
                 names.add(type);
             }
 
-            final ArrowReader.Stream read = ArrowReader.read(written(FakeRows.query(-1, names,
+            final ArrowReader.Stream read = ArrowReader.read(written(FakeRows.page(-1, names,
                     Collections.nCopies(rows, Collections.nCopies(columns, value)))));
 
             final int full = (int) Math.ceilDiv(8L * ArrowWriter.SPLIT_BYTES, (long) columns * bits);
@@ -291,14 +297,14 @@ class ArrowWriterTest {
     void theBuffersHoldABatch() throws IOException {
         final String kilobytes = "k".repeat(4_000);
         final String long1 = "l".repeat(8 * ArrowWriter.SPLIT_BYTES);
-        final Rows page = FakeRows.query(-1, List.of("v", CdbType.VARCHAR, "w", CdbType.VARCHAR),
+        final RowPage page = FakeRows.page(-1, List.of("v", CdbType.VARCHAR, "w", CdbType.VARCHAR),
                 Collections.nCopies(1_024, List.of(kilobytes, kilobytes)));
-        final Rows single = FakeRows.query(-1, List.of("v", CdbType.VARCHAR, "w", CdbType.VARCHAR),
+        final RowPage single = FakeRows.page(-1, List.of("v", CdbType.VARCHAR, "w", CdbType.VARCHAR),
                 List.of(List.of(long1, "")));
 
         QueryMemory.<Void, IOException>scoped(() -> {
             final ArrowWriter writer = new ArrowWriter(OutputStream.nullOutputStream());
-            for (final Rows rows : List.of(page, single, page)) {
+            for (final RowPage rows : List.of(page, single, page)) {
                 for (int from = 0; from < rows.rowCount();) {
                     from = writer.batch(rows, from);
                     assertThat(QueryMemory.current().heldBytes()).as("row %d of %d", from, rows.rowCount())
@@ -317,7 +323,7 @@ class ArrowWriterTest {
 
         final long held = QueryMemory.<Long, IOException>scoped(() -> {
             final ArrowWriter writer = new ArrowWriter(new ByteArrayOutputStream());
-            writer.batch(FakeRows.query(-1, List.of("v", CdbType.VARCHAR), List.of(List.of("z".repeat(3 << 20)))), 0);
+            writer.batch(FakeRows.page(-1, List.of("v", CdbType.VARCHAR), List.of(List.of("z".repeat(3 << 20)))), 0);
             return QueryMemory.current().heldBytes();
         });
 
@@ -332,14 +338,14 @@ class ArrowWriterTest {
         System.out.println("ArrowWriterTest seed=" + seed);
         final Random random = new Random(seed);
         final List<List<Object>> rows = new ArrayList<>();
-        final List<Rows> batches = new ArrayList<>();
+        final List<RowPage> batches = new ArrayList<>();
         for (int i = 0; i < 50; i++) {
             final List<List<Object>> batch = random(random, 1 + random.nextInt(200));
-            batches.add(FakeRows.query(3, EVERY_TYPE, batch));
+            batches.add(FakeRows.page(3, EVERY_TYPE, batch));
             rows.addAll(batch);
         }
 
-        final ArrowReader.Stream read = ArrowReader.read(written(batches.toArray(new Rows[0])));
+        final ArrowReader.Stream read = ArrowReader.read(written(batches.toArray(new RowPage[0])));
 
         assertThat(read.batchRows()).as("seed %d", seed).hasSize(50);
         assertThat(read.rows()).as("seed %d", seed).isEqualTo(rows);
@@ -353,7 +359,7 @@ class ArrowWriterTest {
         for (int i = 0; i < 2 * PAGE_ROWS + 5; i++) {
             rows.add(Arrays.asList(i % 5 == 4 ? null : "host-" + i / PAGE_ROWS + '-' + i % 3, (long) i));
         }
-        final Rows page = FakeRows.query(-1, List.of("s", CdbType.SYMBOL, "n", CdbType.LONG), rows);
+        final RowPage page = FakeRows.page(-1, List.of("s", CdbType.SYMBOL, "n", CdbType.LONG), rows);
 
         final byte[] encoded = written(true, page);
         final ArrowReader.Stream read = ArrowReader.read(encoded);
@@ -368,7 +374,7 @@ class ArrowWriterTest {
     /// A page without rows after one with some adds nothing to the stream.
     @Test
     void anEmptyPageAfterTheFirstWritesNothing() throws IOException {
-        final Rows page = symbols(List.of("a", "b"));
+        final RowPage page = symbols(List.of("a", "b"));
 
         assertThat(written(page, symbols(List.of()))).isEqualTo(written(page));
     }
@@ -378,8 +384,8 @@ class ArrowWriterTest {
     /// is no evidence, and keeps them.
     @Test
     void symbolsThatDoNotRepeatAreSentPlain() throws IOException {
-        final Rows distinct = symbols(distinct(PAGE_ROWS, PAGE_ROWS));
-        final Rows repeated = symbols(Collections.nCopies(PAGE_ROWS, "the same text in every row"));
+        final RowPage distinct = symbols(distinct(PAGE_ROWS, PAGE_ROWS));
+        final RowPage repeated = symbols(Collections.nCopies(PAGE_ROWS, "the same text in every row"));
 
         assertThat(written(true, distinct, repeated)).isEqualTo(written(false, distinct, repeated));
         final ArrowReader.Stream half = ArrowReader.read(written(true, symbols(distinct(PAGE_ROWS, PAGE_ROWS / 2))));
@@ -459,8 +465,8 @@ class ArrowWriterTest {
     /// of it behind in the next ones.
     @Test
     void aDictionaryLetsGoOfALongSymbol() throws IOException {
-        final Rows small = symbols(List.of("a", "b"));
-        final Rows large = symbols(List.of("l".repeat(3 * ArrowWriter.SPLIT_BYTES)));
+        final RowPage small = symbols(List.of("a", "b"));
+        final RowPage large = symbols(List.of("l".repeat(3 * ArrowWriter.SPLIT_BYTES)));
 
         assertThat(heldAfter(true, small, large)).isGreaterThanOrEqualTo(3L * ArrowWriter.SPLIT_BYTES);
         assertThat(heldAfter(true, large, small)).isLessThan(ArrowWriter.SPLIT_BYTES);
@@ -474,7 +480,7 @@ class ArrowWriterTest {
         System.out.println("ArrowWriterTest.randomSymbolsReadBack seed=" + seed);
         final Random random = new Random(seed);
         for (int stream = 0; stream < 20; stream++) {
-            final Rows[] pages = new Rows[1 + random.nextInt(4)];
+            final RowPage[] pages = new RowPage[1 + random.nextInt(4)];
             for (int p = 0; p < pages.length; p++) {
                 final List<String> pool = new ArrayList<>();
                 for (int left = 1 + random.nextInt(random.nextBoolean() ? 20 : 3_000); left > 0; left--) {
@@ -494,6 +500,192 @@ class ArrowWriterTest {
             assertThat(read.dictionaries()).as("seed %d, stream %d", seed, stream)
                     .allSatisfy(texts -> assertThat(texts).doesNotHaveDuplicates());
         }
+    }
+
+    /// Symbols held as keys go out as the same bytes as their texts do, with dictionaries and without: short and long
+    /// ones, NULLs, halves of a surrogate pair, more keys and more text than a column keeps encoded, and pages whose
+    /// keys mean other texts. The seed is printed and is replayed through `cdb.arrow.seed`.
+    @Test
+    void symbolsHeldAsKeysAreSentAsTheirTexts() throws IOException {
+        final long seed = Long.getLong("cdb.arrow.seed", System.nanoTime());
+        System.out.println("ArrowWriterTest.symbolsHeldAsKeysAreSentAsTheirTexts seed=" + seed);
+        final Random random = new Random(seed);
+        for (final int distinct : new int[] {1, 20, 1_000, 9_000}) {
+            final List<Texts> dictionaries = List.of(Texts.random(random, distinct), Texts.random(random, distinct));
+            final List<RowPage> keyed = new ArrayList<>();
+            final List<RowPage> texts = new ArrayList<>();
+            for (int p = 0; p < 12; p++) {
+                final Texts dictionary = dictionaries.get(p / 4 % 2);
+                final Vector symbols = Vector.of(CdbType.SYMBOL, PAGE_ROWS);
+                final List<String> cells = new ArrayList<>();
+                for (int row = 0; row < PAGE_ROWS; row++) {
+                    final int key = random.nextInt(distinct);
+                    final boolean isNull = random.nextInt(6) == 0;
+                    cells.add(isNull ? null : dictionary.valueOf(key));
+                    if (isNull) {
+                        symbols.setText(row, null);
+                    } else {
+                        symbols.setSymbol(row, dictionary, key);
+                    }
+                }
+                keyed.add(new RowPage(List.of(new Field("s", CdbType.SYMBOL)),
+                        new Page(new Vector[] {symbols}, PAGE_ROWS), -1));
+                texts.add(symbols(cells));
+            }
+            for (final boolean asDictionary : new boolean[] {false, true}) {
+                assertThat(written(asDictionary, keyed.toArray(new RowPage[0])))
+                        .as("seed %d, distinct %d, dictionary %b", seed, distinct, asDictionary)
+                        .isEqualTo(written(asDictionary, texts.toArray(new RowPage[0])));
+            }
+        }
+    }
+
+    /// A batch ends at the row that fills it to the last bit, and one byte less takes the next row too, for a text and
+    /// for a symbol held as a key.
+    @Test
+    void aBatchEndsAtTheRowThatFillsIt() throws IOException {
+        // eight rows of an offset and a bit of validity
+        final int full = ArrowWriter.SPLIT_BYTES - 8 * 33 / Byte.SIZE;
+        for (final int missing : new int[] {0, 1}) {
+            final List<String> cells = new ArrayList<>(Collections.nCopies(10, ""));
+            cells.set(3, "f".repeat(full - missing));
+            final Texts dictionary = new Texts(List.of("", cells.get(3)));
+            final List<Integer> expected = missing == 0 ? List.of(8, 2) : List.of(9, 1);
+
+            for (final RowPage page : List.of(symbols(cells), keyed(dictionary, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0))) {
+                final ArrowReader.Stream read = ArrowReader.read(written(page));
+                assertThat(read.batchRows()).as("%d bytes missing", missing).isEqualTo(expected);
+                assertThat(texts(read)).isEqualTo(cells);
+            }
+        }
+    }
+
+    /// A page whose first column alone fills the batch to the last bit keeps the values of the column after it.
+    @Test
+    void aColumnAfterAFullOneIsWritten() throws IOException {
+        // two columns, each with an offset and a bit of validity in eight rows
+        final String full = "f".repeat(ArrowWriter.SPLIT_BYTES - 2 * 8 * 33 / Byte.SIZE);
+        final List<List<Object>> rows = new ArrayList<>(Collections.nCopies(8, List.of("", "b")));
+        rows.set(0, List.of(full, "b"));
+
+        final ArrowReader.Stream read = ArrowReader.read(written(FakeRows.page(-1,
+                List.of("v", CdbType.VARCHAR, "w", CdbType.VARCHAR), rows)));
+
+        assertThat(read.rows()).isEqualTo(rows);
+    }
+
+    /// Pages of symbols held as keys beside a long text go out in several batches, as the same bytes as their texts do.
+    @Test
+    void symbolsHeldAsKeysSplitAPage() throws IOException {
+        final Texts dictionary = new Texts(List.of("a", "", "a text past sixteen bytes", "grüß"));
+        final List<Field> fields = List.of(new Field("s", CdbType.SYMBOL), new Field("v", CdbType.VARCHAR));
+        final RowPage[] keyed = new RowPage[3];
+        final RowPage[] plain = new RowPage[3];
+        for (int p = 0; p < keyed.length; p++) {
+            final Vector symbols = Vector.of(CdbType.SYMBOL, PAGE_ROWS);
+            final Vector texts = Vector.of(CdbType.SYMBOL, PAGE_ROWS);
+            final Vector beside = Vector.of(CdbType.VARCHAR, PAGE_ROWS);
+            for (int row = 0; row < PAGE_ROWS; row++) {
+                symbols.setSymbol(row, dictionary, (row + p) % dictionary.size());
+                texts.setText(row, dictionary.valueOf((row + p) % dictionary.size()));
+                beside.setText(row, "v".repeat(2_500));
+            }
+            keyed[p] = new RowPage(fields, new Page(new Vector[] {symbols, beside}, PAGE_ROWS), -1);
+            plain[p] = new RowPage(fields, new Page(new Vector[] {texts, beside}, PAGE_ROWS), -1);
+        }
+
+        for (final boolean asDictionary : new boolean[] {false, true}) {
+            final byte[] written = written(asDictionary, keyed);
+            assertThat(ArrowReader.read(written).batchRows()).hasSize(3 * keyed.length);
+            assertThat(written).isEqualTo(written(asDictionary, plain));
+        }
+    }
+
+    /// An answer whose pages each pass a batch is tried by column at its first page alone: the later ones read each
+    /// value once.
+    @Test
+    void onlyTheFirstPageOfLongTextsIsReadTwice() throws IOException {
+        // keys past those a column keeps, so that each value written is a value read
+        final int first = 4_096;
+        final List<String> values = new ArrayList<>(Collections.nCopies(first, ""));
+        values.addAll(Collections.nCopies(PAGE_ROWS, "t".repeat(1_100)));
+        final CountedTexts dictionary = new CountedTexts(values);
+        final RowPage page = keyed(dictionary, IntStream.range(first, first + PAGE_ROWS).toArray());
+        QueryMemory.<Void, IOException>scoped(() -> {
+            final ArrowWriter writer = new ArrowWriter(OutputStream.nullOutputStream());
+            for (int p = 0; p < 4; p++) {
+                dictionary.reads = 0;
+                int batches = 0;
+                for (int from = 0; from < PAGE_ROWS; batches++) {
+                    from = writer.batch(page, from);
+                }
+                assertThat(batches).isEqualTo(2);
+                if (p == 0) {
+                    assertThat(dictionary.reads).isGreaterThan(PAGE_ROWS);
+                } else {
+                    assertThat(dictionary.reads).as("page %d", p).isEqualTo(PAGE_ROWS);
+                }
+            }
+            return null;
+        });
+    }
+
+    /// Two long values of a page, in different columns and rows, are held one after the other: a query with room for
+    /// one is answered.
+    @Test
+    void twoLongValuesOfAPageAreNotHeldTogether() throws IOException {
+        final String value = "l".repeat(8 * ArrowWriter.SPLIT_BYTES);
+        final List<List<Object>> rows = new ArrayList<>(Collections.nCopies(PAGE_ROWS, List.of("s", "s")));
+        rows.set(5, List.of("s", value));
+        rows.set(1_000, List.of(value, "s"));
+        for (final CdbType type : List.of(CdbType.VARCHAR, CdbType.SYMBOL)) {
+            final RowPage page = FakeRows.page(-1, List.of("a", type, "b", type), rows);
+            final List<Integer> ends = new ArrayList<>();
+            QueryMemory.<Void, IOException>scoped(new QueryMemory.Budget(12L * ArrowWriter.SPLIT_BYTES), () -> {
+                final ArrowWriter writer = new ArrowWriter(OutputStream.nullOutputStream());
+                for (int from = 0; from < PAGE_ROWS;) {
+                    from = writer.batch(page, from);
+                    ends.add(from);
+                }
+                return null;
+            });
+            assertThat(ends).as(type.name()).containsExactly(6, 1_001, PAGE_ROWS);
+        }
+    }
+
+    /// The first symbol a column keeps may be shorter than what is copied of it at once.
+    @Test
+    void aShortSymbolIsCopiedFromWhatIsKept() throws IOException {
+        for (final String text : List.of("", "a", "seven b", "eight by", "nine byte", "fifteen bytes..")) {
+            assertThat(texts(ArrowReader.read(written(keyed(new Texts(List.of(text)), 0, 0, 0)))))
+                    .containsExactly(text, text, text);
+        }
+    }
+
+    /// What a column keeps by key is counted in the query's memory, and has a limit of keys and one of text: a symbol
+    /// past either is read again at each row.
+    @Test
+    void theSymbolsKeptAreCountedAndLimited() throws IOException {
+        final int keys = 4_096;
+        final CountedTexts many = new CountedTexts(Collections.nCopies(keys + 1, "s"));
+        final RowPage plain = symbols(List.of("s", "s"));
+        assertThat(heldAfter(keyed(many, keys - 1, keys - 1)) - heldAfter(plain))
+                .isGreaterThanOrEqualTo((long) keys * Long.BYTES);
+        // a dictionary's numbers by key are there from the first row on: seen as the second one's text is read
+        written(true, keyed(many, keys - 1, 0));
+        assertThat(many.heldBytes).isBetween((long) keys * Integer.BYTES, (long) keys * Long.BYTES - 1L);
+
+        many.reads = 0;
+        written(keyed(many, keys - 1, keys - 1, keys - 1));
+        assertThat(many.reads).isEqualTo(1);
+        many.reads = 0;
+        written(keyed(many, keys, keys, keys));
+        assertThat(many.reads).isEqualTo(3);
+
+        // 65 of them fit in 64 KiB
+        final CountedTexts large = new CountedTexts(Collections.nCopies(70, "x".repeat(1_000)));
+        written(keyed(large, IntStream.range(0, 140).map(row -> row % 70).toArray()));
+        assertThat(large.reads).isEqualTo(70 + 5);
     }
 
     // `values` different texts of about twenty characters, NULL in the rows after them
@@ -518,14 +710,14 @@ class ArrowWriterTest {
     }
 
     // what a writer's buffers hold once it wrote these pages, a batch each
-    private static long heldAfter(final Rows... pages) throws IOException {
+    private static long heldAfter(final RowPage... pages) throws IOException {
         return heldAfter(false, pages);
     }
 
-    private static long heldAfter(final boolean symbolDictionary, final Rows... pages) throws IOException {
+    private static long heldAfter(final boolean symbolDictionary, final RowPage... pages) throws IOException {
         return QueryMemory.<Long, IOException>scoped(() -> {
             final ArrowWriter writer = new ArrowWriter(OutputStream.nullOutputStream(), symbolDictionary);
-            for (final Rows page : pages) {
+            for (final RowPage page : pages) {
                 writer.batch(page, 0);
             }
             return QueryMemory.current().heldBytes();
@@ -549,8 +741,17 @@ class ArrowWriterTest {
         return rows;
     }
 
-    private static Rows symbols(final List<String> cells) {
-        return FakeRows.query(-1, List.of("s", CdbType.SYMBOL),
+    // a page of one column, its symbols held as these keys
+    private static RowPage keyed(final SymbolDictionary dictionary, final int... keys) {
+        final Vector symbols = Vector.of(CdbType.SYMBOL, keys.length);
+        for (int row = 0; row < keys.length; row++) {
+            symbols.setSymbol(row, dictionary, keys[row]);
+        }
+        return new RowPage(List.of(new Field("s", CdbType.SYMBOL)), new Page(new Vector[] {symbols}, keys.length), -1);
+    }
+
+    private static RowPage symbols(final List<String> cells) {
+        return FakeRows.page(-1, List.of("s", CdbType.SYMBOL),
                 cells.stream().map(cell -> Collections.<Object>singletonList(cell)).toList());
     }
 
@@ -574,15 +775,15 @@ class ArrowWriterTest {
         return texts;
     }
 
-    private static byte[] written(final Rows... batches) throws IOException {
+    private static byte[] written(final RowPage... batches) throws IOException {
         return written(false, batches);
     }
 
-    private static byte[] written(final boolean symbolDictionary, final Rows... batches) throws IOException {
+    private static byte[] written(final boolean symbolDictionary, final RowPage... batches) throws IOException {
         return QueryMemory.<byte[], IOException>scoped(() -> {
             final ByteArrayOutputStream out = new ByteArrayOutputStream();
             final ArrowWriter writer = new ArrowWriter(out, symbolDictionary);
-            for (final Rows batch : batches) {
+            for (final RowPage batch : batches) {
                 int from = 0;
                 do {
                     from = writer.batch(batch, from);
@@ -591,5 +792,67 @@ class ArrowWriterTest {
             writer.end();
             return out.toByteArray();
         });
+    }
+
+    /// The symbols of one column, by key, which counts how often a text is asked for, and notes what
+    /// the query holds then.
+    private static final class CountedTexts implements SymbolDictionary {
+
+        private final List<String> values;
+        private long heldBytes;
+        private int reads;
+
+        private CountedTexts(final List<String> values) {
+            this.values = values;
+        }
+
+        @Override
+        public int keyOf(final String value) {
+            return values.indexOf(value);
+        }
+
+        @Override
+        public int size() {
+            return values.size();
+        }
+
+        @Override
+        public String valueOf(final int key) {
+            reads++;
+            heldBytes = QueryMemory.current().heldBytes();
+            return values.get(key);
+        }
+    }
+
+    /// The symbols of one column, by key.
+    private record Texts(List<String> values) implements SymbolDictionary {
+
+        private static Texts random(final Random random, final int count) {
+            final List<String> values = new ArrayList<>();
+            for (int i = 0; i < count; i++) {
+                values.add(switch (random.nextInt(8)) {
+                    case 0 -> "";
+                    case 1 -> "half" + (char) 0xD83C;
+                    case 2 -> "k".repeat(random.nextInt(600));
+                    default -> "s" + i;
+                });
+            }
+            return new Texts(values);
+        }
+
+        @Override
+        public int keyOf(final String value) {
+            return values.indexOf(value);
+        }
+
+        @Override
+        public int size() {
+            return values.size();
+        }
+
+        @Override
+        public String valueOf(final int key) {
+            return values.get(key);
+        }
     }
 }

@@ -21,12 +21,13 @@ import org.junit.jupiter.api.Test;
 import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.entry.Answer;
+import dev.marregui.cdb.internal.request.StatementOptions;
 import dev.marregui.cdb.internal.server.ingest.IlpException;
 import dev.marregui.cdb.internal.server.ingest.IlpParser;
 import dev.marregui.cdb.internal.server.ingest.Precision;
 import dev.marregui.cdb.internal.server.wire.JsonWriter;
 import dev.marregui.cdb.internal.server.wire.Limits;
-import dev.marregui.cdb.internal.server.wire.Rows;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -313,12 +314,12 @@ class CdbServerTest {
     }
 
     /// Answers a set result or throws a set exception, records each call, and hands out recording appenders.
-    private static final class FakeBackend implements CdbServer.Backend {
+    private static final class FakeBackend extends FakeEngine {
 
         final List<String> calls = new CopyOnWriteArrayList<>();
         final List<RecordingAppender> appenders = new CopyOnWriteArrayList<>();
         // the four below: written by the test thread before a request, read by the request's virtual thread
-        volatile Rows answer;
+        volatile Answer answer;
         volatile CdbException failure;
         volatile RuntimeException crash;
         volatile int refuseAt;
@@ -327,8 +328,9 @@ class CdbServerTest {
         final AtomicInteger mostOpen = new AtomicInteger();
 
         @Override
-        public Rows run(final String sql, final int maxRows, final Long maxLagMillis) {
-            calls.add(sql + " | maxRows=" + maxRows + (maxLagMillis == null ? "" : " | maxLagMillis=" + maxLagMillis));
+        public Answer run(final String sql, final StatementOptions options) {
+            calls.add(sql + " | maxRows=" + options.maxRows()
+                    + (options.maxLagMillis() == null ? "" : " | maxLagMillis=" + options.maxLagMillis()));
             if (failure != null) {
                 throw failure;
             }

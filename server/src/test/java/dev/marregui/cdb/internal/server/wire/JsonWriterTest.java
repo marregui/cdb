@@ -13,6 +13,7 @@ import java.util.Random;
 import org.junit.jupiter.api.Test;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.entry.Answer;
 import dev.marregui.cdb.server.FakeRows;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -31,7 +32,7 @@ class JsonWriterTest {
     @Test
     void longsAndDoublesMatchQuestDb() {
         final String query = "select x, x * 0.5 h from long_sequence(5)";
-        final FakeRows rows = FakeRows.query(-1, List.of("x", CdbType.LONG, "h", CdbType.DOUBLE),
+        final Answer rows = FakeRows.query(-1, List.of("x", CdbType.LONG, "h", CdbType.DOUBLE),
                 List.of(row(1L, 0.5), row(2L, 1.0)));
 
         assertThat(JsonWriter.result(query, rows)).isEqualTo(
@@ -51,7 +52,7 @@ class JsonWriterTest {
                 + " cast('2026-11-14T10:49:45.097165Z' as timestamp) ts, cast(null as timestamp) nts,"
                 + " cast(null as varchar) ns from long_sequence(2)";
         final long ts = micros("2026-11-14T10:49:45.097165Z");
-        final FakeRows rows = FakeRows.query(-1,
+        final Answer rows = FakeRows.query(-1,
                 List.of("x", CdbType.LONG, "n", CdbType.LONG, "t", CdbType.BOOLEAN, "f", CdbType.BOOLEAN,
                         "s", CdbType.VARCHAR, "ts", CdbType.TIMESTAMP, "nts", CdbType.TIMESTAMP, "ns", CdbType.VARCHAR),
                 List.of(row(1L, null, true, false, "a\"b\\c", ts, null, null),
@@ -73,7 +74,7 @@ class JsonWriterTest {
     /// The JSON type name and designated index identify the nanosecond value, including before the epoch.
     @Test
     void writesNanosecondTimestampsWithNineDigits() {
-        final FakeRows rows = FakeRows.query(0, List.of("ts", CdbType.TIMESTAMP_NS),
+        final Answer rows = FakeRows.query(0, List.of("ts", CdbType.TIMESTAMP_NS),
                 List.of(row(-1L), row(1L), row((Object) null)));
         assertThat(JsonWriter.result("select ts", rows)).isEqualTo(
                 "{\"query\":\"select ts\",\"columns\":[{\"name\":\"ts\",\"type\":\"TIMESTAMP_NS\"}],"
@@ -85,7 +86,7 @@ class JsonWriterTest {
     /// array is null and an empty one `[]`, as JSON lines too.
     @Test
     void writesArraysOfNumbers() {
-        final FakeRows rows = FakeRows.query(-1, List.of("d", CdbType.DOUBLE_ARRAY, "l", CdbType.LONG_ARRAY), List.of(
+        final Answer rows = FakeRows.query(-1, List.of("d", CdbType.DOUBLE_ARRAY, "l", CdbType.LONG_ARRAY), List.of(
                 row(new double[] {1.5, Double.NaN, -0.0, 1e20, Double.POSITIVE_INFINITY},
                         new long[] {Long.MAX_VALUE, Long.MIN_VALUE, -1L}),
                 row(new double[0], new long[0]), row(null, null)));
@@ -109,7 +110,7 @@ class JsonWriterTest {
             columns.add(name);
             columns.add(CdbType.DOUBLE);
         }
-        final FakeRows rows = FakeRows.query(-1, columns,
+        final Answer rows = FakeRows.query(-1, columns,
                 List.of(row(1.5, 0.1, 2.0, 1e20, 1e-5, 123456789.123, null, Double.POSITIVE_INFINITY, -0.0, 3.0 / 7)));
 
         assertThat(JsonWriter.result(query, rows)).isEqualTo(
@@ -133,7 +134,7 @@ class JsonWriterTest {
     void textMatchesQuestDb() {
         final String query = "select cast('é€😀' as varchar) u, cast('tab\tx' as varchar) v,"
                 + " cast('nl\ny' as varchar) w, cast('a/b' as symbol) s from long_sequence(1)";
-        final FakeRows rows = FakeRows.query(-1,
+        final Answer rows = FakeRows.query(-1,
                 List.of("u", CdbType.VARCHAR, "v", CdbType.VARCHAR, "w", CdbType.VARCHAR, "s", CdbType.SYMBOL),
                 List.of(row("é€😀", "tab\tx", "nl\ny", "a/b")));
 
@@ -154,7 +155,7 @@ class JsonWriterTest {
         final String query = "select cast('2026-11-14T10:49:45Z' as timestamp) a,"
                 + " cast('1969-12-31T23:59:59.999999Z' as timestamp) b, cast('2026-11-14T10:49:45.1Z' as timestamp) c,"
                 + " cast('0001-01-01T00:00:00Z' as timestamp) d from long_sequence(1)";
-        final FakeRows rows = FakeRows.query(-1,
+        final Answer rows = FakeRows.query(-1,
                 List.of("a", CdbType.TIMESTAMP, "b", CdbType.TIMESTAMP, "c", CdbType.TIMESTAMP, "d", CdbType.TIMESTAMP),
                 List.of(row(micros("2026-11-14T10:49:45Z"), -1L, micros("2026-11-14T10:49:45.1Z"), MIN_MICROS)));
 
@@ -176,7 +177,7 @@ class JsonWriterTest {
     @Test
     void designatedTimestampMatchesQuestDb() {
         final String query = "select ts, provider, window_name, pct, resets from comando_usage limit 1";
-        final FakeRows rows = FakeRows.query(0,
+        final Answer rows = FakeRows.query(0,
                 List.of("ts", CdbType.TIMESTAMP, "provider", CdbType.SYMBOL, "window_name", CdbType.SYMBOL,
                         "pct", CdbType.DOUBLE, "resets", CdbType.VARCHAR),
                 List.of(row(micros("2026-10-28T11:13:15.876Z"), "Claude", "Session", 0.0, "")));
@@ -220,7 +221,7 @@ class JsonWriterTest {
     /// A query with no rows keeps its columns and an empty dataset.
     @Test
     void emptyResultKeepsItsColumns() {
-        final FakeRows rows = FakeRows.query(-1, List.of("x", CdbType.LONG), List.of());
+        final Answer rows = FakeRows.query(-1, List.of("x", CdbType.LONG), List.of());
 
         assertThat(JsonWriter.result("q", rows)).isEqualTo(
                 "{\"query\":\"q\",\"columns\":[{\"name\":\"x\",\"type\":\"LONG\"}],\"timestamp\":-1,\"dataset\":[],"
@@ -231,7 +232,7 @@ class JsonWriterTest {
     /// rest; DEL is no control character to JSON and stays raw.
     @Test
     void controlCharactersAreEscaped() {
-        final FakeRows rows = FakeRows.query(-1, List.of("s", CdbType.VARCHAR),
+        final Answer rows = FakeRows.query(-1, List.of("s", CdbType.VARCHAR),
                 List.of(row("\b\f\r\u0001\u001f\u007f")));
 
         assertThat(JsonWriter.result("q", rows)).isEqualTo(

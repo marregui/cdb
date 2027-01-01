@@ -14,6 +14,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.request.WireTexts;
 
 import static org.assertj.core.api.Assertions.assertThat;
 

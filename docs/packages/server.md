@@ -4,7 +4,7 @@
 
 **In one paragraph.** This package puts one open database on the network. `CdbServer` answers HTTP requests, and
 `PgServer` speaks the PostgreSQL wire protocol, so that `psql` and the JDBC driver work unchanged. Both decide who may
-come in, how much may run at once and how long, then call the same `Cdb` that a Java program calls. `CdbServe`, the
+come in, how much may run at once and how long, then call the database through [`Engine`](entry.md). `CdbServe`, the
 program behind `cdb serve`, starts them; a Java program can do so too, with `CdbServer.start` and `PgServer.start`. The
 formats that go over the wire are in [`server.wire`](server-wire.md), and the way from a write's body to the store is
 in [`server.ingest`](server-ingest.md).
@@ -16,7 +16,7 @@ in [`server.ingest`](server-ingest.md).
 | listens, on HTTP or HTTPS and on the PostgreSQL port | which ports and options: `CdbServe` in `dev.marregui.cdb` |
 | tells the owner, a reader and a stranger apart: `Secrets`, `Gate`, `Tls` | whether a statement only reads: `Access` in [`server.wire`](server-wire.md) |
 | bounds requests, sessions, bodies and time | the numbers: `Limits` in `server.wire`, with their table in [cdb, limits](../cdb.md#9-limits) |
-| runs a statement and turns a failure into an HTTP status or an SQLSTATE | the statement itself: `Cdb` in `dev.marregui.cdb` |
+| runs a statement and turns a failure into an HTTP status or an SQLSTATE | the statement itself: [`Engine`](entry.md), and `Cdb` behind it |
 | reads a body and says what became of it | parsing rows and committing them: [`server.ingest`](server-ingest.md) |
 | calls the writers of answers and sends what they write | bytes and text: `JsonWriter`, `ArrowWriter`, `PgOutput` in `server.wire` |
 
@@ -52,7 +52,7 @@ On the request's own thread the way is a set of wrapped calls:
    500. The log line then names the path and never the statement, because a statement may hold private values.
 4. The endpoint reads its request. `/exec` takes the statement from the address (`answerParameter`), `/query` from the
    body (`answerBody`), and `/arrow` accepts both. A body of a query may have 1 MiB at most.
-5. `answer` opens the query's memory account, `QueryMemory.scoped`, which stays open until the last byte is written.
+5. `answer` opens the query's memory account, `AnswerMemory.scoped`, which stays open until the last byte is written.
    `answerCounted` checks the role and the row limit.
 6. `answerRun` runs the statement and writes the answer. A JSON answer starts when all its rows are found, and goes out
    in chunks as it is formatted. An Arrow stream goes out batch by batch while the query still runs.
@@ -213,7 +213,6 @@ opened it does that, after the servers.
 | `CdbServer` | The HTTP side: the listener, the seven endpoints, statuses, body budget and close. |
 | `Admission` | The executor of the JDK's server: request and stream permits. |
 | `CdbServer.Gate` | What a request must show: the secrets, and the `Host` rule. `CdbServer.admit` makes a `Role` of it, or refuses. |
-| `CdbServer.Backend` | What the endpoints need of a database. `CdbBackend` gives it from a `Cdb`; tests give their own. |
 | `CdbServer.ArrowAnswer` | Takes the pages of a streamed query and sends them as Arrow batches, with the deadline between them. |
 | `BodyBuffers` | The pool of 256 KiB buffers for write bodies. |
 | `RefusingAppender` | The appender of the second parse, which throws the store's refusal at the refused row. |
@@ -233,7 +232,7 @@ opened it does that, after the servers.
 | change how a stream runs or ends | `CdbServer.ArrowAnswer`, `Admission.startStream` | `ArrowServerTest` |
 | support another PostgreSQL message or parameter | `PgSession.message`, `PgSession.greet` | `PgProtocolTest`, `PgServerTest` |
 | answer another `SET` or `SHOW` of a driver | `PgSql.local` in `server.wire` | `PgServerTest` |
-| change an SQLSTATE | `PgSession.refusal`, `PgSession.messages` and the codes at the top of the class | `PgSecurityTest`, `QueryMemoryServerTest` |
+| change an SQLSTATE | `PgSession.refusal`, `PgSession.messages` and the codes at the top of the class | `PgRefusalsTest`, `PgSecurityTest`, `QueryMemoryServerTest` |
 | change who gets in | `CdbServer.admit`, `Secrets`, `Tls` | `CdbServerAccessTest`, `SecretsTest`, `TlsTest` |
 | change places, deadlines or close | `Admission`, `PgServer.admit`, `QueryDeadlines`, `PgServer.writeDeadline` | `PgCancelSchedulerTest`, `PgCancelCapacityTest`, `PgServerLifecycleTest`, `PgStartupDeadlineTest`, `PgProtocolTest` |
 | change what a session may keep | `PgSession.keep`, `PgSession.dropPortals`, `PgSession.hasShare` | `PgProtocolTest`, `QueryMemoryServerTest` |
