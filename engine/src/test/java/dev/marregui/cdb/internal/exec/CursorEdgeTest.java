@@ -13,12 +13,18 @@ import org.junit.jupiter.api.io.TempDir;
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.exec.pool.QueryContext;
+import dev.marregui.cdb.internal.expr.InSet;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.plan.Plan;
+import dev.marregui.cdb.internal.store.partition.PartitionReader;
+import dev.marregui.cdb.internal.store.schema.ColumnDef;
+import dev.marregui.cdb.internal.store.schema.TableDef;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
+import dev.marregui.cdb.internal.vector.NumberedDictionary;
 import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.QueryMemory;
+import dev.marregui.cdb.internal.vector.SymbolDictionary;
 import dev.marregui.cdb.internal.vector.Vector;
 
 import static dev.marregui.cdb.internal.exec.SqlRows.rows;
@@ -148,6 +154,73 @@ class CursorEdgeTest {
         }
     }
 
+    /// A set read for IN says what it holds: its type and how many values, one for two that are equal.
+    @Test
+    void aSetSaysItsTypeAndSize() {
+        assertThat(InSet.read(RowsFakes.longs(3, 3), CdbType.LONG, 0L, 10, -1))
+                .hasToString("InSet[domain=LONG, size=3]");
+    }
+
+    /// Rows are kept while a reader of them is open: one that comes after the last has closed reads its own.
+    @Test
+    void aReaderAfterTheLastReadsItsOwnRows() {
+        final SharedRows shared = new SharedRows(QueryContext.uncancellable());
+        final List<FramedCursor> together = List.of(shared.reader(RowsFakes.longs(6, 2)),
+                shared.reader(RowsFakes.longs(6, 2)));
+        for (final FramedCursor reader : together) {
+            assertThat(RowsFakes.drain(reader).longs()).isEqualTo(LongStream.range(0, 6).boxed().toList());
+        }
+        final RowsFakes.ListCursor own = RowsFakes.longs(4, 2);
+        assertThat(RowsFakes.drain(shared.reader(own)).longs()).containsExactly(0L, 1L, 2L, 3L);
+        assertThat(own.closed()).isTrue();
+    }
+
+    /// What others of the query have read ahead leaves less to keep: without room beside it the next reader reads its
+    /// own rows, with room it reads none.
+    @Test
+    void rowsAreKeptOnlyInTheRoomLeftByWhatIsReadAhead() {
+        final int pages = 10;
+        final long limitBytes = 4L << 20;
+        for (final long aheadBytes : new long[] {0L, limitBytes / 4L}) {
+            QueryMemory.scoped(new QueryMemory.Budget(limitBytes), () -> {
+                assertThat(QueryMemory.current().addPartial(aheadBytes)).isTrue();
+                final SharedRows shared = new SharedRows(QueryContext.uncancellable());
+                final RowsFakes.ListCursor second = RowsFakes.longs(100, 100 / pages);
+                final List<FramedCursor> readers = List.of(shared.reader(RowsFakes.longs(100, 100 / pages)),
+                        shared.reader(second));
+                for (final FramedCursor reader : readers) {
+                    assertThat(RowsFakes.drain(reader).longs()).isEqualTo(LongStream.range(0, 100).boxed().toList());
+                }
+                if (aheadBytes == 0L) {
+                    assertThat(second.pulled()).isZero();
+                } else {
+                    assertThat(second.pulled()).isGreaterThanOrEqualTo(pages);
+                }
+                QueryMemory.current().removeAhead(aheadBytes);
+                return 0;
+            });
+        }
+    }
+
+    /// The newest row of each symbol is looked for until every value of the dictionary is found. Older rows of another
+    /// dictionary may hold more values than the newest rows' has: all of them are found too.
+    @Test
+    void theNewestRowsOfTwoDictionariesAreAllFound() {
+        final TableDef def = new TableDef("t", List.of(new ColumnDef("ts", CdbType.TIMESTAMP),
+                new ColumnDef("s", CdbType.SYMBOL)), 0, null, List.of(), 0);
+        final Plan.Scan scan = new Plan.Scan("t", new int[] {0, 1}, Long.MIN_VALUE, Long.MAX_VALUE, List.of(), true,
+                List.of(new Field("ts", CdbType.TIMESTAMP), new Field("s", CdbType.SYMBOL)));
+        final Plan.LatestOn spec = new Plan.LatestOn(scan, 0, new int[] {1}, true);
+        final RowsFakes.FakeReader reader = new RowsFakes.FakeReader(def, List.of(
+                new SymbolPartition(0L, 6, new NumberedDictionary("old", 3)),
+                new SymbolPartition(100L, 2, new NumberedDictionary("new", 1))));
+        final Cursor latest = LatestOnCursor.newestFirst(FrameSource.of(scan, reader, 10,
+                QueryContext.uncancellable()), spec);
+        assertThat(RowsFakes.drain(latest).rows()).containsExactlyInAnyOrder(List.of(3L, "old0"), List.of(4L, "old1"),
+                List.of(5L, "old2"), List.of(101L, "new0"));
+        assertThat(reader.closes()).isOne();
+    }
+
     /// Too little memory to keep a reader's rows loses none: the next reader reads its own, by frame or by page.
     @Test
     void sharedRowsThatAreNotKeptAreReadAgain() {
@@ -270,6 +343,69 @@ class CursorEdgeTest {
         @Override
         public void close() {
             // it holds nothing
+        }
+    }
+
+    /// A partition of a time and a symbol: times one apart from `first`, the values of `dictionary` in turn.
+    private record SymbolPartition(long first, int rows, SymbolDictionary dictionary) implements PartitionReader {
+
+        @Override
+        public long lowerBound() {
+            return first;
+        }
+
+        @Override
+        public long minTimestamp() {
+            return first;
+        }
+
+        @Override
+        public long maxTimestamp() {
+            return first + rows - 1L;
+        }
+
+        @Override
+        public long rowCount() {
+            return rows;
+        }
+
+        @Override
+        public void longs(final int column, final long from, final int n, final long[] dst) {
+            for (int i = 0; i < n; i++) {
+                dst[i] = first + from + i;
+            }
+        }
+
+        @Override
+        public void doubles(final int column, final long from, final int n, final double[] dst) {
+            throw new AssertionError("no DOUBLE column");
+        }
+
+        @Override
+        public void booleans(final int column, final long from, final int n, final byte[] dst) {
+            throw new AssertionError("no BOOLEAN column");
+        }
+
+        @Override
+        public void texts(final int column, final long from, final int n, final String[] dst) {
+            for (int i = 0; i < n; i++) {
+                dst[i] = dictionary.valueOf(key(from + i));
+            }
+        }
+
+        @Override
+        public void read(final int column, final long from, final int n, final Vector dst, final int at) {
+            for (int i = 0; i < n; i++) {
+                if (dst.type == CdbType.SYMBOL) {
+                    dst.setSymbol(at + i, dictionary, key(from + i));
+                } else {
+                    dst.setLong(at + i, first + from + i);
+                }
+            }
+        }
+
+        private int key(final long row) {
+            return (int) (row % dictionary.size());
         }
     }
 }
