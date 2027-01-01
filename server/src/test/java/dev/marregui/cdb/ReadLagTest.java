@@ -116,9 +116,13 @@ class ReadLagTest {
             final HttpResponse<String> exec = exec(client, server.port(), "");
             assertThat(exec.statusCode()).isEqualTo(503);
             assertThat(exec.body()).contains("not applied yet");
-            assertThat(client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/query"))
-                    .timeout(TIMEOUT).POST(HttpRequest.BodyPublishers.ofString(QUERY)).build(),
-                    HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(503);
+            assertThat(exec.headers().firstValue("Cdb-Unavailable")).contains("not-applied");
+            final HttpResponse<String> query = client.send(
+                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/query")).timeout(TIMEOUT)
+                            .POST(HttpRequest.BodyPublishers.ofString(QUERY)).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertThat(query.statusCode()).isEqualTo(503);
+            assertThat(query.headers().firstValue("Cdb-Unavailable")).contains("not-applied");
             assertThatThrownBy(() -> statement.execute(QUERY)).isInstanceOfSatisfying(SQLException.class,
                     e -> assertThat(e.getSQLState()).isEqualTo("55P03"));
             cdb.beforeQuery = _ -> {

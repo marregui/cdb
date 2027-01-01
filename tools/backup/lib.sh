@@ -96,8 +96,9 @@ start_server() {
     return 1
 }
 
+# The answer of statement $1; of one cdb refuses too, with curl's exit code.
 sql() {
-    curl --silent --show-error --fail --noproxy '*' --max-time 10 \
+    curl --silent --show-error --fail-with-body --noproxy '*' --max-time 10 \
         ${secret:+--header "Authorization: Bearer $secret"} --get --data-urlencode "query=$1" "http://127.0.0.1:$port/exec"
 }
 

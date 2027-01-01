@@ -19,16 +19,4 @@ public record PartitionInfo(String name, long minTimestampMicros, long maxTimest
 
     /** The format of a detached partition kept as one Parquet file. */
     public static final String PARQUET = "parquet";
-
-    /** Creates an attached partition entry, preserving the original constructor contract. */
-    public PartitionInfo(final String name, final long minTimestampMicros, final long maxTimestampMicros,
-            final long rows, final long diskBytes, final boolean active) {
-        this(name, minTimestampMicros, maxTimestampMicros, rows, diskBytes, active, false, NATIVE);
-    }
-
-    /** Creates a partition entry in the native format, preserving the detached-flag constructor contract. */
-    public PartitionInfo(final String name, final long minTimestampMicros, final long maxTimestampMicros,
-            final long rows, final long diskBytes, final boolean active, final boolean detached) {
-        this(name, minTimestampMicros, maxTimestampMicros, rows, diskBytes, active, detached, NATIVE);
-    }
 }

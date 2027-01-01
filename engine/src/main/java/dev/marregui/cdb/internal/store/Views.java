@@ -24,7 +24,11 @@ import dev.marregui.cdb.internal.store.schema.TimeSpans;
 
 /**
  * The materialised views of a store: which there are, and for each the time ranges its inputs' commits touched since
- * its stored rows were last computed. One lock guards it, taken last and never held over IO or a listener's call.
+ * its stored rows were last computed. One lock guards it, taken last and never held over IO or a listener's call: a
+ * thread may hold a table's writer or its state's lock when it takes this one, and takes neither while it holds it.
+ * A commit marks its ranges, with its transaction, before a reader can see its rows. A refresh takes the marks of the
+ * transactions {@link #begin} saw and no later one: the mark of a row that arrives while the view is refreshed stays
+ * until the next refresh, whether or not this one read the row.
  * A set of ranges to compute keeps at most {@value ViewState#MAX_SPANS} spans: past that the nearest are joined.
  */
 public final class Views {

@@ -47,7 +47,7 @@ class FreshnessInterruptTest {
             final AtomicReference<Throwable> outcome = new AtomicReference<>();
             final Thread waiter = Thread.ofPlatform().name("test-freshness-waiter").start(() -> {
                 try {
-                    state.awaitApplied(Long.MAX_VALUE, TimeUnit.SECONDS.toNanos(30L), cancel);
+                    state.awaitApplied(Long.MAX_VALUE, TimeUnit.SECONDS.toNanos(30L), store.applier(), cancel);
                 } catch (final RuntimeException e) {
                     outcome.set(e);
                 }

@@ -2,7 +2,7 @@
 
 ![Queries read a partition through PartitionReader and Version; a commit makes a new version with Dedup and PartitionRewrite; Parquet has a group of classes of its own](../images/pkg-store-partition-map.svg)
 
-**In one paragraph.** A partition is one time slice of a table, for example one day, kept as one folder with a file or
+**In one paragraph.** A partition is one time slice of a table, such as one day, in one or more folders with a file or
 two per column. This package reads such a folder and writes the next one. `Version` is a folder as a query sees it:
 values straight from mapped files, with shortcuts to skip rows that cannot match. `PartitionRewrite` merges the rows of
 a commit with the old ones into a new folder. The package also keeps the dictionaries of symbol columns, limits how many

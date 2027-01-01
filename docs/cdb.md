@@ -13,6 +13,12 @@ This page is the user's guide: when to use cdb, how to run it, how to reach it, 
 its edges are. The SQL language has its own page, [cdb SQL](cdb-sql.md). The engine's internals are in
 [the cdb module](modules/cdb.md).
 
+**Ways in.** To learn: the [quick start](../README.md#quick-start), then [§2](#2-run-it) and
+[§3](#3-the-three-doors). To look up: the [options of a start](#22-a-server-of-your-own), the
+[metrics](#82-metrics-get-metrics) and the [limits](#9-limits). Common tasks:
+[send rows](#32-post-write-rows-in-as-line-protocol), [drop old data](#71-ttl-old-data-leaves-by-itself),
+[back up](#74-backup) and [restore](#75-restore), [find out why writes are refused](#81-a-probe-get-ready).
+
 ## 1. When to use it
 
 Whether cdb fits your data, and when to pick another database: [When it fits](../README.md#when-it-fits). The
@@ -194,8 +200,9 @@ Use `doubleArrayColumn(name, values)` for a `double[]` and `longArrayColumn(name
 column, `DOUBLE[]` or `LONG[]`, when the table lacks it, and copy the values before they return.
 `binaryColumn(name, bytes)` does the same for a `byte[]` and a `BINARY` column.
 
-A change that throws `CommitInDoubtException` is written, but the disk did not confirm it. Look at the table before you repeat it: a
-repeat can double the rows. The exception can also be the cause of another `CdbException`.
+A change that throws `CommitInDoubtException` may be on the disk, which did not confirm it. `written()` is true when reads
+show the change now, and false when only the next start tells. Look at the table before you repeat it: a repeat can
+double the rows. The exception can also be the cause of another `CdbException`.
 
 A SQL change waiting for a table's writer lease checks for cancellation before taking the lease. An INSERT checks
 while reading its sources and immediately before starting its commit.
@@ -224,7 +231,8 @@ Embedded, nothing bounds a query's time or its rows unless you do: the deadline 
 
 ## 3. The three doors
 
-cdb listens on HTTP and on the PostgreSQL wire. There is no line-protocol TCP port: rows go in over HTTP.
+cdb listens on HTTP, and with `--pg-port` on the PostgreSQL wire too. There is no line-protocol TCP port: rows go in
+over HTTP.
 
 | Door | You send | You get | Made for |
 |---|---|---|---|
@@ -288,6 +296,7 @@ infinite `DOUBLE` is.
 | `CREATE TABLE` | `{"ddl":"OK"}` |
 | any other change: `INSERT`, `UPDATE`, `DELETE`, `ALTER`, `TRUNCATE`, `DROP`, `BACKUP` | `{"dml":"OK","updated":n}` |
 | a statement cdb refuses | status `400` and `{"query":…,"error":…,"position":…}` |
+| a change that may have been written, which cdb could not confirm | status `500` from 1.17.0 on (`400` before), the same body, and `commit in doubt` in `error`; read before you send it again ([§6](#6-how-a-write-becomes-durable)) |
 
 | Parameter | Meaning |
 |---|---|
@@ -572,11 +581,11 @@ curl -G http://127.0.0.1:9000/arrow -H "Authorization: Bearer $SECRET" \
 that changes the store is refused with `400`, for the owner too.
 
 The answer uses `application/vnd.apache.arrow.stream`, with one schema, record batches of up to 1,024 rows and an end
-marker. Either method accepts `symbol_dictionary=true` or `symbol_dictionary=false` in the URL. A true value asks for
-dictionary indices on `SYMBOL` columns. An empty result uses UTF-8. A column also uses UTF-8 if its first batch is
-full, at least half its rows have values and the dictionary would save too little space. The encoding is fixed for
-the stream. The current dictionary for each encoded column precedes each record batch. The default sends `SYMBOL`
-as UTF-8.
+marker. Either method accepts `symbol_dictionary=true` or `symbol_dictionary=false` in the URL, from 1.17.0 on; 1.16.0
+ignores it. A true value asks for dictionary indices on `SYMBOL` columns. An empty result uses UTF-8. A column also
+uses UTF-8 if its first batch is full, at least half its rows have values and the dictionary would save too little
+space. The encoding is fixed for the stream. The current dictionary for each encoded column precedes each record
+batch. The default sends `SYMBOL` as UTF-8.
 
 A page that takes more than 1 MiB goes as several batches. cdb sends each batch as the query
 finds it and does not keep the answer, so its limits differ from the other doors':
@@ -643,6 +652,10 @@ cdb has no user accounts. It has two secrets, and each one is a role.
 Each secret is 64 lowercase hexadecimal characters and a newline, made from 32 random bytes. cdb creates the auth
 folder and both files at its first start, and only your user can read them. To rotate a secret, delete its file and
 restart cdb. A file that holds anything else stops the start, naming the file.
+
+From 1.17.0 on, the data folder is readable by its owner alone (`rwx------`), and so is a backup. Each start sets this
+again, on a folder an older release made too; where it cannot, cdb's log says so. Before, the folder was as your umask
+made it.
 
 | Door | How you present the secret | A wrong or missing secret | A reader asks for a change |
 |---|---|---|---|
@@ -721,7 +734,7 @@ A database in cdb is a folder, the data root. Each table is a folder inside it. 
 with column files, or several when late rows cut it ([§5.3](#53-partitions)), or a folder with one Parquet file when
 you archived it ([§7.2](#72-remove-data-yourself)). The diagram shows a table partitioned by day.
 
-![A cdb table on disk: one folder per day, one file per column, and the few files a query reads](images/cdb-storage.svg)
+![A cdb table on disk, here one folder for each day: one file per column, and the few files a query reads](images/cdb-storage.svg)
 
 A [materialised view](cdb-sql.md#114-materialised-views) is a table too. Beside its rows it keeps its query and a list
 of the time ranges that are yet to compute. One background thread, `cdb-view-refresher-<root>`, stores the views of a
@@ -767,8 +780,10 @@ must write rows anew, it writes a new folder under a new number. A reader that b
 until it finishes.
 
 **Late rows.** Rows that come in time order are added to the end of the day's files. A row that is late lands among rows
-the day already holds. A small day, of up to 65,536 rows, is then written anew. A larger one is cut into *parts*: the
-rows before the late one stay in their folder, and only those after it are written again, with the new row in its place.
+the day already holds. A small day, of up to 65,536 rows, is then written anew. A larger one can be cut into *parts*:
+older rows stay in their folder, and the rest is written again with the new row in its place. In the newest part of a
+day, the rest reaches up to twice as far back from the end as the late row, so that the next late rows find a short
+part. When fewer than 32,768 rows would stay, the day is written anew as well.
 A day in parts has several folders, as in `2026-11-19.2`, `2026-11-19.7` and `2026-11-19.7.1`. Each holds a stretch of
 the day, and no two hold the same time. It is still one partition in every statement and listing.
 
@@ -782,9 +797,9 @@ day many times the size of the heap is written within it. If it fails part way, 
 commit reports the failure, and the old ones stay the table's. Opening a table deletes any folder its `_txn` file does
 not name. A folder that was cut keeps the bytes of the rows after the cut until the store is next opened.
 
-**A day in parts closes its table to 1.16.0 and before.** No setting asks for it and no log line tells of it: the
-first late row into a day of more than 65,536 rows does it. [Upgrading cdb](upgrading.md#4-go-back-to-an-older-release)
-has the way back.
+**A day in parts closes its table to 1.16.0 and before.** No setting asks for it and no log line tells of it: one late
+row into a day of more than 65,536 rows can do it. [Upgrading cdb](upgrading.md#4-go-back-to-an-older-release) says
+what the older release then does, and has the way back.
 
 A new folder shares the files of the columns that did not change with the folder before it: they are hard links to
 the same files, so they cost no write and no disk space. cdb never writes into a file below the rows its last commit
@@ -957,9 +972,10 @@ By default cdb is as safe and as fresh as it can be. You can trade a little of e
 | Safety of a write | every commit reaches the disk before its answer | answer first, reach the disk within `N` ms | `--log-force-ms N`; embedded, `new CdbOptions(N)` |
 | Freshness of a read | a read sees every write answered before it began | a read may miss writes younger than `N` ms | `--read-max-lag-ms N`, `max_lag_ms=N`, `SET cdb.max_lag_ms`; embedded, `readMaxLagMillis(N)` |
 
-A read waits up to 10 s for the writes answered before it. When a slow disk or a backup keeps them from the column
-files for longer, the read is refused with `its logged commits are not applied yet`: HTTP `503`, or SQLSTATE `55P03` on
-the PostgreSQL wire. Nothing is lost, and the same read works once cdb has caught up. A read that allows a lag need not
+A read waits for the writes answered before it, for as long as cdb makes progress with them or with the tables it
+writes before them. When a slow disk or a backup lets cdb write nothing for 10 s, the read is refused with `its logged
+commits are not applied yet`: HTTP `503`, or SQLSTATE `55P03` on the PostgreSQL wire. Before 1.17.0 it was refused after
+10 s in any case. Nothing is lost, and the same read works once cdb has caught up. A read that allows a lag need not
 wait. When the message says `suspended=true`, cdb gave up on the table and waiting does not help:
 [§8.2](#82-metrics-get-metrics) says what to do.
 
@@ -1289,7 +1305,7 @@ curl http://127.0.0.1:9000/ready
 | Answer | Means | Do |
 |---|---|---|
 | `200`, `ready` | the store is open and takes writes | |
-| `200`, `degraded` | reads go on, but some writes are refused: a table is suspended, or there is no space for new rows | read the metrics below to see which |
+| `200`, `degraded` | some writes are refused: a table is suspended, or there is no space for new rows. Reads go on, except of a table that could not be opened at the start | read the metrics below to see which |
 | `503`, `unavailable` | the store is closing, or cannot read its disk's free space | wait for the next start; if cdb is not stopping, `/metrics` answers `500` and cdb's log names the cause |
 | connection refused | cdb is stopped, or still replaying its logs | wait; after a kill with much in the log, a start takes longer |
 | connection closed with no answer | 64 requests are already in flight ([§9](#9-limits)) | ask again; a probe should fail only after a few misses in a row |
@@ -1357,10 +1373,10 @@ These alerts cover what an operator must act on:
 | `cdb_wal_lag_seconds > 60` | the column files fall behind the log | read `wal_apply_stats()` for the table; send fewer, larger batches |
 | `cdb_wal_cut_logs > 0` | a log ended in bytes cdb could not read, after a crash or because the disk damaged it | without a crash before the start, check the disk; compare the table's newest rows with their source, and keep `_wal.cut` |
 | `increase(cdb_query_memory_refusals_total[5m]) > 0` | queries need more memory than they may hold | narrow or stagger the heavy ones, or raise `--query-memory` and the heap |
-| `increase(cdb_http_requests_total{status="503"}[5m]) > 0` | large bodies waited more than 5 s for memory, a query found it in use, a read waited more than 10 s for the writes before it, or all 16 streams of `/arrow` were taken | send smaller bodies, or fewer at once; for `/exec`, `/query` and `/arrow`, see the alerts above on the log and the query memory; if `cdb_arrow_streams` stays at 16, close the readers no one uses |
+| `increase(cdb_http_requests_total{status="503"}[5m]) > 0` | large bodies waited more than 5 s for memory, a query found it in use, a read waited for the writes before it while cdb wrote nothing for 10 s, all 16 streams of `/arrow` were taken, or the server was stopping: the header `Cdb-Unavailable` names which ([§9](#9-limits)) | send smaller bodies, or fewer at once; for `/exec`, `/query` and `/arrow`, see the alerts above on the log and the query memory; if `cdb_arrow_streams` stays at 16, close the readers no one uses |
 | `increase(cdb_http_requests_total{status="408"}[5m]) > 0` | queries ran past 60 s, on `/arrow` without a first batch | narrow their time range |
 | `increase(cdb_http_overload_total[5m]) > 0` | too many requests at once | fewer clients, or reuse connections |
-| `increase(cdb_pg_statements_total{status=~"57014\|54000\|53200\|55P03"}[5m]) > 0` | PostgreSQL wire statements were cancelled or ran past 60 s (`57014`), had too many rows or needed too much memory (`54000`), found the memory in use (`53200`), or waited more than 10 s for the writes before them (`55P03`) | narrow their time range, or aggregate; for `53200`, stagger the heavy ones; for `55P03`, see `cdb_wal_lag_seconds` |
+| `increase(cdb_pg_statements_total{status=~"57014\|54000\|53200\|55P03"}[5m]) > 0` | PostgreSQL wire statements were cancelled or ran past 60 s (`57014`), had too many rows or needed too much memory (`54000`), found the memory in use (`53200`), or waited for the writes before them while cdb wrote nothing for 10 s (`55P03`) | narrow their time range, or aggregate; for `53200`, stagger the heavy ones; for `55P03`, see `cdb_wal_lag_seconds` |
 
 The 99th percentile of write latency is
 `histogram_quantile(0.99, rate(cdb_http_request_duration_seconds_bucket{path="/write"}[5m]))`.
@@ -1420,8 +1436,20 @@ silence.
 | Disk the data root takes | `--storage-limit`, none by default | `refuse write, the storage limit is reached [...]` ([§7.6](#76-disk-space)) |
 | Free disk space | what the statement writes (logged rows twice), the log not yet applied, and 64 MiB | `refuse write, the disk is nearly full [...]` ([§7.6](#76-disk-space)) |
 
-A network deadline can cancel a write while it waits for a writer lease or runs a source query. Once the
-commit starts, it runs to its normal outcome.
+From 1.17.0 on, every `503` names its cause in the header `Cdb-Unavailable`; 1.16.0 has only the text of the error.
+Read the header, not the text:
+
+| `Cdb-Unavailable` | Cause |
+|---|---|
+| `body-memory` | the shared body budget was in use for 5 s |
+| `query-memory` | other queries hold the query memory |
+| `not-applied` | the writes before the read are not in the column files yet ([§6](#6-how-a-write-becomes-durable)) |
+| `streams` | all 16 streams of `/arrow` are taken |
+| `stopping` | the server is stopping; it cancels the queries still running after half a second |
+| `store` | on `/ready` alone: the store is closing, or cannot read its disk's free space |
+
+The 60 s can cancel a change too: while it waits for its turn to write to the table, or while the query of an
+`INSERT … SELECT` runs. Nothing is written then. Once its commit has begun, a change runs to its normal outcome.
 
 ### 9.1 Query memory
 
@@ -1487,162 +1515,8 @@ unit, such as `MONTH` in place of `DAY`, or on Linux raise `vm.max_map_count` an
 
 ## 10. cdb inside comando
 
-[comando](https://github.com/marregui/comando) embeds cdb, and offers it to you in two ways. Both are the engine of
-this page; only the folder and the door differ.
-
-| In comando | What it is | Folder |
-|---|---|---|
-| the machine's cdb, the connection `local cdb` | one `CdbServe` for the whole machine, started by comando, bound to `127.0.0.1`: HTTP `9000`, PostgreSQL wire `8812` | data in `~/.comando-cdb/cdb/`; the secrets `secret` and `secret.readonly` in `~/.comando-cdb/` |
-| a connection whose host is `cdb` or `cdb:<folder>` | cdb opened inside comando's process, as in [§2.3](#23-inside-your-program): no server, no port | `cdb` alone is `cdb/` in comando's data folder; `cdb:<folder>` names any other |
-
-To reach the machine's cdb from a script, read the owner secret from `~/.comando-cdb/secret` and use the doors of
-[§3](#3-the-three-doors) on those ports. One process holds a folder at a time, so never open `~/.comando-cdb/cdb`
-with a `cdb:` host, or with a server of your own, while the machine's cdb runs: the second one gets
-`refuse to open store another store holds [root=…]`.
-
-comando starts the machine's cdb, restarts it when it stops answering or a table is suspended ([§8](#8-watch-it)),
-and shows its log in a menu. Those menus, commands and restart rules are comando's:
-[Workbench](https://github.com/marregui/comando/blob/main/docs/workbench.md) describes them.
-
-Why one server for the machine: [cdb is the machine's server](adr/0010-cdb-is-the-machine-server.md).
-
-### 10.1 Report on agent run times
-
-In comando, run this query against `local cdb` after it has recorded completed subagent calls. The
-`comando_agent` table records the requested subagent type and its elapsed time in milliseconds.
-The query counts completions with a recorded duration by type over the last seven days. It also shows
-the approximate median and 90th percentile in minutes.
-
-```sql
-SELECT CAST(type AS VARCHAR) AS agent_type, count() AS runs,
-       round(approx_percentile(duration_ms, 0.5, 3) / 60000.0, 1) AS p50_min,
-       round(approx_percentile(duration_ms, 0.9, 3) / 60000.0, 1) AS p90_min
-FROM comando_agent
-WHERE ts > dateadd('d', -7, now()) AND duration_ms IS NOT NULL
-GROUP BY agent_type
-ORDER BY agent_type;
-```
-
-### 10.2 Keep the events of a coding harness
-
-A harness that runs coding agents, such as comando, produces three kinds of event worth keeping. Each kind gets a table
-of its own, with a row per event. The names and rows here are invented; every statement and answer was run on cdb
-1.12.0.
-
-| Table | A row is written when | It answers |
-|---|---|---|
-| `turns` | the model has answered once | what the tokens go to, how long an answer takes |
-| `tool_calls` | a tool has returned | which tools fail or are slow, and why |
-| `agent_runs` | a subagent has ended | what a subagent costs, how often it is stopped; the report of [§10.1](#101-report-on-agent-run-times) runs on it too |
-
-```sql
-CREATE TABLE turns (
-    ts TIMESTAMP, host SYMBOL, session VARCHAR, turn_id VARCHAR, model SYMBOL,
-    input_tokens LONG, output_tokens LONG, duration_ms LONG
-) TIMESTAMP(ts) PARTITION BY DAY TTL 90 DAYS DEDUP UPSERT KEYS(ts, turn_id);
-
-CREATE TABLE tool_calls (
-    ts TIMESTAMP, host SYMBOL, session VARCHAR, call_id VARCHAR, tool SYMBOL, outcome SYMBOL, duration_ms LONG,
-    input JSON SCHEMA ({"type":"object","required":["exit"],"properties":{"exit":{"type":"integer"}}})
-) TIMESTAMP(ts) PARTITION BY DAY TTL 90 DAYS DEDUP UPSERT KEYS(ts, call_id);
-
-CREATE TABLE agent_runs (
-    ts TIMESTAMP, host SYMBOL, session VARCHAR, run_id VARCHAR, type SYMBOL, outcome SYMBOL,
-    duration_ms LONG, tokens LONG
-) TIMESTAMP(ts) PARTITION BY DAY TTL 90 DAYS DEDUP UPSERT KEYS(ts, run_id);
-```
-
-Four choices carry over to a harness of your own:
-
-- **A session is a column, not a table.** Its start, its end and its cost are the oldest row, the newest row and the
-  sum of its `turns`. No row has to be changed when it goes on.
-- **`SYMBOL` for a value from a short list, `VARCHAR` for an id.** Hosts, tools and models repeat; sessions and calls
-  do not.
-- **A dedup key on the event's id.** A harness that got no answer sends the event again with the same `ts`, and the
-  table holds it once ([§7.3](#73-replace-a-row-instead-of-adding-one)).
-- **`JSON` for what differs from tool to tool.** A schema refuses an event without the members your reports read
-  ([JSON in cdb](json.md)). A member that most reports read earns a column of its own.
-
-A few rows to ask about:
-
-```sql
-INSERT INTO turns VALUES
-    ('2026-03-02T09:00:00', 'host-01', 's-101', 't-1', 'large', 21000, 900, 14200),
-    ('2026-03-02T09:04:00', 'host-01', 's-101', 't-2', 'large', 26500, 400, 8100),
-    ('2026-03-02T15:30:00', 'host-02', 's-201', 't-3', 'small', 8000, 250, 2300),
-    ('2026-03-03T10:00:00', 'host-02', 's-202', 't-4', 'large', 18000, 1200, 17900),
-    ('2026-03-03T10:07:00', 'host-02', 's-202', 't-5', 'small', 9500, 300, 2600);
-
-INSERT INTO tool_calls VALUES
-    ('2026-03-02T09:00:20', 'host-01', 's-101', 'c-1', 'search', 'ok', 120, {"exit":0}),
-    ('2026-03-02T09:01:05', 'host-01', 's-101', 'c-2', 'test', 'error', 41000, {"exit":1,"failed":3}),
-    ('2026-03-02T09:05:10', 'host-01', 's-101', 'c-3', 'test', 'ok', 39500, {"exit":0,"failed":0}),
-    ('2026-03-02T15:30:40', 'host-02', 's-201', 'c-4', 'build', 'error', 60000, {"exit":124}),
-    ('2026-03-03T10:01:00', 'host-02', 's-202', 'c-5', 'build', 'ok', 22000, {"exit":0}),
-    ('2026-03-03T10:08:00', 'host-02', 's-202', 'c-6', 'test', 'error', 43000, {"exit":1,"failed":1});
-```
-
-The tokens of each day, by model:
-
-```sql
-SELECT ts, model, count() AS turns, sum(input_tokens) AS input, sum(output_tokens) AS output
-FROM turns WHERE ts >= '2026-03-02' SAMPLE BY 1d;
-```
-
-```text
-ts                          | model | turns | input | output
-2026-03-02T00:00:00.000000Z | large |     2 | 47500 |   1300
-2026-03-02T00:00:00.000000Z | small |     1 |  8000 |    250
-2026-03-03T00:00:00.000000Z | large |     1 | 18000 |   1200
-2026-03-03T00:00:00.000000Z | small |     1 |  9500 |    300
-```
-
-The tools, by how often they fail and how long they take:
-
-```sql
-SELECT tool, count() AS calls, sum(CASE WHEN outcome = 'error' THEN 1 ELSE 0 END) AS failed,
-       max(duration_ms) AS slowest_ms
-FROM tool_calls WHERE ts >= '2026-03-02' GROUP BY tool ORDER BY failed DESC, tool;
-```
-
-```text
-tool   | calls | failed | slowest_ms
-test   |     3 |      2 |      43000
-build  |     2 |      1 |      60000
-search |     1 |      0 |        120
-```
-
-Each failed call, its exit code from the document, and the model whose turn made it. The `ASOF JOIN` takes the
-session's newest turn at or before the call:
-
-```sql
-SELECT c.ts, c.tool, c.input ->> 'exit' AS exit_code, t.turn_id, t.model
-FROM tool_calls c ASOF JOIN turns t ON session
-WHERE c.outcome = 'error' ORDER BY c.ts;
-```
-
-```text
-ts                          | tool  | exit_code | turn_id | model
-2026-03-02T09:01:05.000000Z | test  |         1 | t-1     | large
-2026-03-02T15:30:40.000000Z | build |       124 | t-3     | small
-2026-03-03T10:08:00.000000Z | test  |         1 | t-5     | small
-```
-
-The last thing each session did, for a list of who is at work:
-
-```sql
-SELECT session, ts, tool, outcome FROM tool_calls
-WHERE ts >= '2026-03-02' LATEST ON ts PARTITION BY session ORDER BY session;
-```
-
-```text
-session | ts                          | tool  | outcome
-s-101   | 2026-03-02T09:05:10.000000Z | test  | ok
-s-201   | 2026-03-02T15:30:40.000000Z | build | error
-s-202   | 2026-03-03T10:08:00.000000Z | test  | error
-```
-
-What such a load asks of one server, with the numbers of a half-hour run: [the soak](soak.md).
+[comando](https://github.com/marregui/comando) embeds cdb and runs one server for the whole machine. Its folders, ports
+and secrets, and tables for the events of a coding harness, are on [a page of their own](comando.md).
 
 ## Where next
 
@@ -1650,5 +1524,3 @@ What such a load asks of one server, with the numbers of a half-hour run: [the s
 - [cdb SQL](cdb-sql.md): the language, statement by statement.
 - [The cdb module](modules/cdb.md): the engine inside, its packages, threads and measurements.
 - [Design records](adr/README.md): why cdb is the way it is.
-- [comando's tutorial](https://github.com/marregui/comando/blob/main/docs/tutorial.md):
-  a first session with the machine's cdb, SQL panels and plots.

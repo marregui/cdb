@@ -12,7 +12,7 @@
 <text x="56" y="184" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">name=rooms</text>
 <text x="330" y="184" font-size="13" fill="#9AA0A6"></text>
 <text x="56" y="206" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">partitionBy=DAY</text>
-<text x="330" y="206" font-size="13" fill="#9AA0A6">one folder per day</text>
+<text x="330" y="206" font-size="13" fill="#9AA0A6">here one folder a day</text>
 <text x="56" y="228" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">timestamp=0</text>
 <text x="330" y="228" font-size="13" fill="#9AA0A6">the time column is column 0; −1 for none</text>
 <text x="56" y="250" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">ttl=604800000000</text>

@@ -3,19 +3,21 @@ on:
   push:
     branches: [main]
   pull_request:
+permissions:
+  contents: read
 jobs:
-  build:
-    name: build (${{ matrix.os }}, ${{ matrix.part }})
-    runs-on: ${{ matrix.os }}
+  # the engine's tests are cut in two on each system (engine/build.gradle.kts, testPart); the two systems are two jobs,
+  # as the coverage waits for Linux alone
+  linux:
+    name: build (ubuntu-latest, ${{ matrix.part }})
+    runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        # the Mac is the slower machine, so its engine tests are cut in two (engine/build.gradle.kts, testPart)
         include:
-          - { os: ubuntu-latest, part: all, tasks: build }
-          - { os: macos-latest, part: 1, tasks: build -PtestPart=1 }
-          - { os: macos-latest, part: 2, tasks: ':engine:test -PtestPart=2' }
+          - { part: 1, tasks: build -PtestPart=1 }
+          - { part: 2, tasks: ':engine:test -PtestPart=2' }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -28,8 +30,65 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: test-results-${{ matrix.os }}-${{ matrix.part }}
+          name: test-results-ubuntu-latest-${{ matrix.part }}
           path: '**/build/test-results'
+      # what the tests ran, for the job coverage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.part }}
+          path: '**/build/jacoco/*.exec'
+          if-no-files-found: error
+  mac:
+    name: build (macos-latest, ${{ matrix.part }})
+    runs-on: macos-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: 1, tasks: build -PtestPart=1 }
+          - { part: 2, tasks: ':engine:test -PtestPart=2' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew ${{ matrix.tasks }}
+      # the log holds the seeds of the classes that failed; the results hold every class's output
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: test-results-macos-latest-${{ matrix.part }}
+          path: '**/build/test-results'
+  # no package is covered less than config/coverage/packages.txt says, by the Linux tests together
+  coverage:
+    needs: linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-*
+          path: build/coverage-data
+      - run: ./gradlew coverageReport -PcoverageData=build/coverage-data
+      - run: python -I tools/coverage/coverage.py build/reports/jacoco/coverageReport/coverageReport.xml
+      # the lines in colour, and the report coverage.py --write takes the numbers from
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report-of-coverage
+          path: build/reports/jacoco/coverageReport
   # examples/analytics/README.md run as written (Docker Compose, Node, Grafana); its first step builds this commit's image
   example:
     runs-on: ubuntu-latest
@@ -40,7 +99,8 @@ jobs:
         with:
           node-version: 22
       - run: examples/analytics/smoke.sh
-  # the Python client's tests, and the statements of skills/cdb/SKILL.md, against the commit's jar
+  # the Python client's tests, the statements of skills/cdb/SKILL.md, and README.md and the tutorial of docs/cdb-sql.md
+  # as written, against the commit's jar; the links of every page, and the tests of the Python tools
   python:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -57,12 +117,17 @@ jobs:
       - run: ./gradlew shadowJar -Pversion=0.0.0-ci
       - run: python -m pip install './python[test]'
       # -s prints the seed of the random tables
-      - run: python -m pytest -s python/tests/test_client.py python/tests/test_types.py python/tests/test_skill.py
+      - run: python -m pytest -s python/tests/test_client.py python/tests/test_types.py python/tests/test_skill.py python/tests/test_parquet.py
       - run: python -I tools/bench/test_bench.py
       - run: python -I tools/bench/test_writes.py
       - run: python -I tools/bench/test_rivals.py
       - run: python -I tools/mutate/test_mutate.py
-  # the commit's jar and image through a kill, a lost reply, an upgrade, a restore and a full disk
+      - run: python -I tools/coverage/test_coverage.py
+      - run: python -I tools/docs/test_links.py
+      - run: python -I tools/docs/links.py
+      - run: python -I tools/docs/test_tutorial.py
+      - run: python -I tools/docs/tutorial.py build/libs/cdb-0.0.0-ci.jar
+  # the commit's jar and image through a kill, a lost reply, an upgrade, the way back, a restore and a full disk
   rehearsal:
     runs-on: ubuntu-latest
     timeout-minutes: 20

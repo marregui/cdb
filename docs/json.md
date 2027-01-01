@@ -8,6 +8,11 @@ Use a JSON column when an event carries a document alongside its timestamp. cdb 
 and keeps the original text, including whitespace, member order and number spelling. You can enforce a schema
 on the column, build documents from SQL values, extract fields and filter rows by conditions on array elements.
 
+**Ways in.** To learn: [section 1](#1-create-a-column-and-write-a-document), then on in order. To look up: the
+[schema rules](#4-schema-rules-precision-and-errors) and the [limits](#8-limits-and-known-behaviour). Common tasks:
+[find matching array elements](#21-find-matching-array-elements), [read a violation](#42-read-a-violation),
+[change a schema](#5-change-a-schema-on-an-existing-column).
+
 ## 1. Create a column and write a document
 
 A JSON value can be an object, array, string, number, boolean or JSON `null`. SQL `NULL` means the column holds no
@@ -1006,7 +1011,8 @@ SELECT count() FROM motor_events;
 
 Schema subschemas can nest 64 levels below the root. Schema counts and lengths range from zero to 2,147,483,647.
 The ordinary [server and storage limits](cdb.md#9-limits) also apply. The schema checks shape and values on writes.
-Use SQL expressions and predicates to query the stored documents.
+Use SQL expressions and predicates to query the stored documents. What a value taken from a document becomes in a cast,
+`yes` to `BOOLEAN` for example, is in [cdb SQL §14.4](cdb-sql.md#144-types-and-casts).
 
 | Situation | Behaviour | What to do |
 |---|---|---|
@@ -1015,8 +1021,6 @@ Use SQL expressions and predicates to query the stored documents.
 | An unpaired surrogate in a Java string sent through pgjdbc | The driver replaces it with `?` before cdb sees it, so cdb cannot refuse it | Check strings on the client if the difference matters |
 | A raw unpaired surrogate or malformed UTF-8 | Refused on every write path: SQL, HTTP, line protocol and PostgreSQL wire | Send well-formed UTF-8 |
 | An escaped unpaired surrogate such as `\ud83d` | Refused in a schema and in a column with a schema; kept as written in a column without one ([4.4](#44-unpaired-surrogate-escapes)) | Escape both halves of the pair |
-| Text cast to `BOOLEAN` | Only `true`, in any case, gives true; `yes`, `on`, `1` and `t` give false | Compare the text yourself for other spellings |
-| PostgreSQL casts in simple-mode queries | `INT2`/`INT4`/`INT8`, `FLOAT4`/`FLOAT8`, `REAL`, `DOUBLE PRECISION`, `BOOL`, `UUID` and `TIMESTAMP`/`TIMESTAMPTZ` map to cdb types. `NUMERIC`, `TIME` and `INTERVAL` are refused with `cannot map unsupported type` | Cast to a supported type |
 | Schema changes on an existing column with a detached partition | Refused; adding a new JSON column is allowed ([7](#7-archive-and-back-up-json)) | Attach or drop the partition first |
 | A schema change while writes continue | The change holds the table's writer; a write that waits 30 seconds fails ([5](#5-change-a-schema-on-an-existing-column)) | Run large checks when the table is quiet |
 

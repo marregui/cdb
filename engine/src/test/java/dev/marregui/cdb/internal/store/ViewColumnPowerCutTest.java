@@ -45,7 +45,6 @@ import static dev.marregui.cdb.internal.store.ViewAppendedColumnTest.JOINED;
 import static dev.marregui.cdb.internal.store.ViewAppendedColumnTest.createJoined;
 import static dev.marregui.cdb.internal.store.ViewAppendedColumnTest.createStored;
 import static dev.marregui.cdb.internal.store.ViewAppendedColumnTest.statusOf;
-import static dev.marregui.cdb.internal.store.ViewBackupTest.state;
 import static dev.marregui.cdb.internal.store.ViewDirtyPowerCutTest.DAY1;
 import static dev.marregui.cdb.internal.store.ViewDirtyPowerCutTest.DAY2;
 import static dev.marregui.cdb.internal.store.ViewPowerCutTest.QUERY;
@@ -622,7 +621,7 @@ class ViewColumnPowerCutTest {
             final ExecutorService poolOrNull
     ) throws InterruptedException, ExecutionException, TimeoutException {
         final Store store = store(cdb);
-        final TableState base = state(store, "b");
+        final TableState base = TableStates.state(store, "b");
         final Thread client = Thread.currentThread();
         final AtomicReference<Future<?>> refreshed = new AtomicReference<>();
         // a table's first change of its definition moves another _txn before the statement's own

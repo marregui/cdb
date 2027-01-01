@@ -5,7 +5,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
-import java.util.function.BooleanSupplier;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -15,6 +14,7 @@ import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 
+import static dev.marregui.cdb.internal.store.Eventually.assertEventually;
 import static dev.marregui.cdb.internal.store.StoreRows.micros;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
@@ -33,9 +33,6 @@ class ApplierQueueTest {
     private static final long TS = micros("2026-11-01T00:00:00Z");
     // no other writer exists in these tests: a wait this long is a leak
     private static final long WAIT_MILLIS = 1_000L;
-    // the bound of a wait for the applier thread to act: the schedule's 5 s longest interval, with room
-    private static final long EVENTUALLY_NANOS = TimeUnit.SECONDS.toNanos(30L);
-
     /// With every table applied and its idle checkpoint an hour away, ten wake-ups that signal nothing make ten passes
     /// of the thread's loop and serve no table.
     @Test
@@ -146,18 +143,5 @@ class ApplierQueueTest {
             }
         }
         return fail("no applier thread [name=" + name + ']');
-    }
-
-    private static void assertEventually(final BooleanSupplier condition, final String what) {
-        final long start = System.nanoTime();
-        long backoffNanos = TimeUnit.MICROSECONDS.toNanos(100L);
-        while (!condition.getAsBoolean()) {
-            if (System.nanoTime() - start - EVENTUALLY_NANOS > 0L) {
-                fail("condition not reached [what=" + what + ", waitMillis="
-                        + TimeUnit.NANOSECONDS.toMillis(EVENTUALLY_NANOS) + ']');
-            }
-            LockSupport.parkNanos(backoffNanos);
-            backoffNanos = Math.min(backoffNanos * 2L, TimeUnit.MILLISECONDS.toNanos(10L));
-        }
     }
 }

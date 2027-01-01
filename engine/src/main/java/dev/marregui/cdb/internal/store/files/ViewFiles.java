@@ -141,10 +141,7 @@ public final class ViewFiles {
 
     /** Says that the state file in {@code dir}, left as it is, lacks changes; durable once this returns. */
     public static void markMissed(final Path dir) throws IOException {
-        final IOException failedForce = StoreFiles.replaceText(dir.resolve(MISSED), "");
-        if (failedForce != null) {
-            throw failedForce;
-        }
+        StoreFiles.replaceText(dir.resolve(MISSED), "").orThrow();
     }
 
     /** The text of the state file in {@code dir}, null when there is none. */
@@ -154,10 +151,7 @@ public final class ViewFiles {
 
     /** Replaces the state file in {@code dir} by {@code text}, durable once this returns. */
     public static void write(final Path dir, final String text) throws IOException {
-        final IOException failedForce = StoreFiles.replaceText(dir.resolve(VIEW), text);
-        if (failedForce != null) {
-            throw failedForce;
-        }
+        StoreFiles.replaceText(dir.resolve(VIEW), text).orThrow();
     }
 
     private static void append(final StringBuilder sb, final TimeSpans spans) {

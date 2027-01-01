@@ -32,6 +32,7 @@ import dev.marregui.cdb.internal.store.schema.TableDef;
 
 import static dev.marregui.cdb.internal.store.StoreRows.micros;
 import static dev.marregui.cdb.internal.store.StoreRows.rows;
+import static dev.marregui.cdb.internal.store.TableStates.state;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
@@ -525,6 +526,37 @@ class CheckpointerTest {
         }
     }
 
+    /// The forces a checkpoint has to make are its files', a text column's two included: three partitions of two text
+    /// columns and a timestamp are 5 files and the folder's entries each, 18. One fewer allowed and they are made
+    /// ahead, the table's apply lock free; 18 allowed and the checkpoint makes them itself, under it.
+    @ParameterizedTest
+    @ValueSource(ints = {17, 18})
+    void theForcesAreCountedByFile(final int allowed, @TempDir final Path root) throws InterruptedException {
+        try (final HeldForce held = new HeldForce(root.resolve("a"), false); final Store store = Store.open(root)) {
+            store.checkpointRecords = 1;
+            store.aheadForces = allowed;
+            store.create(new TableDef("a", List.of(
+                    new ColumnDef("name", CdbType.VARCHAR),
+                    new ColumnDef("note", CdbType.VARCHAR),
+                    new ColumnDef("ts", CdbType.TIMESTAMP)), 2, PartitionBy.DAY, List.of(), 0L), false);
+            try (final TableWriter writer = store.writer("a", WAIT_MILLIS)) {
+                for (int d = 0; d < 3; d++) {
+                    writer.newRow(TS + d * Retention.DAY_MICROS);
+                    writer.putText(0, "name");
+                    writer.putText(1, "note");
+                    writer.endRow();
+                }
+                writer.commit();
+            }
+            held.awaitEntered();
+            final TableState a = state(store, "a");
+            assertThat(a.applyLock.isLocked()).as("the forces under the apply lock").isEqualTo(allowed == 18);
+            held.release();
+            awaitCheckpointed(store, "a", 1L);
+            assertThat(held.forces()).as("forces of three partitions of three columns").isEqualTo(9);
+        }
+    }
+
     /// A direct commit that meets the forces made ahead waits for the folder being forced alone, then checkpoints with
     /// the rest: only that folder was forced ahead.
     @Test
@@ -725,15 +757,6 @@ class CheckpointerTest {
 
     private static String row(final int value) {
         return (double) value + "|" + (TS + value);
-    }
-
-    private static TableState state(final Store store, final String table) {
-        for (final TableState state : store.states()) {
-            if (state.key.equals(table)) {
-                return state;
-            }
-        }
-        return fail("no such table [table=" + table + ']');
     }
 
     private static void awaitCheckpointed(final Store store, final String table, final long txn) {

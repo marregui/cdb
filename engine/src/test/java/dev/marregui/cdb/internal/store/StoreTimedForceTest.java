@@ -1,7 +1,6 @@
 package dev.marregui.cdb.internal.store;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -9,7 +8,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -25,9 +23,11 @@ import dev.marregui.cdb.internal.store.schema.TableDef;
 import dev.marregui.cdb.internal.store.wal.Wal;
 import dev.marregui.cdb.internal.store.wal.WalStatus;
 
+import static dev.marregui.cdb.internal.store.ApplyLocks.lockApply;
 import static dev.marregui.cdb.internal.store.Eventually.assertEventually;
 import static dev.marregui.cdb.internal.store.StoreRows.micros;
 import static dev.marregui.cdb.internal.store.StoreRows.rows;
+import static dev.marregui.cdb.internal.store.TableStates.state;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -180,7 +180,7 @@ class StoreTimedForceTest {
             }
             assertEventually(() -> forcer.status(state).forcedTxn() == 3L, "the forces through txn 3");
             assertThat(state.appliedTxn()).isZero();
-            copyTree(root, copy);
+            Folders.copyTree(root, copy);
             store.applierPaused = false;
         }
         try (final Store copied = Store.open(copy)) {
@@ -203,22 +203,22 @@ class StoreTimedForceTest {
             store.applierPaused = true;
             commit(store, M, 1.0, TS + 1L);
             commit(store, M, 2.0, TS + 2L);
-            state.applyLock.lock();
+            lockApply(state);
             try {
                 store.applier().applyAllHeld(state, false);
             } finally {
                 state.applyLock.unlock();
             }
             commit(store, M, 3.0, TS + 3L);
-            state.applyLock.lock();
+            lockApply(state);
             try {
-                assertThat(Checkpoint.run(store, state, state.current())).isNull();
+                Checkpoint.run(store, state, state.current()).orThrow();
             } finally {
                 state.applyLock.unlock();
             }
             assertThat(txnNumber(root)).isEqualTo(2L);
             assertThat(state.wal.records()).isEqualTo(3);
-            copyTree(root, copy);
+            Folders.copyTree(root, copy);
             store.applierPaused = false;
         }
         try (final Store copied = Store.open(copy)) {
@@ -280,15 +280,6 @@ class StoreTimedForceTest {
         assertThatThrownBy(() -> new CdbOptions(-1L)).isInstanceOf(IllegalArgumentException.class);
     }
 
-    private static TableState state(final Store store, final String table) {
-        for (final TableState state : store.states()) {
-            if (state.key.equals(table)) {
-                return state;
-            }
-        }
-        throw new AssertionError("no table [table=" + table + ']');
-    }
-
     private static List<Thread> threads(final String name) {
         final List<Thread> found = new ArrayList<>();
         for (final Thread thread : Thread.getAllStackTraces().keySet()) {
@@ -322,23 +313,6 @@ class StoreTimedForceTest {
     private static List<String> read(final Store store, final TableDef def) {
         try (final TableReader reader = store.reader(def.name())) {
             return rows(reader);
-        }
-    }
-
-    // a store's files as a kill leaves them in the page cache: the open store's lock file left out
-    private static void copyTree(final Path from, final Path to) throws IOException {
-        try (final Stream<Path> paths = Files.walk(from)) {
-            for (final Path path : paths.toList()) {
-                if (path.getFileName().toString().equals("_lock")) {
-                    continue;
-                }
-                final Path target = to.resolve(from.relativize(path).toString());
-                if (Files.isDirectory(path)) {
-                    Files.createDirectories(target);
-                } else {
-                    Files.copy(path, target);
-                }
-            }
         }
     }
 }

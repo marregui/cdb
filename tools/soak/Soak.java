@@ -70,8 +70,8 @@ public final class Soak {
     private static boolean holds(final Wire wire, final Plan.Table table, final long planned) throws IOException {
         try {
             return longOf(wire, "SELECT count() FROM " + table.sqlName) == planned;
-        } catch (final IOException e) {
-            if (Faults.isNotApplied(e.toString())) {
+        } catch (final Wire.Refused e) {
+            if (e.sqlState.equals(Wire.NOT_APPLIED)) {
                 return false;
             }
             throw e;

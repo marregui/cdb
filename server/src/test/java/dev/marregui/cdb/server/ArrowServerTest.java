@@ -45,7 +45,6 @@ import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbHealth;
-import dev.marregui.cdb.CdbServe;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.server.wire.ArrowReader;
 import dev.marregui.cdb.internal.server.wire.ArrowWriter;
@@ -67,10 +66,10 @@ class ArrowServerTest {
     private static final long DEADLINE_MILLIS = 400;
     private static final long WRITE_MILLIS = 600;
     private static final CdbServer.Bounds SHORT = new CdbServer.Bounds(DEADLINE_MILLIS, 10, 1 << 20, 1_000,
-            WRITE_MILLIS);
+            WRITE_MILLIS, 1);
     /// Longer than a test keeps a stream open.
     private static final CdbServer.Bounds LONG = new CdbServer.Bounds(WAIT.toMillis(), 10, 1 << 20, 1_000,
-            WAIT.toMillis());
+            WAIT.toMillis(), 1);
     /// A JVM that starts beside a full build needs seconds; a minute only bounds a hung one.
     private static final long LAUNCH_SECONDS = 60;
     private static final Pattern PORT = Pattern.compile("cdb serving \\[.*, port=(\\d+)");
@@ -383,6 +382,7 @@ class ArrowServerTest {
                     assertThat(new String(refused.getInputStream().readNBytes(12), StandardCharsets.US_ASCII))
                             .isEqualTo("HTTP/1.1 503");
                     assertThat(readTo(refused, "[limit=16]"))
+                            .containsIgnoringCase("\r\nCdb-Unavailable: streams\r\n")
                             .contains("refuse a stream over the limit of streams at once [limit=16]");
                 }
                 assertThat(text(metrics(paced))).contains("\ncdb_arrow_streams 16\n");
@@ -540,9 +540,7 @@ class ArrowServerTest {
     @Test
     void aStopSignalLeavesItsLineInTheLog() throws Exception {
         final Path log = root.resolve("launched.log");
-        final String java = ProcessHandle.current().info().command().orElseThrow();
-        final Process launched = new ProcessBuilder(java, "-cp", System.getProperty("java.class.path"),
-                CdbServe.class.getName(), root.resolve("launched").toString(), "0")
+        final Process launched = ChildJvm.serve(root.resolve("launched").toString(), "0")
                 .redirectErrorStream(true).redirectOutput(log.toFile()).start();
         try {
             final long startNanos = System.nanoTime();

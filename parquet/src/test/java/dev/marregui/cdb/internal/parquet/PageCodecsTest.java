@@ -60,6 +60,22 @@ class PageCodecsTest {
         assertThatThrownBy(() -> column.decompress(page, -1)).isInstanceOf(IOException.class);
     }
 
+    /// A page that is no page of its codec, or unpacks to another size than it says, is refused.
+    @Test
+    void aPageThatDoesNotUnpackIsRefused() throws IOException {
+        final PageCodecs codecs = new PageCodecs("one.parquet", 10L * PAGE_BYTES);
+        codecs.startGroup(0L);
+        final BytesInput garbled = BytesInput.from(new byte[] {-1, -1, -1, -1, -1, -1, -1, -1});
+        for (final CompressionCodecName codec : new CompressionCodecName[] {
+                CompressionCodecName.SNAPPY, CompressionCodecName.ZSTD}) {
+            assertThatThrownBy(() -> codecs.getDecompressor(codec).decompress(garbled, PAGE_BYTES))
+                    .isInstanceOf(IOException.class).hasMessageContaining("cannot decompress page");
+        }
+        final BytesInput page = page();
+        assertThatThrownBy(() -> codecs.getDecompressor(CompressionCodecName.ZSTD).decompress(page, PAGE_BYTES + 1))
+                .isInstanceOf(IOException.class).hasMessageContaining("recordedBytes=1001");
+    }
+
     /// A dictionary's values count by what they take as objects: a decimal kept as bytes also as cdb's number.
     @Test
     void aDictionaryCountsAsObjects() {

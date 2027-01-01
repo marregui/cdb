@@ -25,7 +25,7 @@ public final class StoreRows {
     }
 
     /// Every row of `reader`, partition after partition.
-    static List<String> rows(final TableReader reader) {
+    public static List<String> rows(final TableReader reader) {
         final List<String> rows = new ArrayList<>();
         for (final PartitionReader partition : reader.partitions()) {
             rows.addAll(rows(reader.def(), partition));

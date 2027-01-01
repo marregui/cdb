@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="590" viewBox="0 0 1100 590" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
-<title>A cdb table on disk: one folder per day, one file per column, and the few files a query reads</title>
+<title>A cdb table on disk, here one folder for each day: one file per column, and the few files a query reads</title>
 <defs>
 <radialGradient id="bg" cx="50%" cy="45%" r="75%"><stop offset="0" stop-color="#1B1B1B"/><stop offset="1" stop-color="#121212"/></radialGradient>
 </defs>
@@ -20,7 +20,7 @@
 <text x="40" y="353" font-size="13" font-weight="300" fill="#9AA0A6">The column names pick the files.</text>
 
 <!-- headers -->
-<text x="300" y="126" font-size="13" fill="#9AA0A6" letter-spacing="2">ONE FOLDER PER DAY ↓</text>
+<text x="300" y="126" font-size="13" fill="#9AA0A6" letter-spacing="2">HERE, ONE FOLDER FOR EACH DAY ↓</text>
 <text x="1050" y="126" text-anchor="end" font-size="13" fill="#9AA0A6" letter-spacing="2">ONE FILE PER COLUMN →</text>
 <g font-family="Menlo, Consolas, monospace" font-size="13" fill="#C9CDD2" text-anchor="middle">
 <text x="512" y="152">ts.d</text>

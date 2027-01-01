@@ -22,6 +22,7 @@ import dev.marregui.cdb.internal.store.partition.Retention;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 import dev.marregui.cdb.internal.store.schema.TimeSpans;
 
+import static dev.marregui.cdb.internal.store.ApplyLocks.lockApply;
 import static dev.marregui.cdb.internal.store.Eventually.assertEventually;
 import static dev.marregui.cdb.internal.store.ViewDirtyPowerCutTest.B;
 import static dev.marregui.cdb.internal.store.ViewDirtyPowerCutTest.DAY1;
@@ -264,10 +265,10 @@ class ViewBackupTest {
             store.create(MV, false);
             commit(store, DAY1);
             refresh(store);
-            final TableState view = state(store, MV.name());
+            final TableState view = TableStates.state(store, MV.name());
             final AtomicReference<Throwable> failure = new AtomicReference<>();
             final Thread backup = backup(store, folder, new AtomicLong(), failure);
-            view.applyLock.lock();
+            lockApply(view);
             try {
                 backup.start();
                 assertEventually(() -> view.applyLock.hasQueuedThread(backup), "the backup waits for the view's rows");
@@ -297,11 +298,11 @@ class ViewBackupTest {
             store.create(named("z"), false);
             commit(store, DAY1);
             refresh(store);
-            final TableState last = state(store, "z");
+            final TableState last = TableStates.state(store, "z");
             final AtomicLong copied = new AtomicLong();
             final AtomicReference<Throwable> failure = new AtomicReference<>();
             final Thread backup = backup(store, folder, copied, failure);
-            last.applyLock.lock();
+            lockApply(last);
             try {
                 backup.start();
                 assertEventually(() -> last.applyLock.hasQueuedThread(backup), "the backup waits for the last table");
@@ -360,14 +361,14 @@ class ViewBackupTest {
             store.create(named("c"), false);
             store.create(MV, false);
             commit(store, DAY1);
-            final TableState before = state(store, "a");
-            final TableState after = state(store, "c");
+            final TableState before = TableStates.state(store, "a");
+            final TableState after = TableStates.state(store, "c");
             final AtomicLong copied = new AtomicLong();
             final AtomicReference<Throwable> failure = new AtomicReference<>();
             final Thread backup = backup(store, folder, copied, failure);
-            after.applyLock.lock();
+            lockApply(after);
             try {
-                before.applyLock.lock();
+                lockApply(before);
                 try {
                     backup.start();
                     assertEventually(() -> before.applyLock.hasQueuedThread(backup), "the backup waits before b");
@@ -416,10 +417,10 @@ class ViewBackupTest {
     // backs the store up, and runs step while the backup waits for the rows of table; it copies z after b
     private static void backUpAndBefore(final Store store, final String table, final Path folder, final Runnable step)
             throws InterruptedException {
-        final TableState last = state(store, table);
+        final TableState last = TableStates.state(store, table);
         final AtomicReference<Throwable> failure = new AtomicReference<>();
         final Thread backup = backup(store, folder, new AtomicLong(), failure);
-        last.applyLock.lock();
+        lockApply(last);
         try {
             backup.start();
             assertEventually(() -> last.applyLock.hasQueuedThread(backup), "the backup waits for " + table);
@@ -473,14 +474,5 @@ class ViewBackupTest {
         }
         assertThat(writer.isAlive()).isFalse();
         assertThat(failure.get()).isNull();
-    }
-
-    static TableState state(final Store store, final String table) {
-        for (final TableState state : store.states()) {
-            if (state.key.equals(table)) {
-                return state;
-            }
-        }
-        throw new AssertionError("no table [table=" + table + ']');
     }
 }

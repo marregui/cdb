@@ -6,8 +6,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
+import dev.marregui.cdb.internal.store.files.Published;
 import dev.marregui.cdb.internal.store.files.StoreDiagnostics;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.files.TableFiles;
@@ -37,11 +40,11 @@ final class Checkpoint {
 
     /**
      * Checkpoints {@code snapshot}, the table's published one or the one a commit is about to publish. An IOException
-     * escapes only before moving {@code _txn}. A returned IOException means the move succeeded but forcing its
-     * folder failed. Null means the checkpoint is durable. An
-     * unchecked failure after the move poisons the table and keeps the new snapshot's folders pinned for recovery.
+     * means that {@code _txn} was not moved: the last checkpoint holds. The result tells whether the move survives a
+     * power cut. An unchecked failure after the move poisons the table and keeps the new snapshot's folders pinned
+     * for recovery.
      */
-    static IOException run(final Store store, final TableState state, final TableState.Snapshot snapshot)
+    static Published run(final Store store, final TableState state, final TableState.Snapshot snapshot)
             throws IOException {
         return run(store, state, snapshot, WriteFrames.SERIAL);
     }
@@ -50,7 +53,7 @@ final class Checkpoint {
      * {@link #run(Store, TableState, TableState.Snapshot)}, the column files forced by {@code frames}, then the
      * folders created for them: all before anything that names them, in no order among themselves.
      */
-    static IOException run(
+    static Published run(
             final Store store,
             final TableState state,
             final TableState.Snapshot snapshot,
@@ -61,14 +64,14 @@ final class Checkpoint {
 
     /**
      * Checkpoints the replayed snapshot before admitting readers or writers. Also throws if the durable checkpoint's
-     * WAL cannot be reset. A returned IOException still means the checkpoint rename has not been forced.
+     * WAL cannot be reset.
      */
-    static IOException recover(final Store store, final TableState state, final TableState.Snapshot snapshot)
+    static Published recover(final Store store, final TableState state, final TableState.Snapshot snapshot)
             throws IOException {
         return run(store, state, snapshot, true, WriteFrames.SERIAL);
     }
 
-    private static IOException run(
+    private static Published run(
             final Store store,
             final TableState state,
             final TableState.Snapshot snapshot,
@@ -103,10 +106,7 @@ final class Checkpoint {
             nameDefinition(state);
             final Path meta = state.dir.resolve(TableFiles.META);
             // a _txn naming columns that a lost _meta rename leaves out would not open
-            final IOException failedForce = StoreFiles.replaceText(meta, TableFiles.encodeMeta(def));
-            if (failedForce != null) {
-                throw failedForce;
-            }
+            StoreFiles.replaceText(meta, TableFiles.encodeMeta(def)).orThrow();
             final int from = TableFiles.format(state.checkpointed().def());
             final int to = TableFiles.format(def);
             if (to > from) {
@@ -167,6 +167,35 @@ final class Checkpoint {
     }
 
     /**
+     * The forces a checkpoint of {@code snapshot} makes for {@code folders}, folders of its partitions: each one's
+     * entries and its files, told from the definition, no folder listed.
+     */
+    static long forces(final TableState.Snapshot snapshot, final List<String> folders) {
+        final Set<String> left = new HashSet<>(folders);
+        long forces = folders.size();
+        for (final List<Version> versions : List.of(snapshot.partitions(), snapshot.detached())) {
+            for (final Version v : versions) {
+                if (left.remove(v.folder)) {
+                    forces += files(v, snapshot.def().columns());
+                }
+            }
+        }
+        return forces;
+    }
+
+    // a column of a fixed width has one file, packed or not, one of a variable width its values' and their offsets'
+    private static int files(final Version v, final List<ColumnDef> columns) {
+        if (v.isParquet()) {
+            return 1;
+        }
+        int files = 0;
+        for (final ColumnDef column : columns.subList(0, Math.min(v.fileColumns, columns.size()))) {
+            files += column.type().isVariable() ? 2 : 1;
+        }
+        return files;
+    }
+
+    /**
      * Forces the files of the folders written since the last checkpoint that {@code snapshot} names, then the entries
      * of those created; true when the table's folder holds the entry of a created one, not forced here.
      */
@@ -188,7 +217,10 @@ final class Checkpoint {
                     held.forEach(files::add);
                 }
             }
-            frames.run(files.size(), i -> StoreFiles.force(files.get(i)));
+            frames.run(files.size(), i -> {
+                StoreFiles.force(files.get(i));
+                state.progressed();
+            });
             final List<Path> created = new ArrayList<>();
             boolean entries = false;
             for (final String folder : state.created()) {
@@ -199,7 +231,10 @@ final class Checkpoint {
                     }
                 }
             }
-            frames.run(created.size(), i -> StoreFiles.forceFolder(created.get(i)));
+            frames.run(created.size(), i -> {
+                StoreFiles.forceFolder(created.get(i));
+                state.progressed();
+            });
             return entries;
         } finally {
             state.forceLock.unlock();
@@ -229,12 +264,9 @@ final class Checkpoint {
         // of a column this change drops may hold bytes that a failed sync left unforced
         final long[] symbolBytes = new long[base.def().columns().size()];
         Arrays.fill(symbolBytes, -1L);
-        final IOException failedForce = StoreFiles.replaceText(txnFile, TableFiles.encodeTxn(new TableFiles.Txn(
+        StoreFiles.replaceText(txnFile, TableFiles.encodeTxn(new TableFiles.Txn(
                 visible.number(), visible.partitions(), symbolBytes.length, base.def().ttlMicrosOrMonths(),
-                symbolBytes)));
-        if (failedForce != null) {
-            throw failedForce;
-        }
+                symbolBytes))).orThrow();
     }
 
     private static TableFiles.Entry columnFiles(final Version v, final boolean detached) {
@@ -242,17 +274,17 @@ final class Checkpoint {
                 Long.MIN_VALUE, v.packed);
     }
 
-    private static IOException finish(
+    private static Published finish(
             final TableState state,
             final TableState.Snapshot snapshot,
             final Path tmp,
             final Path txnFile,
             final boolean recovering
     ) throws IOException {
-        final IOException failure = StoreFiles.forceReplacement(tmp, txnFile);
-        if (failure != null) {
+        final Published published = StoreFiles.forceReplacement(tmp, txnFile);
+        if (published instanceof Published.NotForced) {
             state.recordInDoubt(snapshot);
-            return failure;
+            return published;
         }
         state.recordCheckpoint(snapshot);
         state.clearWritten();
@@ -271,6 +303,6 @@ final class Checkpoint {
         LOG.log(System.Logger.Level.DEBUG, "checkpointed table [table=" + snapshot.def().name() + ", txn="
                 + snapshot.txn() + ", partitions=" + (PartitionReader.countPartitions(snapshot.partitions())
                 + PartitionReader.countPartitions(snapshot.detached())) + ']');
-        return null;
+        return published;
     }
 }

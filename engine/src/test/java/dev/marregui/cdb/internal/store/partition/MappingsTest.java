@@ -67,6 +67,25 @@ class MappingsTest {
         assertThat(new Mappings(file, STORE).limit()).isEqualTo(32_765L);
     }
 
+    /// A reader interrupted as it makes room counts its mappings past the limit, releases nothing, and keeps the
+    /// interrupt.
+    @Test
+    void anInterruptedReaderPassesTheLimit() {
+        final Mappings mappings = new Mappings(1L, STORE, log);
+        final boolean kept;
+        Thread.currentThread().interrupt();
+        try {
+            mappings.reserve(2);
+        } finally {
+            kept = Thread.interrupted();
+        }
+        assertThat(kept).isTrue();
+        assertThat(mappings.count()).isEqualTo(2L);
+        assertThat(log.warnings).isEmpty();
+        mappings.unmapped(2);
+        assertThat(mappings.count()).isZero();
+    }
+
     /// Six versions of seven mappings or more under a limit of ten, read whole twice: the count never passes ten, each
     /// version reads the same both times, and the many releases log one warning.
     @Test
@@ -107,6 +126,12 @@ class MappingsTest {
             assertThat(log.warnings).isEmpty();
             VersionLazyMapTest.readAll(versions.get(fitting), ROWS);
             assertThat(mappings.count()).isBetween(75L - WHOLE, 75L + WHOLE);
+            assertThat(log.warnings).hasSize(1);
+            // a pass that follows within minutes frees as much and warns no second time
+            for (final Version version : versions) {
+                VersionLazyMapTest.readAll(version, ROWS);
+            }
+            assertThat(mappings.count()).isLessThanOrEqualTo(100L);
             assertThat(log.warnings).hasSize(1);
         } finally {
             versions.forEach(Version::unmap);

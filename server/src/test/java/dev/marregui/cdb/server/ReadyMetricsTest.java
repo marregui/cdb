@@ -41,6 +41,7 @@ class ReadyMetricsTest {
 
             final HttpResponse<String> closed = http.get(server.port(), "/ready");
             assertThat(closed.statusCode()).isEqualTo(503);
+            assertThat(closed.headers().firstValue("Cdb-Unavailable")).contains("store");
             assertThat(closed.body()).isEqualTo("{\"status\":\"unavailable\"}");
         } finally {
             cdb.close();

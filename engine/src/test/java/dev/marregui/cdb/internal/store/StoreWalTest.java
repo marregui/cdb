@@ -45,6 +45,7 @@ import dev.marregui.cdb.internal.store.wal.LogFrames;
 import dev.marregui.cdb.internal.store.wal.RowBlock;
 import dev.marregui.cdb.internal.store.wal.Wal;
 
+import static dev.marregui.cdb.internal.store.ApplyLocks.lockApply;
 import static dev.marregui.cdb.internal.store.StoreRows.micros;
 import static dev.marregui.cdb.internal.store.StoreRows.rows;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -558,7 +559,7 @@ class StoreWalTest {
             for (int i = 0; i < 3; i++) {
                 cdb.run("INSERT INTO m VALUES ('2026-11-01', " + i + ')');
             }
-            copyTree(live, root);
+            Folders.copyTree(live, root);
         }
         final Path table = root.resolve("m");
         final Path log = table.resolve(Wal.FILE);
@@ -957,10 +958,10 @@ class StoreWalTest {
                 final List<TableState> held = new ArrayList<>();
                 try {
                     for (final TableState state : subject.states()) {
-                        state.applyLock.lock();
+                        lockApply(state);
                         held.add(state);
                     }
-                    copyTree(root.resolve("subject"), copy);
+                    Folders.copyTree(root.resolve("subject"), copy);
                 } finally {
                     for (final TableState state : held) {
                         state.applyLock.unlock();
@@ -1097,7 +1098,7 @@ class StoreWalTest {
                 commit(store, "m", List.of(row(DAY1 + c, "a")));
             }
             assertThat(Files.readAllBytes(dir.resolve(TableFiles.TXN))).isEqualTo(created);
-            copyTree(dir, copy);
+            Folders.copyTree(dir, copy);
         }
         final Wal copiedWal = Wal.open(copy);
         try {
@@ -1318,7 +1319,7 @@ class StoreWalTest {
                 public void moved(final Path from, final Path to) {
                     if (to.getFileName().toString().equals(TableFiles.TXN) && armed.getAndSet(false)) {
                         try {
-                            copyTree(root.resolve("store"), image);
+                            Folders.copyTree(root.resolve("store"), image);
                         } catch (final IOException e) {
                             throw new UncheckedIOException(e);
                         }
@@ -1336,7 +1337,7 @@ class StoreWalTest {
         try (final Store store = Store.open(image)) {
             assertThat(read(store, "m")).hasSize(3);
             commit(store, "m", List.of(row(DAY1 + 3L, "d")));
-            copyTree(image, again);
+            Folders.copyTree(image, again);
         }
         try (final Store store = Store.open(again)) {
             assertThat(read(store, "m")).hasSize(4);
@@ -1576,23 +1577,6 @@ class StoreWalTest {
             return entries.filter(Files::isDirectory).map(p -> p.getFileName().toString()).toList();
         } catch (final IOException e) {
             throw new UncheckedIOException(e);
-        }
-    }
-
-    // a store's files as a crash leaves them in the page cache: the open store's lock file left out
-    private static void copyTree(final Path from, final Path to) throws IOException {
-        try (final Stream<Path> paths = Files.walk(from)) {
-            for (final Path path : paths.toList()) {
-                if (path.getFileName().toString().equals("_lock")) {
-                    continue;
-                }
-                final Path target = to.resolve(from.relativize(path).toString());
-                if (Files.isDirectory(path)) {
-                    Files.createDirectories(target);
-                } else {
-                    Files.copy(path, target);
-                }
-            }
         }
     }
 

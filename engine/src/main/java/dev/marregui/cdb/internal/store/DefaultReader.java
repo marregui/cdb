@@ -4,6 +4,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import org.jetbrains.annotations.TestOnly;
+
 import dev.marregui.cdb.internal.store.partition.ParquetPartition;
 import dev.marregui.cdb.internal.store.partition.PartitionReader;
 import dev.marregui.cdb.internal.store.partition.Version;
@@ -22,10 +24,6 @@ final class DefaultReader implements TableReader {
     private final List<ParquetPartition> parquet;
     private final boolean includeDetached;
     private final AtomicBoolean closed = new AtomicBoolean();
-
-    DefaultReader(final TableState state, final TableState.Snapshot snapshot) {
-        this(state, snapshot, false);
-    }
 
     DefaultReader(final TableState state, final TableState.Snapshot snapshot, final boolean includeDetached) {
         this.state = state;
@@ -84,6 +82,7 @@ final class DefaultReader implements TableReader {
     }
 
     /** The transaction this snapshot shows. */
+    @TestOnly
     long txn() {
         return snapshot.txn();
     }

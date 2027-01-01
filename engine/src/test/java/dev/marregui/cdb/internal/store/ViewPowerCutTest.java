@@ -32,7 +32,6 @@ import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 
 import static dev.marregui.cdb.internal.store.Eventually.assertEventually;
-import static dev.marregui.cdb.internal.store.ViewBackupTest.state;
 import static dev.marregui.cdb.internal.store.ViewDirtyPowerCutTest.DAY1;
 import static dev.marregui.cdb.internal.store.ViewDirtyPowerCutTest.DAY2;
 import static dev.marregui.cdb.internal.store.ViewDirtyPowerCutTest.DAY3;
@@ -129,7 +128,7 @@ class ViewPowerCutTest {
             createTable(cdb);
             cdb.run("SELECT * FROM b");
             final Store store = store(cdb);
-            final TableState base = state(store, "b");
+            final TableState base = TableStates.state(store, "b");
             final AtomicReference<Future<?>> made = new AtomicReference<>();
             final AtomicBoolean asked = new AtomicBoolean();
             store.beforeTxnReplace = () -> {

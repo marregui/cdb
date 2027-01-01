@@ -159,9 +159,9 @@ final class PgSession {
     private Long maxLagMillis;
     // whether the session's writes wait to be durable (SET cdb.durable), set and read on the session's thread
     private boolean durable;
-    // the cancel of the statement this session runs or ran last: written by the session's thread before each run,
-    // read by a cancel request's thread; a cancel that arrives after its statement ended reaches a spent cancel
-    private volatile CdbCancel running;
+    // the statement this session runs or ran last: written by the session's thread before each run, read by a cancel
+    // request's thread; a cancel that arrives after its statement ended reaches a spent one
+    private volatile QueryDeadlines.Query running;
     // whether a statement to count is running, and since when: its own start, or that of the message being answered
     private boolean counting;
     private long countingSinceNanos;
@@ -195,9 +195,9 @@ final class PgSession {
 
     /** Cancels the statement this session runs when {@code key} is its secret key; from any thread. */
     void cancel(final int key) {
-        final CdbCancel statement = running;
+        final QueryDeadlines.Query statement = running;
         if (key == secretKey && statement != null) {
-            statement.cancel();
+            statement.cancel(QueryDeadlines.Cause.REQUEST);
         }
     }
 
@@ -549,20 +549,20 @@ final class PgSession {
     // the statement runs under its deadline, which cancels it as a cancel request would; a result with more rows than
     // the limit is refused rather than cut short, so a client never takes a partial answer for the whole one
     private CdbResult run(final String sql, final ParameterTexts texts) {
-        final CdbCancel cancel = new CdbCancel();
-        running = cancel;
+        final QueryDeadlines.Query statement = new QueryDeadlines.Query(new CdbCancel());
+        running = statement;
         final long startNanos = System.nanoTime();
         final long deadlineMillis = Limits.deadlineMillis(sql, policy.deadlineMillis());
-        final Runnable ended = deadlines.start(cancel, deadlineMillis);
+        final Runnable ended = deadlines.start(statement, deadlineMillis);
         final CdbResult result;
         try {
             result = ScopedValue.where(Parser.WIRE_TEXTS, texts)
-                    .call(() -> maxLagMillis == null ? cdb.run(sql, 0L, policy.maxRows(), cancel)
-                            : cdb.run(sql, policy.maxRows(), maxLagMillis, cancel));
+                    .call(() -> maxLagMillis == null ? cdb.run(sql, 0L, policy.maxRows(), statement.cancel)
+                            : cdb.run(sql, policy.maxRows(), maxLagMillis, statement.cancel));
         } catch (final CommitInDoubtException e) {
             throw new Refused(STATEMENT_COMPLETION_UNKNOWN, e.getMessage(), e);
         } catch (final CdbException e) {
-            throw refusal(e, startNanos, deadlineMillis);
+            throw refusal(e, statement.cause(), startNanos, deadlineMillis);
         } finally {
             ended.run();
         }
@@ -770,8 +770,9 @@ final class PgSession {
 
     // what a statement that failed with `failure` answers: a cancel says whether the deadline was its cause, a refusal
     // for memory or for commits not yet applied whether sending the statement again can help
-    private static RuntimeException refusal(
+    static RuntimeException refusal(
             final CdbException failure,
+            final QueryDeadlines.Cause cause,
             final long startNanos,
             final long deadlineMillis
     ) {
@@ -786,7 +787,7 @@ final class PgSession {
             return failure;
         }
         final long ranMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
-        return new Refused(QUERY_CANCELED, ranMillis >= deadlineMillis
+        return new Refused(QUERY_CANCELED, cause == QueryDeadlines.Cause.DEADLINE
                 ? "cancel statement past its deadline [deadlineMillis=" + deadlineMillis + ", ranMillis=" + ranMillis
                         + ']'
                 : failure.getMessage(), failure);
@@ -794,16 +795,16 @@ final class PgSession {
 
     // describing plans the statement, which may open thousands of files: it ends as the statement itself would
     private CdbResult planned(final String sql, final ParameterTexts texts) {
-        final CdbCancel cancel = new CdbCancel();
-        running = cancel;
+        final QueryDeadlines.Query statement = new QueryDeadlines.Query(new CdbCancel());
+        running = statement;
         final long startNanos = System.nanoTime();
         final long deadlineMillis = Limits.deadlineMillis(sql, policy.deadlineMillis());
-        final Runnable ended = deadlines.start(cancel, deadlineMillis);
+        final Runnable ended = deadlines.start(statement, deadlineMillis);
         try {
-            return ScopedValue.where(Store.READ_CANCEL, cancel).where(Parser.WIRE_TEXTS, texts)
+            return ScopedValue.where(Store.READ_CANCEL, statement.cancel).where(Parser.WIRE_TEXTS, texts)
                     .call(() -> cdb.describe(sql));
         } catch (final CdbException e) {
-            throw refusal(e, startNanos, deadlineMillis);
+            throw refusal(e, statement.cause(), startNanos, deadlineMillis);
         } finally {
             ended.run();
         }
@@ -865,7 +866,7 @@ final class PgSession {
             } catch (final CdbException e) {
                 portals.values().remove(kept);
                 drop(kept);
-                throw refusal(e, countingSinceNanos, 0L);
+                throw refusal(e, null, countingSinceNanos, 0L);
             }
             kept.keptBytes = bytes;
         }
@@ -1244,10 +1245,10 @@ final class PgSession {
     interface Deadlines {
 
         /**
-         * Cancels {@code cancel} once {@code deadlineMillis} pass, unless the returned action, the statement's end,
+         * Cancels {@code statement} once {@code deadlineMillis} pass, unless the returned action, the statement's end,
          * ran.
          */
-        Runnable start(CdbCancel cancel, long deadlineMillis);
+        Runnable start(QueryDeadlines.Query statement, long deadlineMillis);
     }
 
     /**

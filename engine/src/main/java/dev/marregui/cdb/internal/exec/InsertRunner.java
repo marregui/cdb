@@ -2,6 +2,7 @@ package dev.marregui.cdb.internal.exec;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.io.Serial;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -264,6 +265,7 @@ public final class InsertRunner {
     /** Carries a part's {@link IOException} out of the pool, which passes unchecked failures only. */
     private static final class PartFailure extends RuntimeException {
 
+        @Serial
         private static final long serialVersionUID = 1L;
 
         private final IOException failure;

@@ -1,12 +1,12 @@
 # The package `internal.server.wire`
 
-![The fifteen classes in three groups: what reads a request, what writes an answer, and what bounds and counts them](../images/pkg-server-wire-map.svg)
+![The sixteen classes in three groups: what reads a request, what writes an answer, and what bounds and counts them](../images/pkg-server-wire-map.svg)
 
 **In one paragraph.** This package knows the formats that go over the network and nothing of sockets or requests. It
 turns the text and parameters of a client into one SQL statement that cdb can run, and rows into JSON, Arrow or
 PostgreSQL messages. It also holds what both servers share: the numbers of their limits, the counters behind `/metrics`,
 and the question whether a statement only reads. `CdbServer` and `PgSession` in [`server`](server.md) call it, and
-[`server.ingest`](server-ingest.md) reads timestamps with it. It calls the engine's parser to classify a statement, and
+[`server.ingest`](server-ingest.md) reads timestamps with its `TimestampTexts`. It calls the engine's parser to classify a statement, and
 `QueryMemory` to account for its buffers.
 
 ## 1. What it does
@@ -88,7 +88,9 @@ number that names a type to a driver, its *OID*, comes from `PgTypes.oid`.
 
 `ArrowWriter` writes the Arrow stream format itself, without a library. `batch(rows, from)` writes one record batch and
 answers the next row to write. The caller calls it until all rows of the page are out. The first call also writes the
-schema, before its batch. `end` writes the mark.
+schema, before its batch. When the client asked for dictionaries, the first batch decides which `SYMBOL` columns get
+one. Each call then writes a dictionary message for each of them, before its record batch: it holds the texts of that
+batch alone and replaces the one before. `end` writes the mark.
 
 A batch ends once its buffers hold 1 MiB, so a page of long texts becomes several batches. Only a single row longer than
 that goes out as one large piece, so the server's buffers stay small too. They are counted in the query's memory
@@ -163,11 +165,12 @@ here belongs to one thread, and most of the classes have only static methods.
 | `PgSql.Located` | A statement to run and the way back from its positions to the client's text. |
 | `PgSql.Local` | The answer to a statement that never reaches the engine. |
 | `PgTypes` | PostgreSQL's view of cdb's types: OIDs, values as text or binary, parameters as literals. |
+| `TimestampTexts` | The timestamp texts of clients, to the microsecond and the nanosecond. |
 | `ParameterTexts` | The parameters of one Bind, and which text constants are a `BINARY`'s own bytes: a parameter without a type is decided by its place. |
 | `PgOutput` | The buffer of PostgreSQL messages, with their lengths, their sending and how long a client has taken nothing. |
 | `Rows` | One page of an answer, as `JsonWriter` and `ArrowWriter` read it. |
 | `JsonWriter` | Answers and errors of the HTTP endpoints as JSON or JSON lines. |
-| `ArrowWriter` | Answers of `/arrow` as an Arrow stream: schema, batches, end mark. |
+| `ArrowWriter` | Answers of `/arrow` as an Arrow stream: schema, then each batch after its dictionaries, end mark. |
 | `FlatBuffer` | The metadata of the Arrow messages, built from back to front. Only `ArrowWriter` uses it. |
 | `ResponseBound` | Ends a write to an HTTP client that does not read. |
 | `Metrics` | The counters of both servers and the text of `/metrics`. |

@@ -78,6 +78,7 @@ class QueryMemoryServerTest {
                 final HttpResponse<String> busy = query(client, LARGE);
                 assertThat(busy.statusCode()).as(busy.body()).isEqualTo(503);
                 assertThat(busy.body()).contains("while other queries use it");
+                assertThat(busy.headers().firstValue("Cdb-Unavailable")).contains("query-memory");
                 assertThat(query(client, "SELECT 1").statusCode()).isEqualTo(200);
                 return null;
             });

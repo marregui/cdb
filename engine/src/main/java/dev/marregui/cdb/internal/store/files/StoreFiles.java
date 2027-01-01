@@ -19,9 +19,13 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.EnumSet;
 import java.util.HexFormat;
+import java.util.Set;
 
 import org.jetbrains.annotations.TestOnly;
 
@@ -33,7 +37,15 @@ import org.jetbrains.annotations.TestOnly;
  */
 public final class StoreFiles {
 
+    /**
+     * Run on the writing thread after each buffer written into a file, and after each file linked: how the apply of
+     * a table's commits tells the reads that wait for them that it goes on. Unbound, a write tells nobody.
+     */
+    public static final ScopedValue<Runnable> WRITTEN = ScopedValue.newInstance();
+
     private static final System.Logger LOG = System.getLogger(StoreFiles.class.getName());
+    private static final Set<PosixFilePermission> OWNER_ONLY = Set.copyOf(EnumSet.of(
+            PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE, PosixFilePermission.OWNER_EXECUTE));
     // bytes read per step of a copy: a sizing hint
     private static final int COPY_BYTES = 1 << 20;
     // zeros written per step past a log's last record: a sizing hint
@@ -124,6 +136,21 @@ public final class StoreFiles {
         return null;
     }
 
+    /**
+     * Leaves {@code folder} to its owner alone, {@code rwx------}, whatever it was created with. Throws, the folder as
+     * it was, when its permissions cannot be changed: on a folder of another user, and on a file system without POSIX
+     * permissions.
+     */
+    public static void makePrivate(final Path folder) throws IOException {
+        final PosixFileAttributeView view = Files.getFileAttributeView(folder, PosixFileAttributeView.class);
+        if (view == null) {
+            throw new IOException("cannot set permissions, file system has none [folder=" + folder + ']');
+        }
+        if (!view.readAttributes().permissions().equals(OWNER_ONLY)) {
+            view.setPermissions(OWNER_ONLY);
+        }
+    }
+
     /** Maps {@code file} read-only into {@code arena}; an empty file is an empty segment. */
     public static MemorySegment map(final Path file, final Arena arena) throws IOException {
         try (final FileChannel channel = open(file, StandardOpenOption.READ)) {
@@ -191,6 +218,7 @@ public final class StoreFiles {
             if (r != null) {
                 r.wrote(file, 0L, written);
             }
+            tellWritten();
             if (force) {
                 force(channel, file);
             }
@@ -219,6 +247,7 @@ public final class StoreFiles {
             if (r != null) {
                 r.wrote(file, at, written);
             }
+            tellWritten();
             if (force) {
                 force(channel, file);
             }
@@ -227,15 +256,22 @@ public final class StoreFiles {
 
     /**
      * Writes {@code bytes} into the existing {@code file} from {@code position}, then {@code zeroBytes} zeros after
-     * them, and with {@code force} forces both through the same channel as {@link #forceData} does. A failure from the
-     * force on, the channel's close included, is thrown as {@link ForceFailed}, its cause the failure with what was
-     * suppressed on it, so the caller can tell it from a failed write.
+     * them, and with {@code force} forces both through the same channel as {@link #forceData} does. So that the caller
+     * can tell them from a failed write, a file that cannot be opened is thrown as {@link NotWritten}, and a failure
+     * from the force on, the channel's close included, as {@link ForceFailed}; the cause of either is the failure with
+     * what was suppressed on it.
      */
     public static void writeTellingForce(final Path file, final long position, final ByteBuffer bytes,
             final int zeroBytes, final boolean force) throws IOException {
+        final FileChannel opened;
+        try {
+            opened = open(file, StandardOpenOption.WRITE);
+        } catch (final IOException e) {
+            throw new NotWritten(e);
+        }
         // from the force on, a failure, the channel's close included, may have left the written bytes on the device
         boolean forcing = false;
-        try (final FileChannel channel = open(file, StandardOpenOption.WRITE)) {
+        try (final FileChannel channel = opened) {
             long at = write(channel, file, position, bytes);
             for (int left = zeroBytes; left > 0;) {
                 final ByteBuffer zeros = ZEROS.duplicate().limit(Math.min(left, ZEROS.capacity()));
@@ -248,6 +284,14 @@ public final class StoreFiles {
             }
         } catch (final IOException e) {
             throw forcing ? new ForceFailed(e) : e;
+        }
+    }
+
+    /** A write that failed before its first byte, as the file could not be opened; that failure is the cause. */
+    public static final class NotWritten extends IOException {
+
+        NotWritten(final IOException cause) {
+            super(cause.getMessage(), cause);
         }
     }
 
@@ -294,7 +338,14 @@ public final class StoreFiles {
         if (r != null) {
             r.wrote(file, position, written);
         }
+        tellWritten();
         return at;
+    }
+
+    private static void tellWritten() {
+        if (WRITTEN.isBound()) {
+            WRITTEN.get().run();
+        }
     }
 
     /**
@@ -347,10 +398,7 @@ public final class StoreFiles {
             throw e;
         }
         Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        final IOException failedForce = forceReplacement(tmp, target);
-        if (failedForce != null) {
-            throw failedForce;
-        }
+        forceReplacement(tmp, target).orThrow();
     }
 
     /**
@@ -376,6 +424,7 @@ public final class StoreFiles {
         if (r != null) {
             r.linked(source, target);
         }
+        tellWritten();
     }
 
     /**
@@ -541,10 +590,10 @@ public final class StoreFiles {
 
     /**
      * Replaces {@code file} with {@code text} whole: written to {@code <file>.tmp}, forced, moved over it atomically,
-     * then its folder forced, so a crash leaves the old content or the new, never a mix. A returned IOException
-     * means the new content is visible but the rename's survival of a power loss is in doubt. Null means durable.
+     * then its folder forced, so a crash leaves the old content or the new, never a mix. Throws when the old
+     * content is still in place.
      */
-    public static IOException replaceText(final Path file, final String text) throws IOException {
+    public static Published replaceText(final Path file, final String text) throws IOException {
         return forceReplacement(moveText(file, text), file);
     }
 
@@ -567,20 +616,20 @@ public final class StoreFiles {
         return tmp;
     }
 
-    /** Reports the move and forces the folder. Returns the force failure, or null if the rename is durable. */
-    public static IOException forceReplacement(final Path tmp, final Path file) {
+    /** Reports the move and forces the folder, whose failure is logged and returned, as the move is done. */
+    public static Published forceReplacement(final Path tmp, final Path file) {
         final Recorder r = recorder;
         if (r != null) {
             r.moved(tmp, file);
         }
         try {
             forceFolder(file.getParent());
-            return null;
+            return Published.DURABLE;
         } catch (final IOException e) {
             // an interrupt closing the channel keeps the thread's interrupt status set for the caller to see
             StoreDiagnostics.log(LOG, System.Logger.Level.WARNING, "cannot force folder after replace [file="
                     + StoreDiagnostics.printable(file.toString()) + ']', e);
-            return e;
+            return new Published.NotForced(e);
         }
     }
 

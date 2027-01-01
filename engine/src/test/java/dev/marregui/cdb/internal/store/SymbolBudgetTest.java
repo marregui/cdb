@@ -1,6 +1,5 @@
 package dev.marregui.cdb.internal.store;
 
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -8,7 +7,6 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
-import java.util.stream.Stream;
 
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.AfterEach;
@@ -244,7 +242,7 @@ class SymbolBudgetTest {
             store.symbolBudget.limitBytes(Long.MAX_VALUE);
             store.applierPaused = true;
             sql(store, "INSERT INTO m VALUES ('2026-11-02', 'logged', 2)");
-            copyTree(live, copy);
+            Folders.copyTree(live, copy);
             store.applierPaused = false;
         }
         assertThat(Files.size(copy.resolve("m").resolve("_wal"))).isPositive();
@@ -303,19 +301,10 @@ class SymbolBudgetTest {
             store.applierPaused = true;
             sql(store, "INSERT INTO healthy VALUES ('2026-11-01', 'a', 1)");
             sql(store, "INSERT INTO m VALUES ('2026-11-01', 'a', 1)");
-            copyTree(live, copy);
+            Folders.copyTree(live, copy);
             store.applierPaused = false;
         }
         return copy;
-    }
-
-    // the files of a store as they are now, as a killed process leaves them
-    static void copyTree(final Path from, final Path to) throws IOException {
-        try (final Stream<Path> paths = Files.walk(from)) {
-            for (final Path path : paths.filter(p -> !p.endsWith("_lock")).toList()) {
-                Files.copy(path, to.resolve(from.relativize(path)));
-            }
-        }
     }
 
     // throws error where the replay of table m under root writes its first partition folder

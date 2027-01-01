@@ -68,6 +68,48 @@ class IlpChunkTest {
         assertThat(failed).as("bodies that fail").isPositive().isLessThan(20_000);
     }
 
+    /// A line cut by a buffer's end and longer than the first copy made of it, which is 4,096 bytes or twice what the
+    /// buffer held of it: shorter and longer ones in turn, and one that the body's end leaves open.
+    @Test
+    void linesOfManyBuffersParseAsOneArray() {
+        final StringBuilder text = new StringBuilder("m f=1i 1\n");
+        for (final int chars : new int[] {5_000, 20_000, 9_000, 70_000}) {
+            text.append("m s=\"").append("é".repeat(chars / 2)).append("\",n=").append(chars).append("i 2\nm f=2i 3\n");
+        }
+        final byte[] body = text.toString().getBytes(StandardCharsets.UTF_8);
+        final byte[] open = text.append("m s=\"").append("x".repeat(30_000)).toString()
+                .getBytes(StandardCharsets.UTF_8);
+        for (final int size : new int[] {64, 1_000, 4_096, 4_999, 16_384}) {
+            final SplittableRandom random = new SplittableRandom(size);
+            assertThat(chunked(body, size, 0, random)).as("size %d", size).isEqualTo(whole(body, 0));
+            assertThat(chunked(open, size, 0, random)).as("open, size %d", size).isEqualTo(whole(open, 0));
+        }
+        assertThat(whole(body, 0)).endsWith("rows=9");
+        assertThat(whole(open, 0).getLast()).startsWith("error ").contains(" line=10 ");
+    }
+
+    /// A line cut by a buffer's end whose many fields are arrays and numbers: each array stays with its own field as
+    /// the row grows.
+    @Test
+    void wideRowsOfArraysParseAsOneArray() {
+        final StringBuilder text = new StringBuilder("m ");
+        // 100: past the sixteen fields a held row starts with room for, more than once
+        for (int i = 0; i < 100; i++) {
+            text.append(i == 0 ? "" : ",").append('f').append(i).append('=');
+            switch (i % 3) {
+                case 0 -> text.append('[').append(i).append(".5]");
+                case 1 -> text.append(i).append('i');
+                default -> text.append('[').append(i).append("i,null]");
+            }
+        }
+        final byte[] body = text.append(" 1\nm f=1i 2\n").toString().getBytes(StandardCharsets.UTF_8);
+        for (final int size : new int[] {7, 100, 1_000}) {
+            assertThat(chunked(body, size, 0, new SplittableRandom(size))).as("size %d", size)
+                    .isEqualTo(whole(body, 0));
+        }
+        assertThat(whole(body, 0)).endsWith("rows=2");
+    }
+
     private static List<String> whole(final byte[] body, final int refuseAt) {
         final RecordingAppender sink = new RecordingAppender(refuseAt);
         return outcome(sink, () -> IlpParser.parse(body, body.length, sink, Precision.MICROS, NOW_MICROS));

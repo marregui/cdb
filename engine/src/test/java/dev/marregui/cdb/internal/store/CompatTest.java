@@ -103,6 +103,67 @@ class CompatTest {
         }
     }
 
+    /// Rows put into a day the release wrote and into a new one are all there after the store closes and opens again,
+    /// twice: every row, old and new, reads as it did before the close.
+    @ParameterizedTest(name = "cdb {0}")
+    @MethodSource("releases")
+    void keepsOldAndNewRowsOverEveryReopen(final String release, @TempDir final Path scratch)
+            throws IOException, URISyntaxException {
+        final Path fixture = compatFolder().resolve(release);
+        final Expected expected = Expected.read(fixture.resolve("EXPECTED"));
+        final Path root = scratch.resolve("root");
+        copy(fixture.resolve("root"), root);
+        // a detached day takes no rows
+        final List<String> days = new ArrayList<>(expected.days());
+        days.remove(expected.parquet());
+        final String firstDay = days.getFirst();
+        final List<String> all = new ArrayList<>();
+        try (final Cdb cdb = Cdb.open(root)) {
+            for (final String day : days) {
+                assertDay(release, "opened", cdb, expected, day, List.of());
+            }
+            all.addAll(lines(cdb, days));
+        }
+        days.add(NEW_DAY);
+        for (int n = 0; n < 2; n++) {
+            try (final Cdb cdb = Cdb.open(root)) {
+                assertThat(lines(cdb, days)).as("cdb %s: rows at open %s", release, n).isEqualTo(all);
+                for (final String day : List.of(firstDay, NEW_DAY)) {
+                    final List<String> before = lines(cdb, List.of(day));
+                    cdb.run(insert(expected, day, n));
+                    final List<String> added = lines(cdb, List.of(day));
+                    before.forEach(added::remove);
+                    assertThat(added).as("cdb %s: the row inserted on %s", release, day).singleElement().asString()
+                            .contains("ts=" + StoreRows.micros(day + "T0" + n + ":00:00Z"), "l=" + n + '|');
+                    all.addAll(added);
+                }
+                all.sort(null);
+            }
+        }
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThat(lines(cdb, days)).as("cdb %s: rows at the last open", release).isEqualTo(all);
+            assertThat(cdb.run("SELECT * FROM " + TABLE).rowCount()).as("cdb %s: rows in all", release)
+                    .isEqualTo(all.size());
+        }
+    }
+
+    // every row of the days as `column=value|` and so on, sorted
+    private static List<String> lines(final Cdb cdb, final List<String> days) {
+        final List<String> lines = new ArrayList<>();
+        for (final String day : days) {
+            final CdbResult rows = dayRows(cdb, day);
+            for (int row = 0; row < rows.rowCount(); row++) {
+                final StringBuilder line = new StringBuilder();
+                for (int c = 0; c < rows.columnCount(); c++) {
+                    line.append(rows.columnName(c)).append('=').append(cell(rows, row, c)).append('|');
+                }
+                lines.add(line.toString());
+            }
+        }
+        lines.sort(null);
+        return lines;
+    }
+
     private static void assertOldBoolean(final String release, final Cdb cdb, final Expected expected,
             final String lastDay) {
         for (final String day : expected.days()) {

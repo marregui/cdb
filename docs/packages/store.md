@@ -123,11 +123,14 @@ A reader is safe both ways: no byte below the row count of its version changes.
 ![Five questions the applier asks at a table, and when it comes back if the answer is no](../images/pkg-store-turn.svg)
 
 `Applier` has one thread for all tables of the store. A commit puts its table in a queue once, however many commits
-follow. The thread serves the tables in that queue, then those whose deadline has come, and parks until the next
-deadline, for 1 s at most. `wake` makes it look at every table: a reader waits, or the queued rows are over half their
-budget.
+follow. A reader that waits puts its table there too (`demanded`). The thread serves the tables queued when its pass
+begins, then those whose deadline has come, and parks until the next deadline, for 1 s at most. `wake` makes it look at
+every table: the queued rows are over half their budget.
 
-In a turn it applies the queue in batches. A batch is a `DefaultWriter` in replay mode: it takes the rows of several
+A turn applies what was logged when it began, and no more. A table that commits faster than it is applied comes back at
+the end of the queue, so it keeps no other table waiting for longer than a turn.
+
+In a turn it applies the table's commits in batches. A batch is a `DefaultWriter` in replay mode: it takes the rows of several
 commits, writes them as one and publishes the last one's number. `publish` takes the commits off the queue in the same
 hold of the state lock that shows the new snapshot. A reader therefore never misses a commit and never sees one twice.
 
@@ -206,8 +209,12 @@ each part.
 
 `Store.reader` returns the published snapshot at once when nothing is queued, or when the queued commits are younger
 than the lag the reader allows. The dials are in [cdb, section 6.1](../cdb.md#61-two-dials-how-safe-how-fresh).
-Otherwise it calls `demand`, wakes the applier and waits until the last commit answered before the read is applied. It
-looks at its cancel every 50 ms and gives up after 10 s with "its logged commits are not applied yet".
+Otherwise it calls `demand`, queues its table and waits until the last commit answered before the read is applied. It
+looks at its cancel every 50 ms. It gives up with "its logged commits are not applied yet" once 10 s pass in which the
+table's apply, the checkpoint it waits behind, or the apply of a table before it in the queue
+(`Applier.progressBefore`) wrote and forced no file. A disk that is slow but goes on therefore refuses no read. Once
+the applier came to the table and found its `applyLock` held, only the holder counts until it lets go (`ApplyLock`):
+what the applier does for other tables then brings the read no nearer. A suspended table is refused at once.
 
 Two readers differ. `freshReader` applies the queue on the calling thread, for a statement that already holds the
 writer. `backupReader` does the same and also lists the detached partitions.
@@ -378,6 +385,7 @@ called while it is held.
 | `DefaultReader` | The only `TableReader`: holds a `Snapshot` and lets go of it once, on `close`. |
 | `TableWriter` | The interface for changes: rows, columns, partitions, then `commit`. For one thread. |
 | `DefaultWriter` | The only `TableWriter`. Chooses logged or direct, writes partitions, and in replay mode does the applier's and the recovery's writing. |
+| `PartRules` | The rules of where rows go in a partition: `DefaultWriter` writes by them and estimates a commit's bytes by them. |
 | `GeneratedColumns` | Fills the generated columns of one row from its JSON source, for `DefaultWriter`. |
 | `IlpAppender` | Takes rows for many tables, creates tables and columns it lacks, keeps one `TableWriter` per table. `flush` commits them one after another, not as one. |
 | `IngestKind` | Says where an appender's row comes from: `ILP`, `ILP_NANOS` or `JSON`. |
@@ -402,7 +410,7 @@ called while it is held.
 | change when a table is applied | `Applier.serve`, `ApplySchedule` | `ApplierQueueTest`, `ApplyScheduleTest`, `StoreApplyTest` |
 | change when a checkpoint runs or who runs it | `Applier.dueForCheckpoint`, `Checkpointer` | `CheckpointerTest` |
 | add a file a checkpoint must make durable | `Checkpoint.run`, then `Store.load` for the open | `StorePowerCutTest`, `StoreCrashTest`, `StoreTxnFolderForceTest` |
-| change how rows reach a partition | `DefaultWriter.writePartitions`, `appendable` | `StoreAppendTest`, `StoreApplyEquivalenceTest`, `BoundedRewriteTest` |
+| change how rows reach a partition | `DefaultWriter.writePartitions`, `PartRules` | `StoreAppendTest`, `StoreApplyEquivalenceTest`, `BoundedRewriteTest`, `PartRulesTest` |
 | change a snapshot's life | `TableState.publish`, `letGo`, `recordCheckpoint` | `StoreConcurrencyTest`, `StoreLincheckTest`, `StoreDropPowerCutTest` |
 | change the timed force | `LogForcer`, the nested `Ticket` of `DefaultWriter` | `StoreTimedForceTest`, `TimedWriterTest`, `StoreTimedPowerCutTest` |
 | change when a partition is compressed | `Compressor.serve`, `DefaultWriter.adoptCompressed` | `CompressedPartitionTest`, `CompressedPartitionPowerCutTest` |

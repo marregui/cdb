@@ -1,5 +1,6 @@
 package dev.marregui.cdb.internal.store;
 
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
@@ -26,6 +27,22 @@ public final class Eventually {
             }
             LockSupport.parkNanos(backoffNanos);
             backoffNanos = Math.min(2L * backoffNanos, TimeUnit.MILLISECONDS.toNanos(50L));
+        }
+    }
+
+    /// Waits until `latch` opens, and fails, naming `what`, once [#EVENTUALLY_NANOS] pass or the thread is interrupted,
+    /// which it stays.
+    public static void await(final CountDownLatch latch, final String what) {
+        final boolean opened;
+        try {
+            opened = latch.await(EVENTUALLY_NANOS, TimeUnit.NANOSECONDS);
+        } catch (final InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("interrupted in wait [what=" + what + ']', e);
+        }
+        if (!opened) {
+            throw new AssertionError("latch not opened [what=" + what + ", waitMillis="
+                    + TimeUnit.NANOSECONDS.toMillis(EVENTUALLY_NANOS) + ']');
         }
     }
 }

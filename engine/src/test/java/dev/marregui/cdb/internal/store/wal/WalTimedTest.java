@@ -50,10 +50,6 @@ class WalTimedTest {
     private static final long WAIT_SECONDS = 10L;
     // a durable wait the test expects to end by a wake-up long before it, never by its timeout
     private static final long LONG_WAIT_NANOS = TimeUnit.SECONDS.toNanos(30L);
-    // the CWAL magic and format 1's version, as the previous format wrote its header
-    private static final int MAGIC = 0x4C415743;
-    private static final int FORMAT_1 = 1;
-    private static final int FORMAT_1_HEADER = 8;
 
     private final OpenBlocks blocks = new OpenBlocks();
 
@@ -487,7 +483,7 @@ class WalTimedTest {
         final Wal written = Wal.open(source);
         written.append(1L, false, null, rows(2, 10L));
         written.append(2L, false, null, rows(3, 20L));
-        Files.write(file, formatOne(LogFrames.trim(source.resolve(Wal.FILE))));
+        Files.write(file, LogFrames.formatOne(LogFrames.trim(source.resolve(Wal.FILE))));
         final long size = Files.size(file);
 
         final Wal wal = Wal.open(dir);
@@ -496,7 +492,7 @@ class WalTimedTest {
         assertThat(longs(entries.get(1).rows(), 1, 3)).containsExactly(20L, 21L, 22L);
         assertThat(wal.bytes()).isEqualTo(size);
         wal.append(3L, false, null, rows(1, 30L));
-        assertThat(version(file)).isEqualTo(FORMAT_1);
+        assertThat(version(file)).isEqualTo(LogFrames.FORMAT_1);
         assertThat(blocks.scan(Wal.open(dir), 0L, DEF)).extracting(Wal.Entry::txn).containsExactly(1L, 2L, 3L);
 
         wal.reset();
@@ -524,8 +520,8 @@ class WalTimedTest {
         wal.reset();
         wal.append(3L, false, null, rows(2, 30L));
         final byte[] current = LogFrames.trim(file);
-        assertThat(Arrays.copyOfRange(current, FORMAT_1_HEADER, Wal.HEADER)).as("salt after the cut")
-                .isNotEqualTo(Arrays.copyOfRange(previous, FORMAT_1_HEADER, Wal.HEADER));
+        assertThat(Arrays.copyOfRange(current, LogFrames.FORMAT_1_HEADER, Wal.HEADER)).as("salt after the cut")
+                .isNotEqualTo(Arrays.copyOfRange(previous, LogFrames.FORMAT_1_HEADER, Wal.HEADER));
         final ByteBuffer frame = ByteBuffer.wrap(current, Wal.HEADER, current.length - Wal.HEADER)
                 .order(ByteOrder.LITTLE_ENDIAN);
         final int length = frame.getInt(Wal.HEADER);
@@ -548,8 +544,8 @@ class WalTimedTest {
     @Test
     void aFormatTwoHeaderCutShortIsCreatedAgain(@TempDir final Path dir) throws Exception {
         final Path file = dir.resolve(Wal.FILE);
-        Files.write(file, ByteBuffer.allocate(FORMAT_1_HEADER + 3).order(ByteOrder.LITTLE_ENDIAN).putInt(MAGIC)
-                .putInt(2).array());
+        Files.write(file, ByteBuffer.allocate(LogFrames.FORMAT_1_HEADER + 3).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(LogFrames.MAGIC).putInt(2).array());
         final Wal wal = Wal.open(dir);
         assertThat(Files.size(file)).isEqualTo(Wal.HEADER);
         assertThat(blocks.scan(wal, 0L, DEF)).isEmpty();
@@ -575,23 +571,6 @@ class WalTimedTest {
             values[r] = rows.getLong(column, r);
         }
         return values;
-    }
-
-    /// The format 1 image of the format 2 log `image`: its 8-byte header, and each frame's CRC of the body alone.
-    private static byte[] formatOne(final byte[] image) {
-        final ByteBuffer in = ByteBuffer.wrap(image).order(ByteOrder.LITTLE_ENDIAN);
-        final ByteBuffer out = ByteBuffer.allocate(image.length - Wal.HEADER + FORMAT_1_HEADER)
-                .order(ByteOrder.LITTLE_ENDIAN);
-        out.putInt(MAGIC).putInt(FORMAT_1);
-        int at = Wal.HEADER;
-        while (at < image.length) {
-            final int length = in.getInt(at);
-            final CRC32C crc = new CRC32C();
-            crc.update(image, at + Wal.FRAME, length);
-            out.putInt(length).putInt((int) crc.getValue()).put(image, at + Wal.FRAME, length);
-            at += Wal.FRAME + length;
-        }
-        return out.array();
     }
 
     private static int version(final Path file) throws IOException {

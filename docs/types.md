@@ -27,7 +27,7 @@ that works on them is in [cdb SQL](cdb-sql.md).
 | `BINARY` | any bytes: a payload, an image ([in SQL](cdb-sql.md#binary-columns)) | `'\x01ff'::BINARY` | 8, and the bytes |
 
 Where a size has two parts, the first 8 bytes say where in the file the value is. A `NULL` takes the fixed part too.
-Rows are stored in [partitions](cdb.md#53-partitions), one folder for each hour, day or longer period of the table. The
+Rows are stored in [partitions](cdb.md#53-partitions), one for each hour, day or longer period of the table. The
 sizes are those of a partition as cdb first writes it; a [compressed one](cdb.md#55-compressed-partitions) usually takes
 less.
 

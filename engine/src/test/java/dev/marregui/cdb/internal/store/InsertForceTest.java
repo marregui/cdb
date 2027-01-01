@@ -17,6 +17,7 @@ import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 
+import static dev.marregui.cdb.internal.store.Eventually.EVENTUALLY_NANOS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -26,9 +27,6 @@ class InsertForceTest {
 
     private static final String INSERT = "INSERT INTO m SELECT CAST(x * 2592000 AS TIMESTAMP), 'note-' || x, x"
             + " FROM long_sequence(100000)";
-    // the bound of a wait for the statement's thread to act: far past what it takes, so only a hang reaches it
-    private static final long EVENTUALLY_NANOS = TimeUnit.SECONDS.toNanos(30L);
-
     /// A force that fails is the cause reported, and refuses later commits, though a part before it failed otherwise.
     @Test
     void aFailedForceIsNotHiddenByAnotherFailure(@TempDir final Path root) {
@@ -93,6 +91,7 @@ class InsertForceTest {
             cdb.run("CREATE TABLE m (ts TIMESTAMP, note VARCHAR, n LONG) TIMESTAMP(ts) PARTITION BY DAY");
             final Interrupting forces = new Interrupting(Thread.currentThread(), fails ? failure : null);
             StoreFiles.recorder = new Forcing(forces);
+            final boolean interrupted;
             try {
                 assertThatThrownBy(() -> cdb.run(INSERT)).isInstanceOf(CdbException.class)
                         .hasCauseInstanceOf(IOException.class)
@@ -100,9 +99,9 @@ class InsertForceTest {
             } finally {
                 StoreFiles.recorder = null;
                 // the statement leaves the status set; the rest of the test waits on locks
-                assertThat(Thread.interrupted()).isTrue();
+                interrupted = Thread.interrupted();
             }
-            assertThat(forces.done).isTrue();
+            assertThat(interrupted).isTrue();
             assertThatThrownBy(() -> cdb.run(INSERT)).isInstanceOf(CdbException.class)
                     .hasCauseInstanceOf(IOException.class);
             assertThat(cdb.run("SELECT n FROM m").rowCount()).isZero();
@@ -142,12 +141,16 @@ class InsertForceTest {
     }
 
     /// Interrupts the statement's thread once, from the first force on another thread, when it waits for that force,
-    /// and lets the force go on or fail once the statement gave the wait up.
+    /// and lets the force go on or fail once the statement gave the wait up. The statement's own forces wait for that
+    /// other thread: on a busy machine it could otherwise force every file before another thread took one.
     private static final class Interrupting implements Force {
 
+        private final CountDownLatch another = new CountDownLatch(1);
         private final AtomicBoolean done = new AtomicBoolean();
         private final IOException failure;
         private final Thread statement;
+        // written by the statement's thread, read by the interrupting one: the statement waits here, not for the force
+        private volatile boolean waitsHere;
 
         private Interrupting(final Thread statement, final IOException failure) {
             this.statement = statement;
@@ -156,13 +159,22 @@ class InsertForceTest {
 
         @Override
         public void accept(final Path file) throws IOException {
-            if (Thread.currentThread() == statement || !file.toString().endsWith(".d")
-                    || !done.compareAndSet(false, true)) {
+            if (!file.toString().endsWith(".d")) {
                 return;
             }
+            if (Thread.currentThread() == statement) {
+                waitsHere = true;
+                awaitOpen(another);
+                waitsHere = false;
+                return;
+            }
+            if (!done.compareAndSet(false, true)) {
+                return;
+            }
+            another.countDown();
             final long startNanos = System.nanoTime();
             // it runs the other parts first, then parks
-            while (statement.getState() != Thread.State.TIMED_WAITING
+            while ((waitsHere || statement.getState() != Thread.State.TIMED_WAITING)
                     && System.nanoTime() - startNanos < EVENTUALLY_NANOS) {
                 LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1L));
             }

@@ -76,7 +76,7 @@ class SymbolHeapTest {
                 appender.table(SymbolHeapChild.LARGE).symbol("s", "logged").at(BACKUP_SYMBOLS);
                 appender.flush();
             }
-            SymbolBudgetTest.copyTree(root, logged);
+            Folders.copyTree(root, logged);
             store.applierPaused = false;
         }
 

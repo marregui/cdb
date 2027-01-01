@@ -91,6 +91,12 @@ final class StorageBudget {
     @TestOnly
     volatile LongSupplier usableBytes;
 
+    /** Run by an admission between its two counts, so a test measures the root there; empty otherwise. */
+    // written by a test before it commits, read by the committing threads
+    @TestOnly
+    volatile Runnable betweenCounts = () -> {
+    };
+
     // written by stop before it unparks the walker, read by the walker
     private volatile boolean stopped;
     // written by a refusal before it unparks the walker, cleared by the walker before it walks
@@ -158,7 +164,9 @@ final class StorageBudget {
      * {@code applyBytes} after the check (a logged commit's apply, a direct commit's write), while answered commits
      * whose applies will write {@code queuedBytes} wait for it. Only {@code bytes} are admitted; {@code applyBytes}
      * count as applying until queued or landed ({@link #applyQueued}), a queued apply as queued until it lands
-     * ({@link #landed}), then as admitted until a walk that began after it sees it.
+     * ({@link #landed}), then as admitted until a walk that began after it sees it. {@code bytes} are never more than
+     * {@code applyBytes}, and are written before {@link #applyQueued}: while they count as applying, a walk keeps as
+     * many admitted bytes, for it may have begun before they were in a file.
      */
     void admit(final String table, final long bytes, final long applyBytes, final LongSupplier queuedBytes) {
         final long freeBytes = usableBytes.getAsLong();
@@ -199,8 +207,10 @@ final class StorageBudget {
                     + usedBytes + ", queuedBytes=" + pendingBytes + ", bytes=" + (bytes + applyBytes)
                     + ", limitBytes=" + limitBytes + ']', -1);
         }
-        admittedBytes.addAndGet(bytes);
+        // applying first: a walk that reads the admission then reads that it may not be written yet
         applyingBytes.addAndGet(applyBytes);
+        betweenCounts.run();
+        admittedBytes.addAndGet(bytes);
     }
 
     /**
@@ -263,7 +273,7 @@ final class StorageBudget {
 
     /**
      * Counts {@code bytes} written after their check as admitted: a measure that began before they landed may have
-     * missed them, and only admissions from before a measure began are taken off by it.
+     * missed them, and only admissions written before a measure began are taken off by it.
      */
     void landed(final long bytes) {
         admittedBytes.addAndGet(bytes);
@@ -304,7 +314,11 @@ final class StorageBudget {
 
     // the caller holds walking
     private StorageUsage walk() {
+        // the admissions this walk sees in the files: those of commits still applying may be written after it passed
+        // them, so as many bytes stay admitted, counted twice at most until the next walk; admitted before applying,
+        // the order admit counts them against
         final long admittedBefore = admittedBytes.get();
+        final long writtenBefore = Math.max(0L, admittedBefore - applyingBytes.get());
         final Set<Object> seen = new HashSet<>();
         final Set<Path> tableDirs = new HashSet<>();
         final List<StorageUsage.Table> tables = new ArrayList<>();
@@ -360,7 +374,7 @@ final class StorageBudget {
         final long measured = complete ? total : Long.MIN_VALUE;
         walkedBytes = measured;
         if (complete) {
-            admittedBytes.addAndGet(-admittedBefore);
+            admittedBytes.addAndGet(-writtenBefore);
         }
         return new StorageUsage(List.copyOf(tables), measured, limitBytes, usableBytes.getAsLong());
     }

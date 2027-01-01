@@ -219,6 +219,7 @@ final class Load implements AutoCloseable {
         for (int attempt = 0; ; attempt++) {
             final long beganNanos = System.nanoTime();
             boolean again = true;
+            boolean notApplied = false;
             String fault;
             try {
                 final Node.Reply reply = call.run();
@@ -227,7 +228,11 @@ final class Load implements AutoCloseable {
                     return reply;
                 }
                 again = reply.status() == 503;
+                notApplied = reply.notApplied();
                 fault = reply.describe();
+            } catch (final Wire.Refused e) {
+                notApplied = e.sqlState.equals(Wire.NOT_APPLIED);
+                fault = e.toString();
             } catch (final IOException e) {
                 fault = e.toString();
             }
@@ -235,7 +240,7 @@ final class Load implements AutoCloseable {
                 faults.cut(!cut);
                 cut = true;
                 again = true;
-            } else if (Faults.isNotApplied(fault)) {
+            } else if (notApplied) {
                 faults.readNotApplied();
                 return null;
             } else {
@@ -355,7 +360,7 @@ final class Load implements AutoCloseable {
                             held[0] = node.wire();
                         }
                         final long rows = held[0].query(sql, _ -> { });
-                        return new Node.Reply(200, "", rows);
+                        return new Node.Reply(200, "", "", rows);
                     } catch (final IOException e) {
                         closeWire(held);
                         throw e;

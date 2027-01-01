@@ -155,9 +155,9 @@ The second quarter and the last are measured on two processes, as the server was
 Start from your own rates and scale one figure at a time.
 
 - **Disk.** Rows a second × seconds kept × bytes a row. These rows take 64 bytes each on average, three in ten of them
-  with a JSON document. At the rate above, 30 days are 1.46 billion rows, or 93 GB. Add the largest partition,
-  which its first late row or a `DELETE` can write anew, and the room for a backup if it goes to the same disk. Set `--storage-limit` below the disk's
-  size ([cdb §7.6](cdb.md#76-disk-space)).
+  with a JSON document. At the rate above, 30 days are 1.46 billion rows, or 93 GB. Add the largest partition, which a
+  late row or a `DELETE` can write anew, and the room for a backup if it goes to the same disk. Set `--storage-limit`
+  below the disk's size ([cdb §7.6](cdb.md#76-disk-space)).
 - **Memory.** This load keeps 309 MiB of its 1 GiB heap in use. Resident memory was 1.1 GiB here, and up to 1.5 GiB in
   runs of two minutes: the heap, and beside it the column files the queries map. Give a container twice the heap.
   Reports that group by many distinct values hold their groups in the heap, and need more of it.
@@ -166,10 +166,11 @@ Start from your own rates and scale one figure at a time.
 - **Reports.** A report costs what it reads. The heavy report reads two days, 1.2 million rows, in 18 ms on three
   threads and the caller's. A `WHERE` on the time column keeps a dashboard's reports to the partitions they need
   ([cdb §5.4](cdb.md#54-what-a-query-touches)).
-- **A disk that cannot keep up.** A read waits up to 10 s for the writes answered before it to be applied, then fails
-  with `cannot read table, its logged commits are not applied [...]`. Runs of two minutes on the same laptop, while
-  other programs kept its disk busy, met this: the backup took 22 to 47 s instead of 3 s, and between two and eight of
-  484 reports failed, 1.7% at most. No row was lost. The soak lets 10 such reports pass, or 2% where that is more
+- **A disk that cannot keep up.** A read waits for the writes answered before it to be applied, and fails with
+  `cannot read table, its logged commits are not applied [...]` once cdb has written nothing for 10 s. Before 1.17.0 it
+  failed after 10 s in any case, and runs of two minutes on the same laptop, while other programs kept its disk busy,
+  met this: the backup took 22 to 47 s instead of 3 s, and between two and eight of 484 reports failed, 1.7% at most.
+  No row was lost. The soak lets 10 such reports pass, or 2% where that is more
   ([§3](#3-what-must-hold)). If your run meets it, give cdb a disk that is not shared; a dashboard can also ask again.
 - **A restart.** The server is back in under a second, as it has little to replay: writes wait about a second to be
   applied. Clients must send again what was not answered; with a dedup key that is safe
@@ -193,6 +194,6 @@ page.
 ## Where next
 
 - [cdb](cdb.md): running the server, storage, durability and backup.
-- [The harness's tables and reports](cdb.md#102-keep-the-events-of-a-coding-harness), small enough to type in.
+- [The harness's tables and reports](comando.md#3-keep-the-events-of-a-coding-harness), small enough to type in.
 - [Wind farm example](../examples/analytics/README.md): a live dashboard on cdb.
 - [Developing cdb](development.md): the other tests a release passes.

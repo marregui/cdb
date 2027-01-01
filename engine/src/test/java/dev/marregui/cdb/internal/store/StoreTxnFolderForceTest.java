@@ -269,7 +269,7 @@ class StoreTxnFolderForceTest {
                 return rename && failedTxn.get() && metaTemp.equals(file);
             });
             final String change = rename ? "ALTER TABLE m RENAME COLUMN s TO label" : "TRUNCATE TABLE m";
-            assertThat(httpError(http, server, change))
+            assertThat(httpError(http, server, 400, change))
                     .contains("cannot commit", "table=m", "txn=", "refuse force in a power-cut test");
             final CdbResult rows = cdb.run("SELECT x, s FROM m");
             assertThat(rows.rowCount()).isEqualTo(1);
@@ -287,7 +287,8 @@ class StoreTxnFolderForceTest {
         }
     }
 
-    /// A failed folder force after the transaction rename leaves the change visible and explains the uncertainty.
+    /// A failed folder force after the transaction rename leaves the change visible, and a 500 explains the
+    /// uncertainty. The change after it is not written, so its refusal is a 400.
     @ParameterizedTest
     @CsvSource({"false, false", "false, true", "true, false", "true, true"})
     void folderForceFailureAfterRenameExplainsInDoubtOverHttp(
@@ -317,7 +318,7 @@ class StoreTxnFolderForceTest {
             });
             disk.failFolderForce(path -> folder.equals(path) && moved.get());
             final String change = rename ? "ALTER TABLE m RENAME COLUMN x TO y" : "TRUNCATE TABLE m";
-            assertThat(httpError(http, server, change)).contains(
+            assertThat(httpError(http, server, 500, change)).contains(
                     "commit in doubt", "table=m", "txn=", "refuse folder force in a power-cut test");
             if (rename) {
                 final CdbResult rows = cdb.run("SELECT y FROM m");
@@ -327,7 +328,7 @@ class StoreTxnFolderForceTest {
                 assertThat(cdb.run("SELECT x FROM m").rowCount()).isZero();
             }
             assertThatThrownBy(() -> cdb.run("INSERT INTO m VALUES (43)")).isInstanceOf(CdbException.class);
-            assertThat(httpError(http, server, "TRUNCATE TABLE m"))
+            assertThat(httpError(http, server, 400, "TRUNCATE TABLE m"))
                     .contains("table=m", "refuse folder force in a power-cut test");
             final LogRecord record = log.diagnostic.get();
             assertThat(record).isNotNull();
@@ -435,9 +436,9 @@ class StoreTxnFolderForceTest {
                 final CdbServer server = CdbServer.start(cdb, loopback);
                 final HttpClient http = HttpClient.newHttpClient()) {
             assertThat(moved.get()).isTrue();
-            assertThat(httpError(http, server, "SELECT * FROM m"))
+            assertThat(httpError(http, server, 400, "SELECT * FROM m"))
                     .contains("table=m", "refuse folder force in a power-cut test");
-            assertThat(httpError(http, server, "TRUNCATE TABLE m"))
+            assertThat(httpError(http, server, 400, "TRUNCATE TABLE m"))
                     .contains("table=m", "refuse folder force in a power-cut test");
             final LogRecord record = log.diagnostic.get();
             assertThat(record).isNotNull();
@@ -476,14 +477,15 @@ class StoreTxnFolderForceTest {
         BlockLeaks.assertNoBlockMemoryHeld(liveBefore);
     }
 
-    private static String httpError(final HttpClient http, final CdbServer server, final String sql)
+    // the text of the error that answers `sql` with `status`
+    private static String httpError(final HttpClient http, final CdbServer server, final int status, final String sql)
             throws IOException, InterruptedException {
         final URI uri = URI.create("http://127.0.0.1:" + server.port() + "/exec?query="
                 + URLEncoder.encode(sql, StandardCharsets.UTF_8));
         // Loopback normally takes milliseconds. The deadline bounds a stalled server.
         final HttpRequest request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(10)).build();
         final HttpResponse<byte[]> response = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
-        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(response.statusCode()).isEqualTo(status);
         final byte[] body = response.body();
         final Json json = new Json();
         final long span = json.find(body, 0, body.length, JsonPath.member("error"));
@@ -755,7 +757,7 @@ class StoreTxnFolderForceTest {
                     }
                 });
                 if (!onClose) {
-                    state.applyLock.lock();
+                    ApplyLocks.lockApply(state);
                     try {
                         store.applier().applyAllHeld(state, false);
                         store.applier().checkpoint(state);

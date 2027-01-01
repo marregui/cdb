@@ -243,7 +243,7 @@ def connect(url: str, secret: str | None = None, *, timeout_seconds: float = DEF
     `secret` is the content of one of the server's secret files, needed when the server asks for one.
     `timeout_seconds` is how long to wait for the server's next bytes. `tls` replaces the default checks of an `https`
     server's certificate, for one signed by an authority of your own. `symbol_dictionary` requests Arrow dictionary
-    encoding for SYMBOL columns. Raises `ValueError` for a URL that names no
+    encoding for SYMBOL columns, which a server knows from 1.17.0 on. Raises `ValueError` for a URL that names no
     server, a secret that cannot be one, or a timeout that is not positive or is over 24 days.
     """
     # urlsplit drops tabs and line ends without a word

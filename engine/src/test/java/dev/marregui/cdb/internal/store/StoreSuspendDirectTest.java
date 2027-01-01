@@ -26,6 +26,7 @@ import dev.marregui.cdb.internal.store.schema.PartitionAction;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 
+import static dev.marregui.cdb.internal.store.Eventually.await;
 import static dev.marregui.cdb.internal.store.StoreRows.micros;
 import static dev.marregui.cdb.internal.store.StoreRows.rows;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -76,7 +77,7 @@ class StoreSuspendDirectTest {
                 if (txnTemp.equals(file) && Thread.currentThread().getName().startsWith("cdb-checkpointer-")
                         && fail.getAndSet(false)) {
                     entered.countDown();
-                    await(release);
+                    await(release, "the test lets the checkpoint go");
                     throw new IOException("refuse checkpoint force [file=" + file + ']');
                 }
             }
@@ -95,7 +96,7 @@ class StoreSuspendDirectTest {
             if (waiting == Waiting.WAL) {
                 store.beforeWalAppend = () -> {
                     beforeAppend.countDown();
-                    await(append);
+                    await(append, "the test lets the append go");
                 };
             }
             final Thread direct = Thread.ofPlatform().name("store-poison-direct-test-commit").start(() -> {
@@ -165,7 +166,7 @@ class StoreSuspendDirectTest {
                         && Thread.currentThread().getName().startsWith("cdb-applier-")) {
                     if (failures.incrementAndGet() == SUSPENDING_FAILURE) {
                         entered.countDown();
-                        await(release);
+                        await(release, "the test lets the checkpoint go");
                     }
                     throw new UncheckedIOException(new IOException("injected applier write failure [file=" + file
                             + ']'));
@@ -233,15 +234,6 @@ class StoreSuspendDirectTest {
             }
             LockSupport.parkNanos(backoffNanos);
             backoffNanos = Math.min(2L * backoffNanos, TimeUnit.MILLISECONDS.toNanos(10L));
-        }
-    }
-
-    // a bounded wait for the test to let go, the interrupt kept
-    private static void await(final CountDownLatch latch) {
-        try {
-            latch.await(LATCH_SECONDS, TimeUnit.SECONDS);
-        } catch (final InterruptedException _) {
-            Thread.currentThread().interrupt();
         }
     }
 

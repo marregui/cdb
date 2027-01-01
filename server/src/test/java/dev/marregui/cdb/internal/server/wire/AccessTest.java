@@ -31,6 +31,15 @@ class AccessTest {
             alter table t drop partition list '2026-10'     | false
             delete from t                                   | false
             delete from t where x = 1                       | false
+            alter table t rename column x to y              | false
+            alter table t drop column x                     | false
+            alter table t set compression on                | false
+            alter table t alter column d drop schema        | false
+            backup database to '/b'                         | false
+            create materialized view v as select x from t   | false
+            drop materialized view v                        | false
+            alter materialized view v set refresh on commit | false
+            refresh materialized view v                     | false
             not a statement at all                          | true
             select from                                     | true
             """)

@@ -16,6 +16,12 @@ direction has a limit, and this page says where it is, how cdb tells you when yo
 4. Replace the program, as the table below says.
 5. Start it on the same data root, and read the log line of [§2](#2-what-cdb-does-on-start).
 
+From 1.17.0 on, each start makes the data folder readable by its owner alone. A program that reads it as another
+user, such as a copy job, must now run as the owner.
+
+A program that embeds cdb: from 1.17.0 on, `written()` of a `CommitInDoubtException` can be false. The change is then
+not shown by reads, and the next start may bring it back.
+
 | You run | Replace it with |
 |---|---|
 | the jar | the new `cdb-<version>.jar`, checked against its `SHA256SUMS` |
@@ -82,14 +88,14 @@ older releases, whatever cdb you run.
 A table with several of them has the highest of their formats. **One table decides for the whole data root:** a release
 that does not know its format refuses to start, for the other tables too.
 
-Partitions can hold a root back as well, and no log line says so:
+Partitions can hold their table back as well, and no log line says so:
 
-| The root holds | Opened by |
+| A table holds | The table is opened by |
 |---|---|
 | a [detached partition](cdb.md#72-remove-data-yourself) | 1.2.0 and later |
 | a partition detached `TO PARQUET` | 1.3.0 and later |
 | a [compressed partition](cdb.md#55-compressed-partitions) | 1.15.0 and later |
-| a partition [in parts](cdb.md#53-partitions): a late row reached one of more than 65,536 rows | 1.17.0 and later |
+| a partition [in parts](cdb.md#53-partitions): a late row can cut one of more than 65,536 rows | 1.17.0 and later |
 
 ### 3.1 The log says when a format goes up
 
@@ -106,7 +112,7 @@ created table in a format new to the data root, cdb releases without it refuse t
 ```
 
 Dropping the columns, or the table, that need a format lowers it again, and so does `SET COMPRESSION OFF`.
-The partitions compressed until then still hold the root back: [§4](#4-go-back-to-an-older-release) has the steps.
+The partitions compressed until then still close their table to an older release: [§4](#4-go-back-to-an-older-release) has the steps.
 
 ### 3.2 A BOOLEAN made before 1.17.0
 
@@ -169,13 +175,23 @@ say so: `UPDATE pumps SET alarm = NULL WHERE pump = 'p2'`.
 Rows written after the backup are not in it. Keep the upgraded root: the newer release still opens it, and you can
 export those rows.
 
-**On the upgraded root.** An older release opens it when it knows every format and every kind of partition in it.
-`formats` in the newer release's start line and the tables of [§3](#3-table-formats) tell you. If something is too new,
-the old release stops with an error. From 1.10.0 on it has changed no table by then; an earlier one may first have
-opened and recovered tables it knows, as on any start.
+**On the upgraded root.** An older release works when it knows every format and every kind of partition in it. Compare
+`formats` in the newer release's start line, and the partitions, with the tables of [§3](#3-table-formats). What is too
+new shows in one of two ways.
+
+*A table's format is too new:* the old release stops with an error. From 1.10.0 on it has changed no table by then; an
+earlier one may first have opened and recovered tables it knows, as on any start.
 
 ```text
 refuse table of unknown format [file=/home/you/data/lab/rooms/_meta, format=8, supported=1..7]
+```
+
+*A partition is compressed or in parts, and the old release does not know that:* **it starts, and only that table
+cannot be used.** `/ready` still answers with code 200, but its body is `{"status":"degraded"}`. The other tables work,
+and the files of this one stay as they are. A query of it answers:
+
+```text
+cannot use table, startup recovery failed [table=rooms, cause=… cannot read table file line [file=…/_txn, line=@part=…
 ```
 
 To make the root fit, start the newer release again and:
@@ -192,17 +208,17 @@ To make the root fit, start the newer release again and:
    [cdb §7.2](cdb.md#72-remove-data-yourself) free. For one before 1.2.0, attach or drop every detached partition.
 4. For 1.14.0 or before, turn compression off with `ALTER TABLE rooms SET COMPRESSION OFF`, then write every compressed
    partition plain again: `ALTER TABLE rooms DECOMPRESS PARTITION LIST …`, with the names from
-   `SELECT name FROM table_partitions('rooms') WHERE format = 'compressed'`. An older release that meets a
-   compressed partition starts, but that table cannot be used: `cannot use table, startup recovery failed [table=rooms,
-   cause=… cannot read table file line [file=…/_txn, line=@packed=…`. It leaves the table's files as they are.
+   `SELECT name FROM table_partitions('rooms') WHERE format = 'compressed'`.
    A day in parts that is compressed only in part has the format `native`: step 5 makes it plain.
 5. For 1.16.0 or before, write every partition in parts as one again. First stop what writes to the tables: a late row
    would cut one again. Then stop the newer release and start it once more, as `_txn` files are brought up to date when
-   it stops. Now the `_txn` file of a table has a line that begins with `@part=` for each part. For each such partition,
-   send `ALTER TABLE rooms DETACH PARTITION LIST '2026-11-18' TO PARQUET`, then
-   `ALTER TABLE rooms ATTACH PARTITION LIST '2026-11-18'`. An older release that meets such a line starts, but that
-   table cannot be used, as in step 4. It leaves the table's files as they are.
-6. Stop it, and start the older one.
+   it stops. List the partitions in parts with `grep '^@part=' /home/you/data/lab/*/_txn`: the folder names the table,
+   and in `@part=2026-11-18.7` the partition is `2026-11-18`. For each, send
+   `ALTER TABLE rooms DETACH PARTITION LIST '2026-11-18' TO PARQUET`, then
+   `ALTER TABLE rooms ATTACH PARTITION LIST '2026-11-18'`. A materialised view is listed too and takes the same two
+   statements.
+6. Stop it, and start the older one. Read the body of [`/ready`](cdb.md#81-a-probe-get-ready): it must say `ready`, as
+   code 200 comes with `degraded` too. Then query each table you changed here.
 
 A backup has the formats of the tables it was taken from, so an older release may refuse a newer one's backup for the
 same reasons.
@@ -215,7 +231,7 @@ A build of `main` opens every data root written by any release of cdb, from 1.0.
 |---|---|
 | `CompatTest`, on every CI run | A small data root of each release, written by that release's own jar, opens. Every value reads back, a Parquet partition attaches (in roots from 1.3.0 on), a materialised view answers as before and follows its table (from 1.16.0 on), rows are inserted, a column is updated and one dropped, and all of it reads again after a reopen |
 | `StoreFormatTest`, on every CI run | The log lines of this page, and that a refused root keeps every byte |
-| [`rehearse.sh`](../tools/release/rehearse.sh), before every release | The release before is killed with commits in its log, and the new one opens them and keeps every row |
+| [`rehearse.sh`](../tools/release/rehearse.sh), before every release | The release before is killed with commits in its log, and the new one opens them and keeps every row; then the way back of §4 to that release |
 | [`rollback.sh`](../tools/backup/rollback.sh), by hand | The way back with a backup, from the newest release to 1.9.0 |
 
 ## 6. When you change what cdb writes

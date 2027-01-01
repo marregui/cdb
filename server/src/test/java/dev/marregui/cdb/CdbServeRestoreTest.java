@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -99,6 +100,19 @@ class CdbServeRestoreTest {
         Files.copy(parquetFile(plain), parquetFile(strict), StandardCopyOption.REPLACE_EXISTING);
         assertThatThrownBy(() -> CdbServe.restore(strict, root.resolve("data")))
                 .isInstanceOf(CdbException.class).hasMessageContaining("column=doc, violation=");
+    }
+
+    /// A data root the process may not list is refused, naming it, rather than taken for an empty one.
+    @Test
+    void refusesARootItMayNotList() throws IOException {
+        final Path closed = Files.createDirectory(root.resolve("closed"));
+        Files.setPosixFilePermissions(closed, PosixFilePermissions.fromString("---------"));
+        try {
+            assertThatThrownBy(() -> CdbServe.restore(backup, closed)).isInstanceOf(CdbException.class)
+                    .hasMessageContaining("cannot list data root").hasMessageContaining(closed.toString());
+        } finally {
+            Files.setPosixFilePermissions(closed, PosixFilePermissions.fromString("rwx------"));
+        }
     }
 
     /// A backup that is not a folder is refused, and no root is made.

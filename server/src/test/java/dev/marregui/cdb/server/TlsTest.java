@@ -15,6 +15,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.KeyStore;
 import java.security.cert.Certificate;
 import java.sql.Connection;
@@ -138,6 +139,45 @@ class TlsTest {
                 .hasMessageContaining("cannot open TLS keystore").hasMessageContaining(Tls.KEYSTORE);
     }
 
+    /// The password is the file's text without its last line break, of either kind, or none; a file the server may not
+    /// read fails naming it.
+    @Test
+    void thePasswordIsTheFilesTextWithoutItsLineBreak(@TempDir final Path folder) throws IOException {
+        Files.copy(tlsDir.resolve(Tls.KEYSTORE), folder.resolve(Tls.KEYSTORE));
+        final Path password = folder.resolve(Tls.PASSWORD);
+        for (final String text : List.of(PASSWORD, PASSWORD + '\n', PASSWORD + "\r\n")) {
+            Files.writeString(password, text, StandardCharsets.UTF_8);
+            assertThat(Tls.load(folder)).isNotNull();
+        }
+        for (final String text : List.of("", "\n", PASSWORD + "\n\n")) {
+            Files.writeString(password, text, StandardCharsets.UTF_8);
+            assertThatThrownBy(() -> Tls.load(folder)).isInstanceOf(CdbException.class)
+                    .hasMessageContaining("cannot open TLS keystore");
+        }
+        Files.setPosixFilePermissions(password, PosixFilePermissions.fromString("---------"));
+        assertThatThrownBy(() -> Tls.load(folder)).isInstanceOf(CdbException.class)
+                .hasMessageContaining("cannot read the keystore's password").hasMessageContaining(password.toString());
+    }
+
+    /// A keystore that holds only a certificate has nothing to prove the server with: the start fails, rather than
+    /// each client's handshake.
+    @Test
+    void aKeystoreWithoutAPrivateKeyIsRefused(@TempDir final Path folder) throws Exception {
+        final KeyStore store = KeyStore.getInstance("PKCS12");
+        try (final InputStream in = Files.newInputStream(tlsDir.resolve(Tls.KEYSTORE))) {
+            store.load(in, PASSWORD.toCharArray());
+        }
+        final KeyStore certificates = KeyStore.getInstance("PKCS12");
+        certificates.load(null, null);
+        certificates.setCertificateEntry("cdb", store.getCertificate(store.aliases().nextElement()));
+        try (final OutputStream out = Files.newOutputStream(folder.resolve(Tls.KEYSTORE))) {
+            certificates.store(out, PASSWORD.toCharArray());
+        }
+        Files.writeString(folder.resolve(Tls.PASSWORD), PASSWORD, StandardCharsets.UTF_8);
+        assertThatThrownBy(() -> Tls.load(folder)).isInstanceOf(CdbException.class)
+                .hasMessageContaining("without a private key").hasMessageContaining(Tls.KEYSTORE);
+    }
+
     /// HTTPS answers a query from a client that trusts the certificate; a plain HTTP request to the port fails.
     @Test
     void httpIsServedOverTlsOnly() throws Exception {
@@ -210,6 +250,24 @@ class TlsTest {
             in.readFully(body);
             assertThat(new String(body, StandardCharsets.UTF_8)).contains("refuse data after SSL request");
             assertThat(in.read()).isEqualTo(-1);
+        }
+    }
+
+    /// A request for TLS on a session that has it already is answered `N`, as on a server without a certificate: TLS
+    /// is not laid over TLS.
+    @Test
+    void aSecondSslRequestIsAnsweredNo() throws IOException {
+        final byte[] request = ByteBuffer.allocate(8).putInt(8).putInt(SSL_REQUEST).array();
+        try (final Socket socket = new Socket(InetAddress.getLoopbackAddress(), pg.port())) {
+            socket.setSoTimeout(4_000);
+            socket.getOutputStream().write(request);
+            assertThat(socket.getInputStream().read()).isEqualTo('S');
+            try (final Socket secured = clientTls.getSocketFactory()
+                    .createSocket(socket, "127.0.0.1", pg.port(), false)) {
+                secured.getOutputStream().write(request);
+                secured.getOutputStream().flush();
+                assertThat(secured.getInputStream().read()).isEqualTo('N');
+            }
         }
     }
 

@@ -38,6 +38,7 @@ import dev.marregui.cdb.CdbHealth;
 import dev.marregui.cdb.CdbOptions;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.store.files.ExternalFiles;
+import dev.marregui.cdb.internal.store.files.Published;
 import dev.marregui.cdb.internal.store.files.StoreDiagnostics;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.files.TableFiles;
@@ -169,9 +170,10 @@ public final class Store implements AutoCloseable {
     long checkpointIdleNanos = TimeUnit.SECONDS.toNanos(30L);
 
     /**
-     * The longest a read waits for the applier to publish the commits answered before it, and a commit over the queued
-     * budget for it to catch up, or behind a log its table's checkpoint has yet to drain: 10 s, as the store's wait for
-     * an open writer.
+     * The longest a read waits for the applier to publish the commits answered before it without a sign that the
+     * table's apply or checkpoint, or the apply of a table before it, goes on ({@link Applier#progressBefore}), and
+     * the longest in all a commit over the queued budget waits for it to catch up, or behind a log its table's
+     * checkpoint has yet to drain: 10 s, as the store's wait for an open writer.
      */
     // written by a test before it reads, read by readers and by commits
     @TestOnly
@@ -254,6 +256,10 @@ public final class Store implements AutoCloseable {
     // the folders of dropped tables not yet deleted: added under createLock at the drop, removed once the delete ends
     // (a failed one leaves the drop marker, which freeFolder also skips); read by freeFolder under createLock
     private final Set<Path> dying = ConcurrentHashMap.newKeySet();
+    // the folder a refused create could not remove, by table, guarded by createLock. It may hold _meta: beside the
+    // folder of a later create of that table, the next open would refuse the whole root for its duplicate name. No
+    // other table gets a folder of that name meanwhile (freeFolder): the later create deletes it with what it holds
+    private final Map<String, Path> unremoved = new HashMap<>();
     // serialises close: a close that kept the lock is finished by a later one
     private final Object closeLock = new Object();
     // set once by logOpened, before the store is handed to the threads that create tables
@@ -308,6 +314,7 @@ public final class Store implements AutoCloseable {
         final Store store = new Store(root, options, mapLimitFile);
         try {
             Files.createDirectories(root);
+            makePrivate(root);
             store.lock = StoreFiles.lockExclusively(root.resolve(LOCK));
             if (store.lock == null) {
                 throw new CdbException("refuse to open store another store holds [root=" + root + ']', -1);
@@ -350,6 +357,19 @@ public final class Store implements AutoCloseable {
                 throw failure;
             }
             throw new CdbException("cannot open store [root=" + root + ']', e);
+        }
+    }
+
+    // before anything in the root is read or written: the files below it then need no permissions of their own. A root
+    // of another user, or on a file system without permissions, cannot be changed and opens as it is, which the log
+    // tells
+    private static void makePrivate(final Path root) {
+        try {
+            StoreFiles.makePrivate(root);
+        } catch (final IOException e) {
+            StoreDiagnostics.log(LOG, System.Logger.Level.WARNING, "cannot make data root private, other users of "
+                    + "this machine may read it [root=" + StoreDiagnostics.printable(root.toString()) + ", cause="
+                    + StoreDiagnostics.cause(e) + ']');
         }
     }
 
@@ -549,6 +569,7 @@ public final class Store implements AutoCloseable {
                     }
                 }
             }
+            removeUnremoved(key, def.name());
             final int highest = formats().max().orElse(TableFiles.FORMAT);
             final Path dir = freeFolder(def.name());
             Wal wal = null;
@@ -556,17 +577,9 @@ public final class Store implements AutoCloseable {
                 StoreFiles.createFolder(dir);
                 // a folder force that fails after a rename leaves the create in doubt: a power cut may keep _meta
                 // without _txn, or lose both, so the create is refused rather than answered
-                final IOException txnForce = StoreFiles.replaceText(dir.resolve(TableFiles.TXN),
-                        TableFiles.encodeTxn(0L, List.of()));
-                if (txnForce != null) {
-                    throw txnForce;
-                }
+                StoreFiles.replaceText(dir.resolve(TableFiles.TXN), TableFiles.encodeTxn(0L, List.of())).orThrow();
                 // _meta last: open takes a folder with _meta for a table
-                final IOException metaForce = StoreFiles.replaceText(dir.resolve(TableFiles.META),
-                        TableFiles.encodeMeta(def));
-                if (metaForce != null) {
-                    throw metaForce;
-                }
+                StoreFiles.replaceText(dir.resolve(TableFiles.META), TableFiles.encodeMeta(def)).orThrow();
                 wal = Wal.open(dir);
                 // the table folder's entry: without it a power cut loses the table
                 StoreFiles.forceFolder(root);
@@ -583,7 +596,7 @@ public final class Store implements AutoCloseable {
                 }
                 final CdbException refused = new CdbException("cannot create table [table=" + def.name() + ", dir="
                         + dir + ']', e);
-                removeFolder(dir, refused);
+                removeFolder(key, dir, refused);
                 if (e instanceof final Error error) {
                     error.addSuppressed(refused);
                     throw error;
@@ -639,7 +652,7 @@ public final class Store implements AutoCloseable {
             throw new CdbException("cannot drop table while apply is running [table="
                     + StoreDiagnostics.printable(table) + ", waitMillis=" + DROP_APPLY_WAIT_MILLIS + ']', -1);
         }
-        final IOException failedForce;
+        final Published marked;
         ViewState forgotten = null;
         boolean removed = false;
         try {
@@ -648,11 +661,10 @@ public final class Store implements AutoCloseable {
                 checkOpen();
                 // again under the lock a view is created with
                 checkDroppable(state, view);
-                failedForce = StoreFiles.replaceText(state.dir.resolve(TableFiles.DROPPED), "");
-                if (failedForce != null) {
-                    inDoubtDrops.put(state.key, failedForce);
-                } else {
-                    dying.add(state.dir);
+                marked = StoreFiles.replaceText(state.dir.resolve(TableFiles.DROPPED), "");
+                switch (marked) {
+                    case Published.Durable() -> dying.add(state.dir);
+                    case Published.NotForced(final IOException cause) -> inDoubtDrops.put(state.key, cause);
                 }
                 tables.remove(state.key);
                 forgotten = views.forget(state.key);
@@ -675,10 +687,10 @@ public final class Store implements AutoCloseable {
             // not under the catalog lock: the file's write can be stalled
             Views.close(forgotten);
         }
-        if (failedForce != null) {
+        if (marked instanceof Published.NotForced(final IOException cause)) {
             final CdbException failure = new CdbException("drop in doubt, cannot force marker [table="
                     + StoreDiagnostics.printable(table) + ", dir=" + StoreDiagnostics.printable(state.dir.toString())
-                    + ", cause=" + StoreDiagnostics.printable(failedForce.toString()) + ']', failedForce);
+                    + ", cause=" + StoreDiagnostics.printable(cause.toString()) + ']', cause);
             try {
                 state.drop(false);
             } catch (final RuntimeException cleanup) {
@@ -1079,10 +1091,10 @@ public final class Store implements AutoCloseable {
                 return;
             }
         }
-        // the demand is counted before the wake, so the woken applier sees a reader waiting
+        // the demand is counted before the table is queued, so the applier that takes it sees a reader waiting
         state.demand();
-        applier.wake();
-        if (!state.awaitApplied(logged, readWaitNanos, statementCancel())) {
+        applier.demanded(state);
+        if (!state.awaitApplied(logged, readWaitNanos, applier, statementCancel())) {
             throw Applier.notApplied(state, logged);
         }
     }
@@ -1205,10 +1217,10 @@ public final class Store implements AutoCloseable {
             state.applyLock.lock();
             try {
                 applier.applyAllHeld(state, false);
-                final IOException failedForce = Checkpoint.run(this, state, state.current());
-                if (failedForce != null) {
+                if (Checkpoint.run(this, state, state.current())
+                        instanceof Published.NotForced(final IOException cause)) {
                     throw new CdbException("cannot force folder after checkpoint, log kept [table=" + table + ']',
-                            failedForce);
+                            cause);
                 }
             } finally {
                 state.applyLock.unlock();
@@ -1558,11 +1570,10 @@ public final class Store implements AutoCloseable {
             }
             applier.applyAllHeld(state, false);
             final TableState.Snapshot snapshot = state.current();
-            final IOException failedForce = Checkpoint.run(this, state, snapshot);
-            if (failedForce != null) {
+            if (Checkpoint.run(this, state, snapshot) instanceof Published.NotForced(final IOException cause)) {
                 StoreDiagnostics.log(LOG, System.Logger.Level.WARNING,
                         "cannot force folder after checkpoint, log kept [table=" + StoreDiagnostics.printable(state.key)
-                                + ", txn=" + snapshot.txn() + ']', failedForce);
+                                + ", txn=" + snapshot.txn() + ']', cause);
             }
         } catch (final IOException | RuntimeException e) {
             StoreDiagnostics.log(LOG, System.Logger.Level.WARNING,
@@ -1579,14 +1590,34 @@ public final class Store implements AutoCloseable {
     }
 
     // a refused create's folder, best effort: once gone, and its absence forced, no open takes it for a table; a
-    // failure is added to the refusal, and an open that finds the folder with _meta takes it as an empty table
-    private void removeFolder(final Path dir, final CdbException refused) {
+    // failure is added to the refusal, and an open that finds the folder with _meta takes it as an empty table. A
+    // later create of the table removes it first; called with createLock held
+    private void removeFolder(final String key, final Path dir, final CdbException refused) {
+        unremoved.put(key, dir);
         try {
             StoreFiles.deleteFolder(dir);
             StoreFiles.forceFolder(root);
-        } catch (final IOException e) {
+            unremoved.remove(key);
+        } catch (final IOException | RuntimeException e) {
             refused.addSuppressed(e);
         }
+    }
+
+    // called with createLock held, before a table of that key gets a folder
+    private void removeUnremoved(final String key, final String name) {
+        final Path dir = unremoved.get(key);
+        if (dir == null) {
+            return;
+        }
+        try {
+            StoreFiles.deleteFolder(dir);
+            StoreFiles.forceFolder(root);
+        } catch (final IOException | RuntimeException e) {
+            throw new CdbException("cannot create table, cannot remove folder of an earlier refused create [table="
+                    + StoreDiagnostics.printable(name) + ", dir=" + StoreDiagnostics.printable(dir.toString())
+                    + ']', e);
+        }
+        unremoved.remove(key);
     }
 
     // the format each table's definition needs, the unavailable ones' included
@@ -1633,22 +1664,19 @@ public final class Store implements AutoCloseable {
     // path because the catalog takes names from _meta. A stray folder a cut create left without _meta is reusable.
     private Path freeFolder(final String name) {
         Path dir = root.resolve(name);
-        for (int n = 1; deletingFolder(dir) || Files.exists(dir.resolve(TableFiles.DROPPED))
+        for (int n = 1; toBeDeleted(dir) || Files.exists(dir.resolve(TableFiles.DROPPED))
                 || Files.exists(dir.resolve(TableFiles.META)); n++) {
             dir = root.resolve(name + '~' + n);
         }
         return dir;
     }
 
+    // true for the folder of a dropped table or of a refused create, which a deletion to come takes with all it holds.
     // Path equality can distinguish two spellings of the same directory on a case-insensitive filesystem.
-    private boolean deletingFolder(final Path dir) {
+    private boolean toBeDeleted(final Path dir) {
         final String name = TableState.key(dir.getFileName().toString());
-        for (final Path retired : dying) {
-            if (name.equals(TableState.key(retired.getFileName().toString()))) {
-                return true;
-            }
-        }
-        return false;
+        return Stream.concat(dying.stream(), unremoved.values().stream())
+                .anyMatch(folder -> name.equals(TableState.key(folder.getFileName().toString())));
     }
 
     private static void check(final TableDef def) {
@@ -2122,14 +2150,16 @@ public final class Store implements AutoCloseable {
         }
     }
 
-    // a Parquet entry's range lies in one partition, the one its folder names, and its columns hold the timestamp
+    // a Parquet entry's range lies in one partition, the one its folder names, and its columns hold the timestamp;
+    // before year 1 the folder may have the name an earlier release gave the partition's start
     private static void checkParquetEntry(final TableFiles.Entry entry, final TableDef def, final Path txnFile) {
         final PartitionBy partitionBy = def.partitionBy();
         final long lower = Retention.floor(def.timestampMicros(entry.minTimestamp()), partitionBy);
         final boolean ok = partitionBy != PartitionBy.NONE
                 && entry.minTimestamp() != Long.MIN_VALUE
                 && Retention.floor(def.timestampMicros(entry.maxTimestamp()), partitionBy) == lower
-                && entry.folder().startsWith(TableFiles.partitionName(lower, partitionBy) + '.')
+                && (lower < PartRules.YEAR_ONE_MICROS
+                        || entry.folder().startsWith(TableFiles.partitionName(lower, partitionBy) + '.'))
                 && entry.columns() <= def.columns().size()
                 && entry.columns() > def.timestampIndex();
         if (!ok) {
@@ -2151,10 +2181,7 @@ public final class Store implements AutoCloseable {
             return;
         }
         if (txn.number() < prev.txn()) {
-            final IOException failedForce = StoreFiles.replaceText(dir.resolve(TableFiles.META), prev.meta());
-            if (failedForce != null) {
-                throw failedForce;
-            }
+            StoreFiles.replaceText(dir.resolve(TableFiles.META), prev.meta()).orThrow();
             LOG.log(System.Logger.Level.INFO, "restored definition of an unfinished column change [dir="
                     + StoreDiagnostics.printable(dir.toString()) + ", txn=" + txn.number()
                     + ", changeTxn=" + prev.txn() + ']');
@@ -2166,17 +2193,13 @@ public final class Store implements AutoCloseable {
     // an unfinished change may have left a definition in a format older releases refuse, for columns no checkpoint
     // and no log record has; the table opens without this, so a failure, as on a full disk, leaves it to the next open
     private static void rewriteMeta(final Path dir, final PersistedTable persisted) {
-        IOException failure;
         try {
-            failure = StoreFiles.replaceText(dir.resolve(TableFiles.META), TableFiles.encodeMeta(persisted.def()));
+            StoreFiles.replaceText(dir.resolve(TableFiles.META), TableFiles.encodeMeta(persisted.def())).orThrow();
         } catch (final IOException e) {
-            failure = e;
-        }
-        if (failure != null) {
             StoreDiagnostics.log(LOG, System.Logger.Level.WARNING, "cannot rewrite definition of an "
                     + "unfinished change, the next open tries again [dir="
                     + StoreDiagnostics.printable(dir.toString()) + ", cause="
-                    + StoreDiagnostics.cause(failure) + ']');
+                    + StoreDiagnostics.cause(e) + ']');
             return;
         }
         StoreDiagnostics.log(LOG, System.Logger.Level.INFO, "rewrote definition without its unfinished change [dir="
@@ -2277,19 +2300,17 @@ public final class Store implements AutoCloseable {
             }
         }
         final TableState.Snapshot replayed = state.current();
-        final IOException failedForce;
+        final Published published;
         try {
-            failedForce = Checkpoint.recover(store, state, replayed);
+            published = Checkpoint.recover(store, state, replayed);
         } catch (final Views.UnwrittenException e) {
             StoreDiagnostics.log(LOG, System.Logger.Level.WARNING, "replayed log and kept it, a view that reads the "
                     + "table cannot write its state [table=" + StoreDiagnostics.printable(table) + ", entries="
                     + entries.size() + ", txn=" + replayed.txn() + ", cause=" + StoreDiagnostics.cause(e) + ']');
             return;
         }
-        if (failedForce != null) {
-            // Until the directory entry is durable, the previous checkpoint and WAL must remain recoverable.
-            throw failedForce;
-        }
+        // until the directory entry is durable, the previous checkpoint and the log must remain recoverable
+        published.orThrow();
         LOG.log(System.Logger.Level.INFO, "replayed log [table=" + table + ", entries=" + entries.size() + ", txn="
                 + replayed.txn() + ']');
     }

@@ -8,8 +8,9 @@ import dev.marregui.cdb.CdbType;
 
 /**
  * The answer to one statement, or a batch of its rows, as the JSON and Arrow writers read it:
- * {@link dev.marregui.cdb.CdbResult}'s accessors, plus what QuestDB's JSON shows and the result does not carry: the
- * designated timestamp's column and whether the statement was DDL. Values follow {@link CdbType}'s NULL sentinels.
+ * {@link dev.marregui.cdb.CdbResult}'s accessors, its designated timestamp's column among them, plus what QuestDB's
+ * JSON shows and the result does not carry: whether the statement was DDL. Values follow {@link CdbType}'s NULL
+ * sentinels.
  */
 public interface Rows {
 

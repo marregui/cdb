@@ -30,7 +30,7 @@ class IlpNumberTest {
                 "0.3", "5.", ".5", "-.5", ".5e+1", "1.7976931348623157e308", "1.8e308", "4.9e-324", "2e-324",
                 "2.2250738585072014E-308", "1e0000000000000000005", "1e-0022", "1e1000", "1e-1000", "1e99999999999",
                 "1e", "1e+", "e1", "E", ".", "+", "-", "+.", ".e5", "1.2.3", "--1", "+-1", "1e5e5", "1e1.5", "1-",
-                "NaN", "nan", "Infinity", "-Infinity", "0x1p3", "1d", "1f");
+                "NaN", "nan", "Nan", "NaM", "Nxx", "Infinity", "-Infinity", "0x1p3", "1d", "1f");
         for (final String token : tokens) {
             assertThat(parsed(token)).as(token).isEqualTo(expected(token));
         }

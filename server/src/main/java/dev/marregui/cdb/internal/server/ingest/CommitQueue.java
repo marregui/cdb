@@ -25,7 +25,7 @@ import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.internal.exec.InsertRunner;
 import dev.marregui.cdb.internal.server.wire.Limits;
-import dev.marregui.cdb.internal.server.wire.PgTypes;
+import dev.marregui.cdb.internal.server.wire.TimestampTexts;
 import dev.marregui.cdb.internal.store.IngestKind;
 import dev.marregui.cdb.internal.store.Store;
 
@@ -45,7 +45,8 @@ import dev.marregui.cdb.internal.store.Store;
  *
  * <p>Bounded by the server's admission: at most {@link Limits#MAX_REQUESTS} requests in flight, each with at most
  * one batch per table. A batch waits at most {@link #WAIT_MILLIS} for a committer to take it, then its request is
- * refused. After {@link #close()} a new batch is refused; those already queued are still committed by their requests.
+ * refused. After {@link #close()} a new batch is refused; one already queued is committed by its request if its turn
+ * comes before the store closes, and else lost, its client never answered.
  *
  * <p>A durable body is answered only once its rows are durable. The committer closes its appender, marks the group done
  * and lets the table go as for any group, then hands the closed appender to the group's durable batches: each of their
@@ -150,7 +151,7 @@ public final class CommitQueue implements AutoCloseable {
         return outcome;
     }
 
-    /** Stops queueing: a batch queued after it is refused; the batches already queued are still committed. */
+    /** Stops queueing: a batch queued after it is refused; those already queued keep their turn. */
     @Override
     public void close() {
         closed = true;
@@ -289,7 +290,7 @@ public final class CommitQueue implements AutoCloseable {
         }
 
         public Body(final IngestKind kind) {
-            final ToLongFunction<String> timestampText = kind == IngestKind.JSON ? PgTypes::parseTimestampNanos : null;
+            final ToLongFunction<String> timestampText = kind == IngestKind.JSON ? TimestampTexts::parseNanos : null;
             makeBatch = key -> new Batch(key, kind, timestampText);
         }
 

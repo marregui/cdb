@@ -21,7 +21,6 @@ import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -42,9 +41,11 @@ import dev.marregui.cdb.internal.store.wal.Wal;
 import dev.marregui.cdb.internal.store.wal.WalStatus;
 import dev.marregui.cdb.server.PgServer;
 
+import static dev.marregui.cdb.internal.store.ApplyLocks.lockApply;
 import static dev.marregui.cdb.internal.store.Eventually.assertEventually;
 import static dev.marregui.cdb.internal.store.StoreRows.micros;
 import static dev.marregui.cdb.internal.store.StoreRows.rows;
+import static dev.marregui.cdb.internal.store.TableStates.state;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -227,7 +228,7 @@ class StoreApplyTest {
                 commit(store, i, TS + i);
             }
             assertThat(status(store).pendingTxns()).isEqualTo(3L);
-            copyTree(root, copy);
+            Folders.copyTree(root, copy);
             try (final Store copied = Store.open(copy)) {
                 assertThat(read(copied)).hasSize(5);
                 final WalStatus status = status(copied);
@@ -487,7 +488,7 @@ class StoreApplyTest {
         try (final Store store = Store.open(root)) {
             store.create(M, false);
             store.create(other, false);
-            final TableState held = stateOf(store, M.name());
+            final TableState held = state(store, M.name());
             assertThat(held.tryApplyLock(TimeUnit.NANOSECONDS.toMillis(Eventually.EVENTUALLY_NANOS))).isTrue();
             try {
                 commit(store, 1.0, TS);
@@ -519,7 +520,7 @@ class StoreApplyTest {
             store.readWaitNanos = Eventually.EVENTUALLY_NANOS;
             commit(store, 1.0, TS);
             assertThat(read(store)).hasSize(1);
-            final TableState held = stateOf(store, M.name());
+            final TableState held = state(store, M.name());
             assertThat(held.tryApplyLock(TimeUnit.NANOSECONDS.toMillis(Eventually.EVENTUALLY_NANOS))).isTrue();
             try {
                 // due only now: a checkpoint before the lock was taken would leave the thread nothing to turn to
@@ -748,18 +749,9 @@ class StoreApplyTest {
         }
     }
 
-    private static TableState stateOf(final Store store, final String table) {
-        for (final TableState state : store.states()) {
-            if (state.key.equals(table)) {
-                return state;
-            }
-        }
-        throw new AssertionError("no table state [table=" + table + ']');
-    }
-
     private static void applyQueued(final Store store) {
         final TableState state = store.states().iterator().next();
-        state.applyLock.lock();
+        lockApply(state);
         try {
             store.applier().applyAllHeld(state, false);
         } finally {
@@ -840,23 +832,6 @@ class StoreApplyTest {
     private static List<String> read(final Store store) {
         try (final TableReader reader = store.reader(M.name())) {
             return rows(reader);
-        }
-    }
-
-    // a store's files as a kill leaves them in the page cache: the open store's lock file left out
-    private static void copyTree(final Path from, final Path to) throws IOException {
-        try (final Stream<Path> paths = Files.walk(from)) {
-            for (final Path path : paths.toList()) {
-                if (path.getFileName().toString().equals("_lock")) {
-                    continue;
-                }
-                final Path target = to.resolve(from.relativize(path).toString());
-                if (Files.isDirectory(path)) {
-                    Files.createDirectories(target);
-                } else {
-                    Files.copy(path, target);
-                }
-            }
         }
     }
 }

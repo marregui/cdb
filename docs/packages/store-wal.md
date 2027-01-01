@@ -77,7 +77,8 @@ The two failures are not alike, and the log keeps them apart.
 
 **A failed write leaves no trace.** `frame` remembers the end of the last record before it writes. If the write fails,
 of the record or of the space after it, it cuts the file back to that end and forces the cut. Then it throws
-`Wal.Undone`: the commit did not happen, and the table goes on. If the cut fails too, or a force of this log has
+`Wal.Undone`: the commit did not happen, and the table goes on. A log that cannot be opened for the write is the same
+case without the cut, as no byte was written. If the cut fails too, or a force of this log has
 failed, the commit is in doubt and the table takes no more commits.
 
 **A failed force leaves a doubt.** The operating system may drop the pages it could not write and forget the error. The
@@ -86,7 +87,8 @@ doubt*, each waiter for one gets a `CommitInDoubtException`, and every later for
 refused with it until the store is opened again, which reads what the disk really holds.
 
 `retract(txn)` takes back the last record, for a commit that was logged and then refused. It cuts the record off and
-forces the cut, so no replay can bring back a commit whose caller saw it fail.
+forces the cut, so no replay can bring back a commit whose caller saw it fail. If that cut fails, the caller is told
+that the commit is in doubt: `DefaultWriter.retract` throws a `CommitInDoubtException` whose `written()` is false.
 
 ### 2.4 Emptying the log
 

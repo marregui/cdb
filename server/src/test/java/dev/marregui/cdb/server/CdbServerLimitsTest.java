@@ -5,6 +5,7 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -26,6 +27,7 @@ import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.exec.Executor;
+import dev.marregui.cdb.internal.server.ingest.Waits;
 import dev.marregui.cdb.internal.server.wire.JsonWriter;
 import dev.marregui.cdb.internal.server.wire.Limits;
 import dev.marregui.cdb.internal.server.wire.Rows;
@@ -49,8 +51,11 @@ class CdbServerLimitsTest {
     private static final int UNBUFFERED_BYTES = 32 << 20;
     /// A fake query waits this long at most for its cancel, then answers: the bound of a deadline that never came.
     private static final long STUCK_MILLIS = 10_000;
+    /// Past the fake's wait, so that a loaded machine still answers before the connections close. The stop ends with
+    /// its last request.
+    private static final int PATIENT_STOP_SECONDS = 30;
     private static final CdbServer.Bounds BOUNDS = new CdbServer.Bounds(DEADLINE_MILLIS, MAX_ROWS, BUDGET_BYTES,
-            BODY_WAIT_MILLIS, WRITE_MILLIS);
+            BODY_WAIT_MILLIS, WRITE_MILLIS, 1);
 
     private Slow backend;
     private CdbServer server;
@@ -93,6 +98,64 @@ class CdbServerLimitsTest {
         backend.stuck = false;
         assertThat(exec("select 1").status()).isEqualTo(200);
         assertThat(backend.cancels.get(1).cancelled()).isFalse();
+    }
+
+    /// A query that still runs as the server stops is cancelled while its connection is open: its client is told to ask
+    /// again with a 503 that names the stop, long before the query's own deadline.
+    @Test
+    void aQueryRunningAtTheStopIsToldSo() throws IOException {
+        backend.stuck = true;
+        final Socket asked;
+        try (final CdbServer stopping = startPatient()) {
+            asked = ask(stopping);
+            awaitRunning(1);
+        }
+        try (final Socket client = asked) {
+            final CdbServerAccessTest.Answer answer = CdbServerAccessTest.Raw.read(client);
+            assertThat(answer.status()).isEqualTo(503);
+            assertThat(answer.head()).containsIgnoringCase("\r\nCdb-Unavailable: stopping");
+            assertThat(answer.body()).contains("cancel query as the server stops [ranMillis=");
+        }
+    }
+
+    /// A request over the limit of requests at once is dropped unanswered, as the server has no thread to answer it
+    /// with; the ones within the limit go on.
+    @Test
+    void aRequestOverTheLimitIsDropped() throws IOException {
+        backend.stuck = true;
+        final List<Socket> running = new ArrayList<>();
+        try (final CdbServer busy = startPatient()) {
+            for (int i = 0; i < Limits.MAX_REQUESTS; i++) {
+                running.add(ask(busy));
+            }
+            awaitRunning(Limits.MAX_REQUESTS);
+            try (final Socket over = ask(busy)) {
+                assertThat(closedUnanswered(over)).isTrue();
+            }
+            assertThat(backend.cancels).hasSize(Limits.MAX_REQUESTS)
+                    .noneSatisfy(cancel -> assertThat(cancel.cancelled()).isTrue());
+        } finally {
+            for (final Socket socket : running) {
+                socket.close();
+            }
+        }
+    }
+
+    /// The statement `/ingest` makes a document's table with runs under a query's deadline: past it, the request is
+    /// answered 408 as a query is, not 400 as a request at fault; a statement the store refuses stays 400.
+    @Test
+    void aDocumentTableNotMadeByTheDeadlineIs408() throws IOException {
+        final byte[] body = "{\"a\":1}\n".getBytes(StandardCharsets.UTF_8);
+        backend.stuck = true;
+        final CdbServerAccessTest.Answer late = CdbServerAccessTest.Raw.send(server.port(), "POST",
+                "/ingest/t?doc=body", Map.of("Host", host()), body);
+        assertThat(late.status()).isEqualTo(408);
+        assertThat(late.body()).contains("cancel query past its deadline [deadlineMillis=" + DEADLINE_MILLIS);
+
+        backend.stuck = false;
+        backend.crash = new CdbException("refused", -1);
+        assertThat(CdbServerAccessTest.Raw.send(server.port(), "POST", "/ingest/t?doc=body", Map.of("Host", host()),
+                body).status()).isEqualTo(400);
     }
 
     /// An execution failure keeps its error response when the cancellation flag is also set.
@@ -152,6 +215,13 @@ class CdbServerLimitsTest {
             }
             assertThat(status).as(statuses.toString()).isEqualTo(503);
             assertThat(statuses).allSatisfy(seen -> assertThat(seen).isIn(204, 503));
+            final byte[] statement = ("select 1 --" + " ".repeat(body.length)).getBytes(StandardCharsets.UTF_8);
+            for (final CdbServerAccessTest.Answer refused : List.of(
+                    CdbServerAccessTest.Raw.send(server.port(), "POST", "/write", Map.of("Host", host()), body),
+                    CdbServerAccessTest.Raw.send(server.port(), "POST", "/query", Map.of("Host", host()), statement))) {
+                assertThat(refused.status()).isEqualTo(503);
+                assertThat(refused.head()).containsIgnoringCase("\r\nCdb-Unavailable: body-memory");
+            }
 
             out.write(body, 1, body.length - 1);
             out.flush();
@@ -311,6 +381,34 @@ class CdbServerLimitsTest {
 
     private CdbServerAccessTest.Answer exec(final String sql) throws IOException {
         return CdbServerAccessTest.Raw.exec(server.port(), host(), sql, Map.of());
+    }
+
+    // a query asked for on a socket of its own, nothing of its answer read yet
+    private static Socket ask(final CdbServer other) throws IOException {
+        final Socket socket = CdbServerAccessTest.Raw.open(other.port());
+        CdbServerAccessTest.Raw.head(socket.getOutputStream(), "GET", "/exec?query=select",
+                Map.of("Host", "127.0.0.1:" + other.port()), 0);
+        return socket;
+    }
+
+    // true when the server closes without a byte; the request it never read makes the close a reset
+    private static boolean closedUnanswered(final Socket socket) throws IOException {
+        try {
+            return socket.getInputStream().read() == -1;
+        } catch (final SocketException _) {
+            return true;
+        }
+    }
+
+    private void awaitRunning(final int queries) {
+        Waits.awaitTrue(() -> backend.cancels.size() >= queries);
+    }
+
+    // a server whose queries may run until the fake gives up
+    private CdbServer startPatient() {
+        return CdbServer.start(backend, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), null,
+                new CdbServer.Bounds(STUCK_MILLIS, MAX_ROWS, BUDGET_BYTES, BODY_WAIT_MILLIS, STUCK_MILLIS,
+                        PATIENT_STOP_SECONDS));
     }
 
     private String host() {

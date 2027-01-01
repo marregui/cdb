@@ -1,0 +1,41 @@
+# The lines and branches no test can reach, left out of what tools/coverage/coverage.py counts. One class a line:
+#   <package>/<Class.java> <lines> <branches> <reason>
+# The package is the one packages.txt names, the two numbers say how much the class misses for this reason, and the
+# reason says why no test reaches it. A line that leaves out more than the class misses takes off what it misses, and the
+# check asks to lower it.
+internal/agg/CountAccumulator.java 0 1 branches javac makes for a switch or a pattern, which no source reaches
+internal/agg/LongCountDistinctAccumulator.java 0 2 branches javac makes for a switch or a pattern, which no source reaches
+internal/agg/Values.java 0 4 branches javac makes for a switch or a pattern, which no source reaches
+internal/catalog/FileTerms.java 0 1 branches javac makes for a switch or a pattern, which no source reaches
+internal/exec/Executor.java 0 4 branches javac makes for a switch or a pattern, which no source reaches
+internal/exec/FrameSource.java 0 3 branches javac makes for a switch or a pattern, which no source reaches
+internal/exec/JoinCursor.java 0 2 branches javac makes for a switch or a pattern, which no source reaches
+internal/exec/SampleByCursor.java 0 5 branches javac makes for a switch or a pattern, which no source reaches
+internal/exec/ScanFilter.java 0 1 branches javac makes for a switch or a pattern, which no source reaches
+internal/exec/Subqueries.java 0 19 branches javac makes for a switch or a pattern, which no source reaches
+internal/exec/TableChange.java 0 1 branches javac makes for a switch or a pattern, which no source reaches
+internal/exec/ViewReads.java 0 11 branches javac makes for a switch or a pattern, which no source reaches
+internal/expr/Cast.java 0 6 branches javac makes for a switch or a pattern, which no source reaches
+internal/expr/Comparison.java 0 1 branches javac makes for a switch or a pattern, which no source reaches
+internal/expr/Functions.java 0 4 branches javac makes for a switch or a pattern, which no source reaches
+internal/expr/GeneratorFns.java 0 1 branches javac makes for a switch or a pattern, which no source reaches
+internal/expr/JsonFns.java 0 5 branches javac makes for a switch or a pattern, which no source reaches
+internal/json/JsonEquality.java 0 1 branches javac makes for a switch or a pattern, which no source reaches
+internal/plan/Bound.java 0 3 branches javac makes for a switch or a pattern, which no source reaches
+internal/plan/ColumnUse.java 0 9 branches javac makes for a switch or a pattern, which no source reaches
+internal/plan/KeySpan.java 0 3 branches javac makes for a switch or a pattern, which no source reaches
+internal/plan/PlanText.java 0 32 branches javac makes for a switch or a pattern, which no source reaches
+internal/planner/Binder.java 0 19 branches javac makes for a switch or a pattern, which no source reaches
+internal/planner/Ddl.java 0 4 branches javac makes for a switch or a pattern, which no source reaches
+internal/planner/EachQueryBinder.java 0 5 branches javac makes for a switch or a pattern, which no source reaches
+internal/planner/FileSources.java 0 1 branches javac makes for a switch or a pattern, which no source reaches
+internal/planner/GeneratedColumn.java 0 5 branches javac makes for a switch or a pattern, which no source reaches
+internal/planner/Names.java 0 32 branches javac makes for a switch or a pattern, which no source reaches
+internal/planner/Planner.java 0 19 branches javac makes for a switch or a pattern, which no source reaches
+internal/planner/Pruning.java 0 2 branches javac makes for a switch or a pattern, which no source reaches
+internal/planner/Pushdown.java 0 5 branches javac makes for a switch or a pattern, which no source reaches
+internal/planner/ScanTerms.java 0 8 branches javac makes for a switch or a pattern, which no source reaches
+internal/planner/SelectPlanner.java 0 39 branches javac makes for a switch or a pattern, which no source reaches
+internal/planner/ViewPlanner.java 0 12 branches javac makes for a switch or a pattern, which no source reaches
+internal/sql/Parser.java 0 6 branches javac makes for a switch or a pattern, which no source reaches
+internal/vector/Vector.java 0 6 branches javac makes for a switch or a pattern, which no source reaches

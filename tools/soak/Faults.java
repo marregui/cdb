@@ -14,14 +14,6 @@ final class Faults {
     private final List<String> unexpected = new ArrayList<>();
     private long unexpectedCount;
 
-    /**
-     * Whether {@code fault} is the refusal of a read that waited 10 s for writes to be applied. Only the text tells it
-     * from a wrong query: the server answers both with the same status and the same SQLSTATE.
-     */
-    static boolean isNotApplied(final String fault) {
-        return fault.contains("cannot read table, its logged commits are not applied");
-    }
-
     /** Counts an attempt that the kill cut short; {@code first} when it is the first one of its request. */
     void cut(final boolean first) {
         cutAttempts.incrementAndGet();
@@ -43,7 +35,7 @@ final class Faults {
         return List.copyOf(unexpected);
     }
 
-    /** Counts a read that {@link #isNotApplied} tells. */
+    /** Counts a read refused because writes were not applied in the time it waited for them. */
     void readNotApplied() {
         readsNotApplied.incrementAndGet();
     }
