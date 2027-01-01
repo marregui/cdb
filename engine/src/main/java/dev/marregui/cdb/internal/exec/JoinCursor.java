@@ -767,37 +767,36 @@ final class JoinCursor implements Cursor {
                 streaming = join(table, left);
             } else if (input instanceof final FrameSource source && keys != null && !leftJoin
                     && keys.left() instanceof Bound.Column(final int column, _)) {
-                boundLeft(source, column, table);
+                boundLeft(source, column, table.keyRows(), table.keyColumn());
             }
         }
 
         /**
-         * Lets the left's scans leave out the keys outside the right's lowest and highest, which match no row of an
-         * inner join. A NULL key still comes through, as NULL matches NULL; with only NULL keys on the right, no other
-         * key does. DOUBLE keys are not bounded, nor is a key the left computes.
+         * Lets the left's scans leave out the keys outside the lowest and highest of column {@code keyColumn} of
+         * {@code keyRows}, which match no row of an inner join; {@code column} is the left's key. A NULL key still
+         * comes through, as NULL matches NULL; with only NULL keys on the right, no other key does. DOUBLE keys are
+         * not bounded, nor is a key the left computes.
          */
-        private static void boundLeft(final FrameSource source, final int column, final Table built) {
+        static void boundLeft(
+                final FrameSource source,
+                final int column,
+                final RowsBuffer keyRows,
+                final int keyColumn
+        ) {
             final CdbType type = source.fields().get(column).type();
-            if (type == CdbType.DOUBLE || !RuntimeBound.supports(type)) {
+            if (!KeyRange.supports(type)) {
                 return;
             }
-            long low = Long.MAX_VALUE;
-            long high = Long.MIN_VALUE;
-            for (int p = 0; p < built.keyRows().pageCount(); p++) {
-                final Page in = built.keyRows().page(p);
-                final Vector key = in.columns[built.keyColumn()];
-                for (int r = 0; r < in.size; r++) {
-                    final long value = key.getLong(r);
-                    if (value != Vector.NULL_LONG) {
-                        low = Math.min(low, value);
-                        high = Math.max(high, value);
-                    }
-                }
-            }
             final RuntimeBound bound = new RuntimeBound(column, type);
-            if (source.bind(bound)) {
-                bound.narrow(low, high);
+            if (!source.bind(bound)) {
+                return;
             }
+            final KeyRange range = new KeyRange();
+            for (int p = 0; p < keyRows.pageCount(); p++) {
+                final Page in = keyRows.page(p);
+                range.add(in.columns[keyColumn], in.size);
+            }
+            range.narrow(bound);
         }
 
         /** Submits frames until the window ahead is full or every frame is submitted. */

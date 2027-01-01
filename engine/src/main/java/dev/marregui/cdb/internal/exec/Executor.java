@@ -258,6 +258,8 @@ public final class Executor {
                 yield Catalog.open(s, store, ctx, ViewRunner::state);
             }
             case Plan.FileScan s -> new FileCursor(s, use.fileScans().get(s), ctx);
+            case Plan.Filter f when SpanJoinCursor.joined(f) != null ->
+                    spanJoin(SpanJoinCursor.joined(f), store, nowMicros, use, shared, ctx);
             case Plan.Filter f -> over(build(f.child(), store, nowMicros, use, shared, ctx),
                     c -> stage(f, c, rows -> filter(f, rows, nowMicros)));
             case Plan.Project p -> over(build(p.child(), store, nowMicros, use, shared, ctx),
@@ -289,12 +291,17 @@ public final class Executor {
                     r -> parallel(s.left(), true, store, nowMicros, use, shared, ctx,
                             src -> SetOpCursor.parallel(s.op(), src, r),
                             l -> new SetOpCursor(s.op(), l, r)));
+            case Plan.Join j when SpanJoinCursor.spanOf(j) != null ->
+                    spanJoin(j, store, nowMicros, use, shared, ctx);
             case Plan.Join j -> over(build(j.right(), store, nowMicros, use, shared, ctx),
                     r -> over(build(j.left(), store, nowMicros, use, shared, ctx),
                             l -> overFrames(splittable(j), j.left())
                                     ? JoinCursor.parallel((FramedCursor) l, r, j.kind(), j.on(), nowMicros, j.fields())
                                     : JoinCursor.open(l, r, j.kind(), j.on(), nowMicros, j.fields(), ctx)));
-            case Plan.AsOfJoin j -> over(build(j.right(), store, nowMicros, use, shared, ctx),
+            case Plan.AsOfJoin j -> over(AsOfRight.applies(j)
+                            ? overSource(FrameSource.of(j.right(), store, nowMicros, reads, ctx),
+                                    src -> new AsOfRight(src, j))
+                            : build(j.right(), store, nowMicros, use, shared, ctx),
                     r -> parallel(j.left(), true, store, nowMicros, use, shared, ctx,
                             src -> new AsOfFramesCursor(src, r, j, use.asOfOutput(j)),
                             l -> new AsOfJoinCursor(l, r, j, use.asOfOutput(j), ctx)));
@@ -323,6 +330,20 @@ public final class Executor {
             case Plan.Explain(final Plan inner, final List<Field> fields) ->
                     new LinesCursor(fields, explain(inner, store, nowMicros).split("\n"));
         };
+    }
+
+    /** The rows of {@code join}, which {@link SpanJoinCursor} runs. */
+    private static Cursor spanJoin(
+            final Plan.Join join,
+            final Store store,
+            final long nowMicros,
+            final ColumnUse use,
+            final Map<Plan.Shared, SharedRows> shared,
+            final QueryContext ctx
+    ) {
+        return over(build(join.left(), store, nowMicros, use, shared, ctx),
+                l -> overSource(FrameSource.of(join.right(), store, nowMicros, use.scans(), ctx),
+                        r -> new SpanJoinCursor(l, r, join, SpanJoinCursor.spanOf(join), nowMicros, ctx)));
     }
 
     /** Segment {@code segment}'s rows, frame after frame, the frames ahead of the one read running on the pool. */
@@ -615,6 +636,13 @@ public final class Executor {
             case Plan.FileScan _ -> {
                 // noted with its statement, from the columns the statement reads
             }
+            case Plan.Filter f when SpanJoinCursor.joined(f) != null -> {
+                final Plan.Join j = (Plan.Join) f.child();
+                notes.put(f, "decided with the join's condition");
+                noteOverFrames(j, j.left(), splittable(j), pairing(SpanJoinCursor.joined(f)), reads, notes);
+                noteQuery(j.right(), reads, notes);
+                noteSubqueries(f.predicate(), reads, notes);
+            }
             case Plan.Filter f -> {
                 notes.put(f, "serial");
                 noteQuery(f.child(), reads, notes);
@@ -641,16 +669,19 @@ public final class Executor {
                 noteQuery(s.right(), reads, notes);
             }
             case Plan.Join j -> {
-                noteOverFrames(j, j.left(), splittable(j),
-                        (j.on() == null ? "" : JoinCursor.byHash(j) ? ", by hash" : ", every pair tested")
-                                + ", build side right: read whole first, the left streams", reads, notes);
+                noteOverFrames(j, j.left(), splittable(j), pairing(j), reads, notes);
                 noteQuery(j.right(), reads, notes);
             }
             case Plan.AsOfJoin j -> {
-                notes.put(j, perFrame(true, j.left())
+                notes.put(j, (perFrame(true, j.left())
                         ? "parallel over frames, right read first; a serial timestamp merge when the right has"
                                 + " more than 65,536 rows or no room"
-                        : "serial timestamp merge");
+                        : "serial timestamp merge")
+                        + (!AsOfRight.applies(j) ? "" : j.toleranceMicros() >= 0
+                                ? "; right read from the tolerance before the first left row on"
+                                : !AsOfRight.looksBack(j) ? ""
+                                        : "; right read from each key's last row before the first left row on, where"
+                                                + " the newest rows before it hold them all"));
                 noteQuery(j.left(), reads, notes);
                 noteQuery(j.right(), reads, notes);
             }
@@ -671,6 +702,15 @@ public final class Executor {
                 // a statement, never below a query
             }
         }
+    }
+
+    private static String pairing(final Plan.Join join) {
+        if (SpanJoinCursor.spanOf(join) != null) {
+            return ", by key and time span, a much smaller left read first, then the right's rows in its spans; any"
+                    + " other right read whole first";
+        }
+        return (join.on() == null ? "" : JoinCursor.byHash(join) ? ", by hash" : ", every pair tested")
+                + ", build side right: read whole first, the left streams";
     }
 
     /** Notes the plans of a statement expression's IN subqueries, each a statement of its own. */

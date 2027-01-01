@@ -48,6 +48,27 @@ public sealed interface Bound {
         }
     }
 
+    /** The top-level AND terms of {@code b}, in the order it names them. */
+    static void conjuncts(final Bound b, final List<Bound> out) {
+        if (b instanceof Call(final String function, final List<Bound> args, final CdbType _)
+                && "and".equals(function)) {
+            for (final Bound a : args) {
+                conjuncts(a, out);
+            }
+            return;
+        }
+        out.add(b);
+    }
+
+    /** {@code terms}, at least one, joined by AND, left to right. */
+    static Bound and(final List<Bound> terms) {
+        Bound out = terms.getFirst();
+        for (int i = 1; i < terms.size(); i++) {
+            out = new Call("and", List.of(out, terms.get(i)), CdbType.BOOLEAN);
+        }
+        return out;
+    }
+
     /** Column {@code index} of the operator's input. */
     record Column(int index, CdbType type) implements Bound {
     }

@@ -112,7 +112,7 @@ table, and `CdbLayersTest` checks it. How each works inside is on a page of its 
 | `internal.exec.pool` | The threads of parallel queries, of Parquet files read ahead and of an `INSERT`'s files | `QueryPool`, `QueryContext` |
 | `internal.catalog` | Table, column, partition, write-ahead log and storage listings; the rows of files | `Catalog`, `Listings` (`tables()`, `SHOW COLUMNS`, `show_wal()`, `SHOW STORAGE`), `FileCursor`, `ParquetFrames`, `FileTerms`, `CsvRows`, `CsvRecords` |
 | `internal.planner` | A syntax tree to a plan: names, types and the shape of the work | `Planner`, `SelectPlanner`, `Binder`, `EachQueryBinder`, `Ddl`, `GeneratedColumn`, `Pruning`, `ScanTerms`, `Pushdown`, `FileSources`, `Times`, `ViewPlanner` |
-| `internal.exec` | Operators over pages of rows, and the runners of statements that change data | `Executor`, `ScanCursor`, `FilterCursor`, `GroupByCursor`, `SampleByCursor`, `LatestOnCursor`, `SortCursor`, `LateReadCursor`, `JoinCursor`, `AsOfJoinCursor`, `JsonEachCursor`, `EachRows`, `WindowCursor`, `ExchangeCursor`, `Frames`; `InsertRunner`, `ReplaceRunner`, `UpdateRunner`, `DeleteRunner`, `AlterRunner`, `ColumnRunner`, `DropRunner`, `BackupRunner`; for views `ViewSpans`, `ViewReads`, `ViewRunner`, `ViewRefresher` |
+| `internal.exec` | Operators over pages of rows, and the runners of statements that change data | `Executor`, `ScanCursor`, `FilterCursor`, `GroupByCursor`, `SampleByCursor`, `LatestOnCursor`, `SortCursor`, `LateReadCursor`, `JoinCursor`, `SpanJoinCursor`, `AsOfJoinCursor`, `AsOfRight`, `JsonEachCursor`, `EachRows`, `WindowCursor`, `ExchangeCursor`, `Frames`; `InsertRunner`, `ReplaceRunner`, `UpdateRunner`, `DeleteRunner`, `AlterRunner`, `ColumnRunner`, `DropRunner`, `BackupRunner`; for views `ViewSpans`, `ViewReads`, `ViewRunner`, `ViewRefresher` |
 | `dev.marregui.cdb` | Public. The API's entry points | `Cdb`, `CdbResult`, `CdbHealth` |
 | `internal.server.wire` | What both listeners share: SQL text with parameters, values as text and binary, limits, access | `PgSql`, `PgTypes`, `PgOutput`, `JsonWriter`, `ArrowWriter`, `QueryBody`, `Limits`, `Access`, `Role`, `Metrics` |
 | `internal.server.ingest` | Rows from a request to a commit | `IlpParser`, `JsonLines`, `CommitQueue` |
@@ -216,7 +216,8 @@ The scan avoids work in five ways:
 | Zone map | Each block of 4,096 rows keeps its minimum, maximum and "has NULL". A block that cannot match is skipped. |
 | Late materialisation | The scan tests its first term on 1,024 rows, each later term only on the rows still kept, then gathers only the rows that pass. Every 8 chunks it reorders its terms, the one that keeps the fewest rows first. |
 | Late read | `ORDER BY … LIMIT` of at most 10,000 rows reads the sort columns first, the rest for kept rows only. |
-| Newest first | `LATEST ON` and `ORDER BY ts DESC` scan from the newest partition. |
+| Newest first | `LATEST ON` and `ORDER BY ts DESC` scan from the newest partition. An `ASOF JOIN` looks back so for the last right rows before its left starts. |
+| Spans of a join | A join that bounds the right's time by the left's rows reads a much smaller left first, then only the right rows in its spans. |
 
 A cursor may lend its page instead of handing over a new one (`Cursor.borrow()`). Only eleven classes may
 borrow, and a test holds the list ([ADR 0009](../adr/0009-cdb-page-borrow.md)).

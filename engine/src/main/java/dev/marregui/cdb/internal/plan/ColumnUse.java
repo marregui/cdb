@@ -110,7 +110,8 @@ public final class ColumnUse {
                 visit(left, all(left.fields().size()));
                 visit(right, all(right.fields().size()));
             }
-            case Plan.Join(final Plan left, final Plan right, final String _, final Bound on, final List<Field> _) -> {
+            case Plan.Join(final Plan left, final Plan right, final String _, final Bound on, final int _,
+                           final List<Field> _) -> {
                 // each side: the columns of its own the parent reads, and those the condition reads
                 final boolean[] need = used.clone();
                 if (on != null) {

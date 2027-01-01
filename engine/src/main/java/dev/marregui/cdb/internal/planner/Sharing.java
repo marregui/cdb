@@ -103,7 +103,8 @@ final class Sharing {
             case final Plan.Join j -> {
                 final Plan l = to.apply(j.left());
                 final Plan r = to.apply(j.right());
-                yield l == j.left() && r == j.right() ? j : new Plan.Join(l, r, j.kind(), j.on(), j.fields());
+                yield l == j.left() && r == j.right() ? j
+                        : new Plan.Join(l, r, j.kind(), j.on(), j.rightTimestamp(), j.fields());
             }
             case final Plan.AsOfJoin j -> {
                 final Plan l = to.apply(j.left());

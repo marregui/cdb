@@ -523,7 +523,7 @@ public final class Planner {
     /** Refuses a term {@code =} of {@code on} between an array or BINARY of the left side and one of the right. */
     private static void refuseArrayKeys(final Bound on, final int leftWidth, final int pos) {
         final List<Bound> terms = new ArrayList<>();
-        Pushdown.conjuncts(on, terms);
+        Bound.conjuncts(on, terms);
         for (final Bound term : terms) {
             if (term instanceof Bound.Call(final String function, final List<Bound> args, final CdbType _)
                     && "=".equals(function) && !Vector.isKeyType(args.getFirst().type())
@@ -558,7 +558,8 @@ public final class Planner {
         if (predicate != null) {
             refuseArrayKeys(predicate, left.width(), pos);
         }
-        final Plan.Join join = new Plan.Join(left.plan(), right.plan(), kind, predicate, fields);
+        final Plan.Join join = new Plan.Join(left.plan(), right.plan(), kind, predicate,
+                right.timestamp() >= 0 && ascending(right.plan(), right.timestamp()) ? right.timestamp() : -1, fields);
         return new Rel(join, cols, left.timestamp(), left.typed(), unreadable);
     }
 

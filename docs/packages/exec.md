@@ -180,7 +180,7 @@ rows in input order.
 - a time or `LONG` key, then a `SYMBOL`: such an array for the current first key, emptied when that key changes. This
   is the shape of a `SAMPLE BY` over sorted data;
 - anything else: a hash table, at most half full, over the hashes of `Hashing` in [vector](vector.md). `RowsSet`,
-  `JoinCursor`, `AsOfTable` and `AsOfJoinCursor` hash with it too.
+  `JoinCursor`, `KeyedRows` and `AsOfJoinCursor` hash with it too.
 
 NULL is a key like any other. The 1,000,001st group is refused with `cannot hold more groups in memory`.
 
@@ -269,6 +269,26 @@ of the left input, and for one left row in the order of the right.
   together in a chain. `build` fills the chains from the last row back, so a chain reads in input order.
 - **By loop** otherwise. The condition is evaluated for each left row over each page of the right side.
 
+**By key and time span**, `SpanJoinCursor` runs an inner or left join whose condition names keys and bounds the right's
+designated timestamp by values of the left row (`KeySpan`), when the right is a segment in time order that cannot fail.
+It holds the right rows grouped by key in time order (`KeyedRows`). A left row finds its rows there by binary search, and
+what the condition has besides the keys and the span is tested for each pair found.
+
+A right of more than 65,536 rows, and at least eight times the left's, is not read whole:
+
+1. The left is read first and held, at most 65,536 rows, and each row's span is computed. `KeySpans` joins the spans of
+   each key that meet.
+2. The right's scan takes the spans of all keys as its ranges, at most 64, the closest ones made one. Each frame keeps the
+   rows that lie in a span of their own key.
+
+Step 2 needs the key as well as the time: on the wind farm's data the spans of 215 events cover half of the 6.2 million
+readings, and 2 % of them are of the right turbine. Any other right is read whole first, and the left streams in frames.
+An inner join by a LONG or timestamp key bounds the scan of a filtered left whose table has more than an eighth of the
+right's rows, as a hash join does. It reads the right's first key alone for that, before the left, and takes the lowest
+and the highest (`KeyRange`). A right with a filter is read whole first instead, or its filter would run twice.
+When the right rows find no room or have more than a million keys, `JoinCursor` runs instead. The executor makes the
+choice, so a filter right above an inner join can give the span. See [ADR 0039](../adr/0039-cdb-span-joins.md).
+
 A join that finds no match hands out no page, so it asks for a cancel inside its own loops: at each right page of the
 loop, and every 1,024 steps along the chains.
 
@@ -282,12 +302,18 @@ bounded. Rows with a NULL key still come through, as NULL matches NULL. A join c
 reads, so a worker keeps at most 65,536 result rows per frame. Past that, or without memory to read ahead, the frame is
 joined again by the query's thread, page by page.
 
-**ASOF JOIN** runs one of two ways, with the same answer. Over a left segment, `AsOfFramesCursor` reads the
+**ASOF JOIN** first says where its left starts: a segment by its scan, another input by its first row. `AsOfRight` then
+skips the right rows no left row can reach. With a tolerance it starts that much earlier. Without one, and with no key or
+one `SYMBOL`, it looks for the last row of each key in the newest four frames before the start, and goes on with the
+later rows. When a key is missing there, for any other key, and when at most a frame of rows lies before the start, it
+reads the right as it is: a longer look back could cost more than that.
+
+The join runs one of two ways, with the same answer. Over a left segment, `AsOfFramesCursor` reads the
 right side first into an `AsOfTable`: per key, its rows in time order. The left's frames then search that
 table on the pool, each through an `AsOfProbeCursor`, and leave in frame order. The pages and the table are
 counted as pages read ahead, of which a streamed query has 2 MiB. When there is no room for them, when the
 right has more than 65,536 rows (`MOST_RIGHT_ROWS`), or when it fails or has too many keys, the pages read so far go to
-`AsOfJoinCursor`, which reads the rest. So a `LIMIT` never waits for a large right side. A `GROUP BY`
+`AsOfJoinCursor`, which reads the rest. So a `LIMIT` waits for a few frames of a large right side at most. A `GROUP BY`
 above takes the joined frames when the first way runs, and reads the merge's pages on one thread otherwise, so the last
 digits of a double sum may differ between the two.
 
@@ -475,6 +501,11 @@ it was.
 | `AsOfJoinCursor` | the last right row at each left row's time, by one merge |
 | `AsOfFramesCursor`, `AsOfProbeCursor` | the same over the left's frames, on the pool |
 | `AsOfTable`, `AsOfTimes` | the right rows by key and time; how the two sides' times compare |
+| `AsOfRight` | the right side from where the left starts |
+| `SpanJoinCursor`, `KeySpans` | a join on keys and a span of time; the spans by key |
+| `KeyRange` | the lowest and the highest right key, which bound the left's scan |
+| `KeyedRows` | the rows of one side of a join by key, in input order |
+| `ReadAgain` | a side of a join again from its first row, after the join changed its way |
 | `Rows` | compares, hashes and copies single rows; the three meanings of equal |
 | `RowsPacker` | copies rows into a page until it is full |
 | `RowsBuffer` | many rows by number, their bytes counted |
@@ -513,7 +544,7 @@ serial answer, and `SqlDifferentialTest` compares random queries with the answer
 | change an order or a limit | `SortCursor`, `LateReadCursor.applies` | `SortCursorTest`, `SortCursorTopKTest`, `LateReadSortTest`, `RuntimeBoundTest`, `ParallelSortTest` |
 | change what a scan decides of its filter | `ScanFilter.of` | `ScanFilterTest`, `ParallelEquivalenceTest`, `SampleByLatestCursorTest` |
 | change a limit from the end | `Executor.lastRows`, `ReversedCursor` | `LimitCursorTest`, `ReversedCursorTest`, `TailLimitTest` |
-| change a join | `JoinCursor`, `AsOfJoinCursor`, `AsOfFramesCursor` | `JoinCursorTest`, `JoinKeyBoundTest`, `ParallelJoinWindowTest`, `AsOfJoinTest`, `AsOfFramesCursorTest` |
+| change a join | `JoinCursor`, `SpanJoinCursor`, `AsOfJoinCursor`, `AsOfFramesCursor`, `AsOfRight` | `SpanJoinTest`, `AsOfRightTest`, `JoinCursorTest`, `JoinKeyBoundTest`, `ParallelJoinWindowTest`, `AsOfJoinTest`, `AsOfFramesCursorTest` |
 | change what a repeated `WITH` query keeps | `SharedRows`; `Sharing` in `internal.planner` for which are shared | `SharedRowsTest`, `SharedWithTest` |
 | change `LATEST ON` | `LatestOnCursor.newestFirst` | `LatestOnCursorDifferentialTest`, `LatestOnEarlyStopTest` |
 | add a window function | `WindowCursor` | `WindowCursorTest`, `WindowValueFunctionsTest`, `WindowNullOrderTest` |

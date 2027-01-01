@@ -23,12 +23,6 @@ import dev.marregui.cdb.internal.vector.Vector;
  */
 final class Pruning {
 
-    /**
-     * The most spans a scan gets. Chosen, not measured: every partition a span meets costs two binary searches on its
-     * timestamps and a frame of its own, so a long list of instants would cut a scan into frames of a few rows.
-     */
-    private static final int MAX_SPANS = 64;
-
     private Pruning() {
     }
 
@@ -161,8 +155,8 @@ final class Pruning {
     /**
      * Narrows {@code range}, a scan's {@code [from, to)}, to what those of {@code terms}, its filter's AND terms, that
      * are an OR or an IN list on column {@code ts} leave of it. Returns the parts they leave when there are several and
-     * no more than {@link #MAX_SPANS}, else null: the range alone then holds them. No part loses a row the filter
-     * keeps.
+     * no more than {@link Plan.TimeRanges#MOST}, else null: the range alone then holds them. No part loses a row the
+     * filter keeps.
      */
     static Plan.TimeRanges spans(
             final long[] range,
@@ -192,7 +186,7 @@ final class Pruning {
         }
         range[0] = parts.getFirst()[0];
         range[1] = after(parts.getLast()[1]);
-        return parts.size() == 1 || parts.size() > MAX_SPANS ? null : timeRanges(parts, type);
+        return parts.size() == 1 || parts.size() > Plan.TimeRanges.MOST ? null : timeRanges(parts, type);
     }
 
     private static boolean isList(final Bound term, final int ts) {

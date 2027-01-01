@@ -22,6 +22,8 @@ itself. QuestDB, whose SQL cdb follows, has `ASOF JOIN` for this.
 | How it runs | Over a left input cut in frames (a scan under filters and projections), on all cores: the right input is read first and its rows sorted by key, in time order within each key; each frame then finds its rows by binary search and moves forward from there, and the frames leave in order. Otherwise, and when the right has more than 65,536 rows, does not fit in what the query may read ahead (a quarter of its memory, 2 MiB when its rows are streamed), fails or has too many keys, one serial merge, with the same answer: the right input advances to each left row's time, keeping the latest right row per key in a hash table; each input is read once. The keys held are bounded by the `GROUP BY` limit, 1,000,000. Only the right columns read above the join, its keys and its timestamp are kept. |
 | `WHERE` | Terms that read only left columns and cannot fail run on the left input, so a time range prunes its scan. Terms on right columns run after the match. |
 
+Since 2027-01-01 the right is read only from where the left starts ([ADR 0039](0039-cdb-span-joins.md)).
+
 ## 3. Consequences
 
 - A 10,000-row comparison with DuckDB's `ASOF JOIN` gave the same answers.

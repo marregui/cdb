@@ -110,11 +110,16 @@ final class AsOfFramesCursor implements FramedCursor {
 
     // the heap a page of the right side takes, and the table for its rows
     private static long bytesOf(final Page page) {
-        return page.heapBytes() + AsOfTable.ROW_BYTES * page.size;
+        return page.heapBytes() + KeyedRows.ROW_BYTES * page.size;
     }
 
     private Cursor open() {
         final int mostRows = source.frames() == 0 ? 0 : MOST_RIGHT_ROWS;
+        final long oldest = source.oldestTimestampBound();
+        if (right instanceof final AsOfRight narrowed && source.risesByRow(plan.leftTimestamp())
+                && oldest != Long.MIN_VALUE) {
+            narrowed.startAt(oldest);
+        }
         while (true) {
             source.context().check();
             final Page page;
@@ -126,7 +131,7 @@ final class AsOfFramesCursor implements FramedCursor {
             if (page == null) {
                 break;
             }
-            if (rightRows + page.size > mostRows || rightPages.size() == AsOfTable.MAX_PAGES
+            if (rightRows + page.size > mostRows || rightPages.size() == KeyedRows.MAX_PAGES
                     || !ahead.add(bytesOf(page))) {
                 return merge(page, null);
             }
@@ -148,49 +153,7 @@ final class AsOfFramesCursor implements FramedCursor {
 
     private Cursor merge(final Page uncounted, final RuntimeException failure) {
         merged = true;
-        return new AsOfJoinCursor(new ExchangeCursor(source), new ReadRight(uncounted, failure), plan, used,
-                source.context());
-    }
-
-    /** The right side again from its first row: the pages read, then the failure that ended them or the rest. */
-    private final class ReadRight implements Cursor {
-
-        private final RuntimeException failure;
-        private int page;
-        // the page there was no room for, else null
-        private Page uncounted;
-
-        ReadRight(final Page uncounted, final RuntimeException failure) {
-            this.uncounted = uncounted;
-            this.failure = failure;
-        }
-
-        @Override
-        public List<Field> fields() {
-            return right.fields();
-        }
-
-        @Override
-        public Page next() {
-            if (page < rightPages.size()) {
-                final Page out = rightPages.set(page++, null);
-                ahead.remove(bytesOf(out));
-                return out;
-            }
-            if (uncounted != null) {
-                final Page out = uncounted;
-                uncounted = null;
-                return out;
-            }
-            if (failure != null) {
-                throw failure;
-            }
-            return right.next();
-        }
-
-        @Override
-        public void close() {
-            // the join closes the right side itself
-        }
+        return new AsOfJoinCursor(new ExchangeCursor(source), new ReadAgain(rightPages, ahead,
+                AsOfFramesCursor::bytesOf, uncounted, failure, right), plan, used, source.context());
     }
 }
