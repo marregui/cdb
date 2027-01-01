@@ -704,8 +704,17 @@ public final class CdbServer implements AutoCloseable {
                             backend.run(located.sql(), offset(limit), maxRows, maxLagMillis, deadline.query.cancel));
         } catch (final CdbException e) {
             if (exchange.getResponseCode() >= 0) {
-                // part of the answer is out: handle logs the reason and drops the connection
-                throw e.isCancellation() ? new CdbException(deadline.cancelled(), e) : e;
+                // part of the answer is out: handle logs the reason and drops the connection, but for a stop, which is
+                // no fault and has its one line
+                if (!e.isCancellation()) {
+                    throw e;
+                }
+                if (deadline.query.cause() == QueryDeadlines.Cause.STOP) {
+                    final IOException cut = new IOException(deadline.cancelled(), e);
+                    logCut(exchange, admission, cut);
+                    throw cut;
+                }
+                throw new CdbException(deadline.cancelled(), e);
             }
             if (e.isCancellation()) {
                 cancelled(exchange, deadline, JsonWriter.error(query, deadline.cancelled(), -1));
@@ -1245,6 +1254,13 @@ public final class CdbServer implements AutoCloseable {
         }
     }
 
+    // the one line of an answer cut by its client or by the server's stop
+    private static void logCut(final HttpExchange exchange, final Admission admission, final IOException cut) {
+        LOG.log(Level.INFO, (admission.stopping ? "cut answer as the server stops [path="
+                : "cut answer its client did not take [path=") + exchange.getRequestURI().getPath() + ", error=" + cut
+                + ']');
+    }
+
     private static long nowMicros() {
         final Instant now = Instant.now();
         return now.getEpochSecond() * 1_000_000L + now.getNano() / 1_000;
@@ -1437,9 +1453,7 @@ public final class CdbServer implements AutoCloseable {
             try {
                 writeBounded(write);
             } catch (final IOException e) {
-                LOG.log(Level.INFO, (deadline.admission.stopping ? "cut answer as the server stops [path="
-                        : "cut answer its client did not take [path=") + exchange.getRequestURI().getPath()
-                        + ", error=" + e + ']');
+                logCut(exchange, deadline.admission, e);
                 throw e;
             }
         }

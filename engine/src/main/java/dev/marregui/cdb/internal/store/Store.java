@@ -437,8 +437,9 @@ public final class Store implements AutoCloseable {
         for (final TableState state : tables.values()) {
             final TableState.Snapshot snapshot = state.current();
             if (snapshot == null) {
-                // a close running past checkOpen
-                throw closedException();
+                // a close running past the check above, or a table dropped since the walk began
+                checkOpen();
+                continue;
             }
             names.add(snapshot.def().name());
         }
@@ -816,7 +817,10 @@ public final class Store implements AutoCloseable {
      */
     public TableReader reader(final String table) {
         checkOpen();
-        final TableState state = state(table);
+        return reader(table, state(table));
+    }
+
+    private TableReader reader(final String table, final TableState state) {
         awaitFresh(state, readLagMillis());
         final DefaultReader reader = newReader(state, false);
         if (planStale(table, reader.def())) {
@@ -824,6 +828,27 @@ public final class Store implements AutoCloseable {
             throw new DefinitionChanged(table);
         }
         return reader;
+    }
+
+    /**
+     * As {@link #reader}; null when there is no such table, or none any more once the read has waited for it. The
+     * table is looked up once: one made meanwhile, such as a view listed just before it can be read, is not there yet.
+     */
+    public TableReader readerOrNull(final String table) {
+        checkOpen();
+        final String key = TableState.key(table);
+        final TableState state = availableTable(key);
+        if (state == null) {
+            return null;
+        }
+        try {
+            return reader(table, state);
+        } catch (final CdbException e) {
+            if (!e.isCancellation() && tables.get(key) != state) {
+                return null;
+            }
+            throw e;
+        }
     }
 
     /**

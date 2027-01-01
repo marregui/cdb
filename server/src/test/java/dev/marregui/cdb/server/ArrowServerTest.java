@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.logging.Handler;
+import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 import java.util.regex.Matcher;
@@ -529,6 +530,31 @@ class ArrowServerTest {
             }
             assertThat(cuts(records)).hasSize(2).last().asString()
                     .startsWith("cut answer as the server stops [path=/arrow, error=");
+        } finally {
+            paced.close();
+            Logger.getLogger(CdbServer.class.getName()).removeHandler(capture);
+        }
+    }
+
+    /// A stop that cancels a stream between two batches leaves the same one line, and no warning: nothing went wrong.
+    @Test
+    void aStreamCancelledByTheStopIsLoggedOnce() throws Exception {
+        final List<LogRecord> records = new CopyOnWriteArrayList<>();
+        final Handler capture = capture(records);
+        final Paced backend = new Paced();
+        // small enough for the socket to take whole, so that no write is under way when the cancel comes
+        backend.batch = texts(1, 10);
+        backend.batches = 3;
+        backend.stuckAt = 1;
+        final CdbServer paced = CdbServer.start(backend, loopback(), null, LONG);
+        try (final Socket reading = ask(paced)) {
+            assertThat(reading.getInputStream().read()).isEqualTo('H');
+            paced.close();
+            assertThat(backend.failure).isInstanceOf(CdbException.class);
+            assertThat(cuts(records)).singleElement().asString()
+                    .startsWith("cut answer as the server stops [path=/arrow, error=")
+                    .contains("cancel query as the server stops [ranMillis=");
+            assertThat(records).extracting(LogRecord::getLevel).doesNotContain(Level.WARNING);
         } finally {
             paced.close();
             Logger.getLogger(CdbServer.class.getName()).removeHandler(capture);

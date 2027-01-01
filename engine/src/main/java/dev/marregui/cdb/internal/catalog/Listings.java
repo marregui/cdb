@@ -262,7 +262,7 @@ final class Listings {
         long id = 0;
         for (final String name : store.tables()) {
             final TableDef degraded = store.degradedDefinition(name);
-            final TableReader reader = degraded == null ? readerOrNull(store, name) : null;
+            final TableReader reader = degraded == null ? store.readerOrNull(name) : null;
             if (degraded == null && reader == null) {
                 continue;
             }
@@ -410,7 +410,7 @@ final class Listings {
         if (store.degradedDefinition(view) != null) {
             return Vector.NULL_LONG;
         }
-        try (final TableReader reader = readerOrNull(store, view)) {
+        try (final TableReader reader = store.readerOrNull(view)) {
             return reader == null ? Vector.NULL_LONG : reader.rowCount();
         }
     }
@@ -615,7 +615,7 @@ final class Listings {
         final PageBuilder rows = new PageBuilder(INFORMATION_SCHEMA_COLUMNS);
         for (final String name : store.tables()) {
             final TableDef degraded = store.degradedDefinition(name);
-            final TableReader reader = degraded == null ? readerOrNull(store, name) : null;
+            final TableReader reader = degraded == null ? store.readerOrNull(name) : null;
             if (degraded == null && reader == null) {
                 continue;
             }
@@ -756,18 +756,6 @@ final class Listings {
     /** A single row with no column: the source of a SELECT without FROM. */
     static Cursor oneRow() {
         return new PagesCursor(List.of(), List.of(new Page(new Vector[0], 1)));
-    }
-
-    // a table dropped between store.tables() and its read is left out, as QuestDB's tables() never fails on one
-    private static TableReader readerOrNull(final Store store, final String table) {
-        try {
-            return store.reader(table);
-        } catch (final CdbException e) {
-            if (store.def(table) == null) {
-                return null;
-            }
-            throw e;
-        }
     }
 
     /**
