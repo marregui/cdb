@@ -17,6 +17,7 @@ public final class Retention {
     // 146,097 days
     private static final long DAYS_TO_EPOCH = 719_468L;
     private static final long DAYS_PER_ERA = 146_097L;
+    private static final int MONTHS_PER_YEAR = 12;
 
     private Retention() {
     }
@@ -51,7 +52,11 @@ public final class Retention {
         return Math.min(newestMicros, now.getEpochSecond() * 1_000_000L + now.getNano() / 1_000);
     }
 
-    /** The start of the partition holding {@code micros} under {@code partitionBy}, UTC; Long.MIN_VALUE for NONE. */
+    /**
+     * The start of the partition holding {@code micros} under {@code partitionBy}, UTC; Long.MIN_VALUE for NONE. Under
+     * YEAR the years -1 and 0 are one partition, which starts with the year -1: releases before this one wrote both
+     * years' rows into one partition, and such a partition's rows must not overlap another's.
+     */
     public static long floor(final long micros, final PartitionBy partitionBy) {
         return switch (partitionBy) {
             case NONE -> Long.MIN_VALUE;
@@ -61,12 +66,31 @@ public final class Retention {
                 final long days = Math.floorDiv(micros, DAY_MICROS);
                 yield (days - Math.floorMod(days + EPOCH_DAYS_AFTER_MONDAY, 7L)) * DAY_MICROS;
             }
-            case MONTH -> {
-                final long civil = civil(Math.floorDiv(micros, DAY_MICROS));
-                yield epochDay(civil / 100L, (int) (civil % 100L)) * DAY_MICROS;
+            case MONTH -> epochDay(month(Math.floorDiv(micros, DAY_MICROS))) * DAY_MICROS;
+            case YEAR -> {
+                final long year = Math.floorDiv(month(Math.floorDiv(micros, DAY_MICROS)), MONTHS_PER_YEAR);
+                yield epochDay((year == 0L ? -1L : year) * MONTHS_PER_YEAR) * DAY_MICROS;
             }
-            case YEAR -> epochDay(civil(Math.floorDiv(micros, DAY_MICROS)) / 100L, 1) * DAY_MICROS;
         };
+    }
+
+    /**
+     * The start that releases before 1.17.0 computed for the partition starting at {@code lowerBound}, and wrote into
+     * the partition's Parquet file: {@code lowerBound} itself but for a month or a year before the year 0. They took
+     * year and month from one number with a division that rounds towards zero, so a month of the year y became month
+     * m - 100 of the year y + 1.
+     */
+    public static long earlierStart(final long lowerBound, final PartitionBy partitionBy) {
+        if (partitionBy != PartitionBy.MONTH && partitionBy != PartitionBy.YEAR) {
+            return lowerBound;
+        }
+        final long month = month(Math.floorDiv(lowerBound, DAY_MICROS));
+        if (month >= 0L) {
+            return lowerBound;
+        }
+        final long year = Math.floorDiv(month, MONTHS_PER_YEAR) + 1L;
+        return DAY_MICROS * (partitionBy == PartitionBy.YEAR ? epochDay(year, 1)
+                : epochDay(year, Math.floorMod(month, MONTHS_PER_YEAR) + 1 - 100));
     }
 
     /** The start of the partition after the one starting at {@code lowerBound}; {@link Long#MAX_VALUE} for NONE. */
@@ -76,29 +100,25 @@ public final class Retention {
             case HOUR -> lowerBound + HOUR_MICROS;
             case DAY -> lowerBound + DAY_MICROS;
             case WEEK -> lowerBound + WEEK_MICROS;
-            case MONTH -> {
-                final long civil = civil(Math.floorDiv(lowerBound, DAY_MICROS));
-                final long year = civil / 100L;
-                final int month = (int) (civil % 100L);
-                yield (month == 12 ? epochDay(year + 1L, 1) : epochDay(year, month + 1)) * DAY_MICROS;
+            case MONTH -> epochDay(month(Math.floorDiv(lowerBound, DAY_MICROS)) + 1L) * DAY_MICROS;
+            case YEAR -> {
+                final long year = Math.floorDiv(month(Math.floorDiv(lowerBound, DAY_MICROS)), MONTHS_PER_YEAR);
+                yield epochDay((year == -1L ? 1L : year + 1L) * MONTHS_PER_YEAR) * DAY_MICROS;
             }
-            case YEAR -> epochDay(civil(Math.floorDiv(lowerBound, DAY_MICROS)) / 100L + 1L, 1) * DAY_MICROS;
         };
     }
 
     // whole months from loMicros to hiMicros, loMicros <= hiMicros: the difference of their months, less one when
     // loMicros lies further into its month than hiMicros does into its own
     private static long monthsBetween(final long loMicros, final long hiMicros) {
-        final long loMonth = civil(Math.floorDiv(loMicros, DAY_MICROS));
-        final long hiMonth = civil(Math.floorDiv(hiMicros, DAY_MICROS));
-        final long months = (hiMonth / 100L - loMonth / 100L) * 12L + hiMonth % 100L - loMonth % 100L;
+        final long months = month(Math.floorDiv(hiMicros, DAY_MICROS)) - month(Math.floorDiv(loMicros, DAY_MICROS));
         final long loIntoMicros = loMicros - floor(loMicros, PartitionBy.MONTH);
         final long hiIntoMicros = hiMicros - floor(hiMicros, PartitionBy.MONTH);
         return loIntoMicros > hiIntoMicros ? months - 1L : months;
     }
 
-    /** The year and month of {@code epochDay}, as {@code year * 100 + month}. */
-    private static long civil(final long epochDay) {
+    /** The month {@code epochDay} lies in, counted from January of the year 0; negative before it. */
+    private static long month(final long epochDay) {
         final long z = epochDay + DAYS_TO_EPOCH;
         final long era = Math.floorDiv(z, DAYS_PER_ERA);
         final long dayOfEra = z - era * DAYS_PER_ERA;
@@ -107,7 +127,13 @@ public final class Retention {
         final long shiftedMonth = (5L * dayOfYear + 2L) / 153L;
         final long month = shiftedMonth < 10L ? shiftedMonth + 3L : shiftedMonth - 9L;
         final long year = yearOfEra + era * 400L + (month <= 2L ? 1L : 0L);
-        return year * 100L + month;
+        return year * MONTHS_PER_YEAR + month - 1L;
+    }
+
+    /** The epoch day of the first day of {@code monthFromYear0}, counted as {@link #month} counts it. */
+    private static long epochDay(final long monthFromYear0) {
+        return epochDay(Math.floorDiv(monthFromYear0, MONTHS_PER_YEAR),
+                Math.floorMod(monthFromYear0, MONTHS_PER_YEAR) + 1);
     }
 
     /** The epoch day of the first day of {@code month} of {@code year}. */

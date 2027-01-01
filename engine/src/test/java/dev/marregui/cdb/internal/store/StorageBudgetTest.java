@@ -181,6 +181,46 @@ class StorageBudgetTest {
         }
     }
 
+    /// A commit admitted before a measure begins, and written after the measure passed its log, is in no file the
+    /// measure saw: its bytes stay admitted, so the commits after it cannot pass the limit by them. They are counted
+    /// twice at most until the next measure, which takes them off.
+    @Test
+    void aMeasureKeepsTheBytesOfACommitNotYetWritten() {
+        final long limit = emptyBytes() + 130_000L;
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
+            final StorageBudget budget = store.budget();
+            budget.admit("a", 60_000L, 60_000L, () -> 0L);
+            budget.usage();
+            // the record is written and its apply done: only the admission still counts it
+            budget.applyQueued(60_000L);
+            assertThat(budget.admittedBytes()).isEqualTo(60_000L);
+            assertThatThrownBy(() -> budget.admit("b", 40_000L, 40_000L, () -> 0L))
+                    .isInstanceOf(CdbException.class).hasMessageContaining(LIMIT);
+            budget.usage();
+            assertThat(budget.admittedBytes()).isZero();
+            budget.admit("b", 40_000L, 40_000L, () -> 0L);
+            budget.applyQueued(40_000L);
+        }
+    }
+
+    /// A measure that runs between the two counts of an admission takes none of its bytes off either.
+    @Test
+    void aMeasureInTheMiddleOfAnAdmissionKeepsItsBytes() {
+        final long limit = emptyBytes() + 200_000L;
+        try (final Store store = Store.open(root, new CdbOptions(0L, limit))) {
+            final StorageBudget budget = store.budget();
+            final AtomicLong measures = new AtomicLong();
+            budget.betweenCounts = () -> {
+                budget.usage();
+                measures.incrementAndGet();
+            };
+            budget.admit("a", 60_000L, 60_000L, () -> 0L);
+            budget.applyQueued(60_000L);
+            assertThat(measures).hasValue(1L);
+            assertThat(budget.admittedBytes()).isEqualTo(60_000L);
+        }
+    }
+
     /// A partitioned UPDATE is checked at its commit by the new files of every partition it rewrites: one that would
     /// pass the limit is refused and the values stay as they were, before and after a reopen.
     @Test
@@ -1523,6 +1563,13 @@ class StorageBudgetTest {
             }
             LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(pauseMillis));
             pauseMillis = Math.min(pauseMillis * 2L, 500L);
+        }
+    }
+
+    // what the root of a store without tables takes
+    private long emptyBytes() {
+        try (final Store store = Store.open(root)) {
+            return store.storageUsage().totalBytes();
         }
     }
 

@@ -189,6 +189,31 @@ tasks.assemble {
     dependsOn(tasks.shadowJar)
 }
 
+// ./gradlew coverageReport [-PcoverageData=<folder>]: one JaCoCo report over the three modules, from what the tests of
+// every module ran: the execution data under the folder, as CI brings it from its test jobs, or the data this
+// checkout's own test runs left. It runs no test itself; tools/coverage/coverage.py compares it with config/coverage
+tasks.register<JacocoReport>("coverageReport") {
+    group = "verification"
+    description = "Reports the coverage of all modules from the execution data the test tasks left"
+    val data = fileTree((findProperty("coverageData") ?: rootDir).toString()) { include("**/build/jacoco/*.exec") }
+    executionData(data)
+    subprojects.forEach { module ->
+        val main = provider { module.extensions.getByType<SourceSetContainer>()["main"] }
+        sourceDirectories.from(main.map { it.java.sourceDirectories })
+        classDirectories.from(main.map { it.output.classesDirs })
+    }
+    reports {
+        xml.required = true
+        html.required = true
+    }
+    // a report without data would say that nothing is covered, and the plugin's own condition skips the task then: an
+    // earlier run's report would stand for this one
+    setOnlyIf { true }
+    doFirst { require(!data.isEmpty) { "no execution data, run the tests first [folder=${data.dir}]" } }
+    // the data may be there or not, and the tests of this checkout, if they run in the same build, write it
+    mustRunAfter(allprojects.map { it.tasks.withType<Test>() })
+}
+
 // ./gradlew serve -Proot=<folder> -Pport=9100 [-PpgPort=8813] [-Pbind=<address>]: a cdb server from the sources;
 // pgPort adds the PostgreSQL wire, bind is the address of both (127.0.0.1 unless set; with no --auth-dir passed,
 // CdbServe refuses a non-loopback address); the default root is the folder comando opens for a cdb connection

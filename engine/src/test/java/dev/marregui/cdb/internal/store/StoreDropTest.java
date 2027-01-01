@@ -700,7 +700,7 @@ class StoreDropTest {
             write(store, "m", DAY2);
             final TableState state = store.states().iterator().next();
             // the drop's own step under the lock, without the close that follows it
-            state.applyLock.lock();
+            ApplyLocks.lockApply(state);
             try {
                 store.applier().forget(state);
             } finally {

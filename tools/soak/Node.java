@@ -100,7 +100,8 @@ final class Node implements AutoCloseable {
     Reply query(final String sql) throws IOException, InterruptedException {
         final Reply reply = get("/exec?query=" + URLEncoder.encode(sql, StandardCharsets.UTF_8));
         final Matcher count = COUNT.matcher(reply.body);
-        return new Reply(reply.status, reply.body, count.find() ? Long.parseLong(count.group(1)) : 0);
+        return new Reply(reply.status, reply.unavailable, reply.body,
+                count.find() ? Long.parseLong(count.group(1)) : 0);
     }
 
     /** Has the server stopped and the backup restored and served; {@code false} when that failed. */
@@ -159,7 +160,8 @@ final class Node implements AutoCloseable {
 
     private Reply send(final HttpRequest request) throws IOException, InterruptedException {
         final HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
-        return new Reply(response.statusCode(), response.body(), 0);
+        return new Reply(response.statusCode(), response.headers().firstValue("Cdb-Unavailable").orElse(""),
+                response.body(), 0);
     }
 
     private Endpoint started() throws IOException, InterruptedException {
@@ -183,11 +185,20 @@ final class Node implements AutoCloseable {
         }
     }
 
-    /** An answer; {@code rows} is 0 for anything but a query. */
-    record Reply(int status, String body, long rows) {
+    /**
+     * An answer. {@code unavailable} is why it is a 503, empty for any other; {@code rows} is 0 for anything but a
+     * query.
+     */
+    record Reply(int status, String unavailable, String body, long rows) {
 
         String describe() {
-            return "status=" + status + ", body=" + body.substring(0, Math.min(300, body.length())).strip();
+            return "status=" + status + ", unavailable=" + unavailable + ", body="
+                    + body.substring(0, Math.min(300, body.length())).strip();
+        }
+
+        /** Whether this refuses a read because writes were not applied in the time it waited for them. */
+        boolean notApplied() {
+            return unavailable.equals("not-applied");
         }
     }
 

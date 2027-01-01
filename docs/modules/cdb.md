@@ -4,7 +4,7 @@
 
 ## In one paragraph
 
-cdb is a database of tables of timestamped rows, stored by column, one folder per time slice. It speaks SQL, answers
+cdb is a database of tables of timestamped rows, stored by column and cut by time. It speaks SQL, answers
 over HTTP and the PostgreSQL wire, and its published jar needs only a JDK to run. This page is for you if you change
 the engine: its packages, the path of a query, the path of a commit, the files, the threads, the dependencies and
 the tests.
@@ -14,8 +14,9 @@ To use cdb, read
 
 ## 1. The idea: columns, time, files
 
-A table is a folder. A partition is a sub-folder that holds one slice of time. A column is a file in that
-sub-folder. Rows sit in timestamp order, so "the last hour" is a short walk, not a search.
+A table is a folder. A partition is one slice of time, in a sub-folder, or in several when
+[late rows cut it](../cdb.md#53-partitions). A column is a file in each of them. Rows sit in timestamp order, so "the
+last hour" is a short walk, not a search.
 
 ![The files of one table and the format of a log frame](../images/mod-cdb-files.svg)
 
@@ -92,32 +93,32 @@ refused too, once it comes to that table, and its unfinished copy is removed.
 
 **Packages.** A program may use the two public packages. Everything under `dev.marregui.cdb.internal` can change in any
 release. The packages are listed from the bottom up: a class uses only its own package and the ones above it in this
-table, and `CdbLayersTest` checks it. How each works inside is on a page of its own under [`packages/`](../packages).
+table, and `CdbLayersTest` checks it. The name of each leads to the page that says how it works inside.
 
 | Package | Role | Main classes |
 |---|---|---|
-| `dev.marregui.cdb` | Public. The API's values, which every package uses, and `Timestamps` | `CdbType`, `CdbException`, `CommitInDoubtException`, `CdbCancel`, `CdbAppender`, `CdbOptions` |
-| `internal.json` | Checks and predicates over UTF-8 JSON | `Json`, `JsonPath`, `JsonSchema`, `JsonSchemaErrors`, `JsonLookup`, `JsonPredicate`, `JsonOperand`, `JsonEvaluator`, `JsonValue`, `JsonNumber`, `JsonEquality`, `JsonContainment`, `JsonEdit`, `JsonChildren`, `TextPattern` |
-| `internal.vector` | A page of rows, by column | `Vector`, `Page`, `Field`, `Cursor`, `VariableColumn`, `TextColumn`, `ArrayColumn`, `BinaryColumn`, `SymbolDictionary`, `Civil` (calendar dates), `TextValues` (text to a number or a boolean) |
-| `internal.store.schema` | A table's definition, and a view's | `TableDef`, `ColumnDef`, `Generated`, `PartitionBy`; `ViewDef`, `ViewInput`, `ViewMapping`, `RefreshPolicy`, `TimeSpans` (sorted time ranges) |
-| `internal.store.files` | The files' formats, writes and forces | `TableFiles`, `ViewFiles` (the text of `_view`), `StoreFiles`, `StoreDiagnostics`, `ExternalFiles` (the files folder), `ExternalFile` |
-| `internal.store.wal` | The log and the rows it holds until they are applied | `Wal`, `RowBlock`, `BlockArenas` |
-| `internal.store.partition` | One partition: reading it, rewriting it, keeping it as Parquet | `Version`, `PartitionReader`, `PartitionRewrite`, `Dedup`, `Mappings`, `SymbolTable`, `ZoneMap`, `ColumnPacker`, `PackedColumn`, `Retention`, `ParquetFormat`, `ParquetInflate`, `ExternalParquet`, `ExternalRows`, `ExternalSchema` |
-| `internal.parquet` | The Parquet file of a detached partition, and the Parquet files of `read_parquet` (module `parquet`) | `ParquetPartitionCodec`, `ExternalParquetReader`, `FileGroups`, `GroupRows`, `FileColumn`, `ListValues`, `PageCodecs` |
-| `internal.store` | Snapshots, commits and the threads behind them, which share the locks of section 5 | `Store`, `TableState`, `DefaultWriter`, `GeneratedColumns`, `Applier`, `ApplySchedule`, `Checkpointer`, `Checkpoint`, `Compressor`, `LogForcer`, `IlpAppender`, `StorageBudget`, `Views` and `ViewState` (what each view has yet to compute) |
-| `internal.sql` | Text to a syntax tree | `Lexer`, `Parser`, `Ast`, `SqlJson` (where a JSON value starts in a statement) |
-| `internal.plan` | The plan tree | `Plan`, `Bound`, `ColumnUse`, `PlanText` |
-| `internal.expr` | Expressions and functions, with their type rules | `Functions`, `ScalarFunctions`, `Signatures`, `Aggregate`, `Arithmetic`, `Comparison`, `Logic`, `Cast`, `InSet`, `Like`, `TimeFns`, `DateFormat`, `TextFns`, `BinaryFns`, `JsonFns`, `GeneratorFns` |
-| `internal.agg` | Aggregate functions | `Accumulator`, `Aggregates`, `VarianceAccumulator` and other implementations |
-| `internal.exec.pool` | The threads of parallel queries, of Parquet files read ahead and of an `INSERT`'s files | `QueryPool`, `QueryContext` |
-| `internal.catalog` | Table, column, partition, write-ahead log and storage listings; the rows of files | `Catalog`, `Listings` (`tables()`, `SHOW COLUMNS`, `show_wal()`, `SHOW STORAGE`), `FileCursor`, `ParquetFrames`, `FileTerms`, `CsvRows`, `CsvRecords` |
-| `internal.planner` | A syntax tree to a plan: names, types and the shape of the work | `Planner`, `SelectPlanner`, `Binder`, `EachQueryBinder`, `Ddl`, `GeneratedColumn`, `Pruning`, `ScanTerms`, `Pushdown`, `FileSources`, `Times`, `ViewPlanner` |
-| `internal.exec` | Operators over pages of rows, and the runners of statements that change data | `Executor`, `ScanCursor`, `FilterCursor`, `GroupByCursor`, `SampleByCursor`, `LatestOnCursor`, `SortCursor`, `LateReadCursor`, `JoinCursor`, `SpanJoinCursor`, `AsOfJoinCursor`, `AsOfRight`, `JsonEachCursor`, `EachRows`, `WindowCursor`, `ExchangeCursor`, `Frames`; `InsertRunner`, `ReplaceRunner`, `UpdateRunner`, `DeleteRunner`, `AlterRunner`, `ColumnRunner`, `DropRunner`, `BackupRunner`; for views `ViewSpans`, `ViewReads`, `ViewRunner`, `ViewRefresher` |
-| `dev.marregui.cdb` | Public. The API's entry points | `Cdb`, `CdbResult`, `CdbHealth` |
-| `internal.server.wire` | What both listeners share: SQL text with parameters, values as text and binary, limits, access | `PgSql`, `PgTypes`, `PgOutput`, `JsonWriter`, `ArrowWriter`, `QueryBody`, `Limits`, `Access`, `Role`, `Metrics` |
-| `internal.server.ingest` | Rows from a request to a commit | `IlpParser`, `JsonLines`, `CommitQueue` |
-| `dev.marregui.cdb.server` | Public. The listeners (module `server`) | `CdbServer`, `PgServer`, `Secrets`, `Tls` |
-| `dev.marregui.cdb` | The server's `main` (module `server`); its name is the one every start command uses | `CdbServe` |
+| [`dev.marregui.cdb`](../packages/cdb.md) | Public. The API's values, which every package uses, and `Timestamps` | `CdbType`, `CdbException`, `CommitInDoubtException`, `CdbCancel`, `CdbAppender`, `CdbOptions` |
+| [`internal.json`](../packages/json.md) | Checks and predicates over UTF-8 JSON | `Json`, `JsonPath`, `JsonSchema`, `JsonSchemaErrors`, `JsonLookup`, `JsonPredicate`, `JsonOperand`, `JsonEvaluator`, `JsonValue`, `JsonNumber`, `JsonEquality`, `JsonContainment`, `JsonEdit`, `JsonChildren`, `TextPattern` |
+| [`internal.vector`](../packages/vector.md) | A page of rows, by column | `Vector`, `Page`, `Field`, `Cursor`, `VariableColumn`, `TextColumn`, `ArrayColumn`, `BinaryColumn`, `SymbolDictionary`, `Civil` (calendar dates), `TextValues` (text to a number or a boolean) |
+| [`internal.store.schema`](../packages/store-schema.md) | A table's definition, and a view's | `TableDef`, `ColumnDef`, `Generated`, `PartitionBy`; `ViewDef`, `ViewInput`, `ViewMapping`, `RefreshPolicy`, `TimeSpans` (sorted time ranges) |
+| [`internal.store.files`](../packages/store-files.md) | The files' formats, writes and forces | `TableFiles`, `ViewFiles` (the text of `_view`), `StoreFiles`, `StoreDiagnostics`, `ExternalFiles` (the files folder), `ExternalFile` |
+| [`internal.store.wal`](../packages/store-wal.md) | The log and the rows it holds until they are applied | `Wal`, `RowBlock`, `BlockArenas` |
+| [`internal.store.partition`](../packages/store-partition.md) | One partition: reading it, rewriting it, keeping it as Parquet | `Version`, `PartitionReader`, `PartitionRewrite`, `Dedup`, `Mappings`, `SymbolTable`, `ZoneMap`, `ColumnPacker`, `PackedColumn`, `Retention`, `ParquetFormat`, `ParquetInflate`, `ExternalParquet`, `ExternalRows`, `ExternalSchema` |
+| [`internal.parquet`](../packages/parquet.md) | The Parquet file of a detached partition, and the Parquet files of `read_parquet` (module `parquet`) | `ParquetPartitionCodec`, `ExternalParquetReader`, `FileGroups`, `GroupRows`, `FileColumn`, `ListValues`, `PageCodecs` |
+| [`internal.store`](../packages/store.md) | Snapshots, commits and the threads behind them, which share the locks of section 5 | `Store`, `TableState`, `DefaultWriter`, `GeneratedColumns`, `Applier`, `ApplySchedule`, `Checkpointer`, `Checkpoint`, `Compressor`, `LogForcer`, `IlpAppender`, `StorageBudget`, `Views` and `ViewState` (what each view has yet to compute) |
+| [`internal.sql`](../packages/sql.md) | Text to a syntax tree | `Lexer`, `Parser`, `Ast`, `SqlJson` (where a JSON value starts in a statement) |
+| [`internal.plan`](../packages/plan.md) | The plan tree | `Plan`, `Bound`, `ColumnUse`, `PlanText` |
+| [`internal.expr`](../packages/expr.md) | Expressions and functions, with their type rules | `Functions`, `ScalarFunctions`, `Signatures`, `Aggregate`, `Arithmetic`, `Comparison`, `Logic`, `Cast`, `InSet`, `Like`, `TimeFns`, `DateFormat`, `TextFns`, `BinaryFns`, `JsonFns`, `GeneratorFns` |
+| [`internal.agg`](../packages/agg.md) | Aggregate functions | `Accumulator`, `Aggregates`, `VarianceAccumulator` and other implementations |
+| [`internal.exec.pool`](../packages/exec-pool.md) | The threads of parallel queries, of Parquet files read ahead and of an `INSERT`'s files | `QueryPool`, `QueryContext` |
+| [`internal.catalog`](../packages/catalog.md) | Table, column, partition, write-ahead log and storage listings; the rows of files | `Catalog`, `Listings` (`tables()`, `SHOW COLUMNS`, `show_wal()`, `SHOW STORAGE`), `FileCursor`, `ParquetFrames`, `FileTerms`, `CsvRows`, `CsvRecords` |
+| [`internal.planner`](../packages/planner.md) | A syntax tree to a plan: names, types and the shape of the work | `Planner`, `SelectPlanner`, `Binder`, `EachQueryBinder`, `Ddl`, `GeneratedColumn`, `Pruning`, `ScanTerms`, `Pushdown`, `FileSources`, `Times`, `ViewPlanner` |
+| [`internal.exec`](../packages/exec.md) | Operators over pages of rows, and the runners of statements that change data | `Executor`, `ScanCursor`, `FilterCursor`, `GroupByCursor`, `SampleByCursor`, `LatestOnCursor`, `SortCursor`, `LateReadCursor`, `JoinCursor`, `SpanJoinCursor`, `AsOfJoinCursor`, `AsOfRight`, `JsonEachCursor`, `EachRows`, `WindowCursor`, `ExchangeCursor`, `Frames`; `InsertRunner`, `ReplaceRunner`, `UpdateRunner`, `DeleteRunner`, `AlterRunner`, `ColumnRunner`, `DropRunner`, `BackupRunner`; for views `ViewSpans`, `ViewReads`, `ViewRunner`, `ViewRefresher` |
+| [`dev.marregui.cdb`](../packages/cdb.md) | Public. The API's entry points | `Cdb`, `CdbResult`, `CdbHealth` |
+| [`internal.server.wire`](../packages/server-wire.md) | What both listeners share: SQL text with parameters, values as text and binary, limits, access | `PgSql`, `PgTypes`, `TimestampTexts`, `PgOutput`, `JsonWriter`, `ArrowWriter`, `QueryBody`, `Limits`, `Access`, `Role`, `Metrics` |
+| [`internal.server.ingest`](../packages/server-ingest.md) | Rows from a request to a commit | `IlpParser`, `JsonLines`, `CommitQueue` |
+| [`dev.marregui.cdb.server`](../packages/server.md) | Public. The listeners (module `server`) | `CdbServer`, `PgServer`, `Secrets`, `Tls` |
+| [`dev.marregui.cdb`](../packages/server.md) | The server's `main` (module `server`); its name is the one every start command uses | `CdbServe` |
 
 `CdbType` has twelve types: `BOOLEAN`, `LONG`, `DOUBLE`, `TIMESTAMP`, `SYMBOL`, `VARCHAR`, `JSON`, `TIMESTAMP_NS`,
 `UUID`, `DOUBLE_ARRAY`, `LONG_ARRAY` and `BINARY`. Each type has a reserved NULL value; that of a `BOOLEAN` is the byte
@@ -253,8 +254,8 @@ A commit takes one of two paths.
 
 Before either path, a commit that adds or rewrites rows passes `StorageBudget` (`DefaultWriter.admit`): the file
 system's free space must hold the bytes its values take on disk (`diskBytes`), twice for a logged commit; the committed
-rows its apply writes anew (`rewriteBytes`: the part each row falls in and the partition's tail, by `appendable`, the
-rule `writePartitions` uses, with the columns a partition lacks written NULL); the bytes the queued commits' applies will write (`TableState.Queued.diskBytes`); and a
+rows its apply writes anew (`PartRules.rewriteBytes`: the part each row falls in and the partition's tail, by
+`PartRules.appendable`, the rule `writePartitions` uses, with the columns a partition lacks written NULL); the bytes the queued commits' applies will write (`TableState.Queued.diskBytes`); and a
 64 MiB reserve. With a storage limit (`CdbOptions.storageLimitBytes`), the root's measured bytes plus the queued bytes
 plus the commit must fit. An `UPDATE`, or an `ADD COLUMN` of a generated column, passes it once at its commit, for the
 columns it writes in all its partitions (by its new values when the table has no partitions); a commit that truncates or
@@ -326,8 +327,9 @@ bound, in time order, no timestamp in two. A query reads them as it reads partit
 of them; `PartitionReader.partsEnd` finds where a partition ends for the statements that take it whole.
 `DefaultWriter.PartsWrite` gives each new row to the last part that starts at or before it. Rows in the gap after a part
 that takes no more go to the part after it while that one is short, so a gap filled newest first does not leave a part
-per commit. A late row cuts its part: the rows before it stay, as a `Version` of the same folder with fewer rows, and
-nothing is appended to that folder again (`TableState.torn`). The rest is written in pieces of 65,536 rows, or a 64th of
+per commit. A late row cuts its part: older rows stay, as a `Version` of the same folder with fewer rows, and nothing
+is appended to that folder again (`TableState.torn`). In the last part the cut lies up to twice as far from the end as
+the late row, and a part of which fewer than 32,768 rows would stay is written anew whole. The rest is written in pieces of 65,536 rows, or a 64th of
 the partition. The last part, the tail, is written anew by each batch with late rows. When it holds twice the rows
 `LateTail` keeps, the oldest move to the end of the part before it. See [ADR 0038](../adr/0038-cdb-partition-parts.md).
 
@@ -422,12 +424,12 @@ for 60 s, so a version's files are released 60 to 70 s after its last read
 `CdbServe` runs the engine as a process of its own:
 `java --enable-native-access=ALL-UNNAMED -cp cdb-<version>.jar dev.marregui.cdb.CdbServe <root> <port>` (the flag keeps
 JDK 25 from warning when the bundled Hadoop code loads), or `./gradlew serve -Proot=<folder>` from the repository. It
-opens two listeners, the three doors:
+opens an HTTP listener, and with `--pg-port` a second one for the PostgreSQL wire:
 
 | Listener | Speaks |
 |---|---|
 | `CdbServer` | `GET /exec?query=…` answers JSON; `POST /query` takes the statement and its parameters in the body (`QueryBody`) and answers JSON or JSON lines; `/arrow` takes a query either way and answers an Arrow stream (`ArrowWriter`), one batch or more for each page `Cdb.stream` hands over, at most 16 streams at once beside the other requests; `POST /write` takes line protocol; `POST /ingest/<table>` takes JSON lines (`JsonLines`); `GET /ready` and `GET /metrics` (`Metrics`) tell the server's state from `Cdb.health()` |
-| `PgServer` | A subset of the PostgreSQL wire protocol 3.0, with `--pg-port`; counts its connections and statements in the `Metrics` of the `CdbServer` it is started with |
+| `PgServer` | A subset of the PostgreSQL wire protocol 3.0; counts its connections and statements in the `Metrics` of the `CdbServer` it is started with |
 
 `Limits`, `CdbServer` and `PgServer` hold the bounds a request meets; their values are in [cdb §9](../cdb.md#9-limits).
 `PgServer` gives a new connection 10 s to finish its startup. At capacity, up to four more connections may send a cancel

@@ -101,26 +101,31 @@ final class Admission implements Executor {
     }
 
     /**
-     * Counts the current request as a stream until {@link #endStream}; false, and no stream, when as many run as
-     * may and none ends within {@link Limits#ARROW_STREAM_WAIT_MILLIS}, or the server stops. Either way the request
-     * is no longer among those in flight, so one that waits keeps no other out; the open connections bound them.
+     * Counts the current request as a stream until {@link #endStream} and returns null; else no stream, and why: as
+     * many run as may and none ends within {@link Limits#ARROW_STREAM_WAIT_MILLIS}, or the server stops. Either way the
+     * request is no longer among those in flight, so one that waits keeps no other out; the open connections bound
+     * them.
      */
-    boolean startStream() {
+    Unavailable startStream() {
         REQUEST.get().release();
         final long startNanos = System.nanoTime();
         final long waitNanos = TimeUnit.MILLISECONDS.toNanos(Limits.ARROW_STREAM_WAIT_MILLIS);
         try {
             while (!streams.tryAcquire(STREAM_POLL_MILLIS, TimeUnit.MILLISECONDS)) {
-                if (stopping || System.nanoTime() - startNanos >= waitNanos) {
-                    return false;
+                if (stopping) {
+                    return Unavailable.STOPPING;
+                }
+                if (System.nanoTime() - startNanos >= waitNanos) {
+                    return Unavailable.STREAMS;
                 }
             }
         } catch (final InterruptedException _) {
+            // places may be free: whoever interrupts a request's thread wants it to end, as the stop does
             Thread.currentThread().interrupt();
-            return false;
+            return Unavailable.STOPPING;
         }
         metrics.countArrowStarted();
-        return true;
+        return null;
     }
 
     // one admitted request: the bound of its response, and its place among the requests in flight, given back once, by

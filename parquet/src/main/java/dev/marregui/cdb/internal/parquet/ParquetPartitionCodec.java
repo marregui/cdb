@@ -141,8 +141,9 @@ public final class ParquetPartitionCodec implements ParquetFormat {
             final int columns = stored.getFieldCount();
             final int tableColumns = def.columns().size();
             if (columns <= def.timestampIndex() || columns > tableColumns
-                    || !metadata(def, columns, lowerBoundMicros).entrySet().stream()
-                            .allMatch(entry -> Objects.equals(entry.getValue(), metadata.get(entry.getKey())))
+                    || !describes(metadata, def, columns, lowerBoundMicros)
+                            && !describes(metadata, def, columns,
+                                    Retention.earlierStart(lowerBoundMicros, def.partitionBy()))
                     || !stored.equals(schema(def, columns))) {
                 throw new IOException("invalid detached Parquet schema [file=" + file + ", footerColumns=" + columns
                         + ", tableColumns=" + tableColumns + ", timestampIndex=" + def.timestampIndex() + ']');
@@ -389,6 +390,13 @@ public final class ParquetPartitionCodec implements ParquetFormat {
         final Logger log = Logger.getLogger(name);
         log.setLevel(level);
         return log;
+    }
+
+    // true when a footer's notes are those of a partition of def that starts at lowerBoundMicros
+    private static boolean describes(final Map<String, String> notes, final TableDef def, final int columns,
+            final long lowerBoundMicros) {
+        return metadata(def, columns, lowerBoundMicros).entrySet().stream()
+                .allMatch(entry -> Objects.equals(entry.getValue(), notes.get(entry.getKey())));
     }
 
     private static Map<String, String> metadata(final TableDef def, final int columns, final long lowerBoundMicros) {

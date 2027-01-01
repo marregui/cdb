@@ -19,11 +19,11 @@ import org.jetbrains.annotations.TestOnly;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.CommitInDoubtException;
-import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.json.Json;
 import dev.marregui.cdb.internal.json.JsonSchema;
 import dev.marregui.cdb.internal.store.files.Growth;
+import dev.marregui.cdb.internal.store.files.Published;
 import dev.marregui.cdb.internal.store.files.StoreDiagnostics;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.files.TableFiles;
@@ -78,8 +78,6 @@ final class DefaultWriter implements TableWriter {
     private static final long QUESTION_MARKS = '?' * BYTE_ONES;
     private static final System.Logger LOG = System.getLogger(DefaultWriter.class.getName());
     private static final int INITIAL_ROWS = 1024;
-    // 0001-01-01: the partition starts of Retention are exact from year 0 on
-    private static final long YEAR_ONE_MICROS = -62_135_596_800_000_000L;
     private static final long[] NO_DETACHED_STARTS = new long[0];
 
     private final Store store;
@@ -814,7 +812,8 @@ final class DefaultWriter implements TableWriter {
         final int ts = def.timestampIndex();
         final List<Version> partitions = committed().partitions();
         // the rows tell which part of the partition they are
-        final int at = partAt(partitions, lowerBound, pending.size == 0 ? Long.MIN_VALUE : pending.getLong(ts, 0));
+        final int at = PartRules.partAt(partitions, lowerBound,
+                pending.size == 0 ? Long.MIN_VALUE : pending.getLong(ts, 0));
         Version old = at < 0 ? null : partitions.get(at);
         for (final Replacement replacement : replacements) {
             if (old != null && replacement.isOf(old)) {
@@ -1295,9 +1294,9 @@ final class DefaultWriter implements TableWriter {
     private void commitMembership(final TableState.Snapshot next, final String operation, final boolean background) {
         final long txn = next.txn();
         final long[] nextDetachedStarts = partitionStarts(next.detached());
-        final IOException failedForce;
+        final Published published;
         try {
-            failedForce = directCheckpoint(next, operation, WriteFrames.SERIAL, background);
+            published = directCheckpoint(next, operation, WriteFrames.SERIAL, background);
         } catch (final IOException e) {
             throw commitFailure("cannot commit partition membership", txn, e);
         } catch (final Error e) {
@@ -1309,9 +1308,9 @@ final class DefaultWriter implements TableWriter {
                 detachedStarts = nextDetachedStarts;
             }
         }
-        if (failedForce != null) {
+        if (published instanceof Published.NotForced(final IOException cause)) {
             throw new CommitInDoubtException(
-                    commitFailureMessage("partition membership commit in doubt", txn, failedForce), failedForce);
+                    commitFailureMessage("partition membership commit in doubt", txn, cause), cause);
         }
     }
 
@@ -1783,11 +1782,7 @@ final class DefaultWriter implements TableWriter {
         final List<SymbolTable> next = new ArrayList<>(def.columns().size());
         try {
             before = StoreFiles.readText(metaFile);
-            final IOException failedForce = StoreFiles.replaceText(prevFile,
-                    TableFiles.encodePrev(new TableFiles.Prev(txn, before)));
-            if (failedForce != null) {
-                throw failedForce;
-            }
+            StoreFiles.replaceText(prevFile, TableFiles.encodePrev(new TableFiles.Prev(txn, before))).orThrow();
             final List<SymbolTable> committedSymbols = state.symbols();
             for (int n = 0; n < sources.length; n++) {
                 final ColumnDef column = def.columns().get(n);
@@ -1822,9 +1817,9 @@ final class DefaultWriter implements TableWriter {
             throw e;
         }
         final List<SymbolTable> replaced = state.replaceSymbols(next);
-        final IOException failedForce;
+        final Published published;
         try {
-            failedForce = write(txn, true, WriteFrames.SERIAL);
+            published = write(txn, true, WriteFrames.SERIAL);
         } catch (final RuntimeException e) {
             if (!state.checkpointMoved(txn)) {
                 state.replaceSymbols(replaced);
@@ -1844,10 +1839,10 @@ final class DefaultWriter implements TableWriter {
         }
         sources = null;
         settle(replaced, next);
-        if (failedForce != null) {
+        if (published instanceof Published.NotForced) {
             // _txn may hold either transaction after a power cut: the next open decides with _meta.prev, and both
             // definitions' dictionaries stay
-            return directTicket(txn, failedForce);
+            return directTicket(txn, published);
         }
         for (final SymbolTable symbols : replaced) {
             if (symbols != null && !next.contains(symbols)) {
@@ -1881,14 +1876,11 @@ final class DefaultWriter implements TableWriter {
     private void undoColumnChange(final Path metaFile, final String before, final Path prevFile,
             final List<SymbolTable> next, final List<SymbolTable> replaced, final RuntimeException failure) {
         try {
-            final IOException failedForce = StoreFiles.replaceText(metaFile, before);
-            if (failedForce != null) {
-                throw failedForce;
-            }
+            StoreFiles.replaceText(metaFile, before).orThrow();
             StoreFiles.delete(prevFile);
         } catch (final IOException | RuntimeException e) {
             // the next open still moves _meta.prev back; this process cannot checkpoint the old definition again
-            state.poison();
+            state.poison(e.toString(), e);
             failure.addSuppressed(new CdbException("refuse further commits, a failed column change left its definition"
                     + " [table=" + StoreDiagnostics.printable(def.name()) + ']', e));
         }
@@ -2071,8 +2063,8 @@ final class DefaultWriter implements TableWriter {
     }
 
     // called with the apply lock held, or by the recovery: writes the pending rows as transaction txn and publishes it,
-    // named by a checkpoint when direct; returns the folder force failure if that checkpoint left the commit in doubt
-    private IOException write(final long txn, final boolean direct, final WriteFrames frames) {
+    // named by a checkpoint when direct, whose result it returns; the log's record keeps one that is not
+    private Published write(final long txn, final boolean direct, final WriteFrames frames) {
         final TableState.Snapshot current = committed();
         final long registrations = store.views().registrations();
         // the applier's commits were marked as they were logged; the recovery's are past what the table knows of
@@ -2088,7 +2080,7 @@ final class DefaultWriter implements TableWriter {
             next.removeIf(v -> dropped(v.lowerBound()));
         }
         final TableState.Snapshot snapshot;
-        final IOException failedForce;
+        final Published published;
         try {
             if (!truncated && relinks()) {
                 relink(txn, next, written);
@@ -2101,7 +2093,7 @@ final class DefaultWriter implements TableWriter {
             state.wrote(written, true);
             state.wrote(appended, false);
             snapshot = new TableState.Snapshot(txn, def, next, current.detached());
-            failedForce = direct ? directCheckpoint(snapshot, "commit", frames, false) : null;
+            published = direct ? directCheckpoint(snapshot, "commit", frames, false) : Published.DURABLE;
         } catch (final IOException | RuntimeException e) {
             final CdbException failure = commitFailure(txn, e);
             if (!direct || !state.checkpointMoved(txn)) {
@@ -2133,7 +2125,7 @@ final class DefaultWriter implements TableWriter {
         deleting = false;
         dropCount = 0;
         freeReplacements();
-        return failedForce;
+        return published;
     }
 
     private CdbException commitFailure(final long txn, final Exception cause) {
@@ -2342,7 +2334,8 @@ final class DefaultWriter implements TableWriter {
      * Appends the pending rows to the log as commit {@code txn}, forced when {@code forcer} is null, else written
      * unforced for {@code forcer} to force; returns the durability of the record. A failure before the first byte, or
      * a failed write the log cut back, refuses this commit only; any other poisons the table: the log is in doubt, or
-     * after a failed force the page cache cannot be trusted.
+     * after a failed force the page cache cannot be trusted. When the record may be on the disk, and a replay may find
+     * it, the failure is a {@link CommitInDoubtException}; an Error stays itself.
      */
     private ForceTicket log(final long txn, final LogForcer forcer) throws IOException {
         store.beforeWalAppend.run();
@@ -2361,10 +2354,16 @@ final class DefaultWriter implements TableWriter {
             throw (IOException) e.getCause();
         } catch (final IOException e) {
             state.poison();
+            if (state.wal.inDoubt()) {
+                throw logWriteInDoubt(txn, e);
+            }
             throw e;
         } catch (final RuntimeException | Error e) {
             if (state.wal.inDoubt()) {
                 state.poison();
+                if (e instanceof final RuntimeException cause) {
+                    throw logWriteInDoubt(txn, cause);
+                }
             } else {
                 // no record, or one whose ticket found no memory
                 retract(txn, e);
@@ -2375,6 +2374,11 @@ final class DefaultWriter implements TableWriter {
                 Thread.currentThread().interrupt();
             }
         }
+    }
+
+    private RuntimeException logWriteInDoubt(final long txn, final Exception cause) {
+        return logCommitFailure(new CommitInDoubtException(commitFailureMessage(
+                "cannot commit, commit in doubt after failed log write", txn, cause), false, cause));
     }
 
     /**
@@ -2395,33 +2399,40 @@ final class DefaultWriter implements TableWriter {
     }
 
     // the checkpoint already ran; if its folder force failed, a later force cannot settle the uncertainty
-    private ForceTicket directTicket(final long txn, final IOException failedForce) {
-        if (failedForce == null) {
-            return ForceTicket.DONE;
-        }
-        final CommitInDoubtException failure = new CommitInDoubtException(commitFailureMessage(
-                "refuse durable commit, commit in doubt after failed checkpoint", txn, failedForce), failedForce);
-        return _ -> {
-            throw failure;
+    private ForceTicket directTicket(final long txn, final Published published) {
+        return switch (published) {
+            case Published.Durable() -> ForceTicket.DONE;
+            case Published.NotForced(final IOException cause) -> {
+                final CommitInDoubtException failure = new CommitInDoubtException(commitFailureMessage(
+                        "refuse durable commit, commit in doubt after failed checkpoint", txn, cause), cause);
+                yield _ -> {
+                    throw failure;
+                };
+            }
         };
     }
 
     /**
      * Cuts the record of commit {@code txn}, refused after it was logged, so the next open will not replay it.
      * Only this writer can append, and the applier never publishes a record the writer did not enqueue.
-     * A failed cut leaves the commit in doubt.
+     * A failed cut leaves the commit in doubt: a {@link CommitInDoubtException} is thrown in place of {@code refused},
+     * its cause, and carries the cut's failure too. An Error stays what the caller throws, the cut's failure on it.
      */
     private void retract(final long txn, final Throwable refused) {
         // an interrupt would close the cut's channel and leave the refused record to a replay: cleared, then restored
         final boolean interrupted = Thread.interrupted();
-        store.views().retract(state, txn);
         try {
+            store.views().retract(state, txn);
             state.wal.retract(txn);
         } catch (final IOException | RuntimeException | Error e) {
             state.poison();
             refused.addSuppressed(e);
             LOG.log(System.Logger.Level.ERROR, "cannot cut refused commit from log, commit in doubt [table="
                     + def.name() + ", txn=" + txn + ']', e);
+            if (refused instanceof final RuntimeException cause) {
+                throw new CommitInDoubtException(commitFailureMessage(
+                        "cannot commit, commit in doubt after failed log cut", txn, cause), false, cause);
+            }
         } finally {
             if (interrupted) {
                 Thread.currentThread().interrupt();
@@ -2453,103 +2464,6 @@ final class DefaultWriter implements TableWriter {
     }
 
     /**
-     * The most bytes of the committed partitions the apply of the pending rows writes anew beside the versions it
-     * replaces: each part of a partition that the rows fall in and {@link #appendable} refuses, by the earliest of its
-     * rows, as if written whole, and the tail of several parts, whose rows may move, as {@link #writePartitions}
-     * decides. Read from the published snapshot: a queued commit not yet applied may change a partition's end.
-     */
-    private long rewriteBytes() {
-        final List<Version> partitions = committed().partitions();
-        if (partitions.isEmpty() || pending.size == 0) {
-            return 0L;
-        }
-        final int ts = def.timestampIndex();
-        final int keyCount = keyColumns().length;
-        // per committed part, by position, whether a pending row falls in it, and the earliest that does
-        final boolean[] hit = new boolean[partitions.size()];
-        final long[] earliest = new long[partitions.size()];
-        // a row in [from, until) and before its partition's end falls in the part searched last: rows mostly come in
-        // order, and a search for each of a million took a quarter of their INSERT in a JFR profile
-        final boolean nanos = def.hasNanosecondTimestamp();
-        long from = Long.MAX_VALUE;
-        long until = Long.MIN_VALUE;
-        long endMicros = Long.MIN_VALUE;
-        final int count = ts < 0 ? 1 : pending.size;
-        for (int r = 0; r < count; r++) {
-            final long t = ts < 0 ? Long.MIN_VALUE : pending.getLong(ts, r);
-            final long micros = nanos ? Timestamps.microsFloor(t) : t;
-            if (t >= from && t < until && micros < endMicros) {
-                continue;
-            }
-            final long floor = ts < 0 ? Long.MIN_VALUE : partitionFloor(t);
-            final int at = partAt(partitions, floor, t);
-            from = t;
-            // each row before year 1 of a table with partitions is searched: near the start of the range a partition's
-            // start or end wraps, and the start of a month or year before year 0 is not exact
-            endMicros = floor == Long.MIN_VALUE || floor >= YEAR_ONE_MICROS && floor <= micros
-                    ? Retention.next(floor, def.partitionBy()) : Long.MIN_VALUE;
-            until = at >= 0 && at + 1 < partitions.size() && partitions.get(at + 1).lowerBound() == floor
-                    ? partitions.get(at + 1).minTimestamp() : Long.MAX_VALUE;
-            if (at >= 0 && (!hit[at] || t < earliest[at])) {
-                hit[at] = true;
-                earliest[at] = t;
-            }
-        }
-        long bytes = 0L;
-        for (int i = 0; i < hit.length; i++) {
-            // a dropped partition is not written anew: the rows in its range start a new one
-            if (hit[i] && !dropped(partitions.get(i).lowerBound())
-                    && (tail(partitions, i) || !appendable(partitions.get(i), earliest[i], ts, keyCount))) {
-                // rows after a part that takes none are written with the next part of the partition, or alone
-                final boolean next = i + 1 < PartitionReader.partsEnd(partitions, i)
-                        && earliest[i] > partitions.get(i).maxTimestamp();
-                final Version anew = partitions.get(next ? i + 1 : i);
-                bytes += anew.plainBytes() + missingBytes(anew);
-            }
-        }
-        return bytes;
-    }
-
-    // the bytes a rewrite of v writes for the columns added since v was written, NULL in every row: 8 a row of index
-    // for a text column, its width for the others
-    private long missingBytes(final Version v) {
-        final List<ColumnDef> columns = def.columns();
-        long bytes = 0L;
-        for (int c = v.fileColumns; c < columns.size(); c++) {
-            final int width = TableFiles.width(columns.get(c).type());
-            bytes += v.rowCount() * (width < 0 ? Long.BYTES : width);
-        }
-        return bytes;
-    }
-
-    // the position, in partitions in the order of their starts, of the part of the partition starting at floor that a
-    // row at t falls in: the last that starts at or before it, else the partition's first; -1 when the partition has no
-    // rows
-    private static int partAt(final List<Version> partitions, final long floor, final long t) {
-        int lo = 0;
-        int hi = partitions.size() - 1;
-        while (lo <= hi) {
-            final int mid = (lo + hi) >>> 1;
-            final Version part = partitions.get(mid);
-            if (part.lowerBound() < floor || part.lowerBound() == floor && part.minTimestamp() <= t) {
-                lo = mid + 1;
-            } else {
-                hi = mid - 1;
-            }
-        }
-        if (hi >= 0 && partitions.get(hi).lowerBound() == floor) {
-            return hi;
-        }
-        return lo < partitions.size() && partitions.get(lo).lowerBound() == floor ? lo : -1;
-    }
-
-    // whether the part at i is the last of a partition in several
-    private static boolean tail(final List<Version> partitions, final int i) {
-        return i > 0 && partitions.get(i - 1).lowerBound() == partitions.get(i).lowerBound()
-                && PartitionReader.partsEnd(partitions, i) == i + 1;
-    }
-
-    /**
      * Refuses, before anything is written, a commit that grows the disk past the free space or the storage limit: rows
      * added, which a logged commit holds twice until its checkpoint (the record, then the columns), with the committed
      * partitions their apply writes anew; the columns an UPDATE writes, all its partitions at once; and the rows
@@ -2560,7 +2474,9 @@ final class DefaultWriter implements TableWriter {
     private long admit(final boolean logged) {
         final boolean freeing = deleting && (truncated || dropCount > 0);
         final long rowBytes = pending.size == 0 || freeing ? 0L : diskBytes(pending, null);
-        final long rewrite = rowBytes == 0L || truncated ? 0L : rewriteBytes();
+        final long rewrite = rowBytes == 0L || truncated ? 0L
+                : new PartRules(store, state, def)
+                        .rewriteBytes(committed().partitions(), pending, this::dropped);
         if (logged) {
             // the record now; the apply, the rows again and the partitions written anew, once the applier writes them
             store.admitGrowth(def.name(), rowBytes, rowBytes + rewrite);
@@ -2570,7 +2486,7 @@ final class DefaultWriter implements TableWriter {
         if (!replacements.isEmpty()) {
             final List<Version> partitions = committed().partitions();
             for (final Replacement replacement : replacements) {
-                final int at = partAt(partitions, replacement.lowerBound(), replacement.minTimestamp());
+                final int at = PartRules.partAt(partitions, replacement.lowerBound(), replacement.minTimestamp());
                 // a partition the snapshot lacks is refused by replace before it writes
                 if (at >= 0) {
                     final int[] writes = written(replacement.columns(), partitions.get(at).fileColumns,
@@ -2660,22 +2576,22 @@ final class DefaultWriter implements TableWriter {
      * The checkpoint of a direct commit: a failed disk operation refuses the table's further commits, as one after a
      * logged commit does (a later checkpoint would force again the files of the commits still in the log), and is
      * thrown for the commit's cleanup. Once the rename has succeeded, publish the snapshot even if checkpoint
-     * completion fails. Returns the folder force failure after the rename, or null once the rename is durable. One in
+     * completion fails. One in
      * the {@code background}, which no statement asked for, refuses no commit when only {@code _txn} was not written.
      * Nor does any when the state of a view was not: this commit fails alone, as no file of the table did.
      */
-    private IOException directCheckpoint(
+    private Published directCheckpoint(
             final TableState.Snapshot snapshot,
             final String operation,
             final WriteFrames frames,
             final boolean background
     ) throws IOException {
-        final IOException failedForce;
+        final Published published;
         try {
-            failedForce = runCheckpoint(snapshot, frames);
-            if (failedForce != null) {
+            published = runCheckpoint(snapshot, frames);
+            if (published instanceof Published.NotForced(final IOException cause)) {
                 // Without a log record, this transaction is lost if the rename of _txn does not survive a cut.
-                state.poison(failedForce.toString(), failedForce);
+                state.poison(cause.toString(), cause);
             }
         } catch (final Views.UnwrittenException e) {
             throw e;
@@ -2698,12 +2614,12 @@ final class DefaultWriter implements TableWriter {
             throw e;
         }
         publishDirect(snapshot);
-        if (failedForce != null) {
+        if (published instanceof Published.NotForced(final IOException cause)) {
             StoreDiagnostics.log(LOG, System.Logger.Level.ERROR, "refuse further commits, a folder force left a "
                     + operation + " in doubt [table=" + StoreDiagnostics.printable(def.name()) + ", txn="
-                    + snapshot.txn() + ']', failedForce);
+                    + snapshot.txn() + ']', cause);
         }
-        return failedForce;
+        return published;
     }
 
     private void publishDirect(final TableState.Snapshot snapshot) {
@@ -2724,7 +2640,7 @@ final class DefaultWriter implements TableWriter {
                 + def.name() + ", txn=" + txn + ']', failure);
     }
 
-    private IOException runCheckpoint(final TableState.Snapshot snapshot, final WriteFrames frames)
+    private Published runCheckpoint(final TableState.Snapshot snapshot, final WriteFrames frames)
             throws IOException {
         // as in log: an interrupt would close a channel mid-force
         final boolean interrupted = Thread.interrupted();
@@ -2750,6 +2666,7 @@ final class DefaultWriter implements TableWriter {
         final long[] floors = floors();
         final int[] byFloor = Dedup.stableOrder(floors, n);
         final int[] keys = keyColumns();
+        final PartRules rules = new PartRules(store, state, def);
         final List<NewPartition> fresh = new ArrayList<>();
         final SymbolKeys[] interners = new SymbolKeys[pending.types.length];
         final int[][] symbolKeys = new int[pending.types.length][];
@@ -2771,9 +2688,12 @@ final class DefaultWriter implements TableWriter {
                     }
                 }
                 if (!old.isEmpty()) {
-                    final List<Version> parts = old.size() == 1 && !cuts(old.getFirst(), order)
-                            ? List.of(writeOver(txn, old.getFirst(), order, written, appended))
-                            : new PartsWrite(txn, old, order, written, appended).run();
+                    final long first = ts < 0 ? Long.MIN_VALUE : pending.getLong(ts, order[0]);
+                    final List<Version> parts = old.size() == 1 && !rules.cuts(old.getFirst(), first, order.length)
+                            ? List.of(rules.appendable(old.getFirst(), first)
+                                    ? appendTo(old.getFirst(), order, appended)
+                                    : writeOver(txn, old.getFirst(), order, keys, written))
+                            : new PartsWrite(txn, rules, old, order, keys, written, appended).run();
                     next.removeAll(old);
                     next.addAll(parts);
                     continue;
@@ -2807,15 +2727,6 @@ final class DefaultWriter implements TableWriter {
         next.sort(Comparator.comparingLong(Version::lowerBound).thenComparingLong(Version::minTimestamp));
     }
 
-    // whether v, a partition in one part, with the rows of order, is to be cut into parts: a long one of a time unit is
-    // when the rows cannot go after its own
-    private boolean cuts(final Version v, final int[] order) {
-        final int ts = def.timestampIndex();
-        return ts >= 0 && def.partitionBy() != PartitionBy.NONE
-                && v.rowCount() + order.length > store.partLimits.pieceRows(v.rowCount())
-                && !appendable(v, pending.getLong(ts, order[0]), ts, keyColumns().length);
-    }
-
     // the start of the partition each pending row falls in
     private long[] floors() {
         final int ts = def.timestampIndex();
@@ -2836,14 +2747,9 @@ final class DefaultWriter implements TableWriter {
     private record NewPartition(Path dir, int[] order) {
     }
 
-    // the pending rows order written with old's committed ones: appended in place, or as a new version
-    private Version writeOver(final long txn, final Version old, final int[] order, final List<Version> written,
-            final List<Version> appended) throws IOException {
-        final int ts = def.timestampIndex();
-        final int[] keys = keyColumns();
-        if (appendable(old, ts < 0 ? Long.MIN_VALUE : pending.getLong(ts, order[0]), ts, keys.length)) {
-            return appendTo(old, order, appended);
-        }
+    // the pending rows order written with old's committed ones, as a new version
+    private Version writeOver(final long txn, final Version old, final int[] order, final int[] keys,
+            final List<Version> written) throws IOException {
         final Version v;
         final Path dir = versionFolder(old.lowerBound(), txn, written);
         try {
@@ -2961,33 +2867,6 @@ final class DefaultWriter implements TableWriter {
                 views.markOwn(def.name(), spans);
             }
         }
-    }
-
-    /**
-     * True when rows whose earliest designated timestamp is {@code min} can go after the committed rows of {@code old}
-     * unchanged: every column has its files there, with no bytes past their committed ends, and every row comes
-     * after the committed ones, or at the same timestamp when no dedup key can make it replace one. Without a
-     * designated timestamp rows keep their written order, so they always can. Else the partition is written anew.
-     */
-    private boolean appendable(final Version old, final long min, final int ts, final int keyCount) {
-        if (!store.appendInPlace) {
-            return false;
-        }
-        final List<ColumnDef> columns = def.columns();
-        for (int c = 0; c < columns.size(); c++) {
-            final String name = columns.get(c).name();
-            if (!Files.exists(old.dir.resolve(name + ".d"))
-                    || columns.get(c).type().isVariable() && !Files.exists(old.dir.resolve(name + ".i"))) {
-                return false;
-            }
-        }
-        if (state.torn().contains(old.folder)) {
-            return false;
-        }
-        if (ts < 0) {
-            return true;
-        }
-        return min > old.maxTimestamp() || min == old.maxTimestamp() && keyCount == 0;
     }
 
     /**
@@ -3209,6 +3088,7 @@ final class DefaultWriter implements TableWriter {
     private final class PartsWrite {
 
         private final long txn;
+        private final PartRules rules;
         private final List<Version> parts;
         private final int[] order;
         private final List<Version> written;
@@ -3218,13 +3098,15 @@ final class DefaultWriter implements TableWriter {
         private final LateTail.Limits limits = store.partLimits;
         private final LateTail tail = state.lateTail();
         private final int ts = def.timestampIndex();
-        private final int[] keys = keyColumns();
+        private final int[] keys;
         private final long pieceRows;
         private final long[] one = new long[1];
 
-        PartsWrite(final long txn, final List<Version> parts, final int[] order, final List<Version> written,
-                final List<Version> appended) {
+        PartsWrite(final long txn, final PartRules rules, final List<Version> parts, final int[] order,
+                final int[] keys, final List<Version> written, final List<Version> appended) {
             this.txn = txn;
+            this.rules = rules;
+            this.keys = keys;
             this.parts = parts;
             this.order = order;
             this.written = written;
@@ -3249,7 +3131,8 @@ final class DefaultWriter implements TableWriter {
                 final boolean last = i == parts.size() - 1;
                 final int to = last ? order.length : before(from, parts.get(i + 1).minTimestamp());
                 later -= part.rowCount();
-                if (from == to || !last && joinsNext(part, parts.get(i + 1), from, to)) {
+                if (from == to || !last && rules.joinsNext(part, parts.get(i + 1), pending.getLong(ts, order[from]),
+                        to - from, pieceRows)) {
                     // rows left for the next part keep their place in order
                     out.add(part);
                 } else {
@@ -3259,14 +3142,6 @@ final class DefaultWriter implements TableWriter {
                 }
             }
             return out;
-        }
-
-        // whether the rows [from, to) of order, all after part, go to the part after it: part takes no more rows, and
-        // next is short. Rows that fill a gap newest first would else be a part of their own per commit
-        private boolean joinsNext(final Version part, final Version next, final int from, final int to) {
-            final long first = pending.getLong(ts, order[from]);
-            return first > part.maxTimestamp() && next.rowCount() + (to - from) <= pieceRows
-                    && !appendable(part, first, ts, keys.length);
         }
 
         // refuses what one folder could not hold: a backup, a DELETE or a detach as Parquet writes the parts as one
@@ -3317,7 +3192,7 @@ final class DefaultWriter implements TableWriter {
                 tail.reached(later + part.rowCount() - part.rowAtOrAfter(ts, first), !isTail, limits, pieceRows);
             }
             final boolean full = isTail && part.rowCount() + added.length > 2L * tail.rows(limits, pieceRows);
-            if (appendable(part, first, ts, keys.length) && !(full && moves(part))) {
+            if (rules.appendable(part, first) && !(full && moves(part))) {
                 out.add(appendTo(part, added, appended));
             } else if (full) {
                 move(part, added);
@@ -3334,7 +3209,7 @@ final class DefaultWriter implements TableWriter {
 
         // whether the rows of the tail part can go to the end of the part before it
         private boolean moves(final Version part) {
-            return !out.isEmpty() && appendable(out.getLast(), part.minTimestamp(), ts, keys.length);
+            return !out.isEmpty() && rules.appendable(out.getLast(), part.minTimestamp());
         }
 
         // the tail part and the rows added: the oldest to the end of the part before, or as a part of their own, and

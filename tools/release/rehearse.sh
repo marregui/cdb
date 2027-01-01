@@ -1,46 +1,72 @@
 #!/usr/bin/env bash
-# Usage: tools/release/rehearse.sh <candidate-jar> [<candidate-image>]
+# Usage: tools/release/rehearse.sh [--keep] <candidate-jar> [<candidate-image>]
 # Puts the files a release would publish through the failures a user meets, the jar first, then the image:
 #   1. a hard restart: the server is killed while a client writes, and every answered row is there after a restart
 #   2. a lost reply: the client leaves without reading the answer and sends the row again; with dedup keys it is stored once
 #   3. an upgrade: the previous release is killed with commits in its log, and the candidate opens them
-#   4. a restore: a backup taken while serving comes back with exactly the rows it held
-#   5. a full disk: a write is refused, reads go on, a killed server starts again, and writes resume once space is free
+#   4. the way back: the previous release refuses a day cut by a late row, and a new BOOLEAN column; after the steps of
+#      docs/upgrading.md it says it is ready and has every row, and the candidate then opens what it wrote
+#   5. a restore: a backup taken while serving comes back with exactly the rows it held
+#   6. a full disk: a write is refused, reads go on, a killed server starts again, and writes resume once space is free
 # Needs Java 25, curl, jq, signed-in gh (or GH_TOKEN) and shasum; the image needs Docker. The full disk is a small one
 # of its own: a tmpfs mounted with sudo on Linux, a disk image on macOS. Docker on macOS shows a container the Mac's free
-# space, not the small disk's, so there the image skips the full disk. Leaves each run under build/release-rehearsal.
+# space, not the small disk's, so there the image skips the full disk. A run works in a folder of its own under
+# build/release-rehearsal and removes it at its end, also after a failure; --keep leaves it there, with the logs.
 set -euo pipefail
 set -m
 
 # the latest release: what a user upgrades from
 previous_version=1.16.0
+keep=
+if [[ "${1:-}" == --keep ]]; then
+    keep=yes
+    shift
+fi
 if [[ "$#" -lt 1 || "$#" -gt 2 || ! -r "$1" ]]; then
-    echo "Usage: $0 <readable candidate jar> [<candidate image>]" >&2
+    echo "Usage: $0 [--keep] <readable candidate jar> [<candidate image>]" >&2
+    echo "  --keep  leave the run's folder under build/release-rehearsal" >&2
     exit 2
 fi
 . "$(dirname "$0")/../backup/lib.sh"
-make_work release-rehearsal
 
-candidate_jar="$work/candidate.jar"
-cp -- "$1" "$candidate_jar"
 image="${2:-}"
-previous_jar="$work/previous/cdb-$previous_version.jar"
-download_release "$previous_version" "$work/previous"
-
 container="cdb-rehearsal-$$"
+work=
+writer=
 disk=
 disk_device=
 
-# Replaces lib.sh's exit trap: a server a failed step left goes first, then the disk under it.
+# Replaces lib.sh's exit trap: a server a failed step left goes first, then the disk under it and the run's folder.
 finish() {
     local status=$?
     set +e
+    if [[ "$status" != 0 && -z "$keep" && -r "$server_root.log" ]]; then
+        echo "The end of $server_root.log, which goes with the run's folder; --keep leaves both:" >&2
+        tail -n 20 "$server_root.log" >&2
+    fi
     [[ -z "$server_pid" ]] || kill_server
     [[ -z "$image" ]] || docker rm --force "$container" >/dev/null 2>&1
-    [[ -z "$disk" ]] || remove_small_disk || echo "Could not remove the small disk $disk." >&2
+    # the writer ends by itself once no server answers it
+    [[ -z "$writer" ]] || wait "$writer"
+    if [[ -n "$disk" ]] && ! remove_small_disk; then
+        # the disk may still be mounted in the run's folder
+        echo "Could not remove the small disk $disk. $work stays." >&2
+        exit "$((status == 0 ? 1 : status))"
+    fi
+    if [[ -n "$work" && -z "$keep" ]]; then
+        rm -rf -- "$work" || status="$((status == 0 ? 1 : status))"
+        # the folder of all runs goes with the last of them
+        rmdir "$(dirname "$work")" 2>/dev/null
+    fi
     exit "$status"
 }
 trap finish EXIT
+
+make_work release-rehearsal
+candidate_jar="$work/candidate.jar"
+cp -- "$1" "$candidate_jar"
+previous_jar="$work/previous/cdb-$previous_version.jar"
+download_release "$previous_version" "$work/previous"
 
 # A data folder $1 holds the store in db and the secrets in auth, for the jar as for the image.
 start() {
@@ -129,17 +155,17 @@ make_small_disk() {
 
 remove_small_disk() {
     if [[ "$(uname)" == Darwin ]]; then
-        hdiutil detach -quiet "$disk_device"
+        hdiutil detach -quiet "$disk_device" || return 1
         rm "$work/small.dmg"
     else
-        sudo umount "$disk"
+        sudo umount "$disk" || return 1
         rmdir "$disk"
     fi
     disk=
 }
 
 hard_restart() {
-    local folder="$work/$kind-restart" answered="$work/$kind-answered" writer last count
+    local folder="$work/$kind-restart" answered="$work/$kind-answered" last count
     start "$folder"
     run '{"ddl":"OK"}' 'CREATE TABLE readings (ts TIMESTAMP, n LONG) TIMESTAMP(ts) PARTITION BY DAY'
     # writes one row after another, noting each once it is answered, until the server is gone
@@ -155,6 +181,7 @@ hard_restart() {
     done
     hard_kill
     wait "$writer" || :
+    writer=
     last="$(tail -n 1 "$answered")"
     start "$folder"
     # the row in flight was never answered: it may be there or not
@@ -211,6 +238,110 @@ upgrade() {
     rows '[[21,21]]' 'SELECT count(), max(n) FROM readings'
     stop
     echo "$kind: upgrade from $previous_version passed. $logged bytes of log replayed, 20 rows kept."
+}
+
+# The days of readings in folder $1 that are in parts, as the lines on the parts in its _txn name them.
+days_in_parts() {
+    sed -n 's/^@part=\([0-9-]*\).*/\1/p' "$1/db/readings/_txn" | sort -u
+}
+
+# Starts the previous release on folder $1, which it must refuse with text $2 of docs/upgrading.md: it ends by itself
+# with the text in its log, or answers a query of the table with it.
+expect_refusal() {
+    local answer=
+    if start_server "$1/db" --auth-dir "$1/auth" 2>/dev/null; then
+        if answer="$(sql 'SELECT count() FROM readings' 2>/dev/null)"; then
+            echo "$previous_version reads the folder before the steps of docs/upgrading.md." >&2
+            return 1
+        fi
+        stop
+    elif kill -0 "$server_pid" 2>/dev/null; then
+        # it neither serves nor ends, which says nothing about the folder
+        kill_server
+        echo "$previous_version ran out of time to start on $1." >&2
+        return 1
+    else
+        wait "$server_pid" || :
+        server_pid=
+    fi
+    if [[ "$answer$(<"$server_root.log")" != *"$2"* ]]; then
+        echo "$previous_version failed on $1 otherwise than docs/upgrading.md says: no '$2' in its log and answer." >&2
+        echo "Its answer: $answer" >&2
+        return 1
+    fi
+}
+
+way_back() {
+    local candidate="$kind" change folder days day column values refusal
+    # of each note its rows, its different n, the first and last n, and the rows whose time is the one their n had
+    local every_row="SELECT note, count(), count_distinct(n), min(n), max(n),
+        sum(CASE WHEN ts = CASE WHEN note = 'before' THEN n * 1000000 WHEN note = 'late' THEN 500000 ELSE 1 END
+            THEN 1 ELSE 0 END) FROM readings ORDER BY note"
+    local before='["before",70000,70000,1,70000,70000]' late='["late",1,1,0,0,1]'
+    for change in cut boolean; do
+        folder="$work/$candidate-back-$change"
+        column=
+        values="'late'"
+        refusal='cannot use table, startup recovery failed [table=readings'
+        kind=jar
+        use_jar "$previous_jar"
+        start "$folder"
+        run '{"ddl":"OK"}' 'CREATE TABLE readings (ts TIMESTAMP, n LONG, note VARCHAR) TIMESTAMP(ts) PARTITION BY DAY'
+        # a late row cuts a day of more than 65,536 rows
+        run '{"dml":"OK","updated":70000}' \
+            "INSERT INTO readings SELECT x * 1000000, x, 'before' FROM long_sequence(70000)"
+        stop
+        kind="$candidate"
+        use_jar "$candidate_jar"
+        start "$folder"
+        if [[ "$change" == boolean ]]; then
+            column=', ok'
+            values="'late', true"
+            refusal='refuse table of unknown format'
+            run '{"dml":"OK","updated":0}' 'ALTER TABLE readings ADD COLUMN ok BOOLEAN'
+        fi
+        run '{"dml":"OK","updated":1}' "INSERT INTO readings (ts, n, note$column) VALUES (500000, 0, $values)"
+        rows '[[70001,0,70000]]' 'SELECT count(), min(n), max(n) FROM readings'
+        stop
+        [[ -n "$(days_in_parts "$folder")" ]] || { echo "The late row cut no day." >&2; return 1; }
+
+        # without the steps the previous release refuses the table, or does not start
+        kind=jar
+        use_jar "$previous_jar"
+        expect_refusal "$folder" "$refusal"
+
+        # docs/upgrading.md, "Go back to an older release": steps 2, 5 and 6
+        kind="$candidate"
+        use_jar "$candidate_jar"
+        start "$folder"
+        [[ "$change" == cut ]] || run '{"dml":"OK","updated":0}' 'ALTER TABLE readings DROP COLUMN ok'
+        stop
+        start "$folder"
+        days="$(days_in_parts "$folder")"
+        for day in $days; do
+            run '{"dml":"OK","updated":1}' "ALTER TABLE readings DETACH PARTITION LIST '$day' TO PARQUET"
+            run '{"dml":"OK","updated":1}' "ALTER TABLE readings ATTACH PARTITION LIST '$day'"
+        done
+        stop
+        kind=jar
+        use_jar "$previous_jar"
+        start "$folder"
+        # a server that cannot use a table answers 200 too, with another body
+        expect_json '{"status":"ready"}' "$(curl --silent --show-error --fail --noproxy '*' --max-time 10 \
+            "http://127.0.0.1:$port/ready")"
+        rows "[$before,$late]" "$every_row"
+        run '{"dml":"OK","updated":1}' "INSERT INTO readings VALUES (1, 70001, 'after')"
+        stop
+
+        # and forward again: the candidate has the old rows and the one the previous release wrote
+        kind="$candidate"
+        use_jar "$candidate_jar"
+        start "$folder"
+        rows "[[\"after\",1,1,70001,70001,1],$before,$late]" "$every_row"
+        stop
+        echo "$kind: way back to $previous_version and forward again passed ($change). 70002 rows kept, in days:" \
+            "${days//$'\n'/ }."
+    done
 }
 
 restore() {
@@ -273,6 +404,7 @@ for kind in jar ${image:+image}; do
     hard_restart
     lost_reply
     upgrade
+    way_back
     restore
     full_disk
 done

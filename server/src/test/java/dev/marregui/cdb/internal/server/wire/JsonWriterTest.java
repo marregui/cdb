@@ -1,5 +1,7 @@
 package dev.marregui.cdb.internal.server.wire;
 
+import java.io.IOException;
+import java.io.StringWriter;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -192,6 +194,17 @@ class JsonWriterTest {
     void errorMatchesQuestDb() {
         assertThat(JsonWriter.error("select nosuch from comando_usage", "Invalid column: nosuch", 7)).isEqualTo(
                 "{\"query\":\"select nosuch from comando_usage\",\"error\":\"Invalid column: nosuch\",\"position\":7}");
+    }
+
+    /// As JSON lines, DDL and a statement that changed rows are the same short answers, one line each.
+    @Test
+    void ddlAndDmlAreOneLine() throws IOException {
+        final StringWriter out = new StringWriter();
+
+        JsonWriter.lines("create table t (x long)", FakeRows.ddl(), out);
+        JsonWriter.lines("delete from t", FakeRows.updated(0L), out);
+
+        assertThat(out).hasToString("{\"ddl\":\"OK\"}\n{\"dml\":\"OK\",\"updated\":0}\n");
     }
 
     /// DDL answers `{"ddl":"OK"}`, a statement that changed rows its count, even zero.

@@ -11,7 +11,6 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,7 +27,6 @@ import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbHealth;
-import dev.marregui.cdb.CdbServe;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.server.wire.Rows;
 
@@ -273,11 +271,7 @@ class CdbServerAccessTest {
 
     // the launcher in a JVM of its own, on this test's class path, as start.sh runs it
     private static Process launch(final String... args) throws IOException {
-        final String java = ProcessHandle.current().info().command().orElseThrow();
-        final List<String> command = new ArrayList<>(List.of(java, "-cp", System.getProperty("java.class.path"),
-                CdbServe.class.getName()));
-        command.addAll(List.of(args));
-        return new ProcessBuilder(command).start();
+        return ChildJvm.serve(args).start();
     }
 
     /// A request's answer: its status, its status line and headers as sent, and its body.

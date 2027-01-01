@@ -15,6 +15,7 @@ import java.util.concurrent.locks.LockSupport;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /// [BlockArenas]: blocks opened within one epoch share one shared arena; an epoch ends by age or bytes, and its arena
 /// closes only once it ended and its last block left, by that leave or by a sweep; memory stays readable while a
@@ -22,12 +23,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 class BlockArenasTest {
 
     private static final long SEED = Long.getLong("cdb.arena.seed", System.nanoTime());
-    private static final long AGE = 100L;
+    private static final long AGE_NANOS = 100L;
     private static final long BYTES = 16_384L;
     private static final long CHUNK = 4_096L;
 
     private final AtomicLong now = new AtomicLong(1_000L);
-    private final BlockArenas arenas = new BlockArenas(AGE, BYTES, CHUNK, now::get);
+    private final BlockArenas arenas = new BlockArenas(AGE_NANOS, BYTES, CHUNK, now::get);
 
     /// Blocks joined within one epoch share its arena: ten of them open one arena, and it stays open after they leave
     /// while the epoch is young, so a steady stream of commits reuses it instead of closing one arena per commit.
@@ -39,6 +40,7 @@ class BlockArenasTest {
         }
         assertThat(joined).allMatch(e -> e == joined.getFirst());
         assertThat(arenas.openArenas()).isEqualTo(1L);
+        assertThat(joined.getFirst()).hasToString("row blocks [bytes=0]");
         for (final BlockArenas.Epoch e : joined) {
             arenas.leave(e);
         }
@@ -53,7 +55,7 @@ class BlockArenasTest {
         final BlockArenas.Epoch first = arenas.join();
         final MemorySegment held = first.allocate(Long.BYTES, Long.BYTES);
         held.set(ValueLayout.JAVA_LONG, 0L, 42L);
-        now.addAndGet(AGE);
+        now.addAndGet(AGE_NANOS);
         final BlockArenas.Epoch second = arenas.join();
         assertThat(second).isNotSameAs(first);
         assertThat(arenas.openArenas()).isEqualTo(2L);
@@ -159,7 +161,7 @@ class BlockArenasTest {
         }
         assertThat(overwritten).as("bytes another slice wrote, seed %d", SEED).isZero();
         arenas.leave(e);
-        now.addAndGet(AGE);
+        now.addAndGet(AGE_NANOS);
         arenas.sweep();
         assertThat(arenas.heldBytes()).isZero();
     }
@@ -169,7 +171,7 @@ class BlockArenasTest {
     @Test
     void theLeaveOrTheSweepClosesAnIdleEpoch() {
         final BlockArenas.Epoch late = arenas.join();
-        now.addAndGet(AGE);
+        now.addAndGet(AGE_NANOS);
         arenas.leave(late);
         assertThat(arenas.openArenas()).as("left past its age").isZero();
 
@@ -178,7 +180,7 @@ class BlockArenasTest {
         arenas.sweep();
         assertThat(arenas.openArenas()).as("young: the sweep keeps it").isEqualTo(1L);
         final BlockArenas.Epoch again = arenas.join();
-        now.addAndGet(AGE);
+        now.addAndGet(AGE_NANOS);
         arenas.sweep();
         assertThat(arenas.openArenas()).as("held: the sweep keeps it").isEqualTo(1L);
         assertThat(again).isSameAs(young);
@@ -186,7 +188,7 @@ class BlockArenasTest {
         assertThat(arenas.openArenas()).as("left past its age").isZero();
 
         arenas.leave(arenas.join());
-        now.addAndGet(AGE);
+        now.addAndGet(AGE_NANOS);
         arenas.sweep();
         assertThat(arenas.openArenas()).as("idle and old: swept").isZero();
     }
@@ -215,7 +217,7 @@ class BlockArenasTest {
                         final long mark = random.nextLong();
                         s.set(ValueLayout.JAVA_LONG, 0L, mark);
                         if (random.nextInt(4) == 0) {
-                            now.addAndGet(random.nextInt((int) AGE));
+                            now.addAndGet(random.nextInt((int) AGE_NANOS));
                         }
                         if (s.get(ValueLayout.JAVA_LONG, 0L) != mark) {
                             mismatches.incrementAndGet();
@@ -249,10 +251,31 @@ class BlockArenasTest {
         }
         assertThat(failure.get()).as("seed %d", SEED).isNull();
         assertThat(mismatches.get()).as("seed %d", SEED).isZero();
-        now.addAndGet(AGE);
+        now.addAndGet(AGE_NANOS);
         arenas.sweep();
         assertThat(arenas.openArenas()).as("seed %d", SEED).isZero();
         assertThat(arenas.heldBytes()).as("seed %d", SEED).isZero();
+    }
+
+    /// A chunk that could not hold a long at every multiple of its size is refused.
+    @Test
+    void aChunkThatIsNoMultipleOfALongIsRefused() {
+        for (final long chunkBytes : new long[] {0L, 7L, 12L, -8L}) {
+            assertThatThrownBy(() -> new BlockArenas(AGE_NANOS, BYTES, chunkBytes, now::get)).as("%d", chunkBytes)
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("chunkBytes=" + chunkBytes);
+        }
+    }
+
+    /// A segment of no bytes given back changes nothing.
+    @Test
+    void anEmptySegmentIsGivenBack() {
+        final BlockArenas.Epoch e = arenas.join();
+        e.free(e.allocate(0L, 1L));
+        assertThat(e.allocate(1L, 1L).byteSize()).isOne();
+        arenas.leave(e);
+        now.addAndGet(AGE_NANOS);
+        arenas.sweep();
+        assertThat(arenas.heldBytes()).isZero();
     }
 
     /// An epoch's bytes are held until its arena closes, closed blocks included: a young epoch whose blocks all left
@@ -266,7 +289,7 @@ class BlockArenasTest {
         arenas.leave(e);
         arenas.leave(same);
         assertThat(arenas.heldBytes()).as("young: one chunk kept").isEqualTo(CHUNK);
-        now.addAndGet(AGE);
+        now.addAndGet(AGE_NANOS);
         arenas.sweep();
         assertThat(arenas.heldBytes()).isZero();
         assertThat(arenas.openArenas()).isZero();

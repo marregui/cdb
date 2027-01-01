@@ -30,6 +30,7 @@ import dev.marregui.cdb.internal.store.schema.ViewDef;
 import dev.marregui.cdb.internal.store.schema.ViewInput;
 import dev.marregui.cdb.internal.store.schema.ViewMapping;
 
+import static dev.marregui.cdb.internal.store.ApplyLocks.lockApply;
 import static dev.marregui.cdb.internal.store.ViewDirtyPowerCutTest.B;
 import static dev.marregui.cdb.internal.store.ViewDirtyPowerCutTest.DAY1;
 import static dev.marregui.cdb.internal.store.ViewDirtyPowerCutTest.DAY2;
@@ -66,8 +67,8 @@ class ViewsTest {
     void aNewViewWaitsForACommitUnderWay(@TempDir final Path root) throws Exception {
         try (final Store store = Store.open(root)) {
             store.create(B, false);
-            final TableState table = state(store);
-            table.applyLock.lock();
+            final TableState table = TableStates.state(store, B.name());
+            lockApply(table);
             try {
                 assertThatThrownBy(() -> createAside(store, false).get(REFUSED_WAIT_MILLIS, TimeUnit.MILLISECONDS))
                         .isInstanceOf(ExecutionException.class).hasCauseInstanceOf(CdbException.class);
@@ -76,7 +77,7 @@ class ViewsTest {
             }
             assertThat(store.create(MV, false)).isTrue();
 
-            table.applyLock.lock();
+            lockApply(table);
             try {
                 assertThat(createAside(store, true).get(WAIT_MILLIS, TimeUnit.MILLISECONDS)).isFalse();
             } finally {
@@ -172,7 +173,7 @@ class ViewsTest {
             store.create(view, false);
             commit(store, DAY1, 1L);
             commit(store, DAY2, 1L);
-            final TableState table = state(store);
+            final TableState table = TableStates.state(store, B.name());
             final List<Long> told = new ArrayList<>();
             store.views().listen(listener(() -> told.add(table.current().txn())));
 
@@ -270,7 +271,7 @@ class ViewsTest {
         try (final Store store = Store.open(root)) {
             store.create(B, false);
             store.create(MV, false);
-            final TableState table = state(store);
+            final TableState table = TableStates.state(store, B.name());
             final List<Long> told = new ArrayList<>();
             store.views().listen(listener(() -> told.add(table.current().txn())));
             store.directRows = 1;
@@ -279,16 +280,6 @@ class ViewsTest {
             assertThat(told).isNotEmpty();
             assertThat(told.getLast()).isEqualTo(table.current().txn()).isPositive();
         }
-    }
-
-    // the table b
-    static TableState state(final Store store) {
-        for (final TableState state : store.states()) {
-            if (state.key.equals(B.name())) {
-                return state;
-            }
-        }
-        throw new AssertionError("no table [table=" + B.name() + ']');
     }
 
     private static void assertReadsAsItsQuery(final Cdb cdb) {

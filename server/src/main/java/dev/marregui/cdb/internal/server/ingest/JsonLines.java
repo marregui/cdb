@@ -12,7 +12,7 @@ import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.internal.json.Json;
 import dev.marregui.cdb.internal.json.JsonChildren;
-import dev.marregui.cdb.internal.server.wire.PgTypes;
+import dev.marregui.cdb.internal.server.wire.TimestampTexts;
 
 /**
  * A {@code POST /ingest/<table>} body: one JSON object per line, each a row of one table. A member is a column of its
@@ -90,8 +90,7 @@ public final class JsonLines {
         if (bytes[start] != '{') {
             throw new IlpException("expected a JSON object", line, start - lineStart, null);
         }
-        PgTypes.TimestampValue timestampValue = new PgTypes.TimestampValue(nowMicros,
-                Timestamps.nanosOrNull(nowMicros, 0));
+        TimestampTexts.Instant instant = new TimestampTexts.Instant(nowMicros, Timestamps.nanosOrNull(nowMicros, 0));
         seen.clear();
         try {
             out.table(table);
@@ -104,7 +103,7 @@ public final class JsonLines {
                 }
                 final int at = members.start();
                 if (members.isNamed(timestamp)) {
-                    timestampValue = timestamp(bytes, at, members.end(), line, at - lineStart, timestampValue);
+                    instant = timestamp(bytes, at, members.end(), line, at - lineStart, instant);
                 } else if (document == null) {
                     column(out, name, bytes, at, members.end(), line, at - lineStart);
                 }
@@ -120,7 +119,7 @@ public final class JsonLines {
                 }
                 out.stringColumn(document, new String(bytes, start, last - start, StandardCharsets.UTF_8));
             }
-            IngestTimestampSink.endRow(out, timestampValue.micros(), timestampValue.nanos());
+            IngestTimestampSink.endRow(out, instant.micros(), instant.nanosOrNull());
         } catch (final IlpException e) {
             throw e;
         } catch (final RuntimeException e) {
@@ -164,25 +163,25 @@ public final class JsonLines {
         out.doubleColumn(name, value);
     }
 
-    // the row's designated timestamp: a text PgTypes reads, or a whole number in the request's precision; a JSON null
-    // stamps the row when the body arrived
-    private PgTypes.TimestampValue timestamp(
+    // the row's designated timestamp: a text TimestampTexts reads, or a whole number in the request's precision; a JSON
+    // null stamps the row when the body arrived
+    private TimestampTexts.Instant timestamp(
             final byte[] bytes,
             final int from,
             final int to,
             final int line,
             final int offset,
-            final PgTypes.TimestampValue arrival
+            final TimestampTexts.Instant arrival
     ) {
         try {
             return switch (bytes[from]) {
-                case '"' -> PgTypes.parseTimestampValue(text(bytes, from + 1, to - 1));
+                case '"' -> TimestampTexts.parse(text(bytes, from + 1, to - 1));
                 case 'n' -> arrival;
                 case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' -> {
                     final long value = Long.parseLong(new String(bytes, from, to - from, StandardCharsets.US_ASCII));
                     // NULL micros past their range: a nanosecond table reads the raw value, independent of the
                     // legacy JSON precision
-                    yield new PgTypes.TimestampValue(precision.toMicrosOrNull(value), value);
+                    yield new TimestampTexts.Instant(precision.toMicrosOrNull(value), value);
                 }
                 default -> throw invalidTimestamp(bytes, from, to, line, offset, null);
             };

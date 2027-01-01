@@ -4,10 +4,7 @@ import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
-import java.time.DateTimeException;
-import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.LocalTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
@@ -70,11 +67,6 @@ public final class PgTypes {
     private static final Pattern ARRAY_BOUNDS = Pattern.compile("\\[([+-]?\\d{1,10}):([+-]?\\d{1,10})](\\[.*?)?=");
     private static final DateTimeFormatter ISO_MICROS = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSSSS'Z'");
     private static final DateTimeFormatter TEXT_MICROS = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss.SSSSSS");
-    // PostgreSQL's timestamp text as clients send it: a date, an optional time with up to nine fraction digits, an
-    // optional zone (Z, +HH, +HHMM, +HH:MM, +HH:MM:SS)
-    private static final Pattern TIMESTAMP_TEXT = Pattern.compile(
-            "(\\d{4})-(\\d{2})-(\\d{2})(?:[ T](\\d{2}):(\\d{2})(?::(\\d{2})(?:\\.(\\d{1,9}))?)?)?"
-                    + "\\s*(Z|[+-]\\d{2}(?::?\\d{2}(?::?\\d{2})?)?)?");
 
     private PgTypes() {
     }
@@ -364,7 +356,7 @@ public final class PgTypes {
                 case INT2, INT4, INT8, OID -> number(Long.toString(Long.parseLong(text.strip())));
                 case FLOAT4, FLOAT8, NUMERIC -> decimal(text.strip());
                 case BOOL -> bool(text.strip());
-                case TIMESTAMP, TIMESTAMPTZ, DATE -> typedTimestamp(parseTimestamp(text));
+                case TIMESTAMP, TIMESTAMPTZ, DATE -> typedTimestamp(TimestampTexts.parse(text).micros());
                 case FLOAT8_ARRAY, INT8_ARRAY -> {
                     final CdbType type = boundNullType(oid);
                     final String array = arrayText(text, type);
@@ -482,13 +474,12 @@ public final class PgTypes {
      * TIMESTAMP reads the first six; other text quoted.
      */
     private static String untypedTimestamp(final String text) {
-        final Matcher m = TIMESTAMP_TEXT.matcher(text.strip());
-        if (!m.matches()) {
+        final String fraction = TimestampTexts.fractionOrNull(text);
+        if (fraction == null) {
             return quoted(text);
         }
-        final String micros = timestamp(parseTimestampValue(text).micros());
-        final String fraction = m.group(7);
-        if (fraction == null || fraction.length() <= 6) {
+        final String micros = timestamp(TimestampTexts.parse(text).micros());
+        if (fraction.length() <= 6) {
             return micros;
         }
         // micros ends in "Z'": the digits past the sixth go before it
@@ -497,49 +488,6 @@ public final class PgTypes {
 
     private static String typedTimestamp(final long micros) {
         return "(" + micros + ")::TIMESTAMP";
-    }
-
-    /** Microseconds since the epoch of PostgreSQL timestamp text; no zone is UTC. */
-    static long parseTimestamp(final String text) {
-        return parseTimestampValue(text).micros();
-    }
-
-    public static long parseTimestampNanos(final String text) {
-        final long nanos = parseTimestampValue(text).nanos();
-        if (nanos == Long.MIN_VALUE) {
-            throw new CdbException("timestamp out of nanosecond range [value=" + text + ']', -1);
-        }
-        return nanos;
-    }
-
-    public static TimestampValue parseTimestampValue(final String text) {
-        final Matcher m = TIMESTAMP_TEXT.matcher(text.strip());
-        if (!m.matches()) {
-            throw new CdbException("invalid timestamp parameter [value=" + text + ']', -1);
-        }
-        try {
-            return timestampValue(m);
-        } catch (final DateTimeException e) {
-            throw new CdbException("invalid timestamp parameter [value=" + text + ", error=" + e.getMessage() + ']',
-                    -1);
-        }
-    }
-
-    private static TimestampValue timestampValue(final Matcher m) {
-        final LocalDate date = LocalDate.of(Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)),
-                Integer.parseInt(m.group(3)));
-        final LocalTime time = m.group(4) == null ? LocalTime.MIDNIGHT : LocalTime.of(Integer.parseInt(m.group(4)),
-                Integer.parseInt(m.group(5)), m.group(6) == null ? 0 : Integer.parseInt(m.group(6)),
-                m.group(7) == null ? 0 : Integer.parseInt((m.group(7) + "00000000").substring(0, 9)));
-        final ZoneOffset zone = m.group(8) == null ? ZoneOffset.UTC : offset(m.group(8));
-        final long seconds = LocalDateTime.of(date, time).toEpochSecond(zone);
-        final long micros = seconds * MICROS_PER_SECOND + Math.floorDiv(time.getNano(), Timestamps.NANOS_PER_MICRO);
-        final long nanos = Timestamps.nanosOrNull(micros, Math.floorMod(time.getNano(), Timestamps.NANOS_PER_MICRO));
-        return new TimestampValue(micros, nanos);
-    }
-
-    /** A parsed instant in both units. NANOS may be outside the representable range. */
-    public record TimestampValue(long micros, long nanos) {
     }
 
     private static int spaces(final String text, final int from) {
@@ -762,18 +710,6 @@ public final class PgTypes {
 
     static String quoted(final String text) {
         return '\'' + text.replace("'", "''") + '\'';
-    }
-
-    private static ZoneOffset offset(final String zone) {
-        if (zone.equals("Z")) {
-            return ZoneOffset.UTC;
-        }
-        final String digits = zone.substring(1).replace(":", "");
-        final int hours = Integer.parseInt(digits.substring(0, 2));
-        final int minutes = digits.length() >= 4 ? Integer.parseInt(digits.substring(2, 4)) : 0;
-        final int seconds = digits.length() >= 6 ? Integer.parseInt(digits.substring(4, 6)) : 0;
-        final int sign = zone.charAt(0) == '-' ? -1 : 1;
-        return ZoneOffset.ofHoursMinutesSeconds(sign * hours, sign * minutes, sign * seconds);
     }
 
     private static LocalDateTime dateTime(final long micros) {

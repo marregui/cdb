@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
+import java.util.function.Consumer;
 import java.util.function.IntUnaryOperator;
 import java.util.stream.Stream;
 
@@ -67,6 +68,12 @@ class PackedColumnTest {
                 arguments("two bytes full", PackedColumn.SHORT, longs((r, i) -> i % 2 == 0 ? 0L : 65_535L - i % 3)),
                 arguments("four bytes", PackedColumn.INT, longs((r, i) -> i % 2 == 0 ? r.nextInt() : 1L)),
                 arguments("four bytes full", PackedColumn.INT, longs((r, i) -> i % 2 == 0 ? 0L : 0xFFFF_FFFFL - i % 5)),
+                arguments("four bytes with NULL", PackedColumn.INT | NULLS, longs((r, i) -> switch (i % 3) {
+                    case 0 -> Long.MIN_VALUE;
+                    case 1 -> 0L;
+                    default -> 0xFFFF_FFF0L - i % 5;
+                })),
+                arguments("any beside small", -1, longs((r, i) -> i < ZoneMap.BLOCK_ROWS ? r.nextLong() | 1L : i % 9)),
                 arguments("one past four bytes", PackedColumn.PLAIN,
                         longs((r, i) -> i % 2 == 0 ? 0L : 0x1_0000_0000L - i % 5)),
                 arguments("any", PackedColumn.PLAIN, longs((r, i) -> r.nextLong() | 1L)),
@@ -97,6 +104,8 @@ class PackedColumnTest {
                         doubles((r, i) -> i % 7 == 0 ? Double.NaN : r.nextInt(60_000) / 100.0)),
                 arguments("ten places", PackedColumn.INT, doubles((r, i) -> r.nextInt(1 << 30) / 1e10)),
                 arguments("floats", PackedColumn.FLOAT, doubles((r, i) -> r.nextFloat())),
+                arguments("any beside tenths", -1,
+                        doubles((r, i) -> i < ZoneMap.BLOCK_ROWS ? r.nextGaussian() : i % 9 / 10.0)),
                 arguments("minus zero", PackedColumn.FLOAT, doubles((r, i) -> i % 2 == 0 ? -0.0 : 0.0)),
                 arguments("infinities", PackedColumn.FLOAT | NULLS, doubles((r, i) -> switch (i % 3) {
                     case 0 -> Double.NaN;
@@ -110,6 +119,8 @@ class PackedColumnTest {
                         doubles((r, i) -> i % 3 == 0 ? otherNaN : i / 10.0)),
                 arguments("extremes", PackedColumn.PLAIN, doubles((r, i) -> i % 2 == 0 ? Double.MIN_VALUE
                         : -Double.MAX_VALUE)),
+                arguments("whole numbers too large for the tenths beside them", PackedColumn.PLAIN,
+                        doubles((r, i) -> i % ZoneMap.BLOCK_ROWS == 0 ? 0x1p51 + 1.0 : i % 9 / 10.0)),
                 arguments("whole numbers past 2^52", PackedColumn.PLAIN,
                         doubles((r, i) -> 0x1p53 + 2.0 * r.nextInt(1 << 30) + 2.0)));
     }
@@ -265,8 +276,11 @@ class PackedColumnTest {
         final TableDef def = def(CdbType.LONG);
         final Version plain = Version.open(plainDir, def, ROWS, symbols());
         final Path packedDir = Files.createDirectory(dir.resolve("packed"));
-        ColumnPacker.compress(packedDir, def, plain);
-        plain.unmap();
+        try {
+            ColumnPacker.compress(packedDir, def, plain);
+        } finally {
+            plain.unmap();
+        }
         assertThat(packedDir.resolve("c.d")).hasSameBinaryContentAs(plainDir.resolve("c.d"));
         assertThat(packedDir.resolve("c.z")).doesNotExist();
     }
@@ -303,6 +317,121 @@ class PackedColumnTest {
         Files.write(z, sound);
         refused(packed, def, ROWS - 1);
         refused(packed, def, ROWS + ZoneMap.BLOCK_ROWS);
+    }
+
+    /// A header or a directory that says what no packing writes is refused though its CRC holds: another kind, other
+    /// counts of rows, a form its kind has not, a block over the header or past the end.
+    @Test
+    void aHeaderNoPackingWritesIsRefused() throws IOException {
+        final ByteBuffer file = buffer(ROWS * Long.BYTES);
+        for (int i = 0; i < ROWS; i++) {
+            file.putLong(i % 1_000);
+        }
+        final TableDef def = def(CdbType.LONG);
+        final Path packed;
+        try (final Pair pair = pair(def, file, symbols(), PackedColumn.SHORT)) {
+            packed = pair.dir;
+        }
+        final Path z = packed.resolve("c.z");
+        final byte[] sound = Files.readAllBytes(z);
+        final int entry = PackedColumn.HEADER + 24;
+        final long first = ByteBuffer.wrap(sound).order(ByteOrder.LITTLE_ENDIAN).getLong(entry);
+        refusedWith(z, sound, b -> b.putInt(8, PackedColumn.kind(CdbType.DOUBLE)), def);
+        refusedWith(z, sound, b -> b.putInt(12, ZoneMap.BLOCK_ROWS / 2), def);
+        refusedWith(z, sound, b -> b.putLong(16, ROWS - 1L), def);
+        refusedWith(z, sound, b -> b.putLong(entry, first & ~0xFFL | PackedColumn.FLOAT), def);
+        refusedWith(z, sound, b -> b.putLong(entry, first - (1L << Byte.SIZE)), def);
+        refusedWith(z, sound, b -> b.putLong(entry, (long) sound.length << Byte.SIZE | first & 0xFFL), def);
+        Files.write(z, sound);
+        Version.openPacked(packed, def, ROWS, symbols(), -1, new Mappings()).unmap();
+        refused(packed, def(CdbType.DOUBLE), ROWS);
+    }
+
+    /// A block of doubles is refused in a form past the last, or with decimal places no packing writes: fewer than
+    /// none, or more than the most.
+    @Test
+    void aBlockOfDoublesNoPackingWritesIsRefused() throws IOException {
+        final ByteBuffer file = buffer(ROWS * Double.BYTES);
+        for (int i = 0; i < ROWS; i++) {
+            file.putDouble(i % 200);
+        }
+        final TableDef def = def(CdbType.DOUBLE);
+        final Path z;
+        try (final Pair pair = pair(def, file, symbols(), PackedColumn.BYTE)) {
+            z = pair.dir.resolve("c.z");
+        }
+        final byte[] sound = Files.readAllBytes(z);
+        final int places = PackedColumn.HEADER + 8;
+        final int form = PackedColumn.HEADER + 24;
+        final long first = ByteBuffer.wrap(sound).order(ByteOrder.LITTLE_ENDIAN).getLong(form);
+        refusedWith(z, sound, b -> b.putLong(places, -1L), def);
+        refusedWith(z, sound, b -> b.putLong(places, PackedColumn.MAX_PLACES + 1L), def);
+        refusedWith(z, sound, b -> b.putLong(form, first & ~0xFFL | PackedColumn.FLOAT + 1L), def);
+    }
+
+    /// The keys of a packed SYMBOL column are those of the plain one, from within a block to within the next; a block
+    /// of keys in a form wider than a key's is refused.
+    @Test
+    void keysOfAPackedColumnAreThePlainOnes() throws IOException {
+        final Path z;
+        final int from = ZoneMap.BLOCK_ROWS - 100;
+        final int[] packed = new int[300];
+        final int[] plain = new int[packed.length];
+        try (final Pair pair = keyPair(5, i -> i % 7 == 0 ? -1 : i % 5, PackedColumn.BYTE)) {
+            pair.packed.keys(0, from, packed.length, packed);
+            pair.plain.keys(0, from, plain.length, plain);
+            z = pair.dir.resolve("c.z");
+        }
+        assertThat(packed).isEqualTo(plain).contains(-1, 0, 4);
+        final byte[] sound = Files.readAllBytes(z);
+        final int form = PackedColumn.HEADER + 24;
+        final long first = ByteBuffer.wrap(sound).order(ByteOrder.LITTLE_ENDIAN).getLong(form);
+        refusedWith(z, sound, b -> b.putLong(form, first & ~0xFFL | PackedColumn.INT), def(CdbType.SYMBOL));
+    }
+
+    /// A pack asked to stop ends before its next block and says so; one never asked ends whole.
+    @Test
+    void aPackStopsBetweenBlocks() throws IOException {
+        final ByteBuffer file = buffer(ROWS * Long.BYTES);
+        final TableDef def = def(CdbType.LONG);
+        final Version plain = Version.open(write("plain", file), def, ROWS, symbols());
+        try {
+            final int[] asked = new int[1];
+            assertThat(ColumnPacker.compress(Files.createDirectory(dir.resolve("stopped")), def, plain,
+                    () -> ++asked[0] == 2)).isFalse();
+            assertThat(asked[0]).isEqualTo(2);
+            assertThat(ColumnPacker.compress(Files.createDirectory(dir.resolve("whole")), def, plain, () -> false))
+                    .isTrue();
+        } finally {
+            plain.unmap();
+        }
+    }
+
+    /// A copy of a packed column's bytes takes whole values, and is refused where it begins or ends within one.
+    @Test
+    void aCopyOfPartOfAPackedValueIsRefused() throws IOException {
+        final ByteBuffer file = buffer(ROWS * Long.BYTES);
+        for (int i = 0; i < ROWS; i++) {
+            file.putLong(i % 200);
+        }
+        try (final Pair pair = pair(def(CdbType.LONG), file, symbols(), PackedColumn.BYTE)) {
+            final byte[] copied = new byte[2 * Long.BYTES];
+            pair.packed.copyData(0, CdbType.LONG, 8L, copied, 0, copied.length);
+            assertThat(copied).isEqualTo(Arrays.copyOfRange(file.array(), 8, 24));
+            assertThatThrownBy(() -> pair.packed.copyData(0, CdbType.LONG, 4L, copied, 0, 8))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("from=4, bytes=8");
+            assertThatThrownBy(() -> pair.packed.copyData(0, CdbType.LONG, 8L, copied, 0, 4))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("from=8, bytes=4");
+        }
+    }
+
+    /// Only the types with a form have a kind.
+    @ParameterizedTest
+    @ValueSource(strings = {"BOOLEAN", "UUID", "VARCHAR", "JSON", "DOUBLE_ARRAY", "LONG_ARRAY", "BINARY"})
+    void aTypeWithoutAFormIsRefused(final String type) {
+        assertThat(PackedColumn.packs(CdbType.valueOf(type))).isFalse();
+        assertThatThrownBy(() -> PackedColumn.kind(CdbType.valueOf(type)))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("type=" + CdbType.valueOf(type));
     }
 
     /// A key damaged into one the dictionary never gave is refused by a read, a fetch, a filter and a copy, by its
@@ -361,6 +490,18 @@ class PackedColumnTest {
             assertThat(v.mayHoldNull(0)).isTrue();
             v.unmap();
         }
+    }
+
+    // sound with one change, its CRC made to hold, is refused
+    private static void refusedWith(final Path file, final byte[] sound, final Consumer<ByteBuffer> change,
+            final TableDef def) throws IOException {
+        final byte[] changed = sound.clone();
+        final ByteBuffer head = ByteBuffer.wrap(changed, 0, PackedColumn.HEADER + 3 * PackedColumn.ENTRY)
+                .order(ByteOrder.LITTLE_ENDIAN);
+        change.accept(head);
+        head.putInt(PackedColumn.CRC_AT, PackedColumn.crc(head));
+        Files.write(file, changed);
+        refused(file.getParent(), def, ROWS);
     }
 
     private static void refused(final Path folder, final TableDef def, final int rows) {

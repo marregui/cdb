@@ -50,6 +50,11 @@ class Server:
         self.process.wait(timeout=30)
 
 
+def pytest_configure() -> None:
+    """Has SIGTERM end the run as Ctrl-C does: a server has a session of its own, so only its fixture stops it."""
+    signal.signal(signal.SIGTERM, lambda *_: pytest.exit("terminated", returncode=128 + signal.SIGTERM))
+
+
 def jar() -> Path:
     """The jar under test; fails the run when there is none."""
     named = os.environ.get("CDB_JAR")

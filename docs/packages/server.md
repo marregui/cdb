@@ -68,8 +68,9 @@ rows and has no such bound.
 
 **Arrow streams have places of their own.** A stream lives as long as its client reads, so 16 slow readers would
 otherwise take 16 request permits for minutes. `Admission.startStream` gives the request's permit back and takes one of
-16 stream permits. When all are taken it waits 250 ms and then answers 503. The deadline differs as well: it ends when a
-batch is ready and starts again when the client has it. It bounds the time to the *next* batch, not the whole stream.
+16 stream permits. When all are taken it waits 250 ms and then answers 503, at once when the server stops. The deadline
+differs as well: it ends when a batch is ready and starts again when the client has it. It bounds the time to the *next*
+batch, not the whole stream.
 
 ### 2.2 One HTTP write
 
@@ -171,7 +172,8 @@ deadline fires even when every carrier of virtual threads is busy with queries.
 | State | Guarded by |
 |---|---|
 | the places for requests, streams, sessions and cancels; the bytes of bodies and of large PostgreSQL messages | semaphores |
-| a server's running queries (`queries`) | concurrent sets |
+| a server's running queries (`queries`), and whether it cancels each new one (`stopping`) | the monitor of `queries` |
+| who cancelled a query first, its deadline or the stop | an atomic reference, set before the query's cancel |
 | the open sockets of `PgServer`, and its `closed` | the monitor of `open` |
 | the live sessions, by process number | a `ConcurrentHashMap` |
 | a session's `running` statement | a volatile field, read by the thread that brings a cancel |
@@ -180,9 +182,12 @@ deadline fires even when every carrier of virtual threads is busy with queries.
 
 ### 2.6 Closing
 
-`CdbServer.close` refuses new requests, stops the listener, lets the commit queue finish what it holds, cancels the
-running queries and waits up to 5 seconds. `PgServer.close` closes its listener, cancels its queries, closes the sockets
-and waits as long. Neither closes the database: whoever opened it does that, after the servers.
+`CdbServer.close` stops the listener and gives the requests in flight 1 second to answer. Halfway through it cancels the
+running queries, and from then on each new one: both are answered 503, `stopping`. Then it closes the connections and
+waits up to 5 seconds for the requests' threads. A write still queued then has had no answer: it is committed if its
+turn comes before the store closes, else it is lost. An answered write was committed before its answer. `PgServer.close`
+closes its listener, cancels its queries, closes the sockets and waits as long. Neither closes the database: whoever
+opened it does that, after the servers.
 
 ### 2.7 What must stay true
 
@@ -191,9 +196,11 @@ and waits as long. Neither closes the database: whoever opened it does that, aft
   interrupted, and [`ResponseBound`](server-wire.md#24-a-client-that-stops-reading) guards that border.
 - **An answer is closed only when it is whole.** Closing the chunked stream writes the last chunk, which says "this was
   all". The code after a failure must not close it.
-- **A query is registered before it looks for a close.** `watch` adds the query and then schedules its deadline, which a
-  closed scheduler refuses. `close` shuts the scheduler first and cancels second. In this order either `close` sees the
-  query, or the query sees the close.
+- **No query falls between its start and a stop.** `watch` looks for a stop and adds the query under one lock; the stop
+  sets its flag and cancels what is registered under the same lock. So either the stop sees the query, or the query sees
+  the stop.
+- **A cancelled query has one cause.** The first of deadline and stop is recorded before the cancel is set. The status,
+  the header and the text come from that record, never from the clock.
 - **A body is parsed whole before a row is queued.** Else one bad line would leave the lines before it in the table.
 - **Statement text stays out of the log.** Log lines name a path or a kind of failure.
 - **A place that was taken is given back on every way out**, an `OutOfMemoryError` included. A lost permit is lost until
@@ -210,7 +217,8 @@ and waits as long. Neither closes the database: whoever opened it does that, aft
 | `CdbServer.ArrowAnswer` | Takes the pages of a streamed query and sends them as Arrow batches, with the deadline between them. |
 | `BodyBuffers` | The pool of 256 KiB buffers for write bodies. |
 | `RefusingAppender` | The appender of the second parse, which throws the store's refusal at the refused row. |
-| `QueryDeadlines` | One server's running queries and its timer thread: cancels each at its deadline, and all at close. |
+| `QueryDeadlines` | One server's running queries and its timer thread: cancels each at its deadline, and those still running half a second into a stop. |
+| `Unavailable` | The causes of a `503`, as the header `Cdb-Unavailable` names them. |
 | `PgServer` | The PostgreSQL side's listener: places, threads, start-up, idle and write times, cancel by key, close. |
 | `PgSession` | One PostgreSQL connection: start-up, messages, statements and portals, errors as SQLSTATE. |
 | `Secrets` | The two secrets of an access folder, and the `Role` each one gives. |

@@ -25,8 +25,8 @@ Files are easy to write and hard to question. A general-purpose database answers
 column. A large time-series platform handles both, and is one more system to run. cdb is for everything that needs the
 answers without the platform.
 
-- **Time is the layout.** Rows are kept in time order, in one folder per hour, day, week, month or year and one file
-  per column. A question about Tuesday's temperature reads Tuesday's files for the columns it names, and nothing else.
+- **Time is the layout.** Rows are kept in time order, cut by hour, day, week, month or year, with one file per
+  column. A question about Tuesday's temperature reads Tuesday's files for the columns it names, and nothing else.
 - **Time is in the language.** `SAMPLE BY` cuts it into buckets, `LATEST ON` finds the newest row of each key, and
   [`ASOF JOIN`](docs/cdb-sql.md#71-asof-join-the-state-at-each-rows-time) finds the state in force at each row's time.
 - **It speaks what you already use.** SQL and JSON over HTTP, line protocol, and the PostgreSQL wire for `psql`, pgjdbc
@@ -52,8 +52,10 @@ answers without the platform.
 | average per hour, all rows (720 buckets) | 6 ms |
 | the newest row of each sensor | 1 ms |
 
-The table takes 200 MB on disk. Measured on 2026-12-28 with a 1 GB heap on an Apple M2 Max, timed over HTTP. Each query
-time is the median of seven runs after a first one, and that first run took 23 to 152 ms. Try it on your own machine:
+The table takes 200 MB on disk. Measured on 2026-12-28 on a build of `main` shortly before 1.15.0, with a 1 GB
+heap on an Apple M2 Max, timed over HTTP. Each query time is the median of seven runs after a first one, and that
+first run took 23 to 152 ms. To try it on your own machine, start cdb as in [Quick start](#quick-start) and send each
+statement by itself, with `psql` or as the body of `/query`:
 
 ```sql
 CREATE TABLE readings (ts TIMESTAMP, sensor SYMBOL, temp DOUBLE) TIMESTAMP(ts) PARTITION BY DAY;
@@ -90,13 +92,13 @@ works, what to look for and how to stop it.
 Two weather stations report temperatures. Each has a calibration that changes now and then:
 
 ```sql
-CREATE TABLE weather (ts TIMESTAMP, city SYMBOL, temp DOUBLE) TIMESTAMP(ts) PARTITION BY DAY;
-INSERT INTO weather VALUES
+CREATE TABLE stations (ts TIMESTAMP, city SYMBOL, temp DOUBLE) TIMESTAMP(ts) PARTITION BY DAY;
+INSERT INTO stations VALUES
     ('2026-06-02T06:00:00Z', 'Madrid', 19.5), ('2026-06-02T06:00:00Z', 'Oslo', 8.0),
     ('2026-06-02T12:00:00Z', 'Madrid', 31.0), ('2026-06-02T12:00:00Z', 'Oslo', 12.5);
 
-CREATE TABLE calibrations (ts TIMESTAMP, city SYMBOL, bias DOUBLE) TIMESTAMP(ts) PARTITION BY DAY;
-INSERT INTO calibrations VALUES
+CREATE TABLE station_calibrations (ts TIMESTAMP, city SYMBOL, bias DOUBLE) TIMESTAMP(ts) PARTITION BY DAY;
+INSERT INTO station_calibrations VALUES
     ('2026-06-01T00:00:00Z', 'Madrid', -0.5), ('2026-06-01T00:00:00Z', 'Oslo', 0.2),
     ('2026-06-02T09:00:00Z', 'Madrid', -0.8);
 ```
@@ -104,8 +106,8 @@ INSERT INTO calibrations VALUES
 Correct every reading with the calibration in force when it was taken:
 
 ```sql
-SELECT w.ts, w.city, w.temp, c.bias, round(w.temp + c.bias, 1) AS corrected
-FROM weather w ASOF JOIN calibrations c ON city;
+SELECT s.ts, s.city, s.temp, c.bias, round(s.temp + c.bias, 1) AS corrected
+FROM stations s ASOF JOIN station_calibrations c ON city ORDER BY s.ts, s.city;
 ```
 
 ```text
@@ -131,26 +133,28 @@ java --enable-native-access=ALL-UNNAMED -cp cdb-1.16.0.jar dev.marregui.cdb.CdbS
   cdb-data/db 9100 --pg-port 8813 --auth-dir cdb-data/auth
 ```
 
+On a Linux without `shasum`, check with `sha256sum -c SHA256SUMS`.
+
 cdb listens on `127.0.0.1`, with HTTP on port 9100 and the PostgreSQL wire on 8813, until you stop it. If a port is
 taken, choose another. From a second shell in the same folder, write a row and read it back:
 
 ```sh
 SECRET="$(cat cdb-data/auth/secret)"
-curl -H "Authorization: Bearer $SECRET" --data-binary 'weather,city=Oslo temp=3.5' http://127.0.0.1:9100/write
-curl -H "Authorization: Bearer $SECRET" --data-binary 'SELECT city, temp FROM weather' http://127.0.0.1:9100/query
+curl -H "Authorization: Bearer $SECRET" --data-binary 'outdoor,city=Oslo temp=3.5' http://127.0.0.1:9100/write
+curl -H "Authorization: Bearer $SECRET" --data-binary 'SELECT city, temp FROM outdoor' http://127.0.0.1:9100/query
 ```
 
 The first command creates the table, writes the row and prints nothing. The second prints this, on one line:
 
 ```json
-{"query":"SELECT city, temp FROM weather","columns":[{"name":"city","type":"SYMBOL"},
+{"query":"SELECT city, temp FROM outdoor","columns":[{"name":"city","type":"SYMBOL"},
 {"name":"temp","type":"DOUBLE"}],"timestamp":-1,"dataset":[["Oslo",3.5]],"count":1}
 ```
 
 Or use `psql`. The password is the secret, and any user name is accepted:
 
 ```sh
-PGPASSWORD="$SECRET" psql -h 127.0.0.1 -p 8813 -U admin -d cdb -c 'SELECT * FROM weather'
+PGPASSWORD="$SECRET" psql -h 127.0.0.1 -p 8813 -U admin -d cdb -c 'SELECT * FROM outdoor'
 ```
 
 On its first start cdb made two secrets in `cdb-data/auth`: `secret` for the owner and `secret.readonly` for clients
@@ -229,7 +233,7 @@ Any other assistant can read the same file. CI runs its examples on every change
 | [cdb SQL](docs/cdb-sql.md) | the language, taught from the first query, then the full reference |
 | [cdb from Python](docs/python.md) | how to read results of any size into pandas, Polars and DuckDB |
 | [JSON in cdb](docs/json.md) | write and query JSON, validate documents, work with arrays |
-| [The soak](docs/soak.md) | what one server holds under a mixed load, and how to size yours |
+| [The soak](docs/soak.md) | what one server holds under a mixed load, measured on 1.12.0, and how to size yours |
 | [The skill](skills/cdb/SKILL.md) | what an AI assistant must know to write cdb's SQL |
 | [Wind farm example](examples/analytics/README.md) | a live dashboard on cdb in Grafana, started with one command |
 | [Release notes](https://github.com/marregui/cdb/releases) | what each release brings, with examples |

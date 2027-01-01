@@ -18,6 +18,7 @@ import java.util.concurrent.locks.LockSupport;
 import org.jetbrains.annotations.TestOnly;
 
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.internal.store.files.Published;
 import dev.marregui.cdb.internal.store.files.StoreDiagnostics;
 import dev.marregui.cdb.internal.store.files.StoreFiles;
 import dev.marregui.cdb.internal.store.wal.BlockArenas;
@@ -65,8 +66,8 @@ final class Applier {
     private final Checkpointer checkpointer;
     // the estimated memory of the rows of every table's queued commits
     private final AtomicLong queuedBytes = new AtomicLong();
-    // the tables a commit queued since their last turn, each once (inQueue): as many as the store's tables at most, so
-    // never full. Offered by committing threads, polled by the thread
+    // the tables a commit or a reader queued since their last turn, each once (inQueue): as many as the store's tables
+    // at most, so never full. Offered by the threads that commit or read, polled by the thread
     private final Queue<TableState> queue = new ConcurrentLinkedQueue<>();
     private final Set<TableState> inQueue = ConcurrentHashMap.newKeySet();
     // the thread's alone: one entry per table whose apply, retry, idle checkpoint or pause is not yet due, the earliest
@@ -78,8 +79,8 @@ final class Applier {
     private volatile boolean stopped;
     // written by commits and readers before their unpark, cleared by the thread before it serves
     private volatile boolean signalled;
-    // written by wake (a reader waits, the queued commits press the budget) before its unpark, cleared by the thread
-    // before it serves every table once
+    // written by wake (the queued commits press the budget) before its unpark, cleared by the thread before it serves
+    // every table once
     private volatile boolean scanAll;
     // set by a commit that waits for the budget; cleared by whatever lowers the queued bytes under half the budget (a
     // batch applied by the applier, a direct commit or the close; a suspend; the waiting commit after its wait);
@@ -90,6 +91,9 @@ final class Applier {
     // written by the thread alone, read by tests: its loop's passes and the table turns it served
     private volatile long passes;
     private volatile long turns;
+    // when the thread last began a turn, or wrote, forced or published something in one: written by the thread alone,
+    // read by the reads whose table waits in the queue
+    private volatile long progressNanos = System.nanoTime();
 
     Applier(final Store store, final String name) {
         this.store = store;
@@ -183,7 +187,28 @@ final class Applier {
         clearPressureWhenUnderHalf();
     }
 
-    /** Wakes the thread to serve every table once: a reader waits, the queued commits press the budget. */
+    /** Has the thread serve {@code state} after the tables already queued: a reader waits for its commits. */
+    void demanded(final TableState state) {
+        enqueue(state);
+    }
+
+    /**
+     * When what {@code state}'s reads wait for last went on, by {@link System#nanoTime()}: the table itself, and while
+     * it waits for a turn behind others, the thread with them when that is later. A turn has an end, so a table that
+     * waits for one gets it. Once its turn found the apply lock held, only the holder can help the reads: until the
+     * lock is free, what the thread does for others does not count, or a holder that stands still would keep them
+     * waiting without end.
+     */
+    long progressBefore(final TableState state) {
+        // the table's own progress is read last: the thread tells it before it takes the table off the queue and before
+        // it sets the flag, and has the lock, whose taking is progress, before it clears the flag
+        final boolean behindOthers = state.lockedOut ? !state.applyLock.held() : inQueue.contains(state);
+        final long othersNanos = progressNanos;
+        final long ownNanos = state.progressNanos();
+        return behindOthers && othersNanos - ownNanos > 0L ? othersNanos : ownNanos;
+    }
+
+    /** Wakes the thread to serve every table once: the queued commits press the budget. */
     void wake() {
         scanAll = true;
         signalled = true;
@@ -279,8 +304,14 @@ final class Applier {
                 turn(state);
             }
         }
+        // the tables queued by now, no more: one that commits without a pause comes back at once, and the deadlines
+        // below are due meanwhile. One queued later raised the signal, so the next pass follows without a park
         TableState queued;
-        while (!stopped && (queued = queue.poll()) != null) {
+        for (int left = inQueue.size(); left > 0 && !stopped && (queued = queue.poll()) != null; left--) {
+            if (!queued.lockedOut) {
+                // the thread has come to it
+                queued.progressed();
+            }
             inQueue.remove(queued);
             turn(queued);
         }
@@ -319,6 +350,7 @@ final class Applier {
     // one table's turn, then its deadline set to its next due time, or dropped when nothing is due
     private void turn(final TableState state) {
         turns++;
+        progressNanos = System.nanoTime();
         long untilNanos;
         try {
             untilNanos = serve(state);
@@ -370,6 +402,10 @@ final class Applier {
             return state.retryNanos - nowNanos;
         }
         final long oldestNanos = state.oldestQueuedNanos(Long.MIN_VALUE);
+        if (oldestNanos == Long.MIN_VALUE) {
+            // the one that held the lock applied what the turn came for
+            state.lockedOut = false;
+        }
         if (oldestNanos != Long.MIN_VALUE) {
             final boolean pressed = queuedBytes.get() > store.queuedBudgetBytes / 2L;
             if (!state.schedule.due(nowNanos, oldestNanos, state.demanded(), pressed)) {
@@ -377,8 +413,14 @@ final class Applier {
             }
             // the holder may run for seconds: waiting here would stop every other table's applies
             if (!state.applyLock.tryLock()) {
+                if (!state.lockedOut) {
+                    // the reads count from now: until here the table waited behind others
+                    state.progressed();
+                    state.lockedOut = true;
+                }
                 return BUSY_RETRY_NANOS;
             }
+            state.lockedOut = false;
             try {
                 // dropped since this turn read the table's queue: its folder takes no more writes
                 if (state.forgotten()) {
@@ -386,7 +428,12 @@ final class Applier {
                 }
                 final boolean demanded = state.takeDemand();
                 final long startNanos = System.nanoTime();
-                applyAllHeld(state, demanded);
+                // what is logged by now, no more: a commit during the turn queued the table again, behind the others,
+                // which one that commits faster than it is applied would otherwise keep waiting without end
+                final long last = state.loggedTxn();
+                while (state.appliedTxn() < last && applyBatchHeld(state, demanded)) {
+                    // until that one is applied
+                }
                 state.schedule.applied(System.nanoTime() - startNanos, demanded);
                 state.failures = 0;
                 if (dueForCheckpoint(state)) {
@@ -486,8 +533,7 @@ final class Applier {
                 }
                 final TableState.Snapshot current = state.current();
                 folders = Checkpoint.unforced(state, current);
-                // each folder's entries and at least one file a column
-                if (folders.size() * (current.def().columns().size() + 1L) <= store.aheadForces) {
+                if (Checkpoint.forces(current, folders) <= store.aheadForces) {
                     return true;
                 }
                 // held, so no commit that replaces a partition deletes its folder under the forces
@@ -587,12 +633,16 @@ final class Applier {
         final long startNanos = System.nanoTime();
         final long last = batch.getLast().txn();
         long rows = 0L;
+        final Runnable written = Thread.currentThread() != thread ? state::progressed : () -> {
+            state.progressed();
+            progressNanos = System.nanoTime();
+        };
         try (final DefaultWriter writer = new DefaultWriter(store, state, true)) {
             for (final TableState.Queued q : batch) {
                 writer.addRows(q.rows());
                 rows += q.rows().size;
             }
-            writer.commitAs(last);
+            ScopedValue.where(StoreFiles.WRITTEN, written).run(() -> writer.commitAs(last));
         }
         // published, so dequeued: the queue's blocks are closed by their owner, the batch that applied them
         for (final TableState.Queued q : batch) {
@@ -664,9 +714,8 @@ final class Applier {
             return;
         }
         try {
-            final IOException failedForce = Checkpoint.run(store, state, published);
-            if (failedForce != null) {
-                checkpointFailed(state, published, failedForce);
+            if (Checkpoint.run(store, state, published) instanceof Published.NotForced(final IOException cause)) {
+                checkpointFailed(state, published, cause);
             }
         } catch (final Views.UnwrittenException e) {
             if (state.postponeCheckpoint()) {

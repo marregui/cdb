@@ -7,7 +7,13 @@
 SQL is the language you use to ask a database questions. This page teaches it from zero on cdb, a small
 time-series database, and then lists its SQL statements and functions. cdb supports `SELECT`, grouping, joins and
 other general SQL features, plus `SAMPLE BY` and `LATEST ON` for time-series data. The examples build on a small
-weather dataset. [Section 14](#14-reference) is the reference.
+weather dataset.
+
+**Ways in.** To learn: [section 1](#1-the-example-two-days-of-weather), then on in order. To look up, in section 14:
+[the statements](#141-statements), [the functions](#146-functions) and
+[what cdb does not run](#147-what-cdb-does-not-run). Common tasks: [filter by time](#41-filter-by-time),
+[average per hour](#101-sample-by-one-row-per-stretch-of-time),
+[the newest row of each device](#102-latest-on-the-newest-row-of-each-group), [make a table](#111-create-table).
 
 ## 1. The example: two days of weather
 
@@ -106,10 +112,11 @@ SELECT ts, city, temp FROM weather;
 | `SELECT DISTINCT city FROM weather` | each different value once: Madrid, Oslo, Lima |
 | `SELECT 7 / 2 AS c, 'hi' AS greeting` | no table at all: one row of computed values |
 
-`AS` gives a column a name, called an *alias*. A column can hold any expression:
+`AS` gives a column a name, called an *alias*. A column can hold any expression. `ORDER BY` says in which order the
+rows come ([section 5](#5-order-by-and-limit-sort-and-cut)):
 
 ```sql
-SELECT city, temp, temp * 9 / 5 + 32 AS fahrenheit FROM weather LIMIT 3;
+SELECT city, temp, temp * 9 / 5 + 32 AS fahrenheit FROM weather ORDER BY ts, city LIMIT 3;
 ```
 
 ```text
@@ -124,16 +131,16 @@ Madrid  29.5  85.1
 ```sql
 SELECT city, temp,
        CASE WHEN temp >= 25 THEN 'hot' WHEN temp >= 15 THEN 'mild' ELSE 'cold' END AS feel
-FROM weather WHERE ts IN '2026-06-02';
+FROM weather WHERE ts IN '2026-06-02' ORDER BY ts, city;
 ```
 
 ```text
 city    temp  feel
 Madrid  19.5  mild
 Oslo    8.0   cold
+Lima    18.5  mild
 Madrid  31.0  hot
 Oslo    NULL  cold
-Lima    18.5  mild
 ```
 
 Text joins with `||`: `city || ', ' || note` gives `Madrid, clear`. The functions for numbers, text and time are in
@@ -150,7 +157,7 @@ Text joins with `||`: `city || ', ' || note` gives `Madrid, clear`. The function
 `WHERE` keeps the rows for which a test is true.
 
 ```sql
-SELECT ts, city, temp FROM weather WHERE temp > 25;
+SELECT ts, city, temp FROM weather WHERE temp > 25 ORDER BY ts;
 ```
 
 ```text
@@ -200,7 +207,8 @@ unit or with `VARCHAR` or `SYMBOL` text. The planner refuses comparisons with `D
 Subtracting timestamps of different precision returns the exact difference in nanoseconds. Overflow and the
 reserved NULL value (`-9223372036854775808`) both return SQL `NULL`.
 
-A time filter on the designated timestamp is cheap: cdb opens only the partitions inside it
+A time filter is cheap on the *designated timestamp*, the column named in `TIMESTAMP(ts)` by which cdb sorts the table
+([section 11.1](#111-create-table)): cdb opens only the *partitions*, stretches of time, inside it
 ([section 11.2](#112-partitions-and-ttl)).
 
 ### 4.2 NULL: the missing value
@@ -275,7 +283,9 @@ still make a `NULL` from it: a `LEFT JOIN` gives one to a row without a partner.
 
 ## 5. ORDER BY and LIMIT: sort and cut
 
-Without `ORDER BY`, a table answers in time order. `ORDER BY` sorts the answer, `LIMIT` cuts it.
+`ORDER BY` sorts the answer, `LIMIT` cuts it. Without `ORDER BY`, a table with a designated timestamp, such as
+`weather`, answers in time order. A table without one, such as `cities`, has no promised order, and neither have
+groups and joined rows. Write `ORDER BY` whenever the order matters to you, and always with `LIMIT`.
 
 ```sql
 SELECT ts, city, temp FROM weather ORDER BY city, temp DESC LIMIT 4;
@@ -304,7 +314,8 @@ ts                    city    temp
 A `NULL` in a `DOUBLE` column sorts last ascending and first descending. So `ORDER BY temp DESC LIMIT 1` answers the
 Oslo fault, not the hottest reading. Add `WHERE temp IS NOT NULL` when you rank.
 
-`ORDER BY ts DESC LIMIT 10` is the fast way to the newest rows: cdb reads the table newest first and sorts nothing.
+`ORDER BY ts DESC LIMIT 10` is the fast way to the newest rows when `ts` is the designated timestamp: cdb reads the
+table newest first and sorts nothing.
 
 ## 6. Aggregates and GROUP BY: fold many rows into one
 
@@ -320,7 +331,8 @@ count()  count(temp)  avg(temp)           min(temp)  max(temp)  sum(rain)
 ```
 
 `count(*)` counts rows. `count(temp)` counts the rows where `temp` is present. `avg`, `sum`, `min` and `max` skip
-`NULL` too. `first` and `last` do not skip it: they answer the first and last row in time, whatever it holds.
+`NULL` too. `first` and `last` do not skip it: they answer the first and last row in time, whatever it holds. They
+need a table with a designated timestamp for that; in any other, which row is first is not promised.
 
 `GROUP BY` makes one fold per group instead of one for the whole table.
 
@@ -329,14 +341,14 @@ count()  count(temp)  avg(temp)           min(temp)  max(temp)  sum(rain)
 ```sql
 SELECT city, count(*) AS readings, avg(temp) AS avg_temp, sum(rain) AS rain
 FROM weather
-GROUP BY city;
+GROUP BY city ORDER BY city;
 ```
 
 ```text
 city    readings  avg_temp  rain
+Lima    2         18.75     0
 Madrid  5         25.0      0
 Oslo    5         11.0      11
-Lima    2         18.75     0
 ```
 
 | You can | Example |
@@ -355,13 +367,13 @@ Every selected column must be a group key or sit inside an aggregate. Otherwise 
 
 ```sql
 SELECT city, avg(temp) AS avg_temp FROM weather
-GROUP BY city HAVING avg(temp) > 15;
+GROUP BY city HAVING avg(temp) > 15 ORDER BY city;
 ```
 
 ```text
 city    avg_temp
-Madrid  25.0
 Lima    18.75
+Madrid  25.0
 ```
 
 `HAVING` reads group keys and aggregate expressions before output aliases are assigned. It works with
@@ -382,7 +394,7 @@ A join pairs each row of one table with the rows of another that pass a test, us
 ```sql
 SELECT w.ts, w.city, w.temp, c.country
 FROM weather w JOIN cities c ON w.city = c.city
-WHERE w.ts IN '2026-06-02';
+WHERE w.ts IN '2026-06-02' ORDER BY w.ts, w.city;
 ```
 
 ```text
@@ -445,16 +457,16 @@ INSERT INTO calibrations VALUES
 ```sql
 SELECT w.ts, w.city, w.temp, c.bias, w.temp + c.bias AS corrected
 FROM weather w ASOF JOIN calibrations c ON city
-WHERE w.ts IN '2026-06-02';
+WHERE w.ts IN '2026-06-02' ORDER BY w.ts, w.city;
 ```
 
 ```text
 ts                    city    temp  bias  corrected
 2026-06-02T06:00:00Z  Madrid  19.5  -0.5  19.0
 2026-06-02T06:00:00Z  Oslo    8.0   0.2   8.2
+2026-06-02T12:00:00Z  Lima    18.5  NULL  NULL
 2026-06-02T12:00:00Z  Madrid  31.0  -0.8  30.2
 2026-06-02T12:00:00Z  Oslo    NULL  0.2   NULL
-2026-06-02T12:00:00Z  Lima    18.5  NULL  NULL
 ```
 
 Madrid's morning reading takes the calibration of June 1, its noon reading the one of 09:00. Every left row stays,
@@ -509,7 +521,8 @@ with each calibration. Join on the city and bound the time of the right table by
 ```sql
 SELECT c.ts, c.city, max(w.temp) AS hottest
 FROM calibrations c JOIN weather w ON w.city = c.city AND w.ts BETWEEN dateadd('d', -1, c.ts) AND c.ts
-GROUP BY c.ts, c.city;
+GROUP BY c.ts, c.city
+ORDER BY c.ts, c.city;
 ```
 
 ```text
@@ -606,7 +619,7 @@ value computed from the row's neighbours. `OVER (…)` marks it and describes th
 ```sql
 SELECT ts, city, temp,
        temp - lag(temp) OVER (PARTITION BY city ORDER BY ts) AS change
-FROM weather WHERE city = 'Madrid';
+FROM weather WHERE city = 'Madrid' ORDER BY ts;
 ```
 
 ```text
@@ -641,10 +654,10 @@ SELECT * FROM (
     SELECT city, ts, temp,
            row_number() OVER (PARTITION BY city ORDER BY temp DESC) AS place
     FROM weather WHERE temp IS NOT NULL
-) WHERE place = 1;
+) WHERE place = 1 ORDER BY city;
 ```
 
-This answers each city's hottest reading: Oslo 14.0, Lima 19.0, Madrid 31.0.
+This answers each city's hottest reading: Lima 19.0, Madrid 31.0, Oslo 14.0.
 
 cdb's windows have limits. There are no frames (`ROWS BETWEEN …`) and no `rank()`. A window's `ORDER BY` takes
 columns, not expressions. A query cannot mix window functions with plain aggregates: fold in a subquery first.
@@ -661,7 +674,7 @@ To use a timestamp exposed by `json_each(... COLUMNS(...))`, select it in a subq
 ![How SAMPLE BY buckets time: six-hour buckets, the average of each, the empty bucket and what FILL puts there](images/sql-sample-by.svg)
 
 ```sql
-SELECT ts, count(*) AS readings, avg(temp) AS avg_temp FROM weather SAMPLE BY 6h;
+SELECT ts, count(*) AS readings, avg(temp) AS avg_temp FROM weather SAMPLE BY 6h ORDER BY ts;
 ```
 
 ```text
@@ -719,14 +732,14 @@ Without `SAMPLE BY`, a function does the same job: `GROUP BY timestamp_floor('d'
 ![How LATEST ON works: one time line per city, and the newest reading of each line is the answer](images/sql-latest-on.svg)
 
 ```sql
-SELECT ts, city, temp FROM weather LATEST ON ts PARTITION BY city;
+SELECT ts, city, temp FROM weather LATEST ON ts PARTITION BY city ORDER BY city;
 ```
 
 ```text
 ts                    city    temp
+2026-06-02T12:00:00Z  Lima    18.5
 2026-06-02T12:00:00Z  Madrid  31.0
 2026-06-02T12:00:00Z  Oslo    NULL
-2026-06-02T12:00:00Z  Lima    18.5
 ```
 
 It answers "what is the state now?": the last reading of each sensor, the last status of each job. `WHERE` runs
@@ -783,7 +796,8 @@ one hour later.
 
 ### 11.1 CREATE TABLE
 
-This is the table definition from [section 1](#1-the-example-two-days-of-weather).
+This is how [section 1](#1-the-example-two-days-of-weather) made its table. Running it again is refused, as the table
+exists.
 
 ```sql
 CREATE TABLE weather (
@@ -960,9 +974,9 @@ SELECT ts, length(payload) AS bytes, encode(payload, 'hex') AS hex FROM frames;
 ```
 
 ```text
-ts                           bytes  hex
-2026-06-02T06:00:00.000000Z  3      01ff00
-2026-06-02T06:00:01.000000Z  5      48656c6c6f
+ts                    bytes  hex
+2026-06-02T06:00:00Z  3      01ff00
+2026-06-02T06:00:01Z  5      48656c6c6f
 ```
 
 | Expression | Answer |
@@ -1232,12 +1246,12 @@ cdb must know which buckets a changed row can reach. It works that out from the 
 answers the mapping before you create anything:
 
 ```sql
-EXPLAIN CREATE MATERIALIZED VIEW daily_high AS
+EXPLAIN CREATE MATERIALIZED VIEW daily_top AS
 SELECT ts, city, max(temp) AS high, sum(rain) AS rain FROM weather SAMPLE BY 1d;
 ```
 
 ```text
-CreateView daily_high (ts:TIMESTAMP, city:SYMBOL, high:DOUBLE, rain:LONG) timestamp=0 partition=DAY dedup=[] ttlMicros=0 REFRESH ON READ
+CreateView daily_top (ts:TIMESTAMP, city:SYMBOL, high:DOUBLE, rain:LONG) timestamp=0 partition=DAY dedup=[] ttlMicros=0 REFRESH ON READ
   Input weather EXACT bucket=1d before=0us after=0us
 ```
 
@@ -1369,12 +1383,14 @@ Three kinds of buckets do not count, as no refresh can store them: those whose r
 stored, those in a detached partition of the view, and those older than the view's TTL. One view stays `filling` after
 a refresh: a `FULL` view whose answer holds a row without a time, and `reason` says so.
 
-An `invalid` view answers what it stored. How it becomes `valid` again depends on the reason:
+An `invalid` view answers what it stored, but for the last reason below. How it becomes `valid` again depends on the
+reason:
 
 | Reason starts with | Do |
 |---|---|
 | `query no longer plans` | undo the change of the table: rename the column back, or drop the one that was added. Else drop the view and create it again |
 | `cannot read its state` | `REFRESH MATERIALIZED VIEW daily_high FULL`: it computes everything again and keeps the buckets whose rows are gone. A restart alone helps only when the file can be read again and no table of the view changed meanwhile, in its rows, partitions or columns |
+| `its bucket has no unit of time` | drop the view and create it again with a unit, such as `'1h'`. Release 1.16.0 took a bucket such as `'1-'`; from 1.17.0 on such a view is neither read nor refreshed |
 
 `materialized_view_inputs()` answers one row per view and table it reads: `view_name`, `table_name`, `mapping`,
 `input_txn` (the table's last transaction) and `reflected_txn` (the last one the stored rows include, `NULL` if none).
@@ -1453,6 +1469,10 @@ The rules that save you from surprises:
   rewrite whose checkpoint folder force fails after publication, raises `CommitInDoubtException` from
   `Cdb.run`. It extends `CdbException` and its `written()` method returns `true`. PostgreSQL wire clients
   receive SQLSTATE `40003` and the same message. Check the state with a fresh read before retrying.
+- **A write can fail and come back.** When the force of the log fails, or the log cannot be cut back after a failed
+  write, the same exception says so with `written()` `false`: no read sees the rows, and the table refuses writes until
+  cdb is restarted, which brings the rows back if their record is whole. Look for them after the restart, before you
+  send them again.
   See [write durability](cdb.md#6-how-a-write-becomes-durable).
 
 To remove a whole day, `DROP PARTITION` is cheaper than `DELETE`. For high-volume writes, cdb has a second door
@@ -1642,12 +1662,19 @@ Every argument is a text constant. The path is relative to the server's files fo
 with `--files-dir`. Without that option both functions are refused. A path that leaves the folder is refused too:
 [cdb §4.2](cdb.md#42-the-files-folder) has the rules.
 
-**Join an archived day to live rows.** Archive June 1 from `weather` as Parquet. Its file is
-`weather/2026-06-01.<number>/data.parquet` in the data root. Copy it into the files folder as
-`weather/2026-06-01.parquet`.
+To run the examples, stop cdb, make the folder with `mkdir -p files/weather`, and start cdb with the command you used
+before and `--files-dir files` at its end.
+
+**Join an archived day to live rows.** Archive June 1 from `weather` as Parquet:
 
 ```sql
 ALTER TABLE weather DETACH PARTITION LIST '2026-06-01' TO PARQUET;
+```
+
+Its file is `weather/2026-06-01.<number>/data.parquet` in the data root. Copy it into the files folder:
+
+```sh
+cp cdb-data/db/weather/2026-06-01.*/data.parquet files/weather/2026-06-01.parquet
 ```
 
 `weather` now answers June 2 only. This query compares each of its readings with the one a day earlier, from the file:
@@ -1699,7 +1726,11 @@ names it, or says `SELECT *`, is refused with the column's name. A file that cdb
 both, and a doubled quote for one quote. The text is UTF-8; a byte order mark at the start is skipped. An empty field
 is `NULL`, and `""` is an empty text. A listed type converts its field as `CAST` does, except that text that does not
 convert ends the statement. An array type reads the text form of an array, in double quotes for its commas:
-`"[1.0,2.0]"`. The error gives the file, the line and the column:
+`"[1.0,2.0]"`. The error gives the file, the line and the column. Make a file of two lines to see one:
+
+```sh
+printf 'city,population\nMadrid,many\n' > files/cities.csv
+```
 
 ```sql
 SELECT city, population FROM read_csv('cities.csv', 'population LONG');
@@ -1723,8 +1754,14 @@ groups that a `WHERE` on a column and a constant rules out (on a `UUID` column, 
 read whole, on one thread; the row groups of a Parquet file are read on several cores.
 [`EXPLAIN`](#132-explain-see-the-plan) shows the files, the test and the columns:
 
+```sql
+EXPLAIN SELECT city, ts, temp FROM read_parquet('weather/2026-06-01.parquet') WHERE ts >= '2026-06-01T12:00:00Z';
+```
+
 ```text
-FileScan read_parquet[weather/2026-06-01.parquet] terms [$0 >= 1780315200000000] -- reads [ts, city, temp], row groups on the pool
+Project [city:SYMBOL=$1, ts:TIMESTAMP=$0, temp:DOUBLE=$2] -- serial
+  Filter >=($0, 2026-06-01T12:00:00Z) -- serial
+    FileScan read_parquet[weather/2026-06-01.parquet] terms [$0 >= 1780315200000000] -- reads [ts, city, temp], row groups on the pool
 ```
 
 A row that the `WHERE` skips is not always converted, so an error in it can go unreported. A file that is changed,
@@ -2028,7 +2065,7 @@ For JSON paths, lambda operators, optional steps and how the functions handle mi
 | `count(DISTINCT x)`, `count_distinct(x)` | the different values of `x` |
 | `sum(x)`, `avg(x)` | the total (in the type of `x`) and the mean (a `DOUBLE`). A total past the range of a `LONG` fails: write `sum(x::double)` |
 | `min(x)`, `max(x)` | the smallest and largest: numbers, texts, timestamps and UUIDs |
-| `first(x)`, `last(x)` | `x` of the first and of the last row in time |
+| `first(x)`, `last(x)` | `x` of the first and of the last row in time, in a table with a designated timestamp |
 | `array_elem_sum(a)`, `array_elem_avg(a)`, `array_elem_min(a)`, `array_elem_max(a)` | the arrays of the group folded position by position: [section 11.1](#array-columns) |
 | `json_array_agg(x)` | every `x` of the group as one JSON array, in time order, `NULL` as JSON `null` |
 | `json_object_agg(name, x)` | the group as one JSON object, a member per row in time order; a `NULL` name fails |
@@ -2100,9 +2137,8 @@ cdb refuses these with a clear error. Each has a way round.
 | Time ranges to compute that a materialised view keeps for each table it reads | 1,024; past it the two nearest join, nothing is refused. Ranges of dropped rows have no bound |
 | Minutes `materialized_view_stats()` covers for each view | the 60 up to its last refresh or computing read, in memory |
 
-Over HTTP and the PostgreSQL wire, the server adds two limits of its own: 1,000,000 rows for one result and 60 s
-for one query. [`/arrow`](cdb.md#36-arrow-rows-as-an-arrow-stream) sends rows as it finds them and has neither: it
-bounds the time between two batches. A change runs to its end.
+A server adds limits of its own, on the rows and the time of a statement: [cdb §9](cdb.md#9-limits) has them, and says
+when they stop a change.
 
 A server started with secrets has two roles. The reader's secret runs queries, `SHOW` and `EXPLAIN`. Every other
 statement needs the owner's secret, the four statements of a materialised view among them; reading a view is a query. The secrets, the server's limits and the answer for each are in [cdb](cdb.md).

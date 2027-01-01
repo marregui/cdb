@@ -660,7 +660,7 @@ public final class Wal {
         final int length = frame.remaining();
         // before the cut, whose forces take long enough for a walk of the storage limit to pass
         writingTo = bytes + length;
-        if (records > 0 && txn != lastTxn + 1L || staleSalt && Files.size(file) == header) {
+        if (records > 0 && txn != lastTxn + 1L || staleSalt && sizeBeforeWrite() == header) {
             // a direct commit came between: its checkpoint's _txn, durable, covers the records left when its reset
             // failed; cut, so a scan never meets a gap. Or the log is its header alone under a salt the disk may hold
             // frames of: cut for a new one
@@ -668,12 +668,13 @@ public final class Wal {
             try {
                 cut();
             } catch (final IOException e) {
+                // nothing of the commit is in the file
+                inDoubt = false;
                 if (failedBefore()) {
                     throw e;
                 }
-                // nothing of the commit is in the file, and the next one cuts again
+                // the next one cuts again
                 writingTo = 0L;
-                inDoubt = false;
                 throw new Undone(e);
             }
             inDoubt = false;
@@ -681,11 +682,20 @@ public final class Wal {
         // now that the salt is the one it is read with
         frame.putInt(Integer.BYTES, checksum(frame.slice(FRAME, length - FRAME)));
         final long before = bytes;
-        final int ahead = before + length > Files.size(file) && length <= AHEAD_FRAME ? AHEAD : 0;
+        final int ahead = before + length > sizeBeforeWrite() && length <= AHEAD_FRAME ? AHEAD : 0;
         inDoubt = true;
         writingTo = before + length;
         try {
             StoreFiles.writeTellingForce(file, before, frame, ahead, force);
+        } catch (final StoreFiles.NotWritten e) {
+            // the log is as it was: nothing to cut, and no replay can find the commit
+            inDoubt = false;
+            writingTo = 0L;
+            final IOException cause = (IOException) e.getCause();
+            if (failedBefore()) {
+                throw cause;
+            }
+            throw new Undone(cause);
         } catch (final IOException thrown) {
             final boolean forceFailed = thrown instanceof StoreFiles.ForceFailed;
             final IOException e = forceFailed ? (IOException) thrown.getCause() : thrown;
@@ -709,6 +719,19 @@ public final class Wal {
         inDoubt = false;
     }
 
+    // called with the monitor held, before a byte of the commit is written: a size that cannot be read refuses it alone
+    private long sizeBeforeWrite() throws IOException {
+        try {
+            return Files.size(file);
+        } catch (final IOException e) {
+            writingTo = 0L;
+            if (failedBefore()) {
+                throw e;
+            }
+            throw new Undone(e);
+        }
+    }
+
     // called with the monitor held: cuts what the failed append of txn left past before; false when the cut failed too
     private boolean undone(final long txn, final long before, final Throwable failed) {
         // an interrupt that closed the force's channel would close the cut's too: cleared for the cut, restored
@@ -730,7 +753,7 @@ public final class Wal {
     }
 
     /**
-     * After a {@link #write} or {@link #append} that threw a RuntimeException or an Error: true when bytes of its
+     * After a {@link #write} or {@link #append} that threw anything but {@link Undone}: true when bytes of its
      * record may have reached the file, false when it failed before the first one and the log is as it was.
      */
     public synchronized boolean inDoubt() {
@@ -821,17 +844,18 @@ public final class Wal {
             throw closedLog("cut");
         }
         staleSalt = true;
-        if (Files.size(file) > header) {
-            StoreFiles.truncate(file, header);
-        }
-        records = 0;
-        bytes = header;
-        // the records left are the checkpoint's, durable whatever becomes of the header
-        forcedThrough(writtenSeq, true);
-        final byte[] next = newSalt(salt);
-        // an interrupt would close the channel of the header's write or force, and fail the log for good
+        // an interrupt would close the channel of the truncate, which leaves the log uncut, or that of the header's
+        // write or force, which fails the log for good: cleared for the three, restored
         final boolean interrupted = Thread.interrupted();
         try {
+            if (Files.size(file) > header) {
+                StoreFiles.truncate(file, header);
+            }
+            records = 0;
+            bytes = header;
+            // the records left are the checkpoint's, durable whatever becomes of the header
+            forcedThrough(writtenSeq, true);
+            final byte[] next = newSalt(salt);
             writeHeader(next);
             header = HEADER;
             salt = next;
@@ -1122,8 +1146,8 @@ public final class Wal {
     }
 
     /**
-     * An append whose write failed before any force and whose bytes the forced cut removed: the log is as it was
-     * before the append. The write's failure is the cause.
+     * An append that wrote nothing, or whose write failed before any force and whose bytes the forced cut removed: the
+     * log is as it was before the append. The write's failure is the cause.
      */
     public static final class Undone extends IOException {
 

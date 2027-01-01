@@ -138,7 +138,7 @@ class BinaryStoreTest {
             append(store, model, random, true);
             append(store, model, random, false);
             final Path crashed = root.resolve("crashed");
-            copyTree(root.resolve("store"), crashed);
+            Folders.copyTree(root.resolve("store"), crashed);
             try (final Store replayed = Store.open(crashed)) {
                 assertRows(replayed, model);
             }
@@ -213,14 +213,6 @@ class BinaryStoreTest {
     private static void changeMembership(final Store store, final PartitionAction action, final long[] days) {
         try (final TableWriter writer = store.writer("m", 1_000)) {
             writer.changePartitionMembership(action, days);
-        }
-    }
-
-    private static void copyTree(final Path from, final Path to) throws IOException {
-        try (final Stream<Path> paths = Files.walk(from)) {
-            for (final Path path : paths.toList()) {
-                Files.copy(path, to.resolve(from.relativize(path)));
-            }
         }
     }
 

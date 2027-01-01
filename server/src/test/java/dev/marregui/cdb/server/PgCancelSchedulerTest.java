@@ -268,7 +268,7 @@ class PgCancelSchedulerTest {
         final CdbServer.Bounds defaults = CdbServer.Bounds.DEFAULT;
         final CdbServer.Bounds bounds = new CdbServer.Bounds(pgCheck != null || stopHttp ? 25_000 : 500,
                 defaults.maxRows(), defaults.bodyBudgetBytes(), defaults.bodyWaitMillis(),
-                defaults.responseWriteMillis());
+                defaults.responseWriteMillis(), defaults.stopDelaySeconds());
         try (final CdbServer http = CdbServer.start(backend, LOOPBACK, null, bounds);
              final HttpClient client = HttpClient.newHttpClient()) {
             final HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + http.port()

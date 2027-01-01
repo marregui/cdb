@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.logging.Handler;
+import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 import java.util.regex.Matcher;
@@ -45,7 +46,6 @@ import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbHealth;
-import dev.marregui.cdb.CdbServe;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.server.wire.ArrowReader;
 import dev.marregui.cdb.internal.server.wire.ArrowWriter;
@@ -67,10 +67,10 @@ class ArrowServerTest {
     private static final long DEADLINE_MILLIS = 400;
     private static final long WRITE_MILLIS = 600;
     private static final CdbServer.Bounds SHORT = new CdbServer.Bounds(DEADLINE_MILLIS, 10, 1 << 20, 1_000,
-            WRITE_MILLIS);
+            WRITE_MILLIS, 1);
     /// Longer than a test keeps a stream open.
     private static final CdbServer.Bounds LONG = new CdbServer.Bounds(WAIT.toMillis(), 10, 1 << 20, 1_000,
-            WAIT.toMillis());
+            WAIT.toMillis(), 1);
     /// A JVM that starts beside a full build needs seconds; a minute only bounds a hung one.
     private static final long LAUNCH_SECONDS = 60;
     private static final Pattern PORT = Pattern.compile("cdb serving \\[.*, port=(\\d+)");
@@ -383,6 +383,7 @@ class ArrowServerTest {
                     assertThat(new String(refused.getInputStream().readNBytes(12), StandardCharsets.US_ASCII))
                             .isEqualTo("HTTP/1.1 503");
                     assertThat(readTo(refused, "[limit=16]"))
+                            .containsIgnoringCase("\r\nCdb-Unavailable: streams\r\n")
                             .contains("refuse a stream over the limit of streams at once [limit=16]");
                 }
                 assertThat(text(metrics(paced))).contains("\ncdb_arrow_streams 16\n");
@@ -535,14 +536,37 @@ class ArrowServerTest {
         }
     }
 
+    /// A stop that cancels a stream between two batches leaves the same one line, and no warning: nothing went wrong.
+    @Test
+    void aStreamCancelledByTheStopIsLoggedOnce() throws Exception {
+        final List<LogRecord> records = new CopyOnWriteArrayList<>();
+        final Handler capture = capture(records);
+        final Paced backend = new Paced();
+        // small enough for the socket to take whole, so that no write is under way when the cancel comes
+        backend.batch = texts(1, 10);
+        backend.batches = 3;
+        backend.stuckAt = 1;
+        final CdbServer paced = CdbServer.start(backend, loopback(), null, LONG);
+        try (final Socket reading = ask(paced)) {
+            assertThat(reading.getInputStream().read()).isEqualTo('H');
+            paced.close();
+            assertThat(backend.failure).isInstanceOf(CdbException.class);
+            assertThat(cuts(records)).singleElement().asString()
+                    .startsWith("cut answer as the server stops [path=/arrow, error=")
+                    .contains("cancel query as the server stops [ranMillis=");
+            assertThat(records).extracting(LogRecord::getLevel).doesNotContain(Level.WARNING);
+        } finally {
+            paced.close();
+            Logger.getLogger(CdbServer.class.getName()).removeHandler(capture);
+        }
+    }
+
     /// The line of a stream cut by a stop signal is in the log of the process, whose own hook ends logging at the same
     /// signal.
     @Test
     void aStopSignalLeavesItsLineInTheLog() throws Exception {
         final Path log = root.resolve("launched.log");
-        final String java = ProcessHandle.current().info().command().orElseThrow();
-        final Process launched = new ProcessBuilder(java, "-cp", System.getProperty("java.class.path"),
-                CdbServe.class.getName(), root.resolve("launched").toString(), "0")
+        final Process launched = ChildJvm.serve(root.resolve("launched").toString(), "0")
                 .redirectErrorStream(true).redirectOutput(log.toFile()).start();
         try {
             final long startNanos = System.nanoTime();

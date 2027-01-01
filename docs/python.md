@@ -61,7 +61,7 @@ temperature: double
 | `secret` | the text of one of the server's secret files, without its line end; left out for a server without secrets |
 | `timeout_seconds` | how long to wait for the server's next bytes; 90 by default |
 | `tls` | an `ssl.SSLContext`, for a certificate your system does not trust by itself: `ssl.create_default_context(cafile="cdb.pem")` |
-| `symbol_dictionary` | set to `True` to let the server dictionary-encode repeated `SYMBOL` values. The default is `False`. |
+| `symbol_dictionary` | set to `True` to let the server dictionary-encode repeated `SYMBOL` values. It needs a server of 1.17.0 or later: 1.16.0 ignores it. The default is `False`. |
 
 `connect` sends nothing yet: a wrong address or secret shows at the first query. Each query opens a connection of its
 own, so threads can share one client. Over plain `http` the secret can be read on the network: use `https` for a server
@@ -92,17 +92,14 @@ print(rows, total)
 
 A batch holds up to 1,024 rows. A result without rows still has its schema.
 
-The query runs while you read. When you are slow, the server waits for you. It keeps the rows it is sending, up to 1,024
-of them, a batch of about 1 MiB made from them, and at most 2 MiB of rows after them: some 3 MiB, or more when a single
-text, array or `BINARY` is longer than 1 MiB. It does not keep the rest of the answer. That is why no limit holds on the
-number of rows or on the whole time. Two bounds remain: the server gives a query up when 60 s pass without a new batch,
-and when a batch waits 120 s for you to take it. So do long work after the loop, or write the batches to a file first. A
-query that sorts, groups or joins still builds its result in the server's memory, within the [query
-memory](cdb.md#91-query-memory); [cdb §3.6](cdb.md#36-arrow-rows-as-an-arrow-stream) lists what keeps more.
+The query runs while you read. When you are slow, the server waits for you: it keeps a few megabytes of the answer, not
+the rest. That is why no limit holds on the number of rows or on the whole time. But it gives up a query that finds no
+new batch for too long, and a client that leaves a batch too long. So do long work after the loop, or write the batches
+to a file first. A query that sorts, groups or joins still builds its result in the server's memory.
 
-The server sends 16 results at once. While all 16 are being read, the next query waits a quarter of a second for a
-place, then raises `CdbError` with status 503. So close a reader you no longer need. A `with` block does it, whether its
-body ends, breaks off or raises:
+The server sends a fixed number of results at once. With no place free, the next query raises `CdbError` with status
+503. [cdb §3.6](cdb.md#36-arrow-rows-as-an-arrow-stream) has each of these limits. So close a reader you no longer
+need. A `with` block does it, whether its body ends, breaks off or raises:
 
 ```python
 with client.reader("SELECT x AS id FROM long_sequence(5000000)") as reader:
@@ -115,8 +112,8 @@ print(first.num_rows)
 ```
 
 `reader.close()` does the same without a block, and calling it twice does no harm. Either closes the connection at
-once. The server ends the query when it next has a batch to send: milliseconds later for most queries, up to 60 s for
-one that searches long for its next row. A reader read to its end, and one that raised an error, is closed already.
+once. The server ends the query when it next has a batch to send, which is later for a query that searches long for its
+next row. A reader read to its end, and one that raised an error, is closed already.
 
 Two uses need the `with` block on the reader itself: handing it to a function of pyarrow, such as
 `pyarrow.dataset.write_dataset`, and `reader.cast(schema)`, as closing the reader that `cast` returns does not close
@@ -155,10 +152,8 @@ dtype: object
 For a result too large for one frame, call `to_pandas()` on each batch of a reader.
 
 With `cdb_client.connect(url, secret, symbol_dictionary=True)`, pandas shows a dictionary-encoded `SYMBOL` column as
-`category`. The server picks an encoding for each `SYMBOL` column from the first batch and uses it for the whole
-result. Empty results use UTF-8. A column also uses UTF-8 if its first batch is full, at least half its rows have
-values and a dictionary would save too little space. Dictionary-encoded values come out as strings from
-`to_pylist()`.
+`category`, and `to_pylist()` still gives strings. A server of 1.16.0 ignores the setting. A newer one sends a column
+as plain text where a dictionary would save too little ([cdb §3.6](cdb.md#36-arrow-rows-as-an-arrow-stream)).
 
 pandas has no NULL for whole numbers and truth values of its own: a `LONG` column with a NULL becomes `float64`, and
 large numbers lose digits. A `BOOLEAN` column with a NULL becomes `object`, which holds `True`, `False` and `None`. Keep
@@ -240,7 +235,7 @@ DuckDB prints times in your computer's time zone; the instants are the same.
 | `TIMESTAMP` | `timestamp[us, UTC]` | `datetime`, in UTC |
 | `TIMESTAMP_NS` | `timestamp[ns, UTC]` | `pandas.Timestamp`, as `datetime` has no nanoseconds; without pandas, an instant finer than a microsecond is an error |
 | `VARCHAR` | `utf8` | `str` |
-| `SYMBOL` | `utf8`, or `dictionary<int32, utf8>` when requested and selected | `str` |
+| `SYMBOL` | `utf8`, or `dictionary<int32, utf8>` with `symbol_dictionary`, from 1.17.0 on | `str` |
 | `JSON` | `utf8`, named `arrow.json` | `str`, the document's text; `json.loads` reads it |
 | `UUID` | 16 bytes, named `arrow.uuid` | `uuid.UUID` |
 | `DOUBLE[]`, `LONG[]` | `list<double>`, `list<int64>` | a `list` of `float` or of `int` |

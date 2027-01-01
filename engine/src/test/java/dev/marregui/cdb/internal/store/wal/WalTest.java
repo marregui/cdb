@@ -523,11 +523,11 @@ class WalTest {
         final Wal wal = Wal.open(dir);
         assertThat(Files.size(file)).isEqualTo(Wal.HEADER);
         assertThat(blocks.scan(wal, 0L, DEF)).isEmpty();
-        Files.write(file, header(0x4C415744, 1));
+        Files.write(file, LogFrames.header(0x4C415744, 1));
         assertThatThrownBy(() -> Wal.open(dir))
                 .isInstanceOf(CdbException.class)
                 .hasMessage("refuse log of unknown format [file=" + file + ", magic=0x4c415744, version=1]");
-        Files.write(file, header(0x4C415743, 3));
+        Files.write(file, LogFrames.header(LogFrames.MAGIC, 3));
         assertThatThrownBy(() -> Wal.open(dir))
                 .isInstanceOf(CdbException.class)
                 .hasMessage("refuse log of unknown format [file=" + file + ", magic=0x4c415743, version=3]");
@@ -539,7 +539,7 @@ class WalTest {
     void aTornHeaderIsCreatedAgain(@TempDir final Path dir) throws IOException {
         final Path file = dir.resolve(Wal.FILE);
         // a salt of no zero byte, so a whole header kept as it is tells from one written anew
-        final byte[] whole = ByteBuffer.wrap(header(0x4C415743, 2)).order(ByteOrder.LITTLE_ENDIAN)
+        final byte[] whole = ByteBuffer.wrap(LogFrames.header(LogFrames.MAGIC, 2)).order(ByteOrder.LITTLE_ENDIAN)
                 .putLong(Long.BYTES, 0x0102030405060708L).array();
         for (int landed = 0; landed <= Wal.HEADER; landed++) {
             final byte[] torn = new byte[Wal.HEADER];
@@ -556,10 +556,6 @@ class WalTest {
             assertThat(blocks.scan(Wal.open(dir), 0L, DEF)).as("landed %d", landed).extracting(Wal.Entry::txn)
                     .containsExactly(1L);
         }
-    }
-
-    private static byte[] header(final int magic, final int version) {
-        return ByteBuffer.allocate(Wal.HEADER).order(ByteOrder.LITTLE_ENDIAN).putInt(magic).putInt(version).array();
     }
 
     /// `n` rows in the columns of `def`, the same for the same arguments: row 1 holds every NULL, row 0 the

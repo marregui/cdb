@@ -6,7 +6,7 @@
 `IlpParser` for line protocol and `JsonLines` for JSON lines, and writes the rows into a `CommitQueue.Body` in memory.
 `CommitQueue` then commits the rows of many requests together, one commit at a time for each table. `CdbServer` in
 [`server`](server.md) is its only caller. It calls `Store` and the `CdbAppender` of the engine, and reads timestamps
-with `PgTypes` of [`server.wire`](server-wire.md).
+with `TimestampTexts` of [`server.wire`](server-wire.md).
 
 ## 1. What it does
 

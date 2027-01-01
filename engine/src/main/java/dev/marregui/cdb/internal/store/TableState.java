@@ -53,7 +53,7 @@ final class TableState {
      * or checkpoints: the applier, the checkpointer, a direct commit, the store's checkpoint and close. Taken before
      * {@link #lock}.
      */
-    final ReentrantLock applyLock = new ReentrantLock();
+    final ApplyLock applyLock = new ApplyLock();
     /**
      * Held by whoever forces the column files: a checkpoint for all of them, and the checkpointer for one folder at a
      * time when it forces them ahead, without {@link #applyLock}. Taken after {@link #applyLock} and the log's
@@ -105,6 +105,12 @@ final class TableState {
     private volatile long applyMicros;
     private volatile long checkpoints;
     private volatile long checkpointNanos = System.nanoTime();
+    // when the table's apply or its checkpoint last wrote, forced or published something: written by the threads that
+    // do, under applyLock or for its holder, read by the reads that wait for the apply
+    private volatile long progressNanos = System.nanoTime();
+    // true from when a turn of the table with commits to apply finds the apply lock held until one gets it, over the
+    // retries between: written by the applier's thread alone, read by the reads that wait for the apply
+    volatile boolean lockedOut;
     // guarded by applyLock: a checkpoint was put off since the last one that ran
     private boolean checkpointPostponed;
     final ApplySchedule schedule = new ApplySchedule();
@@ -334,16 +340,6 @@ final class TableState {
         return appliedTxn;
     }
 
-    /** Records the direct commit {@code txn}, published without the log. */
-    void logged(final long txn) {
-        lock.lock();
-        try {
-            loggedTxn = txn;
-        } finally {
-            lock.unlock();
-        }
-    }
-
     /**
      * Queues {@code commit}, answered once this returns; its transaction becomes the logged one. A closed or poisoned
      * table refuses the commit, and the writer then cuts its record out of the log.
@@ -531,16 +527,19 @@ final class TableState {
     }
 
     /**
-     * Waits up to {@code timeoutNanos} for transaction {@code txn} to be published; false when it was not: the wait
-     * ran out, the table closed or its applier gave up. A read stopped by cancellation throws a
+     * Waits for transaction {@code txn} to be published; false when it was not: {@code timeoutNanos} passed since the
+     * wait began and since the last progress the wait counts ({@link Applier#progressBefore}); the table closed or its
+     * applier gave up. A read stopped by cancellation throws a
      * {@link CdbException#queryCancelled() cancellation failure}.
      */
-    boolean awaitApplied(final long txn, final long timeoutNanos, final CdbCancel cancel) {
+    boolean awaitApplied(final long txn, final long timeoutNanos, final Applier applier, final CdbCancel cancel) {
         lock.lock();
         try {
             final long startNanos = System.nanoTime();
             while (current != null && current.txn() < txn && !suspended) {
-                final long remainingNanos = timeoutNanos - (System.nanoTime() - startNanos);
+                final long lastNanos = applier.progressBefore(this);
+                final long sinceNanos = lastNanos - startNanos > 0L ? lastNanos : startNanos;
+                final long remainingNanos = timeoutNanos - (System.nanoTime() - sinceNanos);
                 checkCancellation(cancel);
                 if (remainingNanos <= 0L) {
                     return false;
@@ -556,6 +555,18 @@ final class TableState {
         } finally {
             lock.unlock();
         }
+    }
+
+    /** Tells the reads that wait for the table's apply that it, or the checkpoint before it, goes on. */
+    void progressed() {
+        progressNanos = System.nanoTime();
+    }
+
+    /** When the table last {@link #progressed} or its {@link #applyLock} was last taken, whichever is later. */
+    long progressNanos() {
+        final long lastNanos = progressNanos;
+        final long heldNanos = applyLock.heldNanos();
+        return heldNanos - lastNanos > 0L ? heldNanos : lastNanos;
     }
 
     /** Counts a batch the applier published: {@code txns} commits of {@code rows} rows in {@code micros}. */
@@ -980,6 +991,7 @@ final class TableState {
             closed = current == null;
             final Snapshot previous = latest;
             latest = next;
+            progressed();
             if (closed) {
                 // the store closed under the writer: the new versions, which nothing holds, are unmapped and their
                 // folders kept for the next open, which deletes those the checkpointed _txn does not name and replays
@@ -1081,20 +1093,6 @@ final class TableState {
     private static void checkCancellation(final CdbCancel cancel) {
         if (cancel != null && cancel.cancelled()) {
             throw CdbException.queryCancelled();
-        }
-    }
-
-    /** Takes the writer lease when nobody holds it; false, without waiting, when somebody does. */
-    boolean tryLease() {
-        lock.lock();
-        try {
-            if (writerOpen || current == null) {
-                return false;
-            }
-            writerOpen = true;
-            return true;
-        } finally {
-            lock.unlock();
         }
     }
 

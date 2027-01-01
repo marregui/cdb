@@ -8,8 +8,6 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.locks.LockSupport;
-import java.util.function.BooleanSupplier;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -27,11 +25,12 @@ import dev.marregui.cdb.internal.store.schema.TableDef;
 import dev.marregui.cdb.internal.store.wal.RowBlock;
 import dev.marregui.cdb.internal.store.wal.Wal;
 
+import static dev.marregui.cdb.internal.store.Eventually.assertEventually;
 import static dev.marregui.cdb.internal.store.StoreRows.micros;
 import static dev.marregui.cdb.internal.store.StoreRows.rows;
+import static dev.marregui.cdb.internal.store.TableStates.state;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.assertj.core.api.Assertions.fail;
 
 /// A failure at a step nobody expects to fail, memory running out above all, leaves no commit its caller saw fail, no
 /// half-made table, and both of the store's threads serving the other tables.
@@ -45,8 +44,6 @@ class StoreErrorTest {
     private static final long TS = micros("2026-11-01T00:00:00Z");
     // no other writer exists in these tests: a wait this long is a leak
     private static final long WAIT_MILLIS = 1_000L;
-    // far past what a thread needs to act: only a dead one reaches it
-    private static final long EVENTUALLY_NANOS = TimeUnit.SECONDS.toNanos(10L);
     // an interval no test waits out: a force before it is a durable waiter's
     private static final long LONG_INTERVAL_MILLIS = 60_000L;
 
@@ -96,7 +93,7 @@ class StoreErrorTest {
             }
             store.beforeWalAppend = () -> {
             };
-            assertThat(state(store, M).poisoned()).isFalse();
+            assertThat(state(store, M.name()).poisoned()).isFalse();
             commit(store, M, 2.0, TS + 1L);
             assertThat(read(store, M)).hasSize(1);
         }
@@ -163,12 +160,12 @@ class StoreErrorTest {
                 }
             };
             commit(store, M, 1.0, TS);
-            forcer.urgent(state(store, M));
-            assertEventually(() -> state(store, M).poisoned(), "table m refused");
+            forcer.urgent(state(store, M.name()));
+            assertEventually(() -> state(store, M.name()).poisoned(), "table m refused");
             assertThatThrownBy(() -> commit(store, M, 2.0, TS + 1L)).isInstanceOf(CdbException.class);
             commit(store, N, 1.0, TS);
-            forcer.urgent(state(store, N));
-            assertEventually(() -> forcer.status(state(store, N)).forces() == 1L, "the force of table n");
+            forcer.urgent(state(store, N.name()));
+            assertEventually(() -> forcer.status(state(store, N.name())).forces() == 1L, "the force of table n");
         }
     }
 
@@ -192,7 +189,7 @@ class StoreErrorTest {
             commit(store, M, 1.0, TS);
             assertEventually(() -> failures.get() > 0, "the apply of table m");
             commit(store, N, 1.0, TS);
-            assertEventually(() -> state(store, N).appliedTxn() == 1L, "the apply of table n");
+            assertEventually(() -> state(store, N.name()).appliedTxn() == 1L, "the apply of table n");
         }
     }
 
@@ -237,25 +234,6 @@ class StoreErrorTest {
     private static List<String> read(final Store store, final TableDef def) {
         try (final TableReader reader = store.reader(def.name())) {
             return rows(reader);
-        }
-    }
-
-    private static TableState state(final Store store, final TableDef def) {
-        for (final TableState state : store.states()) {
-            if (state.key.equals(def.name())) {
-                return state;
-            }
-        }
-        throw new AssertionError("no table " + def.name());
-    }
-
-    private static void assertEventually(final BooleanSupplier condition, final String what) {
-        final long deadlineNanos = System.nanoTime() + EVENTUALLY_NANOS;
-        while (!condition.getAsBoolean()) {
-            if (System.nanoTime() - deadlineNanos > 0L) {
-                fail("not within its bound: " + what);
-            }
-            LockSupport.parkNanos(TimeUnit.MICROSECONDS.toNanos(100L));
         }
     }
 

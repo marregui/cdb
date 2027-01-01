@@ -19,7 +19,7 @@ A query already reads a table as a list of sorted folders. Nothing in it asks th
 | Question | Decision |
 |---|---|
 | What a partition is | One folder, or several *parts* in time order. No timestamp is in two parts. Each part is a folder as before, so the read path did not change |
-| A late row falls in a large part | The part is cut there. The rows before stay in their files, and only the rest is written anew, in pieces |
+| A late row falls in a large part | The part is cut there, and the last part up to twice as far from its end, for the tail below. The rows before the cut stay in their files, and only the rest is written anew, in pieces. When fewer than 32,768 rows would stay, the part is written anew whole |
 | How large a piece is | 65,536 rows, or a 64th of the partition, the new rows counted, when that is more. So a partition is cut into at most about 128 parts. One that grows keeps the parts it had, and can gain up to as many each time it doubles beyond 4 million rows |
 | Rows fill a gap | They go to the end of the part before it. When that part was cut, and takes no more, they join the part after it while that is short. So a gap filled newest first does not leave a part per commit |
 | Late rows keep coming | The newest rows stay in a short last part, the tail, which each batch with late rows writes anew. At twice its length, its oldest rows move to the end of the part before |

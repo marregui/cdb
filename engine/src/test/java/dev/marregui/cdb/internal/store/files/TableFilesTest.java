@@ -5,6 +5,10 @@ import java.util.Base64;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
@@ -21,6 +25,7 @@ import dev.marregui.cdb.internal.store.schema.ViewInput;
 import dev.marregui.cdb.internal.store.schema.ViewMapping;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /// The `_meta` text of [TableFiles] preserves column types, options and schemas across its formats.
@@ -260,8 +265,9 @@ class TableFilesTest {
                     .hasMessage("cannot read path of generated column [file=_meta, table=t, "
                             + "line=col=v:LONG:generated=text,doc," + damaged + ']');
         }
-        for (final String source : List.of("ts", "gone")) {
-            assertThatThrownBy(() -> TableFiles.decodeMeta(table + "col=v:LONG:generated=text," + source + ',' + path
+        final String made = table + "col=made:JSON:generated=json,doc," + path + '\n';
+        for (final String source : List.of("ts", "gone", "made")) {
+            assertThatThrownBy(() -> TableFiles.decodeMeta(made + "col=v:LONG:generated=text," + source + ',' + path
                     + '\n', "_meta"))
                     .isInstanceOf(CdbException.class)
                     .hasMessage("cannot read generated column without its JSON column [file=_meta, column=v, source="
@@ -340,6 +346,80 @@ class TableFilesTest {
         assertThatThrownBy(() -> TableFiles.decodeTxn("3\n@columns=1\n@ttl=0\n@wal=9\n", "_txn"))
                 .isInstanceOf(CdbException.class)
                 .hasMessage("cannot read table file line [file=_txn, line=@wal=9]");
+    }
+
+    /// A `_meta` line without its `=`, of an unknown key, of a key its format does not know or with a value cut short
+    /// is refused, and the error gives the line.
+    @ParameterizedTest
+    @CsvSource(delimiter = ';', value = {"2;name", "2;color=red", "8;compressed=true", "9;compressed=yes",
+            "10;nullBooleans=true", "11;nullBooleans=no", "9;view=AA==", "9;refresh=NONE:1", "9;viewInput=x",
+            "10;refresh=IMMEDIATE", "10;viewInput=a,1,-,0,0", "10;viewInput=a,1,-,0,0,", "2;col=x", "2;col=:LONG",
+            "2;col=x:LONG:nocache", "2;col=x:SYMBOL:colour", "3;col=x:JSON:other", "7;col=x:LONG:generated=text,doc",
+            "7;col=x:LONG:generated=blob,doc,JC5h", "7;col=x", "3;col=x:LONG:other",
+            "3;col=x:JSON:schema=e30=:more", "10;col=x:BOOLEAN:nullable", "1;col=x:SYMBOL:nocache"})
+    void aDamagedMetaLineIsRefused(final int format, final String line) {
+        assertCorrupt("format=" + format + "\nname=t\npartitionBy=DAY\n" + line + '\n', line);
+    }
+
+    /// A `_meta` without its format, name or partitioning, with a part of a view only, or with a number or a name that
+    /// reads as none is refused, and the error gives the file.
+    @ParameterizedTest
+    @ValueSource(strings = {"", "name=t\npartitionBy=DAY\n", "format=2\npartitionBy=DAY\n", "format=2\nname=t\n",
+            "format=10\nname=t\npartitionBy=DAY\nview=AAAA\n",
+            "format=11\nname=t\npartitionBy=DAY\nnullBooleans=true\n",
+            "format=x\n", "format=2\npartitionBy=CENTURY\n", "format=2\nname=t\npartitionBy=DAY\ncol=a:BLOB\n",
+            "format=10\nname=t\npartitionBy=DAY\nview=!\n"})
+    void aMetaThatMissesAPartIsRefused(final String text) {
+        assertThatThrownBy(() -> TableFiles.decodeMeta(text, "_meta")).isInstanceOf(CdbException.class)
+                .hasMessageContaining("file=_meta");
+    }
+
+    /// Empty lines of a `_meta` and of a `_txn` are passed over.
+    @Test
+    void emptyLinesSayNothing() {
+        assertThat(TableFiles.decodeMeta("\n" + FORMAT_ONE + "\n\n", "_meta"))
+                .isEqualTo(TableFiles.decodeMeta(FORMAT_ONE, "_meta"));
+        assertThat(TableFiles.decodeTxn("3\n\n2026-11-01\t5\t2\n\n", "_txn").partitions())
+                .isEqualTo(TableFiles.decodeTxn("3\n2026-11-01\t5\t2\n", "_txn").partitions()).hasSize(1);
+    }
+
+    /// A `_txn` line cut short, or with a count no partition or column has, is refused; so is one that is no number.
+    @ParameterizedTest
+    @ValueSource(strings = {"2026-11-01", "\t5\t2", "2026-11-01\t0\t2", "2026-11-01\t-1", "2026-11-01\t5\t-1",
+            "2026-11-01\tfive\t2", "@packed=@packed=2026-11-01\t5\t2", "@detached=\t5\t2", "@columns=-1",
+            "@columns=1000000", "@columns=x", "@ttl=x", "@sym=1", "@sym=:1", "@sym=-1:1", "@sym=0:-1",
+            "@parquet=2026-11-01\t5\t2\t1", "@parquet=\t5\t2\t1\t2", "@parquet=2026-11-01\t0\t2\t1\t2",
+            "@parquet=2026-11-01\t5\t0\t1\t2", "@parquet=2026-11-01\t5\t2\t3\t2"})
+    void aDamagedTxnLineIsRefused(final String line) {
+        assertThatThrownBy(() -> TableFiles.decodeTxn("3\n" + line + '\n', "_txn"))
+                .isInstanceOf(CdbException.class).hasMessageContaining("file=_txn");
+    }
+
+    /// The definition before a change comes back with its transaction; one without a positive transaction or without
+    /// the line that gives it is refused.
+    @Test
+    void aPreviousDefinitionNamesItsTransaction() {
+        final TableFiles.Prev prev = new TableFiles.Prev(4L, FORMAT_ONE);
+        assertThat(TableFiles.decodePrev(TableFiles.encodePrev(prev), "_meta.prev")).isEqualTo(prev);
+        for (final String damaged : List.of("", "txn=4", FORMAT_ONE, "txn=0\nx", "txn=-2\nx", "txn=four\nx")) {
+            assertThatThrownBy(() -> TableFiles.decodePrev(damaged, "_meta.prev")).as(damaged)
+                    .isInstanceOf(CdbException.class).hasMessageContaining("file=_meta.prev");
+        }
+    }
+
+    /// A name that could leave its folder or break a line of `_meta` is refused.
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", ".", ".a", "a/b", "a\\b", "a:b", "a,b", "a\nb", "a\u007fb"})
+    void aNameThatIsNoFileNameIsRefused(final String name) {
+        assertThatThrownBy(() -> TableFiles.checkName(name, "table")).isInstanceOf(CdbException.class)
+                .hasMessageContaining("name=" + name);
+    }
+
+    /// A point inside, a space and a letter that is not ASCII are allowed in a name.
+    @Test
+    void aNameOfOneFileIsTaken() {
+        assertThatCode(() -> TableFiles.checkName("a.b c\u00e9", "table")).doesNotThrowAnyException();
     }
 
     /// A `@sym` line for a column at or past `@columns`, or with no `@columns` at all, is refused.

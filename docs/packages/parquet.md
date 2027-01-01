@@ -74,6 +74,9 @@ refuses the file unless the schema, the notes and the number of rows are what th
 columns since, so a file with fewer columns is good. The later columns read as `NULL`, or `false` for a `BOOLEAN` that
 cannot be `NULL`.
 
+Releases before 1.17.0 computed a wrong start for a month or a year before the year 0 and wrote it into the notes.
+`Retention.earlierStart` gives that start, and a file that holds it is good too. Any other start is refused.
+
 The result is a cursor, `ParquetPartitionCodec.FileRows`: `next` moves to the next row, and `longValue`, `textValue` and
 the like read a column of it. It only goes forward. While it goes, it checks what the footer cannot promise:
 

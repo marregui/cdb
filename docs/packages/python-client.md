@@ -26,7 +26,8 @@ call it. Its main care is the end of an answer: rows that are missing always rai
 ### 2.1 Connecting
 
 `connect` sends nothing. It checks the URL and returns a `Client`, a frozen dataclass of the host, the port, the TLS
-settings, the secret and the timeout. The checks are strict where Python's libraries are lenient: a control character in
+settings, the secret, the timeout and whether to ask for dictionaries (`symbol_dictionary`, sent in each query's URL).
+The checks are strict where Python's libraries are lenient: a control character in
 the URL, a path, a user name, port 0, or a secret with a space raise a `ValueError` before any query. The secret is not
 in the message, and not in the `repr` of the client.
 

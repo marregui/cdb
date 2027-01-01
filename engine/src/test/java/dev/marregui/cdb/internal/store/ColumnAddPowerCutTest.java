@@ -256,7 +256,7 @@ class ColumnAddPowerCutTest {
             final Path txn = root.resolve("b").resolve(TableFiles.TXN);
             final TableFiles.Txn named = TableFiles.decodeTxn(Files.readString(txn), txn.toString());
             assertThat(named.partitions()).hasSize(4);
-            assertThat(StoreFiles.replaceText(txn, TableFiles.encodeTxn(named.number(), named.partitions()))).isNull();
+            StoreFiles.replaceText(txn, TableFiles.encodeTxn(named.number(), named.partitions())).orThrow();
             final AtomicInteger seen = new AtomicInteger();
             try (final Cdb cdb = Cdb.open(root)) {
                 model.failForce(file -> file.getFileName().toString().startsWith(TableFiles.TXN)

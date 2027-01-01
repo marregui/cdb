@@ -19,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
@@ -32,6 +33,7 @@ import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbHealth;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.CommitInDoubtException;
 import dev.marregui.cdb.internal.server.ingest.CommitQueue;
 import dev.marregui.cdb.internal.server.ingest.IlpException;
 import dev.marregui.cdb.internal.server.ingest.IlpParser;
@@ -57,7 +59,8 @@ import dev.marregui.cdb.internal.vector.QueryMemory;
  * cdb over HTTP. A query sent to {@code GET /exec?query=…} returns JSON with
  * {@code query}, {@code columns} with {@code name} and {@code type}, {@code timestamp},
  * {@code dataset} and {@code count}. A SQL error from the engine returns {@code {"query","error","position"}}
- * with status 400.
+ * with status 400, or 500 when the change may have been written, its durability not known
+ * ({@link CommitInDoubtException}).
  * {@code POST /write} takes line protocol (204 on success). {@code POST /query} takes the statement in its body and
  * answers as {@code /exec} does; {@code POST /ingest/<table>} takes JSON lines and answers as {@code /write} does.
  * {@code /arrow} takes a query as either of the two and answers its rows as an Arrow stream ({@link ArrowWriter}),
@@ -90,7 +93,8 @@ import dev.marregui.cdb.internal.vector.QueryMemory;
  * {@code BACKUP} has no deadline. A query result over {@link Limits#MAX_ROWS}
  * rows, however many {@code limit} asked for, is answered 400 rather than cut short; the {@code /write} bodies being
  * read and written at once hold at most {@link Limits#BODY_BUDGET_BYTES}, and a body that cannot get its share within
- * {@link Limits#BODY_WAIT_MILLIS} is answered 503. A log line names a request by its path, never by its query. A
+ * {@link Limits#BODY_WAIT_MILLIS} is answered 503. Every 503 says why in a header, {@link Unavailable#HEADER}. A log
+ * line names a request by its path, never by its query. A
  * result is answered chunked, written as it is formatted, and a failure once it is under way drops the connection
  * rather than end the answer as if whole; a body of up to {@link Limits#POOLED_BODY_BYTES} is read into buffers of
  * {@link Limits#BODY_CHUNK_BYTES} the server keeps for the next one, while enough of {@link #POOLED_BODIES} are free,
@@ -124,6 +128,8 @@ public final class CdbServer implements AutoCloseable {
     private static final String INGEST = "/ingest/";
     /** Not measured: a query of the corpus runs in milliseconds; one second lets the ones in flight answer. */
     private static final int STOP_DELAY_SECONDS = 1;
+    /** Half of that: a short query still ends by then, and a cancelled one has the other half to be told. */
+    private static final long STOP_CANCEL_MILLIS = TimeUnit.SECONDS.toMillis(STOP_DELAY_SECONDS) / 2L;
     // written by the threads of requests that ran out of heap, read by none: a field, so that the array is made
     private static volatile byte[] room;
 
@@ -133,11 +139,13 @@ public final class CdbServer implements AutoCloseable {
     private final Metrics metrics;
     private final int port;
     private final HttpServer server;
+    private final int stopDelaySeconds;
     private boolean closed;
 
     private CdbServer(final HttpServer server, final Admission admission, final CommitQueue commits,
-            final BodyBuffers bodies, final Metrics metrics) {
+            final BodyBuffers bodies, final Metrics metrics, final int stopDelaySeconds) {
         this.server = server;
+        this.stopDelaySeconds = stopDelaySeconds;
         this.admission = admission;
         this.commits = commits;
         this.bodies = bodies;
@@ -181,8 +189,11 @@ public final class CdbServer implements AutoCloseable {
     }
 
     /**
-     * Stops serving; idempotent. Requests in flight get {@link #STOP_DELAY_SECONDS} to answer; the writes already
-     * queued are then committed, a write queued after it is refused (400).
+     * Stops serving; idempotent. Requests in flight get {@link #STOP_DELAY_SECONDS} to answer; a query that still runs
+     * after {@link #STOP_CANCEL_MILLIS}, or comes later, is cancelled and answered 503. Then the
+     * connections are closed, so a write still queued is never answered: it is committed if its turn comes before the
+     * store closes, and lost if the commit ahead of it stalls for longer. A write that was answered was
+     * committed first, so none of those is lost.
      */
     @Override
     public synchronized void close() {
@@ -192,10 +203,16 @@ public final class CdbServer implements AutoCloseable {
         closed = true;
         admission.stopping = true;
         try {
-            server.stop(STOP_DELAY_SECONDS);
+            admission.deadlines.scheduler().schedule(admission.deadlines::cancelFromNow, STOP_CANCEL_MILLIS,
+                    TimeUnit.MILLISECONDS);
         } finally {
-            commits.close();
-            admission.close();
+            // also when memory ran out for the cancel: nothing else closes the port
+            try {
+                server.stop(stopDelaySeconds);
+            } finally {
+                commits.close();
+                admission.close();
+            }
         }
         LOG.log(Level.INFO, "stopped serving cdb [port=" + port + ']');
     }
@@ -204,6 +221,12 @@ public final class CdbServer implements AutoCloseable {
     @TestOnly
     int queued(final String table) {
         return commits.queued(table);
+    }
+
+    /** The thread that cancels queries at their deadline and at the stop. */
+    @TestOnly
+    ScheduledThreadPoolExecutor scheduler() {
+        return admission.deadlines.scheduler();
     }
 
     /** The body buffers kept for the next {@code /write}, at most {@link #POOLED_BODIES}. */
@@ -222,6 +245,20 @@ public final class CdbServer implements AutoCloseable {
     @TestOnly
     int longestPooledBody() {
         return bodies.longest();
+    }
+
+    /**
+     * Answers 500 for a request that failed with {@code failure} before its status went out, with nothing of the answer
+     * it was about to give; throws when the status is out.
+     */
+    static void answerFailure(final HttpExchange exchange, final Throwable failure) throws IOException {
+        final String path = exchange.getRequestURI().getPath();
+        LOG.log(Level.WARNING, "could not answer request [path=" + path + ']', failure);
+        if (exchange.getResponseCode() >= 0) {
+            throw new IOException("cut answer short [path=" + path + ']', failure);
+        }
+        exchange.getResponseHeaders().clear();
+        send(exchange, 500, JsonWriter.error("", "could not answer request [error=" + failure + ']', -1));
     }
 
     /** What {@code GET /metrics} shows, for a {@link PgServer} to count in. */
@@ -289,7 +326,7 @@ public final class CdbServer implements AutoCloseable {
             requests.deadlines.scheduler().prestartCoreThread();
             server.start();
             LOG.log(Level.INFO, "serving cdb [address=" + server.getAddress() + ']');
-            return new CdbServer(server, admission, commits, bodies, metrics);
+            return new CdbServer(server, admission, commits, bodies, metrics, bounds.stopDelaySeconds());
         } catch (final IOException e) {
             abandon(server, admission);
             throw new CdbException("could not serve cdb [address=" + address + ']', e);
@@ -349,11 +386,7 @@ public final class CdbServer implements AutoCloseable {
             if (e instanceof OutOfMemoryError) {
                 awaitHeap();
             }
-            LOG.log(Level.WARNING, "could not answer request [path=" + exchange.getRequestURI().getPath() + ']', e);
-            if (exchange.getResponseCode() >= 0) {
-                throw new IOException("cut answer short [path=" + exchange.getRequestURI().getPath() + ']', e);
-            }
-            send(exchange, 500, JsonWriter.error("", "could not answer request [error=" + e + ']', -1));
+            answerFailure(exchange, e);
         }
         exchange.close();
     }
@@ -541,8 +574,9 @@ public final class CdbServer implements AutoCloseable {
         final int share = (int) Math.min(declared < 0L ? MAX_QUERY_BYTES + 1L : Math.min(declared,
                 MAX_QUERY_BYTES + 1L), bounds.bodyBudgetBytes());
         if (!acquire(budget, share, bounds)) {
-            send(exchange, 503, JsonWriter.error("", "refuse body while the body budget is in use [budgetBytes="
-                    + bounds.bodyBudgetBytes() + ", waitedMillis=" + bounds.bodyWaitMillis() + ']', -1));
+            unavailable(exchange, Unavailable.BODY_MEMORY, JsonWriter.error("",
+                    "refuse body while the body budget is in use [budgetBytes=" + bounds.bodyBudgetBytes()
+                            + ", waitedMillis=" + bounds.bodyWaitMillis() + ']', -1));
             return;
         }
         final PgSql.Located located;
@@ -617,9 +651,12 @@ public final class CdbServer implements AutoCloseable {
             answerRun(backend, admission, bounds, exchange, located, limit, lag, requested, format);
             return;
         }
-        if (!admission.startStream()) {
-            send(exchange, 503, JsonWriter.error(query, "refuse a stream over the limit of streams at once [limit="
-                    + Limits.MAX_ARROW_STREAMS + ']', -1));
+        final Unavailable refusal = admission.startStream();
+        if (refusal != null) {
+            unavailable(exchange, refusal, JsonWriter.error(query, refusal == Unavailable.STOPPING
+                    ? "refuse a stream as the server stops"
+                    : "refuse a stream over the limit of streams at once [limit=" + Limits.MAX_ARROW_STREAMS + ']',
+                    -1));
             return;
         }
         try {
@@ -650,35 +687,50 @@ public final class CdbServer implements AutoCloseable {
         deadline.start();
         final Rows rows;
         try {
+            deadline.check();
             if (format == Format.ARROW) {
                 // every row the client asked for, as none is kept
                 final boolean symbolDictionary = "true".equals(flag(exchange, "symbol_dictionary"));
                 final ArrowAnswer answer = new ArrowAnswer(deadline, exchange, symbolDictionary);
                 backend.stream(located.sql(), offset(limit), requested, ReadLag.parse("max_lag_ms", lag),
-                        deadline.cancel, answer);
+                        deadline.query.cancel, answer);
                 answer.end();
                 return;
             }
             final Long maxLagMillis = ReadLag.parse("max_lag_ms", lag);
             rows = located.spans().length == 0
-                    ? backend.run(located.sql(), offset(limit), maxRows, maxLagMillis, deadline.cancel)
+                    ? backend.run(located.sql(), offset(limit), maxRows, maxLagMillis, deadline.query.cancel)
                     : ScopedValue.where(Parser.WIRE_TEXTS, new BodyTexts(located)).call(() ->
-                            backend.run(located.sql(), offset(limit), maxRows, maxLagMillis, deadline.cancel));
+                            backend.run(located.sql(), offset(limit), maxRows, maxLagMillis, deadline.query.cancel));
         } catch (final CdbException e) {
             if (exchange.getResponseCode() >= 0) {
-                // part of the answer is out: handle logs the reason and drops the connection
-                throw e.isCancellation() ? new CdbException(deadline.cancelled(), e) : e;
+                // part of the answer is out: handle logs the reason and drops the connection, but for a stop, which is
+                // no fault and has its one line
+                if (!e.isCancellation()) {
+                    throw e;
+                }
+                if (deadline.query.cause() == QueryDeadlines.Cause.STOP) {
+                    final IOException cut = new IOException(deadline.cancelled(), e);
+                    logCut(exchange, admission, cut);
+                    throw cut;
+                }
+                throw new CdbException(deadline.cancelled(), e);
             }
             if (e.isCancellation()) {
-                // the deadline's cancel is answered 408; a sooner one, as the server stops, 503
-                send(exchange, deadline.passed() ? 408 : 503, JsonWriter.error(query, deadline.cancelled(), -1));
+                cancelled(exchange, deadline, JsonWriter.error(query, deadline.cancelled(), -1));
             } else {
                 // a query the others left no memory for may run when they end, and one that came before the commits
                 // it waits for were applied may see them later; any other fails again.
                 // GET keeps the position /exec always answered; a body's counts characters of the sent text
-                final int status = e.isMemoryBusy() || e.isNotYetApplied() ? 503 : 400;
-                send(exchange, status, JsonWriter.error(query, e.getMessage(),
-                        exchange.getRequestMethod().equals("GET") ? e.position() : located.offset(e.position())));
+                final String json = JsonWriter.error(query, e.getMessage(),
+                        exchange.getRequestMethod().equals("GET") ? e.position() : located.offset(e.position()));
+                if (e.isMemoryBusy()) {
+                    unavailable(exchange, Unavailable.QUERY_MEMORY, json);
+                } else if (e.isNotYetApplied()) {
+                    unavailable(exchange, Unavailable.NOT_APPLIED, json);
+                } else {
+                    send(exchange, failureStatus(e), json);
+                }
             }
             return;
         } finally {
@@ -846,11 +898,21 @@ public final class CdbServer implements AutoCloseable {
             return;
         }
         if (document != null) {
+            // under a query's deadline, as a statement sent to /exec runs
+            final Deadline deadline = new Deadline(admission, bounds.queryDeadlineMillis());
+            deadline.start();
             try {
-                makeDocumentTable(backend, admission, bounds, table, document, !"false".equals(create));
+                deadline.check();
+                makeDocumentTable(backend, deadline.query.cancel, table, document, !"false".equals(create));
             } catch (final CdbException e) {
-                send(exchange, 400, JsonWriter.writeError(e.getMessage(), 0));
+                if (e.isCancellation()) {
+                    cancelled(exchange, deadline, JsonWriter.writeError(deadline.cancelled(), 0));
+                } else {
+                    send(exchange, failureStatus(e), JsonWriter.writeError(e.getMessage(), 0));
+                }
                 return;
+            } finally {
+                deadline.end();
             }
         }
         // no pooled buffers: the body is read into one array of its own, which the budget counts, as JsonLines reads
@@ -865,26 +927,18 @@ public final class CdbServer implements AutoCloseable {
     // plainName keeps quotes out
     private static void makeDocumentTable(
             final Backend backend,
-            final Admission admission,
-            final Bounds bounds,
+            final CdbCancel cancel,
             final String table,
             final String document,
             final boolean create
     ) {
-        // under a query's deadline, as a statement sent to /exec runs
-        final CdbCancel cancel = new CdbCancel();
-        final Runnable ended = admission.deadlines.watch(cancel, bounds.queryDeadlineMillis());
-        try {
-            if (create) {
-                backend.run("CREATE TABLE IF NOT EXISTS \"" + table + "\" (\"" + document
-                        + "\" JSON, timestamp TIMESTAMP) TIMESTAMP(timestamp) PARTITION BY DAY", 0L, 0, null, cancel);
-            }
-            if (backend.exists(table)) {
-                backend.run("ALTER TABLE \"" + table + "\" ADD COLUMN IF NOT EXISTS \"" + document + "\" JSON", 0L,
-                        0, null, cancel);
-            }
-        } finally {
-            ended.run();
+        if (create) {
+            backend.run("CREATE TABLE IF NOT EXISTS \"" + table + "\" (\"" + document
+                    + "\" JSON, timestamp TIMESTAMP) TIMESTAMP(timestamp) PARTITION BY DAY", 0L, 0, null, cancel);
+        }
+        if (backend.exists(table)) {
+            backend.run("ALTER TABLE \"" + table + "\" ADD COLUMN IF NOT EXISTS \"" + document + "\" JSON", 0L, 0,
+                    null, cancel);
         }
     }
 
@@ -933,8 +987,9 @@ public final class CdbServer implements AutoCloseable {
             final int share = pooled == null ? share(declared, bounds)
                     : (int) Math.max(share(declared, bounds), chunkBytes);
             if (!acquire(budget, share, bounds)) {
-                send(exchange, 503, JsonWriter.writeError("refuse body while the body budget is in use [budgetBytes="
-                        + bounds.bodyBudgetBytes() + ", waitedMillis=" + bounds.bodyWaitMillis() + ']', 0));
+                unavailable(exchange, Unavailable.BODY_MEMORY, JsonWriter.writeError(
+                        "refuse body while the body budget is in use [budgetBytes=" + bounds.bodyBudgetBytes()
+                                + ", waitedMillis=" + bounds.bodyWaitMillis() + ']', 0));
                 return;
             }
             try {
@@ -973,7 +1028,7 @@ public final class CdbServer implements AutoCloseable {
         try {
             return budget.tryAcquire(share, bounds.bodyWaitMillis(), TimeUnit.MILLISECONDS);
         } catch (final InterruptedException _) {
-            // the server stops: the body is refused as when its wait runs out
+            // whoever interrupts a request's thread wants it to end: the body is refused as when its wait runs out
             Thread.currentThread().interrupt();
             return false;
         }
@@ -1048,7 +1103,7 @@ public final class CdbServer implements AutoCloseable {
             send(exchange, 400, JsonWriter.writeError(e.getMessage(), e.line()));
             return;
         } catch (final CdbException e) {
-            send(exchange, 400, JsonWriter.writeError(e.getMessage(), 0));
+            send(exchange, failureStatus(e), JsonWriter.writeError(e.getMessage(), 0));
             return;
         } catch (final CommitQueue.NotDurableException e) {
             // the rows are written and visible: a retry writes them again, so the client learns which case it is in
@@ -1074,7 +1129,7 @@ public final class CdbServer implements AutoCloseable {
             health = backend.health();
         } catch (final CdbException e) {
             LOG.log(Level.DEBUG, "not ready", e);
-            send(exchange, 503, "{\"status\":\"unavailable\"}");
+            unavailable(exchange, Unavailable.STORE, "{\"status\":\"unavailable\"}");
             return;
         }
         send(exchange, 200, health.degraded() ? "{\"status\":\"degraded\"}" : "{\"status\":\"ready\"}");
@@ -1165,6 +1220,28 @@ public final class CdbServer implements AutoCloseable {
         });
     }
 
+    // answers a cancelled query: 408 when its deadline cancelled it, 503 when the server's stop did
+    private static void cancelled(final HttpExchange exchange, final Deadline deadline, final String json)
+            throws IOException {
+        if (deadline.query.cause() == QueryDeadlines.Cause.DEADLINE) {
+            send(exchange, 408, json);
+        } else {
+            unavailable(exchange, Unavailable.STOPPING, json);
+        }
+    }
+
+    // 400 says that the statement is at fault and changed nothing; a change in doubt may be written, as /write's 500
+    // says
+    private static int failureStatus(final CdbException e) {
+        return e instanceof CommitInDoubtException ? 500 : 400;
+    }
+
+    private static void unavailable(final HttpExchange exchange, final Unavailable why, final String json)
+            throws IOException {
+        exchange.getResponseHeaders().set(Unavailable.HEADER, why.headerValue);
+        send(exchange, 503, json);
+    }
+
     // writes a response within the server's bound: a client that does not read it would hold its request's permit for
     // ever. The bound starts here, once the statement has run, so a long backup or change is still answered
     private static void writeBounded(final ResponseWrite write) throws IOException {
@@ -1175,6 +1252,13 @@ public final class CdbServer implements AutoCloseable {
         } finally {
             bound.end();
         }
+    }
+
+    // the one line of an answer cut by its client or by the server's stop
+    private static void logCut(final HttpExchange exchange, final Admission admission, final IOException cut) {
+        LOG.log(Level.INFO, (admission.stopping ? "cut answer as the server stops [path="
+                : "cut answer its client did not take [path=") + exchange.getRequestURI().getPath() + ", error=" + cut
+                + ']');
     }
 
     private static long nowMicros() {
@@ -1261,8 +1345,8 @@ public final class CdbServer implements AutoCloseable {
     private static final class Deadline {
 
         private final Admission admission;
-        private final CdbCancel cancel = new CdbCancel();
         private final long millis;
+        private final QueryDeadlines.Query query = new QueryDeadlines.Query(new CdbCancel());
         private Runnable ended = () -> { };
         private long startNanos;
 
@@ -1273,17 +1357,21 @@ public final class CdbServer implements AutoCloseable {
 
         // why the query was cancelled, for its client or the log
         private String cancelled() {
-            return passed()
+            return query.cause() == QueryDeadlines.Cause.DEADLINE
                     ? "cancel query past its deadline [deadlineMillis=" + millis + ", ranMillis=" + ranMillis() + ']'
                     : "cancel query as the server stops [ranMillis=" + ranMillis() + ']';
         }
 
-        private void end() {
-            ended.run();
+        // a query that came once the server cancels them all does not begin: the backend looks at the cancel only now
+        // and then, and a short statement would run whole
+        private void check() {
+            if (query.cancel.cancelled()) {
+                throw CdbException.queryCancelled();
+            }
         }
 
-        private boolean passed() {
-            return ranMillis() >= millis;
+        private void end() {
+            ended.run();
         }
 
         private long ranMillis() {
@@ -1291,11 +1379,11 @@ public final class CdbServer implements AutoCloseable {
         }
 
         private void start() {
-            // one that fired while a batch was on its way keeps its time, which tells why the query was cancelled
-            if (!cancel.cancelled()) {
+            // one that fired while a batch was on its way keeps its time, which the client or the log is told
+            if (!query.cancel.cancelled()) {
                 startNanos = System.nanoTime();
             }
-            ended = admission.deadlines.watch(cancel, millis);
+            ended = admission.deadlines.watch(query, millis);
         }
     }
 
@@ -1365,9 +1453,7 @@ public final class CdbServer implements AutoCloseable {
             try {
                 writeBounded(write);
             } catch (final IOException e) {
-                LOG.log(Level.INFO, (deadline.admission.stopping ? "cut answer as the server stops [path="
-                        : "cut answer its client did not take [path=") + exchange.getRequestURI().getPath()
-                        + ", error=" + e + ']');
+                logCut(exchange, deadline.admission, e);
                 throw e;
             }
         }
@@ -1382,11 +1468,13 @@ public final class CdbServer implements AutoCloseable {
             int maxRows,
             long bodyBudgetBytes,
             long bodyWaitMillis,
-            long responseWriteMillis
+            long responseWriteMillis,
+            int stopDelaySeconds
     ) {
 
         static final Bounds DEFAULT = new Bounds(Limits.QUERY_DEADLINE_MILLIS, Limits.MAX_ROWS,
-                Limits.BODY_BUDGET_BYTES, Limits.BODY_WAIT_MILLIS, Limits.RESPONSE_WRITE_MILLIS);
+                Limits.BODY_BUDGET_BYTES, Limits.BODY_WAIT_MILLIS, Limits.RESPONSE_WRITE_MILLIS,
+                STOP_DELAY_SECONDS);
     }
 
     /** Writes one response, status line to last byte. */

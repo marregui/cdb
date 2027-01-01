@@ -811,43 +811,50 @@ public final class IlpParser {
 
         @Override
         public CdbAppender symbol(final String column, final String value) {
-            texts[add(column, CdbType.SYMBOL)] = value;
+            final int field = add(column, CdbType.SYMBOL);
+            texts[field] = value;
             return this;
         }
 
         @Override
         public CdbAppender stringColumn(final String column, final String value) {
-            texts[add(column, CdbType.VARCHAR)] = value;
+            final int field = add(column, CdbType.VARCHAR);
+            texts[field] = value;
             return this;
         }
 
         @Override
         public CdbAppender longColumn(final String column, final long value) {
-            longs[add(column, CdbType.LONG)] = value;
+            final int field = add(column, CdbType.LONG);
+            longs[field] = value;
             return this;
         }
 
         @Override
         public CdbAppender doubleColumn(final String column, final double value) {
-            doubles[add(column, CdbType.DOUBLE)] = value;
+            final int field = add(column, CdbType.DOUBLE);
+            doubles[field] = value;
             return this;
         }
 
         @Override
         public CdbAppender booleanColumn(final String column, final boolean value) {
-            longs[add(column, CdbType.BOOLEAN)] = value ? 1L : 0L;
+            final int field = add(column, CdbType.BOOLEAN);
+            longs[field] = value ? 1L : 0L;
             return this;
         }
 
         @Override
         public CdbAppender timestampColumn(final String column, final long micros) {
-            longs[add(column, CdbType.TIMESTAMP)] = micros;
+            final int field = add(column, CdbType.TIMESTAMP);
+            longs[field] = micros;
             return this;
         }
 
         @Override
         public CdbAppender timestampNanosColumn(final String column, final long nanos) {
-            longs[add(column, CdbType.TIMESTAMP_NS)] = nanos;
+            final int field = add(column, CdbType.TIMESTAMP_NS);
+            longs[field] = nanos;
             return this;
         }
 
@@ -916,7 +923,8 @@ public final class IlpParser {
             // nothing is held
         }
 
-        // a row has fewer fields than its line has bytes, so doubling stays far from an int's overflow
+        // Answers the field's place, to be taken before the array it indexes is named: growing replaces the arrays.
+        // A row has fewer fields than its line has bytes, so doubling stays far from an int's overflow.
         private int add(final String column, final CdbType type) {
             if (fields == types.length) {
                 final int grown = 2 * fields;

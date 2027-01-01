@@ -137,7 +137,7 @@ class ArrayStoreTest {
             append(store, model, random, true);
             append(store, model, random, false);
             final Path crashed = root.resolve("crashed");
-            copyTree(root.resolve("store"), crashed);
+            Folders.copyTree(root.resolve("store"), crashed);
             try (final Store replayed = Store.open(crashed)) {
                 assertRows(replayed, model);
             }
@@ -253,14 +253,6 @@ class ArrayStoreTest {
             for (int i = 0; i < expected.size(); i++) {
                 // a failure prints the row's number, not megabytes of elements
                 assertThat(actual.get(i).equals(expected.get(i))).as("row %d of %d", i, expected.size()).isTrue();
-            }
-        }
-    }
-
-    private static void copyTree(final Path from, final Path to) throws IOException {
-        try (final Stream<Path> paths = Files.walk(from)) {
-            for (final Path path : paths.toList()) {
-                Files.copy(path, to.resolve(from.relativize(path)));
             }
         }
     }

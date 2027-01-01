@@ -10,7 +10,7 @@ metadata:
 
 # cdb
 
-cdb is a time-series database in one Java 25 jar. It keeps each table in time order, one folder a partition. Its SQL has
+cdb is a time-series database in one Java 25 jar. It keeps each table in time order, cut into partitions. Its SQL has
 `SAMPLE BY`, `LATEST ON` and `ASOF JOIN`, and a `JSON` type with its own functions.
 
 **This page describes cdb 1.16.** `SELECT version()` over the PostgreSQL wire names the server's release. When it is
@@ -292,7 +292,7 @@ HTTP takes `Authorization: Bearer <secret>`. The folder of `--auth-dir` holds `s
 (queries only): use the second when you only read. Never print either one.
 
 ```sh
-java --enable-native-access=ALL-UNNAMED -cp cdb-1.15.0.jar dev.marregui.cdb.CdbServe ~/data/lab 9000 --pg-port 8812 --auth-dir ~/data/lab-secrets
+java --enable-native-access=ALL-UNNAMED -cp cdb-1.16.0.jar dev.marregui.cdb.CdbServe ~/data/lab 9000 --pg-port 8812 --auth-dir ~/data/lab-secrets
 ```
 
 Look around with `SHOW TABLES`, `SHOW COLUMNS FROM rooms`, `SHOW CREATE TABLE rooms`, `SHOW PARTITIONS FROM rooms` and `EXPLAIN`.

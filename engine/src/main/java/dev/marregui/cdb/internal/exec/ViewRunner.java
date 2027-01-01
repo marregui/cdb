@@ -1,5 +1,6 @@
 package dev.marregui.cdb.internal.exec;
 
+import java.io.Serial;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayDeque;
@@ -583,6 +584,7 @@ final class ViewRunner {
     /** Thrown to undo a commit about to replace buckets whose input rows left since it was planned. */
     private static final class Frozen extends RuntimeException {
 
+        @Serial
         private static final long serialVersionUID = 1L;
 
         Frozen() {

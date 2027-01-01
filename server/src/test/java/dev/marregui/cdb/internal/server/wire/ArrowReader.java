@@ -5,6 +5,7 @@ import java.nio.ByteOrder;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,6 +24,10 @@ public final class ArrowReader {
 
     private final ByteBuffer bytes;
     private final List<Column> columns = new ArrayList<>();
+    private final List<List<String>> dictionaries = new ArrayList<>();
+    // a column's dictionary id, 0 for a column that has none
+    private final List<Long> dictionaryIds = new ArrayList<>();
+    private final Map<Long, List<String>> latest = new HashMap<>();
     private final List<Integer> batchRows = new ArrayList<>();
     private final List<Integer> validityBytes = new ArrayList<>();
     private final List<List<Object>> rows = new ArrayList<>();
@@ -35,7 +40,7 @@ public final class ArrowReader {
     public static Stream read(final byte[] stream) {
         final ArrowReader reader = new ArrowReader(stream);
         reader.messages();
-        return new Stream(reader.columns, reader.batchRows, reader.validityBytes, reader.rows);
+        return new Stream(reader.columns, reader.batchRows, reader.validityBytes, reader.dictionaries, reader.rows);
     }
 
     private void messages() {
@@ -60,8 +65,12 @@ public final class ArrowReader {
             at += metadataBytes;
             assertThat(at + bodyBytes).as("the body is all there").isLessThanOrEqualTo(bytes.limit());
             if (schemaRead) {
-                assertThat(message.int8(1)).as("a record batch").isEqualTo(3);
-                batch(message.table(2), at, Math.toIntExact(bodyBytes));
+                assertThat(message.int8(1)).as("a dictionary or a record batch").isIn(2, 3);
+                if (message.int8(1) == 2) {
+                    dictionary(message.table(2), at, Math.toIntExact(bodyBytes));
+                } else {
+                    batch(message.table(2), at, Math.toIntExact(bodyBytes));
+                }
             } else {
                 assertThat(message.int8(1)).as("a schema first").isEqualTo(1);
                 assertThat(bodyBytes).isZero();
@@ -80,7 +89,7 @@ public final class ArrowReader {
             // Field: 0 name, 1 nullable, 2 type's tag, 3 type, 4 dictionary, 5 children, 6 custom metadata
             final Table field = new Table(slot + bytes.getInt(slot));
             assertThat(field.int8(1)).as("nullable").isEqualTo(1);
-            assertThat(field.position(4)).as("no dictionary").isZero();
+            dictionaryIds.add(field.position(4) == 0 ? 0L : dictionaryId(field.table(4)));
             final Map<String, String> metadata = new LinkedHashMap<>();
             if (field.position(6) != 0) {
                 final int pairs = field.vector(6);
@@ -110,6 +119,23 @@ public final class ArrowReader {
             }
             columns.add(new Column(field.string(0), type));
         }
+        // features, a list of numbers: 1 tells a reader that a later dictionary replaces an earlier one
+        if (dictionaryIds.stream().allMatch(id -> id == 0L)) {
+            assertThat(schema.position(3)).as("no feature without a dictionary").isZero();
+        } else {
+            final int features = schema.vector(3);
+            assertThat(bytes.getInt(features)).as("one feature").isEqualTo(1);
+            assertThat(bytes.getLong(features + 4)).as("dictionary replacement").isEqualTo(1L);
+        }
+    }
+
+    private static long dictionaryId(final Table encoding) {
+        // DictionaryEncoding: 0 id, 1 index type (0 bits, 1 signed), 2 ordered
+        assertThat(encoding.int64(0)).as("dictionary id").isPositive();
+        assertThat(encoding.table(1).int32(0)).as("bits of an index").isEqualTo(32);
+        assertThat(encoding.table(1).int8(1)).as("a signed index").isEqualTo(1);
+        assertThat(encoding.int8(2)).as("not ordered").isZero();
+        return encoding.int64(0);
     }
 
     private static CdbType type(final Table field, final Map<String, String> metadata) {
@@ -147,6 +173,31 @@ public final class ArrowReader {
         };
     }
 
+    private void dictionary(final Table dictionary, final int body, final int bodyBytes) {
+        // DictionaryBatch: 0 id, 1 data, a record batch of one column, 2 whether it adds to the last
+        assertThat(dictionary.int8(2)).as("a dictionary of its own").isZero();
+        final Table batch = dictionary.table(1);
+        final int count = Math.toIntExact(batch.int64(0));
+        final int nodes = batch.vector(1);
+        final int buffers = batch.vector(2);
+        assertThat(bytes.getInt(nodes)).as("one column of a dictionary").isEqualTo(1);
+        assertThat(bytes.getLong(nodes + 4)).as("values of the dictionary").isEqualTo(count);
+        assertThat(bytes.getLong(nodes + 12)).as("no NULL in a dictionary").isZero();
+        final Slices slices = new Slices(buffers, body, bodyBytes);
+        assertThat(slices.next().limit()).as("no validity of a dictionary").isZero();
+        final ByteBuffer offsets = slices.next();
+        final ByteBuffer data = slices.next();
+        assertThat(slices.index).as("buffers of the dictionary").isEqualTo(bytes.getInt(buffers));
+        assertThat(offsets.limit()).isEqualTo(4 * (count + 1));
+        assertThat(data.limit()).isEqualTo(offsets.getInt(4 * count));
+        final List<String> texts = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            texts.add(text(offsets, data, i));
+        }
+        dictionaries.add(texts);
+        latest.put(dictionary.int64(0), texts);
+    }
+
     private void batch(final Table batch, final int body, final int bodyBytes) {
         // RecordBatch: 0 length, 1 nodes (length, null count), 2 buffers (offset, length)
         final int count = Math.toIntExact(batch.int64(0));
@@ -170,7 +221,8 @@ public final class ArrowReader {
             final ByteBuffer validity = slices.next();
             validityBytes.add(validity.limit());
             assertThat(validity.limit()).as("validity of column %d", c).isIn(nulls == 0 ? 0 : -1, (count + 7) / 8);
-            final ByteBuffer offsets = type.isVariable() ? slices.next() : null;
+            final boolean encoded = dictionaryIds.get(c) != 0L;
+            final ByteBuffer offsets = type.isVariable() && !encoded ? slices.next() : null;
             final ByteBuffer elements;
             if (type.isArray()) {
                 final int length = Math.toIntExact(bytes.getLong(node));
@@ -189,7 +241,7 @@ public final class ArrowReader {
                 elements = null;
             }
             final ByteBuffer data = slices.next();
-            assertThat((long) data.limit()).as("data of column %d", c).isEqualTo(switch (type) {
+            assertThat((long) data.limit()).as("data of column %d", c).isEqualTo(encoded ? 4L * count : switch (type) {
                 case LONG, DOUBLE, TIMESTAMP, TIMESTAMP_NS -> 8L * count;
                 case UUID -> 16L * count;
                 case BOOLEAN -> (count + 7) / 8;
@@ -204,11 +256,13 @@ public final class ArrowReader {
                     yield 8L * offsets.getInt(4 * count);
                 }
             });
+            final List<String> texts = latest.get(dictionaryIds.get(c));
             long nullsRead = 0;
             for (int row = 0; row < count; row++) {
                 final boolean valid = validity.limit() == 0 || bit(validity, row);
                 nullsRead += valid ? 0 : 1;
-                rows.get(firstRow + row).add(valid ? value(type, offsets, elements, data, row) : null);
+                rows.get(firstRow + row).add(!valid ? null : encoded ? texts.get(data.getInt(4 * row))
+                        : value(type, offsets, elements, data, row));
             }
             assertThat(nullsRead).as("NULLs of column %d", c).isEqualTo(nulls);
         }
@@ -237,15 +291,7 @@ public final class ArrowReader {
                 }
                 yield values;
             }
-            case SYMBOL, VARCHAR, JSON -> {
-                final int start = offsets.getInt(4 * row);
-                try {
-                    yield StandardCharsets.UTF_8.newDecoder()
-                            .decode(data.slice(start, offsets.getInt(4 * row + 4) - start)).toString();
-                } catch (final CharacterCodingException e) {
-                    throw new AssertionError("a text that is not UTF-8", e);
-                }
-            }
+            case SYMBOL, VARCHAR, JSON -> text(offsets, data, row);
             case BINARY -> {
                 final int start = offsets.getInt(4 * row);
                 final byte[] value = new byte[offsets.getInt(4 * row + 4) - start];
@@ -253,6 +299,16 @@ public final class ArrowReader {
                 yield value;
             }
         };
+    }
+
+    private static String text(final ByteBuffer offsets, final ByteBuffer data, final int row) {
+        final int start = offsets.getInt(4 * row);
+        try {
+            return StandardCharsets.UTF_8.newDecoder()
+                    .decode(data.slice(start, offsets.getInt(4 * row + 4) - start)).toString();
+        } catch (final CharacterCodingException e) {
+            throw new AssertionError("a text that is not UTF-8", e);
+        }
     }
 
     private static boolean bit(final ByteBuffer bits, final int index) {
@@ -264,10 +320,11 @@ public final class ArrowReader {
     }
 
     /// A stream as read: its columns, a `SYMBOL` as the `VARCHAR` it is sent as; the rows of each batch; the length of
-    /// each validity buffer, batch by batch and column by column; and the cells, null for NULL, a timestamp the number
-    /// sent, an array the list of its elements, a `BINARY` its `byte[]`.
+    /// each validity buffer, batch by batch and column by column; the texts of each dictionary in the order they were
+    /// sent; and the cells, null for NULL, a timestamp the number sent, an array the list of its elements, a `BINARY`
+    /// its `byte[]`.
     public record Stream(List<Column> columns, List<Integer> batchRows, List<Integer> validityBytes,
-            List<List<Object>> rows) {
+            List<List<String>> dictionaries, List<List<Object>> rows) {
     }
 
     /// A column of the schema.

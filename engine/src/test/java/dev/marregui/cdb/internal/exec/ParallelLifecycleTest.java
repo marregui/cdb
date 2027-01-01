@@ -38,6 +38,7 @@ import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 
+import static dev.marregui.cdb.internal.store.Eventually.EVENTUALLY_NANOS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
@@ -59,8 +60,6 @@ class ParallelLifecycleTest {
     private static final long CANCEL_HANG_MILLIS = 5_000L;
     // far above any answer of these tables on a loaded laptop; reached only by a hang
     private static final long TIMEOUT_SECONDS = 60L;
-    // the bound of a wait for a let-go folder to be deleted: the applier publishes within its 5 s schedule
-    private static final long EVENTUALLY_NANOS = TimeUnit.SECONDS.toNanos(30L);
     // the store's direct-commit threshold: a commit this large writes the parts its late rows fall in to new folders
     private static final int REWRITE_ROWS = 100_000;
     // REWRITE_ROWS of these span the 79,043 s of the failing table's rows

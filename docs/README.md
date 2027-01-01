@@ -18,9 +18,10 @@ lives on one page; the others link to it. Start with the path that matches what 
 | [cdb's column types](types.md) | The twelve types a column can have: what each holds, its size and range, how it keeps `NULL`, how large a value can be, which one to choose, and the names from other databases that work |
 | [JSON in cdb](json.md) | Write and read JSON, check documents with schemas and filter arrays |
 | [cdb from Python](python.md) | Query results in a notebook or a script: installing the client, reading batch by batch, pandas, Polars and DuckDB, types and errors |
-| [The soak](soak.md) | What one server holds and how fast it answers under events, readings, reports, a backup and a crash at once; how to size a node, and how to run the test on yours |
+| [The soak](soak.md) | What one server holds and how fast it answers under events, readings, reports, a backup and a crash at once; how to size a node, and how to run the test on yours. Its numbers are of 1.12.0 |
+| [cdb inside comando](comando.md) | Where comando keeps its cdb, and tables and reports for the events of a coding harness |
 | [cdb internals](modules/cdb.md) | How the engine works inside: its packages, a query's path, a commit's path, readers, writers and threads, the server, the dependencies allowed, the tests |
-| [The packages](packages) | How each package of the code works, one page per package: what it does, its classes, its rules and where to change it; [the store](packages/store.md) is one to start with |
+| [The packages](modules/cdb.md#2-what-it-offers) | How each package of the code works, one page per package: what it does, its classes, its rules and where to change it; [the store](packages/store.md) is one to start with |
 | [Developing cdb](development.md) | The prerequisites, the Gradle tasks, CI, releases, the coding standard, the rules these pages follow and how their pictures are drawn |
 | [Decision records](adr/README.md) | Why cdb is the way it is: one record per decision |
 | [Release notes](releases) | What each release brings, with examples run on its jar and what changes on upgrade: one page per release |
@@ -39,7 +40,7 @@ You want a database to run and send data to.
 4. [Upgrading cdb](upgrading.md), before you move to another release.
 5. [cdb from Python](python.md), if you analyse data in notebooks.
 6. The [wind farm example](../examples/analytics/README.md) for a live dashboard over cdb, end to end.
-7. [The soak](soak.md), to choose a heap and a disk.
+7. [The soak](soak.md), to choose a heap and a disk. Its numbers are of 1.12.0.
 
 ### 2.2 Write SQL
 
@@ -55,7 +56,7 @@ You have a cdb running and want to ask it questions.
 You want to change cdb itself.
 
 1. [cdb internals](modules/cdb.md): the packages and how a query and a commit run.
-2. The [package page](packages) of the code you want to change.
+2. The page of the package you want to change, from [the table of packages](modules/cdb.md#2-what-it-offers).
 3. [Developing cdb](development.md): build, test, the coding standard and the doc rules.
 4. [Decision records](adr/README.md) for why the engine is built as it is.
 

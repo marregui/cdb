@@ -7,10 +7,18 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.zip.CRC32C;
 
-/// Where the records of a log file of format 2 end, for tests that damage or measure them: the file goes on after them
-/// with the zeros laid out for the next commits.
+/// The bytes of a log file, for tests that damage, measure or make one. In a file of format 2 the zeros laid out for
+/// the next commits follow the records.
 public final class LogFrames {
+
+    /// The first four bytes of every log.
+    static final int MAGIC = 0x4C415743;
+    /// The format before the salt.
+    static final int FORMAT_1 = 1;
+    /// The header of format 1: the magic and the version alone.
+    static final int FORMAT_1_HEADER = 8;
 
     private LogFrames() {
     }
@@ -23,6 +31,28 @@ public final class LogFrames {
             end += Wal.FRAME + log.getInt(end);
         }
         return end;
+    }
+
+    /// The format 1 image of the format 2 log `image`: its 8-byte header, and each frame's CRC of the body alone.
+    static byte[] formatOne(final byte[] image) {
+        final ByteBuffer in = ByteBuffer.wrap(image).order(ByteOrder.LITTLE_ENDIAN);
+        final ByteBuffer out = ByteBuffer.allocate(image.length - Wal.HEADER + FORMAT_1_HEADER)
+                .order(ByteOrder.LITTLE_ENDIAN);
+        out.putInt(MAGIC).putInt(FORMAT_1);
+        int at = Wal.HEADER;
+        while (at < image.length) {
+            final int length = in.getInt(at);
+            final CRC32C crc = new CRC32C();
+            crc.update(image, at + Wal.FRAME, length);
+            out.putInt(length).putInt((int) crc.getValue()).put(image, at + Wal.FRAME, length);
+            at += Wal.FRAME + length;
+        }
+        return out.array();
+    }
+
+    /// A header of format 2's length with `magic` and `version`, and a salt of zeros.
+    static byte[] header(final int magic, final int version) {
+        return ByteBuffer.allocate(Wal.HEADER).order(ByteOrder.LITTLE_ENDIAN).putInt(magic).putInt(version).array();
     }
 
     /// Cuts the file after its last frame and returns its bytes.

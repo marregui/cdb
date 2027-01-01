@@ -1,0 +1,204 @@
+# What the tests miss: a package with its lines and branches, then its classes with the missed lines of each.
+# Written by tools/coverage/coverage.py --write, and checked by the same script in CI. Lower is better.
+# An allowance, +<lines> +<branches> <reason>, is set by hand, where threads race and two runs of a tree differ.
+. 26 11
+  Cdb.java 22ed 19fb e316 119d 7de5 b66d 008e/1 463b
+  CdbAppender.java ebe3 ebe3/2 40f0 c2be b772
+  CdbOptions.java cbaa/1 c58e
+  CdbResult.java a474/1 e319
+  CdbServe.java c0af 42a0 9044 c956 69ff/1 c71a d3b0 238e 336e dc8e 8e1a/1 2302 c8cf 6cbf b695
+  Uuids.java 7a99/1 9a87/1 eee8/2
+internal/agg 30 54
+  Accumulator.java 4d35 7b12
+  Aggregates.java a6ff/1 7fb9/1 5233 bf9e/1 e08c/1 ba9a d612/1 593b 044b/1 7095 5039/1 4f40 2381/1 9530 db53/1 65ba 3b31/1 9602 946e/1 4d56 9f94/1 64d2/2 9e57 80f8/1 5e7c d851/1 20a5 0bb3/2
+  ArrayElementAccumulator.java 832d/1 f916 2c3d/1 10ba 4529
+  ContinuousPercentileAccumulator.java bc45/1 8ee7/1 2325/2 e593
+  CountAccumulator.java 2683/1
+  DoubleLists.java a16d/1 0401 0401/2 a013 6547 8021/1 4918/1 742c 742c/2 405f 6d4d
+  DoublePercentileAccumulator.java bc45/1
+  FirstLastAccumulator.java 9562/1 6583/1 9a0f/2 88e9 232c
+  JsonAccumulator.java 286a/1 baf9/1 bc37/1 9d67/1
+  LongCountDistinctAccumulator.java 530f/2 4674 3325/1
+  LongLists.java a16d/1 0401 0401/2 a013 6547
+  LongSumAccumulator.java 2991/1
+  TextCountDistinctAccumulator.java 3325/1 a0ee/1 6f31/1 0c82/1 6f31/1 97e1/1 cd89/1 0ace/1
+  Values.java dfcf/1 cdfa/1 fb3c/1 1e8f/1
+  VarianceAccumulator.java 88af/1
+internal/catalog 120 95
+  Catalog.java 8e89
+  CsvRecords.java 98fe cef4
+  CsvRows.java e5df/1 0909 cfb5 98fe cef4 2b74 235c
+  FileCursor.java 42f3/1 345f 5498 0c89/2 b7bf f6cc 5b52
+  FileTerms.java bc5f/2 1e96/2 3357 93d8 3860/2 960e/1 8c7c 9c08/1 6839 6839/2
+  Listings.java 81d0/1 db78 df13/1 fd05 0087/1 d2da/1 81d0/1 db78 b72a/1 3922 283a/1 957d 5f44/1 3011
+  ParquetFrames.java b731/1 ea3c 7454 7454/2 f84f 9d71 e1fd/1 8eb7 e877 e2f9 55ed 0599 af8f af8f/2 859f 859f/2 3f48 269f 269f/2 9b86 9b86/4 3459 074b c71a 706b e1eb 8112 8112/2 9bf7 9bf7/2 96fa 7d1e 146c 3e2c 32e5/4 dd4e 2b99/1 2a9b/1 2e3a c71a a885 9cd1 209a/1 a0f6/3 0baf ac70 ac70/2 3710 dbed bcfd ffc9 ffc9/4 c351 f62e aac0/1 f90b 0df4 16d3/1 b890 8118 dec2 8b6d 3656 3656/2 e605 f846 70e2/1 8eb7 e653/1 f4cd f4cd/2 2ab3 0df4 f0b5 7b4d 188b 9455/1 fc8e 808b 92de/1 cb6d 0c05 3c04 3c04/2 359d 6cca a86b a86b/2 9eaa 033d e60e fa43 0e10 f65c f65c/2 bba2 bba2/2 1336 c71a 0c90 da82 3d0a 3d0a/2 fd31 f62e 6c1f 9db1 35bb/1 760e 2351/1 35a4 fa40 e452 e452/6 ae85 ae85/2 df62 eaba 21d5 21d5/2 f32c 3db7 3f90 48da 48da/4 1d2b 1d2b/2 6146 6146/2 9954 0c11 5618 91c3
+internal/exec 178 404 +0 +1 two runs of one tree differed by this, as its tests race threads
+  AggKeys.java 727d/1 90a2 1965/1 492b e1aa e135/1 50e8
+  AggTable.java 14a5/2
+  AsOfFramesCursor.java b100/1 73aa/1 a283/1 2041
+  AsOfJoinCursor.java cd51/1 a5a6
+  AsOfRight.java f8ee/1 c71a/1 c71a/1
+  AsOfTable.java b7b4/1 9674/1 d145/1 cdc4/1
+  BackupRunner.java 9113 da3a c949/1 253c/1 1170 ed7c/1 3ac2/1 e7fd c4ff fd09 9a03 013f/1 a220/1 a872/1 5223 7454 7454/2 f84f 9d71 e1fd/1 8eb7
+  ColumnRunner.java 3b03/2 2822 89f7
+  DeleteRunner.java b32a/1
+  DropRunner.java d3c6/1
+  EachRows.java 00a5/1 b30b 75e5/1
+  ExchangeCursor.java c71a/1
+  Executor.java bb6e/1 f533/1 a801/1 75c6/1 1a74/1 216f/1 9fd7/1 277e 3b81 71a3/35 5f59/5 1416/1 0d7c ae2c/2 0d94/1 46fd/1 d818 d818/4 e9bb/1
+  FrameSource.java 3204/5 09ef/1 0b78/2 d51b 6030/1 77d5/1 44a5/28 4350/1 c0d5 c0d5/34 081e
+  GroupByCursor.java 1218/1
+  InsertRunner.java df00/1 6f3c/1 3091/1 7bd1 eeb8/1 282c/1 f97e/4 f884 4360/1 78e8/1 cf4b 9a76/2 cfb4 bd53/1 adbc 078a/2 4ff6 f5f4 f5f4/2 c855 a72e 7dfd b095 a834 c71a b355/2
+  JoinCursor.java b133/1 6444/1 1cf4/1 0154/1 b403/1 d442/1 c71a/1
+  LateReadCursor.java 3bac 02e0 6298 1e42 e327 7454/1 9d71 4235/1
+  LatestOnCursor.java c2ff 67e2/1 3ce5/1 b4ec/1 98bc 0e71/1
+  LimitCursor.java ee2e/1
+  ReplaceRunner.java 5655/1 919b/1 693a/1
+  Rows.java 427d/1
+  RowsBuffer.java 0daf/1 21b8
+  RowsSet.java dac9/1 8469
+  RuntimeBound.java 58d4/1 43aa/1
+  SampleByCursor.java ae94/4 ef6c/2 562a/2 c174/2 87a0/1 1422/1 b7bf/1 5560/1 eeb8/1 5c21/1 1bb0/1 2870/1 77e1 d895 96ad cf96/1 ee4e fe1c/2 947d/2 801a/1
+  ScanFilter.java 5b33/1 8be3/1 5da2 5da2/4
+  SetOpCursor.java d24a/1 c198
+  SharedRows.java 1ea7/1 9f76/1
+  SortCursor.java bc24/1 9d55/1 8eef 4a45 61e9/1
+  SpanJoinCursor.java 171b/1 02c4/1 c71a/1 d151/1 5746/1 12ba bcef/1 bb09 5fe1/1
+  Subqueries.java 56ee/1 9597/1 f86d f86d/2 2fad 872b 9eac 9eac/2 f221/2 5de0/1 1dac/1 6b8e/1 eb3b/1 3ddd/1 8013/2 68d7/1 155f/2 33de/1 5e17/1 f9e2/1 528f/1 cd7f/2 4702/2 d12a/1
+  TableChange.java 57e7/1 14d6/1 bc69/1
+  UpdateRunner.java 2f61/1 5fe7 0922 d24c/1 40c5 8f29 014e/1 3223 cd19
+  ViewReads.java ac12 d7f9 0055 39c1 c35b 957d cad2/1 9fa9/1 758f/1 4a73/1 5eba/1 ce3f/1 693a/1 a6c4/10 a7eb/1 cc08/1 9a43/1 b8e0/1 eb3b/1 3ddd/1 8013/2 68d7/1 155f/2 33de/1 5e17/1 bef3/1 3b20/2 d120/2 b1ad/1 fdc2/1
+  ViewRefresher.java f607/1 9770 aefe 952b/1 c5f4 657c/1 ba95 e2f7/1 2641 8f60 7c82/1 e468/1 e2b4/1
+  ViewRunner.java 0669/1 d71c 0669 0669/2 fd6e dbf8/1 3894/3 726f 0634 c63c c63c/6 2e10 13ba 3020 3020/2 bbb3 bbb3/6 a1c1 fb0a c71a 4478 b916 b916/2 3de3 3e29 10d8 10d8/2 e0e0 e0e0/2 54b4 f412 eb76/1 b2ba/1 423d 7f7e/1 fd31 dc84 bfd2 f254 656f 74df 74df/2 47a7 47a7/2 6003 b9bf d4e1/1 0bb6 7f7e 7f7e/2 fd31 e8cc fb0b/1 d1b1 46b7/1 aaae c1b4/1 9753/1 98bc 463c/5 1562 465d 465d/2 a302 0588 0588/2 d7da c739 e0e3 e492 e492/2 8dd7 8dd7/4 6990 f62e 3332/1 2ef5 7d93/2 9780/1 76ff 7daa 8a0f f87b f87b/2 ce2a 8071 6429 6429/2 26c5 26c5/2 edf9 fc03/2 f4cb 46b4/1 6cd2/1 fb2d/1 71c9 a7bb a7bb/2 7f7f 2f52 2f52/2 cd11 bb6b/1 4ad1 1ae3/1 2cda 8ca3/2 aeb5/2 216f 70fc 6b15 e177/1 fb78 a2bd/1 7f3d/2 550f/1 16ab/1 1975 4eef/1 9c74/3 9189 fe64 fe64/4 6e57/1 b0af/1 345b/1 f62e 6722/1 acad/1 5eeb 97f2/1 76d6 6c37 6c37/2 26b4 957d 8ff5/1 b4fd bf27 cb93 fc80 fc80/2 a355 c71a c71a c71a 48dd/1 ccda/1 3d3c/1 1d0c/2 a12c/1 4ca1 da29 ce1d/2 43e0 e40b/2 075d/3 d6ac/1 2113 70c9/1 221a f6bb 2f80/1 3361
+  ViewSpans.java 4df7/1 0bb2/1
+internal/exec/pool 6 5 +5 +5 its tests race threads; the margin is an estimate
+  QueryPool.java adee/1 d224/2 6eec 3a96 792b 1e6c fda9 2e06/1 0e55/1 2a37
+internal/expr 26 65
+  Arithmetic.java 7320/1
+  ArrayFns.java d6be/1 9a23/3 82c1/2 d836/1
+  BinaryFns.java e2c6/1 566a/1 29a1 288b baa7/1 ac86
+  Cast.java dd1c/1 d26b/1 57f2 d752/1 af5d 33b4/2 46da 4421/1
+  Comparison.java 00e5/1 1ad6/1 bdea/1 b18c/1 df9a/1 cac3/1 cba7/1 e37a/2 4fc5/1 26c9/1 1fbd/1 73b4/1 6de2 6de2/2 c007/1
+  DateFormat.java 4b25/1
+  Functions.java 9be3/1 83cf/1 9be3/1 c9dc/1 c23d/1 b915/1 af8a/1 5d1c/1
+  GeneratorFns.java ee20/1
+  InSet.java 89f6/1 9f9e/1 c43d/1 f620/1 aecf
+  JsonFns.java 4d9a/1 b49c/1 8588 5b6d 3fad/1 19c5 1380/1 fa49 7f77/1 41af/4 7096/1 bc50 5b6d 27d9/3 7593 5b6d 67ed/1 d79f d443/1 b71d/2 f806 b438/3 d7fa a183 139e/1 6a99 6a99/2 78d5/2 c015 9ee4 579c/1
+  TextFns.java 63c3/2 5264/1 e670 3688/1 e6d5 e6d5/4
+  UuidSet.java faf9/1 db7c
+internal/json 36 47
+  Json.java e1ee/1
+  JsonChildren.java 2f0a/1 b3d0
+  JsonContainment.java 80fe/1 8205 0073/1 86c4
+  JsonEdit.java 8dbe/1 c0b0 8453 ee52/1 0b7c 0b7c/4 7e27 7e27/2 975c 743d 2e54/1 3461 99ad/1 85af/3 23c0 f86f/1 9a6e/1 1a84 bfca a0e7/1 2cb7 9890/1 6c68 4313/2 9f7c 9cbc 87fe/1 a503/1 fa32/1 2517/1 1d13 1d13/2 6ab1/1
+  JsonEquality.java eb42/1
+  JsonProjection.java 7f9b/1 e646 5084/1 6bd6 1f48 182f/1 1185 af96/1 7436 ac66/3 974d 94d9/1 e18d f8a3/1 3e74 3bbf/1 8d88 3e86 1cae 6cb7 bd0f/1 7d1d 8fd0/1 dce5 e09c fa91/1 978b b6bf/1 d0cb 669a/1 833e/1 fd9a
+  JsonValue.java d1a8/1
+internal/parquet 71 75
+  ChannelFile.java c241 a382/1
+  ChunkPages.java 7233/2 9fed 9e48 89b2 6c17/1
+  CountedPages.java 2464/1 ef58 1285
+  ExternalParquetReader.java fbbb cef4 8863 7e07 f6c5/1 5132 e903/3 d6cb/1
+  FileColumn.java 85ba/1 f0e2 5bd5/1 2dda 33cd/1 e7ac 0975/1 e2e5/1 8655/1 1d18/1 b859/1 2a5e/2 f0e2 566e/2 2dda 34c1/1 129d/2 ba92 a9c2/1
+  FileGroups.java 8e8d 4b39 8863 036a 2d1c/1 9c3b ab27/1 1e46 602f 05f2 3e69 4b39 bb8d/1 ab24 c118 b038/1 7f33 863c/1 d833/2 de67/1
+  FixedValues.java c825/1 732f/1 27cc/1 0f90 5212
+  GroupRows.java 621d/1 6733/1 c71a 125a/1 75fb/1 10f0 940d 114d c91e f427 b455/1 64e5 64e5/2 b7b5 7c82 9956/2
+  ListValues.java 856b/1
+  PageCodecs.java 4614 8ca6/1 d230 9171/1 1816 d160 914f aa38 60f4 f30e 7cd2 a96b 8a7e 14a6 7e7e
+  ParquetPartitionCodec.java 99fc 9393 d755 4391 6263/1 cbe6/1 76c1/1 29ab 077e a397/1 11b5/1 fc1a 4c9f ed3e 46da ccc0 8d3d f321/1 2024 a096/1 b170/1 f9b4/1 be4f/1 f354/1 f651/3 f4b0/2 fdd8/2
+  TextDictionary.java ff57 ff57/2 cbcd 92cf/2 124a f726/1
+  TextValues.java 492d/1 8c53 74b7/1 84ca/1
+internal/plan 0 2
+  Bound.java 47aa/1 ba65/1 cc2f/1
+  ColumnUse.java 6b8e/2 0f3f/1 5166/2 28d8/1 55e0/1 3784/1 072e/1 4ea3/1
+  KeySpan.java 738b/1 477d/1 56aa/1
+  Plan.java f0ce/1
+  PlanText.java 1713/2 8eab/1 6476/1 41ea/1 e7a7/1 2c64/2 5de0/1 dff3/2 0f3f/1 8013/2 f120/1 155f/2 02aa/1 8c05/1 49ed/1 2bed/1 14d2/2 2672/1 bc72/1 3d7e/1 0cad/1 7354/2 a624/1 eeae/1 25e8/1
+internal/planner 23 115
+  Binder.java a716/1 0356/1 fd70/1 28c3/1 7fcf/1 8f8d/1 778e/1 6c37/1 f0f9/1 32e9/2 289e/1 afdd/2 9477/1 fa4b/1 c3e2/3 0ae2/1 8255/1 7c4c/1 2e1b/1 1c8b 57c9/1 f0f3/3 a1a7 95f6 fadd/1 0930/1
+  Ddl.java 9be7/1 4b54 62e4/2 ca30/1 01c8 b3a3
+  EachQueryBinder.java 6376/1 6d25/1 6500/1 f308/1 63a2/1 038b/1 0060 0060/4 e697
+  FileSources.java 0376/1 0745/1 cbed/1
+  GeneratedColumn.java 5cd5/1 b634/2 19fb/1 e405/1
+  Names.java 48bd/1 dbc6/1 f040/1 d642/1 5f24/1 35ba/1 6855/1 1241/3 f474/3 01b8/2 613b/1 fd2d/1 d92d/1 7f58/1 1b44/1 9784/1 b3c3/2 c2df/2 06bf/2 68bd/1 f624/1 0dbc/1 bc2c/1 b341/1 50b5/1 413a/1
+  NullAsFalse.java 6131/1
+  Planner.java 0b31/1 0fe5/1 8b91/1 f37c/1 7167/1 426b/1 6895/1 635d/1 2ed4/1 749b/1 9474/1 ded5/1 2a98/1 58e9 1312/1 43b7/1 76b9/1 0d97/1 7cb7/1 170d/8 d245/1 89a0/1 ff34/2 9ff0/1 dba2 9d15/1 659b/1 1978/1 36be/2 3b62/3 ab3b/2 6221/1
+  Pruning.java bb93/1 a180/1 7e2b/1 4c7f/1 7f89/1
+  Pushdown.java c933/1 5498/1 8c33/1 9a09/1 4750/2 46bd/1 ada5/1 c9e1 c9e1/4 1926
+  Rel.java f154/1 5b5a/1
+  ScanTerms.java 17e7/1 19e4/1 88e6/1 a5dd/1 85fc/1 60ee/1 486a/1 6cc2/1 3bbf/1 5d7a
+  SelectPlanner.java ff80/3 4b7d/1 f334/10 e3e4/1 f774/1 89a0/1 d718/1 d888/1 1c21/1 6766/1 6d59/1 3725/1 6e20/2 9f8d/1 2cec/1 ff80/2 8eab/1 b5b0/1 2c2a/9 1658/1 8636/2 aecd/1 bd03/1 f368/1 8b8c/1 3e08/1 d0ef/1 ff7f/1 f463/1 3817/1 da57/1 c23c/2 1c8e/2 ec5f/2 d2a1/3 f01b/1
+  Sharing.java 9597/1 40a5/1 7e17/1 d68f/1 fe11/1
+  ViewPlanner.java 7d3c/9 c095/1 2e6f/1 d282/1 a962/1 5813 0ca3/2 fa7d/7 d3b3 f0d5 dae7/2 2f93 839a aa4a/5 f7fa/4 12c3/1 3ffc/2 6d30 c603 e010 ab82 ab82/4 cbbb/1 a8b2 8f0e/1
+internal/server/ingest 23 13 +5 +5 its tests race threads; the margin is an estimate
+  CommitQueue.java 2587/1 658b 7cb1/1 c7c8/1 e19a 966b 392d f54c bd42 6c03 287c 831d d8ab 4425 c6ca/2 47ce 0999/1 d464 8d51 c327/1
+  IlpParser.java 4b90/1 914e/1 ddb6/1 3fee 174a b5e2 2348/2 77db eb1a d8ab 6380 98f7 4425
+  JsonLines.java a58c/1
+internal/server/wire 8 15 +5 +5 its tests race threads; the margin is an estimate
+  Access.java f77b/1 48e7/1
+  ArrowWriter.java fb6b/1 ed31 bd4c/2 9f5b
+  FlatBuffer.java a818/1 438e/1 74c5 c6d5/2 95ff fb6b/1 0a46
+  JsonWriter.java 7b28 79a1 14d6/1
+  PgOutput.java afb2/1 61ab
+  PgSql.java d761/1 538b/1
+  QueryBody.java 6648/1
+internal/sql 2 8
+  Parser.java 8915/1 2781/1 29b3/1 ac51/1 9823/1 22a6/1 1162/1 5811 5a17 fd5e/1 0bf7/1 1a2e/2 dc35/1
+  SqlJson.java ea62/1 1c49/1
+internal/store 189 188 +15 +15 two runs of its racing tests alone differed by 29 lines and 26 branches; other tests cover most of them
+  Applier.java 36b0/1 e21b/1 b53c/1 2453/1 72fc c5f0 5e93 9942/1 d2b8 b531 cb1c e599 c72e/1 3304 1257/1 3092/1 b61a b513/1 ab5b/2 df90 cea9/1 2be7/1 d989/1 0314 0c90 ae2b/1 be33/1 37d4/1 828c bef5/1 a792
+  Checkpoint.java 5003/1 a800 f27a/1 bd12/1 5ca4
+  Checkpointer.java 72fc 6cb8 a2ab/3 c76b/1
+  Compressor.java 18cf/1 f0dc f133/1 dee0/1 aaac 2d04/1 1510/3 d2b8 df5a 336c/1
+  DefaultWriter.java 844c/1 d01c e1b5/1 dd86/1 39d9 6a9b/1 5941/1 6cbc/1 6dd6/1 ecfc 78df d434 842d ec60/1 2423 9e9d a97f e790/2 7911 8802 e470/1 c93b/1 cc26 2bc4 df53 df53/2 e401 b66d 7011/1 86ca/1 e43c/1 e85e/1 5606 b226 5f8e 8af1/1 da82 cb9d 2dc5/2 12b4 fcd9 dbca 5fac/2 80cc 9390 9b3e/1 a7b3/1 89ef/1 5279/1 3a5f 951e fb88 d643 d3ce 319c/1 c260 c829/1 e6b7 7056 776c c03d b30c/1 ee97 4a8a 4a8a/2 b27b 8835 b4c4 c85c 07eb/1 c5f4 58b3/1 5548 86c2/2 ec9a 7a14/1 3059 71ff/1 59ec c391 4ebf 1216 c62e/1 4850 9d0b/1 5758 6d08 3711 87c1/1
+  GeneratedColumns.java 2f5f/2 1344 3bc9 0e82
+  IlpAppender.java c91b 3707 bcae 951e 3060 5ede c9ad/1 3142/1 73f9/1 8eb7 07f5/1 4376 de44 7454 7454/2 01c0 9d71 a6c3 7454 7454/2 841c 9d71 fbcb/1 db5f/2
+  LogForcer.java da22/2 540b/1 d266 9e63 9e48 ebbc d487 5d34 c72a/1 6f7f f12b/1
+  PartRules.java 1dee/1 ab3c/1 157b/1 30aa/1 ce74/1 323b/1
+  StorageBudget.java 930d/1 5392/1 0bc6/1 a0ae/1 85a6/5 2ee8 b84c/1 4258/4 a3f5 aceb
+  Store.java ad10/1 13ba/1 a8ac b3d2 b3d2/2 c16d 0e85 023a 023a/2 6354 4225 ae97/1 0d3f/1 2db1 de45/1 3224 7056 05e4/2 396e 396e/2 0ca0 b044 b044/2 02f8 c71a ea2c 0274/1 6a52 2647 6896 effd 4e4f 0f45 957d 13f9 0add a298 6c59/1 cc44 d77f 64f5/1 e257/1 d979 f867/1 a5f9 c700/1 6af4 4835 ab8b 72b4 2c93/1 ff8e dfa3 a5a6 4c04/1 d302/1 d51a 9071/1 4a29/1 b949/1 9887/2 538c/2 b831/3 c71a c71a/1 a16a/1 957d 8bc8 45eb 8a7b 16fd 3752 b15f/1 9b0d/1 d806 2cdc b737/1 4295 bf05/1 6e26 9519 42f9 2b74 c71a 30a3 7056 364d d7be ae1e fd2d/1 30a1/1 d35c/1 c8d1/1 ab87 62ec de55/1 7100 ce14 fc60/1 e78e 9d2c 4685 6908 a0f5/1 41db/1 10bb/1 dbca/1 cdc6/1
+  TableState.java 3015/1 f798 ec08/1 93ac 8b85/1 4958/2 5943/1 93a6/1 48a1/1 aefa cc9c/1 88ab/1 6eaf 6eaf/2 25f8 25f8/4 256c c71a a014/1 6541 d515/1 c2c8 c636/1 cb19/1 bfbc 36e8/1 bfeb dc8e dadb/1 2824 7de8 74ca
+  TableWriter.java 542d e05b
+  ViewState.java 6906/1 bef1/1 361f/1
+  Views.java a0df
+internal/store/files 20 8 +5 +2 two runs of one tree differed by this, as its tests race threads
+  ExternalFile.java 2b60 cef4 0b98 5f9f
+  ExternalFiles.java 4649/1 b7c7 fb13
+  StoreFiles.java cda8/1 f3b4 aa46 3dbd 1546 37af 957d 2956/1 5073 0cd8/1 559f 2a6e a1e4 aa2f
+  TableFiles.java 7a06/1 324d/2 2902 07ed b7e8
+  ViewFiles.java fa4b/1
+internal/store/partition 41 76 +3 +5 two runs of one tree differed by this, as its tests race threads
+  ColumnPacker.java 3201/1 a8e4/1 5790/1
+  Dedup.java 2a89/1 d5ab/1 924a/1 7ff1/1 eddd
+  Mappings.java a8a3/1
+  PackedColumn.java 6c73/1 fed7 3709/1 733b 99dd/1 6419/1 6e57
+  ParquetInflate.java 6470/1 4aa5 ea47/1 91c4 9307/2 af44/1 d44f 06f2 7ada 0f2a/1 8823
+  PartitionReader.java f6d9 3608/1 dc99/1
+  PartitionRewrite.java 7736/1 3374 5e74/2 6f0b 4fbe/2 37c6 c8a5/2 f30d 612a/1 e853 096b/1 ee63 8af8/1 eeac/1 5f6f/1 0ee0/1 037d c6ce/1 afd0 1d87/1 5e66/1 6c50/2 d096 9db1/2 2e43 9170/1 6ef6
+  Retention.java 18df/1 65b2/1 5497 f552 2042/2 af37 bf4c bf4c/2 e854 433a 9d78 9d78/2 16ec 6cfe/1 0e97 444a/1
+  SymbolTable.java ebb6/1 248c/1 a76f
+  TextCache.java ba77/1 2aba 51b5/1 ea8b 22b3 7b09/2
+  Version.java 6b7f/1 b35a 40ed/1 f98a/1 6b68 1247 31c7/1 31c7/1 eefb/1 d70f/1 6444/1 2d17/1 e881/2 3f62 76af/3 e1bc 60d4/1 6deb/1 f983 9497/1
+  ZoneMap.java a3aa/1 764b/1
+internal/store/schema 0 0
+internal/store/wal 22 24 +5 +5 its tests race threads; the margin is an estimate
+  BlockArenas.java 6e56/1 443a/1 ef9e/3 cdd5/1
+  RowBlock.java 904e/1 4d42 4233 4675 4c6d 4127/1 9717/1 4233 6488 3a19 0d73/1 2ad1/1 fb35/1
+  Wal.java a8ae/1 c2a6/1 a730 339c/2 69d6 fd11/1 b890 1fdb 9262 65dc/1 2b60 ee6f/1 c2a6/1 64e0 9c19/1 9c19/1 35bf aa46 215a c67e 5001 b66d 1984/1 3123 aeb0/1 7f12
+internal/vector 0 5
+  ArrayColumn.java a020/1
+  Hashing.java e21f/1
+  QueryMemory.java a466/1 224a/1
+  TextColumn.java 51f2/1
+  Vector.java 1345/1 e757/1 ba51/1 e76e/1 1118/1 6568/1
+server 79 38 +10 +10 its tests race threads; the margin is an estimate
+  Admission.java 5d12 e24a 5516 0d98/2 58d4 bfeb dc8e
+  BodyBuffers.java cb84 c257 d4cc
+  CdbBackend.java fd19 492d/1
+  CdbServer.java 4fba f1b3 6bc8 446f/1 1ed7 4d44/1 cd38 924a a82b 57a1 35a8/1 f1cf/1 85ad 7145 370b cebc c71a 2b62/1 4293/2 3d82 8dc1 1755 7884 0e28 6c93 2b0c 169a/1 e714/1 864e e875 2eac 0232/1 51fa c85b a322 aaaa 1ede c256 e839/2 dbf7
+  PgServer.java ad31 0750 a99b 9e20 defa 9b7f 6853/3 416d bfeb dc8e 20fd/1 0743 128e 128e/2 e4cc bc15 b0e8 a5d2/1 8801 ccb0 a0e6 49e9/1 93bb/1 8801 ccb0 a0e6 b719 d125 8c03 adf5 ada7
+  PgSession.java dd47/1 9f88/1 5784 dc8e 2b0c 30d3/2 e963/1 bdb9/1 96c9 e5aa/1 fe1b/1 9e75/1
+  QueryDeadlines.java d06e 155a d765 774d 774d/2 8e6f 23c8
+  RefusingAppender.java aae2 4425 9292 1f9d
+  Secrets.java f224/1 058a/1
+  Tls.java 422d/1

@@ -27,7 +27,6 @@ import static dev.marregui.cdb.internal.store.ViewDirtyPowerCutTest.row;
 import static dev.marregui.cdb.internal.store.ViewDirtyPowerCutTest.sums;
 import static dev.marregui.cdb.internal.store.ViewFilesTest.stateFile;
 import static dev.marregui.cdb.internal.store.ViewPowerCutTest.QUERY;
-import static dev.marregui.cdb.internal.store.ViewsTest.state;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -108,7 +107,7 @@ class ViewFailedWriteTest {
             assertEventually(tried::get, "the checkpoint tried to write the state");
             // waits for the apply lock, which the checkpoint holds until it has failed
             assertThat(sums(store, B.name())).containsEntry(DAY1, 3L);
-            final TableState table = state(store);
+            final TableState table = TableStates.state(store, "b");
             assertThat(table.poisoned()).isFalse();
             assertThat(table.wal.records()).isPositive();
             model.failForce(_ -> false);

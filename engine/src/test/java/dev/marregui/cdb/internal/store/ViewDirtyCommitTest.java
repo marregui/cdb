@@ -253,7 +253,7 @@ class ViewDirtyCommitTest {
             write(store, DAY2 + 1L);
             store.directRows = 100;
             write(store, DAY3 + 5L, DAY3 + 9L);
-            SymbolBudgetTest.copyTree(root, crashed);
+            Folders.copyTree(root, crashed);
         }
         try (final Store store = Store.open(crashed)) {
             assertThat(written(store)).isEqualTo(TimeSpans.of(DAY2 + 1L, DAY2 + 1L)
