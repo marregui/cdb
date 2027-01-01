@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -116,6 +117,37 @@ class FileSourcesTest {
     void filesWithTheSameColumnsInAnotherOrderAreOneTable() {
         assertThat(rows("select a, b from read_csv('same/*.csv', 'a long') order by a"))
                 .containsExactly("1 x", "2 y");
+    }
+
+    /// An archived file keeps its table's time order: it is a side of an ASOF join by that time and by no other, and
+    /// its newest rows, all or one a key, are found as a table's are.
+    @Test
+    void anArchivedFileIsInTheOrderOfItsTime() throws IOException {
+        db.run("create table days (ts timestamp, other timestamp, k varchar, v long) timestamp(ts) partition by day");
+        db.run("insert into days values ('2026-06-01T01:00:00Z', '2026-06-01T09:00:00Z', 'a', 1), "
+                + "('2026-06-01T02:00:00Z', '2026-06-01T08:00:00Z', 'b', 2), "
+                + "('2026-06-01T03:00:00Z', '2026-06-01T07:00:00Z', 'a', 3)");
+        db.run("alter table days detach partition list '2026-06-01' to parquet");
+        final Path archived;
+        try (final Stream<Path> found = Files.walk(root.resolve("db"))) {
+            archived = found.filter(p -> p.toString().endsWith(".parquet")).findFirst().orElseThrow();
+        }
+        Files.copy(archived, root.resolve("files/days.parquet"));
+        final String file = "read_parquet('days.parquet')";
+        assertThat(rows("select a.v, b.k from " + file + " a asof join (select * from " + file + " where v != 2) b"))
+                .containsExactly("1 a", "2 a", "3 a");
+        assertThatThrownBy(() -> db.explain("select * from (select * from " + file
+                + ") timestamp(other) a asof join " + file + " b")).isInstanceOf(CdbException.class)
+                .hasMessageContaining("ASOF input requires an ascending designated timestamp [side=left]");
+        assertThat(rows("select v, k from " + file + " order by ts desc limit 2")).containsExactly("3 a", "2 b");
+        assertThat(rows("select v, k from " + file + " latest on ts partition by k"))
+                .containsExactlyInAnyOrder("3 a", "2 b");
+    }
+
+    /// A number in GROUP BY is a position in the select list; a text is a key of one value, so all rows are one group.
+    @Test
+    void aTextInGroupByIsNoPosition() {
+        assertThat(rows("select count(*), 'z' from t group by 'z'")).containsExactly("5 z");
     }
 
     /// The terms a file scan is given leave out no row its filter keeps: bounds on each kind of column, either way

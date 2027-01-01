@@ -1,8 +1,11 @@
 package dev.marregui.cdb.internal.exec;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 import org.junit.jupiter.api.AfterAll;
@@ -165,6 +168,198 @@ class SpanJoinEdgeTest {
                 assertThat(pairs(cursor, join)).as(right).containsExactly("7-null");
             }
         }
+    }
+
+    /// The join that runs in little memory gives no frames over a left without them, and the same rows through `next`.
+    @Test
+    void anotherJoinOverALeftWithoutFramesHasNone() {
+        final Plan.Join join = join(" JOIN ", "held", "b.ts <= a.ts");
+        int instead = 0;
+        for (long bytes = 1L << 16; bytes <= 1L << 24; bytes += bytes / 4) {
+            final QueryMemory.Budget budget = new QueryMemory.Budget(bytes);
+            instead += QueryMemory.scoped(budget, () -> {
+                try (final SpanJoinCursor cursor = open(few(join), join, null)) {
+                    assertThat(cursor.frames()).isNull();
+                    assertThat(pairs(cursor, join)).isEqualTo(fewPairs(" JOIN "));
+                    return cursor.ranInstead() ? 1 : 0;
+                } catch (final CdbException e) {
+                    assertThat(e.isOverMemory()).isTrue();
+                    return 0;
+                }
+            });
+        }
+        assertThat(instead).isPositive();
+    }
+
+    /// Memory that an older query holds is as little as a small budget: another join runs instead and gives the same
+    /// rows, or the query is told that the memory is in use.
+    @Test
+    void anotherJoinRunsWhileAnOlderQueryHoldsTheMemory() throws InterruptedException {
+        final Plan.Join join = join(" JOIN ", "held", "b.ts <= a.ts");
+        final long limitBytes = 1L << 26;
+        final QueryMemory.Budget budget = new QueryMemory.Budget(limitBytes);
+        final AtomicInteger instead = new AtomicInteger();
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
+        for (long bytes = 1L << 16; bytes <= 1L << 24; bytes += bytes / 4) {
+            final long leftBytes = bytes;
+            QueryMemory.scoped(budget, () -> {
+                // part of it is free of the budget: the second call fills what that left
+                QueryMemory.current().add(limitBytes);
+                QueryMemory.current().add(limitBytes - leftBytes - budget.usedBytes());
+                final Thread younger = Thread.ofPlatform().name("test-younger-query").start(() -> QueryMemory.scoped(
+                        budget, () -> {
+                            try (final SpanJoinCursor cursor = open(few(join), join, null)) {
+                                assertThat(pairs(cursor, join)).isEqualTo(fewPairs(" JOIN "));
+                                instead.addAndGet(cursor.ranInstead() ? 1 : 0);
+                            } catch (final CdbException e) {
+                                if (!e.isMemoryBusy()) {
+                                    failure.set(e);
+                                }
+                            } catch (final Throwable t) {
+                                failure.set(t);
+                            }
+                            return null;
+                        }));
+                assertThat(younger.join(Duration.ofSeconds(30))).isTrue();
+                return null;
+            });
+        }
+        assertThat(failure.get()).isNull();
+        assertThat(instead.get()).isPositive();
+        assertThat(budget.usedBytes()).isZero();
+    }
+
+    /// A large left whose filter keeps few rows is read before the right also when it computes its key, which no bound
+    /// of its scan can narrow: each row meets the right row of the computed key.
+    @Test
+    void aLeftWithAComputedKeyIsReadFirst() {
+        final Plan.Join join = joinOf("SELECT a.i, b.i FROM (SELECT ts, i + 1 AS i, s FROM big WHERE i < 10) a "
+                + "JOIN big b ON a.i = b.i AND b.ts >= a.ts");
+        final QueryContext ctx = new QueryContext(null, QueryPool.of(0));
+        final Cursor left = new ExchangeCursor(FrameSource.of(join.left(), store, NOW, ColumnUse.of(join), ctx));
+        try (final SpanJoinCursor cursor = open(left, join, null)) {
+            assertThat(pairs(cursor, join)).containsExactly("1-1", "2-2", "3-3", "4-4", "5-5", "6-6", "7-7", "8-8",
+                    "9-9", "10-10");
+            assertThat(cursor.readLeftFirst()).isTrue();
+        }
+    }
+
+    /// A right of two spans, asked for more by the left, gives the rows of both up to the left's time: the row between
+    /// them, which the left's span holds, is in no pair.
+    @Test
+    void aRightOfTwoSpansGivesTheRowsOfBoth() {
+        final Plan.Join join = join(" JOIN ", "(SELECT * FROM big WHERE ts BETWEEN '2026-11-10T00:00:00Z' AND "
+                + "'2026-11-10T00:00:05Z' OR ts BETWEEN '2026-11-10T00:00:18Z' AND '2026-11-12T00:00:00Z')",
+                "b.ts <= a.ts");
+        try (final SpanJoinCursor cursor = open(few(join), join, null)) {
+            assertThat(pairs(cursor, join)).containsExactly("0-1", "0-21");
+            assertThat(cursor.readLeftFirst()).isTrue();
+        }
+    }
+
+    /// A frame of the left with more rows than are held is not read to its end to find that out, and loses no row: the
+    /// join then reads it from its start.
+    @Test
+    void aLongFrameIsLeftEarly() {
+        final int rows = 2 * SpanJoinCursor.MOST_ROWS_HELD;
+        final Plan.Join join = join(" JOIN ", "big", "b.ts <= a.ts");
+        final List<Field> fields = join.left().fields();
+        final List<RowsFakes.ListCursor> opened = new ArrayList<>();
+        final Left left = new Left(fields, () -> new FrameInput() {
+            @Override
+            public QueryContext context() {
+                return QueryContext.uncancellable();
+            }
+
+            @Override
+            public int frames() {
+                return 1;
+            }
+
+            @Override
+            public Cursor open(final int frame) {
+                opened.add(RowsFakes.cursor(fields, rows, Page.CAPACITY,
+                        r -> row(fields, BASE + 21 * SECOND, r, r == rows - 1 ? "s1" : "other")));
+                return opened.getLast();
+            }
+        });
+        try (final SpanJoinCursor cursor = open(left, join, null)) {
+            final int last = rows - 1;
+            assertThat(pairs(cursor, join)).containsExactly(last + "-1", last + "-11", last + "-21");
+            assertThat(cursor.readLeftFirst()).isFalse();
+        }
+        assertThat(opened).hasSize(2);
+        assertThat(opened.getFirst().pulled()).isEqualTo(SpanJoinCursor.MOST_ROWS_HELD / Page.CAPACITY + 1);
+    }
+
+    /// A right with more keys than can be numbered is not held: another join gives the pairs, that of the last key too.
+    @Test
+    void anotherJoinRunsOverARightOfTooManyKeys() {
+        final int keys = AggKeys.MAX_GROUPS + 1;
+        ddl("CREATE TABLE many (ts TIMESTAMP, i LONG, s SYMBOL) TIMESTAMP(ts) PARTITION BY DAY");
+        try (final CdbAppender appender = store.appender()) {
+            for (int i = 0; i < keys; i++) {
+                appender.table("many").longColumn("i", i).at(BASE + i);
+            }
+            appender.flush();
+        }
+        final Plan.Join join = joinOf("SELECT a.i, b.i FROM l a JOIN many b ON a.i = b.i AND b.ts <= a.ts");
+        final List<Field> fields = join.left().fields();
+        // more rows than are held, so all of the right is asked for and not only the rows of the left's keys
+        final int rows = SpanJoinCursor.MOST_ROWS_HELD + 1;
+        final Cursor left = RowsFakes.cursor(fields, rows, Page.CAPACITY,
+                r -> row(fields, BASE + keys, r == 0 ? 0L : r == rows - 1 ? keys - 1L : -1L, "other"));
+        try (final SpanJoinCursor cursor = open(left, join, null)) {
+            assertThat(pairs(cursor, join)).containsExactly("0-0", (keys - 1) + "-" + (keys - 1));
+            assertThat(cursor.ranInstead()).isTrue();
+        }
+    }
+
+    /// A left with too many rows to hold is let go of before it is read again: the join then holds no more than one
+    /// that held no row of it.
+    @Test
+    void aLeftLetGoOfIsNotCounted() {
+        final Plan.Join join = join(" JOIN ", "big", "b.ts <= a.ts");
+        final long held = usedWhenReadAgain(join, 2 * SpanJoinCursor.MOST_ROWS_HELD);
+        assertThat(held).isPositive().isEqualTo(usedWhenReadAgain(join, 0));
+    }
+
+    // what a join counts against its budget as it opens its left's one frame for the second time: the first had rows,
+    // or failed when there are none
+    private static long usedWhenReadAgain(final Plan.Join join, final int rows) {
+        final List<Field> fields = join.left().fields();
+        final QueryMemory.Budget budget = new QueryMemory.Budget(1L << 28);
+        final List<Long> used = new ArrayList<>();
+        final Left left = new Left(fields, () -> new FrameInput() {
+            @Override
+            public QueryContext context() {
+                return QueryContext.uncancellable();
+            }
+
+            @Override
+            public int frames() {
+                return 1;
+            }
+
+            @Override
+            public Cursor open(final int frame) {
+                used.add(budget.usedBytes());
+                if (used.size() == 1 && rows == 0) {
+                    throw new CdbException("cannot read the frame", -1);
+                }
+                return RowsFakes.cursor(fields, used.size() == 1 ? rows : 1, Page.CAPACITY,
+                        r -> row(fields, BASE + 21 * SECOND, r, "s1"));
+            }
+        });
+        QueryMemory.scoped(budget, () -> {
+            try (final SpanJoinCursor cursor = open(left, join, null)) {
+                assertThat(pairs(cursor, join)).containsExactly("0-1", "0-11", "0-21");
+            }
+            return null;
+        });
+        assertThat(used).hasSize(2);
+        assertThat(budget.usedBytes()).isZero();
+        return used.getLast();
     }
 
     /// A left held before the right's rows, of which ten ask for all of them: with too little memory for either another

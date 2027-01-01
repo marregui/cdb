@@ -33,12 +33,19 @@ class JsonSchemaTest {
         assertThat(validRows(schema, scanner, document, rows)).isEqualTo(rows);
         assertThat(validRows(schema, scanner, document, rows)).isEqualTo(rows);
 
-        final long before = memory.getCurrentThreadAllocatedBytes();
-        final int valid = validRows(schema, scanner, document, rows);
-        final long allocated = memory.getCurrentThreadAllocatedBytes() - before;
-
-        assertThat(valid).isEqualTo(rows);
-        assertThat(allocated).as("allocated bytes over %s valid rows", rows).isZero();
+        // the compiled code may arrive during any round, on a busy machine a late one, and that round allocates a few
+        // hundred bytes once; what is allocated once in up to 600 000 rows leaves no three rounds clean
+        long allocated = Long.MAX_VALUE;
+        int clean = 0;
+        for (int round = 0; round < 20 && clean < 3; round++) {
+            final long before = memory.getCurrentThreadAllocatedBytes();
+            final int valid = validRows(schema, scanner, document, rows);
+            allocated = memory.getCurrentThreadAllocatedBytes() - before;
+            clean = allocated == 0L ? clean + 1 : 0;
+            assertThat(valid).isEqualTo(rows);
+        }
+        assertThat(clean).as("rounds of %s valid rows in a row without allocation [lastBytes=%s]", rows, allocated)
+                .isEqualTo(3);
     }
 
     /// Nested validation handles required, escaped and additional properties, and Unicode code-point length.

@@ -81,6 +81,110 @@ class QueryMemoryBoundsTest {
         assertThat(budget.usedBytes()).isZero();
     }
 
+    /// A query that sends no rows yet and got the bytes it waited for is the oldest still: a younger one that needs
+    /// more is refused at once, and does not wait as the oldest.
+    @Test
+    void aQueryThatHasWaitedIsTheOldestStill() throws InterruptedException {
+        final QueryMemory.Budget budget = new QueryMemory.Budget(1_000L);
+        QueryMemory.scoped(budget, () -> {
+            final QueryMemory oldest = QueryMemory.current();
+            final Thread waiter = Thread.currentThread();
+            oldest.add(FREE + 300L);
+            final CountDownLatch waited = new CountDownLatch(1);
+            final AtomicReference<Throwable> refusal = new AtomicReference<>();
+            final AtomicLong refusedNanos = new AtomicLong();
+            final Thread holder = holder(budget, () -> {
+                if (LockSupport.getBlocker(waiter) != oldest) {
+                    return false;
+                }
+                QueryMemory.current().remove(200L);
+                try {
+                    if (!waited.await(BOUND.toNanos(), TimeUnit.NANOSECONDS)) {
+                        return true;
+                    }
+                } catch (final InterruptedException _) {
+                    Thread.currentThread().interrupt();
+                    return true;
+                }
+                final long startNanos = System.nanoTime();
+                refusal.set(catchThrowable(() -> QueryMemory.current().add(200L)));
+                refusedNanos.set(System.nanoTime() - startNanos);
+                return true;
+            });
+            oldest.add(250L);
+            waited.countDown();
+            assertThat(holder.join(BOUND)).isTrue();
+            assertThat(refusal.get()).isInstanceOf(CdbException.class)
+                    .hasMessageStartingWith("cannot hold the query's rows in memory while other queries use it");
+            // a query that waits as the oldest does so for 5 s
+            assertThat(refusedNanos.get()).isLessThan(TimeUnit.SECONDS.toNanos(3L));
+            return null;
+        });
+        assertThat(budget.usedBytes()).isZero();
+    }
+
+    /// Two threads of a query that sends its rows wait at once. The first to get its bytes leaves the other waiting as
+    /// the oldest query still: a younger one is refused at once, and the other gets its bytes when that one ends.
+    @Test
+    void aQueryStaysTheOldestWhileOneOfItsThreadsWaits() throws InterruptedException {
+        final QueryMemory.Budget budget = new QueryMemory.Budget(1_000L);
+        QueryMemory.scoped(budget, () -> {
+            final QueryMemory oldest = QueryMemory.current();
+            final Thread waiter = Thread.currentThread();
+            oldest.add(FREE + 300L);
+            final AtomicReference<Thread> second = new AtomicReference<>();
+            final AtomicReference<Throwable> refusal = new AtomicReference<>();
+            final AtomicLong refusedNanos = new AtomicLong();
+            final AtomicReference<Boolean> waiterWaits = new AtomicReference<>(false);
+            final AtomicReference<Boolean> secondWaits = new AtomicReference<>(false);
+            final Thread holder = holder(budget, () -> {
+                if (LockSupport.getBlocker(waiter) == oldest) {
+                    waiterWaits.set(true);
+                }
+                if (second.get() != null && LockSupport.getBlocker(second.get()) == oldest) {
+                    secondWaits.set(true);
+                }
+                if (!waiterWaits.get() || !secondWaits.get()) {
+                    return false;
+                }
+                // room for the second thread's 150, not for the first's 500
+                QueryMemory.current().remove(100L);
+                try {
+                    if (!second.get().join(BOUND)) {
+                        return true;
+                    }
+                } catch (final InterruptedException _) {
+                    Thread.currentThread().interrupt();
+                    return true;
+                }
+                final long startNanos = System.nanoTime();
+                refusal.set(catchThrowable(() -> QueryMemory.current().add(200L)));
+                refusedNanos.set(System.nanoTime() - startNanos);
+                return true;
+            });
+            oldest.startSending();
+            second.set(Thread.ofPlatform().name("test-memory-second").start(() -> oldest.within(() -> {
+                oldest.add(150L);
+                return null;
+            })));
+            try {
+                oldest.add(500L);
+            } finally {
+                // both have ended, unless it was refused
+                second.get().interrupt();
+                holder.interrupt();
+                assertThat(second.get().join(BOUND) && holder.join(BOUND)).isTrue();
+            }
+            assertThat(refusal.get()).isInstanceOf(CdbException.class)
+                    .hasMessageStartingWith("cannot hold the query's rows in memory while other queries use it");
+            // a query that waits as the oldest does so for 5 s
+            assertThat(refusedNanos.get()).isLessThan(TimeUnit.SECONDS.toNanos(3L));
+            assertThat(oldest.heldBytes()).isEqualTo(FREE + 950L);
+            return null;
+        });
+        assertThat(budget.usedBytes()).isZero();
+    }
+
     /// An interrupted wait refuses the query at once, and the thread stays interrupted.
     @Test
     void anInterruptEndsTheWait() throws InterruptedException {
@@ -90,13 +194,16 @@ class QueryMemoryBoundsTest {
             final QueryMemory oldest = QueryMemory.current();
             final Thread holder = holder(budget, () -> release.getCount() == 0L);
             Thread.currentThread().interrupt();
-            try {
-                assertThatThrownBy(() -> oldest.add(FREE + 600L)).isInstanceOf(CdbException.class)
-                        .hasMessageStartingWith("cannot hold the query's rows in memory while other queries use it");
-            } finally {
-                assertThat(Thread.interrupted()).isTrue();
-                release.countDown();
-            }
+            final long startNanos = System.nanoTime();
+            final Throwable refusal = catchThrowable(() -> oldest.add(FREE + 600L));
+            final long refusedNanos = System.nanoTime() - startNanos;
+            final boolean interrupted = Thread.interrupted();
+            release.countDown();
+            assertThat(refusal).isInstanceOf(CdbException.class)
+                    .hasMessageStartingWith("cannot hold the query's rows in memory while other queries use it");
+            // without the interrupt it waits 5 s
+            assertThat(refusedNanos).isLessThan(TimeUnit.SECONDS.toNanos(3L));
+            assertThat(interrupted).isTrue();
             assertThat(holder.join(BOUND)).isTrue();
             return null;
         });
@@ -156,7 +263,8 @@ class QueryMemoryBoundsTest {
                     QueryMemory.current().add(FREE + 600L);
                     holds.countDown();
                     final long startNanos = System.nanoTime();
-                    while (!until.getAsBoolean() && System.nanoTime() - startNanos < BOUND.toNanos()) {
+                    while (!until.getAsBoolean() && !Thread.currentThread().isInterrupted()
+                            && System.nanoTime() - startNanos < BOUND.toNanos()) {
                         Thread.onSpinWait();
                     }
                     return null;

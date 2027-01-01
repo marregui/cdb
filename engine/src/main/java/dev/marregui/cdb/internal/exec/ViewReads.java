@@ -147,6 +147,11 @@ final class ViewReads {
      */
     static String note(final Plan.ViewScan v, final Store store) {
         ViewRunner.planChanged(v.view(), store);
+        final TableDef def = store.def(v.view());
+        // a table can have been made since under its name
+        if (def == null || def.view() == null) {
+            throw Views.changed(v.view());
+        }
         final TimeSpans asked = asked(v.stored());
         final TimeSpans computed = computed(v.inputs(), asked, toCompute(v.view(), store.viewState(v.view()), store));
         // a range that holds no time is still one scan

@@ -3,11 +3,15 @@ package dev.marregui.cdb.internal.planner;
 import java.util.Locale;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.internal.plan.PlanText;
 import dev.marregui.cdb.internal.sql.Parser;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /// The order rows are read in: a time order the storage gives is read, not sorted.
 class TimeOrderPlanTest {
@@ -553,6 +557,62 @@ class TimeOrderPlanTest {
                       SampleBy 1h ts=$0 keys=[] aggs=[max(sym):VARCHAR=max($1)]
                         Scan trades [0, 1, 2, 3] [-inf, +inf)
                 """);
+    }
+
+    /// Two names of a WITH that stand for one query are shared under the lesser name, whichever is written first.
+    @Test
+    void oneQueryOfTwoNamesIsSharedUnderTheLesser() {
+        assertPlans("""
+                WITH a AS (SELECT DISTINCT qty FROM trades), b AS (SELECT * FROM a) \
+                SELECT a.qty FROM a JOIN b ON a.qty = b.qty
+                Project [qty:LONG=$0]
+                  Join inner on =($0, $1)
+                    Shared a
+                      Distinct
+                        Project [qty:LONG=$3]
+                          Scan trades [0, 1, 2, 3] [-inf, +inf)
+                    Shared a
+                      Distinct
+                        Project [qty:LONG=$3]
+                          Scan trades [0, 1, 2, 3] [-inf, +inf)
+
+                WITH b AS (SELECT DISTINCT qty FROM trades), a AS (SELECT * FROM b) \
+                SELECT a.qty FROM a JOIN b ON a.qty = b.qty
+                Project [qty:LONG=$0]
+                  Join inner on =($0, $1)
+                    Shared a
+                      Distinct
+                        Project [qty:LONG=$3]
+                          Scan trades [0, 1, 2, 3] [-inf, +inf)
+                    Shared a
+                      Distinct
+                        Project [qty:LONG=$3]
+                          Scan trades [0, 1, 2, 3] [-inf, +inf)
+                """);
+    }
+
+    /// A side whose rows come in no promised order is refused for an ASOF join, though the column named is a time.
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "SELECT ts, row_number() OVER (ORDER BY qty) AS n FROM trades",
+            "SELECT DISTINCT ts FROM trades",
+            "SELECT ts FROM trades UNION ALL SELECT ts FROM trades",
+            "SELECT ts, count() AS n FROM trades GROUP BY ts",
+            "SELECT ts, sym, count() AS n FROM trades SAMPLE BY 1h",
+            "SELECT ts, sym FROM trades LATEST ON ts PARTITION BY sym",
+            "SELECT ts FROM (SELECT DISTINCT ts FROM trades) ORDER BY ts DESC",
+    })
+    void aSideInNoTimeOrderIsRefused(final String side) {
+        final String written = '(' + side + ") TIMESTAMP(ts)";
+        assertRefusedForOrder("SELECT * FROM " + written + " a ASOF JOIN trades b", "left");
+        assertRefusedForOrder("SELECT * FROM trades a ASOF JOIN " + written + " b", "right");
+    }
+
+    private static void assertRefusedForOrder(final String sql, final String side) {
+        assertThatThrownBy(() -> Planner.plan(Parser.parse(sql),
+                name -> QueryRefusalTest.TABLES.get(name.toLowerCase(Locale.ROOT)), QueryRefusalTest.NOW)).as(sql)
+                .isInstanceOf(CdbException.class)
+                .hasMessageContaining("ASOF input requires an ascending designated timestamp [side=" + side + ']');
     }
 
     /// Plans each case of `cases`: a statement on its first line, its plan on the lines below, a blank line between

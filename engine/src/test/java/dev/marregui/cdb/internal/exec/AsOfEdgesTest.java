@@ -50,6 +50,8 @@ class AsOfEdgesTest {
         db.run("INSERT INTO early VALUES ('1969-12-30T00:00:00Z', 1), ('1969-12-31T00:00:00Z', 2)");
         db.run("CREATE TABLE many (ts TIMESTAMP, k LONG) TIMESTAMP(ts) PARTITION BY DAY");
         db.run("INSERT INTO many SELECT x::TIMESTAMP, x FROM long_sequence(" + MANY_KEYS + ")");
+        db.run("CREATE TABLE words (ts TIMESTAMP, s SYMBOL, x LONG) TIMESTAMP(ts) PARTITION BY DAY");
+        db.run("INSERT INTO words SELECT x::TIMESTAMP, x::VARCHAR, x FROM long_sequence(" + MANY_KEYS + ")");
     }
 
     @AfterAll
@@ -161,6 +163,23 @@ class AsOfEdgesTest {
         assertThat(db.query("SELECT count(*), sum(b.k), sum(a.k - b.k) FROM many a ASOF JOIN"
                 + " (SELECT * FROM many WHERE k <= 5000) b ON (k)"))
                 .containsExactly(MANY_KEYS + "|" + 5_000L * 5_001L / 2 + "|0");
+    }
+
+    /// As many SYMBOL keys: a key past those whose place is remembered is looked up each time, and found.
+    @Test
+    void moreSymbolsThanAreRememberedFindTheirRows() {
+        assertThat(db.query("SELECT count(*), sum(b.x), sum(a.x - b.x) FROM words a ASOF JOIN"
+                + " (SELECT * FROM words WHERE x > 69000) b ON (s)"))
+                .containsExactly(MANY_KEYS + "|" + 1_000L * (69_001L + MANY_KEYS) / 2 + "|0");
+    }
+
+    /// A match by key as old as the tolerance is one, and an older one is none.
+    @Test
+    void aMatchByKeyIsNoOlderThanTheTolerance() {
+        assertThat(db.query("SELECT a.k, b.i FROM l a ASOF JOIN r b ON (k) TOLERANCE 5s"))
+                .containsExactlyInAnyOrder("1|7", Long.MIN_VALUE + "|8");
+        assertThat(db.query("SELECT a.k, b.i FROM l a ASOF JOIN r b ON (k) TOLERANCE 4s"))
+                .containsExactlyInAnyOrder("1|" + Long.MIN_VALUE, Long.MIN_VALUE + "|" + Long.MIN_VALUE);
     }
 
     /// One key more than a join keeps is refused with the limit, and both inputs are closed.
