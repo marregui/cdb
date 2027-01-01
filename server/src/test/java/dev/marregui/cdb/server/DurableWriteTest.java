@@ -40,7 +40,6 @@ import dev.marregui.cdb.internal.json.Json;
 import dev.marregui.cdb.internal.json.JsonPath;
 import dev.marregui.cdb.internal.server.wire.JsonWriter;
 import dev.marregui.cdb.internal.server.wire.PgSql;
-import dev.marregui.cdb.internal.server.wire.Rows;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -357,7 +356,7 @@ class DurableWriteTest {
 
     /// A backend for writes only: each appender records its rows and answers `awaitDurable` with the test's
     /// `durability`.
-    private static final class DurableBackend implements CdbServer.Backend {
+    private static final class DurableBackend extends FakeEngine {
 
         // the three counters: incremented by request threads, read by the test thread
         final AtomicInteger appenders = new AtomicInteger();
@@ -369,11 +368,6 @@ class DurableWriteTest {
         volatile long lastTimeoutMillis;
         // written by the request thread that takes an appender, read by the test thread while a request waits
         private volatile RecordingAppender last;
-
-        @Override
-        public Rows run(final String sql, final int maxRows, final Long maxLagMillis) {
-            throw new UnsupportedOperationException("no queries here [sql=" + sql + ']');
-        }
 
         @Override
         public CdbAppender appender() {

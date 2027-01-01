@@ -31,6 +31,7 @@ import org.jetbrains.annotations.TestOnly;
 
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.internal.entry.Engine;
 import dev.marregui.cdb.internal.server.wire.Limits;
 import dev.marregui.cdb.internal.server.wire.Metrics;
 import dev.marregui.cdb.internal.server.wire.PgOutput;
@@ -424,7 +425,7 @@ public final class PgServer implements AutoCloseable {
             connection.setTcpNoDelay(true);
             connection.setSoTimeout(timeoutMillis);
             final DataInputStream in = new DataInputStream(new BufferedInputStream(connection.getInputStream()));
-            final PgSession session = new PgSession(cdb, in, new PgOutput(connection.getOutputStream()), id,
+            final PgSession session = new PgSession(Engine.of(cdb), in, new PgOutput(connection.getOutputStream()), id,
                     cancelOnly ? 0 : keys.nextInt(), policy, this::cancel, deadlines::watch,
                     tls == null ? null : () -> secure(connection));
             final long startNanos = System.nanoTime();

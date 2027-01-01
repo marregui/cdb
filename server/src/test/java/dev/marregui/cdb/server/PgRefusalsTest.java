@@ -110,7 +110,7 @@ class PgRefusalsTest {
     void whatTheSessionDoesNotKnowIsRefusedAndTheSessionGoesOn() throws IOException {
         assertThat(session(describe('S', "none"), SYNC, describe('P', "none"), SYNC, message('!'),
                 message('p', out -> text(out, "again")), query("select 1"), END))
-                .containsExactly("E 42000", "Z", "E 42000", "Z", "E 42000", "Z", "T", "D", "C", "Z");
+                .containsExactly("E 26000", "Z", "E 34000", "Z", "E 42000", "Z", "T", "D", "C", "Z");
     }
 
     /// A Flush sends what was answered so far without a Sync: a client that waits for it gets its answer.

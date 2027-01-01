@@ -1,10 +1,10 @@
-package dev.marregui.cdb.internal.sql;
+package dev.marregui.cdb.internal.request;
 
 import dev.marregui.cdb.CdbType;
 
 /**
- * What a wire knows about the texts of a statement it runs, bound to {@link Parser#WIRE_TEXTS} while the statement is
- * parsed and planned: how its own text form of an array or a BINARY reads, and which text constants are parameters
+ * What a wire knows about the texts of a statement it runs, asked while the statement is parsed
+ * and planned: how its own text form of an array or a BINARY reads, and which text constants are parameters
  * whose type the client left open. Such a parameter is a text, except where a BINARY goes: there it is its own bytes.
  */
 @FunctionalInterface

@@ -12,10 +12,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.Cdb;
-import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbHealth;
 import dev.marregui.cdb.CdbOptions;
-import dev.marregui.cdb.internal.server.wire.Rows;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -111,20 +109,10 @@ class ReadyMetricsTest {
     }
 
     /// Answers the health the test sets, and runs nothing.
-    private static final class Fixed implements CdbServer.Backend {
+    private static final class Fixed extends FakeEngine {
 
         // written by the test thread between requests, read by the request's virtual thread
         private volatile CdbHealth health;
-
-        @Override
-        public Rows run(final String sql, final int maxRows, final Long maxLagMillis) {
-            throw new UnsupportedOperationException("no statement is sent");
-        }
-
-        @Override
-        public CdbAppender appender() {
-            throw new UnsupportedOperationException("no row is sent");
-        }
 
         @Override
         public CdbHealth health() {

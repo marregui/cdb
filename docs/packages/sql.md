@@ -127,8 +127,8 @@ first error of a text. Only in a statement that creates a view is it a token of 
 `Parser` then refuses it with `cannot create a materialized view with a parameter: write its value`.
 
 A PostgreSQL client may send a statement with holes (`$1`) and the values apart. The server puts the values in as SQL
-text and then parses. In three cases the text alone is not enough, and the server binds a scoped value around the
-call:
+text and then parses. In three cases the text alone is not enough, and the server says more in its
+[`StatementOptions`](request.md), which `Cdb` binds to a scoped value around the call:
 
 | Scoped value of `Parser` | What it tells |
 |---|---|
@@ -136,7 +136,7 @@ call:
 | `PARAMETER_NULL_TYPES` | at this position stands a parameter that is NULL, and its type |
 | `DESCRIBE_PARAMETER_END` | the client asks only for the columns; here a parameter was put in, and its value is not known |
 
-Without the server none is bound, and the text means what it says.
+`WireTexts`, what the first one holds, is in [`internal.request`](request.md). Without the server none is bound, and the text means what it says.
 
 ### 2.9 Threads
 
@@ -158,7 +158,6 @@ statements are parsed at once without a lock. The tree is never changed after it
 | `Parser` | The grammar: one method per rule, from `statement()` to `primary()`. `parse(sql)` is the entrance, `nameText(name)` the way back for names. |
 | `Lexer` | Cuts the text into tokens. Used by `Parser` only. |
 | `Ast` | The tree: 20 kinds of statement, query bodies, what stands in `FROM`, and 13 kinds of expression. |
-| `WireTexts` | What a wire knows about a statement's texts, asked by the parser and the planner. |
 | `SqlJson` | Finds where a piece of JSON starts and ends inside SQL, and tells an array's bracket from a JSON one. Shared with the PostgreSQL port. |
 
 ## 4. Where to change what

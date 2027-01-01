@@ -258,7 +258,7 @@ class StreamTest {
 
     private static void stream(final Cursor cursor, final Store.PlannedDefs defs, final List<CdbResult> batches) {
         ScopedValue.where(Store.PLANNED_UNDER, defs).run(() -> QueryMemory.<Void, RuntimeException>scoped(() -> {
-            CdbResult.<RuntimeException>stream(cursor, 0L, 0, null, -1, batches::add);
+            CdbResult.<RuntimeException>stream(cursor, 0L, 0, null, -1, page -> batches.add(CdbResult.of(page)));
             return null;
         }));
     }

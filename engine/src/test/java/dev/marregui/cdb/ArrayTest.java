@@ -13,8 +13,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import dev.marregui.cdb.internal.request.WireTexts;
 import dev.marregui.cdb.internal.sql.Parser;
-import dev.marregui.cdb.internal.sql.WireTexts;
 import dev.marregui.cdb.internal.store.Store;
 import dev.marregui.cdb.internal.vector.QueryMemory;
 

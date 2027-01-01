@@ -7,12 +7,17 @@ import java.util.function.Consumer;
 
 import org.jetbrains.annotations.TestOnly;
 
+import dev.marregui.cdb.internal.entry.Answer;
+import dev.marregui.cdb.internal.entry.Engine;
+import dev.marregui.cdb.internal.entry.StatementKind;
 import dev.marregui.cdb.internal.exec.Executor;
+import dev.marregui.cdb.internal.exec.InsertRunner;
 import dev.marregui.cdb.internal.exec.ViewRefresher;
 import dev.marregui.cdb.internal.exec.pool.QueryContext;
 import dev.marregui.cdb.internal.exec.pool.QueryPool;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.planner.Planner;
+import dev.marregui.cdb.internal.request.StatementOptions;
 import dev.marregui.cdb.internal.sql.Ast;
 import dev.marregui.cdb.internal.sql.Parser;
 import dev.marregui.cdb.internal.store.Store;
@@ -32,6 +37,11 @@ public final class Cdb implements AutoCloseable {
     // numbers, so its threads are busy while the receiver keeps up, and little for one that does not
     private static final long STREAM_AHEAD_BYTES = 2L << 20;
 
+    static {
+        Engine.Access.openWith(cdb -> cdb.engine);
+    }
+
+    private final Engine engine = new ServerEngine();
     private final ViewRefresher refresher;
     private final Store store;
     // written by a test before it queries, read by the querying threads; given the statement's cancel, null when the
@@ -90,7 +100,16 @@ public final class Cdb implements AutoCloseable {
      * whose durability wait fails reports {@link CommitInDoubtException}. {@code cancel} may be null.
      */
     public CdbResult run(final String sql, final long offset, final int maxRows, final CdbCancel cancel) {
-        return planned(sql, cancel, (planned, now) -> {
+        return run(Parser.parse(sql), offset, maxRows, cancel);
+    }
+
+    private CdbResult run(
+            final Ast.Statement statement,
+            final long offset,
+            final int maxRows,
+            final CdbCancel cancel
+    ) {
+        return planned(statement, cancel, (planned, now) -> {
             if (planned.plan() instanceof Plan.Change change) {
                 return CdbResult.updated(Executor.execute(change, store, now, context(cancel)));
             }
@@ -115,13 +134,23 @@ public final class Cdb implements AutoCloseable {
             final CdbCancel cancel,
             final CdbResult.Batches<X> batches
     ) throws X {
-        this.<Void, X>planned(sql, cancel, (planned, now) -> {
+        this.<X>streamPages(sql, offset, maxRows, cancel, page -> batches.accept(CdbResult.of(page)));
+    }
+
+    private <X extends Throwable> void streamPages(
+            final String sql,
+            final long offset,
+            final int maxRows,
+            final CdbCancel cancel,
+            final Engine.Pages<X> pages
+    ) throws X {
+        this.<Void, X>planned(Parser.parse(sql), cancel, (planned, now) -> {
             if (planned.plan() instanceof Plan.Change) {
                 throw new CdbException("refuse to stream a statement that changes the store", -1);
             }
             QueryMemory.current().limitAhead(STREAM_AHEAD_BYTES);
             CdbResult.stream(Executor.open(planned.plan(), store, now, context(cancel)), offset, maxRows, cancel,
-                    planned.timestamp(), batches);
+                    planned.timestamp(), pages);
             return null;
         });
     }
@@ -130,14 +159,6 @@ public final class Cdb implements AutoCloseable {
     private static QueryContext context(final CdbCancel cancel) {
         QueryMemory.current().cancelledBy(cancel);
         return new QueryContext(cancel, QueryPool.shared());
-    }
-
-    private <R, X extends Throwable> R planned(
-            final String sql,
-            final CdbCancel cancel,
-            final PlannedRun<R, X> run
-    ) throws X {
-        return planned(Parser.parse(sql), cancel, run);
     }
 
     // plans statement and runs it as planned, in a memory account of its own; run is called again, with a new plan,
@@ -246,6 +267,79 @@ public final class Cdb implements AutoCloseable {
     private static long nowMicros() {
         final Instant now = Instant.now();
         return now.getEpochSecond() * 1_000_000L + now.getNano() / 1_000;
+    }
+
+    // binds what the engine's packages read of options for the statement op runs on this thread
+    private static <R, X extends Throwable> R bound(
+            final StatementOptions options,
+            final ScopedValue.CallableOp<R, X> op
+    ) throws X {
+        ScopedValue.Carrier scope = ScopedValue.where(InsertRunner.DURABLE, options.durable())
+                .where(Store.READ_CANCEL, options.cancel());
+        if (options.maxLagMillis() != null) {
+            scope = scope.where(Store.READ_MAX_LAG_MILLIS, options.maxLagMillis());
+        }
+        if (options.texts() != null) {
+            scope = scope.where(Parser.WIRE_TEXTS, options.texts());
+        }
+        if (options.parameterNullTypes() != null) {
+            scope = scope.where(Parser.PARAMETER_NULL_TYPES, options.parameterNullTypes());
+        }
+        if (options.parameterEnds() != null) {
+            scope = scope.where(Parser.DESCRIBE_PARAMETER_END, options.parameterEnds());
+        }
+        return scope.call(op);
+    }
+
+    /** This database as a server uses it. */
+    private final class ServerEngine implements Engine {
+
+        @Override
+        public Answer run(final String sql, final StatementOptions options) {
+            return bound(options, () -> {
+                final Ast.Statement statement = Parser.parse(sql);
+                final StatementKind kind = StatementKind.of(statement);
+                return new Answer(Cdb.this.run(statement, options.offset(), options.maxRows(), options.cancel()),
+                        kind);
+            });
+        }
+
+        @Override
+        public <X extends Throwable> void stream(
+                final String sql,
+                final StatementOptions options,
+                final Pages<X> pages
+        ) throws X {
+            Cdb.<Void, X>bound(options, () -> {
+                streamPages(sql, options.offset(), options.maxRows(), options.cancel(), pages);
+                return null;
+            });
+        }
+
+        @Override
+        public CdbResult describe(final String sql, final StatementOptions options) {
+            return bound(options, () -> Cdb.this.describe(sql));
+        }
+
+        @Override
+        public CdbAppender appender() {
+            return Cdb.this.appender();
+        }
+
+        @Override
+        public boolean exists(final String table) {
+            for (final String name : tables()) {
+                if (name.equalsIgnoreCase(table)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        @Override
+        public CdbHealth health() {
+            return Cdb.this.health();
+        }
     }
 
     /** Runs a planned statement, {@code nowMicros} the time it was planned at. */

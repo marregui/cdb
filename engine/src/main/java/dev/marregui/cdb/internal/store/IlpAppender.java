@@ -22,6 +22,7 @@ import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.internal.json.JsonChildren;
+import dev.marregui.cdb.internal.request.IngestKind;
 import dev.marregui.cdb.internal.store.files.Growth;
 import dev.marregui.cdb.internal.store.files.TableFiles;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;

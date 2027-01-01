@@ -26,11 +26,12 @@ import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.entry.Answer;
 import dev.marregui.cdb.internal.exec.Executor;
+import dev.marregui.cdb.internal.request.StatementOptions;
 import dev.marregui.cdb.internal.server.ingest.Waits;
 import dev.marregui.cdb.internal.server.wire.JsonWriter;
 import dev.marregui.cdb.internal.server.wire.Limits;
-import dev.marregui.cdb.internal.server.wire.Rows;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -424,7 +425,7 @@ class CdbServerLimitsTest {
     /// Answers a query of `rows` rows, or a change; with `stuck`, runs until its cancel or `STUCK_MILLIS`, then fails
     /// as the engine does; with `crash`, throws it; with `runMillis`, runs that long; with `text`, answers it
     /// once. Records the rows each query asked for and each cancel.
-    private static final class Slow implements CdbServer.Backend {
+    private static final class Slow extends FakeEngine {
 
         final List<Integer> asked = new CopyOnWriteArrayList<>();
         final List<CdbCancel> cancels = new CopyOnWriteArrayList<>();
@@ -439,14 +440,9 @@ class CdbServerLimitsTest {
         volatile String text;
 
         @Override
-        public Rows run(final String sql, final int maxRows, final Long maxLagMillis) {
-            throw new UnsupportedOperationException("the server passes a cancel");
-        }
-
-        @Override
-        public Rows run(final String sql, final long offset, final int maxRows, final Long maxLagMillis,
-                final CdbCancel cancel) {
-            asked.add(maxRows);
+        public Answer run(final String sql, final StatementOptions options) {
+            final CdbCancel cancel = options.cancel();
+            asked.add(options.maxRows());
             cancels.add(cancel);
             if (crash != null) {
                 throw crash;
@@ -478,7 +474,7 @@ class CdbServerLimitsTest {
                 return FakeRows.updated(1);
             }
             final List<List<Object>> cells = new ArrayList<>();
-            for (long i = 0; i < Math.min(rows, maxRows); i++) {
+            for (long i = 0; i < Math.min(rows, options.maxRows()); i++) {
                 cells.add(List.of(i));
             }
             return FakeRows.query(-1, List.of("n", CdbType.LONG), cells);

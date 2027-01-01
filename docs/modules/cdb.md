@@ -99,6 +99,7 @@ table, and `CdbLayersTest` checks it. The name of each leads to the page that sa
 |---|---|---|
 | [`dev.marregui.cdb`](../packages/cdb.md) | Public. The API's values, which every package uses, and `Timestamps` | `CdbType`, `CdbException`, `CommitInDoubtException`, `CdbCancel`, `CdbAppender`, `CdbOptions` |
 | [`internal.json`](../packages/json.md) | Checks and predicates over UTF-8 JSON | `Json`, `JsonPath`, `JsonSchema`, `JsonSchemaErrors`, `JsonLookup`, `JsonPredicate`, `JsonOperand`, `JsonEvaluator`, `JsonValue`, `JsonNumber`, `JsonEquality`, `JsonContainment`, `JsonEdit`, `JsonChildren`, `TextPattern` |
+| [`internal.request`](../packages/request.md) | What a request asks of a statement beside its text | `StatementOptions`, `WireTexts`, `IngestKind` |
 | [`internal.vector`](../packages/vector.md) | A page of rows, by column | `Vector`, `Page`, `Field`, `Cursor`, `VariableColumn`, `TextColumn`, `ArrayColumn`, `BinaryColumn`, `SymbolDictionary`, `Civil` (calendar dates), `TextValues` (text to a number or a boolean) |
 | [`internal.store.schema`](../packages/store-schema.md) | A table's definition, and a view's | `TableDef`, `ColumnDef`, `Generated`, `PartitionBy`; `ViewDef`, `ViewInput`, `ViewMapping`, `RefreshPolicy`, `TimeSpans` (sorted time ranges) |
 | [`internal.store.files`](../packages/store-files.md) | The files' formats, writes and forces | `TableFiles`, `ViewFiles` (the text of `_view`), `StoreFiles`, `StoreDiagnostics`, `ExternalFiles` (the files folder), `ExternalFile` |
@@ -115,6 +116,7 @@ table, and `CdbLayersTest` checks it. The name of each leads to the page that sa
 | [`internal.planner`](../packages/planner.md) | A syntax tree to a plan: names, types and the shape of the work | `Planner`, `SelectPlanner`, `Binder`, `EachQueryBinder`, `Ddl`, `GeneratedColumn`, `Pruning`, `ScanTerms`, `Pushdown`, `FileSources`, `Times`, `ViewPlanner` |
 | [`internal.exec`](../packages/exec.md) | Operators over pages of rows, and the runners of statements that change data | `Executor`, `ScanCursor`, `FilterCursor`, `GroupByCursor`, `SampleByCursor`, `LatestOnCursor`, `SortCursor`, `LateReadCursor`, `JoinCursor`, `SpanJoinCursor`, `AsOfJoinCursor`, `AsOfRight`, `JsonEachCursor`, `EachRows`, `WindowCursor`, `ExchangeCursor`, `Frames`; `InsertRunner`, `ReplaceRunner`, `UpdateRunner`, `DeleteRunner`, `AlterRunner`, `ColumnRunner`, `DropRunner`, `BackupRunner`; for views `ViewSpans`, `ViewReads`, `ViewRunner`, `ViewRefresher` |
 | [`dev.marregui.cdb`](../packages/cdb.md) | Public. The API's entry points | `Cdb`, `CdbResult`, `CdbHealth` |
+| [`internal.entry`](../packages/entry.md) | The server's door to the engine, one layer with the entry points | `Engine`, `Answer`, `StatementKind`, `RowPage`, `PageColumn`, `AnswerMemory`, `EngineSetup` |
 | [`internal.server.wire`](../packages/server-wire.md) | What both listeners share: SQL text with parameters, values as text and binary, limits, access | `PgSql`, `PgTypes`, `TimestampTexts`, `PgOutput`, `JsonWriter`, `ArrowWriter`, `QueryBody`, `Limits`, `Access`, `Role`, `Metrics` |
 | [`internal.server.ingest`](../packages/server-ingest.md) | Rows from a request to a commit | `IlpParser`, `JsonLines`, `CommitQueue` |
 | [`dev.marregui.cdb.server`](../packages/server.md) | Public. The listeners (module `server`) | `CdbServer`, `PgServer`, `Secrets`, `Tls` |
@@ -511,7 +513,7 @@ test prints: `CDB_ASOF_SEED0=7` is `-Dcdb.asof.seed0=7`. One rule in `build.grad
 | `TutorialFunctionsTest` | The tutorial's data generators and the `L` suffix on integer literals. | |
 | `VarianceTest` | Sample and population statistics, nulls, extreme values and merges across partitions. | |
 | `CorpusParseTest` | A corpus of query shapes parses; skipped unless `CDB_CORPUS` names the corpus. | |
-| `CdbLayersTest` | A class uses only its own package and those below it, and the public packages' signatures name no internal type. | |
+| `CdbLayersTest` | A class uses only its own package and those below it, the public packages' signatures name no internal type, and the server names only the API, `internal.json`, `internal.request` and `internal.entry`. | |
 | `CdbArchitectureTest` | Only the eleven classes of section 3 call `Cursor.borrow()`. | |
 | `CdbThreadConfinementTest` | Only the eleven classes named in section 5 create threads. | |
 | `ViewPowerCutTest`, `ViewsTest` | A view answers its query after a power cut, and more than 1,024 dropped days join no kept one. Every sixth point of the disk's work is tried; with `CDB_POWERCUT_FULL=true`, which CI runs every night, every point. | `CDB_POWERCUT_SEED` |

@@ -7,7 +7,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 
 import dev.marregui.cdb.CdbHealth;
-import dev.marregui.cdb.internal.vector.QueryMemory;
+import dev.marregui.cdb.internal.entry.AnswerMemory;
 
 /**
  * The counts and durations of the HTTP server's requests and of the PostgreSQL wire's statements, and the text
@@ -97,7 +97,7 @@ public final class Metrics {
     }
 
     /** The metrics now, one family after another. */
-    public String text(final CdbHealth health, final QueryMemory.Budget memory) {
+    public String text(final CdbHealth health, final AnswerMemory.Use memory) {
         final StringBuilder out = new StringBuilder(4_096);
         gauge(out, "cdb_tables", "Tables in the data root.", health.tables());
         gauge(out, "cdb_tables_suspended", "Tables that refuse commits until cdb restarts.",

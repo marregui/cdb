@@ -4,103 +4,78 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.CdbType;
-import dev.marregui.cdb.internal.server.wire.Rows;
+import dev.marregui.cdb.Results;
+import dev.marregui.cdb.internal.entry.Answer;
+import dev.marregui.cdb.internal.entry.RowPage;
+import dev.marregui.cdb.internal.entry.StatementKind;
+import dev.marregui.cdb.internal.vector.Field;
+import dev.marregui.cdb.internal.vector.Page;
+import dev.marregui.cdb.internal.vector.Vector;
 
-/// Rows built by hand: a cell is a `Long` (LONG, TIMESTAMP), a `Double`, a `Boolean`, a `String`, a `UUID`, a
-/// `double[]`, a `long[]`, a `byte[]` or null for NULL, whose number is the one the engine's results hold for it.
-public record FakeRows(List<String> names, List<CdbType> types, List<List<Object>> cells, long updateCount,
-        boolean isDdl,
-                int timestampIndex) implements Rows {
+/// An answer built by hand in the engine's own vectors: a cell is a `Long` (LONG, TIMESTAMP), a `Double`, a `Boolean`,
+/// a `String`, a `UUID`, a `double[]`, a `long[]`, a `byte[]` or null for NULL. All rows are one page, however many.
+public final class FakeRows {
 
-    /// A query's rows: `columns` alternates a name and its type, each row lists one cell per column.
-    public static FakeRows query(final int timestampIndex, final List<Object> columns, final List<List<Object>> rows) {
-        final List<String> names = new ArrayList<>();
-        final List<CdbType> types = new ArrayList<>();
-        for (int i = 0; i < columns.size(); i += 2) {
-            names.add((String) columns.get(i));
-            types.add((CdbType) columns.get(i + 1));
-        }
-        return new FakeRows(names, types, rows, -1L, false, timestampIndex);
-    }
-
-    /// A statement that changed `count` rows.
-    public static FakeRows updated(final long count) {
-        return new FakeRows(List.of(), List.of(), List.of(), count, false, -1);
+    private FakeRows() {
     }
 
     /// A DDL statement's answer.
-    public static FakeRows ddl() {
-        return new FakeRows(List.of(), List.of(), List.of(), 0L, true, -1);
+    public static Answer ddl() {
+        return new Answer(Results.updated(0L), StatementKind.CREATE_TABLE);
     }
 
-    @Override
-    public int columnCount() {
-        return names.size();
+    /// A page of a query's rows: `columns` alternates a name and its type, each row lists one cell per column. The
+    /// symbols are held as their texts, not as keys.
+    public static RowPage page(final int timestampIndex, final List<Object> columns, final List<List<Object>> rows) {
+        final List<Field> fields = new ArrayList<>();
+        final Vector[] vectors = new Vector[columns.size() / 2];
+        for (int c = 0; c < vectors.length; c++) {
+            final CdbType type = (CdbType) columns.get(2 * c + 1);
+            fields.add(new Field((String) columns.get(2 * c), type));
+            vectors[c] = Vector.of(type, rows.size());
+            for (int row = 0; row < rows.size(); row++) {
+                set(vectors[c], row, rows.get(row).get(c));
+            }
+        }
+        return new RowPage(fields, new Page(vectors, rows.size()), timestampIndex);
     }
 
-    @Override
-    public String columnName(final int column) {
-        return names.get(column);
+    /// The answer of a query with the rows of `page`.
+    public static Answer query(final int timestampIndex, final List<Object> columns, final List<List<Object>> rows) {
+        final CdbResult result = Results.of(page(timestampIndex, columns, rows));
+        return new Answer(result, StatementKind.READ);
     }
 
-    @Override
-    public CdbType type(final int column) {
-        return types.get(column);
+    /// A statement that changed `count` rows.
+    public static Answer updated(final long count) {
+        return new Answer(Results.updated(count), StatementKind.CHANGE);
     }
 
-    @Override
-    public int rowCount() {
-        return cells.size();
-    }
-
-    @Override
-    public boolean isNull(final int row, final int column) {
-        return cells.get(row).get(column) == null;
-    }
-
-    @Override
-    public long getLong(final int row, final int column) {
-        return isNull(row, column) ? Long.MIN_VALUE : (Long) cells.get(row).get(column);
-    }
-
-    @Override
-    public double getDouble(final int row, final int column) {
-        return isNull(row, column) ? Double.NaN : (Double) cells.get(row).get(column);
-    }
-
-    @Override
-    public boolean getBoolean(final int row, final int column) {
-        return !isNull(row, column) && (Boolean) cells.get(row).get(column);
-    }
-
-    @Override
-    public double[] getDoubleArray(final int row, final int column) {
-        return (double[]) cells.get(row).get(column);
-    }
-
-    @Override
-    public long[] getLongArray(final int row, final int column) {
-        return (long[]) cells.get(row).get(column);
-    }
-
-    @Override
-    public byte[] getBinary(final int row, final int column) {
-        return (byte[]) cells.get(row).get(column);
-    }
-
-    @Override
-    public String getText(final int row, final int column) {
-        return (String) cells.get(row).get(column);
-    }
-
-    @Override
-    public long getUuidHigh(final int row, final int column) {
-        return isNull(row, column) ? 0L : ((UUID) cells.get(row).get(column)).getMostSignificantBits();
-    }
-
-    @Override
-    public long getUuidLow(final int row, final int column) {
-        return isNull(row, column) ? 0L : ((UUID) cells.get(row).get(column)).getLeastSignificantBits();
+    private static void set(final Vector values, final int row, final Object cell) {
+        switch (values.type) {
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> values.setLong(row, cell == null ? Vector.NULL_LONG : (Long) cell);
+            case DOUBLE -> values.setDouble(row, cell == null ? Double.NaN : (Double) cell);
+            case BOOLEAN -> {
+                if (cell == null) {
+                    values.setNull(row);
+                } else {
+                    values.setBoolean(row, (Boolean) cell);
+                }
+            }
+            case SYMBOL, VARCHAR, JSON -> values.setText(row, (String) cell);
+            case UUID -> {
+                if (cell == null) {
+                    values.setNull(row);
+                } else {
+                    final UUID uuid = (UUID) cell;
+                    values.setUuid(row, uuid.getMostSignificantBits(), uuid.getLeastSignificantBits());
+                }
+            }
+            case DOUBLE_ARRAY -> values.setDoubleArray(row, (double[]) cell);
+            case LONG_ARRAY -> values.setLongArray(row, (long[]) cell);
+            case BINARY -> values.setBinary(row, (byte[]) cell);
+        }
     }
 }

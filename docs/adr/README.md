@@ -46,3 +46,4 @@ record takes the next number.
 | [0037](0037-cdb-null-boolean.md) | 2026-12-30 | A `BOOLEAN` column made from now on can be NULL; one that exists keeps `false` for a missing value |
 | [0038](0038-cdb-partition-parts.md) | 2026-12-31 | cdb cuts a partition where a late row falls, and writes anew only what follows |
 | [0039](0039-cdb-span-joins.md) | 2027-01-01 | cdb joins on keys and a span of time by binary search, and reads only the right rows the left asks for, in an ASOF join too |
+| [0040](0040-cdb-engine-server-contract.md) | 2027-01-01 | The server reaches the engine through one interface, and its writers read pages by column |

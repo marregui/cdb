@@ -11,7 +11,7 @@ import java.util.regex.Pattern;
 import org.jetbrains.annotations.TestOnly;
 
 import dev.marregui.cdb.CdbException;
-import dev.marregui.cdb.internal.sql.SqlJson;
+import dev.marregui.cdb.internal.entry.JsonLiterals;
 
 /**
  * The SQL text work of the PostgreSQL wire, done outside cdb's parser: a simple query split into statements, the
@@ -64,7 +64,7 @@ public final class PgSql {
     /** {@link #split}'s statements, each with where it starts in {@code sql}. */
     public static List<Located> statements(final String sql) {
         final List<Located> statements = new ArrayList<>();
-        final SqlJson json = new SqlJson(sql);
+        final JsonLiterals json = new JsonLiterals(sql);
         int start = 0;
         int at = 0;
         while (at < sql.length()) {
@@ -84,7 +84,7 @@ public final class PgSql {
 
     /** The highest {@code $n} placeholder of {@code sql}, 0 when it has none. */
     public static int parameterCount(final String sql) {
-        final SqlJson json = new SqlJson(sql);
+        final JsonLiterals json = new JsonLiterals(sql);
         int highest = 0;
         int at = 0;
         while (at < sql.length()) {
@@ -116,7 +116,7 @@ public final class PgSql {
      * is refused before any of it is built.
      */
     public static Located bound(final String sql, final String[] literals) {
-        final SqlJson json = new SqlJson(sql);
+        final JsonLiterals json = new JsonLiterals(sql);
         // four numbers a literal, its place in the bound text filled in once the length of that text is known
         int[] spans = new int[0];
         int count = 0;
@@ -346,17 +346,9 @@ public final class PgSql {
         return true;
     }
 
-    private static int skip(final String sql, final int at, final SqlJson json) {
-        final int value = json.start(at);
-        if (value >= 0) {
-            final int end = json.end(at, value);
-            if (end >= 0) {
-                return end;
-            }
-            json.malformed(at, value);
-        }
-        json.punctuation(at);
-        return skip(sql, at);
+    private static int skip(final String sql, final int at, final JsonLiterals json) {
+        final int end = json.end(at);
+        return end >= 0 ? end : skip(sql, at);
     }
 
     // the end of the quoted text or comment that starts at `at`, or `at` when none starts there; an unclosed one runs

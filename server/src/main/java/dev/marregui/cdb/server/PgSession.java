@@ -17,16 +17,19 @@ import java.util.Map;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.IntFunction;
+import java.util.function.IntUnaryOperator;
 
 import org.jetbrains.annotations.TestOnly;
 
-import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.CommitInDoubtException;
-import dev.marregui.cdb.internal.exec.InsertRunner;
+import dev.marregui.cdb.internal.entry.AnswerMemory;
+import dev.marregui.cdb.internal.entry.Engine;
+import dev.marregui.cdb.internal.request.StatementOptions;
 import dev.marregui.cdb.internal.server.wire.Access;
 import dev.marregui.cdb.internal.server.wire.Limits;
 import dev.marregui.cdb.internal.server.wire.Metrics;
@@ -35,9 +38,6 @@ import dev.marregui.cdb.internal.server.wire.PgOutput;
 import dev.marregui.cdb.internal.server.wire.PgSql;
 import dev.marregui.cdb.internal.server.wire.PgTypes;
 import dev.marregui.cdb.internal.server.wire.Role;
-import dev.marregui.cdb.internal.sql.Parser;
-import dev.marregui.cdb.internal.store.Store;
-import dev.marregui.cdb.internal.vector.QueryMemory;
 
 /**
  * One PostgreSQL wire (protocol 3.0) connection to a cdb, as QuestDB's port 8812 serves one: any user name, the
@@ -109,6 +109,10 @@ final class PgSession {
     /** PostgreSQL's {@code AuthenticationCleartextPassword} request code. */
     private static final int AUTH_CLEARTEXT = 3;
     private static final String SYNTAX_ERROR = "42000";
+    /** PostgreSQL's {@code invalid_cursor_name}: a portal this session does not have, or no longer has. */
+    private static final String UNDEFINED_PORTAL = "34000";
+    /** PostgreSQL's {@code invalid_sql_statement_name}: a prepared statement this session does not have. */
+    private static final String UNDEFINED_STATEMENT = "26000";
     /** PostgreSQL's {@code statement_completion_unknown}: cdb wrote the change but cannot confirm durability. */
     private static final String STATEMENT_COMPLETION_UNKNOWN = "40003";
     /** PostgreSQL's {@code query_canceled}: a statement stopped by a cancel request or its deadline. */
@@ -130,8 +134,8 @@ final class PgSession {
     private static final short[] TEXT = {};
 
     private final Cancels cancels;
-    private final Cdb cdb;
     private final Deadlines deadlines;
+    private final Engine engine;
     private final Policy policy;
     // null: TLS is not offered; else it secures the connection once, and a startup without it is refused
     private final Upgrade upgrade;
@@ -150,7 +154,7 @@ final class PgSession {
     // parameters' types, places and untyped values
     private long keptLength;
     // the memory of the rows portals keep for a later fetch, one account for them all; null until one keeps some
-    private QueryMemory keeping;
+    private AnswerMemory keeping;
     // the statements run whose answers may still be in the buffer, counted once it is sent
     private final List<Ran> unsent = new ArrayList<>();
     // what the client's password lets it do, set by the startup and read by every statement, on the session's thread
@@ -173,7 +177,7 @@ final class PgSession {
     private char transaction = 'I';
 
     PgSession(
-            final Cdb cdb,
+            final Engine engine,
             final DataInputStream in,
             final PgOutput out,
             final int processId,
@@ -182,7 +186,7 @@ final class PgSession {
             final Cancels cancels,
             final Deadlines deadlines,
             final Upgrade upgrade) {
-        this.cdb = cdb;
+        this.engine = engine;
         this.in = in;
         this.out = out;
         this.processId = processId;
@@ -490,7 +494,7 @@ final class PgSession {
             begun();
             try {
                 // the statement's memory is held until its rows are sent
-                QueryMemory.<Void, IOException>scoped(() -> {
+                AnswerMemory.<Void, IOException>scoped(() -> {
                     simple(part.sql());
                     return null;
                 });
@@ -522,7 +526,7 @@ final class PgSession {
             return;
         }
         allow(sql);
-        final CdbResult result = runQuery(sql, new ParameterTexts());
+        final CdbResult result = run(sql, new ParameterTexts(), null);
         if (isQuery(result)) {
             description(result, TEXT);
             rows(result, 0, result.rowCount(), TEXT);
@@ -530,12 +534,6 @@ final class PgSession {
         } else {
             complete(tag(sql, result));
         }
-    }
-
-    // a durable session binds its setting for the statement, which runs on this thread, for its INSERT to read
-    private CdbResult runQuery(final String sql, final ParameterTexts texts) {
-        return durable ? ScopedValue.where(InsertRunner.DURABLE, Boolean.TRUE).call(() -> run(sql, texts))
-                : run(sql, texts);
     }
 
     // a session opened with the read-only secret runs queries, SHOW and EXPLAIN only
@@ -548,7 +546,11 @@ final class PgSession {
 
     // the statement runs under its deadline, which cancels it as a cancel request would; a result with more rows than
     // the limit is refused rather than cut short, so a client never takes a partial answer for the whole one
-    private CdbResult run(final String sql, final ParameterTexts texts) {
+    private CdbResult run(
+            final String sql,
+            final ParameterTexts texts,
+            final IntFunction<CdbType> parameterNullTypes
+    ) {
         final QueryDeadlines.Query statement = new QueryDeadlines.Query(new CdbCancel());
         running = statement;
         final long startNanos = System.nanoTime();
@@ -556,9 +558,8 @@ final class PgSession {
         final Runnable ended = deadlines.start(statement, deadlineMillis);
         final CdbResult result;
         try {
-            result = ScopedValue.where(Parser.WIRE_TEXTS, texts)
-                    .call(() -> maxLagMillis == null ? cdb.run(sql, 0L, policy.maxRows(), statement.cancel)
-                            : cdb.run(sql, policy.maxRows(), maxLagMillis, statement.cancel));
+            result = engine.run(sql, new StatementOptions(0L, policy.maxRows(), statement.cancel, maxLagMillis,
+                    durable, texts, parameterNullTypes, null)).result();
         } catch (final CommitInDoubtException e) {
             throw new Refused(STATEMENT_COMPLETION_UNKNOWN, e.getMessage(), e);
         } catch (final CdbException e) {
@@ -600,7 +601,7 @@ final class PgSession {
         final String name = cstring(body);
         final Prepared statement = statements.get(name);
         if (statement == null) {
-            throw new CdbException("unknown prepared statement [name=" + name + ']', -1);
+            throw new Refused(UNDEFINED_STATEMENT, "unknown prepared statement [name=" + name + ']', null);
         }
         final short[] formats = shorts(body);
         final int count = body.getShort() & 0xFFFF;
@@ -720,7 +721,7 @@ final class PgSession {
         if (kind == 'S') {
             final Prepared statement = statements.get(name);
             if (statement == null) {
-                throw new CdbException("unknown prepared statement [name=" + name + ']', -1);
+                throw new Refused(UNDEFINED_STATEMENT, "unknown prepared statement [name=" + name + ']', null);
             }
             out.begin('t').int16(statement.oids().length);
             for (final int oid : statement.oids()) {
@@ -738,7 +739,7 @@ final class PgSession {
         }
         final Portal portal = portals.get(name);
         if (portal == null) {
-            throw new CdbException("unknown portal [name=" + name + ']', -1);
+            throw new Refused(UNDEFINED_PORTAL, "unknown portal [name=" + name + ']', null);
         }
         if (portal.statement.empty()) {
             out.begin('n').end();
@@ -757,12 +758,8 @@ final class PgSession {
     ) {
         texts.start(sql, false);
         try {
-            if (oids.length == 0) {
-                return planned(sql.sql(), texts);
-            }
-            return ScopedValue.where(Parser.PARAMETER_NULL_TYPES,
-                    pos -> parameterNullType(sql, oids, pos, true))
-                    .where(Parser.DESCRIBE_PARAMETER_END, sql::parameterEnd).call(() -> planned(sql.sql(), texts));
+            return oids.length == 0 ? planned(sql.sql(), texts, null, null)
+                    : planned(sql.sql(), texts, pos -> parameterNullType(sql, oids, pos, true), sql::parameterEnd);
         } catch (final CdbException e) {
             throw located(e, sql);
         }
@@ -794,15 +791,20 @@ final class PgSession {
     }
 
     // describing plans the statement, which may open thousands of files: it ends as the statement itself would
-    private CdbResult planned(final String sql, final ParameterTexts texts) {
+    private CdbResult planned(
+            final String sql,
+            final ParameterTexts texts,
+            final IntFunction<CdbType> parameterNullTypes,
+            final IntUnaryOperator parameterEnds
+    ) {
         final QueryDeadlines.Query statement = new QueryDeadlines.Query(new CdbCancel());
         running = statement;
         final long startNanos = System.nanoTime();
         final long deadlineMillis = Limits.deadlineMillis(sql, policy.deadlineMillis());
         final Runnable ended = deadlines.start(statement, deadlineMillis);
         try {
-            return ScopedValue.where(Store.READ_CANCEL, statement.cancel).where(Parser.WIRE_TEXTS, texts)
-                    .call(() -> cdb.describe(sql));
+            return engine.describe(sql, new StatementOptions(0L, 0, statement.cancel, null, false, texts,
+                    parameterNullTypes, parameterEnds));
         } catch (final CdbException e) {
             throw refusal(e, statement.cause(), startNanos, deadlineMillis);
         } finally {
@@ -854,7 +856,7 @@ final class PgSession {
     // the statement's memory is held until this call's rows are sent, and what its result holds goes on being counted
     // while its portal keeps rows for a later fetch: until they are sent, the portal closes or its transaction ends
     private void execute(final ByteBuffer body) throws IOException {
-        final Portal kept = QueryMemory.<Portal, IOException>scoped(() -> executeCounted(body));
+        final Portal kept = AnswerMemory.<Portal, IOException>scoped(() -> executeCounted(body));
         if (kept == null) {
             return;
         }
@@ -881,7 +883,7 @@ final class PgSession {
         final int maxRows = body.getInt();
         final Portal portal = portals.get(name);
         if (portal == null) {
-            throw new CdbException("unknown portal [name=" + name + ']', -1);
+            throw new Refused(UNDEFINED_PORTAL, "unknown portal [name=" + name + ']', null);
         }
         if (portal.statement.empty()) {
             // not counted, as an empty simple query is not
@@ -908,10 +910,8 @@ final class PgSession {
             try {
                 final int[] oids = portal.statement.oids();
                 portal.texts.start(portal.sql, true);
-                portal.result = oids.length == 0 ? runQuery(portal.sql.sql(), portal.texts)
-                        : ScopedValue.where(Parser.PARAMETER_NULL_TYPES,
-                                pos -> parameterNullType(portal.sql, oids, pos, false))
-                                .call(() -> runQuery(portal.sql.sql(), portal.texts));
+                portal.result = run(portal.sql.sql(), portal.texts,
+                        oids.length == 0 ? null : pos -> parameterNullType(portal.sql, oids, pos, false));
             } catch (final CdbException e) {
                 throw located(e, portal.sql);
             }
@@ -938,10 +938,10 @@ final class PgSession {
                 if (keeping == null) {
                     // this Execute's own account, empty again once it ends: the session's from then on. Its client
                     // may be slow to fetch the rest, so no other query waits for it
-                    keeping = QueryMemory.current();
+                    keeping = AnswerMemory.current();
                     keeping.startSending();
                 }
-                portal.heldBytes = QueryMemory.current().heldBytes();
+                portal.heldBytes = AnswerMemory.current().heldBytes();
             }
             return portal;
         }
@@ -1294,7 +1294,7 @@ final class PgSession {
 
     /**
      * A statement refused or stopped with a SQLSTATE of its own: a cancel request or the deadline, the read-only
-     * secret, the row limit, the memory of queries, a change whose durability is unknown.
+     * secret, the row limit, the memory of queries, a change whose durability is unknown, a name nothing has.
      */
     private static final class Refused extends RuntimeException {
 

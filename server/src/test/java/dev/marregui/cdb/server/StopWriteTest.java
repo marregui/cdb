@@ -19,8 +19,10 @@ import org.junit.jupiter.api.io.TempDir;
 
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbAppender;
+import dev.marregui.cdb.internal.entry.Answer;
+import dev.marregui.cdb.internal.entry.Engine;
+import dev.marregui.cdb.internal.request.StatementOptions;
 import dev.marregui.cdb.internal.server.ingest.Waits;
-import dev.marregui.cdb.internal.server.wire.Rows;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -37,7 +39,7 @@ class StopWriteTest {
     @SuppressWarnings("try") // the store closes while the commit still stalls, before its block ends
     void aStopLosesOnlyWritesItNeverAnswered(@TempDir final Path root) throws Exception {
         try (final Cdb cdb = Cdb.open(root)) {
-            final Stalling backend = new Stalling(new CdbBackend(cdb));
+            final Stalling backend = new Stalling(Engine.of(cdb));
             final CdbServer server =
                     CdbServer.start(backend, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
             final AtomicReference<Throwable> failure = new AtomicReference<>();
@@ -91,19 +93,19 @@ class StopWriteTest {
     }
 
     /// A store whose second commit stalls before it takes the table's writer, until the test releases it.
-    private static final class Stalling implements CdbServer.Backend {
+    private static final class Stalling extends FakeEngine {
 
         final AtomicInteger appenders = new AtomicInteger();
         final CountDownLatch release = new CountDownLatch(1);
-        private final CdbBackend store;
+        private final Engine store;
 
-        private Stalling(final CdbBackend store) {
+        private Stalling(final Engine store) {
             this.store = store;
         }
 
         @Override
-        public Rows run(final String sql, final int maxRows, final Long maxLagMillis) {
-            return store.run(sql, maxRows, maxLagMillis);
+        public Answer run(final String sql, final StatementOptions options) {
+            return store.run(sql, options);
         }
 
         @Override

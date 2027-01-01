@@ -382,7 +382,7 @@ range, which would be there twice after a second run ([ADR 0029](../adr/0029-cdb
 files. `AlterRunner` adds columns, changes a TTL or a JSON schema, and turns compression on or off. `DropRunner` empties
 or drops a table or its partitions, and detaches, attaches, compresses or decompresses partitions.
 
-**How long an answer waits for the disk.** With the scoped value `InsertRunner.DURABLE` bound, an insert waits up to
+**How long an answer waits for the disk.** With the scoped value `InsertRunner.DURABLE` true, an insert waits up to
 10 s until the disk has its rows. It gives the writer back before it waits, so the next insert is not held up. When
 a rewrite cannot learn whether its commit is safe, it throws `CommitInDoubtException` and does not guess.
 

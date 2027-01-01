@@ -14,9 +14,9 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbType;
-import dev.marregui.cdb.internal.server.wire.Rows;
+import dev.marregui.cdb.internal.entry.Answer;
+import dev.marregui.cdb.internal.request.StatementOptions;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -82,21 +82,17 @@ class FullHeapTest {
     /// The child: a server whose statement `fill` takes the whole heap and fails, the heap staying taken for
     /// `HOLD_NANOS` after. Prints its port, and runs until its parent ends it.
     public static void main(final String[] args) {
-        final Rows one = FakeRows.query(-1, List.of("x", CdbType.LONG), List.of(List.of(1L)));
-        final CdbServer server = CdbServer.start(new CdbServer.Backend() {
+        final Answer one = FakeRows.query(-1, List.of("x", CdbType.LONG), List.of(List.of(1L)));
+        final CdbServer server = CdbServer.start(new FakeEngine() {
 
             @Override
-            public Rows run(final String sql, final int maxRows, final Long maxLagMillis) {
+            public Answer run(final String sql, final StatementOptions options) {
                 if (!sql.equals(FILL)) {
                     return one;
                 }
                 throw fill();
             }
 
-            @Override
-            public CdbAppender appender() {
-                throw new UnsupportedOperationException("refuse writes [backend=full heap]");
-            }
         }, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
         System.out.println("port " + server.port());
         while (!Thread.currentThread().isInterrupted()) {

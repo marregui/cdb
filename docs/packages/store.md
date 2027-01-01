@@ -388,7 +388,6 @@ called while it is held.
 | `PartRules` | The rules of where rows go in a partition: `DefaultWriter` writes by them and estimates a commit's bytes by them. |
 | `GeneratedColumns` | Fills the generated columns of one row from its JSON source, for `DefaultWriter`. |
 | `IlpAppender` | Takes rows for many tables, creates tables and columns it lacks, keeps one `TableWriter` per table. `flush` commits them one after another, not as one. |
-| `IngestKind` | Says where an appender's row comes from: `ILP`, `ILP_NANOS` or `JSON`. |
 | `Applier` | The thread that moves logged commits into the column files. Also counts the queued bytes and slows writers. |
 | `ApplySchedule` | The interval of one table's applies, 100 ms to 5 s. Arithmetic only, no thread and no clock. |
 | `Checkpointer` | The thread and the line of tables that wait for a checkpoint. `Applier` decides when one is due, `Checkpoint` how. |

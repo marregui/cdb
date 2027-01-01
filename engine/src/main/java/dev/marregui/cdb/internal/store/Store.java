@@ -37,6 +37,7 @@ import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbHealth;
 import dev.marregui.cdb.CdbOptions;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.request.IngestKind;
 import dev.marregui.cdb.internal.store.files.ExternalFiles;
 import dev.marregui.cdb.internal.store.files.Published;
 import dev.marregui.cdb.internal.store.files.StoreDiagnostics;

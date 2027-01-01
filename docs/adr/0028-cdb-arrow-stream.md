@@ -55,5 +55,7 @@ tools share one layout for columns in memory, Apache Arrow, and Arrow has a stre
   set of values in each batch. The schema declares Arrow's dictionary replacement feature. The writer converts each
   distinct symbol to UTF-8 once per batch. Its indices, offsets, lookup table and any retained strings count towards
   query memory. The lookup buffers serve the next batch too.
+- Since 2027-01-01 the writer reads a page by column, and keeps the UTF-8 of the symbols a column has shown, up to
+  64 KiB and 32 KiB of places for it ([record 40](0040-cdb-engine-server-contract.md)). The stream's bytes are the same.
 - The tests read plain streams with both a Java test decoder and PyArrow. PyArrow reads the dictionary streams and
   passes them to pandas, Polars and DuckDB. The HTTP tests also cover request validation and first-batch memory refusal.

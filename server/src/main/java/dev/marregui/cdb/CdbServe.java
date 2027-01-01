@@ -14,12 +14,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.logging.LogManager;
 import javax.net.ssl.SSLContext;
 
-import dev.marregui.cdb.internal.exec.BackupRunner;
-import dev.marregui.cdb.internal.exec.pool.QueryPool;
-import dev.marregui.cdb.internal.plan.Plan;
-import dev.marregui.cdb.internal.store.Store;
-import dev.marregui.cdb.internal.store.partition.ParquetPartition;
-import dev.marregui.cdb.internal.vector.QueryMemory;
+import dev.marregui.cdb.internal.entry.EngineSetup;
 import dev.marregui.cdb.server.CdbServer;
 import dev.marregui.cdb.server.PgServer;
 import dev.marregui.cdb.server.Secrets;
@@ -185,10 +180,10 @@ public final class CdbServe {
         }
         // the pool is sized before the store opens, so nothing has made it with the default size yet
         if (options.queryThreads() >= 0) {
-            QueryPool.configure(options.queryThreads());
+            EngineSetup.queryThreads(options.queryThreads());
         }
         if (options.queryMemoryBytes() > 0L) {
-            QueryMemory.configure(options.queryMemoryBytes());
+            EngineSetup.queryMemory(options.queryMemoryBytes());
         }
         // the store's default read lag is set before anything serves
         final Cdb cdb = Cdb.open(options.root(), new CdbOptions(options.logForceMillis(),
@@ -221,23 +216,7 @@ public final class CdbServe {
         if (!absentOrEmpty(to)) {
             throw new CdbException("refuse to restore into a data root that is not empty [root=" + to + ']', -1);
         }
-        try (final Store store = Store.open(from)) {
-            final List<String> tables = store.tables();
-            for (final String table : tables) {
-                // A degraded table can be listed but cannot be copied. Validate before touching the destination.
-                store.def(table);
-            }
-            try {
-                // the copy is renamed to the root, which must not exist then; a root filled meanwhile stays, refused
-                if (Files.isDirectory(to, LinkOption.NOFOLLOW_LINKS)) {
-                    Files.delete(to);
-                }
-            } catch (final IOException e) {
-                throw new CdbException("refuse to restore into a data root that is not empty [root=" + to + ']', e);
-            }
-            BackupRunner.run(new Plan.Backup(to.toString()), store, ParquetPartition.Origin.IMPORTED);
-            return tables;
-        }
+        return EngineSetup.restore(from, to);
     }
 
     private static void awaitClosed(final CountDownLatch closed) {

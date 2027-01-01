@@ -1,8 +1,6 @@
 package dev.marregui.cdb.internal.server.wire;
 
-import dev.marregui.cdb.CdbException;
-import dev.marregui.cdb.internal.sql.Ast;
-import dev.marregui.cdb.internal.sql.Parser;
+import dev.marregui.cdb.internal.entry.StatementKind;
 
 /**
  * The bounds both listeners apply to a client's work. None is measured: each is set an order of magnitude past what
@@ -87,13 +85,6 @@ public final class Limits {
     // the first word alone does not tell: "backup" and "backup_data" are also queries of tables with those names
     private static boolean isBackup(final String sql) {
         // compared as the parser compares its keywords
-        if (!PgSql.keyword(sql).equalsIgnoreCase("BACKUP")) {
-            return false;
-        }
-        try {
-            return Parser.parse(sql) instanceof Ast.Backup;
-        } catch (final CdbException _) {
-            return false;
-        }
+        return PgSql.keyword(sql).equalsIgnoreCase("BACKUP") && StatementKind.of(sql) == StatementKind.BACKUP;
     }
 }

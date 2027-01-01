@@ -28,7 +28,7 @@ import org.junit.jupiter.api.io.TempDir;
 import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbHealth;
 import dev.marregui.cdb.CdbType;
-import dev.marregui.cdb.internal.server.wire.Rows;
+import dev.marregui.cdb.internal.request.StatementOptions;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -337,13 +337,13 @@ class CdbServerAccessTest {
     }
 
     /// Answers every statement with one row, records each statement run, and hands out recording appenders.
-    static final class Fake implements CdbServer.Backend {
+    static final class Fake extends FakeEngine {
 
         final List<String> calls = new CopyOnWriteArrayList<>();
         final List<RecordingAppender> appenders = new CopyOnWriteArrayList<>();
 
         @Override
-        public Rows run(final String sql, final int maxRows, final Long maxLagMillis) {
+        public dev.marregui.cdb.internal.entry.Answer run(final String sql, final StatementOptions options) {
             calls.add(sql);
             return FakeRows.query(-1, List.of("n", CdbType.LONG), List.of(List.of(1L)));
         }

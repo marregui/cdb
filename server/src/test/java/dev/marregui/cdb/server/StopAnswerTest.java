@@ -29,10 +29,11 @@ import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.entry.Answer;
+import dev.marregui.cdb.internal.request.StatementOptions;
 import dev.marregui.cdb.internal.server.ingest.Waits;
 import dev.marregui.cdb.internal.server.wire.Limits;
 import dev.marregui.cdb.internal.server.wire.Metrics;
-import dev.marregui.cdb.internal.server.wire.Rows;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -231,7 +232,7 @@ class StopAnswerTest {
 
     /// Runs each statement until the test releases it, past its cancel too, as a query deep in a long step does; it
     /// then gives up as the engine does, or with `endsWhole` answers a row.
-    private static final class Held implements CdbServer.Backend {
+    private static final class Held extends FakeEngine {
 
         final CountDownLatch cancelled = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
@@ -241,23 +242,17 @@ class StopAnswerTest {
         volatile boolean endsWhole;
 
         @Override
-        public Rows run(final String sql, final int maxRows, final Long maxLagMillis) {
-            throw new UnsupportedOperationException("the server passes a cancel");
-        }
-
-        @Override
-        public Rows run(final String sql, final long offset, final int maxRows, final Long maxLagMillis,
-                final CdbCancel cancel) {
+        public Answer run(final String sql, final StatementOptions options) {
             statements.add(sql);
-            hold(cancel);
+            hold(options.cancel());
             return FakeRows.query(-1, List.of("n", CdbType.LONG), List.of(List.of(1L)));
         }
 
         @Override
-        public void stream(final String sql, final long offset, final int maxRows, final Long maxLagMillis,
-                final CdbCancel cancel, final CdbServer.Batches batches) {
+        public <X extends Throwable> void stream(final String sql, final StatementOptions options,
+                final Pages<X> pages) {
             statements.add(sql);
-            hold(cancel);
+            hold(options.cancel());
         }
 
         @Override
