@@ -45,3 +45,4 @@ record takes the next number.
 | [0036](0036-cdb-forces-ahead.md) | 2026-12-30 | cdb forces the files of a large checkpoint before it takes the table's lock |
 | [0037](0037-cdb-null-boolean.md) | 2026-12-30 | A `BOOLEAN` column made from now on can be NULL; one that exists keeps `false` for a missing value |
 | [0038](0038-cdb-partition-parts.md) | 2026-12-31 | cdb cuts a partition where a late row falls, and writes anew only what follows |
+| [0039](0039-cdb-span-joins.md) | 2027-01-01 | cdb joins on keys and a span of time by binary search, and reads only the right rows the left asks for, in an ASOF join too |

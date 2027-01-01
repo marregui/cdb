@@ -62,7 +62,7 @@ final class Pushdown {
         }
         final List<Field> fields = scan.fields();
         final List<Bound> terms = new ArrayList<>();
-        conjuncts(predicate, terms);
+        Bound.conjuncts(predicate, terms);
         // a scan term drops rows before the filter reads them, so a term that can fail gets none: it sees every row
         // of the range, which the step above narrowed before any term runs, with scan shortcuts on and off alike
         if (!planner.scanShortcuts() || !safe(terms, false)) {
@@ -88,7 +88,7 @@ final class Pushdown {
         }
         final Plan.Scan narrowed = new Plan.Scan(scan.table(), scan.columns(), range[0], range[1], List.copyOf(all),
                 scan.newestFirst(), fields, scan.nanosecondBounds(), spans == null ? scan.spans() : spans);
-        return above.isEmpty() ? narrowed : new Plan.Filter(narrowed, and(above));
+        return above.isEmpty() ? narrowed : new Plan.Filter(narrowed, Bound.and(above));
     }
 
     private static Plan viewScan(final Planner planner, final Plan.ViewScan view, final Bound predicate) {
@@ -117,7 +117,7 @@ final class Pushdown {
             }
         }
         final List<Bound> terms = new ArrayList<>();
-        conjuncts(predicate, terms);
+        Bound.conjuncts(predicate, terms);
         // as for a table: a term that can fail sees every row the time range keeps
         if (planner.scanShortcuts() && safe(terms, false)) {
             all.addAll(ScanTerms.of(predicate, fields, scan.timestamp(), planner.nowMicros()));
@@ -129,7 +129,7 @@ final class Pushdown {
 
     private static Plan join(final Planner planner, final Plan.Join join, final Bound predicate) {
         final List<Bound> terms = new ArrayList<>();
-        conjuncts(predicate, terms);
+        Bound.conjuncts(predicate, terms);
         // a term or anything under the join that can fail must see exactly the rows it saw: nothing moves below
         if (!safe(terms, true) || !cannotFail(join, true)) {
             return new Plan.Filter(join, predicate);
@@ -156,11 +156,11 @@ final class Pushdown {
             return new Plan.Filter(join, predicate);
         }
         final Plan l = left.isEmpty() ? join.left()
-                : filter(planner, join.left(), and(left), timestamp(planner, join.left()));
+                : filter(planner, join.left(), Bound.and(left), timestamp(planner, join.left()));
         final Plan r = right.isEmpty() ? join.right()
-                : filter(planner, join.right(), and(right), timestamp(planner, join.right()));
-        final Plan.Join pushed = new Plan.Join(l, r, join.kind(), join.on(), join.fields());
-        return above.isEmpty() ? pushed : new Plan.Filter(pushed, and(above));
+                : filter(planner, join.right(), Bound.and(right), timestamp(planner, join.right()));
+        final Plan.Join pushed = new Plan.Join(l, r, join.kind(), join.on(), join.rightTimestamp(), join.fields());
+        return above.isEmpty() ? pushed : new Plan.Filter(pushed, Bound.and(above));
     }
 
     /**
@@ -174,9 +174,9 @@ final class Pushdown {
         if (below.isEmpty()) {
             return new Plan.Filter(each, predicate);
         }
-        final Plan child = filter(planner, each.child(), and(below), timestamp(planner, each.child()));
+        final Plan child = filter(planner, each.child(), Bound.and(below), timestamp(planner, each.child()));
         final Plan pushed = new Plan.JsonEach(child, each.array(), each.outer(), each.fields());
-        return above.isEmpty() ? pushed : new Plan.Filter(pushed, and(above));
+        return above.isEmpty() ? pushed : new Plan.Filter(pushed, Bound.and(above));
     }
 
     /**
@@ -191,10 +191,10 @@ final class Pushdown {
         if (below.isEmpty()) {
             return new Plan.Filter(join, predicate);
         }
-        final Plan left = filter(planner, join.left(), and(below), timestamp(planner, join.left()));
+        final Plan left = filter(planner, join.left(), Bound.and(below), timestamp(planner, join.left()));
         final Plan pushed = new Plan.AsOfJoin(left, join.right(), join.leftTimestamp(), join.rightTimestamp(),
                 join.keys(), join.toleranceMicros(), join.fields());
-        return above.isEmpty() ? pushed : new Plan.Filter(pushed, and(above));
+        return above.isEmpty() ? pushed : new Plan.Filter(pushed, Bound.and(above));
     }
 
     /**
@@ -208,7 +208,7 @@ final class Pushdown {
             final List<Bound> above
     ) {
         final List<Bound> terms = new ArrayList<>();
-        conjuncts(predicate, terms);
+        Bound.conjuncts(predicate, terms);
         for (final Bound t : terms) {
             final int[] span = {Integer.MAX_VALUE, -1};
             Bound.columns(t, span);
@@ -232,7 +232,8 @@ final class Pushdown {
                     safe(predicate, false) && cannotFail(child, read);
             case Plan.Project(final Plan child, final List<Bound> exprs, final List<Field> _) ->
                     safe(exprs, false) && cannotFail(child, read);
-            case Plan.Join(final Plan left, final Plan right, final String kind, final Bound on, final List<Field> _) ->
+            case Plan.Join(final Plan left, final Plan right, final String kind, final Bound on, final int _,
+                           final List<Field> _) ->
                     (on == null || safe(on, false)) && cannotFail(left, read && "left".equals(kind))
                             && cannotFail(right, read);
             case Plan.Aggregate(final Plan child, final List<Bound> keys, final List<Bound.Agg> aggs,
@@ -268,7 +269,8 @@ final class Pushdown {
             case Plan.Scan scan -> planner.timestamp(scan);
             case Plan.FileScan scan -> scan.timestamp();
             case Plan.ViewScan view -> view.timestamp();
-            case Plan.Join(final Plan left, final Plan _, final String _, final Bound _, final List<Field> _) ->
+            case Plan.Join(final Plan left, final Plan _, final String _, final Bound _, final int _,
+                           final List<Field> _) ->
                     timestamp(planner, left);
             case Plan.JsonEach each -> timestamp(planner, each.child());
             case Plan.AsOfJoin join -> timestamp(planner, join.left());
@@ -276,18 +278,6 @@ final class Pushdown {
                  Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _, Plan.Window _, Plan.Shared _,
                  Plan.Explain _, Plan.Change _ -> -1;
         };
-    }
-
-    /** The top-level AND terms of {@code b}, in the order it names them. */
-    static void conjuncts(final Bound b, final List<Bound> out) {
-        if (b instanceof Bound.Call(final String function, final List<Bound> args, final CdbType _)
-                && "and".equals(function)) {
-            for (final Bound a : args) {
-                conjuncts(a, out);
-            }
-            return;
-        }
-        out.add(b);
     }
 
     /**
@@ -343,14 +333,5 @@ final class Pushdown {
             case Bound.Agg _, Bound.WindowCall _ ->
                     throw new IllegalArgumentException("cannot move an aggregate or a window call below a join");
         };
-    }
-
-    /** The terms joined by AND, left to right. */
-    private static Bound and(final List<Bound> terms) {
-        Bound out = terms.getFirst();
-        for (int i = 1; i < terms.size(); i++) {
-            out = new Bound.Call("and", List.of(out, terms.get(i)), CdbType.BOOLEAN);
-        }
-        return out;
     }
 }

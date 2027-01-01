@@ -337,10 +337,10 @@ final class ViewReads {
                 yield l == left && r == right ? plan : new Plan.SetOp(op, l, r);
             }
             case Plan.Join(final Plan left, final Plan right, final String kind, final Bound on,
-                           final List<Field> fields) -> {
+                           final int rightTimestamp, final List<Field> fields) -> {
                 final Plan l = rewritten(left, leaf, shared);
                 final Plan r = rewritten(right, leaf, shared);
-                yield l == left && r == right ? plan : new Plan.Join(l, r, kind, on, fields);
+                yield l == left && r == right ? plan : new Plan.Join(l, r, kind, on, rightTimestamp, fields);
             }
             case Plan.AsOfJoin(final Plan left, final Plan right, final int leftTimestamp, final int rightTimestamp,
                                final List<Plan.AsOfKey> keys, final long toleranceMicros, final List<Field> fields) -> {

@@ -218,7 +218,7 @@ public final class PlanText {
                 put(sink, right, depth + 1, notes);
             }
             case Plan.Join(final Plan left, final Plan right, final String kind, final Bound on,
-                           final List<Field> _) -> {
+                           final int _, final List<Field> _) -> {
                 sink.append("Join ").append(kind);
                 if (on != null) {
                     sink.append(" on ");

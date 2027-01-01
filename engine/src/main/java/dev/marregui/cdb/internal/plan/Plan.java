@@ -234,8 +234,11 @@ public sealed interface Plan {
         }
     }
 
-    /** {@code kind}: {@code inner}, {@code left}, {@code cross}; {@code on} null for cross. */
-    record Join(Plan left, Plan right, String kind, Bound on, List<Field> fields) implements Plan {
+    /**
+     * {@code kind}: {@code inner}, {@code left}, {@code cross}; {@code on} null for cross. {@code rightTimestamp} is
+     * the right's designated timestamp, by which its rows ascend, counted from its first column; -1 when it has none.
+     */
+    record Join(Plan left, Plan right, String kind, Bound on, int rightTimestamp, List<Field> fields) implements Plan {
     }
 
     /** Column indices local to each side of an ASOF join. */
@@ -333,6 +336,12 @@ public sealed interface Plan {
      * the open start; the open end is {@link Long#MAX_VALUE}, an instant a table can hold.
      */
     record TimeRanges(long[] from, long[] to, boolean nanos) {
+
+        /**
+         * The most ranges a scan gets. Chosen, not measured: every partition a range meets costs two binary searches on
+         * its timestamps and a frame of its own, so a long list of instants would cut a scan into frames of a few rows.
+         */
+        public static final int MOST = 64;
 
         /** Whether {@code timestamp}, not NULL, lies in one of the ranges. */
         public boolean holds(final long timestamp) {

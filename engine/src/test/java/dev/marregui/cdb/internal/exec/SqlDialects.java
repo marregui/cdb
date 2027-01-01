@@ -126,6 +126,12 @@ final class SqlDialects {
                 range, negated);
     }
 
+    /// The time `x` moved by `minutes`, which are whole microseconds on the reference.
+    static SqlExpr minutesLater(final SqlExpr x, final int minutes) {
+        return SqlExpr.of(CdbType.TIMESTAMP, "dateadd('m', " + minutes + ", " + x.cdb() + ')',
+                '(' + x.ref() + " + " + minutes * SqlTables.MINUTE_MICROS + ')');
+    }
+
     static SqlExpr bool(final String cdb, final String ref) {
         return SqlExpr.of(CdbType.BOOLEAN, cdb, ref);
     }

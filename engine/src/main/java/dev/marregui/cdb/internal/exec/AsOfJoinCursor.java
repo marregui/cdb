@@ -42,6 +42,8 @@ final class AsOfJoinCursor implements Cursor {
     private boolean rightEnded;
     private Page rightPage;
     private int rightRow;
+    // once a left row had a time, and so a right row may have been read
+    private boolean started;
     // Row index plus one, with zero denoting an empty slot.
     private int[] slots = new int[INITIAL_SLOTS];
 
@@ -100,6 +102,13 @@ final class AsOfJoinCursor implements Cursor {
             final long leftInUnit = leftPage.columns[plan.leftTimestamp()].getLong(leftRow);
             int match = -1;
             if (leftInUnit != Vector.NULL_LONG) {
+                if (!started) {
+                    started = true;
+                    if (right instanceof final AsOfRight narrowed) {
+                        // the left ascends, so its first time is its oldest
+                        narrowed.startAt(leftInUnit);
+                    }
+                }
                 advanceRight(leftInUnit);
                 match = candidate(leftInUnit);
             }

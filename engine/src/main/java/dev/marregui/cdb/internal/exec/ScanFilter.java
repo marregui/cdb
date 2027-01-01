@@ -65,7 +65,7 @@ final class ScanFilter {
             return null;
         }
         final List<Bound> terms = new ArrayList<>();
-        conjuncts(predicate, terms);
+        Bound.conjuncts(predicate, terms);
         final List<SymbolTerm> symbols = new ArrayList<>();
         Bound row = null;
         Bound above = null;
@@ -101,17 +101,6 @@ final class ScanFilter {
             count += one ? 1 : 0;
         }
         return count;
-    }
-
-    private static void conjuncts(final Bound b, final List<Bound> out) {
-        if (b instanceof Bound.Call(final String function, final List<Bound> args, final CdbType _)
-                && "and".equals(function)) {
-            for (final Bound a : args) {
-                conjuncts(a, out);
-            }
-            return;
-        }
-        out.add(b);
     }
 
     private static int first(final boolean[] read) {

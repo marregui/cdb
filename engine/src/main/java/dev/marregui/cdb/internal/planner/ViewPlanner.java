@@ -346,7 +346,7 @@ public final class ViewPlanner {
         }
         final int width = join.left().fields().size();
         final List<Bound> terms = new ArrayList<>();
-        Pushdown.conjuncts(join.on(), terms);
+        Bound.conjuncts(join.on(), terms);
         Reach refused = Reach.refuse("JOIN whose sides are not matched on the same time bucket");
         for (final Bound term : terms) {
             if (!(term instanceof Bound.Call(final String function, final List<Bound> args, final CdbType _))

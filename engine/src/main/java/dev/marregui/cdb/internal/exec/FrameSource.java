@@ -1,8 +1,10 @@
 package dev.marregui.cdb.internal.exec;
 
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.IntFunction;
+import java.util.function.UnaryOperator;
 
 import org.jetbrains.annotations.TestOnly;
 
@@ -11,6 +13,7 @@ import dev.marregui.cdb.internal.exec.pool.Job;
 import dev.marregui.cdb.internal.exec.pool.QueryContext;
 import dev.marregui.cdb.internal.expr.Functions;
 import dev.marregui.cdb.internal.plan.Bound;
+import dev.marregui.cdb.internal.plan.ColumnUse;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.store.Store;
 import dev.marregui.cdb.internal.store.TableReader;
@@ -43,7 +46,7 @@ public final class FrameSource implements AutoCloseable, FrameInput {
     private final ScanFilter scanFilter;
     // false when the reader is borrowed and its lender closes it
     private final boolean ownsReader;
-    // the bounds the frames' scans apply, null for none, and the scan position they are on; set before a frame opens
+    // the bounds the frames' scans apply, null for none, and the scan position they are on; set while no frame is open
     private RuntimeBound bound;
     private int boundPosition = -1;
     private boolean closed;
@@ -141,6 +144,25 @@ public final class FrameSource implements AutoCloseable, FrameInput {
         return segment.fields();
     }
 
+    /**
+     * The source of this one's segment with its scan as {@code to} makes it, over the snapshot of this one, which is
+     * closed after it.
+     */
+    FrameSource rescanned(final UnaryOperator<Plan.Scan> to) {
+        final Map<Plan.Scan, boolean[]> read = new IdentityHashMap<>();
+        return borrowing(rescanned(segment, to, read), reader, nowMicros, read, ctx);
+    }
+
+    /**
+     * The source of output column {@code field} of this one alone, whose scan reads that column and those the segment's
+     * expressions need, over the snapshot of this one, which is closed after it.
+     */
+    FrameSource only(final int field) {
+        final Field column = segment.fields().get(field);
+        final Plan only = new Plan.Project(segment, List.of(new Bound.Column(field, column.type())), List.of(column));
+        return borrowing(only, reader, nowMicros, ColumnUse.of(only), ctx);
+    }
+
     /** The plan each frame's rows go through. */
     Plan segment() {
         return segment;
@@ -164,14 +186,15 @@ public final class FrameSource implements AutoCloseable, FrameInput {
     }
 
     /**
-     * False only when no row the frames read can be NULL in output column {@code field}: the segment has no projection,
-     * and no partition a frame reads holds a NULL in the field's table column ({@link PartitionReader#mayHoldNull}).
+     * False only when no row the frames read can be NULL in output column {@code field}: it is a table column as it is,
+     * and no partition a frame reads holds a NULL in that ({@link PartitionReader#mayHoldNull}).
      */
     public boolean mayHoldNull(final int field) {
-        if (!(segment instanceof Plan.Scan) && !(segment instanceof Plan.Filter f && f.child() instanceof Plan.Scan)) {
+        final int position = scanPosition(field);
+        if (position < 0) {
             return true;
         }
-        final int column = scan.columns()[field];
+        final int column = scan.columns()[position];
         final List<PartitionReader> partitions = reader.partitions();
         int last = -1;
         for (final Frames.Frame frame : frames) {
@@ -191,21 +214,9 @@ public final class FrameSource implements AutoCloseable, FrameInput {
      * order: its values then never fall from one row of a frame to the next.
      */
     boolean risesByRow(final int field) {
-        int position = field;
-        Plan plan = segment;
-        while (!(plan instanceof Plan.Scan)) {
-            if (plan instanceof Plan.Filter f) {
-                plan = f.child();
-            } else if (plan instanceof Plan.Project p
-                    && p.exprs().get(position) instanceof Bound.Column(final int index, final CdbType _)) {
-                position = index;
-                plan = p.child();
-            } else {
-                return false;
-            }
-        }
+        final int position = scanPosition(field);
         final int timestamp = reader.def().timestampIndex();
-        return !scan.newestFirst() && timestamp >= 0 && scan.columns()[position] == timestamp;
+        return position >= 0 && !scan.newestFirst() && timestamp >= 0 && scan.columns()[position] == timestamp;
     }
 
     /** A lower bound on the timestamps of the scan, in their column's unit, before filters. */
@@ -227,6 +238,11 @@ public final class FrameSource implements AutoCloseable, FrameInput {
 
     /** True when leaving a frame unread cannot hide an error evaluating its filters or projections. */
     boolean canSkipRows() {
+        return canSkipRows(segment);
+    }
+
+    /** {@link #canSkipRows()} of a source of {@code segment}. */
+    static boolean canSkipRows(final Plan segment) {
         Plan plan = segment;
         while (!(plan instanceof Plan.Scan)) {
             if (plan instanceof Plan.Filter f && Functions.neverFails(f.predicate())) {
@@ -242,9 +258,9 @@ public final class FrameSource implements AutoCloseable, FrameInput {
 
     /**
      * Lets the scans of the frames leave out rows {@code runtimeBound} rules out, as it stands when they read each
-     * chunk; called once at most, before the first frame opens. Does nothing, and answers false, where the bounded
-     * output column is not a column of the scan as it is, or where an expression of the segment can fail: it then sees
-     * the rows it always saw, so the same error comes.
+     * chunk; called while no frame is open, and a later bound takes the place of this one. Does nothing, and answers
+     * false, where the bounded output column is not a column of the scan as it is, or where an expression of the
+     * segment can fail: it then sees the rows it always saw, so the same error comes.
      */
     boolean bind(final RuntimeBound runtimeBound) {
         int position = runtimeBound.field;
@@ -298,6 +314,40 @@ public final class FrameSource implements AutoCloseable, FrameInput {
                 reader.close();
             }
         }
+    }
+
+    // the scan's column that output column field is as it is, -1 for one the segment computes
+    private int scanPosition(final int field) {
+        int position = field;
+        Plan plan = segment;
+        while (!(plan instanceof Plan.Scan)) {
+            if (plan instanceof Plan.Filter f) {
+                plan = f.child();
+            } else if (plan instanceof Plan.Project p
+                    && p.exprs().get(position) instanceof Bound.Column(final int index, final CdbType _)) {
+                position = index;
+                plan = p.child();
+            } else {
+                return -1;
+            }
+        }
+        return position;
+    }
+
+    private Plan rescanned(
+            final Plan plan,
+            final UnaryOperator<Plan.Scan> to,
+            final Map<Plan.Scan, boolean[]> read
+    ) {
+        if (plan instanceof Plan.Filter(final Plan child, final Bound predicate)) {
+            return new Plan.Filter(rescanned(child, to, read), predicate);
+        }
+        if (plan instanceof Plan.Project(final Plan child, final List<Bound> exprs, final List<Field> fields)) {
+            return new Plan.Project(rescanned(child, to, read), exprs, fields);
+        }
+        final Plan.Scan changed = to.apply(scan);
+        read.put(changed, reads.get(scan));
+        return changed;
     }
 
     private static ScanFilter scanFilter(final Plan segment, final Plan.Scan scan, final long nowMicros) {

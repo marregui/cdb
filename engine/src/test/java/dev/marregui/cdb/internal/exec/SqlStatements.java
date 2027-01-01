@@ -399,7 +399,28 @@ final class SqlStatements {
         if (random.percent(35)) {
             return grouped(source, null);
         }
-        return rows(source, maybeTest(source.columns), false);
+        final SqlExpr test = maybeTest(source.columns);
+        final SqlExpr span = random.percent(25) ? span(source.columns) : null;
+        return rows(source, span == null ? test : test == null ? span : SqlDialects.and(test, span, true), false);
+    }
+
+    /// The time of `b` within some minutes of `a`'s, as one `BETWEEN` or as two comparisons, or from one end on; null
+    /// when a side has no time.
+    private SqlExpr span(final List<SqlExpr> columns) {
+        final List<SqlExpr> times = columns.stream().filter(x -> x.type() == CdbType.TIMESTAMP).toList();
+        final SqlExpr a = times.stream().filter(x -> x.cdb().startsWith("a.")).findFirst().orElse(null);
+        final SqlExpr b = times.stream().filter(x -> x.cdb().startsWith("b.")).findFirst().orElse(null);
+        if (a == null || b == null) {
+            return null;
+        }
+        final SqlExpr one = SqlDialects.minutesLater(a, 30 * random.between(-20, 20));
+        final SqlExpr other = random.nextBoolean() ? a : SqlDialects.minutesLater(a, 30 * random.between(-20, 20));
+        return switch (random.nextInt(4)) {
+            case 0, 1 -> SqlDialects.between(b, one, other, false);
+            case 2 -> SqlDialects.and(SqlDialects.compare(random.nextBoolean() ? ">" : ">=", b, one),
+                    SqlDialects.compare(random.nextBoolean() ? "<" : "<=", b, other), true);
+            default -> SqlDialects.compare(random.nextBoolean() ? "<=" : "=", one, b);
+        };
     }
 
     private Source joined(final Source left, final Source right, final boolean outer, final boolean equal) {
@@ -414,6 +435,10 @@ final class SqlStatements {
             // "an array is no join key": ON takes no array column, as a drawn equality of two is refused there
             final SqlExpr more = expressions.test(both.stream().filter(x -> !x.type().isArray()).toList(), 1);
             on = on == null ? more : SqlDialects.and(on, more, random.percent(90));
+        }
+        if (random.percent(40)) {
+            final SqlExpr span = span(both);
+            on = span == null ? on : SqlDialects.and(on, span, true);
         }
         final boolean bare = !outer && random.percent(5) && !equal;
         final String word = bare ? " CROSS JOIN " : outer ? random.nextBoolean() ? " LEFT JOIN " : " LEFT OUTER JOIN "

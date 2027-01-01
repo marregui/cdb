@@ -40,7 +40,7 @@ final class LatestOnCursor implements Cursor {
     private static final int FEW_KEYS = 16;
     // frames read serially before the rest go to the pool, set by the design: 4 frames of 65,536 rows hold every key of
     // a few-key table; measured 1e8 rows, 3 keys, one key no row passes: 1.4 s serial to the end, 270 ms on the pool
-    private static final int SERIAL_FRAMES = 4;
+    static final int SERIAL_FRAMES = 4;
 
     private final Cursor child;
     // asked for a cancel while the keys are sorted
@@ -60,6 +60,8 @@ final class LatestOnCursor implements Cursor {
     // the offset in the current page of each key's best row, read for the keys in touched
     private int[] bestRow = new int[16];
     private boolean closed;
+    // whether no row left unread can hold a key not found
+    private boolean complete;
     private int emitted;
     private int[] order;
     private int pageCount;
@@ -136,7 +138,31 @@ final class LatestOnCursor implements Cursor {
             source.close();
             throw e;
         }
-        return new LatestOnCursor(new InOrder(source, spec), spec, false, nullGroups, source.context());
+        return new LatestOnCursor(new InOrder(source, spec, true), spec, false, nullGroups, source.context());
+    }
+
+    /**
+     * LATEST ON by one SYMBOL key over {@code source}, which reads newest first: the rows of its newest
+     * {@link #SERIAL_FRAMES} frames alone, on the calling thread, {@link #isComplete} once the first page is read when
+     * they hold every key there is. Owns and closes the source.
+     */
+    static LatestOnCursor newestFrames(final FrameSource source, final Plan.LatestOn spec) {
+        final boolean mayHoldNull;
+        try {
+            mayHoldNull = source.mayHoldNull(spec.partitionColumns()[0]);
+        } catch (final RuntimeException | Error e) {
+            source.close();
+            throw e;
+        }
+        final LatestOnCursor cursor = new LatestOnCursor(new InOrder(source, spec, false), spec, false,
+                mayHoldNull ? 1 : 0, source.context());
+        cursor.complete = source.frames() <= SERIAL_FRAMES;
+        return cursor;
+    }
+
+    /** True when {@link #newestFrames} found the last row of every key. */
+    boolean isComplete() {
+        return complete;
     }
 
     /**
@@ -276,6 +302,7 @@ final class LatestOnCursor implements Cursor {
                         rows[c].set(group, page.columns[c], i);
                     }
                     if (group + 1 == target) {
+                        complete = true;
                         break reading;
                     }
                 }
@@ -320,6 +347,7 @@ final class LatestOnCursor implements Cursor {
      * closes the source.
      */
     private static final class InOrder implements Cursor {
+        private final boolean all;
         private final FrameSource source;
         private final int serial;
         private final DistinctCursor.FramePartials rest;
@@ -327,7 +355,9 @@ final class LatestOnCursor implements Cursor {
         private int next;
         private boolean closed;
 
-        InOrder(final FrameSource source, final Plan.LatestOn spec) {
+        /** The frames of {@code source}, or only the first ones unless {@code all}. */
+        InOrder(final FrameSource source, final Plan.LatestOn spec, final boolean all) {
+            this.all = all;
             this.source = source;
             serial = Math.min(SERIAL_FRAMES, source.frames());
             final int remaining = source.frames() - serial;
@@ -358,6 +388,9 @@ final class LatestOnCursor implements Cursor {
         private Page read(final boolean lent) {
             while (!closed) {
                 if (frame == null) {
+                    if (next == serial && !all) {
+                        return null;
+                    }
                     if (next == serial) {
                         return lent ? rest.borrow() : rest.next();
                     }

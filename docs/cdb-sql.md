@@ -423,8 +423,9 @@ Two columns with the same name get a suffix in the answer: `ts` and `ts_2`. cdb 
 > the two sizes, not their product. cdb uses a hash join when `ON` is one `=` with one table on each side: two columns
 > of one type other than `JSON`, or expressions such as `round(r.wind, 0) = c.band` that cannot fail on any row. Texts count as one type,
 > `SYMBOL` or `VARCHAR`. A `LONG` with a `DOUBLE` does not: write `k * 1.0 = d`. cdb compares pair by pair otherwise,
-> for a second condition after `AND` too. `EXPLAIN` says which: `by hash` or `every pair tested`, and which side it
-> builds: `build side right: read whole first, the left streams`. That side is held in memory, with its keys when they
+> for a second condition after `AND` too, unless that bounds the right table's time
+> ([section 7.2](#72-rows-within-a-span-of-time)). `EXPLAIN` says which: `by hash` or `every pair tested`, and which
+> side it builds: `build side right: read whole first, the left streams`. That side is held in memory, with its keys when they
 > are computed, so put the smaller table on the right.
 
 ### 7.1 ASOF JOIN: the state at each row's time
@@ -491,11 +492,50 @@ The word `asof` before `JOIN` starts an ASOF join. A table alias `asof` must the
 > **Learn: a merge join.** Two lists in time order can be joined by walking them side by side, like merging two
 > sorted decks of cards. The join reads each left row, then moves the right list forward up to that row's time,
 > keeping the latest right row of each key. Neither list is read twice and nothing is sorted. The memory is one row
-> per key, and cdb stops at 1,000,000 keys. When the left side is a table, filtered or not, and the right side
-> has at most 65,536 rows and fits in memory, cdb is faster another way: it reads the right side first, sorts it
-> by key, and lets every core look up its own part of the left. The answer is the same. The plan says
-> `AsOfJoin … -- parallel over frames, right read first` or `-- serial timestamp merge`; why it works this way
-> is in [ADR 0019](adr/0019-cdb-asof-join.md).
+> per key, and cdb stops at 1,000,000 keys. When the left starts late, cdb can skip the older right rows. With a
+> `TOLERANCE` it starts that much before the first left row. Without one, and with no key or one `SYMBOL`, it looks
+> through the newest quarter of a million rows before that time for the last row of each key. If a key is missing
+> there, as that of a machine long gone, it reads the right table from its start. When the left side is a table,
+> filtered or not, and the right side has at most 65,536 rows and fits in memory, cdb is faster another way: it reads
+> the right side first, sorts it by key, and lets every core look up its own part of the left. The answer is the same.
+> The plan says `AsOfJoin … -- parallel over frames, right read first` or `-- serial timestamp merge`; why it works
+> this way is in [ADR 0019](adr/0019-cdb-asof-join.md).
+
+### 7.2 Rows within a span of time
+
+"The hottest reading in the day before each calibration" needs every reading of a city between two times that change
+with each calibration. Join on the city and bound the time of the right table by the left row's:
+
+```sql
+SELECT c.ts, c.city, max(w.temp) AS hottest
+FROM calibrations c JOIN weather w ON w.city = c.city AND w.ts BETWEEN dateadd('d', -1, c.ts) AND c.ts
+GROUP BY c.ts, c.city;
+```
+
+```text
+ts                    city    hottest
+2026-06-02T09:00:00Z  Madrid  29.5
+```
+
+cdb holds the right rows by key in time order, so each calibration finds its readings without a look at the others. When
+the left is much smaller, cdb reads it first and then only the right rows in one of its spans: 215 events find their
+rows among 6.2 million readings in some 20 ms. It does so when all of this holds; `EXPLAIN` then says `by key and time
+span`:
+
+| What | Must be |
+|---|---|
+| The join | `JOIN` or `LEFT JOIN`, all its terms joined by `AND` |
+| The keys | at least one `=` between a column of each side, of one type or both text; not `BOOLEAN` or `JSON` |
+| The time | the right table's designated timestamp, by itself on one side of `BETWEEN`, `=`, `<`, `<=`, `>` or `>=`; on the other, values of its type computed from the left row. One end is enough |
+| The right side | a table, or a subquery that filters and picks its columns |
+
+- **Put the events on the left** and the many readings on the right. A left of up to 65,536 rows that has at most an eighth
+  of the right's is read first; in a streamed query it must also fit in 2 MiB. Any other right is held whole in memory.
+- **The span may stand in `WHERE`** for an inner join. In a `LEFT JOIN` it belongs in `ON`: in `WHERE` it drops the rows
+  without a partner.
+- **Write the time alone.** `w.ts >= dateadd('d', -1, c.ts)` is a span, `dateadd('d', 1, w.ts) >= c.ts` is not.
+- A `TIMESTAMP_NS` column takes `c.ts - 86400000000000` for the day before; `dateadd` on it can fail, and a condition
+  that can fail is tested pair by pair.
 
 ## 8. Queries inside queries
 
