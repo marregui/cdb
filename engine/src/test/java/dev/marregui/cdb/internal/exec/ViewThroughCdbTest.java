@@ -72,14 +72,17 @@ class ViewThroughCdbTest {
         }
     }
 
-    /// A view whose bucket has no unit there is, as release 1.16.0 took one, opens, is listed and can be dropped; a
-    /// read or a refresh of it is refused with the unit, and its table takes rows all the same.
-    @Test
-    void aViewOfAnUnknownUnitIsRefusedByItsUnit() throws IOException {
+    /// A view whose bucket has no unit there is, as release 1.16.0 took one, opens, is listed as invalid with what to
+    /// do about it, and can be dropped; a read or a refresh of it is refused with that reason, whether its table
+    /// has rows or not and also once its query no longer plans; it is listed the same throughout, and its table takes
+    /// rows all the same.
+    @ParameterizedTest
+    @ValueSource(strings = {"", "REFRESH ON CLOSE "})
+    void aViewOfAnUnknownUnitIsRefusedByItsUnit(final String refresh) throws IOException {
         try (final Cdb cdb = Cdb.open(root)) {
             create(cdb);
-            cdb.run("CREATE MATERIALIZED VIEW w AS SELECT timestamp_floor('1h', ts) AS b, sum(v) AS s FROM t"
-                    + " GROUP BY b");
+            cdb.run("CREATE MATERIALIZED VIEW w " + refresh + "AS SELECT timestamp_floor('1h', ts) AS b, sum(v) AS s"
+                    + " FROM t GROUP BY b");
             cdb.run("REFRESH MATERIALIZED VIEW w");
         }
         final Path meta = root.resolve("w").resolve(TableFiles.META);
@@ -89,17 +92,17 @@ class ViewThroughCdbTest {
                 made.view().query().replace("'1h'", "'1-'"), made.view().refresh(),
                 List.of(new ViewInput(in.table(), in.mapping(), 1, null, 0, 0))))));
         try (final Cdb cdb = Cdb.open(root)) {
+            assertRefusedWithoutUnit(cdb);
             cdb.run("INSERT INTO t VALUES ('2026-02-01T09:30:00Z', 100)");
-            for (final String sql : List.of("SELECT * FROM w", "REFRESH MATERIALIZED VIEW w",
-                    "REFRESH MATERIALIZED VIEW w FULL",
-                    "SELECT * FROM w WHERE b >= '2026-02-01' AND b < '2026-02-02'")) {
-                assertThatThrownBy(() -> cdb.run(sql)).as(sql).isInstanceOf(CdbException.class)
-                        .hasMessageContaining("unknown time unit [function=timestamp_floor, unit=-]");
-            }
+            assertRefusedWithoutUnit(cdb);
             assertThat(cdb.run("EXPLAIN SELECT * FROM w").rowCount()).isPositive();
-            assertThat(cdb.run("SELECT * FROM materialized_views()").rowCount()).isEqualTo(1);
+            assertListedWithoutUnit(cdb);
             assertThat(cdb.run("SELECT * FROM materialized_view_stats()").rowCount()).isNotNegative();
             assertThat(cdb.run("SELECT max(v) FROM t").getLong(0, 0)).isEqualTo(100L);
+            cdb.run("ALTER TABLE t DROP COLUMN v");
+            assertRefusedWithoutUnit(cdb);
+            cdb.run("TRUNCATE TABLE t");
+            assertRefusedWithoutUnit(cdb);
             cdb.run("DROP MATERIALIZED VIEW w");
         }
     }
@@ -274,6 +277,22 @@ class ViewThroughCdbTest {
             rows.add(row.toString());
         }
         return rows;
+    }
+
+    private static void assertListedWithoutUnit(final Cdb cdb) {
+        assertThat(rows(cdb, "SELECT state, reason FROM materialized_views()")).containsExactly("[invalid, its bucket"
+                + " has no unit of time: it can be neither read nor refreshed, drop it and create it again]");
+    }
+
+    private static void assertRefusedWithoutUnit(final Cdb cdb) {
+        for (final String sql : List.of("SELECT * FROM w", "SELECT count(*) FROM w", "REFRESH MATERIALIZED VIEW w",
+                "REFRESH MATERIALIZED VIEW w FULL",
+                "SELECT * FROM w WHERE b >= '2026-02-01' AND b < '2026-02-02'")) {
+            assertThatThrownBy(() -> cdb.run(sql)).as(sql).isInstanceOf(CdbException.class)
+                    .hasMessage("cannot read or refresh a materialized view [view=w, reason=its bucket has no unit of"
+                            + " time: it can be neither read nor refreshed, drop it and create it again]");
+        }
+        assertListedWithoutUnit(cdb);
     }
 
     private static void base(final Cdb cdb) {

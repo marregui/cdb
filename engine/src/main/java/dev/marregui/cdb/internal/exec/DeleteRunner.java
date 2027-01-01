@@ -21,7 +21,7 @@ final class DeleteRunner {
     /** The number of rows removed. */
     static long run(final Plan.Delete delete, final Store store, final long nowMicros) {
         // the writer first: no commit can land between the snapshot read and the rewrite
-        try (final TableWriter writer = store.writer(delete.table(), UpdateRunner.WAIT_MILLIS)) {
+        try (final TableWriter writer = store.writer(delete.table(), TableChange.WAIT_MILLIS)) {
             writer.markDelete();
             final TableReader reader = store.freshReader(delete.table());
             if (delete.where() == null) {
@@ -33,17 +33,17 @@ final class DeleteRunner {
                     writer.rollback();
                 } else {
                     writer.truncate();
-                    UpdateRunner.commitCheckpoint(writer);
+                    TableChange.commitCheckpoint(writer);
                 }
                 return rows;
             }
             final boolean[] reads = new boolean[reader.def().columns().size()];
             Arrays.fill(reads, true);
-            return UpdateRunner.rewritePartitions("DELETE", delete.table(), delete.where(), reader, writer, nowMicros,
+            return TableChange.rewritePartitions("DELETE", delete.table(), delete.where(), reader, writer, nowMicros,
                     (fields, timestamp) -> (page, hit) -> {
                         for (int r = 0; r < page.size; r++) {
                             if (!hit[r]) {
-                                UpdateRunner.append(writer, fields, timestamp, page, r, null, 0);
+                                TableChange.append(writer, fields, timestamp, page, r, null, 0);
                             }
                         }
                     }, null, reads);

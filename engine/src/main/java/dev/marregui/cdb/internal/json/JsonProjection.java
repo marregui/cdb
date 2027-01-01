@@ -215,10 +215,10 @@ public final class JsonProjection {
         append((byte) '}');
     }
 
+    // whether the JSON text a[from, to), a valid one, is null
     private boolean isNull(final byte[] a, final int from, final int to) {
         final int start = Json.whitespace(a, from, to);
-        return to - start >= NULL.length && Arrays.equals(a, start, start + NULL.length, NULL, 0, NULL.length)
-                && Json.whitespace(a, start + NULL.length, to) == to;
+        return to - start >= NULL.length && Arrays.equals(a, start, start + NULL.length, NULL, 0, NULL.length);
     }
 
     // the decoded text of the JSON string a[start, end), quotes included

@@ -814,7 +814,7 @@ final class Binder {
         try {
             return Signatures.returnType(function, types);
         } catch (final CdbException e) {
-            throw new CdbException(e.getMessage(), pos);
+            throw new CdbException(e.getMessage(), pos, e.getCause());
         }
     }
 }

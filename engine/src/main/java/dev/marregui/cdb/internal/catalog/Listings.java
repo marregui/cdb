@@ -271,16 +271,15 @@ final class Listings {
                 long minTimestamp = Vector.NULL_LONG;
                 long maxTimestamp = Vector.NULL_LONG;
                 if (reader != null) {
+                    // in time order
                     for (final PartitionReader partition : reader.partitions()) {
                         if (partition.rowCount() == 0) {
                             continue;
                         }
-                        if (minTimestamp == Vector.NULL_LONG || partition.minTimestamp() < minTimestamp) {
+                        if (minTimestamp == Vector.NULL_LONG) {
                             minTimestamp = partition.minTimestamp();
                         }
-                        if (maxTimestamp == Vector.NULL_LONG || partition.maxTimestamp() > maxTimestamp) {
-                            maxTimestamp = partition.maxTimestamp();
-                        }
+                        maxTimestamp = partition.maxTimestamp();
                     }
                 }
                 final boolean wal = isWal(def);

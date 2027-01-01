@@ -32,8 +32,8 @@ final class SetOpCursor implements Cursor {
         try {
             kind = kind(op);
             check(left.fields(), right.fields(), op);
-        } catch (final RuntimeException e) {
-            Rows.close(left, right);
+        } catch (final RuntimeException | Error e) {
+            Rows.closeAfter(e, () -> Rows.close(left, right));
             throw e;
         }
         packer = new RowsPacker(left.fields());

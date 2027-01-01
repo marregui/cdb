@@ -22,7 +22,7 @@ final class AlterRunner {
             return 0;
         }
         ViewRunner.changeColumns(add.table(), store, () -> {
-            try (final TableWriter writer = store.writer(add.table(), UpdateRunner.WAIT_MILLIS)) {
+            try (final TableWriter writer = store.writer(add.table(), TableChange.WAIT_MILLIS)) {
                 final int before = writer.def().columns().size();
                 boolean generated = false;
                 for (final ColumnDef column : add.columns()) {
@@ -31,8 +31,8 @@ final class AlterRunner {
                     generated |= column.generated() != null
                             && writer.def().columnIndex(column.generated().source()) < before;
                 }
-                if (!generated || !UpdateRunner.fillGenerated(store.freshReader(add.table()), writer)) {
-                    UpdateRunner.commitCheckpoint(writer);
+                if (!generated || !TableChange.fillGenerated(store.freshReader(add.table()), writer)) {
+                    TableChange.commitCheckpoint(writer);
                 }
             }
         });
@@ -41,7 +41,7 @@ final class AlterRunner {
 
     static long setJsonSchema(final Plan.SetJsonSchema set, final Store store) {
         ViewRunner.changeColumns(set.table(), store, () -> {
-            try (final TableWriter writer = store.writer(set.table(), UpdateRunner.WAIT_MILLIS)) {
+            try (final TableWriter writer = store.writer(set.table(), TableChange.WAIT_MILLIS)) {
                 final String name = set.column().name();
                 final int column = writer.def().columnIndex(name);
                 // Direct Executor callers do not necessarily have Cdb.run's planned definition guard.
@@ -50,7 +50,7 @@ final class AlterRunner {
                             + set.table() + ", column=" + name + ']', -1);
                 }
                 writer.setJsonSchema(name, set.schema(), set.pending());
-                UpdateRunner.commitCheckpoint(writer);
+                TableChange.commitCheckpoint(writer);
             }
         });
         return 0;
@@ -58,18 +58,18 @@ final class AlterRunner {
 
     /** Sets the TTL and commits, which drops the partitions the new TTL expires. Returns 0, the rows changed. */
     static long setTtl(final Plan.SetTtl set, final Store store) {
-        try (final TableWriter writer = store.writer(set.table(), UpdateRunner.WAIT_MILLIS)) {
+        try (final TableWriter writer = store.writer(set.table(), TableChange.WAIT_MILLIS)) {
             writer.setTtl(set.ttlMicrosOrMonths());
-            UpdateRunner.commitCheckpoint(writer);
+            TableChange.commitCheckpoint(writer);
         }
         return 0;
     }
 
     /** Sets whether the store compresses the table's partitions by itself, and commits. Returns 0, the rows changed. */
     static long setCompression(final Plan.SetCompression set, final Store store) {
-        try (final TableWriter writer = store.writer(set.table(), UpdateRunner.WAIT_MILLIS)) {
+        try (final TableWriter writer = store.writer(set.table(), TableChange.WAIT_MILLIS)) {
             writer.setCompressed(set.on());
-            UpdateRunner.commitCheckpoint(writer);
+            TableChange.commitCheckpoint(writer);
         }
         return 0;
     }

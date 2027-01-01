@@ -67,7 +67,7 @@ final class ReplaceRunner {
         }
         try (final TableReader reader = store.freshReader(table)) {
             final TableDef def = reader.def();
-            final boolean partitioned = UpdateRunner.isPartitioned(def);
+            final boolean partitioned = TableChange.isPartitioned(def);
             final List<PartitionReader> partitions = reader.partitions();
             final List<Frames.Frame> kept = new ArrayList<>();
             boolean found = false;
@@ -94,7 +94,7 @@ final class ReplaceRunner {
             if (!partitioned) {
                 writer.truncate();
             }
-            final Plan.Scan all = UpdateRunner.scanOf(table, def);
+            final Plan.Scan all = TableChange.scanOf(table, def);
             for (final Frames.Frame frame : kept) {
                 try (final Cursor scan = new ScanCursor(all, reader, null, frame)) {
                     Page page;
@@ -102,7 +102,7 @@ final class ReplaceRunner {
                         ctx.check();
                         pending.add(page.usedBytes());
                         for (int r = 0; r < page.size; r++) {
-                            UpdateRunner.append(writer, all.fields(), def.timestampIndex(), page, r, null, 0);
+                            TableChange.append(writer, all.fields(), def.timestampIndex(), page, r, null, 0);
                         }
                     }
                 }

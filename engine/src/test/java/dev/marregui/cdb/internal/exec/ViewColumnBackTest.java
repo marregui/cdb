@@ -81,14 +81,14 @@ class ViewColumnBackTest {
             }));
             await(planning);
             ViewRunner.changeColumns("t", db.store, () -> {
-                try (final TableWriter t = db.store.writer("t", UpdateRunner.WAIT_MILLIS)) {
+                try (final TableWriter t = db.store.writer("t", TableChange.WAIT_MILLIS)) {
                     t.addColumn(new ColumnDef("w", CdbType.LONG));
-                    UpdateRunner.commitCheckpoint(t);
+                    TableChange.commitCheckpoint(t);
                     added.countDown();
                     await(planned);
                     seen.add(db.status("joined").state());
                     t.dropColumn("w");
-                    UpdateRunner.commitCheckpoint(t);
+                    TableChange.commitCheckpoint(t);
                 }
                 dropped.countDown();
                 seen.add(outcome(() -> plan.get(STOP_SECONDS, TimeUnit.SECONDS)));

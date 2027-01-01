@@ -97,11 +97,14 @@ class ViewColumnPowerCutTest {
                 }
                 dropAndAdd(cdb, pool);
                 final String truth = rowsOrFailure(cdb, QUERY);
-                for (final Views.Status status : store(cdb).views().statuses()) {
-                    final String read = rowsOrFailure(cdb, "SELECT * FROM " + status.def().name());
+                for (int i = 0; i < VIEWS; i++) {
+                    final String view = "mv" + i;
+                    // first, as the client whose change met the other's plan of a view leaves it to the next read
+                    final String read = rowsOrFailure(cdb, "SELECT * FROM " + view);
+                    final Views.Status status = statusOf(cdb, view);
                     if (status.invalidityOrNull() != null || !read.equals(truth)) {
-                        wrong.add("round=" + round + ' ' + status.def().name() + ' ' + status.state() + " view=" + read
-                                + " query=" + truth);
+                        wrong.add("round=" + round + ' ' + view + ' ' + status.state() + " view=" + read + " query="
+                                + truth);
                     }
                 }
             }

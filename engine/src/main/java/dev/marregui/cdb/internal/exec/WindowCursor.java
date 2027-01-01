@@ -83,14 +83,9 @@ final class WindowCursor implements Cursor {
         this.child = child;
         this.ctx = ctx;
         this.pooled = pooled;
-        try {
-            fields = spec.fields();
-            calls = spec.calls().toArray(new Bound.WindowCall[0]);
-            this.nowMicros = nowMicros;
-        } catch (final RuntimeException e) {
-            child.close();
-            throw e;
-        }
+        fields = spec.fields();
+        calls = spec.calls().toArray(new Bound.WindowCall[0]);
+        this.nowMicros = nowMicros;
     }
 
     /**
@@ -141,25 +136,6 @@ final class WindowCursor implements Cursor {
             working.release();
             accumulated.release();
             child.close();
-        }
-    }
-
-    private static void convert(final Vector from, final int i, final Vector to, final int j) {
-        if (from.type == to.type) {
-            to.copy(from, i, j);
-        } else if (from.isNull(i)) {
-            to.setNull(j);
-        } else if (to.type == CdbType.DOUBLE && isLong(from.type)) {
-            to.setDouble(j, from.getLong(i));
-        } else if (isLong(to.type) && from.type == CdbType.DOUBLE) {
-            to.setLong(j, (long) from.getDouble(i));
-        } else if (from.type.isTimestamp() && to.type.isTimestamp()) {
-            to.setLong(j, to.type == CdbType.TIMESTAMP_NS
-                    ? Timestamps.nanosSaturated(from.getLong(i)) : Timestamps.microsFloor(from.getLong(i)));
-        } else if (isLong(to.type) && isLong(from.type)) {
-            to.setLong(j, from.getLong(i));
-        } else {
-            throw new CdbException("cannot convert a window value [from=" + from.type + ", to=" + to.type + ']', -1);
         }
     }
 
@@ -594,7 +570,7 @@ final class WindowCursor implements Cursor {
                 // compared as distances, so an offset near Long.MAX_VALUE does not overflow
                 final boolean inside = ahead ? offset < to - pos : offset <= pos - from;
                 if (inside) {
-                    convert(value, order[(int) (ahead ? pos + offset : pos - offset)], out, row);
+                    out.copy(value, order[(int) (ahead ? pos + offset : pos - offset)], row);
                 } else {
                     out.copy(fallback, 0, row);
                 }

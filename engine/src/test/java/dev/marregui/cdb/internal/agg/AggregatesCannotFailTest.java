@@ -1,11 +1,14 @@
 package dev.marregui.cdb.internal.agg;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.expr.Aggregate;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.vector.Vector;
 
@@ -18,9 +21,8 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 /// on rows the term no longer lets through.
 class AggregatesCannotFailTest {
 
-    private static final String[] FUNCTIONS = {"count", "sum", "avg", "min", "max", "first", "last", "count_distinct",
-        "approx_percentile", "approx_median", "percentile_disc", "percentile_cont", "json_array_agg", "json_object_agg",
-        "no_such_aggregate"};
+    private static final List<String> FUNCTIONS = Stream.concat(
+            Arrays.stream(Aggregate.values()).map(Aggregate::sqlName), Stream.of("no_such_aggregate")).toList();
 
     /// Each aggregate answered true runs its whole life on a value and a NULL; the grid holds at least one of each
     /// answer for every function the true list names.

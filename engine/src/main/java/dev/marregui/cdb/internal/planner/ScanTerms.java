@@ -206,21 +206,13 @@ final class ScanTerms {
     }
 
     /**
-     * Whether every top-level AND term of {@code predicate} is a SYMBOL or VARCHAR column compared by {@code =} or
-     * {@code !=} with a text constant {@link #exactText} accepts: the terms then keep exactly the rows the filter keeps
-     * (the text kernels are exact, {@code PartitionReader#refineText}), and the filter can go.
+     * Whether {@code term}, one of those an AND joins, is a SYMBOL or VARCHAR column compared by {@code =} or
+     * {@code !=} with a text constant {@link #exactText} accepts: the scan's term then keeps exactly the rows the
+     * filter keeps (the text kernels are exact, {@code PartitionReader#refineText}), and the filter can go.
      */
-    static boolean exact(final Bound predicate, final List<Field> fields) {
-        if (!(predicate instanceof Bound.Call(final String function, final List<Bound> args, final CdbType _))) {
+    static boolean exact(final Bound term, final List<Field> fields) {
+        if (!(term instanceof Bound.Call(final String function, final List<Bound> args, final CdbType _))) {
             return false;
-        }
-        if ("and".equals(function)) {
-            for (final Bound a : args) {
-                if (!exact(a, fields)) {
-                    return false;
-                }
-            }
-            return true;
         }
         if (!"=".equals(function) && !"!=".equals(function)) {
             return false;

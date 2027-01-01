@@ -66,8 +66,8 @@ final class GroupByCursor implements Cursor {
             if (keyFns.length == 0) {
                 table.addEmptyGroup();
             }
-        } catch (final RuntimeException e) {
-            child.close();
+        } catch (final RuntimeException | Error e) {
+            Rows.closeAfter(e, child::close);
             throw e;
         }
     }

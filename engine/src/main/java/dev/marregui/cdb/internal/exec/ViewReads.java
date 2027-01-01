@@ -405,6 +405,11 @@ final class ViewReads {
                 throw Views.changed(view);
             }
         }
+        final TableDef def = store.def(view);
+        // one that is gone is refused once the scans are open
+        if (def != null && def.view() != null) {
+            ViewRunner.refuseWithoutUnit(def);
+        }
         ViewRunner.planChanged(view, store);
         return created;
     }

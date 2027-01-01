@@ -47,6 +47,10 @@ class ViewMappingTest {
             table("trades", 0, PartitionBy.DAY),
             table("quotes", 0, PartitionBy.DAY),
             table("plain", -1, PartitionBy.NONE),
+            new TableDef("timed", List.of(
+                    new ColumnDef("ts", CdbType.TIMESTAMP),
+                    new ColumnDef("at", CdbType.TIMESTAMP),
+                    new ColumnDef("n", CdbType.LONG)), 0, PartitionBy.DAY, List.of(), 0),
             view(HOURLY)
     );
 
@@ -66,9 +70,28 @@ class ViewMappingTest {
                 Arguments.of("SELECT timestamp_floor('1d', ts) AS day, sym, sum(qty) AS q FROM trades"
                         + " GROUP BY day, sym", 1, "d"),
                 Arguments.of("SELECT date_trunc('quarter', ts) AS q, sum(qty) AS s FROM trades GROUP BY q", 3, "M"),
+                Arguments.of("SELECT date_trunc('microsecond', ts) AS t, sum(qty) AS s FROM trades GROUP BY t", 1, "U"),
+                Arguments.of("SELECT date_trunc('millisecond', ts) AS t, sum(qty) AS s FROM trades GROUP BY t", 1, "T"),
+                Arguments.of("SELECT date_trunc('second', ts) AS t, sum(qty) AS s FROM trades GROUP BY t", 1, "s"),
+                Arguments.of("SELECT date_trunc('minute', ts) AS t, sum(qty) AS s FROM trades GROUP BY t", 1, "m"),
+                Arguments.of("SELECT date_trunc('hour', ts) AS t, sum(qty) AS s FROM trades GROUP BY t", 1, "h"),
+                Arguments.of("SELECT date_trunc('day', ts) AS t, sum(qty) AS s FROM trades GROUP BY t", 1, "d"),
+                Arguments.of("SELECT date_trunc('week', ts) AS t, sum(qty) AS s FROM trades GROUP BY t", 1, "w"),
+                Arguments.of("SELECT date_trunc('month', ts) AS t, sum(qty) AS s FROM trades GROUP BY t", 1, "M"),
+                Arguments.of("SELECT date_trunc('year', ts) AS t, sum(qty) AS s FROM trades GROUP BY t", 1, "y"),
+                Arguments.of(HOURLY + " ORDER BY ts DESC", 1, "h"),
+                Arguments.of("SELECT hour, q FROM (SELECT timestamp_floor('1h', ts) AS hour, sum(qty) AS q FROM trades"
+                        + " GROUP BY hour ORDER BY q)", 1, "h"),
+                Arguments.of("SELECT timestamp_floor('1h', ts) AS hour, (SELECT sum(pos) FROM json_each(sym)) AS n"
+                        + " FROM trades", 1, "h"),
                 Arguments.of("SELECT hour, total * 2 AS twice FROM (SELECT timestamp_floor('1h', ts) AS hour,"
                         + " sum(qty) AS total FROM trades GROUP BY hour)", 1, "h"),
-                Arguments.of("SELECT timestamp_floor('h', ts) AS hour, qty FROM trades", 1, "h")
+                Arguments.of("SELECT timestamp_floor('h', ts) AS hour, qty FROM trades", 1, "h"),
+                Arguments.of("SELECT timestamp_floor('2147483647s', ts) AS t, qty FROM trades", 2_147_483_647, "s"),
+                Arguments.of(HOURLY + " FILL(none)", 1, "h"),
+                Arguments.of("SELECT timestamp_floor('1h', hour) AS h2, sum(q) AS q FROM (SELECT"
+                        + " timestamp_floor('1h', ts) AS hour, sum(qty) AS q FROM trades GROUP BY hour) GROUP BY h2",
+                        1, "h")
         );
     }
 
@@ -83,6 +106,25 @@ class ViewMappingTest {
                 """)).containsExactly(
                 new ViewInput("trades", ViewMapping.EXACT, 1, "h", 0, 0),
                 new ViewInput("quotes", ViewMapping.EXACT, 1, "h", 0, 0));
+    }
+
+    /// The terms of a join beside the one of the time bucket change nothing, in any order, whichever side the view
+    /// takes its time from.
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "SELECT t.hour AS hour, u.p AS p FROM %1$s t JOIN %2$s u ON u.hour = t.hour",
+            "SELECT u.hour AS hour, u.p AS p FROM %1$s t JOIN %2$s u ON t.hour = u.hour",
+            "SELECT t.hour AS hour, u.p AS p FROM %1$s t LEFT JOIN %2$s u ON t.q > u.p AND t.hour = u.hour",
+            "SELECT t.hour AS hour, u.p AS p FROM %1$s t JOIN %2$s u ON t.q = u.p AND t.hour = u.hour",
+            "SELECT t.hour AS hour, u.p AS p FROM %1$s t JOIN %2$s u ON t.hour = t.hour AND t.hour = u.hour",
+            "SELECT t.hour AS hour, u.p AS p FROM %1$s t JOIN %2$s u ON true AND t.hour = u.hour"
+    })
+    void aJoinOnOneBucketAndOtherTermsIsExact(final String query) {
+        assertThat(inputs(query.formatted(
+                "(SELECT timestamp_floor('1h', ts) AS hour, sum(qty) AS q FROM trades GROUP BY hour)",
+                "(SELECT timestamp_floor('1h', ts) AS hour, avg(price) AS p FROM quotes GROUP BY hour)")))
+                .containsExactly(new ViewInput("trades", ViewMapping.EXACT, 1, "h", 0, 0),
+                        new ViewInput("quotes", ViewMapping.EXACT, 1, "h", 0, 0));
     }
 
     /// An ASOF join with a tolerance is bounded: a left row moves its own bucket, a right row those of every left row
@@ -104,6 +146,16 @@ class ViewMappingTest {
                         new ViewInput("quotes", ViewMapping.BOUNDED, 0, "", 0, 1_000_000));
     }
 
+    /// Two tolerances that together pass the end of time reach every later left row, not one before the change.
+    @Test
+    void tolerancesDoNotPassTheEndOfTime() {
+        final String near = "(SELECT q.ts, q.sym, r.price FROM quotes q ASOF JOIN quotes r ON (sym)"
+                + " TOLERANCE 5000000000000s)";
+        assertThat(inputs("SELECT t.ts, n.price FROM trades t ASOF JOIN " + near + " n ON (sym)"
+                + " TOLERANCE 5000000000000s")).last()
+                .isEqualTo(new ViewInput("quotes", ViewMapping.BOUNDED, 0, "", 0, Long.MAX_VALUE));
+    }
+
     /// A query whose changes cannot be followed is refused with the node and the reason, at the statement's position;
     /// `FULL REFRESH` takes the same query, every change of its table then changing all of the view.
     @ParameterizedTest
@@ -116,6 +168,63 @@ class ViewMappingTest {
 
     private static Stream<Arguments> unboundedShapes() {
         return Stream.of(
+                Arguments.of("SELECT DISTINCT ts FROM trades", "SELECT DISTINCT: use GROUP BY with a time bucket"),
+                Arguments.of("SELECT ts FROM trades UNION ALL SELECT ts FROM quotes",
+                        "UNION ALL: a row can come from either side"),
+                Arguments.of("SELECT ts FROM trades EXCEPT SELECT ts FROM quotes",
+                        "EXCEPT: a row can come from either side"),
+                Arguments.of("SELECT t.ts, e.pos FROM trades t CROSS JOIN json_each(t.sym) e",
+                        "json_each: its rows have no time of their own"),
+                Arguments.of("SELECT newest, q FROM (SELECT ts, max(ts) AS newest, sum(qty) AS q FROM trades"
+                        + " SAMPLE BY 1h)", "SAMPLE BY whose bucket is not the view's time column"),
+                Arguments.of("SELECT q.ts AS quoted, t.qty FROM trades t ASOF JOIN quotes q ON (sym) TOLERANCE 1s",
+                        "ASOF JOIN whose left timestamp is not the view's time column"),
+                Arguments.of("SELECT t.ts, q.price FROM (SELECT timestamp_floor('1h', ts) AS ts, sym FROM trades"
+                                + " ORDER BY ts) TIMESTAMP(ts) t ASOF JOIN quotes q ON (sym) TOLERANCE 1s",
+                        "ASOF JOIN of time buckets: its sides must be tables"),
+                Arguments.of("SELECT t.ts, q.price FROM trades t ASOF JOIN (SELECT timestamp_floor('1h', ts) AS ts,"
+                                + " sym, price FROM quotes ORDER BY ts) TIMESTAMP(ts) q ON (sym) TOLERANCE 1s",
+                        "ASOF JOIN of time buckets: its sides must be tables"),
+                Arguments.of("SELECT t.ts, q.price FROM (SELECT ts, sym FROM trades LIMIT 5) t"
+                                + " ASOF JOIN quotes q ON (sym) TOLERANCE 1s",
+                        "LIMIT: a change moves which rows it keeps"),
+                Arguments.of("SELECT t.ts, q.price FROM trades t ASOF JOIN (SELECT ts, sym, price FROM quotes LIMIT 5)"
+                                + " q ON (sym) TOLERANCE 1s",
+                        "LIMIT: a change moves which rows it keeps"),
+                Arguments.of("SELECT u.hour AS hour, t.q FROM (SELECT timestamp_floor('1h', ts) AS hour,"
+                                + " sum(qty) AS q FROM trades GROUP BY hour) t LEFT JOIN (SELECT"
+                                + " timestamp_floor('1h', ts) AS hour FROM quotes GROUP BY hour) u ON t.hour = u.hour",
+                        "JOIN whose matched time bucket is not the view's time column"),
+                Arguments.of("SELECT t.hour AS hour FROM (SELECT timestamp_floor('1h', ts) AS hour FROM trades LIMIT 5)"
+                                + " t JOIN (SELECT timestamp_floor('1h', ts) AS hour FROM quotes) u ON t.hour = u.hour",
+                        "LIMIT: a change moves which rows it keeps"),
+                Arguments.of("SELECT t.hour AS hour FROM (SELECT timestamp_floor('1h', ts) AS hour FROM trades)"
+                                + " t JOIN (SELECT timestamp_floor('1h', ts) AS hour FROM quotes LIMIT 5) u"
+                                + " ON t.hour = u.hour",
+                        "LIMIT: a change moves which rows it keeps"),
+                Arguments.of("SELECT t.hour AS hour FROM (SELECT timestamp_floor('1h', ts) AS hour FROM trades)"
+                                + " t JOIN (SELECT timestamp_floor('2h', ts) AS hour FROM quotes) u ON t.hour = u.hour",
+                        "JOIN whose sides are not matched on the same time bucket"),
+                Arguments.of("SELECT t.hour AS hour FROM (SELECT timestamp_floor('1h', ts) AS hour FROM trades)"
+                                + " t JOIN (SELECT timestamp_floor('1d', ts) AS hour FROM quotes) u ON t.hour = u.hour",
+                        "JOIN whose sides are not matched on the same time bucket"),
+                Arguments.of("SELECT t.ts, q.price FROM trades t JOIN quotes q"
+                                + " ON timestamp_floor('1h', t.ts) = timestamp_floor('2h', q.ts)",
+                        "JOIN whose sides are not matched on the same time bucket"),
+                Arguments.of("SELECT t.ts, q.price FROM trades t JOIN quotes q"
+                                + " ON timestamp_floor('1h', t.ts) = timestamp_floor('1d', q.ts)",
+                        "JOIN whose sides are not matched on the same time bucket"),
+                Arguments.of("SELECT t.ts, q.price FROM trades t JOIN quotes q"
+                                + " ON dateadd('h', 1, t.ts) = q.ts AND t.ts = dateadd('h', 1, q.ts)",
+                        "JOIN whose sides are not matched on the same time bucket"),
+                Arguments.of("SELECT timestamp_floor('1h', dateadd('h', 1, ts)) AS hour, qty FROM trades",
+                        "a time column computed otherwise than by timestamp_floor or date_trunc"),
+                Arguments.of("SELECT timestamp_floor('2147483648s', ts) AS t, qty FROM trades",
+                        "a time column computed otherwise than by timestamp_floor or date_trunc"),
+                Arguments.of("SELECT coalesce(ts, ts) AS t, qty FROM trades",
+                        "a time column computed otherwise than by timestamp_floor or date_trunc"),
+                Arguments.of("SELECT other, qty FROM (SELECT at AS other, n AS qty FROM timed)",
+                        "a time column that is not the designated timestamp of its table: at"),
                 Arguments.of("SELECT t.ts, q.price FROM trades t ASOF JOIN quotes q ON (sym)",
                         "ASOF JOIN without TOLERANCE: a row of the right table can change any later left row"),
                 Arguments.of("SELECT t.ts, p.price FROM trades t JOIN plain p ON t.sym = p.sym",
@@ -141,7 +250,17 @@ class ViewMappingTest {
                 Arguments.of("SELECT timestamp_floor('1d', hour) AS day, sum(q) AS q FROM (SELECT"
                                 + " timestamp_floor('1h', ts) AS hour, sum(qty) AS q FROM trades GROUP BY hour)"
                                 + " GROUP BY day",
-                        "a time bucket of another time bucket: 1d of 1h")
+                        "a time bucket of another time bucket: 1d of 1h"),
+                Arguments.of("SELECT timestamp_floor('2h', hour) AS h2, sum(q) AS q FROM (SELECT"
+                                + " timestamp_floor('1h', ts) AS hour, sum(qty) AS q FROM trades GROUP BY hour)"
+                                + " GROUP BY h2",
+                        "a time bucket of another time bucket: 2h of 1h"),
+                Arguments.of("SELECT coalesce('2026-01-01'::timestamp, ts) AS t, qty FROM trades",
+                        "a time column computed otherwise than by timestamp_floor or date_trunc"),
+                Arguments.of("SELECT t.ts FROM trades t JOIN (SELECT '2026-01-01'::timestamp AS at) s"
+                        + " ON t.ts = s.at", "a time column computed otherwise than by timestamp_floor or date_trunc"),
+                Arguments.of("SELECT t.at AS at, q.price FROM timed t JOIN quotes q ON t.ts = q.ts",
+                        "JOIN whose matched time bucket is not the view's time column")
         );
     }
 
@@ -156,6 +275,14 @@ class ViewMappingTest {
 
     private static Stream<Arguments> neverShapes() {
         return Stream.of(
+                Arguments.of("SELECT ts, row_number() OVER (PARTITION BY rnd_double() ORDER BY ts) AS n FROM trades",
+                        "rnd_double(): it answers otherwise each time it runs"),
+                Arguments.of("SELECT t.ts FROM trades t JOIN quotes q ON t.price > rnd_double()",
+                        "rnd_double(): it answers otherwise each time it runs"),
+                Arguments.of("SELECT ts, (SELECT sum(pos) FROM json_each(sym) WHERE now() > ts) AS n FROM trades",
+                        "now(): it answers otherwise each time it runs"),
+                Arguments.of("SELECT ts, (SELECT sum(hour(now())) FROM json_each(sym)) AS n FROM trades",
+                        "now(): it answers otherwise each time it runs"),
                 Arguments.of(HOURLY + " FILL(prev)",
                         "SAMPLE BY with FILL: a bucket would depend on the ones before it"),
                 Arguments.of("SELECT ts, sum(qty) AS q FROM trades WHERE ts > dateadd('d', -1, now()) SAMPLE BY 1h",
@@ -182,7 +309,22 @@ class ViewMappingTest {
                         "another materialized view: v"),
                 Arguments.of("WITH h AS (SELECT timestamp_floor('1h', ts) AS hour, sum(qty) AS q FROM trades"
                                 + " GROUP BY hour) SELECT a.hour, b.q FROM h a JOIN h b ON a.hour = b.hour",
-                        "a WITH query read more than once: h")
+                        "a WITH query read more than once: h"),
+                Arguments.of("SELECT ts, qty FROM read_csv('a.csv')",
+                        "table function read_csv: it does not tell when its rows change"),
+                Arguments.of("SELECT timestamp_floor('', ts) AS hour, sum(qty) AS q FROM trades GROUP BY hour",
+                        "timestamp_floor(): timestamp_floor stride must be positive [unit=]"),
+                Arguments.of("SELECT timestamp_floor('99999999999h', ts) AS hour, sum(qty) AS q FROM trades"
+                        + " GROUP BY hour",
+                        "timestamp_floor(): invalid timestamp_floor unit [unit=99999999999h]"),
+                Arguments.of("SELECT timestamp_floor('1xh', ts) AS hour, sum(qty) AS q FROM trades GROUP BY hour",
+                        "timestamp_floor(): invalid timestamp_floor unit [unit=1xh]"),
+                Arguments.of("SELECT timestamp_floor('12', ts) AS hour, sum(qty) AS q FROM trades GROUP BY hour",
+                        "timestamp_floor(): unknown time unit [function=timestamp_floor, unit=2]"),
+                Arguments.of("SELECT timestamp_floor(sym, ts) AS hour, sum(qty) AS q FROM trades GROUP BY hour",
+                        "timestamp_floor(): argument must be a constant [function=timestamp_floor]"),
+                Arguments.of("SELECT date_trunc('decade', ts) AS hour, sum(qty) AS q FROM trades GROUP BY hour",
+                        "date_trunc(): unknown date_trunc unit [unit=decade]")
         );
     }
 
@@ -194,6 +336,10 @@ class ViewMappingTest {
                 .containsExactly(new ViewInput("trades", ViewMapping.EXACT, 1, "h", 0, 0));
         assertRefused(statement("SELECT sym, sum(qty) AS q FROM trades GROUP BY sym", true),
                 "a query that returns no time column");
+        assertRefused(statement("SELECT qty FROM trades", false), "a query that returns no time column");
+        assertRefused(statement("SELECT '2026-01-01'::timestamp AS ts", true), "a query that reads no table");
+        assertRefused(statement("SELECT 1 AS n", false),
+                "table function one_row: it has no designated timestamp");
     }
 
     /// `REFRESH` left out is `ON READ`, and an input is `FULL` only where the statement says `FULL REFRESH`: a refresh
@@ -317,13 +463,35 @@ class ViewMappingTest {
         assertThat(PlanText.of(plan("SELECT x.ts, sum(x.total) AS s FROM v x SAMPLE BY 1d"))).contains("ViewScan v");
     }
 
+    /// A view's rows come in the order of its own timestamp, oldest first: an ASOF join reads them by it and by no
+    /// other time column of the view, and a newest row or order of them is not read backwards.
+    @Test
+    void aViewIsReadInItsTimeOrder() {
+        assertThat(PlanText.of(plan("SELECT * FROM v a ASOF JOIN trades b"))).startsWith("AsOfJoin left ts=$0");
+        assertThat(PlanText.of(plan("SELECT * FROM v ORDER BY ts DESC"))).startsWith("Sort [$0 desc]")
+                .contains("  ViewScan v ts=$0").doesNotContain("newest first");
+        assertThat(PlanText.of(plan("SELECT * FROM v LATEST ON ts PARTITION BY total"))).startsWith("LatestOn ts=$0")
+                .contains("  ViewScan v ts=$0").doesNotContain("newest first");
+        final TableDef last = new TableDef("v", List.of(
+                new ColumnDef("ts", CdbType.TIMESTAMP),
+                new ColumnDef("last", CdbType.TIMESTAMP)), 0, PartitionBy.DAY, List.of(), 0)
+                .withView(new ViewDef("SELECT ts, max(at) AS last FROM timed SAMPLE BY 1h",
+                        new RefreshPolicy(RefreshPolicy.Kind.ON_READ, 0),
+                        List.of(new ViewInput("timed", ViewMapping.EXACT, 1, "h", 0, 0))));
+        assertThatThrownBy(() -> Planner.plan(Parser.parse("SELECT * FROM v TIMESTAMP(last) a ASOF JOIN trades b"),
+                name -> "v".equals(name) ? last : TABLES.apply(name), NOW)).isInstanceOf(CdbException.class)
+                .hasMessage("ASOF input requires an ascending designated timestamp [side=left]");
+    }
+
     /// A view whose query no longer plans, a column or its table gone or its columns others, answers its stored rows;
     /// a refresh of it says so.
     @ParameterizedTest
     @ValueSource(strings = {
             "SELECT ts, sum(gone) AS total FROM trades SAMPLE BY 1h",
             "SELECT ts, sum(qty) AS total FROM gone SAMPLE BY 1h",
-            "SELECT ts, avg(price) AS total FROM trades SAMPLE BY 1h"
+            "SELECT ts, avg(price) AS total FROM trades SAMPLE BY 1h",
+            "SHOW TABLES",
+            "SELECT ts, total FROM v"
     })
     void aReadOfABrokenViewIsItsStoredRows(final String query) {
         final TableDef broken = view(query);
@@ -331,6 +499,33 @@ class ViewMappingTest {
         assertThat(PlanText.of(Planner.plan(Parser.parse("SELECT * FROM v"), tables, NOW)))
                 .isEqualTo(PlanText.of(Planner.scan(broken)));
         assertThatThrownBy(() -> ViewPlanner.scan(broken, tables, NOW)).isInstanceOf(CdbException.class);
+    }
+
+    /// A view made before a BOOLEAN could be NULL plans with the older rule while its query names no such column, with
+    /// another input gone or not, and answers its stored rows where the query names the table that is gone or
+    /// gives other columns.
+    @Test
+    void aViewOfTheOlderRuleBesideAMissingTable() {
+        final TableDef flags = new TableDef("flags", List.of(
+                new ColumnDef("ts", CdbType.TIMESTAMP),
+                new ColumnDef("up", CdbType.BOOLEAN)), 0, PartitionBy.DAY, List.of(), 0);
+        final String counted = "SELECT ts, count() AS total FROM flags SAMPLE BY 1h";
+        assertThat(readOfOlderView(counted, flags)).contains("ViewScan v").contains("Scan flags");
+        final String joined = "SELECT f.ts, count() AS total FROM flags f ASOF JOIN gone g SAMPLE BY 1h";
+        assertThat(readOfOlderView(joined, flags)).startsWith("Scan v").doesNotContain("flags");
+        final String renamed = "SELECT ts, count() AS n FROM flags SAMPLE BY 1h";
+        assertThat(readOfOlderView(renamed, flags)).startsWith("Scan v").doesNotContain("flags");
+    }
+
+    private static String readOfOlderView(final String query, final TableDef flags) {
+        final TableDef older = new TableDef("v", List.of(
+                new ColumnDef("ts", CdbType.TIMESTAMP),
+                new ColumnDef("total", CdbType.LONG)), 0, PartitionBy.DAY, List.of(), 0)
+                .withView(new ViewDef(query, new RefreshPolicy(RefreshPolicy.Kind.ON_READ, 0), List.of(
+                        new ViewInput("gone", ViewMapping.EXACT, 1, "h", 0, 0),
+                        new ViewInput("flags", ViewMapping.EXACT, 1, "h", 0, 0))));
+        final Function<String, TableDef> tables = tables(older, flags);
+        return PlanText.of(Planner.plan(Parser.parse("SELECT * FROM v"), tables, NOW));
     }
 
     /// A time range over a view narrows the scan of its stored rows and stays as a filter, which the rows its query

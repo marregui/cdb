@@ -267,7 +267,7 @@ class DropRunnerTest {
     }
 
     private static void insert(final Store store, final String ts, final long x) {
-        try (final TableWriter writer = store.writer("t", UpdateRunner.WAIT_MILLIS)) {
+        try (final TableWriter writer = store.writer("t", TableChange.WAIT_MILLIS)) {
             writer.newRow(Instant.parse(ts).toEpochMilli() * 1_000L);
             writer.putLong(1, x);
             writer.endRow();

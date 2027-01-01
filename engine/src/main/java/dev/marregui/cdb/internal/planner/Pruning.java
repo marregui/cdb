@@ -385,7 +385,7 @@ final class Pruning {
         if (type != CdbType.LONG && !type.isTimestamp()) {
             return null;
         }
-        if ("now".equals(function) && args.isEmpty()) {
+        if ("now".equals(function)) {
             return nowMicros;
         }
         if ("cast".equals(function)
@@ -398,12 +398,12 @@ final class Pruning {
             if (type == CdbType.TIMESTAMP_NS && input.type() == CdbType.TIMESTAMP) {
                 return Timestamps.nanosOrNull(value, 0);
             }
-            if (type == CdbType.TIMESTAMP && input.type() == CdbType.TIMESTAMP_NS) {
+            if (type == CdbType.TIMESTAMP) {
                 return Timestamps.microsFloor(value);
             }
             return value;
         }
-        if ("dateadd".equals(function) && type.isTimestamp() && args.size() == 3
+        if ("dateadd".equals(function)
                 && args.getFirst() instanceof Bound.Constant(final String unit, final CdbType _)
                 && args.get(1) instanceof Bound.Constant(final Long amount, final CdbType _)) {
             final Long base = fold(args.get(2), nowMicros);
@@ -417,8 +417,8 @@ final class Pruning {
             return Functions.compile(new Bound.Call(function, constants, type), nowMicros)
                     .eval(new Page(new Vector[0], 1)).getLong(0);
         }
-        if (("+".equals(function) || "-".equals(function)) && args.size() == 2
-                && type.isTimestamp() && args.getFirst().type() == type
+        if (("+".equals(function) || "-".equals(function)) && type.isTimestamp()
+                && args.getFirst().type() == type
                 && args.getLast() instanceof Bound.Constant(final Long n, final CdbType operandType)
                 && operandType == CdbType.LONG) {
             final Long base = fold(args.getFirst(), nowMicros);

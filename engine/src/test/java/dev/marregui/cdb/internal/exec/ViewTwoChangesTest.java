@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import org.junit.jupiter.api.Test;
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.io.TempDir;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.exec.ViewRefreshTest.Db;
 import dev.marregui.cdb.internal.store.TableWriter;
+import dev.marregui.cdb.internal.store.Views;
 import dev.marregui.cdb.internal.store.schema.ColumnDef;
 
 import static dev.marregui.cdb.internal.exec.ViewColumnWindowTest.JOINED;
@@ -67,11 +69,38 @@ class ViewTwoChangesTest {
         assertThat(seen.getLast()).isEqualTo("[invalid]");
     }
 
+    /// A change made while another thread ends its plan of the view does not wait for it. Both statements then leave
+    /// the view as the first one's columns had it, until it is next asked for: the listing plans it before it answers.
+    @Test
+    void aChangeThatMeetsAPlanLeavesItToTheNextLook() throws Exception {
+        final CountDownLatch planned = new CountDownLatch(1);
+        final CountDownLatch changed = new CountDownLatch(1);
+        final AtomicInteger plans = new AtomicInteger();
+        try (final Db db = open(root); final BoundedPool other = new BoundedPool("ViewTwoChangesTest-other", 1)) {
+            final Future<?> added = other.submit(() -> ScopedValue.where(ViewRunner.AFTER_REPLAN, () -> {
+                // the first plan makes the view invalid, the second agrees with that and is the last
+                if (plans.incrementAndGet() == 2) {
+                    planned.countDown();
+                    await(changed);
+                }
+            }).run(() -> ViewRunner.changeColumns("t", db.store,
+                    () -> alter(db, writer -> writer.addColumn(new ColumnDef("w", CdbType.LONG))))));
+            await(planned);
+            ViewRunner.changeColumns("t", db.store, () -> alter(db, writer -> writer.dropColumn("w")));
+            changed.countDown();
+            added.get(STOP_SECONDS, TimeUnit.SECONDS);
+            assertThat(db.store.views().statuses().getFirst().invalidityOrNull())
+                    .isEqualTo(Views.Invalidity.NOT_PLANNED);
+            assertThat(db.query(LISTED)).doesNotContain("invalid").hasSize(1);
+            assertThat(db.store.views().statuses().getFirst().invalidityOrNull()).isNull();
+        }
+    }
+
     // changes the columns of t with no count of its own
     private static void alter(final Db db, final Consumer<TableWriter> change) {
-        try (final TableWriter writer = db.store.writer("t", UpdateRunner.WAIT_MILLIS)) {
+        try (final TableWriter writer = db.store.writer("t", TableChange.WAIT_MILLIS)) {
             change.accept(writer);
-            UpdateRunner.commitCheckpoint(writer);
+            TableChange.commitCheckpoint(writer);
         }
     }
 }

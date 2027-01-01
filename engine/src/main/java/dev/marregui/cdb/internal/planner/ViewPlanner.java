@@ -311,23 +311,13 @@ public final class ViewPlanner {
     }
 
     /**
-     * The bucket of a {@code timestamp_floor} of {@code spec}, a unit after an optional count; null for none. The
-     * function takes the unit: {@link #never(List)} has refused any other.
+     * The bucket of a {@code timestamp_floor} of {@code spec}, a unit after an optional count; null for a count past
+     * {@link Integer#MAX_VALUE}. The function takes the unit: {@link #never(List)} has refused any other.
      */
     private static Bucket floorBucket(final int column, final String spec) {
-        if (spec.isEmpty()) {
-            return null;
-        }
         final int digits = spec.length() - 1;
-        long count = 0;
-        for (int i = 0; i < digits; i++) {
-            final int digit = spec.charAt(i) - '0';
-            if (digit < 0 || digit > 9 || count > (Integer.MAX_VALUE - digit) / 10) {
-                return null;
-            }
-            count = count * 10 + digit;
-        }
-        return new Bucket(column, digits == 0 ? 1 : count, spec.substring(digits));
+        final long count = digits == 0 ? 1L : Long.parseLong(spec, 0, digits, 10);
+        return count > Integer.MAX_VALUE ? null : new Bucket(column, count, spec.substring(digits));
     }
 
     /**

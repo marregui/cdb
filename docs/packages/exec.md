@@ -357,7 +357,7 @@ forces its files on the query's pool, through `WriteFrames`. An interrupt of tha
 adds for the table's columns, as both hold the same texts.
 
 In the row by row way a text goes to the writer as bytes, through `TableWriter.putUtf8`. When that answers false,
-`UpdateRunner.put` passes a `String`: for a JSON or UUID column, and for bytes that may be half of a surrogate pair,
+`TableChange.put` passes a `String`: for a JSON or UUID column, and for bytes that may be half of a surrogate pair,
 which the writer refuses.
 
 `UpdateRunner` and `DeleteRunner` take the writer first, for which they wait up to 30 s, and only then open a reader.
@@ -419,7 +419,10 @@ prints the `ViewScan`, the scan of the stored rows and the whole query under it,
 **A plan after a column change.** When a table's columns change, the views that read it are due to be planned again
 ([store](store.md#212-what-a-view-has-yet-to-compute), 2.12). `ViewRunner.planChanged` does it, before anything goes by
 the view's state: in a read, in `EXPLAIN`, in `materialized_views()` and in `REFRESH`. A view whose query no longer
-gives its columns becomes `invalid`. One whose query does again becomes valid, and is marked whole. The statement that
+gives its columns becomes `invalid`. One whose query does again becomes valid, and is marked whole. A view that release
+1.16.0 stored with a bucket of no unit, such as `'1-'`, is listed as `invalid` too, but is not read from its stored rows:
+each read and refresh of it is refused with that reason, until it is dropped and created again; `EXPLAIN` still shows
+its plan. The statement that
 changed the columns plans the views too (`ViewRunner.changeColumns`). The line-protocol appender does not: it leaves
 them to the refresher, which is told of every such change. A read also notes the number each view got when it was made.
 When the view was dropped or made again before the cursors stand, the read is refused with `Store.DefinitionChanged`,
@@ -515,7 +518,8 @@ it was.
 | `AggBuckets` | the start of the time bucket a row falls in, from nanoseconds to years |
 | `AggSort` | a stable sort of row numbers by any comparison |
 | `InsertRunner` | `INSERT`, with the wait for the disk |
-| `UpdateRunner` | `UPDATE`, and the rewrite and row copying the other runners share |
+| `UpdateRunner` | `UPDATE` |
+| `TableChange` | what the runners share: the wait for the writer, the confirmed commit, the rewrite, the row copying |
 | `DeleteRunner` | `DELETE` |
 | `ReplaceRunner` | takes out the rows of a `REPLACE WHERE` range |
 | `AlterRunner` | adds columns, sets a TTL, compression or a JSON schema |
@@ -548,7 +552,7 @@ serial answer, and `SqlDifferentialTest` compares random queries with the answer
 | change what a repeated `WITH` query keeps | `SharedRows`; `Sharing` in `internal.planner` for which are shared | `SharedRowsTest`, `SharedWithTest` |
 | change `LATEST ON` | `LatestOnCursor.newestFirst` | `LatestOnCursorDifferentialTest`, `LatestOnEarlyStopTest` |
 | add a window function | `WindowCursor` | `WindowCursorTest`, `WindowValueFunctionsTest`, `WindowNullOrderTest` |
-| change what a rewrite touches | `UpdateRunner.rewritePartitions`, `ReplaceRunner.keep` | `RowsUpdateTest`, `DeleteRunnerTest`, `ReplaceWhereTest` |
+| change what a rewrite touches | `TableChange.rewritePartitions`, `ReplaceRunner.keep` | `RowsUpdateTest`, `DeleteRunnerTest`, `ReplaceWhereTest` |
 | change a backup | `BackupRunner.run` | `BackupRunnerTest`, `BackupRestoreTest`, `ViewBackupTest` |
 | change which buckets a changed row reaches | `ViewSpans`, with `ViewPlanner` in `internal.planner` | `ViewSpansTest`, `ViewMappingTest` |
 | keep more rows in an operator | `RowsBuffer`, or a `QueryMemory.hold()` of its own | `QueryMemoryLimitTest` |

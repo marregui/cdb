@@ -10,6 +10,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.IntFunction;
 
 import org.junit.jupiter.api.Test;
 
@@ -80,6 +81,20 @@ class CdbResultReaderTest {
                 assertThat(count.get(60, TimeUnit.SECONDS)).isZero();
             }
         }
+    }
+
+    /// With assertions on, a getter of another type than the column's fails instead of giving bits of the wrong type.
+    @Test
+    void aGetterOfAnotherTypeFails() {
+        final CdbResult.Reader reader = numbered(2).reader();
+        reader.moveTo(1);
+        final List<IntFunction<Object>> others = List.of(reader::getBinaryQuick, reader::getBooleanQuick,
+                reader::getDoubleArrayQuick, reader::getDoubleQuick, reader::getLongArrayQuick, reader::getTextQuick,
+                reader::getUuidHighQuick, reader::getUuidLowQuick);
+        for (final IntFunction<Object> other : others) {
+            assertThatThrownBy(() -> other.apply(0)).isInstanceOf(AssertionError.class);
+        }
+        assertThatThrownBy(() -> reader.getLongQuick(1)).isInstanceOf(AssertionError.class);
     }
 
     /// A row the result does not have is refused, and the reader stays on the row it was on.

@@ -24,10 +24,10 @@ final class ColumnRunner {
      */
     static long dropColumn(final Plan.DropColumn drop, final Store store) {
         ViewRunner.changeColumns(drop.table(), store, () -> {
-            try (final TableWriter writer = store.writer(drop.table(), UpdateRunner.WAIT_MILLIS)) {
+            try (final TableWriter writer = store.writer(drop.table(), TableChange.WAIT_MILLIS)) {
                 if (writer.def().columnIndex(drop.column()) >= 0) {
                     writer.dropColumn(drop.column());
-                    UpdateRunner.commitCheckpoint(writer);
+                    TableChange.commitCheckpoint(writer);
                 }
             }
         });
@@ -37,7 +37,7 @@ final class ColumnRunner {
     /** Renames the column; answers 0. */
     static long renameColumn(final Plan.RenameColumn rename, final Store store) {
         ViewRunner.changeColumns(rename.table(), store, () -> {
-            try (final TableWriter writer = store.writer(rename.table(), UpdateRunner.WAIT_MILLIS)) {
+            try (final TableWriter writer = store.writer(rename.table(), TableChange.WAIT_MILLIS)) {
                 final TableDef def = writer.def();
                 final int c = def.columnIndex(rename.from());
                 if (c >= 0 && c == def.timestampIndex()) {
@@ -45,7 +45,7 @@ final class ColumnRunner {
                             + ", column=" + def.columns().get(c).name() + ']', -1);
                 }
                 writer.renameColumn(rename.from(), rename.to());
-                UpdateRunner.commitCheckpoint(writer);
+                TableChange.commitCheckpoint(writer);
             }
         });
         return 0L;

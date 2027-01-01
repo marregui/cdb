@@ -236,6 +236,29 @@ class ParquetFramesTest {
         }
     }
 
+    /// A file replaced before the reading comes to it ends the statement with its name, after every row of the file
+    /// before it, also when its row groups are planned ahead.
+    @ParameterizedTest
+    @ValueSource(ints = {0, THREADS})
+    void aFileReplacedBeforeItsTurnEndsTheReadingThere(final int threads) throws IOException {
+        numbers("a.parquet", 0, 100_000);
+        numbers("b.parquet", 100_000, 2_000);
+        final List<Long> found = new ArrayList<>();
+        try (final QueryPool pool = QueryPool.of(threads); final Cursor rows = cursor(true, pool, null)) {
+            final Page first = rows.next();
+            for (int r = 0; r < first.size; r++) {
+                found.add(first.columns[0].getLong(r));
+            }
+            Files.delete(files.resolve("b.parquet"));
+            numbers("b.parquet", 0, 1_000);
+
+            assertThatThrownBy(() -> drain(rows, found)).isInstanceOf(CdbException.class)
+                    .hasMessageContaining("changed during the statement [file=b.parquet]");
+            assertThat(openFiles()).isZero();
+        }
+        assertThat(found).isEqualTo(range(0, 100_000));
+    }
+
     /// A cancel while files are read ahead ends the reading and closes every file.
     @Test
     void aCancelClosesTheFilesReadAhead() throws IOException {

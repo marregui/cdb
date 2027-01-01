@@ -35,7 +35,8 @@ and `Executor` in `internal.exec` opens it. The rows come from the `Store` and f
   same for a statement whose arguments are not known yet, and does not look at their values.
 - **When the query runs**, `Catalog.open(source, store, ctx)` checks the same things again and gives a `Cursor`.
 
-Both are one `switch` over the name in lower case. Two names stand for one listing: `table_columns` and `show_columns`.
+Both look the name up, in lower case, in one table of definitions: its arguments, its fields and what opens it. Two
+names stand for one listing: `table_columns` and `show_columns`.
 `information_schema.columns` is listed the same way, but only `FROM information_schema.columns` reaches it: no call can
 name it. `one_row` has one row and no columns: it is what `SELECT 1` reads from. The list for users is in [cdb SQL, the
 catalogue functions](../cdb-sql.md#131-show-and-the-catalogue-functions).
@@ -146,8 +147,8 @@ its snapshot from the store and lets it go before it returns, so an open cursor 
 
 ### 2.7 What must stay true
 
-- `fields` and `open` agree. `open` calls `fields` first, so a name that one knows and the other does not cannot get
-  far, and the pages have the columns that were planned.
+- `fields` and `open` agree. Both read the name's one definition, so neither knows a name the other does not, and the
+  pages have the columns that were planned.
 - A cursor never returns an empty page. `PageBuilder.finish` drops one, and `FileCursor` reads on.
 - A listing that needs a snapshot closes it, also when it fails.
 - `file.check()` runs after every read of a file, before its rows leave the cursor.
@@ -172,7 +173,7 @@ its snapshot from the store and lets it go before it returns, so an open cursor 
 
 | To do this | Start here | The tests that hold it |
 |---|---|---|
-| add a table function | a method and a list of columns in `Listings`; its name in both switches of `Catalog` | `CatalogFieldsTest`, `CatalogIntegrationTest` |
+| add a table function | a method and a list of columns in `Listings`; one entry in `Catalog.DEFINITIONS` | `CatalogDefinitionsTest`, `CatalogFieldsTest`, `CatalogIntegrationTest` |
 | add a column to a listing | the list of columns and the method beside it, at the same position | `CatalogIntegrationTest`, `PartitionAndWalListingsTest`, `WalListingsTest`, `ViewListingsTest` |
 | change what `information_schema.columns` says | `Listings.informationSchemaColumns`, `postgresTypeName` | `InformationSchemaColumnsTest`, `PgTypesInformationSchemaTest` |
 | change which CSV files are accepted | `CsvRecords.next` for quotes and lines, `CsvRows.value` for values | `ReadCsvTest` |

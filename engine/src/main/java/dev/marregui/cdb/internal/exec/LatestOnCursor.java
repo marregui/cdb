@@ -100,8 +100,8 @@ final class LatestOnCursor implements Cursor {
             for (int c = 0; c < rows.length; c++) {
                 rows[c] = new Values(fields.get(c).type());
             }
-        } catch (final RuntimeException e) {
-            child.close();
+        } catch (final RuntimeException | Error e) {
+            Rows.closeAfter(e, child::close);
             throw e;
         }
     }
@@ -135,7 +135,7 @@ final class LatestOnCursor implements Cursor {
         try {
             nullGroups = source.mayHoldNull(partition[0]) ? 1 : 0;
         } catch (final RuntimeException | Error e) {
-            source.close();
+            Rows.closeAfter(e, source::close);
             throw e;
         }
         return new LatestOnCursor(new InOrder(source, spec, true), spec, false, nullGroups, source.context());
@@ -151,7 +151,7 @@ final class LatestOnCursor implements Cursor {
         try {
             mayHoldNull = source.mayHoldNull(spec.partitionColumns()[0]);
         } catch (final RuntimeException | Error e) {
-            source.close();
+            Rows.closeAfter(e, source::close);
             throw e;
         }
         final LatestOnCursor cursor = new LatestOnCursor(new InOrder(source, spec, false), spec, false,

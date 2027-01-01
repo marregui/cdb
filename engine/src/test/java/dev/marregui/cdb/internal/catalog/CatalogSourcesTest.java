@@ -1,7 +1,10 @@
 package dev.marregui.cdb.internal.catalog;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -28,6 +31,15 @@ class CatalogSourcesTest {
         return Catalog.open(new Plan.Source(function, argList, Catalog.fields(function, argList)), null);
     }
 
+    // a store refuses a partition that is a link, and the table with it
+    private static void replacePartitionByLink(final Path table) throws IOException {
+        final Path partition;
+        try (final Stream<Path> entries = Files.list(table)) {
+            partition = entries.filter(Files::isDirectory).findFirst().orElseThrow();
+        }
+        Files.createSymbolicLink(partition, Files.move(partition, table.resolve("moved")).getFileName());
+    }
+
     /// 2500 values come as pages of 1024, 1024 and 452 holding 1 to 2500 in order.
     @Test
     void longSequenceOf2500IsThreePagesFromOneTo2500() {
@@ -52,6 +64,46 @@ class CatalogSourcesTest {
     void longSequenceOfZeroOrNegativeHasNoRows() {
         assertThat(open("long_sequence", "0").next()).isNull();
         assertThat(open("long_sequence", "-5").next()).isNull();
+    }
+
+    /// A table without a designated timestamp is listed with none.
+    @Test
+    void aTableWithoutADesignatedTimestampIsListedWithNone(@TempDir final Path root) {
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE bare (n LONG)");
+            cdb.run("CREATE TABLE timed (ts TIMESTAMP) TIMESTAMP(ts)");
+
+            assertThat(FileFixture.rows(cdb.run("SELECT table_name, designatedTimestamp FROM tables() ORDER BY 1")))
+                    .containsExactly("bare|null", "timed|ts");
+        }
+    }
+
+    /// A table or view whose files cannot be read is listed as it is defined, its stored rows unknown, and hides none
+    /// of the others.
+    @Test
+    void whatCannotBeReadIsStillListed(@TempDir final Path root) throws IOException {
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE healthy (ts TIMESTAMP, n LONG) TIMESTAMP(ts) PARTITION BY DAY");
+            cdb.run("CREATE TABLE damaged (ts TIMESTAMP, n LONG) TIMESTAMP(ts) PARTITION BY DAY");
+            cdb.run("INSERT INTO healthy VALUES (1, 1)");
+            cdb.run("INSERT INTO damaged VALUES (1, 1)");
+            cdb.run("CREATE MATERIALIZED VIEW hourly REFRESH EVERY 1d PARTITION BY DAY AS"
+                    + " SELECT ts, count() c FROM healthy SAMPLE BY 1h");
+            cdb.run("REFRESH MATERIALIZED VIEW hourly");
+            assertThat(FileFixture.rows(cdb.run("SELECT stored_rows FROM materialized_views()"))).containsExactly("1");
+        }
+        replacePartitionByLink(root.resolve("damaged"));
+        replacePartitionByLink(root.resolve("hourly"));
+
+        try (final Cdb cdb = Cdb.open(root)) {
+            assertThat(FileFixture.rows(cdb.run("SELECT table_name, designatedTimestamp FROM tables() ORDER BY 1")))
+                    .containsExactly("damaged|ts", "healthy|ts", "hourly|ts");
+            assertThat(FileFixture.rows(cdb.run("SELECT table_name, column_name FROM information_schema.columns"
+                    + " ORDER BY table_name, ordinal_position"))).containsExactly("damaged|ts", "damaged|n",
+                            "healthy|ts", "healthy|n", "hourly|ts", "hourly|c");
+            assertThat(FileFixture.rows(cdb.run("SELECT stored_rows FROM materialized_views()")))
+                    .containsExactly("null");
+        }
     }
 
     /// The cursor reports its field and, once closed, no more pages.

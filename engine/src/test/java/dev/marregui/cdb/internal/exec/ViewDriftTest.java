@@ -91,9 +91,9 @@ class ViewDriftTest {
     void aColumnAddedAgainBeforeItsDropEndsIsReadAnew() {
         try (final Db db = open()) {
             ViewRunner.changeColumns("t", db.store, () -> {
-                try (final TableWriter t = db.store.writer("t", UpdateRunner.WAIT_MILLIS)) {
+                try (final TableWriter t = db.store.writer("t", TableChange.WAIT_MILLIS)) {
                     t.dropColumn("v");
-                    UpdateRunner.commitCheckpoint(t);
+                    TableChange.commitCheckpoint(t);
                 }
                 db.run("ALTER TABLE t ADD COLUMN v LONG");
             });
@@ -149,11 +149,11 @@ class ViewDriftTest {
                         }));
                     }
                     ViewRunner.changeColumns("t", db.store, () -> {
-                        try (final TableWriter t = db.store.writer("t", UpdateRunner.WAIT_MILLIS)) {
+                        try (final TableWriter t = db.store.writer("t", TableChange.WAIT_MILLIS)) {
                             t.dropColumn("v");
-                            UpdateRunner.commitCheckpoint(t);
+                            TableChange.commitCheckpoint(t);
                             t.addColumn(new ColumnDef("v", CdbType.LONG));
-                            UpdateRunner.commitCheckpoint(t);
+                            TableChange.commitCheckpoint(t);
                         }
                         changed.set(true);
                     });

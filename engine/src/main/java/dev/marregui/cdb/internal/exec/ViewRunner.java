@@ -48,6 +48,22 @@ import dev.marregui.cdb.internal.vector.QueryMemory;
  * the output it computes, newest partition first and one commit per partition, each holding the writer of the view's
  * table from before its inputs are read until the view's state says what the commit stored. Buckets whose input rows
  * are gone keep their stored rows.
+ *
+ * <p><b>The marks a refresh uses up.</b> The view's state marks the output to compute again and the changes of its
+ * inputs. A commit clears the output it stored, and of the changes of an input those alone that lie wholly in that
+ * output and are of transactions the refresh had noted before it opened the input: a change that comes while the query
+ * runs stays marked, though its rows may have been read, and is computed again. A change that reaches over several
+ * commits is cleared once the last of them is done.
+ *
+ * <p><b>A refresh that fails.</b> What is committed stays stored, and clean; everything else stays marked, so that
+ * computing it again is always enough. A partition that is refused does not stop the next, until a bounded number of
+ * them was: the first failure is thrown at the end. A failure of the whole view, such as a cancel, ends the refresh at
+ * once. A commit whose marks could not be cleared is computed again, which stores the same rows.
+ *
+ * <p><b>A plan that changed meanwhile.</b> Rows are stored only while the view and its inputs are defined as the query
+ * was planned with. When a column changed since, nothing of that commit is stored and it is planned again, a bounded
+ * number of times. A view dropped meanwhile gets nothing, nor does one made anew under its name: the refresh is
+ * refused. When input rows of the output left meanwhile, the commit is undone and done again without that output.
  */
 final class ViewRunner {
 
@@ -78,6 +94,11 @@ final class ViewRunner {
     private static final int MAX_REFUSED = 8;
     // how the reason starts of a view whose query no longer plans
     private static final String NOT_PLANNED = "query no longer plans: ";
+    // what the views are listed as that no refresh helps
+    private static final String INVALID = "invalid";
+    // the reason shown of a view stored by release 1.16.0, which took a bucket such as '1-'
+    private static final String NO_UNIT = "its bucket has no unit of time: it can be neither read nor refreshed, drop"
+            + " it and create it again";
     // the reason shown of a view whose rows no table can hold
     private static final String NULL_TIME = "its query gives a row with a NULL time, which cannot be stored: every read"
             + " computes the view";
@@ -148,7 +169,7 @@ final class ViewRunner {
 
     /** Drops the view and its table; returns 0. */
     static long drop(final Plan.DropView d, final Store s) {
-        if (!s.dropView(d.view(), UpdateRunner.WAIT_MILLIS) && !d.ifExists()) {
+        if (!s.dropView(d.view(), TableChange.WAIT_MILLIS) && !d.ifExists()) {
             throw new CdbException("cannot find materialized view [view=" + d.view() + ']', d.pos());
         }
         return 0;
@@ -190,6 +211,8 @@ final class ViewRunner {
     /** Runs {@code r} on the caller's thread; returns the number of rows stored. */
     static long refresh(final Plan.RefreshView r, final Store s, final long nowMicros, final QueryContext ctx) {
         final TableDef def = viewDef(r.view(), s);
+        // before a repair, which would say that the view is refreshed again
+        refuseWithoutUnit(def);
         planChanged(def.name(), s);
         final TimeSpans output;
         if (r.full()) {
@@ -248,7 +271,19 @@ final class ViewRunner {
     }
 
     /**
+     * Refuses a read or a refresh of {@code def}, a view, when its bucket has no unit: no row of it was ever stored or
+     * can be computed, so an answer without rows would be wrong as soon as an input has one.
+     */
+    static void refuseWithoutUnit(final TableDef def) {
+        if (lacksUnit(def.view())) {
+            throw new CdbException("cannot read or refresh a materialized view [view=" + def.name() + ", reason="
+                    + NO_UNIT + ']', -1);
+        }
+    }
+
+    /**
      * Makes the view what its plan says: invalid when its query no longer gives its columns, valid when it does again.
+     * A view whose bucket has no unit gets its reason and is not planned, as it is refused whatever its query gives.
      * Nothing for a view that is gone.
      */
     @VisibleForTesting
@@ -256,6 +291,10 @@ final class ViewRunner {
         while (true) {
             final Views.Status status = status(view, s);
             if (status == null) {
+                return;
+            }
+            if (lacksUnit(status.def().view())) {
+                s.views().invalid(view, null, NO_UNIT);
                 return;
             }
             final boolean ended = status.invalidityOrNull() == Views.Invalidity.NOT_PLANNED;
@@ -298,9 +337,9 @@ final class ViewRunner {
     /** Sets when the view is refreshed; returns 0. */
     static long setRefresh(final Plan.SetRefresh r, final Store s) {
         final TableDef def = viewDef(r.view(), s);
-        try (final TableWriter writer = s.writer(def.name(), UpdateRunner.WAIT_MILLIS)) {
+        try (final TableWriter writer = s.writer(def.name(), TableChange.WAIT_MILLIS)) {
             writer.setRefresh(r.refresh());
-            UpdateRunner.commitCheckpoint(writer);
+            TableChange.commitCheckpoint(writer);
         }
         if (r.refresh().kind() != RefreshPolicy.Kind.ON_READ
                 && !ViewSpans.dirty(def.view(), s.views().dirty(def.name())).isEmpty()) {
@@ -312,10 +351,14 @@ final class ViewRunner {
 
     /**
      * The state to show of the view {@code status} is of: {@code valid} as well when what its table lacks is time no
-     * refresh can store, as its input rows are gone, its partition is detached or its TTL has ended.
+     * refresh can store, as its input rows are gone, its partition is detached or its TTL has ended; {@code invalid}
+     * as well when its bucket has no unit, as no read or refresh of it can run.
      */
     static String state(final Views.Status status, final Store s) {
         final TableDef def = status.def();
+        if (lacksUnit(def.view())) {
+            return INVALID;
+        }
         if (status.invalidityOrNull() != null || status.dirty().own().isEmpty()
                 || s.degradedDefinition(def.name()) != null) {
             return status.state();
@@ -406,6 +449,11 @@ final class ViewRunner {
         return Instant.EPOCH.plus(micros, ChronoUnit.MICROS).toString();
     }
 
+    // whether a bucket of the view is of a unit there is none of
+    static boolean lacksUnit(final ViewDef view) {
+        return view.inputs().stream().anyMatch(in -> in.bucketCount() > 0 && in.bucketUnit() == null);
+    }
+
     // the newest time of the table's attached rows, Long.MIN_VALUE for none
     private static long newestMicros(final Store.PartitionListing listing) {
         long newest = Long.MIN_VALUE;
@@ -452,7 +500,7 @@ final class ViewRunner {
         // every repair takes the writers in one order
         final Set<String> tables = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         giving.forEach(in -> tables.add(in.table()));
-        final long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(UpdateRunner.WAIT_MILLIS);
+        final long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TableChange.WAIT_MILLIS);
         // whatever lag the statement reads with: a row answered before is in the listings, and one of a commit from
         // here on waits for the writers, so its mark comes after what is said to be gone
         ScopedValue.where(Store.READ_MAX_LAG_MILLIS, 0L).run(() -> withWriters(tables.iterator(), s, deadlineNanos,
@@ -571,7 +619,7 @@ final class ViewRunner {
             this.nowMicros = nowMicros;
             this.ctx = ctx;
             this.inBackground = inBackground;
-            this.waitMillis = inBackground ? BACKGROUND_WAIT_MILLIS : UpdateRunner.WAIT_MILLIS;
+            this.waitMillis = inBackground ? BACKGROUND_WAIT_MILLIS : TableChange.WAIT_MILLIS;
         }
 
         long run(final TimeSpans asked) {

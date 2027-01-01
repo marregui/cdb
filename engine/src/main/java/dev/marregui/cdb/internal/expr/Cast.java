@@ -85,7 +85,7 @@ public final class Cast {
      * TIMESTAMP_NS saturates a finite instant outside the nanosecond range (ADR 0020); an explicit cast rejects it.
      */
     static VectorFn coerce(final VectorFn source, final CdbType from, final CdbType to) {
-        if (!sameStorage(from, to) && from == CdbType.TIMESTAMP && to == CdbType.TIMESTAMP_NS) {
+        if (from == CdbType.TIMESTAMP && to == CdbType.TIMESTAMP_NS) {
             final Vector out = Vector.of(to, Page.CAPACITY);
             return page -> {
                 final Vector in = source.eval(page);
@@ -297,21 +297,22 @@ public final class Cast {
         };
     }
 
-    static boolean asBoolean(final Vector in, final int i) {
+    /** The value {@code i}, which is not NULL, as a BOOLEAN. */
+    private static boolean asBoolean(final Vector in, final int i) {
         return switch (in.type) {
-            case LONG, TIMESTAMP, TIMESTAMP_NS -> in.getLong(i) != 0 && in.getLong(i) != Vector.NULL_LONG;
-            case DOUBLE -> in.getDouble(i) != 0 && !Double.isNaN(in.getDouble(i));
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> in.getLong(i) != 0;
+            case DOUBLE -> in.getDouble(i) != 0;
             case BOOLEAN -> in.getBoolean(i);
-            case SYMBOL, VARCHAR, JSON -> {
-                final String text = in.textAt(i);
-                yield text != null && TextValues.toBoolean(text);
-            }
+            case SYMBOL, VARCHAR, JSON -> TextValues.toBoolean(in.textAt(i));
             case UUID -> throw uuidRead(CdbType.BOOLEAN);
             case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Vector.arrayRefused("convert", in.type, -1);
         };
     }
 
-    /** Value {@code i} as text, NULL as null; {@code sink} is scratch space for timestamps and arrays. */
+    /**
+     * Value {@code i} of any type but BINARY as text, NULL as null; {@code sink} is scratch space for timestamps and
+     * arrays.
+     */
     static String asText(final Vector in, final int i, final StringBuilder sink) {
         return switch (in.type) {
             case LONG -> in.getLong(i) == Vector.NULL_LONG ? null : Long.toString(in.getLong(i));
@@ -335,11 +336,11 @@ public final class Cast {
                 ArrayFns.append(sink, in, i, false);
                 yield sink.toString();
             }
-            case BINARY -> in.isNull(i) ? null : BinaryFns.text(in, i);
+            case BINARY -> throw Vector.arrayRefused("convert", in.type, -1);
         };
     }
 
-    /** Appends value {@code i} as text; NULL appends nothing. */
+    /** Appends value {@code i} of any type but BINARY as text; NULL appends nothing. */
     static void appendText(final StringBuilder sink, final Vector in, final int i) {
         switch (in.type) {
             case LONG -> {
@@ -377,11 +378,7 @@ public final class Cast {
                     ArrayFns.append(sink, in, i, false);
                 }
             }
-            case BINARY -> {
-                if (!in.isNull(i)) {
-                    sink.append(BinaryFns.text(in, i));
-                }
-            }
+            case BINARY -> throw Vector.arrayRefused("convert", in.type, -1);
         }
     }
 

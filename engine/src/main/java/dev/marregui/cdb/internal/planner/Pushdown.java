@@ -37,7 +37,10 @@ final class Pushdown {
     private Pushdown() {
     }
 
-    /** {@code child} filtered by {@code predicate}; {@code timestamp} is {@code child}'s designated timestamp or -1. */
+    /**
+     * {@code child} filtered by {@code predicate}; {@code timestamp} is {@code child}'s designated timestamp or -1,
+     * and is read only where {@code child} is a scan of a table: the other nodes carry their own.
+     */
     static Plan filter(final Planner planner, final Plan child, final Bound predicate, final int timestamp) {
         if (planner.describing()) {
             return new Plan.Filter(child, predicate);
@@ -260,24 +263,9 @@ final class Pushdown {
         return true;
     }
 
-    /**
-     * The designated timestamp of a join side, as its rows carry it: a scan's table's, a view's, a join's or an ASOF
-     * join's left's; else -1.
-     */
+    /** The designated timestamp of {@code side} where {@link #filter} reads it, which is over a scan; else -1. */
     private static int timestamp(final Planner planner, final Plan side) {
-        return switch (side) {
-            case Plan.Scan scan -> planner.timestamp(scan);
-            case Plan.FileScan scan -> scan.timestamp();
-            case Plan.ViewScan view -> view.timestamp();
-            case Plan.Join(final Plan left, final Plan _, final String _, final Bound _, final int _,
-                           final List<Field> _) ->
-                    timestamp(planner, left);
-            case Plan.JsonEach each -> timestamp(planner, each.child());
-            case Plan.AsOfJoin join -> timestamp(planner, join.left());
-            case Plan.Source _, Plan.Filter _, Plan.Project _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _,
-                 Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _, Plan.Window _, Plan.Shared _,
-                 Plan.Explain _, Plan.Change _ -> -1;
-        };
+        return side instanceof final Plan.Scan scan ? planner.timestamp(scan) : -1;
     }
 
     /**

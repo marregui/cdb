@@ -30,8 +30,8 @@ operators of `internal.exec` and the accumulators of `internal.agg` call it for 
 ### 2.1 Before it runs: the types
 
 While the planner binds a statement it calls `Signatures.returnType(function, types)`. A function of the
-`ScalarFunctions` registry has its rule in its entry there; operators, `case`, `like` and the aggregates have theirs in
-`Signatures`. A call that makes no sense fails here, before a row is read, with a message that lists the types:
+`ScalarFunctions` registry has its rule in its entry there, and an aggregate in its entry of `Aggregate`; operators,
+`case` and `like` have theirs in `Signatures`. A call that makes no sense fails here, before a row is read, with a message that lists the types:
 
 ```
 cannot apply function to argument types [function==, args=[LONG, UUID]]
@@ -193,7 +193,8 @@ There is no lock in this package.
 | `Functions` | The entry: `compile`, and the questions `rowLocal`, `splittable` and `cannotFail`. |
 | `VectorFn` | A compiled expression: `eval(page)` gives one vector. |
 | `ScalarFunctions` | The registry of named functions. A nested `Definition` holds arity, type rule, factory and the two flags. |
-| `Signatures` | The type rules: operators, aggregates, window functions, casts, and the common type of branches. |
+| `Aggregate` | The aggregates: each entry holds the name, the type rule and when the aggregate can fail. |
+| `Signatures` | The type rules: operators, window functions, casts, and the common type of branches. |
 | `Cast` | Conversion between types: `exact`, `coerce`, `operand`, and `common`, the type two operands meet in. |
 | `Comparison` | `=`, `!=`, `<`, `<=`, `>`, `>=`, `between` and `in` with a list, NULL included. |
 | `Logic` | `and`, `or`, `not`, `is null`, `case`, `coalesce`. |

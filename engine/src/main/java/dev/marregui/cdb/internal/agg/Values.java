@@ -50,24 +50,6 @@ public final class Values {
         allocate(INITIAL_CAPACITY);
     }
 
-    /** NaN (DOUBLE's NULL) first, then ascending. */
-    public static int compareDoubles(final double a, final double b) {
-        final boolean nanA = Double.isNaN(a);
-        final boolean nanB = Double.isNaN(b);
-        if (nanA || nanB) {
-            return Boolean.compare(nanB, nanA);
-        }
-        return Double.compare(a, b);
-    }
-
-    /** Null first, then by {@link String#compareTo}. */
-    public static int compareTexts(final String a, final String b) {
-        if (a == null || b == null) {
-            return Boolean.compare(b == null, a == null);
-        }
-        return a.compareTo(b);
-    }
-
     /** The heap an array of {@code length} LONG or DOUBLE values takes. */
     static long listBytes(final int length) {
         return LIST_BYTES + (long) Long.BYTES * length;

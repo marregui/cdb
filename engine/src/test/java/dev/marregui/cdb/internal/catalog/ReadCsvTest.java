@@ -250,6 +250,59 @@ class ReadCsvTest {
         assertThat(cdb.explain("SELECT n" + from + " WHERE n >= 9000")).contains("read_csv[many.csv]");
     }
 
+    /// A file may have more columns than most, each still found by its name.
+    @Test
+    void aWideFileHasAllItsColumns() throws IOException {
+        final StringBuilder names = new StringBuilder("c0");
+        final StringBuilder values = new StringBuilder("0");
+        for (int i = 1; i < 40; i++) {
+            names.append(",c").append(i);
+            values.append(',').append(i * i);
+        }
+        write("wide.csv", names + "\n" + values + "\n");
+
+        assertThat(FileFixture.rows(cdb.run("SELECT c39, c16, c0 FROM read_csv('wide.csv', 'c39 LONG')")))
+                .containsExactly("1521|256|0");
+    }
+
+    /// The message for a value that does not convert shows its first 64 characters, and bytes that are no UTF-8 as
+    /// replacement characters.
+    @Test
+    void aValueThatDoesNotConvertIsShownShort() throws IOException {
+        write("long.csv", "v\n" + "9".repeat(65) + '\n');
+        assertThatThrownBy(() -> cdb.run("SELECT v FROM read_csv('long.csv', 'v LONG')"))
+                .isInstanceOf(CdbException.class).hasMessage("cannot convert CSV value [file=long.csv, line=2,"
+                        + " column=v, type=LONG, value=" + "9".repeat(64) + "...]");
+
+        Files.write(files.resolve("bytes.csv"), new byte[] {'v', '\n', '1', (byte) 0xFF, '\n'});
+        assertThatThrownBy(() -> cdb.run("SELECT v FROM read_csv('bytes.csv', 'v LONG')"))
+                .isInstanceOf(CdbException.class).hasMessage("cannot convert CSV value [file=bytes.csv, line=2,"
+                        + " column=v, type=LONG, value=1\ufffd]");
+    }
+
+    /// A carriage return that ends the file ends its last line, as one before a line feed does.
+    @Test
+    void aCarriageReturnEndsTheFile() throws IOException {
+        write("end.csv", "n\r\n1\r\n2\r");
+
+        assertThat(FileFixture.rows(cdb.run("SELECT n FROM read_csv('end.csv', 'n LONG')"))).containsExactly("1", "2");
+    }
+
+    /// Only the three bytes of the mark are skipped: a file shorter than it is read whole, and one that starts with
+    /// part of it has no readable name there. A blank name is refused too.
+    @Test
+    void aHeaderIsReadFromTheFirstByteAfterTheMark() throws IOException {
+        write("short.csv", "a");
+        assertThat(cdb.run("SELECT * FROM read_csv('short.csv')").columnName(0)).isEqualTo("a");
+
+        for (final byte[] start : new byte[][] {{(byte) 0xEF, 'a', 'b'}, {(byte) 0xEF, (byte) 0xBB, 'b'},
+                {' ', ' ', ' '}}) {
+            Files.write(files.resolve("name.csv"), start);
+            assertThatThrownBy(() -> cdb.run("SELECT * FROM read_csv('name.csv')")).isInstanceOf(CdbException.class)
+                    .hasMessage("cannot read CSV column without a readable name [file=name.csv, column=1]");
+        }
+    }
+
     // what CAST gives, null where it refuses the text or gives NULL for one that is no number and not NaN
     private String cast(final String text, final String type) {
         try {

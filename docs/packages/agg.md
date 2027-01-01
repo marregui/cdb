@@ -13,7 +13,7 @@ accumulators through `Aggregates.create`, and the planner asks `Aggregates.canno
 
 | Its duty | What it leaves to others |
 |---|---|
-| picks the accumulator for an aggregate and its argument's type | the type an aggregate returns: `Signatures` in [expr](expr.md) |
+| picks the accumulator for an aggregate and its argument's type | the names, the types they return and when they can fail: `Aggregate` in [expr](expr.md) |
 | keeps the state of every group, and adds rows to it | finding a row's group: `AggTable` and `AggKeys` in `internal.exec` |
 | merges the states two threads computed | which thread computes what, and in which order parts are merged: [exec.pool](exec-pool.md) and `AggTable` |
 | writes a group's result into a vector | sorting, filtering and cutting the result: `internal.exec` |
@@ -213,12 +213,12 @@ writes visible.
 
 | To do this | Start here | The tests that hold it |
 |---|---|---|
-| add an aggregate | its type in `Signatures`, a case in `Aggregates.create`, a class that implements `Accumulator` | `AggregatesTest`, `AccumulatorDifferentialTest`, `AccumulatorMergeTest` |
+| add an aggregate | its entry in `Aggregate`, its case in `Aggregates.create`, a class that implements `Accumulator` | `AggregateEntriesTest`, `AggregatesTest`, `AccumulatorDifferentialTest`, `AccumulatorMergeTest` |
 | make adding faster | `addAll` and `addRange` of the accumulator; `AggTable` in `internal.exec` picks one | `AccumulatorDifferentialTest` |
 | change how parts are merged | `merge` of the accumulator | `AccumulatorMergeTest`, `AggTableMergeTest`, `ParallelEquivalenceTest` |
 | change percentiles | `Select`, then `settle` and `write` of the percentile accumulators | `SelectRadixTest`, `PercentileContTest`, `ValueListGrowthTest`, `AccumulatorMergeTest` |
 | change when two keys are one group | `Values.equal`, `Values.sameAs` and `Values.hash`, all three | `AggSymbolKeyTest`, `SqlQuestDbRulesTest`, `SetOpCursorTest` |
-| say that an aggregate cannot fail | `Aggregates.cannotFail` | `AggregatesCannotFailTest` |
+| say that an aggregate cannot fail | its entry in `Aggregate` | `AggregatesCannotFailTest` |
 
 ## Where next
 

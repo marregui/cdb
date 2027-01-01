@@ -94,7 +94,7 @@ class HavingTest {
             assertRejected(cdb, "select v from t having true", "without grouping");
             assertRejected(cdb, "select k from t group by k having count()", "non-boolean HAVING");
             assertRejected(cdb, "select k from t group by k having v > 0", "outside GROUP BY");
-            assertRejected(cdb, "select count() n from t having n > 0", "outside GROUP BY");
+            assertRejected(cdb, "select count() n from t having n > 0", "cannot find column");
             assertRejected(cdb, "select count() from t having row_number() over () > 0", "window functions");
             assertRejected(cdb, "select count_if(v) from t", "non-boolean condition");
             assertRejected(cdb, "select count_if(*) from t", "exactly one boolean argument");
@@ -102,6 +102,24 @@ class HavingTest {
             assertRejected(cdb, "select count_if(true, false) from t", "exactly one boolean argument");
             assertRejected(cdb, "select count_if(distinct v > 50) from t", "exactly one boolean argument");
             assertRejected(cdb, "select count_if(v > 50) over () from t", "unknown window function");
+        }
+    }
+
+    /// A column outside the group keys is the reason a query is refused for, whatever is wrong after it: a type, a
+    /// name that comes twice, a later column. A function there is none of is named first, as the column may be right.
+    @Test
+    void aColumnOutsideTheKeysIsNamedBeforeWhatFollows() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            seed(cdb);
+            final String outside = "cannot select column outside GROUP BY [column=v]";
+            assertRejected(cdb, "select k, count() from t group by k having v = 'x'", outside);
+            assertRejected(cdb, "select v, gone, count() from t group by k", outside);
+            assertRejected(cdb, "select v, upper(count()) from t group by k", outside);
+            assertRejected(cdb, "select v a, k a from t group by k", outside);
+            assertRejected(cdb, "select k from t group by k order by upper(v)", outside);
+            assertRejected(cdb, "select v, no_such(k) from t group by k", outside);
+            assertRejected(cdb, "select no_such(v) from t group by k", "[function=no_such, args=[LONG]]");
+            assertRejected(cdb, "select gone, v from t group by k", "cannot find column [column=gone");
         }
     }
 

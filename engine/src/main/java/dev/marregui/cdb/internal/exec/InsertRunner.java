@@ -58,7 +58,7 @@ public final class InsertRunner {
             final QueryContext ctx,
             final boolean direct
     ) {
-        return run(insert, store, nowMicros, ctx, direct, UpdateRunner.WAIT_MILLIS, Steps.NONE);
+        return run(insert, store, nowMicros, ctx, direct, TableChange.WAIT_MILLIS, Steps.NONE);
     }
 
     /**
@@ -113,7 +113,7 @@ public final class InsertRunner {
                     // rows go and none come: it frees space, as a DELETE does
                     writer.markDelete();
                 }
-                UpdateRunner.commitCheckpoint(writer);
+                TableChange.commitCheckpoint(writer);
             } else if (commits) {
                 writer.commit(frames(ctx.pool()));
             }
@@ -135,7 +135,7 @@ public final class InsertRunner {
             writer.newRow(timestamp < 0 ? Vector.NULL_LONG : page.columns[timestamp].getLong(r));
             for (int i = 0; i < columns.length; i++) {
                 if (i != timestamp && !putUtf8(writer, columns[i], page.columns[i], r)) {
-                    UpdateRunner.put(writer, columns[i], fields.get(i).type(), page.columns[i], r);
+                    TableChange.put(writer, columns[i], fields.get(i).type(), page.columns[i], r);
                 }
             }
             writer.endRow();

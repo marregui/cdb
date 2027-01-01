@@ -221,7 +221,7 @@ final class ScanCursor implements Cursor {
             partitions = kept;
             enter();
         } catch (final RuntimeException | Error e) {
-            close();
+            Rows.closeAfter(e, this::close);
             throw e;
         }
     }

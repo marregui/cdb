@@ -627,7 +627,7 @@ ts                    city    temp  change
 |---|---|
 | `row_number()` | 1, 2, 3… inside the window |
 | `lag(x)`, `lag(x, n)`, `lag(x, n, default)` | `x` of the row `n` places before; `n` is 1 unless given |
-| `lead(x)`, `lead(x, n)`, `lead(x, n, default)` | `x` of the row `n` places after |
+| `lead(x)`, `lead(x, n)`, `lead(x, n, default)` | `x` of the row `n` places after; the default takes the type of `x`: 1.5 is 1 beside a `LONG`, and a number that no `LONG` holds is `NULL` |
 | `first_value(x)`, `last_value(x)` | `x` of the window's first or last row |
 | `sum`, `avg`, `count`, `min`, `max`, `first`, `last` | the aggregate over the window |
 
@@ -697,7 +697,8 @@ The bucket from midnight to 06:00 on 2026-06-02 has no reading. `FILL` says what
 | `FILL(LINEAR)` | a straight line between its neighbours | 16.75 |
 | `FILL(0)` | the constant you give | 0.0 |
 
-`FILL` fills between the first and the last bucket that hold data, never outside them. Give one value per
+`FILL` fills between the first and the last bucket that hold data, never outside them. In a query with
+keys, `FILL(LINEAR)` continues a key's line before its first value and after its last. Give one value per
 distinct aggregate call to fill each differently, in the order the calls first appear in `SELECT`, `HAVING` and
 `ORDER BY`. This includes calls used only by `HAVING` or `ORDER BY`.
 

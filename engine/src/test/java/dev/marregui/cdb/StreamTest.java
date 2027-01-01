@@ -82,8 +82,12 @@ class StreamTest {
         assertThat(batches.getFirst().columnName(1)).isEqualTo("h");
     }
 
-    /// While the receiver holds a batch, the query's threads read some pages ahead, then stand still at 2 MiB of them,
-    /// all counted, though the rows left are ten times that. The rows are whole when it goes on.
+    /// While the receiver holds a batch, the query's threads read some pages ahead, then stand still at 2 MiB of them
+    /// at most, all counted, though the rows left are seven times that. The rows are whole when it goes on.
+    ///
+    /// Threads that reach the 2 MiB together each give back the rows they were reading. Two columns make those at most
+    /// 1 MiB for each thread, so the last to be refused leaves the rest held: with four columns one thread's rows are
+    /// all of the 2 MiB, and nothing may be held by the time the receiver looks.
     @Test
     void aSlowReceiverHoldsFewPages() {
         final int rows = 1_000_000;
@@ -93,11 +97,13 @@ class StreamTest {
         final long before = budget.usedBytes();
         final long[] seen = new long[2];
 
-        cdb.<RuntimeException>stream("SELECT a, b, c, d FROM big", 0L, 0, null, batch -> {
+        cdb.<RuntimeException>stream("SELECT a, b FROM big", 0L, 0, null, batch -> {
             if (seen[0] == 0L) {
                 final long startNanos = System.nanoTime();
-                // the threads need a few milliseconds to fill 2 MiB; half a second would let them read every row
-                while (System.nanoTime() - startNanos < TimeUnit.MILLISECONDS.toNanos(500)) {
+                // the threads need a few milliseconds to fill 2 MiB, a starved one longer; once they began, half a
+                // second would let them read every row
+                while (System.nanoTime() - startNanos < TimeUnit.MILLISECONDS.toNanos(500)
+                        || seen[1] < 1L << 19 && System.nanoTime() - startNanos < TimeUnit.SECONDS.toNanos(30)) {
                     seen[1] = Math.max(seen[1], budget.usedBytes() - before);
                     LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
                 }
@@ -106,7 +112,7 @@ class StreamTest {
         });
 
         assertThat(seen[0]).isEqualTo(rows);
-        assertThat(seen[1]).isBetween(1L << 20, 2L << 20);
+        assertThat(seen[1]).isBetween(1L << 19, 2L << 20);
         assertThat(budget.usedBytes()).isEqualTo(before);
     }
 
@@ -201,17 +207,18 @@ class StreamTest {
     }
 
     /// `writeText` writes the bytes `getText` encodes to: of a stored SYMBOL and VARCHAR, a computed text and an empty
-    /// one; nothing for NULL, and `?` for the half of a pair, which a table refuses and a literal can hold.
+    /// one, and of a letter whose first byte is that of a half pair; nothing for NULL, and `?` for the half of a pair,
+    /// which a table refuses and a literal can hold.
     @Test
     void writeTextIsTheUtf8OfTheText() throws IOException {
         final String half = "a" + (char) 0xD83D + "b";
         cdb.run("CREATE TABLE t (ts TIMESTAMP, s SYMBOL, v VARCHAR) TIMESTAMP(ts) PARTITION BY DAY", 0);
         cdb.run("INSERT INTO t VALUES ('2026-01-01', 'grün', '🌍 é'), ('2026-01-02', '', ''), ('2026-01-03', null,"
-                + " null), ('2026-01-04', 'grün', 'plain')", 0);
+                + " null), ('2026-01-04', 'grün', 'plain'), ('2026-01-05', '한', '한글')", 0);
 
         final CdbResult result = cdb.run("SELECT s, v, concat(s, '-', v) c, '" + half + "' h FROM t", 0);
 
-        assertThat(result.rowCount()).isEqualTo(4);
+        assertThat(result.rowCount()).isEqualTo(5);
         for (int row = 0; row < result.rowCount(); row++) {
             for (int column = 0; column < 4; column++) {
                 final ByteArrayOutputStream out = new ByteArrayOutputStream();
