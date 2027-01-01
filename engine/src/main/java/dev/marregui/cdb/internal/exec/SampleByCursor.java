@@ -128,8 +128,8 @@ final class SampleByCursor implements Cursor {
             fillValues = new double[spec.aggs().size()];
             fillLongs = new long[spec.aggs().size()];
             fill = parseFill(spec.fill());
-        } catch (final RuntimeException e) {
-            closeInput();
+        } catch (final RuntimeException | Error e) {
+            Rows.closeAfter(e, this::closeInput);
             throw e;
         }
     }

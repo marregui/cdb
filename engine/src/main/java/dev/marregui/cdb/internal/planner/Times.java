@@ -120,7 +120,7 @@ final class Times {
                 fractionInUnit *= 10;
             }
         }
-        if (fields == 0 || at != s.length()) {
+        if (fields == 0) {
             throw unparsable(text, pos);
         }
         final ZonedDateTime from;

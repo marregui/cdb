@@ -185,6 +185,15 @@ final class Rows {
         }
     }
 
+    /** Runs {@code close} after {@code failure}, which the caller throws: a failed close is suppressed in it. */
+    static void closeAfter(final Throwable failure, final Runnable close) {
+        try {
+            close.run();
+        } catch (final RuntimeException closeFailure) {
+            failure.addSuppressed(closeFailure);
+        }
+    }
+
     /**
      * True when text value {@code ia} of {@code a} equals text value {@code ib} of {@code b}; NULL equals NULL. Two
      * values keyed by the same dictionary compare by key, which is equality of value for keys of one dictionary.

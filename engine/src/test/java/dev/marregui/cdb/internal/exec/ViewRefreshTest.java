@@ -695,7 +695,7 @@ class ViewRefreshTest {
             final Plan.ViewScan scan = db.scan("w");
             final Plan.Insert insert = new Plan.Insert("w", scan.stored().columns(), null, List.of(scan.query()));
             ScopedValue.where(Store.VIEW_WRITE, "w").run(() -> InsertRunner.run(insert, db.store, Db.NOW_MICROS,
-                    Db.context(null), true, UpdateRunner.WAIT_MILLIS, new InsertRunner.Steps() {
+                    Db.context(null), true, TableChange.WAIT_MILLIS, new InsertRunner.Steps() {
 
                         @Override
                         public void read() {

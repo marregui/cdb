@@ -399,7 +399,7 @@ final class ArrayFns {
         }
         while (at <= end) {
             int comma = text.indexOf(',', at);
-            if (comma < 0 || comma > end) {
+            if (comma < 0) {
                 comma = end;
             }
             if (!readElement(text.substring(at, comma).strip(), out, i, json)) {
@@ -480,6 +480,7 @@ final class ArrayFns {
 
     private static boolean readElement(final String text, final Vector out, final int i, final boolean json) {
         final boolean isNull = "null".equalsIgnoreCase(text);
+        // a constant is read before it is known to be JSON, so an element can be empty
         if (!isNull && json && (text.isEmpty() || text.charAt(0) != '-' && !Character.isDigit(text.charAt(0)))) {
             return false;
         }

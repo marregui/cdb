@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
@@ -80,7 +81,7 @@ final class SelectPlanner {
         } else if (!windows.isEmpty()) {
             stage = window(in, windows);
         } else {
-            stage = new Stage(in, null);
+            stage = new Stage(in, null, List.of());
         }
         return project(in, having == null ? stage : having(stage, having), items);
     }
@@ -131,13 +132,13 @@ final class SelectPlanner {
     private static Stage having(final Stage stage, final Ast.Expr expr) {
         final Rel grouped = stage.rel();
         final Binder binder = new Binder(grouped, stage.hook());
-        final Bound predicate = Binder.typed(binder.bind(expr), CdbType.BOOLEAN);
+        final Bound predicate = stage.bound(() -> Binder.typed(binder.bind(expr), CdbType.BOOLEAN));
         if (predicate.type() != CdbType.BOOLEAN) {
             throw new CdbException("cannot filter by non-boolean HAVING condition [type=" + predicate.type() + ']',
                     expr.pos());
         }
         final Plan filter = new Plan.Filter(grouped.plan(), predicate);
-        return new Stage(grouped.with(filter), stage.hook());
+        return new Stage(grouped.with(filter), stage.hook(), stage.ungrouped());
     }
 
     /** A scan, or a filter of one, read newest first; null for any other plan. */
@@ -154,11 +155,7 @@ final class SelectPlanner {
             case Plan.Source _, Plan.FileScan _, Plan.Project _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _,
                  Plan.Distinct _, Plan.Sort _, Plan.Limit _, Plan.SetOp _, Plan.Join _, Plan.AsOfJoin _,
                  Plan.JsonEach _, Plan.Window _, Plan.Shared _, Plan.ViewScan _,
-                 Plan.CreateTable _, Plan.Update _,
-                 Plan.Insert _, Plan.AddColumns _, Plan.SetTtl _, Plan.SetCompression _, Plan.SetJsonSchema _,
-                 Plan.DropTable _, Plan.Truncate _, Plan.DropPartitions _, Plan.Delete _,
-                 Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _, Plan.CreateView _, Plan.DropView _,
-                 Plan.SetRefresh _, Plan.RefreshView _, Plan.Explain _ -> null;
+                 Plan.Change _, Plan.Explain _ -> null;
         };
     }
 
@@ -241,6 +238,7 @@ final class SelectPlanner {
                 List.copyOf(aggs), List.copyOf(sample.fill()), List.copyOf(fields));
         final int offset = sample == null ? 0 : 1;
         final Rel out = Rel.of(plan, null, sample == null ? -1 : 0);
+        final List<CdbException> ungrouped = new ArrayList<>();
         final Function<Ast.Expr, Bound> hook = expr -> {
             final String text = Names.text(expr, true);
             final int k = keyTexts.indexOf(text);
@@ -279,12 +277,16 @@ final class SelectPlanner {
                         return new Bound.Column(offset + i, keys.get(i).type());
                     }
                 }
-                throw new CdbException("cannot select column outside GROUP BY [column=" + String.join(".", parts)
-                        + ']', pos);
+                // a name that no column has is refused here, as without grouping
+                final Bound column = binder.bind(expr);
+                // the calls around the column are typed first, so that an unknown function is refused for its name
+                ungrouped.add(new CdbException("cannot select column outside GROUP BY [column="
+                        + String.join(".", parts) + ']', pos));
+                return column;
             }
             return null;
         };
-        return new Stage(out, hook);
+        return new Stage(out, hook, ungrouped);
     }
 
     /** GROUP BY's items by alias, position or expression; without GROUP BY, the selected column expressions. */
@@ -450,7 +452,7 @@ final class SelectPlanner {
             }
             return null;
         };
-        return new Stage(out, hook);
+        return new Stage(out, hook, List.of());
     }
 
     /** The select list over the stage, then DISTINCT, ORDER BY and LIMIT, hidden sort columns dropped last. */
@@ -462,7 +464,8 @@ final class SelectPlanner {
         for (int i = 0; i < items.size(); i++) {
             raw.add(items.get(i).name());
             aliased[i] = items.get(i).aliased();
-            exprs.add(binder.bindValue(items.get(i).expr()));
+            final Ast.Expr item = items.get(i).expr();
+            exprs.add(stage.bound(() -> binder.bindValue(item)));
         }
         final List<String> names = Names.unique(raw, aliased, select.pos());
         final List<Plan.SortKey> sort = new ArrayList<>();
@@ -474,7 +477,7 @@ final class SelectPlanner {
                 at = derivedIndex(o.expr(), items, in);
             }
             if (at < 0) {
-                final Bound order = binder.bindValue(o.expr());
+                final Bound order = stage.bound(() -> binder.bindValue(o.expr()));
                 if (select.distinct() && Parser.PARAMETER_NULL_TYPES.isBound()) {
                     at = exprs.subList(0, items.size()).indexOf(order);
                 }
@@ -595,12 +598,7 @@ final class SelectPlanner {
             case Plan.Source _, Plan.FileScan _, Plan.Aggregate _, Plan.SampleBy _, Plan.LatestOn _,
                  Plan.Distinct _, Plan.Sort _,
                  Plan.Limit _, Plan.SetOp _, Plan.Join _, Plan.AsOfJoin _, Plan.JsonEach _, Plan.Window _,
-                 Plan.Shared _, Plan.ViewScan _, Plan.CreateTable _,
-                 Plan.Update _, Plan.Insert _, Plan.AddColumns _, Plan.SetTtl _, Plan.SetCompression _,
-                 Plan.SetJsonSchema _,
-                 Plan.DropTable _, Plan.Truncate _, Plan.DropPartitions _, Plan.Delete _,
-                 Plan.DropColumn _, Plan.RenameColumn _, Plan.Backup _, Plan.CreateView _, Plan.DropView _,
-                 Plan.SetRefresh _, Plan.RefreshView _, Plan.Explain _ -> null;
+                 Plan.Shared _, Plan.ViewScan _, Plan.Change _, Plan.Explain _ -> null;
         };
     }
 
@@ -758,7 +756,28 @@ final class SelectPlanner {
     private record Item(Ast.Expr expr, String name, boolean aliased) {
     }
 
-    /** What the select list is bound over: the rows, and the hook that reads computed aggregates or windows. */
-    private record Stage(Rel rel, Function<Ast.Expr, Bound> hook) {
+    /**
+     * What the select list is bound over: the rows, the hook that reads computed aggregates or windows, and the
+     * refusals of the columns that hook found outside the group keys.
+     */
+    private record Stage(Rel rel, Function<Ast.Expr, Bound> hook, List<CdbException> ungrouped) {
+
+        /**
+         * What {@code binding} gives of one expression. A column outside the group keys is the reason it is refused
+         * for, whatever else is wrong with what follows it, but for a function there is none of.
+         */
+        private Bound bound(final Supplier<Bound> binding) {
+            final Bound bound;
+            try {
+                bound = binding.get();
+            } catch (final CdbException e) {
+                throw ungrouped.isEmpty() || e.getCause() instanceof Signatures.UnknownFunction ? e
+                        : ungrouped.getFirst();
+            }
+            if (!ungrouped.isEmpty()) {
+                throw ungrouped.getFirst();
+            }
+            return bound;
+        }
     }
 }

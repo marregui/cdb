@@ -223,7 +223,7 @@ final class Arithmetic {
         }
         final long wholeMicros = Timestamps.microsFloor(nanos);
         final long deltaMicros = micros - wholeMicros;
-        if (((micros ^ wholeMicros) & (micros ^ deltaMicros)) < 0 || deltaMicros == Vector.NULL_LONG) {
+        if (((micros ^ wholeMicros) & (micros ^ deltaMicros)) < 0) {
             return Vector.NULL_LONG;
         }
         final long remainderNanos = Math.floorMod(nanos, Timestamps.NANOS_PER_MICRO);

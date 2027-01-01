@@ -44,6 +44,15 @@ class CdbExplainTest {
         }
     }
 
+    /// A statement that is an `EXPLAIN` already is explained as the statement in it.
+    @Test
+    void anExplainIsExplainedOnce() {
+        try (final Cdb cdb = open()) {
+            assertThat(cdb.explain("EXPLAIN SELECT v FROM t")).isEqualTo(cdb.explain("SELECT v FROM t"))
+                    .contains("Scan t");
+        }
+    }
+
     /// A term on a UUID column shows the whole value, that of the smallest high half too.
     @Test
     void aUuidTermIsTheValue() {

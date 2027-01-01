@@ -1,5 +1,6 @@
 package dev.marregui.cdb.internal.expr;
 
+import java.io.Serial;
 import java.util.List;
 import java.util.Set;
 
@@ -16,20 +17,15 @@ import dev.marregui.cdb.internal.vector.Vector;
  */
 public final class Signatures {
 
-    private static final Set<String> AGGREGATES = Set.of(
-            "count", "count_distinct", "count_if", "sum", "avg", "min", "max", "first", "last",
-            "approx_percentile", "approx_median", "percentile_disc", "percentile_cont",
-            "stddev", "stddev_samp", "stddev_pop", "variance", "var_samp", "var_pop", "json_array_agg",
-            "json_object_agg", "array_elem_sum", "array_elem_avg", "array_elem_min", "array_elem_max"
-    );
     private static final Set<String> COMPARISONS = Set.of("=", "!=", "<", "<=", ">", ">=");
     private static final Set<String> WINDOW_ONLY = Set.of("lag", "lead", "row_number", "first_value", "last_value");
 
     private Signatures() {
     }
 
+    /** True for an {@link Aggregate}, and for {@code count_if}, which the planner rewrites to {@code sum}. */
     public static boolean isAggregate(final String function) {
-        return AGGREGATES.contains(function);
+        return Aggregate.of(function) != null || "count_if".equals(function);
     }
 
     /**
@@ -40,6 +36,10 @@ public final class Signatures {
         final CdbType scalar = ScalarFunctions.returnType(function, args);
         if (scalar != null) {
             return scalar;
+        }
+        final Aggregate aggregate = Aggregate.of(function);
+        if (aggregate != null) {
+            return aggregate.returnType(args);
         }
         return switch (function) {
             case "+", "-" -> additive(function, args);
@@ -54,26 +54,13 @@ public final class Signatures {
             case "is_null", "is_not_null" -> unary(function, args, CdbType.BOOLEAN);
             case "like", "ilike" -> like(function, args);
             case "case" -> caseOf(function, args);
-            case "count", "count_distinct" -> count(function, args);
-            case "sum" -> numeric(function, args, 1);
-            case "avg", "approx_median", "stddev", "stddev_samp", "stddev_pop", "variance", "var_samp", "var_pop"
-                    -> numericTo(function, args, CdbType.DOUBLE);
-            case "min", "max" -> minMax(function, args);
-            case "first", "last" -> unary(function, args, null);
-            case "array_elem_sum", "array_elem_min", "array_elem_max" -> array(function, args, null);
-            case "array_elem_avg" -> array(function, args, CdbType.DOUBLE_ARRAY);
-            case "approx_percentile" -> approxPercentile(function, args);
-            case "percentile_disc" -> percentileDisc(function, args);
-            case "percentile_cont" -> percentileCont(function, args);
-            case "json_array_agg" -> jsonArrayAgg(function, args);
-            case "json_object_agg" -> jsonObjectAgg(function, args);
             case "->>" -> json(function, args, CdbType.VARCHAR);
             case "->" -> json(function, args, CdbType.JSON);
             case "lag", "lead" -> windowValue(function, args);
             case "first_value", "last_value" -> unary(function, args, null);
             case "row_number" -> arity(function, args, 0, CdbType.LONG);
-            default -> throw new CdbException(
-                    "cannot type unknown function [function=" + function + ", args=" + args + ']', -1);
+            default -> throw new CdbException("cannot type unknown function [function=" + function + ", args=" + args
+                    + ']', -1, new UnknownFunction(function));
         };
     }
 
@@ -179,14 +166,6 @@ public final class Signatures {
         return elementwise(function, args);
     }
 
-    /** One array argument; {@code out} null: its own type. */
-    private static CdbType array(final String function, final List<CdbType> args, final CdbType out) {
-        if (!unary(function, args, null).isArray()) {
-            throw mismatch(function, args);
-        }
-        return out == null ? args.getFirst() : out;
-    }
-
     /** Two numbers, two arrays or an array and a number: DOUBLE, or an array of it, where either has one. */
     private static CdbType elementwise(final String function, final List<CdbType> args) {
         expect(function, args, 2);
@@ -197,7 +176,7 @@ public final class Signatures {
         return element == CdbType.DOUBLE ? CdbType.DOUBLE_ARRAY : CdbType.LONG_ARRAY;
     }
 
-    private static CdbType numeric(final String function, final List<CdbType> args, final int arity) {
+    static CdbType numeric(final String function, final List<CdbType> args, final int arity) {
         expect(function, args, arity);
         return numeric(function, args, args);
     }
@@ -218,13 +197,13 @@ public final class Signatures {
         return dbl ? CdbType.DOUBLE : CdbType.LONG;
     }
 
-    private static CdbType numericTo(final String function, final List<CdbType> args, final CdbType out) {
+    static CdbType numericTo(final String function, final List<CdbType> args, final CdbType out) {
         numeric(function, args, 1);
         return out;
     }
 
     /** One argument at most, as a second one would be ignored; {@code count} alone does without. */
-    private static CdbType count(final String function, final List<CdbType> args) {
+    static CdbType count(final String function, final List<CdbType> args) {
         if (args.size() > 1 || args.isEmpty() && !"count".equals(function)) {
             throw mismatch(function, args);
         }
@@ -309,16 +288,6 @@ public final class Signatures {
         return out;
     }
 
-    /** QuestDB's {@code min} and {@code max} of text are STRING, of SYMBOL too. */
-    private static CdbType minMax(final String function, final List<CdbType> args) {
-        expect(function, args, 1);
-        final CdbType t = args.getFirst();
-        if (t == CdbType.BOOLEAN || !Vector.isKeyType(t)) {
-            throw mismatch(function, args);
-        }
-        return t.isText() ? CdbType.VARCHAR : t;
-    }
-
     /** A window function that keeps one value of its argument for a frame, but no array and no BINARY value. */
     private static CdbType kept(final String function, final List<CdbType> args) {
         final CdbType type = unary(function, args, null);
@@ -326,29 +295,6 @@ public final class Signatures {
             throw mismatch(function, args);
         }
         return type;
-    }
-
-    private static CdbType approxPercentile(final String function, final List<CdbType> args) {
-        if (args.size() < 2 || args.size() > 3) {
-            throw mismatch(function, args);
-        }
-        numeric(function, args, args.size());
-        return CdbType.DOUBLE;
-    }
-
-    /** The corpus writes {@code percentile_disc(x, p)}: the type of {@code x}. */
-    private static CdbType percentileDisc(final String function, final List<CdbType> args) {
-        numeric(function, args, 2);
-        return args.getFirst();
-    }
-
-    /** QuestDB's {@code percentile_cont(x, p)} is DOUBLE over a LONG, DOUBLE or TIMESTAMP {@code x}. */
-    private static CdbType percentileCont(final String function, final List<CdbType> args) {
-        expect(function, args, 2);
-        if (!isNumeric(args.getFirst()) && !args.getFirst().isTimestamp() || !isNumeric(args.getLast())) {
-            throw mismatch(function, args);
-        }
-        return CdbType.DOUBLE;
     }
 
     /** A JSON field operator accepts a member's name or an element's LONG index. */
@@ -359,23 +305,6 @@ public final class Signatures {
             throw mismatch(function, args);
         }
         return out;
-    }
-
-    /** Any value JSON has a form for, which BINARY has none of: {@code encode} chooses one. */
-    private static CdbType jsonArrayAgg(final String function, final List<CdbType> args) {
-        if (unary(function, args, null) == CdbType.BINARY) {
-            throw mismatch(function, args);
-        }
-        return CdbType.JSON;
-    }
-
-    /** A member's name, a text as {@code json_object} takes it, and its value, as {@link #jsonArrayAgg} takes it. */
-    private static CdbType jsonObjectAgg(final String function, final List<CdbType> args) {
-        expect(function, args, 2);
-        if (!args.getFirst().isText() || args.getFirst() == CdbType.JSON || args.getLast() == CdbType.BINARY) {
-            throw mismatch(function, args);
-        }
-        return CdbType.JSON;
     }
 
     /** {@code lag(x[, offset[, default]])} and {@code lead}: the type of {@code x}. */
@@ -396,7 +325,7 @@ public final class Signatures {
     }
 
     /** {@code out} null: the argument's own type. */
-    private static CdbType unary(final String function, final List<CdbType> args, final CdbType out) {
+    static CdbType unary(final String function, final List<CdbType> args, final CdbType out) {
         expect(function, args, 1);
         return out == null ? args.getFirst() : out;
     }
@@ -423,9 +352,20 @@ public final class Signatures {
         return type.isTimestamp() || type == CdbType.LONG || isSqlText(type);
     }
 
-    private static void expect(final String function, final List<CdbType> args, final int arity) {
+    static void expect(final String function, final List<CdbType> args, final int arity) {
         if (args.size() != arity) {
             throw mismatch(function, args);
+        }
+    }
+
+    /** The cause of the refusal of a name that is no function, which tells it from that of a function's arguments. */
+    public static final class UnknownFunction extends RuntimeException {
+
+        @Serial
+        private static final long serialVersionUID = 1L;
+
+        private UnknownFunction(final String function) {
+            super("unknown function [function=" + function + ']', null, false, false);
         }
     }
 }

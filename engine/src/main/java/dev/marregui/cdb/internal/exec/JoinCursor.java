@@ -117,8 +117,8 @@ final class JoinCursor implements Cursor {
             if (right != null) {
                 checkWidths(fields, leftWidth, right.fields().size());
             }
-        } catch (final RuntimeException e) {
-            closeInputs();
+        } catch (final RuntimeException | Error e) {
+            Rows.closeAfter(e, this::closeInputs);
             throw e;
         }
         packer = new RowsPacker(fields);
@@ -149,8 +149,8 @@ final class JoinCursor implements Cursor {
         final VectorFn compiled;
         try {
             compiled = on == null ? null : Functions.compile(on, nowMicros);
-        } catch (final RuntimeException e) {
-            Rows.close(left, right);
+        } catch (final RuntimeException | Error e) {
+            Rows.closeAfter(e, () -> Rows.close(left, right));
             throw e;
         }
         return new JoinCursor(left, right, kind, compiled, fields, ctx);
@@ -195,8 +195,8 @@ final class JoinCursor implements Cursor {
             final boolean leftJoin = kind(kind) == Kind.LEFT;
             checkWidths(fields, left.fields().size(), right.fields().size());
             return new FrameJoin(left, right, kind, leftJoin, keys == null ? on : null, keys, nowMicros, fields);
-        } catch (final RuntimeException e) {
-            FrameJoin.close(null, right, left);
+        } catch (final RuntimeException | Error e) {
+            Rows.closeAfter(e, () -> FrameJoin.close(null, right, left));
             throw e;
         }
     }

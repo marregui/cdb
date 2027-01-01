@@ -101,7 +101,7 @@ class ViewRefresherTest {
                 refresher.clockMicros = () -> Db.NOW_MICROS;
                 refresher.start();
                 // the writer of the view's table is taken: no refresh ends before the last commit
-                try (final TableWriter _ = db.store.writer("w", UpdateRunner.WAIT_MILLIS)) {
+                try (final TableWriter _ = db.store.writer("w", TableChange.WAIT_MILLIS)) {
                     for (int i = 0; i < commits; i++) {
                         db.run("INSERT INTO t VALUES ('2026-11-10T01:00:00Z', 'a', " + i + ')');
                     }
@@ -203,7 +203,7 @@ class ViewRefresherTest {
             db.createBase();
             db.run("CREATE MATERIALIZED VIEW w REFRESH ON COMMIT PARTITION BY DAY AS " + HOURLY);
             try (final ViewRefresher refresher = new ViewRefresher(db.store, "test")) {
-                try (final TableWriter _ = db.store.writer("w", UpdateRunner.WAIT_MILLIS)) {
+                try (final TableWriter _ = db.store.writer("w", TableChange.WAIT_MILLIS)) {
                     refresher.start();
                     assertThat(failed.await(LONG_WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
                     assertThat(db.status("w").reason()).isNull();
@@ -232,7 +232,7 @@ class ViewRefresherTest {
                 looked.release();
                 return Db.NOW_MICROS;
             };
-            try (final TableWriter _ = db.store.writer("w", UpdateRunner.WAIT_MILLIS)) {
+            try (final TableWriter _ = db.store.writer("w", TableChange.WAIT_MILLIS)) {
                 refresher.start();
                 assertThat(looked.tryAcquire(LONG_WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
                 final long startNanos = System.nanoTime();
@@ -391,10 +391,12 @@ class ViewRefresherTest {
             db.run("CREATE MATERIALIZED VIEW w REFRESH ON COMMIT PARTITION BY DAY AS " + HOURLY);
             try (final ViewRefresher refresher = new ViewRefresher(db.store, "test")) {
                 refresher.start();
-                assertThat(settles(() -> db.dirty("w").isEmpty())).as("clean before the insert").isTrue();
+                awaitClean(db, "w");
                 db.run("INSERT INTO t SELECT timestamp_sequence('2026-10-01', " + 1_600_000_000_000L / rows
                         + "), 'c', x % 7 FROM long_sequence(" + rows + ')');
-                assertThat(settles(() -> db.dirty("w").isEmpty())).as("the insert's rows are stored").isTrue();
+                // a refresh that is lost stays lost, so the long bound finds it too, and a slow disk does not reach it
+                assertThat(holds(() -> db.dirty("w").isEmpty(), LONG_WAIT_SECONDS))
+                        .as(() -> "the insert's rows are stored " + db.status("w")).isTrue();
             }
         }
     }

@@ -107,7 +107,7 @@ table, and `CdbLayersTest` checks it. How each works inside is on a page of its 
 | `internal.store` | Snapshots, commits and the threads behind them, which share the locks of section 5 | `Store`, `TableState`, `DefaultWriter`, `GeneratedColumns`, `Applier`, `ApplySchedule`, `Checkpointer`, `Checkpoint`, `Compressor`, `LogForcer`, `IlpAppender`, `StorageBudget`, `Views` and `ViewState` (what each view has yet to compute) |
 | `internal.sql` | Text to a syntax tree | `Lexer`, `Parser`, `Ast`, `SqlJson` (where a JSON value starts in a statement) |
 | `internal.plan` | The plan tree | `Plan`, `Bound`, `ColumnUse`, `PlanText` |
-| `internal.expr` | Expressions and functions, with their type rules | `Functions`, `ScalarFunctions`, `Signatures`, `Arithmetic`, `Comparison`, `Logic`, `Cast`, `InSet`, `Like`, `TimeFns`, `DateFormat`, `TextFns`, `BinaryFns`, `JsonFns`, `GeneratorFns` |
+| `internal.expr` | Expressions and functions, with their type rules | `Functions`, `ScalarFunctions`, `Signatures`, `Aggregate`, `Arithmetic`, `Comparison`, `Logic`, `Cast`, `InSet`, `Like`, `TimeFns`, `DateFormat`, `TextFns`, `BinaryFns`, `JsonFns`, `GeneratorFns` |
 | `internal.agg` | Aggregate functions | `Accumulator`, `Aggregates`, `VarianceAccumulator` and other implementations |
 | `internal.exec.pool` | The threads of parallel queries, of Parquet files read ahead and of an `INSERT`'s files | `QueryPool`, `QueryContext` |
 | `internal.catalog` | Table, column, partition, write-ahead log and storage listings; the rows of files | `Catalog`, `Listings` (`tables()`, `SHOW COLUMNS`, `show_wal()`, `SHOW STORAGE`), `FileCursor`, `ParquetFrames`, `FileTerms`, `CsvRows`, `CsvRecords` |
@@ -334,7 +334,7 @@ the partition. The last part, the tail, is written anew by each batch with late 
 **Changes to committed rows.** No path writes into a column file below the rows its version committed: appends go past
 the end, and anything else writes a new version folder. So a new version hard-links the files of every column it does
 not change from the version before (`StoreFiles.link`, a copy where the file system has no hard links), and a reader
-of the old version still reads its own rows. `UpdateRunner.rewritePartitions` runs `UPDATE` and `DELETE` partition by
+of the old version still reads its own rows. `TableChange.rewritePartitions` runs `UPDATE` and `DELETE` partition by
 partition: it first scans only the columns the condition reads and skips a partition with no match. For a matching
 partition, `DELETE` drops it (`TableWriter.dropPartition`) and appends the rows that stay; `UPDATE` appends every row
 of it with the assigned columns only, and `TableWriter.replaceColumns` writes those columns into a new version that

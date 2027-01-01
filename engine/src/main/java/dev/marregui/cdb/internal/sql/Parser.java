@@ -556,7 +556,10 @@ public final class Parser {
             } while (acceptSymbol(","));
             expectSymbol(")");
         }
-        final boolean alignToCalendar = acceptWord("align") && alignment();
+        final boolean alignToCalendar = acceptWord("align");
+        if (alignToCalendar) {
+            toCalendar();
+        }
         return new Ast.SampleBy(count, unit.text(), List.copyOf(fill), alignToCalendar);
     }
 
@@ -578,11 +581,11 @@ public final class Parser {
         throw unexpected("fill value");
     }
 
-    /** {@code TO CALENDAR} is true; {@code TO FIRST OBSERVATION}, which cdb does not run, is refused. */
-    private boolean alignment() {
+    /** Reads {@code TO CALENDAR}; {@code TO FIRST OBSERVATION}, which cdb does not run, is refused. */
+    private void toCalendar() {
         expectWord("to");
         if (acceptWord("calendar")) {
-            return true;
+            return;
         }
         final int pos = peek().start();
         expectWord("first");
@@ -1712,12 +1715,8 @@ public final class Parser {
     private JsonNumber jsonNumericScalar() {
         final boolean negative = acceptSymbol("-");
         final Lexer.Token token = expect(Lexer.Kind.NUMBER, "JSON numeric literal");
-        try {
-            return JsonNumber.parse(negative ? "-" + token.text() : token.text());
-        } catch (final NumberFormatException failure) {
-            throw new CdbException("invalid JSON numeric literal [number=" + token.text() + ']', token.start(),
-                    failure);
-        }
+        // every number the lexer gives is one JsonNumber reads
+        return JsonNumber.parse(negative ? "-" + token.text() : token.text());
     }
 
     private Ast.Over over() {
@@ -1904,11 +1903,8 @@ public final class Parser {
     }
 
     private Lexer.Token next() {
-        final Lexer.Token token = peek();
-        if (token.kind() != Lexer.Kind.END) {
-            index++;
-        }
-        return token;
+        // every caller has seen which token stands here, so never the end, which is the last
+        return tokens.get(index++);
     }
 
     private boolean isWord(final String word) {

@@ -133,7 +133,7 @@ public final class JsonEquality {
 
     // reads the member name at a[p] onto names: the offset past its colon
     private int name(final byte[] a, final int p, final int to) {
-        names.push(string(a, p, to));
+        names.push(string(a, p));
         return Json.whitespace(a, end, to) + 1;
     }
 
@@ -141,7 +141,7 @@ public final class JsonEquality {
     private String scalar(final byte[] a, final int p, final int to) {
         return switch (a[p]) {
             case '"' -> {
-                final String text = string(a, p, to);
+                final String text = string(a, p);
                 final StringBuilder quoted = new StringBuilder(text.length() + 2);
                 Json.appendQuoted(quoted, text);
                 yield quoted.toString();
@@ -262,7 +262,8 @@ public final class JsonEquality {
             out.append(carry);
         }
         int lead = 0;
-        while (carry <= 0 && lead < digits.length - 1 && digits[lead] == '0') {
+        // the number is greater than |delta|, so one of its digits is not 0
+        while (carry <= 0 && digits[lead] == '0') {
             lead++;
         }
         return out.append(digits, lead, digits.length - lead);
@@ -273,11 +274,11 @@ public final class JsonEquality {
     }
 
     // the decoded string at a[p], a quote; end is set past its closing quote
-    private String string(final byte[] a, final int p, final int to) {
+    private String string(final byte[] a, final int p) {
         decoded.setLength(0);
         int run = p + 1;
         int q = run;
-        while (q < to && a[q] != '"') {
+        while (a[q] != '"') {
             if (a[q] != '\\') {
                 q++;
                 continue;

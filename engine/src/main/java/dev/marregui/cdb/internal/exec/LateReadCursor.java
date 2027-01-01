@@ -142,25 +142,17 @@ final class LateReadCursor implements Cursor {
             try {
                 sorted = SortCursor.parallel(source, sort.keys(), sort.limit());
             } catch (final RuntimeException | Error e) {
-                source.close();
+                Rows.closeAfter(e, source::close);
                 throw e;
             }
             try {
                 return new LateReadCursor(scan, reads.get(scan), narrow, sorted, reader);
             } catch (final RuntimeException | Error e) {
-                try {
-                    sorted.close();
-                } catch (final RuntimeException closeFailure) {
-                    e.addSuppressed(closeFailure);
-                }
+                Rows.closeAfter(e, sorted::close);
                 throw e;
             }
         } catch (final RuntimeException | Error e) {
-            try {
-                reader.close();
-            } catch (final RuntimeException closeFailure) {
-                e.addSuppressed(closeFailure);
-            }
+            Rows.closeAfter(e, reader::close);
             throw e;
         }
     }

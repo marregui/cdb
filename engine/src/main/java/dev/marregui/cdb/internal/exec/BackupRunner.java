@@ -208,7 +208,7 @@ public final class BackupRunner {
         try {
             def = reader.def();
             copy.create(def.withTtlMicrosOrMonths(0L), false);
-            writer = copy.writer(def.name(), UpdateRunner.WAIT_MILLIS);
+            writer = copy.writer(def.name(), TableChange.WAIT_MILLIS);
         } catch (final RuntimeException | Error e) {
             try {
                 reader.close();
@@ -232,7 +232,7 @@ public final class BackupRunner {
                 attach = null;
             }
             // lent, as the rewrite closes its reader: the snapshot keeps the Parquet files read below from a drop
-            long rows = UpdateRunner.rewrite("BACKUP", def.name(), null, new Lent(reader), writer, 0L,
+            long rows = TableChange.rewrite("BACKUP", def.name(), null, new Lent(reader), writer, 0L,
                     (fields, timestamp) -> new Batches(writer, fields, timestamp, cancelCheck));
             if (detach.length > 0) {
                 writer.changePartitionMembership(PartitionAction.DETACH, detach);
@@ -461,7 +461,7 @@ public final class BackupRunner {
     }
 
     /** Appends every row of each page to the copy, committing once {@link #BATCH_ROWS} rows are pending. */
-    private static final class Batches implements UpdateRunner.PageEdit {
+    private static final class Batches implements TableChange.PageEdit {
 
         private final TableWriter writer;
         private final List<Field> fields;
@@ -485,7 +485,7 @@ public final class BackupRunner {
         public void apply(final Page page, final boolean[] hit) {
             cancelCheck.run();
             for (int r = 0; r < page.size; r++) {
-                UpdateRunner.append(writer, fields, timestamp, page, r, null, 0);
+                TableChange.append(writer, fields, timestamp, page, r, null, 0);
             }
             pending += page.size;
             if (pending >= BATCH_ROWS) {

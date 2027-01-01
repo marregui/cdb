@@ -366,7 +366,7 @@ public final class ScalarFunctions {
         VectorFn compile(Bound.Call call, long nowMicros);
     }
 
-    private interface TypeRule {
+    interface TypeRule {
         CdbType resolve(String name, List<CdbType> args);
     }
 }

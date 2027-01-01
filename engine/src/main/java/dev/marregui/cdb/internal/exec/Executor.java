@@ -107,11 +107,7 @@ public final class Executor {
             try {
                 answers = !read.isStale(store) || rebuilds == VIEW_REBUILDS_MAX;
             } catch (final RuntimeException | Error e) {
-                try {
-                    rows.close();
-                } catch (final RuntimeException closeFailure) {
-                    e.addSuppressed(closeFailure);
-                }
+                Rows.closeAfter(e, rows::close);
                 throw e;
             }
             if (answers) {
@@ -452,11 +448,7 @@ public final class Executor {
         try {
             return build.apply(source);
         } catch (final RuntimeException | Error e) {
-            try {
-                source.close();
-            } catch (final RuntimeException closeFailure) {
-                e.addSuppressed(closeFailure);
-            }
+            Rows.closeAfter(e, source::close);
             throw e;
         }
     }
@@ -812,11 +804,6 @@ public final class Executor {
         return columns;
     }
 
-    /** True when {@code plan} changes the store rather than returning rows. */
-    public static boolean changesStore(final Plan plan) {
-        return plan instanceof Plan.Change;
-    }
-
     /**
      * The cursor {@code build} makes over {@code child}; when building fails, {@code child} is closed before the
      * failure propagates, so a table reader opened below never outlives a query that could not be planned to the end.
@@ -825,11 +812,7 @@ public final class Executor {
         try {
             return build.apply(child);
         } catch (final RuntimeException | Error e) {
-            try {
-                child.close();
-            } catch (final RuntimeException closeFailure) {
-                e.addSuppressed(closeFailure);
-            }
+            Rows.closeAfter(e, child::close);
             throw e;
         }
     }

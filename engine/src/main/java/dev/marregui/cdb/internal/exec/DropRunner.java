@@ -16,10 +16,10 @@ final class DropRunner {
 
     /** The number of rows removed. */
     static long truncate(final Plan.Truncate truncate, final Store store) {
-        try (final TableWriter writer = store.writer(truncate.table(), UpdateRunner.WAIT_MILLIS)) {
+        try (final TableWriter writer = store.writer(truncate.table(), TableChange.WAIT_MILLIS)) {
             final long rows = rowCount(store, truncate.table());
             writer.truncate();
-            UpdateRunner.commitCheckpoint(writer);
+            TableChange.commitCheckpoint(writer);
             return rows;
         }
     }
@@ -35,7 +35,7 @@ final class DropRunner {
             throw new CdbException("cannot drop partitions with unpaired range bounds [table=" + drop.table()
                     + ", from=" + from.length + ", to=" + to.length + ']', -1);
         }
-        try (final TableWriter writer = store.writer(drop.table(), UpdateRunner.WAIT_MILLIS)) {
+        try (final TableWriter writer = store.writer(drop.table(), TableChange.WAIT_MILLIS)) {
             if (drop.action() != PartitionAction.DROP) {
                 return writer.changePartitionMembership(drop.action(), from);
             }
@@ -43,14 +43,14 @@ final class DropRunner {
             for (int i = 0; i < from.length; i++) {
                 writer.dropPartitions(from[i], to[i]);
             }
-            UpdateRunner.commitCheckpoint(writer);
+            TableChange.commitCheckpoint(writer);
             return before - partitionCount(store, drop.table());
         }
     }
 
     /** 0, as for every DDL statement; a missing table is refused unless the statement says IF EXISTS. */
     static long dropTable(final Plan.DropTable drop, final Store store) {
-        if (!store.dropTable(drop.table(), UpdateRunner.WAIT_MILLIS) && !drop.ifExists()) {
+        if (!store.dropTable(drop.table(), TableChange.WAIT_MILLIS) && !drop.ifExists()) {
             throw new CdbException("cannot find table [table=" + drop.table() + ']', drop.pos());
         }
         return 0;

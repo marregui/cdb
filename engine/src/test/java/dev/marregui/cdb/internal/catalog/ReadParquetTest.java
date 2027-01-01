@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
@@ -25,6 +26,7 @@ import org.apache.parquet.format.ColumnMetaData;
 import org.apache.parquet.format.CompressionCodec;
 import org.apache.parquet.format.Encoding;
 import org.apache.parquet.format.FileMetaData;
+import org.apache.parquet.format.KeyValue;
 import org.apache.parquet.format.PageHeader;
 import org.apache.parquet.format.Statistics;
 import org.apache.parquet.format.Util;
@@ -254,6 +256,42 @@ class ReadParquetTest {
         Files.move(days.getFirst(), files.resolve("z.parquet"));
         assertThat(cdb.run("SELECT * FROM read_parquet('*.parquet')").rowCount()).isEqualTo(attached.size());
         assertThatThrownBy(() -> cdb.run(sampled)).isInstanceOf(CdbException.class);
+    }
+
+    /// An archived file says which column orders its rows. One whose rows are in another order, or have no time, is
+    /// refused while it is read, as the statement relies on the order.
+    @Test
+    void anArchiveWithRowsOutOfOrderIsRefused() throws IOException {
+        archive("trades", 1, 10);
+        copyArchive("trades", 1, "day.parquet");
+        final List<KeyValue> archived = new ArrayList<>();
+        FileFixture.changeFooter(files.resolve("day.parquet"), footer -> {
+            archived.addAll(footer.getKey_value_metadata());
+            archived.stream().filter(entry -> entry.getKey().equals("cdb.timestamp.index"))
+                    .forEach(entry -> entry.setValue("0"));
+        });
+        final Long[][] orders = {{10L, 5L}, {null, 5L}, {5L, 10L}};
+        for (int i = 0; i < orders.length; i++) {
+            final Long[] times = orders[i];
+            final Path file = files.resolve("times" + i + ".parquet");
+            FileFixture.parquet(file, "message t { optional int64 ts (TIMESTAMP(MICROS,true)); }", times.length,
+                    (group, row) -> {
+                        if (times[row] != null) {
+                            group.append("ts", times[row]);
+                        }
+                    });
+            FileFixture.changeFooter(file, footer -> footer.setKey_value_metadata(archived));
+        }
+
+        for (int i = 0; i < 2; i++) {
+            final String name = "times" + i + ".parquet";
+            assertThatThrownBy(() -> cdb.run("SELECT ts FROM read_parquet('" + name + "')"))
+                    .isInstanceOf(CdbException.class)
+                    .hasMessage("cannot read file with rows out of timestamp order [file=" + name + ']');
+        }
+        final CdbResult ordered = cdb.run("SELECT ts FROM read_parquet('times2.parquet')");
+        assertThat(ordered.timestampIndex()).isZero();
+        assertThat(ordered.rowCount()).isEqualTo(2);
     }
 
     /// A file works wherever a table does: joined to live rows, in a sub-query, in WITH, and as the source of an

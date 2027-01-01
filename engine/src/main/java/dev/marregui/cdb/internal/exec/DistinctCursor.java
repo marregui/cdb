@@ -30,8 +30,8 @@ final class DistinctCursor implements Cursor {
                 types.add(field.type());
             }
             seen = new AggKeys(types);
-        } catch (final RuntimeException e) {
-            child.close();
+        } catch (final RuntimeException | Error e) {
+            Rows.closeAfter(e, child::close);
             throw e;
         }
     }

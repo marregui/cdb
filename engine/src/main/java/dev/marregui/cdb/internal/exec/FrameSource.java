@@ -71,7 +71,7 @@ public final class FrameSource implements AutoCloseable, FrameInput {
             scanFilter = scanFilter(segment, scan, nowMicros);
             frames = List.copyOf(Frames.of(scan, reader, frameRows));
         } catch (final RuntimeException | Error e) {
-            close();
+            Rows.closeAfter(e, this::close);
             throw e;
         }
     }
@@ -178,11 +178,6 @@ public final class FrameSource implements AutoCloseable, FrameInput {
     @Override
     public int frames() {
         return Math.max(1, frames.size());
-    }
-
-    /** True when the frames run newest first ({@link Plan.Scan#newestFirst()}). */
-    public boolean newestFirst() {
-        return scan.newestFirst();
     }
 
     /**

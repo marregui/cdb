@@ -5,8 +5,10 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
+import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -18,6 +20,7 @@ import dev.marregui.cdb.internal.catalog.Catalog;
 import dev.marregui.cdb.internal.exec.Executor;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.plan.Plan;
+import dev.marregui.cdb.internal.plan.PlanText;
 import dev.marregui.cdb.internal.sql.Parser;
 import dev.marregui.cdb.internal.store.Store;
 import dev.marregui.cdb.internal.vector.Cursor;
@@ -36,8 +39,14 @@ class ScanDifferentialTest {
     private static final DateTimeFormatter ISO = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z'")
             .withZone(ZoneOffset.UTC);
     private static final String[] OPS = {"=", "!=", "<", "<=", ">", ">="};
+    private static final Pattern COLUMN = Pattern.compile("(?<!['\\w])(ts|at|x|d|s|v|b)(?!['\\w])");
+    private static final Pattern TIME = Pattern.compile("\\bts\\b");
+    // true of every row, but by a call that may be refused, which keeps every condition beside it where it is written
+    private static final String GUARD = " AND dateadd('y', 0, " + iso(BASE) + ") = " + iso(BASE);
+    private static final int SHAPES = 12;
     private static final int TABLES = 10;
     private static final int QUERIES = 60;
+    private static final int MOVED_TABLES = 4;
 
     @TempDir
     private Path root;
@@ -133,11 +142,17 @@ class ScanDifferentialTest {
     }
 
     /// A table of random rows over a few hours, one partition an hour; timestamps strictly rising when `unique`, else
-    /// with runs of equal ones. Returns its last timestamp.
-    private static long table(final Store store, final String name, final Random random, final boolean unique) {
+    /// with runs of equal ones. At most `most` rows. Returns its last timestamp.
+    private static long table(
+            final Store store,
+            final String name,
+            final Random random,
+            final boolean unique,
+            final int most
+    ) {
         run(store, "CREATE TABLE " + name + " (ts TIMESTAMP, x LONG, d DOUBLE, s SYMBOL, v VARCHAR, b BOOLEAN,"
                 + " at TIMESTAMP) TIMESTAMP(ts) PARTITION BY HOUR");
-        final int rows = 1 + random.nextInt(random.nextBoolean() ? 40 : 3000);
+        final int rows = 1 + random.nextInt(most);
         final long step = 1 + random.nextInt(20_000_000);
         long ts = BASE + random.nextInt(1_000_000);
         StringBuilder sql = new StringBuilder();
@@ -184,6 +199,55 @@ class ScanDifferentialTest {
             case 16 -> "ts IN (" + iso(at) + ", " + iso(first + random.nextLong(Math.max(1, last - first + 2))) + ')';
             default -> "ts BETWEEN " + iso(at) + " AND " + iso(first + random.nextLong(Math.max(1, last - first + 2)));
         };
+    }
+
+    /// `term` with each of its columns read from `alias`.
+    private static String of(final String alias, final String term) {
+        return COLUMN.matcher(term).replaceAll(alias + ".$1");
+    }
+
+    /// A query over `l` and `r` with a condition over a join, a set operation, a grouping, a window or a subquery, each
+    /// condition followed by `guard`.
+    private static String shape(final Random random, final int kind, final long last, final String guard) {
+        final boolean kept = !guard.isEmpty();
+        final String one = open(term(random, BASE, last), kept);
+        final String other = open(term(random, BASE, last), kept);
+        final String both = " WHERE " + of("a", one) + " AND " + of("b", other) + guard;
+        final String time = iso(BASE + random.nextLong(last - BASE + 1));
+        return switch (kind) {
+            case 0 -> "SELECT a.ts, a.x, b.ts, b.v, b.d FROM l a JOIN r b ON a.s = b.s AND a.x = b.x" + both;
+            case 1 -> "SELECT a.ts, a.x, b.ts, b.v, b.d FROM l a LEFT JOIN r b ON a.s = b.s AND "
+                    + of("b", other) + " WHERE " + of("a", one) + " AND "
+                    + of("b", open(term(random, BASE, last), kept)) + guard;
+            case 2 -> "SELECT a.ts, b.ts, a.x + b.x FROM l a CROSS JOIN r b" + both + " AND a.x < b.x";
+            case 3 -> "SELECT a.ts, b.ts, b.x FROM l a ASOF JOIN r b ON s" + both;
+            case 4 -> "SELECT a.ts, b.ts, b.x FROM l a JOIN r b ON a.s = b.s AND b.ts "
+                    + pick(random, "BETWEEN dateadd('s', -20, a.ts) AND dateadd('s', 20, a.ts)", ">= a.ts", "< a.ts")
+                    + both;
+            case 5 -> "SELECT * FROM (SELECT * FROM l " + pick(random, "UNION ALL", "UNION", "EXCEPT", "INTERSECT")
+                    + " SELECT * FROM r) WHERE " + one + guard;
+            case 6 -> "SELECT * FROM (SELECT s, x, count() n, min(ts) ts FROM l WHERE " + one + guard
+                    + " GROUP BY s, x) WHERE x " + pick(random, OPS) + " 1 AND " + open("ts >= ", kept) + time + guard;
+            case 7 -> "SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY s ORDER BY ts) n FROM l WHERE " + one
+                    + guard + ") WHERE " + other + guard;
+            case 8 -> "SELECT ts, x FROM l WHERE x IN (SELECT x FROM r WHERE " + one + guard + ") AND " + other + guard;
+            case 9 -> "SELECT * FROM (SELECT ts, s, sum(x) x FROM l SAMPLE BY 1m) WHERE ts " + pick(random, OPS) + ' '
+                    + time + guard;
+            case 10 -> "SELECT ts, x FROM l WHERE " + open("ts ", kept) + pick(random, OPS) + " dateadd('"
+                    + pick(random, "h", "m", "s", "u") + "', " + (random.nextInt(9) - 4) + ", " + time + ')' + guard;
+            default -> "SELECT ts, x FROM l WHERE " + open(pick(random, "ts", "at"), kept) + ' ' + pick(random, OPS)
+                    + " CAST(" + time + " AS TIMESTAMP_NS)" + guard;
+        };
+    }
+
+    /// `term`, and when it is of the `kept` query with the table's time as a sum, which bounds no scan: the two plans
+    /// would else read the same range, found by the same code.
+    private static String open(final String term, final boolean kept) {
+        return kept ? TIME.matcher(term).replaceAll("(ts + 0)") : term;
+    }
+
+    private static List<String> sorted(final List<List<Object>> rows) {
+        return rows.stream().map(List::toString).sorted().toList();
     }
 
     private static String query(final Random random, final String table, final boolean unique, final long last) {
@@ -319,7 +383,7 @@ class ScanDifferentialTest {
             for (int t = 0; t < TABLES; t++) {
                 final boolean unique = t % 2 == 0;
                 final String name = "r" + t;
-                final long last = table(store, name, random, unique);
+                final long last = table(store, name, random, unique, random.nextBoolean() ? 40 : 3000);
                 for (int q = 0; q < QUERIES; q++) {
                     final String sql = query(random, name, unique, last);
                     final Plan planned = Planner.plan(Parser.parse(sql), store::def, NOW);
@@ -337,5 +401,68 @@ class ScanDifferentialTest {
         assertThat(queries).isEqualTo(TABLES * QUERIES);
         assertThat(withTerms).isGreaterThan(queries / 4);
         assertThat(answered).isGreaterThan(queries / 4);
+    }
+
+    /// Conditions over joins, set operations, groupings, windows and subqueries: the plan that moves them to the scans
+    /// answers the rows of the plan that cannot move any, as each has a term beside it that may be refused.
+    @Test
+    void aConditionMovedBelowAStepNeverChangesAnAnswer() {
+        final long seed = Long.getLong("cdb.scan.seed", System.nanoTime());
+        System.out.println("aConditionMovedBelowAStepNeverChangesAnAnswer seed=" + seed);
+        final Random random = new Random(seed);
+        final int[] answered = new int[SHAPES];
+        int withTerms = 0;
+        // a shape that kept no row of the tables so far gets more of them: some conditions keep few
+        for (int t = 0; t < MOVED_TABLES || t < 10 * MOVED_TABLES && Arrays.stream(answered).anyMatch(n -> n == 0);
+                t++) {
+            try (final Store store = Store.open(root.resolve("moved" + t))) {
+                final long last = Math.max(table(store, "l", random, true, 40), table(store, "r", random, true, 40));
+                for (int q = 0; q < QUERIES; q++) {
+                    final int kind = q % SHAPES;
+                    final long draws = random.nextLong();
+                    final String sql = shape(new Random(draws), kind, last, "");
+                    final String kept = shape(new Random(draws), kind, last, GUARD);
+                    final Plan planned = Planner.plan(Parser.parse(sql), store::def, NOW);
+                    final Plan reference = Planner.plan(Parser.parse(kept), store::def, NOW, Catalog::fields, false);
+                    final List<String> want = sorted(rows(reference, store));
+                    assertThat(sorted(rows(planned, store))).as("seed=%d %s", seed, sql).isEqualTo(want);
+                    answered[kind] += want.size();
+                    withTerms += PlanText.of(planned).contains(" terms [") ? 1 : 0;
+                }
+            }
+        }
+        assertThat(answered).as("seed=%d rows by shape", seed).doesNotContain(0);
+        // about a third of the plans; the draw of a seed can fall under a quarter
+        assertThat(withTerms).as("seed=%d plans with terms", seed).isGreaterThan(MOVED_TABLES * QUERIES / 10);
+    }
+
+    /// A query used twice and run once answers as its text written out twice, whatever steps it is made of.
+    @Test
+    void aSharedQueryAnswersAsItsTextWrittenTwice() {
+        final long seed = Long.getLong("cdb.scan.seed", System.nanoTime());
+        System.out.println("aSharedQueryAnswersAsItsTextWrittenTwice seed=" + seed);
+        final Random random = new Random(seed);
+        try (final Store store = Store.open(root)) {
+            final long last = Math.max(table(store, "l", random, true, 60), table(store, "r", random, true, 60));
+            for (int q = 0; q < QUERIES; q++) {
+                final String where = " WHERE " + term(random, BASE, last);
+                final String query = switch (q % 6) {
+                    case 0 -> "SELECT s, x, count() n FROM l" + where + " GROUP BY s, x";
+                    case 1 -> "SELECT DISTINCT s, x, 1 n FROM l" + where;
+                    case 2 -> "SELECT s, x, row_number() OVER (ORDER BY ts) n FROM l" + where;
+                    case 3 -> "SELECT b.s, a.x, 1 n FROM l a JOIN r b ON a.s = b.s AND a.x = b.x";
+                    case 4 -> "SELECT s, x, 1 n FROM l" + where + " ORDER BY ts DESC LIMIT 7";
+                    default -> "SELECT s, x, 1 n FROM l UNION SELECT s, x, 2 n FROM r" + where;
+                };
+                final String use = "SELECT a.s, a.x, b.x, b.n FROM %s a JOIN %s b ON a.s = b.s WHERE a.x > b.x";
+                final String sql = "WITH c AS (" + query + ") " + use.formatted("c", "c");
+                final Plan planned = Planner.plan(Parser.parse(sql), store::def, NOW);
+                assertThat(PlanText.of(planned)).as("seed=%d %s", seed, sql).contains("Shared c");
+                final String twice = use.formatted('(' + query + ')', '(' + query + ')');
+                final Plan reference = Planner.plan(Parser.parse(twice), store::def, NOW, Catalog::fields, false);
+                assertThat(sorted(rows(planned, store))).as("seed=%d %s", seed, sql)
+                        .isEqualTo(sorted(rows(reference, store)));
+            }
+        }
     }
 }

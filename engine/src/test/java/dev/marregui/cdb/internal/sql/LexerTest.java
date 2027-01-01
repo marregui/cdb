@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import dev.marregui.cdb.CdbException;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /// Tokens of the lexer: kinds, values and offsets, and where its errors point.
 class LexerTest {
@@ -40,6 +41,7 @@ class LexerTest {
     /// Digits may end in QuestDB's LONG suffix, either case, which the token's text leaves out.
     @Test
     void longSuffix() {
+        assertThat(Lexer.tokenize("7L")).contains(new Lexer.Token(Lexer.Kind.NUMBER, "7", 0, 2));
         assertThat(Lexer.tokenize("60000000L 7l)")).containsExactly(
                 new Lexer.Token(Lexer.Kind.NUMBER, "60000000", 0, 9),
                 new Lexer.Token(Lexer.Kind.NUMBER, "7", 10, 12),
@@ -72,6 +74,22 @@ class LexerTest {
         assertThat(position("'abc")).isZero();
         assertThat(position("\"abc")).isZero();
         assertThat(position("a ? b")).isEqualTo(2);
+    }
+
+    /// A character that does not print is named by its code.
+    @Test
+    void aCharacterThatDoesNotPrintIsNamedByItsCode() {
+        assertThatThrownBy(() -> Lexer.tokenize("a " + (char) 1)).isInstanceOf(CdbException.class)
+                .hasMessage("unexpected character [char=U+0001, position=2]");
+    }
+
+    /// Only a letter or `_` starts a word, and no word is empty.
+    @Test
+    void words() {
+        assertThat(Lexer.isWord("_a$1")).isTrue();
+        assertThat(Lexer.isWord("")).isFalse();
+        assertThat(Lexer.isWord("1a")).isFalse();
+        assertThat(Lexer.isWord("a b")).isFalse();
     }
 
     private static int position(final String sql) {

@@ -495,7 +495,7 @@ final class JsonFns {
             final long nowMicros
     ) {
         if (text instanceof Bound.Call(final String inner, final List<Bound> args, final CdbType _)
-                && "->".equals(inner) && args.size() == 2 && step(args.getLast()) instanceof final JsonPath first) {
+                && "->".equals(inner) && step(args.getLast()) instanceof final JsonPath first) {
             // doc -> 'a' ->> 'b' is one lookup of both steps: the value between them is not copied out
             return compile(args.getFirst(), first.then(path), result, type, nowMicros);
         }

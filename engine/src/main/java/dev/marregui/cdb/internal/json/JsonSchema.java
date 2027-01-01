@@ -369,9 +369,8 @@ public final class JsonSchema {
             final String key = input.string(at, keyEnd);
             final int valueAt = input.start(input.start(keyEnd, to) + 1, to);
             final int valueEnd = input.end(valueAt, to);
-            if (members.putIfAbsent(key, new Span(valueAt, valueEnd)) != null) {
-                throw invalidSchema(member(path, key), "duplicate key");
-            }
+            // compile has refused a name written twice
+            members.put(key, new Span(valueAt, valueEnd));
             at = next(input, valueEnd, to);
         }
         return members;

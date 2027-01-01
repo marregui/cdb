@@ -117,7 +117,7 @@ public final class TextValues {
     }
 
     // a numeric literal read as an infinity, or as 0 although its significand has a non-zero digit, overflowed the
-    // DOUBLE range, which QuestDB rejects; the words Infinity and NaN are not literals and keep their value
+    // DOUBLE range, which QuestDB rejects; the word Infinity is no literal and keeps its value
     private static boolean pastTheRange(final String text, final double value) {
         int i = 0;
         while (text.charAt(i) <= ' ') {
@@ -127,7 +127,7 @@ public final class TextValues {
             i++;
         }
         final char first = text.charAt(i);
-        if (first == 'I' || first == 'N') {
+        if (first == 'I') {
             return false;
         }
         if (Double.isInfinite(value)) {
@@ -140,7 +140,7 @@ public final class TextValues {
             if (lower == (hex ? 'p' : 'e')) {
                 return false;
             }
-            if ((c >= '1' && c <= '9') || (hex && lower >= 'a' && lower <= 'f')) {
+            if ((c >= '1' && c <= '9') || (hex && lower >= 'a')) {
                 return true;
             }
         }

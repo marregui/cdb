@@ -43,11 +43,13 @@ final class SqlStatements {
         cdbNamed.clear();
         derived = 0;
         return finish(kind, switch (kind) {
-            case SCAN -> random.percent(12) ? star(source("")) : rows(anySource(), null, false);
+            case SCAN -> random.percent(20)
+                    ? star(source(random.nextBoolean() ? "" : "a"))
+                    : rows(anySource(), null, false);
             case INNER_JOIN, LEFT_JOIN -> joined(join(kind == SqlStatement.Kind.LEFT_JOIN));
             case ASOF_JOIN -> joined(asofJoin());
             case GROUP_BY -> grouped(random.percent(80) ? anySource() : join(random.nextBoolean()), null);
-            case DISTINCT -> rows(random.percent(80) ? anySource() : join(random.nextBoolean()), null, true);
+            case DISTINCT -> distinct(random.percent(80) ? anySource() : join(random.nextBoolean()));
             case SET_OP -> setOperation();
             case WINDOW -> window(random.percent(85) ? anySource() : join(random.nextBoolean()));
             case JSON -> json();
@@ -282,6 +284,25 @@ final class SqlStatements {
                 rows ? List.of(alias + ".rn") : List.of(), rows);
     }
 
+    /// Distinct rows, or distinct groups: the groups of two keys may answer one row twice.
+    private Body distinct(final Source source) {
+        if (random.percent(75)) {
+            return rows(source, null, true);
+        }
+        final Body body = grouped(source, null);
+        final List<SqlExpr> outputs = body.outputs;
+        if (outputs.stream().anyMatch(x -> !x.exact() || x.type().isArray())) {
+            // an inexact output brings its tolerance, which would tell two equal rows apart; no array is told apart
+            return body;
+        }
+        final int from = random.nextInt(outputs.size());
+        final List<SqlExpr> kept = renamed("", outputs).subList(from, outputs.size()).stream()
+                .map(SqlDialects::oneZero).toList();
+        return new Body("SELECT DISTINCT " + selectList(kept, false, true) + " FROM (" + body.cdb + ')',
+                "SELECT DISTINCT " + selectList(kept, true, true) + " FROM (" + body.ref + ')', kept, false, List.of(),
+                0, Names.ALIASES);
+    }
+
     private SqlStatement finish(final SqlStatement.Kind kind, final Body body) {
         final int columns = body.outputs.size();
         final List<Integer> sortable = new ArrayList<>(
@@ -495,7 +516,7 @@ final class SqlStatements {
     private String orderItem(final Body body, final int key) {
         final int roll = random.nextInt(3);
         return switch (body.names) {
-            case STAR -> body.outputs.get(key).cdb();
+            case EXPRESSIONS -> body.outputs.get(key).cdb();
             case ALIASES -> roll == 0 ? String.valueOf(key + 1) : "c" + key;
             case ALIASES_AND_EXPRESSIONS -> roll == 0 ? String.valueOf(key + 1)
                     : roll == 1 ? "c" + key : body.outputs.get(key).cdb();
@@ -594,11 +615,18 @@ final class SqlStatements {
         return table(alias, TABLES);
     }
 
+    /// `*`, or `a.*` for the one table `a`, alone or among expressions.
     private Body star(final Source source) {
         final SqlExpr test = maybeTest(source.columns);
-        final Body body = select(source, source.columns, test, false);
-        return new Body("SELECT * FROM " + source.cdb + where(test, false), body.ref, source.columns, false,
-                List.of(), body.stored, Names.STAR);
+        final String alias = source.cdb.endsWith(" a") ? "a.*" : "*";
+        final List<SqlExpr> before = random.percent(40) ? List.of(expressions.value(source.columns, 1)) : List.of();
+        final List<SqlExpr> after = random.percent(40) ? List.of(expressions.value(source.columns, 1)) : List.of();
+        final List<SqlExpr> outputs = concat(concat(before, source.columns), after);
+        final Body body = select(source, outputs, test, false);
+        final String cdb = Stream.of(selectList(before, false, false), alias, selectList(after, false, false))
+                .filter(list -> !list.isEmpty()).collect(Collectors.joining(", "));
+        return new Body("SELECT " + cdb + " FROM " + source.cdb + where(test, false), body.ref, outputs, false,
+                List.of(), body.stored, Names.EXPRESSIONS);
     }
 
     private SqlStatement statement(
@@ -780,10 +808,20 @@ final class SqlStatements {
         final int form = random.nextInt(10);
         final String word = form == 0 ? "SELECT DISTINCT " : "SELECT ";
         final String tail = form == 1 ? " GROUP BY " : "";
-        SqlExpr in = SqlDialects.inQuery(x,
-                word + y.cdb() + " FROM " + inner.cdb + where(test, false) + (form == 1 ? tail + y.cdb() : ""),
-                word + y.ref() + " FROM " + inner.ref + where(test, true) + (form == 1 ? tail + y.ref() : ""),
-                random.percent(40));
+        String cdb = word + y.cdb() + " FROM " + inner.cdb + where(test, false) + (form == 1 ? tail + y.cdb() : "");
+        String ref = word + y.ref() + " FROM " + inner.ref + where(test, true) + (form == 1 ? tail + y.ref() : "");
+        if (form == 2) {
+            final String operator = ' ' + SET_OPERATORS.get(random.nextInt(SET_OPERATORS.size())) + ' ';
+            final Source other = source("y");
+            final SqlExpr z = expressions.column(other.columns, y::pairsWith);
+            cdb += operator + "SELECT " + z.cdb() + " FROM " + other.cdb;
+            ref += operator + "SELECT " + z.ref() + " FROM " + other.ref;
+        } else if (form == 3) {
+            final Limit limit = limit();
+            cdb += limit.cdb;
+            ref = limit.of(ref, orderBy(inner.order, limit.reversed));
+        }
+        SqlExpr in = SqlDialects.inQuery(x, cdb, ref, random.percent(40));
         if (random.percent(40)) {
             in = SqlDialects.and(in, expressions.test(source.columns, 1), random.percent(60));
         }
@@ -811,7 +849,7 @@ final class SqlStatements {
 
     /// What an `ORDER BY` may call an output.
     private enum Names {
-        STAR, ALIASES, ALIASES_AND_EXPRESSIONS
+        EXPRESSIONS, ALIASES, ALIASES_AND_EXPRESSIONS
     }
 
     /// The `FROM` part of a query: its text, the columns it brings into scope, the reference's sort keys for cdb's row

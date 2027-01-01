@@ -83,7 +83,7 @@ final class TimeFns {
         final String spec = Functions.constantText(args.get(0), "timestamp_floor");
         final long stride = stride(spec);
         final String units = type == CdbType.TIMESTAMP_NS ? "MywdhmsTUn" : "MywdhmsTU";
-        final char unit = unit(spec.isEmpty() ? spec : spec.substring(spec.length() - 1), units, "timestamp_floor");
+        final char unit = unit(spec.substring(spec.length() - 1), units, "timestamp_floor");
         return floor(Cast.arg(args.get(1), type, nowMicros), unit, stride, type);
     }
 

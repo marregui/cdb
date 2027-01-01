@@ -658,16 +658,16 @@ final class SortCursor implements Cursor {
                     // await hands over the run a worker built: its buffer and order are read here after it
                     sorted[i] = job.await(i);
                 }
+                closeInputs();
             } catch (final RuntimeException e) {
                 failedRuntime = e;
-                closeAfter(e);
+                Rows.closeAfter(e, this::closeInputs);
                 throw e;
             } catch (final Error e) {
                 failedError = e;
-                closeAfter(e);
+                Rows.closeAfter(e, this::closeInputs);
                 throw e;
             }
-            closeInputs();
             final RowsBuffer[] buffers = new RowsBuffer[frames];
             long total = 0;
             position = new int[frames];
@@ -693,15 +693,6 @@ final class SortCursor implements Cursor {
             pickRow = new int[page];
         }
 
-        /** Closes the inputs after {@code failure}, a failure of the close suppressed into it. */
-        private void closeAfter(final Throwable failure) {
-            try {
-                closeInputs();
-            } catch (final RuntimeException closeFailure) {
-                failure.addSuppressed(closeFailure);
-            }
-        }
-
         /** Frame {@code frame} sorted, on any thread; its input is closed whether or not the sort succeeds. */
         private SortCursor sortFrame(final int frame) {
             final Cursor input = open.apply(frame);
@@ -710,11 +701,7 @@ final class SortCursor implements Cursor {
                 run.sort();
                 return run;
             } catch (final RuntimeException | Error e) {
-                try {
-                    input.close();
-                } catch (final RuntimeException closeFailure) {
-                    e.addSuppressed(closeFailure);
-                }
+                Rows.closeAfter(e, input::close);
                 throw e;
             }
         }

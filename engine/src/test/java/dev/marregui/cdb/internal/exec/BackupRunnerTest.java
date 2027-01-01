@@ -39,7 +39,7 @@ class BackupRunnerTest {
     // the row timestamps of the tables the tests write through a TableWriter: 2026-11-01T00:00:00Z
     private static final long BASE_MICROS = 1_793_491_200_000_000L;
     // a writer's wait for another to close: the runners' own
-    private static final long WAIT_MILLIS = UpdateRunner.WAIT_MILLIS;
+    private static final long WAIT_MILLIS = TableChange.WAIT_MILLIS;
     // the concurrent schedules: rounds per test, the rows each dropped table holds, the tables a round can drop, the
     // rows the written table holds before the race and the most commits its writer makes during one
     private static final int ROUNDS = 4;

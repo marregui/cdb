@@ -145,7 +145,7 @@ final class BinaryFns {
     }
 
     /**
-     * Sets value {@code i} of {@code out} to the bytes {@code text} writes as {@link #text} does, in digits of either
+     * Sets value {@code i} of {@code out} to the bytes {@code text} writes as {@link #write} does, in digits of either
      * case; false, and NULL, for any other text.
      */
     static boolean read(final String text, final Vector out, final int i) {
@@ -154,12 +154,7 @@ final class BinaryFns {
         return value != null;
     }
 
-    /** The non-NULL BINARY value {@code i} as PostgreSQL writes it, {@code \xdead}. */
-    static String text(final Vector in, final int i) {
-        return new String(hexDigits(in.arrayBytes(i), PREFIX), StandardCharsets.US_ASCII);
-    }
-
-    /** Sets value {@code i} of {@code out}, a text vector, to {@link #text} of that value of {@code in}. */
+    /** Sets text {@code i} of {@code out} to value {@code i} of {@code in} as PostgreSQL writes it, {@code \xdead}. */
     static void write(final Vector in, final Vector out, final int i) {
         if (in.isNull(i)) {
             out.setNull(i);

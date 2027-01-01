@@ -167,7 +167,7 @@ public final class ViewRefresher implements AutoCloseable, Views.Listener {
         final long openMicros = ViewRunner.aligned(status.def().view(), TimeSpans.of(beforeMicros, beforeMicros))
                 .fromMicros()[0];
         if (openMicros == Long.MIN_VALUE) {
-            // no bucket ends: the view has none
+            // no bucket ends: its unit is none there is
             schedule.closeDueMicros = Long.MAX_VALUE;
             return TimeSpans.NONE;
         }
@@ -201,8 +201,8 @@ public final class ViewRefresher implements AutoCloseable, Views.Listener {
             if (stopped) {
                 return 0L;
             }
-            if (status.invalidityOrNull() != null) {
-                // what it is to compute stays marked, and is due again once its query plans
+            if (status.invalidityOrNull() != null || ViewRunner.lacksUnit(status.def().view())) {
+                // what it is to compute stays marked, and is due again once its query plans; without a unit, never
                 schedules.remove(view);
                 requests.remove(view);
                 changed.remove(view);

@@ -663,7 +663,7 @@ public final class Planner {
                     && ascending(project.child(), c);
             case Plan.Filter filter -> ascending(filter.child(), column);
             case Plan.Limit limit -> ascending(limit.child(), column);
-            case Plan.Sort sort -> !sort.keys().isEmpty() && sort.keys().getFirst().column() == column
+            case Plan.Sort sort -> sort.keys().getFirst().column() == column
                     && !sort.keys().getFirst().descending();
             case Plan.AsOfJoin asof -> asof.leftTimestamp() == column;
             case Plan.Join join -> column < join.left().fields().size() && ascending(join.left(), column);

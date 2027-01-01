@@ -16,7 +16,6 @@ import dev.marregui.cdb.internal.planner.Planner;
 import dev.marregui.cdb.internal.sql.Ast;
 import dev.marregui.cdb.internal.sql.Parser;
 import dev.marregui.cdb.internal.store.Store;
-import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.QueryMemory;
 
 /**
@@ -213,8 +212,7 @@ public final class Cdb implements AutoCloseable {
         final Ast.Statement statement = Parser.parse(sql);
         final Ast.Statement explained = statement instanceof Ast.Explain ? statement : new Ast.Explain(statement, 0);
         return planned(explained, null, (planned, now) -> Executor.explain(
-                planned.plan() instanceof Plan.Explain(final Plan inner, final List<Field> _) ? inner : planned.plan(),
-                store, now));
+                ((Plan.Explain) planned.plan()).plan(), store, now));
     }
 
     /** A line-protocol appender; the caller closes it. */

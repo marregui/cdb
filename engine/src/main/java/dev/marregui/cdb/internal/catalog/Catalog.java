@@ -2,7 +2,11 @@ package dev.marregui.cdb.internal.catalog;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 
 import org.jetbrains.annotations.TestOnly;
 
@@ -13,6 +17,8 @@ import dev.marregui.cdb.internal.store.Store;
 import dev.marregui.cdb.internal.store.Views;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
+
+import static java.util.Map.entry;
 
 /**
  * The table functions and listings include {@code tables()} (table metadata and counters),
@@ -38,86 +44,46 @@ public final class Catalog {
     /** The function that lists the views, whose states the executor brings up to date before it opens it. */
     public static final String MATERIALIZED_VIEWS = "materialized_views";
 
-    private Catalog() {
-    }
+    private static final Map<String, Definition> DEFINITIONS = Map.ofEntries(
+            entry("tables", listing(Listings.TABLES, Listings::tables)),
+            entry("wal_tables", listing(Listings.WAL_TABLES, Listings::walTables)),
+            entry("wal_apply_stats", listing(Listings.WAL_APPLY_STATS, Listings::walApplyStats)),
+            entry(MATERIALIZED_VIEWS, new Definition(0, 0, Listings.MATERIALIZED_VIEWS,
+                    _ -> (store, _, viewState) -> Listings.materializedViews(store, viewState))),
+            entry("materialized_view_inputs",
+                    listing(Listings.MATERIALIZED_VIEW_INPUTS, Listings::materializedViewInputs)),
+            entry("materialized_view_stats",
+                    listing(Listings.MATERIALIZED_VIEW_STATS, Listings::materializedViewStats)),
+            entry("table_columns", ofTable(Listings.COLUMNS, Listings::columns)),
+            entry("show_columns", ofTable(Listings.COLUMNS, Listings::columns)),
+            entry("show_tables", listing(Listings.SHOW_TABLES, Listings::showTables)),
+            entry("storage", listing(Listings.STORAGE, Listings::storage)),
+            entry("show_create_table", ofTable(Listings.SHOW_CREATE_TABLE, Listings::showCreateTable)),
+            entry("table_partitions", ofTable(Listings.TABLE_PARTITIONS, Listings::tablePartitions)),
+            entry("show_wal", new Definition(0, 1, Listings.SHOW_WAL,
+                    args -> (store, _, _) -> Listings.showWal(store, args.isEmpty() ? null : args.getFirst()))),
+            entry(INFORMATION_SCHEMA_COLUMNS,
+                    listing(Listings.INFORMATION_SCHEMA_COLUMNS, Listings::informationSchemaColumns)),
+            entry("long_sequence", new Definition(1, 1, SequenceCursor.FIELDS, args -> {
+                final long length = sequenceLength(args.getFirst());
+                return (_, ctx, _) -> new SequenceCursor(length, ctx);
+            })),
+            entry("one_row", listing(List.of(), _ -> Listings.oneRow()))
+    );
 
-    /** The output fields of {@code function}, for the planner. */
-    public static List<Field> fields(final String function, final List<String> args) {
-        return fields(function, args, true);
+    private Catalog() {
     }
 
     /** The output fields and arity of {@code function}, without converting its arguments. */
     public static List<Field> describeFields(final String function, final List<String> args) {
-        return fields(function, args, false);
+        return definition(function, args).fields;
     }
 
-    private static List<Field> fields(final String function, final List<String> args, final boolean validateValues) {
-        return switch (function.toLowerCase(Locale.ROOT)) {
-            case "tables" -> {
-                requireArgs(function, args, 0);
-                yield Listings.TABLES;
-            }
-            case "wal_tables" -> {
-                requireArgs(function, args, 0);
-                yield Listings.WAL_TABLES;
-            }
-            case "wal_apply_stats" -> {
-                requireArgs(function, args, 0);
-                yield Listings.WAL_APPLY_STATS;
-            }
-            case MATERIALIZED_VIEWS -> {
-                requireArgs(function, args, 0);
-                yield Listings.MATERIALIZED_VIEWS;
-            }
-            case "materialized_view_inputs" -> {
-                requireArgs(function, args, 0);
-                yield Listings.MATERIALIZED_VIEW_INPUTS;
-            }
-            case "materialized_view_stats" -> {
-                requireArgs(function, args, 0);
-                yield Listings.MATERIALIZED_VIEW_STATS;
-            }
-            case "table_columns", "show_columns" -> {
-                requireArgs(function, args, 1);
-                yield Listings.COLUMNS;
-            }
-            case "show_tables" -> {
-                requireArgs(function, args, 0);
-                yield Listings.SHOW_TABLES;
-            }
-            case "storage" -> {
-                requireArgs(function, args, 0);
-                yield Listings.STORAGE;
-            }
-            case "show_create_table" -> {
-                requireArgs(function, args, 1);
-                yield Listings.SHOW_CREATE_TABLE;
-            }
-            case "table_partitions" -> {
-                requireArgs(function, args, 1);
-                yield Listings.TABLE_PARTITIONS;
-            }
-            case "show_wal" -> {
-                requireWalArgs(function, args);
-                yield Listings.SHOW_WAL;
-            }
-            case INFORMATION_SCHEMA_COLUMNS -> {
-                requireArgs(function, args, 0);
-                yield Listings.INFORMATION_SCHEMA_COLUMNS;
-            }
-            case "long_sequence" -> {
-                requireArgs("long_sequence", args, 1);
-                if (validateValues) {
-                    sequenceLength(args);
-                }
-                yield SequenceCursor.FIELDS;
-            }
-            case "one_row" -> {
-                requireArgs(function, args, 0);
-                yield List.of();
-            }
-            default -> throw new CdbException("unknown table function [function=" + function + "]", -1);
-        };
+    /** The output fields of {@code function}, for the planner. */
+    public static List<Field> fields(final String function, final List<String> args) {
+        final Definition definition = definition(function, args);
+        definition.binder.bind(args);
+        return definition.fields;
     }
 
     /** The rows of {@code source}, which no cancel stops. */
@@ -137,53 +103,68 @@ public final class Catalog {
             final QueryContext ctx,
             final BiFunction<Views.Status, Store, String> viewState
     ) {
-        final String function = source.function();
         final List<String> args = source.args();
-        fields(function, args);
-        return switch (function.toLowerCase(Locale.ROOT)) {
-            case "tables" -> Listings.tables(store);
-            case "wal_tables" -> Listings.walTables(store);
-            case "wal_apply_stats" -> Listings.walApplyStats(store);
-            case MATERIALIZED_VIEWS -> Listings.materializedViews(store, viewState);
-            case "materialized_view_inputs" -> Listings.materializedViewInputs(store);
-            case "materialized_view_stats" -> Listings.materializedViewStats(store);
-            case "table_columns", "show_columns" -> Listings.columns(store, args.get(0));
-            case "show_tables" -> Listings.showTables(store);
-            case "storage" -> Listings.storage(store);
-            case "show_create_table" -> Listings.showCreateTable(store, args.get(0));
-            case "table_partitions" -> Listings.tablePartitions(store, args.get(0));
-            case "show_wal" -> Listings.showWal(store, args.isEmpty() ? null : args.get(0));
-            case INFORMATION_SCHEMA_COLUMNS -> Listings.informationSchemaColumns(store);
-            case "long_sequence" -> new SequenceCursor(sequenceLength(args), ctx);
-            default -> Listings.oneRow();
-        };
+        return definition(source.function(), args).binder.bind(args).open(store, ctx, viewState);
     }
 
-    private static void requireArgs(final String function, final List<String> args, final int expected) {
-        if (args.size() != expected) {
-            throw new CdbException(
-                    "wrong argument count [function=" + function + ", expected=" + expected + ", got=" + args.size()
-                            + "]",
-                    -1
-            );
-        }
+    /** The names a source may have, in lower case. */
+    @TestOnly
+    static Set<String> names() {
+        return DEFINITIONS.keySet();
     }
 
-    private static void requireWalArgs(final String function, final List<String> args) {
-        if (args.size() > 1) {
-            throw new CdbException(
-                    "wrong argument count [function=" + function + ", expected=0 or 1, got=" + args.size() + "]",
-                    -1
-            );
+    // the definition of function, which takes as many arguments as args has
+    private static Definition definition(final String function, final List<String> args) {
+        final Definition definition = DEFINITIONS.get(function.toLowerCase(Locale.ROOT));
+        if (definition == null) {
+            throw new CdbException("unknown table function [function=" + function + "]", -1);
         }
+        final int min = definition.minArgs;
+        final int max = definition.maxArgs;
+        if (args.size() < min || args.size() > max) {
+            throw new CdbException("wrong argument count [function=" + function + ", expected="
+                    + (min == max ? min : min + " or " + max) + ", got=" + args.size() + "]", -1);
+        }
+        return definition;
+    }
+
+    private static Definition listing(final List<Field> fields, final Function<Store, Cursor> rows) {
+        return new Definition(0, 0, fields, _ -> (store, _, _) -> rows.apply(store));
+    }
+
+    private static Definition ofTable(final List<Field> fields, final BiFunction<Store, String, Cursor> rows) {
+        return new Definition(1, 1, fields, args -> (store, _, _) -> rows.apply(store, args.getFirst()));
     }
 
     /** The count of {@code long_sequence(n)}; a negative count gives no rows, as in QuestDB. */
-    private static long sequenceLength(final List<String> args) {
+    private static long sequenceLength(final String count) {
         try {
-            return Long.parseLong(args.get(0).trim());
+            return Long.parseLong(count.trim());
         } catch (final NumberFormatException e) {
-            throw new CdbException("count is not a number [function=long_sequence, count=" + args.get(0) + "]", e);
+            throw new CdbException("count is not a number [function=long_sequence, count=" + count + "]", e);
+        }
+    }
+
+    /** Converts the arguments of a call, as many as its definition allows; a value it cannot take is refused here. */
+    @FunctionalInterface
+    private interface Binder {
+
+        Opener bind(List<String> args);
+    }
+
+    /** Opens the rows of a call whose arguments are bound. */
+    @FunctionalInterface
+    private interface Opener {
+
+        Cursor open(Store store, QueryContext ctx, BiFunction<Views.Status, Store, String> viewState);
+    }
+
+    /** All there is to know of one name: the arguments it takes, its output fields and what opens its rows. */
+    private record Definition(int minArgs, int maxArgs, List<Field> fields, Binder binder) {
+
+        private Definition {
+            Objects.requireNonNull(fields, "fields");
+            Objects.requireNonNull(binder, "binder");
         }
     }
 }

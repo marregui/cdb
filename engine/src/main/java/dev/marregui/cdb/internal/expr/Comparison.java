@@ -189,7 +189,7 @@ final class Comparison {
                 final int toLow = json == null ? order(x, lo, i) : json.of(x, lo, i);
                 final int toHigh = json == null ? order(x, hi, i) : json.of(x, hi, i);
                 final int bounds = json == null ? order(lo, hi, i) : json.of(lo, hi, i);
-                if (toLow > 1 || toHigh > 1 || bounds > 1) {
+                if (toLow > 1 || toHigh > 1) {
                     out.setBoolean(i, false);
                 } else if (bounds > 0) {
                     out.setBoolean(i, toHigh >= 0 && toLow <= 0);

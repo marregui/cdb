@@ -83,8 +83,8 @@ final class GeneratedColumn {
                 };
                 asText = op.equals("->>");
             }
-            case final Ast.Call call when call.args().size() == 2 && !call.distinct() && !call.star()
-                    && call.over() == null && isExtract(call.name())
+            case final Ast.Call call when call.args().size() == 2 && !call.distinct() && call.over() == null
+                    && isExtract(call.name())
                     && call.args().getLast() instanceof Ast.Literal(final String text, final int _) -> {
                 operand = call.args().getFirst();
                 path = JsonPath.parse(text);
