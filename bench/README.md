@@ -22,7 +22,8 @@ counted again here.
 
 [The contract of the package](../engine/src/main/java/dev/marregui/cdb/internal/store/wal/CONTRACT.md#9-performance-and-threads)
 holds the figures. The load is [`WalLoad`](src/main/java/dev/marregui/cdb/internal/store/wal/WalLoad.java), for the
-benchmarks and the counts alike: readings in six columns, two of them texts, 10,000 rows a pass. A block holds the
+benchmarks and the counts alike: readings in six columns, two of them texts. A log takes 10,000 rows a pass, and a
+block in memory 1,000, so that it and its copy fit the cache of a core. A block holds the
 readings of 64 devices. Every commit of a pass writes the same block again: with commits of one row, one row 10,000
 times.
 
