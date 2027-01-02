@@ -122,6 +122,8 @@ public final class Parser {
     private int depth;
     // the deepest level of the chain being read, its operators so far included; of the whole text outside of one
     private int deepest;
+    // the levels of each WITH query in scope, by its name in lower case, as the planner looks it up
+    private Map<String, Integer> withLevels = Map.of();
 
     private Parser(final String sql) {
         this.sql = sql;
@@ -243,16 +245,34 @@ public final class Parser {
         if (!acceptWord("with")) {
             return ordered();
         }
+        if (withLevels.isEmpty()) {
+            withLevels = new HashMap<>();
+        }
         final List<Ast.Cte> ctes = new ArrayList<>();
+        // what each name of the list stood for before it, null for a table
+        final List<Integer> shadowed = new ArrayList<>();
         do {
             final String name = name();
             expectWord("as");
             expectSymbol("(");
+            final int before = startChain();
             final Ast.QueryBody body = query();
+            final int levels = deepest - depth;
+            endChain(depth, before);
             expectSymbol(")");
             ctes.add(new Ast.Cte(name, body));
+            shadowed.add(withLevels.put(lower(name), levels));
         } while (acceptSymbol(","));
-        return new Ast.With(List.copyOf(ctes), ordered());
+        final Ast.QueryBody body = ordered();
+        for (int i = ctes.size() - 1; i >= 0; i--) {
+            final String name = lower(ctes.get(i).name());
+            if (shadowed.get(i) == null) {
+                withLevels.remove(name);
+            } else {
+                withLevels.put(name, shadowed.get(i));
+            }
+        }
+        return new Ast.With(List.copyOf(ctes), body);
     }
 
     /** A set expression and the {@code ORDER BY}, {@code LIMIT} and {@code OFFSET} after it, which apply to it all. */
@@ -421,6 +441,7 @@ public final class Parser {
         }
         if (first.kind() == Lexer.Kind.STRING) {
             final String name = next().text();
+            readTable(name);
             final FromSuffix suffix = fromSuffix(asOfRight);
             return new Ast.AsOfInput(new Ast.TableName(name, suffix.alias(), first.start()), suffix.timestamp());
         }
@@ -442,6 +463,7 @@ public final class Parser {
             return new Ast.AsOfInput(new Ast.TableFunction(lower(name), args, columns, suffix.alias(), first.start()),
                     suffix.timestamp());
         }
+        readTable(name);
         final FromSuffix suffix = fromSuffix(asOfRight);
         return new Ast.AsOfInput(new Ast.TableName(name, suffix.alias(), first.start()), suffix.timestamp());
     }
@@ -2125,6 +2147,20 @@ public final class Parser {
     private void endChain(final int outer, final int before) {
         depth = outer;
         deepest = Math.max(deepest, before);
+    }
+
+    /**
+     * Counts the levels of the WITH query that {@code name} stands for, if it does: the planner goes from the name into
+     * the query, as it goes into one in brackets there.
+     *
+     * @throws CdbException past {@link #MAX_DEPTH}
+     */
+    private void readTable(final String name) {
+        final Integer levels = withLevels.get(lower(name));
+        if (levels != null) {
+            refusePastLimit(depth + levels);
+            deepest = Math.max(deepest, depth + levels);
+        }
     }
 
     private void refusePastLimit(final int level) {

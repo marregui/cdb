@@ -628,7 +628,7 @@ Put a part in brackets to sort or cut it alone.
 > **Learn: composition.** Lego works because every brick has the same studs. SQL works the same way: every query
 > takes tables in and gives a table out, so queries plug into each other without limit. A hard question becomes a
 > chain of easy ones, each named with `WITH`. In cdb a subquery is one more node in the plan tree. The parser stops
-> at 256 levels of nesting.
+> at 256 levels of nesting, and a `WITH` query that reads another is one level above it.
 
 ## 9. Window functions: compute without folding
 
@@ -2161,7 +2161,7 @@ cdb refuses these with a clear error. Each has a way round.
 
 | Limit of the language | Value |
 |---|---|
-| Nesting of expressions, operator chains and subqueries | 256 levels |
+| Nesting of expressions, operator chains, subqueries and `WITH` queries that read one another | 256 levels |
 | Rows an `IN (SELECT …)` subquery answers | 1,000,000 |
 | Groups of one `GROUP BY`, `DISTINCT` or set operation | 1,000,000 |
 | Keys an `ASOF JOIN` holds from its right side | 1,000,000 |

@@ -2,6 +2,7 @@ package dev.marregui.cdb.internal.sql;
 
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -93,6 +94,64 @@ class ParserDepthTest {
         assertThat(onSmallStack(() -> Parser.parse(sql))).isNull();
     }
 
+    /// A WITH query counts where it is read, as the same query in brackets there does: in a chain of them, each one
+    /// reads the one before, and 254 of them around a SELECT are the limit. They plan within the stack.
+    @ParameterizedTest
+    @ValueSource(strings = {"SELECT * FROM %s", "SELECT * FROM '%s'", "%s",
+            "SELECT a FROM long_sequence(1) CROSS JOIN %s", "SELECT 1 a UNION ALL SELECT a FROM %s",
+            "SELECT 1 a WHERE 1 IN (SELECT a FROM %s)",
+            "SELECT * FROM (WITH d AS (SELECT * FROM %s) SELECT * FROM d) y"})
+    void aChainOfWithQueriesIsAsDeepAsItsQueriesInBrackets(final String link) {
+        final int links = IntStream.rangeClosed(1, Parser.MAX_DEPTH)
+                .takeWhile(n -> onSmallStack(() -> Parser.parse(nested(link, n))) == null).max().orElse(0);
+
+        assertThat(links).isBetween(50, Parser.MAX_DEPTH);
+        assertThat(onSmallStack(() -> Planner.plan(Parser.parse(chained(link, links)), _ -> null, 0L))).isNull();
+        for (final int past : new int[] {links + 1, 5_000}) {
+            assertThat(onSmallStack(() -> Parser.parse(chained(link, past)))).as("%s links", past)
+                    .isInstanceOf(CdbException.class)
+                    .hasMessageContaining("depth limit [limit=" + Parser.MAX_DEPTH);
+        }
+    }
+
+    /// WITH queries that read no other, or the same one, are as deep as the deepest, however many there are; one that
+    /// nobody reads adds nothing to the query after it.
+    @ParameterizedTest
+    @ValueSource(strings = {"SELECT 1 a", "SELECT * FROM c0"})
+    void withQueriesSideBySideDoNotAddUp(final String query) {
+        final StringBuilder sql = new StringBuilder("WITH c0 AS (SELECT 1 a)");
+        for (int i = 1; i <= 1_000; i++) {
+            sql.append(", c").append(i).append(" AS (").append(query).append(')');
+        }
+
+        sql.append(" SELECT 1 FROM c1 CROSS JOIN c1000");
+
+        assertThat(onSmallStack(() -> Planner.plan(Parser.parse(sql.toString()), _ -> null, 0L))).isNull();
+    }
+
+    /// A name means the nearest WITH query of that name before it, in any case of letters, and a table where there is
+    /// none: in the query itself, in a later place of the list, and behind the brackets that hold the WITH.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            WITH deep AS (%s) SELECT * FROM <DEEP>                                                        | false
+            WITH deep AS (%s) SELECT * FROM <"deep">                                                      | false
+            WITH deep AS (%s) SELECT * FROM (WITH deep AS (SELECT 1 a) SELECT * FROM <deep>) x            | true
+            WITH deep AS (%s) SELECT 1 FROM (WITH deep AS (SELECT 1 a) SELECT 1) x CROSS JOIN <deep>      | false
+            WITH deep AS (SELECT 1 a) SELECT 1 FROM (WITH deep AS (%s) SELECT 1) x CROSS JOIN <deep>      | true
+            SELECT 1 FROM (WITH deep AS (%s) SELECT 1) x CROSS JOIN <deep>                                | true
+            WITH b AS (SELECT * FROM <deep>), deep AS (%s) SELECT * FROM b                                | true
+            WITH deep AS (%s), flat AS (SELECT 1 a) SELECT * FROM <flat>                                  | true
+            WITH deep AS (%s) SELECT * FROM <information_schema.deep>                                     | true
+            """)
+    void aNameReadsTheNearestWithQuery(final String shape, final boolean parses) {
+        // it fits where each of them defines it, and not inside the three brackets that each name is read in
+        final String deep = nested("SELECT * FROM %s", Parser.MAX_DEPTH - 5);
+        final String sql = shape.replace("%s", deep).replaceAll("<(.*?)>",
+                "(SELECT * FROM (SELECT * FROM (SELECT * FROM $1) y) y) y");
+
+        assertThat(onSmallStack(() -> Parser.parse(sql)) == null).isEqualTo(parses);
+    }
+
     /// The SQL shapes that nest: parentheses, NOT, unary minus, operator chains, set operations, subqueries, EXPLAIN.
     private enum Shape {
         PARENTHESES, NOT, MINUS, SUM, AND, COMPARISON, CAST, UNION, SUBQUERY, EXPLAIN;
@@ -112,6 +171,26 @@ class ParserDepthTest {
                 case EXPLAIN -> "EXPLAIN ".repeat(n - 1) + "SELECT 1";
             };
         }
+    }
+
+    // `links` of `link`, each read by the next one as a query in brackets
+    private static String nested(final String link, final int links) {
+        // a name alone is a query of all its columns, and a name may stand in single quotes
+        final String select = "%s".equals(link) ? "SELECT * FROM %s" : link.replace("'%s'", "%s");
+        String sql = "SELECT 1 a";
+        for (int i = 0; i < links; i++) {
+            sql = select.replace("%s", '(' + sql + ") x");
+        }
+        return sql;
+    }
+
+    // the same, each one named in a WITH and read by its name
+    private static String chained(final String link, final int links) {
+        final StringBuilder sql = new StringBuilder("WITH c0 AS (SELECT 1 a)");
+        for (int i = 1; i < links; i++) {
+            sql.append(", c").append(i).append(" AS (").append(link.replace("%s", "c" + (i - 1))).append(')');
+        }
+        return sql.append(' ').append(link.replace("%s", "c" + (links - 1))).toString();
     }
 
     // what `work` threw on a named platform thread with a 1 MiB stack, null when it returned
