@@ -76,16 +76,13 @@ class ScanRangeTest {
         return new Plan.ScanTerm(3, op, Long.MIN_VALUE, Double.NaN, value);
     }
 
-    /// The rows every term keeps, as the kernels' contract keeps them: a NULL always for a numeric term, never for a
-    /// text one (text terms are exact), else the comparison's answer.
+    /// The rows every term keeps, as the kernels' contract keeps them: never a NULL, else the
+    /// comparison's answer.
     private static boolean keeps(final List<Object> row, final List<Plan.ScanTerm> terms) {
         for (final Plan.ScanTerm t : terms) {
             final Object v = row.get(t.column());
             if (v == null) {
-                if (t.textValue() != null) {
-                    return false;
-                }
-                continue;
+                return false;
             }
             final boolean holds = switch (v) {
                 case final Long l -> t.op().holds(Long.compare(l, t.longValue()));
@@ -191,9 +188,9 @@ class ScanRangeTest {
         assertThat(x).containsExactly(6L, 5L, 4L, 3L, 2L);
     }
 
-    /// LONG and TIMESTAMP terms of every operator keep the rows the comparison keeps, and every NULL.
+    /// LONG and TIMESTAMP terms of every operator keep the rows the comparison keeps, and no NULL.
     @Test
-    void longTermsOfEveryOperatorKeepNulls() {
+    void longTermsOfEveryOperatorDropNulls() {
         final long nul = Long.MIN_VALUE;
         final long[] ts = {0, 1, 2, 3, 4, 5};
         final long[] x = {-1, nul, 0, 1, nul, 2};
@@ -210,9 +207,9 @@ class ScanRangeTest {
     }
 
     /// DOUBLE terms of every operator keep the rows the comparison keeps by value (-0.0 below every positive value,
-    /// above every negative one) and every NULL (NaN).
+    /// above every negative one) and no NULL (NaN).
     @Test
-    void doubleTermsOfEveryOperatorKeepNaN() {
+    void doubleTermsOfEveryOperatorDropNaN() {
         final double[] d = {-0.0, Double.NaN, 0.0, 1.5, -2.5, Double.NEGATIVE_INFINITY, 7.0};
         final long[] ts = {0, 1, 2, 3, 4, 5, 6};
         final List<PartitionReader> parts = List.of(rows(0, ts, d, new String[ts.length]));

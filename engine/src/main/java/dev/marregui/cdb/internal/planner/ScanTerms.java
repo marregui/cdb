@@ -22,10 +22,9 @@ import dev.marregui.cdb.internal.vector.Field;
  * ordered against a DOUBLE constant below 2^53 in magnitude, as a LONG term with the whole number next to it, and a
  * SYMBOL's {@code IN} of one such text, as its equality.
  *
- * <p>A term never drops a row the filter keeps. Only a text term, the {@code IN} of one text included, also drops every
- * row the filter drops ({@link #exact}), so a table scan's filter can leave it out. Every other term is a prefilter and
- * its condition stays in the filter, which drops the NULLs a number's or timestamp's term lets through: a running
- * operator's bounds use the same loops and need those rows ({@code PartitionReader#refineLong}).
+ * <p>A term never drops a row the filter keeps. One against a constant also drops every row the filter drops, a NULL
+ * among them ({@link #exact}), so a table scan's filter can leave it out. Any other term is a prefilter, and its
+ * condition stays in the filter. So does every condition of a file's scan, whose terms only leave out parts of a file.
  *
  * <p>Left out: a NULL or NaN value, a zero for a DOUBLE column (a scan may compare doubles by {@link Double#compare},
  * which orders -0.0 below 0.0 where the filter finds them equal), OR, NOT, functions of a column, and the designated
@@ -87,8 +86,7 @@ final class ScanTerms {
     /**
      * The comparison {@link #of} reads a table scan's term from, for the AND term {@code term}: a SYMBOL's {@code IN}
      * of one text as its equality, the same condition; a LONG column ordered against a DOUBLE constant as the
-     * comparison with the whole number next to it, which holds for every LONG the term holds for, though a NULL is
-     * still the filter's to drop; any other term as it is.
+     * comparison with the whole number next to it, which holds for the same LONGs; any other term as it is.
      */
     static Bound comparison(final Bound term, final List<Field> fields) {
         if (!(term instanceof Bound.Call(final String function, final List<Bound> args, final CdbType type))
@@ -208,22 +206,23 @@ final class ScanTerms {
     }
 
     /**
-     * Whether {@code term}, one of those an AND joins, is a SYMBOL or VARCHAR column compared by {@code =} or
-     * {@code !=} with a text constant {@link #exactText} accepts: the scan's term then keeps exactly the rows the
-     * filter keeps, none of them NULL (the text kernels are exact, {@code PartitionReader#refineText}), and the filter
-     * can go.
+     * Whether a scan that runs {@code found}, the terms {@link #of} read from {@code term}, one of those an AND joins,
+     * keeps exactly the rows the filter keeps, so that the filter can go: it compares a column with constants. Not so
+     * for a value that is computed, {@code now()} for one, nor for a TIMESTAMP met by a column of another type, which
+     * may be past the range of its unit and is then bounded by the range's end.
      */
-    static boolean exact(final Bound term, final List<Field> fields) {
-        if (!(term instanceof Bound.Call(final String function, final List<Bound> args, final CdbType _))) {
+    static boolean exact(final Bound term, final List<Plan.ScanTerm> found, final List<Field> fields) {
+        if (found.isEmpty() || !(term instanceof Bound.Call(final String _, final List<Bound> args, final CdbType _))) {
             return false;
         }
-        if (!"=".equals(function) && !"!=".equals(function)) {
-            return false;
+        final boolean micros = fields.get(found.getFirst().column()).type() == CdbType.TIMESTAMP;
+        for (final Bound arg : args) {
+            if (!(arg instanceof Bound.Column)
+                    && !(arg instanceof Bound.Constant && (micros || arg.type() != CdbType.TIMESTAMP))) {
+                return false;
+            }
         }
-        final Bound column = args.getFirst() instanceof Bound.Column ? args.getFirst() : args.getLast();
-        final Bound value = column == args.getFirst() ? args.getLast() : args.getFirst();
-        return column instanceof Bound.Column(final int index, final CdbType _)
-                && fields.get(index).type().isText() && exactText(fields.get(index).type(), value) != null;
+        return true;
     }
 
     /**

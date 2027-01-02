@@ -19,6 +19,8 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
@@ -150,8 +152,9 @@ class VersionKernelsTest {
     /// `refineLong` over every row of a window keeps the rows the default keeps, for every comparison, over zone-mapped
     /// blocks, those with NULLs and those without, and over LONG and TIMESTAMP columns alike; neither reads the offsets
     /// it was handed, which hold no row of the window.
-    @Test
-    void refineLongOverEveryRowEqualsTheDefault() throws IOException {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void refineLongOverEveryRowEqualsTheDefault(final boolean nulls) throws IOException {
         for (final int rows : ROWS) {
             try (final Fixture f = fixture(rows, 0, false)) {
                 for (final int c : new int[] {TS, L, LATE_L, BEYOND}) {
@@ -161,8 +164,8 @@ class VersionKernelsTest {
                                 final int n = (int) w[1];
                                 final int[] actual = unwritten(n);
                                 final int[] expected = unwritten(n);
-                                final int count = f.version.refineLong(c, w[0], n, actual, n, op, constant);
-                                final int want = f.defaults.refineLong(c, w[0], n, expected, n, op, constant);
+                                final int count = f.version.refineLong(c, w[0], n, actual, n, op, constant, nulls);
+                                final int want = f.defaults.refineLong(c, w[0], n, expected, n, op, constant, nulls);
                                 assertThat(Arrays.copyOf(actual, count))
                                         .as("rows=%d column=%d %s %d from=%d n=%d", rows, c, op, constant, w[0], n)
                                         .containsExactly(Arrays.copyOf(expected, want));
@@ -175,9 +178,10 @@ class VersionKernelsTest {
     }
 
     /// `refineDouble` over every row of a window keeps the rows the default keeps, `Double.compare` deciding: -0.0
-    /// below 0.0, NaN rows kept, a NaN constant above every value; neither reads the offsets it was handed.
-    @Test
-    void refineDoubleOverEveryRowEqualsTheDefault() throws IOException {
+    /// below 0.0, NaN rows kept or dropped, a NaN constant above every value; neither reads the offsets it was handed.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void refineDoubleOverEveryRowEqualsTheDefault(final boolean nulls) throws IOException {
         for (final int rows : ROWS) {
             try (final Fixture f = fixture(rows, 0, false)) {
                 for (final int c : new int[] {D, LATE_D, BEYOND}) {
@@ -187,8 +191,8 @@ class VersionKernelsTest {
                                 final int n = (int) w[1];
                                 final int[] actual = unwritten(n);
                                 final int[] expected = unwritten(n);
-                                final int count = f.version.refineDouble(c, w[0], n, actual, n, op, constant);
-                                final int want = f.defaults.refineDouble(c, w[0], n, expected, n, op, constant);
+                                final int count = f.version.refineDouble(c, w[0], n, actual, n, op, constant, nulls);
+                                final int want = f.defaults.refineDouble(c, w[0], n, expected, n, op, constant, nulls);
                                 assertThat(Arrays.copyOf(actual, count))
                                         .as("rows=%d column=%d %s %s from=%d n=%d", rows, c, op, constant, w[0], n)
                                         .containsExactly(Arrays.copyOf(expected, want));
@@ -201,7 +205,7 @@ class VersionKernelsTest {
     }
 
     /// `refineText` over every row of a VARCHAR window keeps the rows the default keeps: byte comparison of the
-    /// constant's UTF-8, NULLs kept, a null or absent constant equal to no value; neither reads the offsets it was
+    /// constant's UTF-8, NULLs dropped, a null or absent constant equal to no value; neither reads the offsets it was
     /// handed.
     @Test
     void refineTextOnVarcharOverEveryRowEqualsTheDefault() throws IOException {
@@ -219,9 +223,10 @@ class VersionKernelsTest {
     /// `refineLong`, the override and the default, keeps of a survivor set exactly the offsets the default keeps of
     /// every row of the window that are in the set, for every comparison: constants that make the zone map rule blocks
     /// out (NONE), in (ALL) and neither (SOME), NULL rows, and survivor sets that cross block borders.
-    @Test
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
     @Tag(REFINE)
-    void refineLongEqualsTheWholeWindowWithinTheSurvivors() throws IOException {
+    void refineLongEqualsTheWholeWindowWithinTheSurvivors(final boolean nulls) throws IOException {
         for (final int rows : ROWS) {
             try (final Fixture f = fixture(rows, 0, false)) {
                 for (final int c : new int[] {TS, L, LATE_L, BEYOND}) {
@@ -232,7 +237,8 @@ class VersionKernelsTest {
                     for (final long constant : constants) {
                         for (final Compare op : Compare.values()) {
                             assertRefineEqualsTheWholeWindow(f, rows,
-                                    (r, from, n, sel, count) -> r.refineLong(c, from, n, sel, count, op, constant),
+                                    (r, from, n, sel, count) -> r.refineLong(c, from, n, sel, count, op, constant,
+                                            nulls),
                                     "column=" + c + ' ' + op + ' ' + constant);
                         }
                     }
@@ -243,9 +249,10 @@ class VersionKernelsTest {
 
     /// `refineDouble` keeps of a survivor set exactly what the default keeps of every row of the window there: NaN
     /// rows kept, -0.0 below 0.0, a NaN constant above every value, zone-map blocks ruled out, in and neither.
-    @Test
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
     @Tag(REFINE)
-    void refineDoubleEqualsTheWholeWindowWithinTheSurvivors() throws IOException {
+    void refineDoubleEqualsTheWholeWindowWithinTheSurvivors(final boolean nulls) throws IOException {
         for (final int rows : ROWS) {
             try (final Fixture f = fixture(rows, 0, false)) {
                 final List<Double> constants = f.doubleConstants();
@@ -256,7 +263,8 @@ class VersionKernelsTest {
                     for (final double constant : constants) {
                         for (final Compare op : Compare.values()) {
                             assertRefineEqualsTheWholeWindow(f, rows,
-                                    (r, from, n, sel, count) -> r.refineDouble(c, from, n, sel, count, op, constant),
+                                    (r, from, n, sel, count) -> r.refineDouble(c, from, n, sel, count, op, constant,
+                                            nulls),
                                     "column=" + c + ' ' + op + ' ' + constant);
                         }
                     }

@@ -172,7 +172,8 @@ class ScanTermsTest {
                 assertThat(termsOf(function, args)).as("%s %s", function, type).isEmpty();
                 final Bound term = new Bound.Call(function, List.of(args), CdbType.BOOLEAN);
                 assertThat(ScanTerms.comparison(term, fields)).as("%s %s", function, type).isSameAs(term);
-                assertThat(ScanTerms.exact(term, fields)).as("%s %s", function, type).isFalse();
+                assertThat(ScanTerms.exact(term, termsOf(function, args), fields))
+                        .as("%s %s", function, type).isFalse();
                 assertThat(ScanTerms.textRanges(List.of(term), fields)).as("%s %s", function, type).isEmpty();
             });
         }
@@ -206,15 +207,16 @@ class ScanTermsTest {
         });
     }
 
-    /// A filter made only of text `=` and `!=` terms is planned as the scan alone, as the text terms are exact; a
-    /// numeric term, a NULL constant, a constant that does not survive UTF-8 (a lone surrogate) or an OR keep the
+    /// A filter made only of comparisons with constants is planned as the scan alone, as its terms are exact; a NULL
+    /// constant, a zero against a DOUBLE, a constant that does not survive UTF-8 (a lone surrogate) or an OR keep the
     /// filter, and such a constant gives no term.
     @Test
-    void aFilterOfExactTextTermsIsTheScanAlone() {
-        for (final String where : List.of("s = 'a'", "v != 'x'", "s = 'a' AND v != 'x'", "'a' = s")) {
+    void aFilterOfExactTermsIsTheScanAlone() {
+        for (final String where : List.of("s = 'a'", "v != 'x'", "s = 'a' AND v != 'x'", "'a' = s", "s = 'a' AND x > 1",
+                "x != 1 AND d <= 2.5 AND x BETWEEN 1 AND 5", "x < 2.5", "at != '2026-11-14T00:00:00.000000Z'")) {
             assertThat(plan("SELECT * FROM t WHERE " + where, true)).as(where).isInstanceOf(Plan.Scan.class);
         }
-        for (final String where : List.of("s = 'a' AND x > 1", "s = NULL", "s = 'a' OR v = 'x'", "s = '\uD800'")) {
+        for (final String where : List.of("s = 'a' AND d > 0", "s = NULL", "s = 'a' OR v = 'x'", "s = '\uD800'")) {
             assertThat(plan("SELECT * FROM t WHERE " + where, true)).as(where).isInstanceOf(Plan.Filter.class);
         }
         assertThat(terms("s = '\uD800'")).isEmpty();
@@ -240,18 +242,17 @@ class ScanTermsTest {
                 "ts <= " + from)) {
             assertThat(plan("SELECT * FROM t WHERE " + where, true)).as(where).isInstanceOf(Plan.Scan.class);
         }
-        assertThat(predicate("ts >= " + from + " AND x > 1 AND s = 'a' AND ts < " + to + " AND d < 2.5"))
-                .isEqualTo(predicate("x > 1 AND d < 2.5"));
+        assertThat(predicate("ts >= " + from + " AND x + 1 > 1 AND s = 'a' AND ts < " + to
+                + " AND d < 2.5 AND d != 0")).isEqualTo(predicate("x + 1 > 1 AND d != 0"));
     }
 
     /// The filter keeps a time bound that the range may not hold exactly: one at the last instant or just before it,
-    /// where the range's end is open, `!=`, NULL, and a value that is not a constant. With a term that can fail, and
+    /// where the range's end is open, NULL, and a value that is not a constant. With a term that can fail, and
     /// with the shortcuts off, it keeps every term.
     @Test
     void aTimeBoundTheRangeMayNotHoldStaysInTheFilter() {
         final String at = "'2026-11-14T00:00:00.000000Z'";
-        for (final String where : List.of("ts != " + at, "ts = NULL", "ts BETWEEN NULL AND " + at, "ts < now()",
-                "at < " + at)) {
+        for (final String where : List.of("ts = NULL", "ts BETWEEN NULL AND " + at, "ts < now()", "at < now()")) {
             assertThat(plan("SELECT * FROM t WHERE " + where, true)).as(where).isInstanceOf(Plan.Filter.class);
         }
         final Bound ts = new Bound.Column(0, CdbType.TIMESTAMP);
@@ -287,8 +288,8 @@ class ScanTermsTest {
         }
     }
 
-    /// A LONG column ordered against a fraction gives a term with the whole number next to it that loses no row, and
-    /// the filter keeps the comparison; none from 2^53 on, where doubles skip whole numbers, nor for `=` and `!=`.
+    /// A LONG column ordered against a fraction gives a term with the whole number next to it, which keeps the same
+    /// rows, so the scan alone answers it; none from 2^53 on, where doubles skip whole numbers, nor for `=` and `!=`.
     @Test
     void aLongAgainstAFractionGivesAWholeTerm() {
         assertThat(terms("x > 90.5 AND x <= 90.5 AND x < 90.5 AND x >= 90.5")).containsExactly(
@@ -299,8 +300,7 @@ class ScanTermsTest {
                 longTerm(1, Compare.GE, -90));
         assertThat(terms("x > 90.0 AND x < 9007199254740991.0")).containsExactly(longTerm(1, Compare.GT, 90),
                 longTerm(1, Compare.LT, 9_007_199_254_740_991L));
-        assertThat(predicate("x > 90.5")).isEqualTo(
-                find(plan("SELECT * FROM t WHERE x > 90.5", false), Plan.Filter.class).predicate());
+        assertThat(plan("SELECT * FROM t WHERE x > 90.5", true)).isInstanceOf(Plan.Scan.class);
         for (final String where : List.of("x < 9007199254740992.0", "x > -9007199254740992.0", "x > 1e300",
                 "x = 90.5", "x != 90.5")) {
             assertThat(terms(where)).as(where).isEmpty();

@@ -114,8 +114,7 @@ class JoinPushdownTest {
         assertThat(PlanText.of(left)).isEqualTo("""
                 Filter >($6, 1)
                   Join left on =($1, $5)
-                    Filter >($2, 0)
-                      Scan l [0, 1, 2, 3] [-inf, +inf) terms [$2 > 0]
+                    Scan l [0, 1, 2, 3] [-inf, +inf) terms [$2 > 0]
                     Scan r [0, 1, 2, 3] [-inf, +inf)
                 """);
         final Plan kept = plan("SELECT * FROM l JOIN r ON l.k = r.k"

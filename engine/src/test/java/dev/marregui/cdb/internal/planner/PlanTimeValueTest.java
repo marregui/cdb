@@ -58,6 +58,10 @@ class PlanTimeValueTest {
         return ScanTerms.of(condition, FIELDS, -1, NOW);
     }
 
+    private static boolean exact(final Bound condition) {
+        return ScanTerms.exact(condition, terms(condition), FIELDS);
+    }
+
     private static List<Plan.ScanTerm> ranges(final Bound condition) {
         return ScanTerms.textRanges(List.of(condition), FIELDS);
     }
@@ -185,6 +189,36 @@ class PlanTimeValueTest {
         }
     }
 
+    /// A term against constants keeps the rows its condition holds for and no other, so the filter loses the condition:
+    /// for each comparison and a BETWEEN, a LONG ordered against a DOUBLE and the designated timestamp's `!=` included.
+    /// A computed value, a value the scan has no term for, a second column, and a TIMESTAMP met by nanoseconds or by a
+    /// LONG leave it in the filter.
+    @Test
+    void aTermAgainstConstantsIsExact() {
+        for (final String op : List.of("=", "!=", "<", "<=", ">", ">=")) {
+            assertThat(exact(test(op, column(LONG), number(3)))).as(op).isTrue();
+            assertThat(exact(test(op, number(3), column(DOUBLE)))).as(op).isTrue();
+            assertThat(exact(test(op, column(LONG), NULL_LONG))).as(op).isFalse();
+            assertThat(exact(test(op, column(DOUBLE), new Bound.Constant(-0.0, CdbType.DOUBLE)))).as(op).isFalse();
+            assertThat(exact(test(op, column(LONG), new Bound.Call("now", List.of(), CdbType.TIMESTAMP)))).as(op)
+                    .isFalse();
+            assertThat(exact(test(op, column(LONG), new Bound.Constant(3L, CdbType.TIMESTAMP)))).as(op).isFalse();
+            assertThat(exact(test(op, column(LONG), column(LONG)))).as(op).isFalse();
+        }
+        assertThat(exact(test("between", column(LONG), number(1), number(3)))).isTrue();
+        assertThat(exact(test("between", column(DOUBLE), number(1), number(3)))).isTrue();
+        assertThat(exact(test("between", column(DOUBLE), number(0), number(3)))).isFalse();
+        assertThat(exact(ScanTerms.comparison(test("<", column(LONG), new Bound.Constant(2.5, CdbType.DOUBLE)),
+                FIELDS))).isTrue();
+        final List<Field> times = List.of(new Field("ts", CdbType.TIMESTAMP), new Field("ns", CdbType.TIMESTAMP_NS));
+        final Bound micros = new Bound.Constant(3L, CdbType.TIMESTAMP);
+        final Bound other = test("!=", COLUMN, micros);
+        assertThat(ScanTerms.exact(other, ScanTerms.of(other, times, 0, NOW), times)).isTrue();
+        final Bound nanos = test("<", new Bound.Column(1, CdbType.TIMESTAMP_NS), micros);
+        assertThat(ScanTerms.of(nanos, times, 0, NOW)).hasSize(1);
+        assertThat(ScanTerms.exact(nanos, ScanTerms.of(nanos, times, 0, NOW), times)).isFalse();
+    }
+
     /// A JSON column is compared by its bytes with a text, and by its value, which is the filter's to do, with JSON; a
     /// SYMBOL's `in` of one JSON value stays an `in`.
     @Test
@@ -192,9 +226,9 @@ class PlanTimeValueTest {
         final Bound json = new Bound.Constant("{}", CdbType.JSON);
         assertThat(terms(test("=", column(JSON), text("{}")))).containsExactly(
                 new Plan.ScanTerm(JSON, Compare.EQ, Long.MIN_VALUE, Double.NaN, "{}"));
-        assertThat(ScanTerms.exact(test("=", column(JSON), text("{}")), FIELDS)).isTrue();
+        assertThat(exact(test("=", column(JSON), text("{}")))).isTrue();
         assertThat(terms(test("=", column(JSON), json))).isEmpty();
-        assertThat(ScanTerms.exact(test("=", column(JSON), json), FIELDS)).isFalse();
+        assertThat(exact(test("=", column(JSON), json))).isFalse();
         assertThat(terms(test("=", column(VARCHAR), json))).hasSize(1);
         // a lone surrogate has no bytes of its own, and a number's text is no text
         assertThat(terms(test("=", column(VARCHAR), text("\ud800")))).isEmpty();

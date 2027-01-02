@@ -68,9 +68,10 @@ So when you add a node, the build fails at every such `switch` that does not han
 - **terms**, simple comparisons such as `$3 > 1`, that the scan checks while it reads;
 - `newestFirst`, to read from the end of the table.
 
-A numeric scan term is a prefilter. Rows with NULL pass it, and the `Filter` above decides. The planner removes an
-exact text term or a designated timestamp condition that the scan range fully enforces from the `Filter`. When every
-condition is enforced by the scan, the `Filter` disappears.
+A table scan drops exactly the rows its terms do not hold for, those with NULL too. So the planner takes a comparison
+with a constant out of the `Filter`, and a condition on the designated timestamp that the range fully enforces. When the
+scan enforces every condition, the `Filter` disappears. A term made from a computed value, such as `now()`, stays in the
+`Filter` too, and so does every condition over a file or a materialised view.
 
 A `Plan.SortKey` says where its NULLs come. `EXPLAIN` names the place only when it is not the usual one, which is last
 ascending and first descending: `Sort [$0 NULLS FIRST]`, `Sort [$0 desc NULLS LAST]`.
@@ -130,13 +131,12 @@ which columns are read. This is a real answer:
 Limit 0, 10 -- serial
   Sort [$0] -- serial
     Aggregate keys=[symbol:SYMBOL=$1] aggs=[avg(price):DOUBLE=avg($2)] -- parallel over frames
-      Filter >($3, 1) -- per frame on the pool
-        Scan trades [0, 1, 2, 3, 4, 5, 6] [2026-01-03T00:00:00Z, +inf) terms [$3 > 1] -- reads [symbol, price, qty], selects on [qty], frames on the pool
+      Scan trades [0, 1, 2, 3, 4, 5, 6] [2026-01-03T00:00:00Z, +inf) terms [$3 > 1] -- reads [symbol, price, qty], selects on [qty], frames on the pool
 ```
 
 Read it from the bottom. The scan has all seven positions and reads three columns. Its range enforces the time
-condition, and the filter checks quantity at `$3`. The aggregate gives two columns, so in the sort above it `$0` is
-`symbol`.
+condition and its term the one on the quantity, `$3`, so there is no `Filter`. The aggregate gives two columns, so in the
+sort above it `$0` is `symbol`.
 
 A plan is also printed for a change, and is not run: `Update trades set $2=*($2, 2) where =($1, 'ETH')`. A file scan
 prints at most 8 file names. An `EXPLAIN` of an `EXPLAIN` is allowed; each one is a level of nesting, and the parser
@@ -152,7 +152,8 @@ them without a lock. `ColumnUse` is made and filled by the thread that opens the
 - A column index is a position in the child's output. Put a node between two others, and the indexes above it must be
   computed again.
 - `fields()` has one entry per column the node gives, in order. `ColumnUse` and the join take their widths from it.
-- The terms of a scan never remove a row that the filter would keep.
+- The terms of a scan never remove a row that the condition keeps. A condition that is in no `Filter` is enforced by
+  the scan alone, so there the terms also leave no row that it drops.
 - A node that reads a new column must say so in `ColumnUse.visit`. If it does not, the scan leaves the column empty
   and the query gives a wrong answer without an error.
 - `ColumnUse` compares plans by identity. The executor therefore analyses the plan it runs, after the subqueries were

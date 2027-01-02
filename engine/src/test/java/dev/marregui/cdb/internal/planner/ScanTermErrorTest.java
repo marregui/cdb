@@ -66,6 +66,21 @@ class ScanTermErrorTest {
         }
     }
 
+    /// Arithmetic that leaves the range of a LONG does not keep a condition from the scan. So it fails for a row that
+    /// the other terms keep, and not for one they drop, a NULL among them, where the filter alone meets that row too.
+    @Test
+    void anOverflowIsRaisedOnlyForARowTheScanKeeps() {
+        final String sql = "SELECT x FROM o WHERE l = 5 AND x * 9223372036854775807 > 0";
+        try (final Store store = Store.open(root)) {
+            run(store, "CREATE TABLE o (ts TIMESTAMP, l LONG, x LONG) TIMESTAMP(ts) PARTITION BY HOUR");
+            run(store, "INSERT INTO o VALUES (1, NULL, 7), (2, 6, 7), (3, 5, 1)");
+            assertThat(outcome(store, sql, true)).isEqualTo(List.of(List.of(1L)));
+            assertThat(outcome(store, sql, false)).asString().contains("value out of range for LONG");
+            run(store, "INSERT INTO o VALUES (4, 5, 7)");
+            assertThat(outcome(store, sql, true)).asString().contains("value out of range for LONG");
+        }
+    }
+
     /// Random tables and random AND terms over one table, some of which fail on some rows, others LIKE, arithmetic,
     /// `abs`, casts and text functions that cannot: the outcome with scan shortcuts on, rows and order or the error,
     /// is the outcome with them off.

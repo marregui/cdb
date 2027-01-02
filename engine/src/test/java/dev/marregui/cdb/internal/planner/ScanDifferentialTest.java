@@ -305,6 +305,20 @@ class ScanDifferentialTest {
         }
     }
 
+    /// A TIMESTAMP past what a TIMESTAMP_NS can hold counts as the last instant of that type, for the scan as for the
+    /// filter: a row of that instant is not before it.
+    @Test
+    void aTimestampPastTheNanosecondsAnswersAsTheFilter() {
+        try (final Store store = Store.open(root)) {
+            run(store, "CREATE TABLE n (ts TIMESTAMP, at TIMESTAMP_NS) TIMESTAMP(ts) PARTITION BY HOUR");
+            run(store, "INSERT INTO n VALUES (1, NULL), (2, 0), (3, 9223372036854775807)");
+            for (final String where : List.of("at < CAST('9999-12-31' AS TIMESTAMP)",
+                    "at != CAST('9999-12-31' AS TIMESTAMP)")) {
+                assertThat(sameAnswers(store, "n", where)).as(where).isOne();
+            }
+        }
+    }
+
     private static Bound call(final String function, final Bound... args) {
         return new Bound.Call(function, List.of(args), CdbType.BOOLEAN);
     }

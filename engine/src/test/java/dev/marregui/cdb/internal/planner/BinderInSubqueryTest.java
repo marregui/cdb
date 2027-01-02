@@ -69,7 +69,7 @@ class BinderInSubqueryTest {
         assertThat(PlanText.of(nested)).contains("Filter in_query($3, subquery)");
         assertThat(PlanText.of(nested).split("Subquery", -1)).hasSize(3);
         assertThat(text("WITH c AS (SELECT bl FROM b WHERE bl > 0) SELECT l FROM a WHERE l IN (SELECT bl FROM c)"))
-                .contains("Filter in_query($2, subquery)", "Filter >($2, 0)");
+                .contains("Filter in_query($2, subquery)", "terms [$2 > 0]");
     }
 
     /// A subquery of more than one column, `*` over several included, is refused when planned.

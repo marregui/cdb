@@ -356,16 +356,16 @@ class LateReadSortTest {
 
             @Override
             public int refineLong(final int column, final long from, final int n, final int[] sel,
-                    final int count, final Compare op, final long constant) {
+                    final int count, final Compare op, final long constant, final boolean nulls) {
                 values.addAndGet(column, count);
-                return p.refineLong(column, from, n, sel, count, op, constant);
+                return p.refineLong(column, from, n, sel, count, op, constant, nulls);
             }
 
             @Override
             public int refineDouble(final int column, final long from, final int n, final int[] sel,
-                    final int count, final Compare op, final double constant) {
+                    final int count, final Compare op, final double constant, final boolean nulls) {
                 values.addAndGet(column, count);
-                return p.refineDouble(column, from, n, sel, count, op, constant);
+                return p.refineDouble(column, from, n, sel, count, op, constant, nulls);
             }
 
             @Override

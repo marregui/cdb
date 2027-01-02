@@ -9,11 +9,11 @@ import dev.marregui.cdb.Uuids;
 
 /**
  * The smallest and largest key of each block of {@link #BLOCK_ROWS} rows of one fixed-width column of a
- * {@link Version}, NULLs left out, so a scan's pre-filter skips a block no row of which can match and keeps a block
+ * {@link Version}, NULLs left out, so a scan's filter skips a block no row of which can match and keeps a block
  * every row of which does without reading it. Values are compared as keys: a LONG or TIMESTAMP is its own key; a
  * DOUBLE's key is {@link #doubleKey}, ordered as {@link Double#compare} orders the values; a UUID's is its high half,
- * which serves equality alone. A block holding a NULL (a LONG's {@link Long#MIN_VALUE}, a DOUBLE's NaN) is never
- * skipped.
+ * which serves equality alone. Whether a block holds a NULL (a LONG's {@link Long#MIN_VALUE}, a DOUBLE's NaN) is
+ * kept beside its bounds.
  * <p>
  * A block's bounds are read from the mapped column the first time a scan meets the block, so a scan of a few blocks
  * reads only those. One map serves every reader thread of its version: two threads that race on a block read equal
@@ -30,13 +30,13 @@ final class ZoneMap {
         UUID_HIGH
     }
 
-    /** How far a pre-filter can trust a block's bounds for one comparison. */
+    /** How far a filter can trust a block's bounds for one comparison. */
     enum Verdict {
-        /** No row of the block can hold, and none is NULL: the block is skipped. */
+        /** No row of the block is kept: it is skipped. */
         NONE,
-        /** Some rows may hold: each row is read. */
+        /** Some rows may be kept: each row is read. */
         SOME,
-        /** Every row holds or is NULL: the block is kept without a read. */
+        /** Every row is kept: none is read. */
         ALL
     }
 
@@ -108,37 +108,43 @@ final class ZoneMap {
     }
 
     /**
-     * What a pre-filter keeping the keys of {@code [low, high]} ({@code low > high}: none), or every key outside it
-     * when {@code outside}, can conclude about {@code block} of {@code column}, the mapped column of this map.
+     * What a filter keeping the keys of {@code [low, high]} ({@code low > high}: none), or every key outside it
+     * when {@code outside}, and every NULL when {@code nulls}, can conclude about {@code block} of {@code column},
+     * the mapped column of this map.
      */
     Verdict verdict(final MemorySegment column, final int block, final long low, final long high,
-            final boolean outside) {
+            final boolean outside, final boolean nulls) {
+        return zone(column, block).verdict(low, high, outside, nulls);
+    }
+
+    /**
+     * What {@link #verdict(MemorySegment, int, long, long, boolean, boolean)} concludes about a block whose keys lie in
+     * {@code [lo, hi]}, {@code lo > hi} when every row is NULL, and which holds a NULL when {@code hasNull}.
+     */
+    static Verdict verdict(final long lo, final long hi, final boolean hasNull, final long low, final long high,
+            final boolean outside, final boolean nulls) {
+        if (lo > hi) {
+            return nulls ? Verdict.ALL : Verdict.NONE;
+        }
+        final boolean noneInside = low > high || hi < low || lo > high;
+        final boolean allInside = !noneInside && low <= lo && hi <= high;
+        if (outside ? noneInside : allInside) {
+            return hasNull && !nulls ? Verdict.SOME : Verdict.ALL;
+        }
+        if (outside ? allInside : noneInside) {
+            return hasNull && nulls ? Verdict.SOME : Verdict.NONE;
+        }
+        return Verdict.SOME;
+    }
+
+    /** The bounds of {@code block} of {@code column}, the mapped column of this map. */
+    Zone zone(final MemorySegment column, final int block) {
         Zone zone = zones.get(block);
         if (zone == null) {
             zone = read(column, block);
             zones.set(block, zone);
         }
-        return verdict(zone.min(), zone.max(), zone.hasNull(), low, high, outside);
-    }
-
-    /**
-     * What {@link #verdict(MemorySegment, int, long, long, boolean)} concludes about a block whose keys lie in
-     * {@code [lo, hi]}, {@code lo > hi} when every row is NULL, and which holds a NULL when {@code hasNull}.
-     */
-    static Verdict verdict(final long lo, final long hi, final boolean hasNull, final long low, final long high,
-            final boolean outside) {
-        if (lo > hi) {
-            return Verdict.ALL;
-        }
-        final boolean noneInside = low > high || hi < low || lo > high;
-        final boolean allInside = !noneInside && low <= lo && hi <= high;
-        if (outside ? noneInside : allInside) {
-            return Verdict.ALL;
-        }
-        if ((outside ? allInside : noneInside) && !hasNull) {
-            return Verdict.NONE;
-        }
-        return Verdict.SOME;
+        return zone;
     }
 
     private Zone read(final MemorySegment column, final int block) {
@@ -168,6 +174,10 @@ final class ZoneMap {
     }
 
     /** One block's smallest and largest key, {@code min > max} when every row is NULL, and whether one is. */
-    private record Zone(long min, long max, boolean hasNull) {
+    record Zone(long min, long max, boolean hasNull) {
+
+        private Verdict verdict(final long low, final long high, final boolean outside, final boolean nulls) {
+            return ZoneMap.verdict(min, max, hasNull, low, high, outside, nulls);
+        }
     }
 }

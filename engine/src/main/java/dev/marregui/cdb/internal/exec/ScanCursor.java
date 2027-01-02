@@ -21,10 +21,10 @@ import dev.marregui.cdb.internal.vector.Vector;
  * The rows of a table scan: the snapshot's rows with a designated timestamp in {@code [fromMicros, toMicros)}, a page
  * at a time, in time order, or in reverse with {@code newestFirst} (the newest partition first, each from its last row
  * to its first): exactly the time-order scan's rows in reverse, rows with equal timestamps included, terms or not.
- * Each partition's rows in range are found by binary search on the timestamp. With pre-filter terms,
+ * Each partition's rows in range are found by binary search on the timestamp. With terms,
  * each chunk of up to {@link Page#CAPACITY} rows is selected term by term, each term after the first comparing only
- * the rows the earlier ones kept, and only the kept rows are read; a row a
- * numeric term keeps for its NULL or NaN may still fail it, so the filter decides (text terms are exact), above the
+ * the rows the earlier ones kept, and only the kept rows are read. A term keeps the rows it holds for and no NULL, and
+ * a comparison with a constant is tested nowhere else. What is left of the condition is tested above the
  * scan or, given as a {@link ScanFilter.Selector}, in it after the terms. The
  * terms run in an order the cursor adapts as it goes, the one that keeps the smallest share of the rows first, a term
  * measured on whole chunks once it has run first, and each term that runs after another runs first on a chunk now and
@@ -367,7 +367,7 @@ final class ScanCursor implements Cursor {
         }
         if (taken == chunkRows) {
             read(p, chunk, taken, dst);
-        } else if (taken > 0) {
+        } else if (taken > 0 && live.length > 0) {
             gather(p, first, taken, dst);
         }
         return taken;
@@ -520,8 +520,8 @@ final class ScanCursor implements Cursor {
         final int column = columns[term.column()];
         return switch (types[term.column()]) {
             case LONG, TIMESTAMP, TIMESTAMP_NS ->
-                    p.refineLong(column, from, n, sel, count, term.op(), term.longValue());
-            case DOUBLE -> p.refineDouble(column, from, n, sel, count, term.op(), term.doubleValue());
+                    p.refineLong(column, from, n, sel, count, term.op(), term.longValue(), false);
+            case DOUBLE -> p.refineDouble(column, from, n, sel, count, term.op(), term.doubleValue(), false);
             case SYMBOL, VARCHAR, JSON -> p.refineText(column, from, n, sel, count, term.op(), term.textValue());
             case UUID -> p.refineUuid(column, from, n, sel, count, term.longValue(), term.lowValue());
             case BOOLEAN -> PartitionReader.keepAll(sel, n, count);

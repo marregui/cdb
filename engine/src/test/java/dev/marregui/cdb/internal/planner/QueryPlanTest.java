@@ -177,10 +177,8 @@ class QueryPlanTest {
                 WITH a AS (SELECT * FROM trades WHERE qty > 1) SELECT x.qty FROM a x JOIN a y ON x.qty = y.qty
                 Project [qty:LONG=$3]
                   Join inner on =($3, $7)
-                    Filter >($3, 1)
-                      Scan trades [0, 1, 2, 3] [-inf, +inf) terms [$3 > 1]
-                    Filter >($3, 1)
-                      Scan trades [0, 1, 2, 3] [-inf, +inf) terms [$3 > 1]
+                    Scan trades [0, 1, 2, 3] [-inf, +inf) terms [$3 > 1]
+                    Scan trades [0, 1, 2, 3] [-inf, +inf) terms [$3 > 1]
 
                 SELECT qty FROM trades UNION ALL SELECT price FROM trades ORDER BY 1
                 Sort [$0]

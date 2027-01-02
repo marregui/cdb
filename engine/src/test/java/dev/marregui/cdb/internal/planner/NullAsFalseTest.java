@@ -163,10 +163,10 @@ class NullAsFalseTest {
     /// it below `NOT`, which would keep the one and drop the other.
     @ParameterizedTest
     @CsvSource(delimiter = ';', quoteCharacter = '"', textBlock = """
-            v > 1;                                  >(v, 1)
-            v > 1 AND (s LIKE 'a%' OR w = 2);       and(>(v, 1), or(like(s, 'a%'), =(w, 2)))
+            v > w;                                  >(v, w)
+            v > w AND (s LIKE 'a%' OR w = 2);       and(>(v, w), or(like(s, 'a%'), =(w, 2)))
             NOT v > 1;                              not(coalesce(>(v, 1), false))
-            v > 1 AND NOT w > 1;                    and(>(v, 1), not(coalesce(>(w, 1), false)))
+            v > w AND NOT w > 1;                    and(>(v, w), not(coalesce(>(w, 1), false)))
             v <= w;                                 or(<=(v, w), and(is_null(v), is_null(w)))
             s::BOOLEAN;                             truncating_cast(s)
             coalesce(v > 1, w > 1, false);          coalesce(coalesce(>(v, 1), false), coalesce(>(w, 1), false), false)

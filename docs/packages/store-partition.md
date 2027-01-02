@@ -85,7 +85,7 @@ half. What a user sees of this is in [cdb, section 9.2](../cdb.md#92-mapped-file
 
 ![Four blocks of a column under temp > 30: one skipped, one kept without a read, two compared row by row; and what an append keeps](../images/pkg-store-partition-zones.svg)
 
-A scan does not read every value and then throw most of them away. It first asks the version which rows *may* match:
+A scan does not read every value and then throw most of them away. It first asks the version which rows match:
 `refineLong`, `refineDouble`, `refineUuid` and `refineText` shorten a list of row numbers. The first three use a
 `ZoneMap`. It keeps the smallest and the largest value of each block of 4,096 rows, and whether one is NULL. From these
 alone, many blocks can be dropped or kept whole. For a UUID it knows only the high halves, which can drop a block but
@@ -94,9 +94,17 @@ never keep it whole.
 A `ZoneMap` is built block by block, when a scan first meets the block, and it stays on the heap when the files are
 unmapped. A version made by an append in place takes over the bounds of all full blocks.
 
-The contract is in `PartitionReader`: a pre-filter may keep a row that fails, and never drops one that matches. The
-query's filter runs after it. For numbers and times it keeps every NULL. `refineText` is exact, and it checks the stored
-offsets of *every* row of its chunk, so a damaged file fails a query whatever order the conditions run in.
+The contract is in `PartitionReader`: what is left is exactly the rows that match, so the query needs no filter after
+it. A row whose value is NULL does not match. One caller wants the NULLs too, the bound of a running operator
+(`RuntimeBound`), and says so with the argument `nulls`. `refineText` also checks the stored offsets of *every* row of
+its chunk, so a damaged file fails a query whatever order the conditions run in.
+
+The rows of a block that the `ZoneMap` does not settle are compared in `RangeLoops`, in one of two ways. While fewer
+than 8 of 64 rows are kept, 64 comparisons become the bits of one `long`, and only the bits that are set cost a write.
+After that the rest of the block goes row by row, without a jump. A processor guesses where a jump goes, and guesses
+badly when half of the rows are kept. Without one a row takes the same time whatever share is kept. Some conditions go row
+by row from the start: `!=`, a bound of zero on a `DOUBLE`, the rows an earlier condition left, and the codes of a
+compressed column, in loops of `PackedColumn`.
 
 `symbol = 'a'` compares keys, not texts. A text the dictionary does not hold matches no row, and no key is read.
 Otherwise the keys are read 64 at a time in a loop without a branch, which tells whether the key is among them. Only a
@@ -234,7 +242,8 @@ readers that make room could wait for each other.
 - A read counts itself and then looks at `shut`; a release sets `shut` and then looks at the counts. In any other
   order, each could miss the other.
 - A pin is taken away on the thread that took it, as the thread's id says which count it is in.
-- A pre-filter never drops a row that matches. A wrong bound here gives a wrong answer, not a slow one.
+- A `refine` method keeps the rows that match and no others. Nothing above the scan tests them again, so a mistake here
+  gives a wrong answer, not a slow one.
 - Zone maps are carried only for an append in place, and only for full blocks.
 - A key of a dictionary keeps its text for ever, and a key is on the disk before a `_txn` names rows that use it.
 - `Mappings.reserve` is called without a pin.
@@ -245,9 +254,10 @@ readers that make room could wait for each other.
 
 | Class | Role |
 |---|---|
-| `PartitionReader` | The interface of one partition for a query: rows, pre-filters, the seek by timestamp. Has slow default forms, so a test needs few methods. |
+| `PartitionReader` | The interface of one partition for a query: rows, filters, the seek by timestamp. Has slow default forms, so a test needs few methods. |
 | `Version` | The only one in the engine: one folder, mapped when read. Also what a rewrite copies from and what a snapshot lists. |
 | `ZoneMap` | Smallest and largest value per 4,096 rows of a number, time or UUID column, and what follows from them for a condition. |
+| `RangeLoops` | The loops that compare the rows of one block of a number or time column with a range. |
 | `PackedColumn` | The file of one compressed column: reads runs and single rows, and filters on codes. |
 | `ColumnPacker` | Writes the files of a compressed partition from a `Version`, and plain ones from a compressed one. |
 | `TextCache` | Up to 1,024 short texts of one text column, for code that reads `String`s; a query's result does not use it. |
@@ -272,7 +282,7 @@ readers that make room could wait for each other.
 | To do this | Start here | The tests that hold it |
 |---|---|---|
 | read another type of value | `Version`, with a default form in `PartitionReader` | `VersionReadTest`, `VersionKernelsTest` |
-| add or speed up a pre-filter | `Version.refine`, `ZoneMap.verdict` | `VersionKernelsTest`, `ZoneMapUuidTest`, `VersionCarryTest`, `RefineCorruptTextTest` |
+| add or speed up a filter of the scan | `Version.refine`, `ZoneMap.verdict`, `RangeLoops` | `VersionKernelsTest`, `RangeLoopsTest`, `ZoneMapUuidTest`, `VersionCarryTest`, `RefineCorruptTextTest` |
 | change when files are mapped or let go | `Version.acquire`, `releaseIfIdle` | `VersionLazyMapTest`, `StoreIdleReleaseTest` |
 | change the limit on mappings | `Mappings` | `MappingsTest` |
 | change how rows are merged | `PartitionRewrite.plan` | `PartitionRewriteModelTest`, `PartitionRewriteFailureTest` |

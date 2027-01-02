@@ -48,3 +48,4 @@ record takes the next number.
 | [0039](0039-cdb-span-joins.md) | 2027-01-01 | cdb joins on keys and a span of time by binary search, and reads only the right rows the left asks for, in an ASOF join too |
 | [0040](0040-cdb-engine-server-contract.md) | 2027-01-01 | The server reaches the engine through one interface, and its writers read pages by column |
 | [0041](0041-cdb-postgresql-answers.md) | 2027-01-01 | cdb answers as PostgreSQL does: NULL in comparisons, its place in an order, a sum past the range; a view that exists keeps its answers |
+| [0042](0042-cdb-exact-scan.md) | 2027-01-02 | The scan alone decides a comparison with a constant, and compares 64 rows at a time while few match |

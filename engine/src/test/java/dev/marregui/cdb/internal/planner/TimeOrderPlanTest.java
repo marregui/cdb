@@ -259,8 +259,7 @@ class TimeOrderPlanTest {
         assertPlans("""
                 SELECT * FROM (SELECT * FROM trades WHERE qty > 1) a ASOF JOIN trades b
                 AsOfJoin left ts=$0 right ts=$0
-                  Filter >($3, 1)
-                    Scan trades [0, 1, 2, 3] [-inf, +inf) terms [$3 > 1]
+                  Scan trades [0, 1, 2, 3] [-inf, +inf) terms [$3 > 1]
                   Scan trades [0, 1, 2, 3] [-inf, +inf)
 
                 SELECT * FROM (SELECT qty, ts FROM trades LIMIT 5) a ASOF JOIN trades b

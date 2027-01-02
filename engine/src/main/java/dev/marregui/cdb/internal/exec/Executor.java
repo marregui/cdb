@@ -795,7 +795,7 @@ public final class Executor {
         return sink.append(']').toString();
     }
 
-    /** The columns {@code scan}'s pre-filter terms select on, read from the partition for the selection only. */
+    /** The columns {@code scan}'s terms select on, read from the partition for the selection only. */
     private static boolean[] termColumns(final Plan.Scan scan) {
         final boolean[] columns = new boolean[scan.fields().size()];
         for (final Plan.ScanTerm term : scan.terms()) {
