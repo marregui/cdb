@@ -94,7 +94,7 @@ final class GeneratedColumns {
             case LONG -> rows.setLong(c, row, TextValues.toBareLong(text.of(utf8, from, length)));
             case TIMESTAMP, TIMESTAMP_NS ->
                     rows.setLong(c, row, TextValues.toLong(text.of(utf8, from, length), rows.types[c]));
-            case DOUBLE -> rows.setDouble(c, row, TextValues.toDouble(text.of(utf8, from, length).toString()));
+            case DOUBLE -> rows.setDouble(c, row, TextValues.toJavaDouble(text.of(utf8, from, length).toString()));
             case BOOLEAN -> {
                 text.of(utf8, from, length);
                 if (def.columns().get(c).nullAsFalse()) {

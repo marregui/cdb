@@ -215,7 +215,10 @@ final class Arithmetic {
         return Math.rint(value);
     }
 
-    /** True when {@code arg} is a DOUBLE the statement writes: a constant, or an expression of constants alone. */
+    /**
+     * True when {@code arg} is a number the statement writes without the type DOUBLE: a constant, or an expression of
+     * constants alone. The planner puts a cast from DOUBLE to DOUBLE around one that has the type.
+     */
     static boolean isWrittenDouble(final Bound arg) {
         return arg.type() == CdbType.DOUBLE && isWritten(arg) && !Functions.canLeaveRange(arg);
     }
@@ -438,10 +441,14 @@ final class Arithmetic {
         return SYMBOLS.substring(op, op + 1);
     }
 
+    private static boolean isTyped(final Bound.Call call) {
+        return "cast".equals(call.function()) && call.args().getFirst().type() == call.type();
+    }
+
     private static boolean isWritten(final Bound b) {
         return b instanceof Bound.Constant(final Object value, final CdbType _) && !(value instanceof Bound.Subquery)
-                || b instanceof final Bound.Call call && Functions.neverFails(call) && Functions.rowLocal(call)
-                        && call.args().stream().allMatch(Arithmetic::isWritten);
+                || b instanceof final Bound.Call call && !isTyped(call) && Functions.neverFails(call)
+                        && Functions.rowLocal(call) && call.args().stream().allMatch(Arithmetic::isWritten);
     }
 
     // Subtract in the coarser unit first so an out-of-range instant can still yield a representable duration.

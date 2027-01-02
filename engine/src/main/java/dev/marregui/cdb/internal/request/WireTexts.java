@@ -41,6 +41,22 @@ public interface WireTexts {
         return false;
     }
 
+    /**
+     * Whether the constant at {@code offset}, a number with a fraction, is a parameter the client sent as a DOUBLE: it
+     * rounds as a DOUBLE of a row does, where a number the statement writes rounds as a decimal.
+     */
+    default boolean isDouble(final int offset) {
+        return false;
+    }
+
+    /**
+     * The day that the parameter at {@code offset} names with a time zone and no time, as {@code 2026-06-01}; null for
+     * any other token. Java's drivers send a plain date so, and its instant can be on the day before.
+     */
+    default String day(final int offset) {
+        return null;
+    }
+
     /** The statement is planned: refuses it when a parameter that is no text stands where a text goes. */
     default void planned() {
     }

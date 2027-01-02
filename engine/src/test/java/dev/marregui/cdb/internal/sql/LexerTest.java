@@ -49,9 +49,29 @@ class LexerTest {
                 new Lexer.Token(Lexer.Kind.END, "", 22, 22));
     }
 
+    /// A whole number in hexadecimal, octal or binary digits, as PostgreSQL 16 reads them; the token's text is decimal.
+    @Test
+    void wholeNumbersOfAnotherBase() {
+        assertThat(Lexer.tokenize("0x1F 0X_f_f 0o17 0B101")).containsExactly(
+                new Lexer.Token(Lexer.Kind.NUMBER, "31", 0, 4),
+                new Lexer.Token(Lexer.Kind.NUMBER, "255", 5, 11),
+                new Lexer.Token(Lexer.Kind.NUMBER, "15", 12, 16),
+                new Lexer.Token(Lexer.Kind.NUMBER, "5", 17, 22),
+                new Lexer.Token(Lexer.Kind.END, "", 22, 22));
+    }
+
+    /// Zeros in front do not count, and a number of more digits than any LONG has is refused at once.
+    @Test
+    void aLongWholeNumberOfAnotherBase() {
+        assertThat(Lexer.tokenize("0x" + "0".repeat(100) + "1F")).contains(
+                new Lexer.Token(Lexer.Kind.NUMBER, "31", 0, 104));
+        assertThat(position("select 0x" + "f".repeat(65))).isEqualTo(7);
+    }
+
     /// An exponent without a digit, and a `_` that is not between two digits, fail at the number's start.
     @ParameterizedTest
-    @ValueSource(strings = {"1e", "1e+", "1E-", "1ex", "1.5e", "1_", "1__0", "1_x", "1._5", "1.5_", "1e_5", "1e5_"})
+    @ValueSource(strings = {"1e", "1e+", "1E-", "1ex", "1.5e", "1_", "1__0", "1_x", "1._5", "1.5_", "1e_5", "1e5_",
+        "0x", "0x_", "0x1__0", "0x1_", "0x1G", "0o8", "0b2", "0x\uff11"})
     void invalidNumbers(final String number) {
         assertThat(position("select " + number)).isEqualTo(7);
         assertThat(position("select " + number + " from t")).isEqualTo(7);

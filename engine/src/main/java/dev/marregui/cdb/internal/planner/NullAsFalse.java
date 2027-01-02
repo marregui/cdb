@@ -113,6 +113,12 @@ final class NullAsFalse {
         return b;
     }
 
+    /** True when a value of a row is in {@code b}. */
+    static boolean readsColumn(final Bound b) {
+        return b instanceof Bound.Column || b instanceof final Bound.Call call
+                && call.args().stream().anyMatch(NullAsFalse::readsColumn);
+    }
+
     /** {@code b}, a DOUBLE constant without its fraction: so the default of {@code lag} became a LONG. */
     static Bound whole(final Bound b) {
         return b instanceof Bound.Constant(final Double value, final CdbType type)
@@ -128,14 +134,14 @@ final class NullAsFalse {
         return new Bound.Call(function, List.of(args), CdbType.BOOLEAN);
     }
 
-    // a text is read as a BOOLEAN or a LONG, and a DOUBLE made a LONG or a time, as they were
+    // a text is read as a BOOLEAN, a LONG or a DOUBLE, and a DOUBLE made a LONG or a time, as they were
     private static Bound cast(final Bound.Call call) {
         final CdbType from = call.args().getFirst().type();
         final boolean text = from != null && from.isText();
         final boolean changed = switch (call.type()) {
             case LONG -> text || from == CdbType.DOUBLE;
             case TIMESTAMP, TIMESTAMP_NS -> from == CdbType.DOUBLE;
-            case BOOLEAN -> text;
+            case BOOLEAN, DOUBLE -> text;
             case LONG_ARRAY -> from == CdbType.DOUBLE_ARRAY;
             default -> false;
         };
@@ -158,11 +164,6 @@ final class NullAsFalse {
         }
         return l instanceof final Long a && h instanceof final Long b && a != Long.MIN_VALUE && a <= b
                 || l instanceof final Double c && h instanceof final Double d && c <= d;
-    }
-
-    private static boolean readsColumn(final Bound b) {
-        return b instanceof Bound.Column || b instanceof final Bound.Call call
-                && call.args().stream().anyMatch(NullAsFalse::readsColumn);
     }
 
     private static Bound renamed(final Bound.Call call, final String function) {

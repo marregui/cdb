@@ -280,13 +280,17 @@ class HttpQueryIngestTest {
         assertThat(answer.body()).endsWith("\n[{\"a\": 1}]\n[[2]  ]\n");
     }
 
-    /// A number with a fraction or exponent binds as a DOUBLE, its zero's sign kept; one past a double is refused;
+    /// A number with a fraction or exponent binds as a DOUBLE, its zero's sign kept, and rounds as one; one past a
+    /// double is refused;
     /// an unbound placeholder's position is its place in the sent statement.
     @Test
     void numbersAndPlaceholdersBindExactly() throws Exception {
         final HttpResponse<String> answer = post("/query",
                 "{\"sql\": \"select $1 a, $2 b\", \"params\": [1e0, -0.0]}", owner);
         assertThat(answer.body()).contains("{\"name\":\"a\",\"type\":\"DOUBLE\"}", "\"dataset\":[[1.0,-0.0]]");
+        final HttpResponse<String> rounded = post("/query",
+                "{\"sql\": \"select $1::long, round($2), 2.5::long\", \"params\": [2.5, -2.5]}", owner);
+        assertThat(rounded.body()).contains("\"dataset\":[[2,-2.0,3]]");
         final HttpResponse<String> huge = post("/query", "{\"sql\": \"select $1\", \"params\": [1e400]}", owner);
         assertThat(huge.statusCode()).isEqualTo(400);
         assertThat(huge.body()).contains("number out of range [parameter=$1, number=1e400]");

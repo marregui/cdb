@@ -142,7 +142,8 @@ def corpus() -> list[tuple[str, str]]:
                  "round(-2.5)", "round(3.5)", "round(d)", "floor(d)", "ceil(d)", "sqrt(4)", "sqrt(-1)", "power(2, 10)",
                  "ln(1)", "exp(0)", "sign(d)", "trunc(d)", "greatest(k, j)", "least(k, j)", "nullif(k, 2)",
                  "nullif(s, 'a')", "coalesce(k, j, 0)", "mod(7, 3)", "k & 1", "k | 1", "1 << 3", "2 ^ 3", "1e3", "1e",
-        "0x10", "1_000", ".5", "5."):
+        "0x10", "0X1f", "0x1_F", "-0x10", "0o17", "0b101", "0x1G", "1_000", ".5", "5.", "round(2.5::{double})",
+        "round(-2.5::{double} + 1)"):
         add("number", f"SELECT id, {text} AS x FROM t ORDER BY id")
     for text in ("s || 'x'", "'x' || NULL", "s || u", "s || k", "k || s", "concat(s, 'x')", "concat(s, NULL, u)",
                  "length(s)", "length('')", "upper(s)", "lower(s)", "trim('  a ')", "ltrim('  a ')", "rtrim('  a ')",
@@ -153,9 +154,12 @@ def corpus() -> list[tuple[str, str]]:
                  "s COLLATE \"C\" < 'b'", "substring('abc' from 2 for 1)", "concat_ws('-', s, u)", "md5('a')",
         "ascii('a')", "chr(65)", "s ~ 'a'", "regexp_replace('abc', 'b', 'x')"):
         add("text", f"SELECT id, {text} AS x FROM t ORDER BY id")
-    casts = [("3.9", "long"), ("3.5", "long"), ("2.5", "long"), ("-2.5", "long"), ("-3.9", "long"), ("'12'", "long"),
+    casts = [("3.9", "long"), ("3.5", "long"), ("2.5", "long"), ("-2.5", "long"), ("-3.9", "long"),
+             ("2.5::{double}", "long"), ("-2.5::{double}", "long"), ("2.5::{double} + 1", "long"),
+             ("CASE WHEN id > 0 THEN 2.5::{double} ELSE 1 END", "long"), ("'2.5'::{double}", "long"), ("'12'", "long"),
              ("' 12 '", "long"), ("'x'", "long"), ("'3.9'", "long"), ("''", "long"), ("'1.5'", "double"),
-             ("'x'", "double"), ("'NaN'", "double"), ("'inf'", "double"), ("d", "long"), ("k", "double"),
+             ("'x'", "double"), ("'NaN'", "double"), ("'inf'", "double"),
+             ("'1f'", "double"), ("'1D'", "double"), ("d", "long"), ("k", "double"),
              ("true", "long"), ("0", "bool"), ("2", "bool"), ("'true'", "bool"), ("'t'", "bool"), ("'yes'", "bool"),
              ("'on'", "bool"), ("'x'", "bool"), ("b", "text"), ("k", "text"), ("d", "text"), ("1e20", "text"),
              ("1.0", "text"), ("100.0::{double}", "text"), ("ts", "text"), ("'2026-06-01'", "time"), ("'x'", "time"),
@@ -195,13 +199,22 @@ def corpus() -> list[tuple[str, str]]:
         "SELECT k FROM t UNION SELECT d FROM t ORDER BY 1", "SELECT t.k FROM t UNION SELECT j FROM t ORDER BY t.k",
         "VALUES (1, 'a'), (2, 'b')", "SELECT * FROM (VALUES (1), (2)) v(x) ORDER BY x")
     for text in ("extract(year FROM ts)", "date_trunc('hour', ts)", "date_trunc('day', ts)", "ts + interval '1 hour'",
-                 "ts - ts", "extract(hour FROM ts)", "extract(epoch FROM ts)", "ts::date", "to_char(ts, 'YYYY-MM-DD')",
+                 "ts - ts", "extract(hour FROM ts)", "extract(epoch FROM ts)", "ts::date", "CAST(ts AS date)",
+                 "ts::date = '2026-06-01'", "ts::date >= '2026-06-02'", "ts::date > '2026-06-01'",
+                 "ts::date <= '2026-06-01'", "ts::date < '2026-06-02'", "'2026-06-02' > ts::date",
+                 "ts::date <> '2026-06-01'",
+                 "'2026-06-01T07:00:00Z'::date", "'1969-12-31T23:00:00Z'::date", "NULL::date",
+                 "to_char(ts, 'YYYY-MM-DD')",
                  "ts > '2026-06-01'", "ts = '2026-06-02'", "date_part('hour', ts)", "ts + 1"):
         add("time", f"SELECT id, {text} AS x FROM t ORDER BY id")
     add("window", "SELECT id, sum(k) OVER (ORDER BY id) AS w FROM t ORDER BY id",
         "SELECT id, avg(d) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS w FROM t ORDER BY id",
         "SELECT id, sum(k) OVER (ORDER BY u) AS w FROM t ORDER BY id",
-        "SELECT id, last_value(id) OVER (ORDER BY u) AS w FROM t ORDER BY id",
+        "SELECT id, last_value(u) OVER (ORDER BY u DESC) AS w FROM t ORDER BY id",
+        "SELECT id, count(*) OVER (PARTITION BY b ORDER BY k) AS w FROM t ORDER BY id",
+        "SELECT id, sum(j) OVER (PARTITION BY u ORDER BY k NULLS FIRST, b) AS w FROM t ORDER BY id",
+        "SELECT id, max(s) OVER (ORDER BY b DESC NULLS LAST) AS w FROM t ORDER BY id",
+        "SELECT id, avg(j) OVER (ORDER BY ts) AS w FROM t ORDER BY id",
         "SELECT id, lag(k, 1, 0) OVER (ORDER BY id) AS w FROM t ORDER BY id",
         "SELECT id, lag(k, 1, 1.5) OVER (ORDER BY id) AS w FROM t ORDER BY id",
         "SELECT id, lag(k, 2) OVER (ORDER BY id) AS w FROM t ORDER BY id",
@@ -425,7 +438,10 @@ class Generator:
         function = self.one("row_number()", "count(*)", f"count({value})", f"min({value})", f"max({value})",
                             f"lag({value})", f"lead({value})", f"first_value({value})", f"sum({self.column('long')})")
         by = self.order((self.column(self.kind()),))[1:]
-        return f"SELECT id, {function} OVER (PARTITION BY {self.column(self.kind())} {by}, id) AS w FROM r ORDER BY id"
+        # the others take one of the rows that tie, and which one the order does not say
+        last = self.one("", ", id") if function.startswith(("count", "min", "max", "sum")) else ", id"
+        over = f"PARTITION BY {self.column(self.kind())} {by}{last}"
+        return f"SELECT id, {function} OVER ({over}) AS w FROM r ORDER BY id"
 
     def listed(self) -> str:
         """IN and NOT IN over a subquery."""

@@ -27,6 +27,9 @@ public final class ParameterTexts implements WireTexts {
     // the constants of the plan being made, by the object that stands for each
     private final Map<String, Constant> constants = new IdentityHashMap<>();
     private final Map<Integer, Open> open = new HashMap<>();
+    // the parameters sent as a FLOAT4 or FLOAT8, and the days of those that are a date with a zone, by their index
+    private final Set<Integer> doubles = new HashSet<>();
+    private final Map<Integer, String> days = new HashMap<>();
     // the offsets of the literals the planner has seen
     private final Set<Integer> seen = new HashSet<>();
     // whether the statement's parameters stand for their values, as they do not while it is only described
@@ -65,6 +68,16 @@ public final class ParameterTexts implements WireTexts {
     }
 
     @Override
+    public boolean isDouble(final int offset) {
+        return !doubles.isEmpty() && doubles.contains(sql.parameterAround(offset));
+    }
+
+    @Override
+    public String day(final int offset) {
+        return days.isEmpty() ? null : days.get(sql.parameterAt(offset));
+    }
+
+    @Override
     public void planned() {
         for (final Constant constant : constants.values()) {
             if (constant.parameter.failure() != null && !constant.bytes) {
@@ -98,6 +111,14 @@ public final class ParameterTexts implements WireTexts {
     /** The literal of the parameter {@code index}, counted from 0, as {@link PgTypes#literal} writes it. */
     public String literal(final int index, final int oid, final int format, final byte[] value) {
         if (oid != PgTypes.UNSPECIFIED || format != 1 || value == null) {
+            if (oid == PgTypes.FLOAT4 || oid == PgTypes.FLOAT8) {
+                doubles.add(index);
+            } else if (oid == PgTypes.UNSPECIFIED && value != null) {
+                final String day = TimestampTexts.zonedDayOrNull(PgTypes.decodeText(value, 0, value.length));
+                if (day != null) {
+                    days.put(index, day);
+                }
+            }
             return PgTypes.literal(oid, format, value);
         }
         Open parameter;

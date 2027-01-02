@@ -93,6 +93,10 @@ class NullAsFalseTest {
             ARRAY[v] + ARRAY[w];       wrapping_add(array literal(v), array literal(w))
             s::BOOLEAN;                coalesce(truncating_cast(s), false)
             s::LONG;                   truncating_cast(s)
+            s::DOUBLE;                 truncating_cast(s)
+            seen::DATE;                seen
+            d = '1f';                  coalesce(=(d, 1.0), false)
+            round(2.5::DOUBLE);        round_half_up(cast(2.5))
             round(d);                  round_half_up(d)
             CASE v WHEN w THEN 1 END;  case(not_distinct_from(v, w), 1)
             seen < '2026-11-14';       coalesce(<(seen, 1794614400000000), false)
@@ -125,7 +129,6 @@ class NullAsFalseTest {
             -d;                                        neg(d)
             v::DOUBLE;                                 cast(v)
             v IS NULL;                                 is_null(v)
-            s::DOUBLE;                                 cast(s)
             round(d, 1);                               round(d, 1)
             dateadd('d', -1, now());                   dateadd('d', -1, now())
             array_sum(ARRAY[d]);                       array_sum(array literal(d))

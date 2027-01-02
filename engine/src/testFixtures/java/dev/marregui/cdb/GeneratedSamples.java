@@ -85,7 +85,8 @@ public final class GeneratedSamples {
 
     /// Each generated column of `table` holds, row by row, what a query's cast of its lookup gives on the document,
     /// here in the column `document`; a text that is not JSON, which that cast refuses, is NULL, and so is, in a LONG
-    /// column, one with a blank or a plus sign, which that cast reads and the releases before it did not.
+    /// column, one with a blank or a plus sign, which that cast reads and the releases before it did not. A DOUBLE
+    /// column reads `5d` and `0x1p3` as they did, which that cast does not.
     public static void assertFilled(final Cdb cdb, final String table, final String document, final String context) {
         for (final Column column : COLUMNS) {
             final String lookup = column.lookup().replace("doc", document);
@@ -96,7 +97,10 @@ public final class GeneratedSamples {
             final String expected = textToJson
                     ? "CASE WHEN json_type(" + lookup + ") IS NOT NULL THEN " + lookup + " END"
                     : column.type() == CdbType.LONG ? "CASE WHEN " + lookup + " NOT LIKE '% %' AND " + lookup
-                            + " NOT LIKE '+%' THEN " + cast + " END" : cast;
+                            + " NOT LIKE '+%' THEN " + cast + " END"
+                    : column.type() == CdbType.DOUBLE ? "CASE WHEN (" + lookup + ") = '5d' THEN 5.0 WHEN ("
+                            + lookup + ") = '0x1p3' THEN 8.0 ELSE " + cast + " END"
+                    : cast;
             final CdbResult queried = cdb.run("SELECT " + expected + " FROM " + table);
             assertThat(stored.type(0)).isEqualTo(column.type());
             assertThat(values(stored)).as("%s %s = %s [%s]", table, column.name(), cast, context)

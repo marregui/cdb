@@ -162,7 +162,7 @@ class VectorBoundsTest {
             "NaN          | NaN",
     })
     void doubleTextsKeepTheRange(final String text, final double expected) {
-        assertThat(TextValues.toDouble(text)).isEqualTo(Double.valueOf(expected));
+        assertThat(TextValues.toJavaDouble(text)).isEqualTo(Double.valueOf(expected));
     }
 
     /// Only the types held as a long are read from text as one.

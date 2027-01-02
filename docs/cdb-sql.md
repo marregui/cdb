@@ -661,11 +661,13 @@ ts                    city    temp  change
 | `row_number()` | 1, 2, 3… inside the window |
 | `lag(x)`, `lag(x, n)`, `lag(x, n, default)` | `x` of the row `n` places before; `n` is 1 unless given |
 | `lead(x)`, `lead(x, n)`, `lead(x, n, default)` | `x` of the row `n` places after; `x` and the default take one type: beside a default of 1.5 a `LONG` answers as a `DOUBLE` |
-| `first_value(x)`, `last_value(x)` | `x` of the window's first or last row |
+| `first_value(x)`, `last_value(x)` | `x` of the window's first row, or of its last; with `ORDER BY` the last so far, of rows that tie the last of them |
 | `sum`, `avg`, `count`, `min`, `max`, `first`, `last` | the aggregate over the window |
 
 With `ORDER BY`, an aggregate runs along the window. `sum(rain) OVER (PARTITION BY city ORDER BY ts)` gives Oslo
-2.0, 7.0, 8.0, 8.0, 11.0: the rain so far. Without `ORDER BY` every row gets the total of its window.
+2.0, 7.0, 8.0, 8.0, 11.0: the rain so far. Rows with the same `ts` are added together and get the same total; add a
+column to the `ORDER BY` that tells them apart to have them added one by one. Without `ORDER BY` every row gets the
+total of its window.
 
 The classic use is "the top row of each group". Number the rows, then keep number 1:
 
@@ -1974,7 +1976,7 @@ A statement that parses can still be refused later: for an unknown table, column
 | Reserved words | `all and as between by case cross distinct else end except false from full group having ilike in inner intersect is join latest left like limit not null on or order outer over right sample select then true union when where with` |
 | Reserved words as names | allowed after `AS` and after a dot, or in double quotes; a table cannot be named `latest` bare |
 | Text | `'single quoted'`; write `''` for a quote inside |
-| Numbers | digits are a `LONG` (`1L` is accepted too); a decimal point or an exponent makes a `DOUBLE`; `_` may group digits: `1_000` |
+| Numbers | digits are a `LONG` (`1L` is accepted too); a decimal point or an exponent makes a `DOUBLE`; `_` may group digits: `1_000`; `0x1F`, `0o37` and `0b11111` are the `LONG` 31 |
 | JSON | bare objects and arrays use standard JSON. Prefix a JSON scalar with `JSON:`, for example `JSON: "motor-7"` or `JSON: null`; the prefix is optional before an object or array. JSON compares by value in `=`, `!=`, `IN` and `IN (subquery)`, with JSON or with a SQL value ([JSON guide](json.md#26-compare-documents)). The grammar's `json_literal` is a separate rule for lambda comparisons |
 | Brackets | `[` where a value starts opens a JSON array, after `ARRAY` an array of numbers, and after an expression an element or a slice of it |
 | Comments | `-- to the end of the line` and `/* between the marks */` |
@@ -1990,7 +1992,7 @@ A cast changes a value's type. Write `x::TYPE` or `CAST(x AS TYPE)`, with one of
 | `'42'::LONG`, `'3.5'::DOUBLE` | `42`, `3.5` |
 | `'abc'::LONG` | `NULL`: a text that is no number |
 | `'3.9'::LONG`, `1e19::LONG` | `NULL`: a text with a fraction, and a number past the range |
-| `3.9::LONG`, `2.5::LONG` | `4`, `3`: rounded. A number written in the statement rounds away from zero halfway |
+| `3.9::LONG`, `2.5::LONG` | `4`, `3`: rounded. A number written in the statement rounds away from zero halfway, unless it has the type: `2.5::DOUBLE::LONG` is `2` |
 | `d::LONG`, with `d` a `DOUBLE` column | rounded, halfway to the even number: 2.5 is `2`, 3.5 is `4`. `floor(d)::LONG` and `ceil(d)::LONG` choose the side |
 | `1::BOOLEAN`, `'true'::BOOLEAN`, `'yes'::BOOL` | `true` |
 | `'false'::BOOLEAN`, `'n'::BOOL` | `false` |

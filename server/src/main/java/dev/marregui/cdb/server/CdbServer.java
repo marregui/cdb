@@ -1442,6 +1442,11 @@ public final class CdbServer implements AutoCloseable {
         }
 
         @Override
+        public boolean isDouble(final int offset) {
+            return sql.parameterAround(offset) >= 0;
+        }
+
+        @Override
         public String read(final String text, final CdbType type) {
             return null;
         }

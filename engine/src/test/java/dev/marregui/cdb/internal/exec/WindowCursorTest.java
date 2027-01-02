@@ -59,20 +59,46 @@ class WindowCursorTest {
         assertThat(column(out, 5)).containsExactly(1.0, 2.0, 3.0, 2.5, 3.5, 4.5, 4.0);
     }
 
-    /// QuestDB: `SELECT sum(x) OVER (ORDER BY k), row_number() OVER (ORDER BY k), lag(x, 1, -1) OVER (ORDER BY k),
-    /// row_number() OVER () FROM (SELECT x, x % 2 k FROM long_sequence(6))`: rows that tie are taken one at a time, in
-    /// input order.
+    /// PostgreSQL: `SELECT sum(x) OVER (ORDER BY k), row_number() OVER (ORDER BY k), lag(x, 1, -1) OVER (ORDER BY k),
+    /// row_number() OVER () FROM (SELECT x, x % 2 k FROM generate_series(1, 6) x)`: an aggregate takes the rows that
+    /// tie together, and the functions of a place take them in input order.
     @Test
-    void tiesAreTakenOneRowAtATimeMatchingQuestDb() {
+    void anAggregateTakesRowsThatTieTogether() {
         final List<List<Object>> out = run(sequence(6), 4, List.of(
                 call("sum", CdbType.DOUBLE, List.of(X), List.of(), BY_MOD2),
                 call("row_number", CdbType.LONG, List.of(), List.of(), BY_MOD2),
                 call("lag", CdbType.LONG, List.of(X, lng(1), lng(-1)), List.of(), BY_MOD2),
                 call("row_number", CdbType.LONG, List.of(), List.of(), List.of())));
-        assertThat(column(out, 3)).containsExactly(13.0, 2.0, 16.0, 6.0, 21.0, 12.0);
+        assertThat(column(out, 3)).containsExactly(21.0, 12.0, 21.0, 12.0, 21.0, 12.0);
         assertThat(column(out, 4)).containsExactly(4L, 1L, 5L, 2L, 6L, 3L);
         assertThat(column(out, 5)).containsExactly(6L, -1L, 1L, 2L, 3L, 4L);
         assertThat(column(out, 6)).containsExactly(1L, 2L, 3L, 4L, 5L, 6L);
+    }
+
+    /// Ties can be longer than a page, in one window and in each of its partitions.
+    @Test
+    void aTieCanBeLongerThanAPage() {
+        final int n = 6 * Page.CAPACITY;
+        final List<List<Object>> out = run(sequence(n), Page.CAPACITY, List.of(
+                call("count", CdbType.LONG, List.of(), List.of(), BY_MOD2),
+                call("first_value", CdbType.LONG, List.of(X), List.of(), BY_MOD2),
+                call("last_value", CdbType.LONG, List.of(X), List.of(), BY_MOD2),
+                call("count", CdbType.LONG, List.of(), List.of(MOD2), List.of(new Plan.SortKey(1, false)))));
+        for (final List<Object> row : out) {
+            final boolean odd = (long) row.get(2) == 1;
+            final long thirds = (long) row.get(1) + 1;
+            assertThat(row.subList(3, 7)).as("x = %s", row.getFirst())
+                    .containsExactly(odd ? n : n / 2L, 2L, odd ? n - 1L : n, thirds * n / 6);
+        }
+    }
+
+    /// A tie ends with its partition, where the next one starts with the same key.
+    @Test
+    void aTieEndsWithItsPartition() {
+        final List<List<Object>> rows = List.of(row(1L, 7L, 1L), row(2L, 7L, 0L), row(3L, 7L, 1L), row(4L, null, 0L));
+        final List<List<Object>> out = run(rows, 2, List.of(
+                call("sum", CdbType.DOUBLE, List.of(X), List.of(MOD2), List.of(new Plan.SortKey(1, false)))));
+        assertThat(column(out, 3)).containsExactly(4.0, 2.0, 4.0, 6.0);
     }
 
     /// QuestDB: `SELECT lag(x) OVER (ORDER BY x DESC), min(x) OVER (PARTITION BY x % 2 ORDER BY x DESC), max(x) OVER

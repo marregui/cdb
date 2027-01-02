@@ -161,7 +161,7 @@ A value also has to fit in memory while a query reads it: see [query memory](cdb
 
 Names from other databases work in column declarations and in [casts](cdb-sql.md#144-types-and-casts). Each one is
 another name for a cdb type, with that type's size and range: a `BYTE` column is a `LONG`, takes 8 bytes and holds
-`100000`, and a `DATE` column keeps the time of day. Upper and lower case are the same.
+`100000`, and a `DATE` column keeps the time of day, where the cast `ts::DATE` cuts it off. Upper and lower case are the same.
 
 | You write | cdb stores |
 |---|---|
