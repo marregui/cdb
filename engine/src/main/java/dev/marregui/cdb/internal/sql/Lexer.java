@@ -1,5 +1,6 @@
 package dev.marregui.cdb.internal.sql;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -207,6 +208,10 @@ final class Lexer {
      */
     private Token number() {
         final int start = offset;
+        final int radix = sql.charAt(offset) == '0' && offset + 1 < sql.length() ? radix(sql.charAt(offset + 1)) : 10;
+        if (radix != 10) {
+            return whole(radix);
+        }
         skipDigits();
         final int digitsEnd = offset;
         if (offset < sql.length() && sql.charAt(offset) == '.') {
@@ -237,6 +242,49 @@ final class Lexer {
             return new Token(Kind.NUMBER, digits(start, suffix), start, offset);
         }
         return new Token(Kind.NUMBER, digits(start, offset), start, offset);
+    }
+
+    private static int radix(final char mark) {
+        return switch (mark) {
+            case 'x', 'X' -> 16;
+            case 'o', 'O' -> 8;
+            case 'b', 'B' -> 2;
+            default -> 10;
+        };
+    }
+
+    /**
+     * A whole number in {@code radix} after its two characters, {@code 0x}, {@code 0o} or {@code 0b}, an {@code _}
+     * allowed before each digit; the token's text is the number in decimal digits. Any other letter or digit after
+     * them, or none of its digits, is an error.
+     */
+    private Token whole(final int radix) {
+        final int start = offset;
+        offset += 2;
+        final int from = offset;
+        boolean digit = false;
+        while (offset < sql.length() && isIdentifierPart(sql.charAt(offset))) {
+            final char c = sql.charAt(offset);
+            if (c == '_' ? offset > from && !digit : c > 'f' || Character.digit(c, radix) < 0) {
+                throw invalidNumber(start);
+            }
+            digit = c != '_';
+            offset++;
+        }
+        if (!digit) {
+            throw invalidNumber(start);
+        }
+        final String digits = digits(from, offset);
+        int zeros = 0;
+        while (zeros < digits.length() - 1 && digits.charAt(zeros) == '0') {
+            zeros++;
+        }
+        // no LONG has more digits, in any base, and many thousands would take long to turn into decimal ones
+        if (digits.length() - zeros > Long.SIZE) {
+            throw CdbException.numberOutOfRange("number out of range [number=" + sql.substring(start, offset)
+                    + ", position=" + start + "]", start);
+        }
+        return new Token(Kind.NUMBER, new BigInteger(digits, radix).toString(), start, offset);
     }
 
     /** The error of a number that starts at {@code start} and goes on, read to the end of its last word. */

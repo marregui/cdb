@@ -732,8 +732,9 @@ final class SqlStatements {
     }
 
     // "With ORDER BY, an aggregate runs along the window. Without ORDER BY every row gets the total of its window";
-    // rows that tie are taken one at a time in the order of the input. `summed` is the reference's value
-    // that a sum or mean adds up, else null
+    // rows that tie are taken together, and the last of them is the last of the input, which no frame of the
+    // reference says: a last value has no order here. `summed` is the reference's value that a sum or mean adds
+    // up, else null
     private SqlExpr windowCall(
             final Source source, final String cdb, final String ref, final CdbType type, final double bound,
             final int bits, final String summed, final boolean framed) {
@@ -744,17 +745,22 @@ final class SqlStatements {
         final List<String> cdbKeys = new ArrayList<>();
         final List<String> refKeys = new ArrayList<>();
         final boolean ordered = !source.order.isEmpty();
-        for (int i = ordered ? random.nextInt(3) : 0; i > 0; i--) {
+        for (int i = ordered && !cdb.startsWith("last") ? random.nextInt(3) : 0; i > 0; i--) {
             final SqlExpr key = expressions.column(source.columns, SqlExpr::ordersRows);
             final boolean descending = random.nextBoolean();
             final Nulls nulls = nulls(descending);
             cdbKeys.add(key.cdb() + (descending ? " DESC" : "") + nulls.cdb);
             refKeys.add(SqlDialects.orderKey(key.ref(), descending, nulls.first));
         }
+        // the first value is that of one row, for which the order of the input decides a tie
+        final boolean together = framed && !cdbKeys.isEmpty() && !cdb.startsWith("first");
         final String frame = !framed ? "" : cdbKeys.isEmpty()
                 ? " ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING"
+                : together ? " RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"
                 : " ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW";
-        refKeys.addAll(source.order);
+        if (!together) {
+            refKeys.addAll(source.order);
+        }
         final String by = partitions.isEmpty() ? "" : "PARTITION BY ";
         final String cdbOver = by + partitions.stream().map(SqlExpr::cdb).collect(Collectors.joining(", "))
                 + (cdbKeys.isEmpty() ? "" : " ORDER BY " + String.join(", ", cdbKeys));

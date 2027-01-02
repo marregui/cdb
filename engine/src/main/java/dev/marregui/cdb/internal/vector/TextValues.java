@@ -51,8 +51,16 @@ public final class TextValues {
         return text.length() == TRUE.length() && begins(text, 0, TRUE.length(), TRUE);
     }
 
-    /** NaN for a text that is no number; the text is one the caller holds, as the JDK parses only a String. */
+    /**
+     * NaN for a text that is no number; the text is one the caller holds, as the JDK parses only a String. Java's own
+     * forms are none: a letter after the digits, as in {@code 1f} and {@code 2d}, and hexadecimal digits.
+     */
     public static double toDouble(final String text) {
+        return isJavaNumber(text) ? Double.NaN : toJavaDouble(text);
+    }
+
+    /** As {@link #toDouble}, with the forms only Java has read as Java reads them: as a text was read once. */
+    public static double toJavaDouble(final String text) {
         final double value;
         try {
             // trims characters up to the space at both ends, as QuestDB's FastDoubleParser skips them
@@ -107,6 +115,16 @@ public final class TextValues {
             value = value * 10L + (a[i] - '0');
         }
         return negative ? -value : value;
+    }
+
+    /**
+     * True for a text that only Java reads as a number, if anything does: a number of SQL ends in no {@code f} or
+     * {@code d}, and holds no {@code x}.
+     */
+    public static boolean isJavaNumber(final String text) {
+        final int to = end(text);
+        final int last = to == 0 ? 0 : text.charAt(to - 1) | 32;
+        return last == 'f' || last == 'd' || text.indexOf('x') >= 0 || text.indexOf('X') >= 0;
     }
 
     // whether text[from, to) is word, in lower case and ASCII, or a beginning of it, in any case

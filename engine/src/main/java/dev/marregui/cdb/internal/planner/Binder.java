@@ -6,6 +6,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
@@ -18,6 +20,8 @@ import dev.marregui.cdb.internal.json.JsonSchema;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.sql.Ast;
 import dev.marregui.cdb.internal.sql.Parser;
+import dev.marregui.cdb.internal.vector.Civil;
+import dev.marregui.cdb.internal.vector.TextValues;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
@@ -29,7 +33,10 @@ import dev.marregui.cdb.internal.vector.Vector;
  */
 final class Binder {
 
+    private static final Bound DAY = new Bound.Constant("day", CdbType.VARCHAR);
     private static final Set<String> LAMBDA_FUNCTIONS = Set.of("json_any", "json_all", "json_filter");
+    private static final Pattern ZONED_DAY =
+            Pattern.compile("\\s*(\\d{4}-\\d{2}-\\d{2})\\s*[+-](?:0\\d|1[0-5])(?::?[0-5]\\d){0,2}\\s*");
     // a refused constant may be megabytes; this much of it, a UUID's 36 characters and more, finds it in a statement
     private static final int MAX_MESSAGE_CHARS = 64;
     /**
@@ -95,16 +102,17 @@ final class Binder {
                     throw new CdbException("cannot use * in an expression", pos);
             case Ast.Unary(final String op, final Ast.Expr operand, final int pos) -> unary(op, operand, pos);
             case Ast.Binary(final String op, final Ast.Expr left, final Ast.Expr right, final int pos) ->
-                    call(op, List.of(bind(left), bind(right)), pos);
+                    call(op, Signatures.isComparison(op) || Signatures.isDistinctness(op)
+                            ? bindTogether(List.of(left, right)) : List.of(bind(left), bind(right)), pos);
             case Ast.Call c -> function(c);
             case Ast.Cast(final Ast.Expr operand, final String type, final int pos) ->
-                    cast(operand, Ddl.type(type, pos), pos);
+                    "DATE".equalsIgnoreCase(type) ? day(operand, pos) : cast(operand, Ddl.type(type, pos), pos);
             case Ast.Case(final Ast.Expr operand, final List<Ast.When> whens, final Ast.Expr otherwise,
                           final int pos) -> caseOf(operand, whens, otherwise, pos);
             case Ast.In in -> in(in);
             case Ast.Between(final Ast.Expr operand, final Ast.Expr low, final Ast.Expr high, final boolean not,
                              final int pos) ->
-                    negate(call("between", List.of(bind(operand), bind(low), bind(high)), pos), not);
+                    negate(call("between", bindTogether(List.of(operand, low, high)), pos), not);
             case Ast.IsNull(final Ast.Expr operand, final boolean not, final int pos) ->
                     call(not ? "is_not_null" : "is_null", List.of(typed(bind(operand), CdbType.VARCHAR)), pos);
             case Ast.Like(final Ast.Expr operand, final Ast.Expr pattern, final boolean not,
@@ -173,7 +181,137 @@ final class Binder {
                 && c.args().isEmpty()) {
             return new Bound.Call(Parser.ARRAY_LITERAL, List.of(), to);
         }
-        return explicitCast(bind(operand), to, pos);
+        final Bound value = bind(operand);
+        return explicitCast(to == CdbType.DOUBLE || !isDouble(operand) ? value : asDouble(value), to, pos);
+    }
+
+    /** {@code operand} as the day it falls on in UTC, at midnight; by the rule of older views, with its time. */
+    private Bound day(final Ast.Expr operand, final int pos) {
+        final String named = namedDay(operand);
+        if (named != null) {
+            return new Bound.Constant(Times.parse(named, pos), CdbType.TIMESTAMP);
+        }
+        final Bound time = cast(operand, CdbType.TIMESTAMP, pos);
+        if (NullAsFalse.keeps()) {
+            return time;
+        }
+        // a constant stays one, for a scan to be pruned by
+        return time instanceof Bound.Constant(final Long micros, final CdbType type)
+                ? new Bound.Constant(Civil.floorFixed(micros, Civil.DAY_MICROS), type)
+                : new Bound.Call("date_trunc", List.of(DAY, time),
+                        CdbType.TIMESTAMP);
+    }
+
+    /**
+     * {@code exprs}, the operands of one operator. Beside a cast to {@code DATE} a date that came with a zone is the
+     * day it names, as in that cast.
+     */
+    private List<Bound> bindTogether(final List<Ast.Expr> exprs) {
+        final boolean days = exprs.stream().anyMatch(Binder::isDay);
+        final List<Bound> bound = new ArrayList<>(exprs.size());
+        for (final Ast.Expr expr : exprs) {
+            bound.add(days ? bindBesideDay(expr) : bind(expr));
+        }
+        return bound;
+    }
+
+    private Bound bindBesideDay(final Ast.Expr expr) {
+        final String named = namedDay(expr);
+        return named == null ? bind(expr)
+                : new Bound.Constant(Times.parse(named, ((Ast.Literal) expr).pos()), CdbType.TIMESTAMP);
+    }
+
+    private static boolean isDay(final Ast.Expr expr) {
+        return expr instanceof final Ast.Cast cast && "DATE".equalsIgnoreCase(cast.type());
+    }
+
+    // the day a date with a zone and no time names, a parameter's or a text's, as Java's drivers send one; else null
+    private static String namedDay(final Ast.Expr expr) {
+        if (!(expr instanceof final Ast.Literal literal)) {
+            return null;
+        }
+        final String day = Parser.WIRE_TEXTS.isBound() ? Parser.WIRE_TEXTS.get().day(literal.pos()) : null;
+        if (day != null || !(literal.value() instanceof final String text)) {
+            return day;
+        }
+        final Matcher zoned = ZONED_DAY.matcher(text);
+        return zoned.matches() ? zoned.group(1) : null;
+    }
+
+    /**
+     * {@code function}, a comparison of a column's day with the midnight {@code args} holds, as one of the column
+     * itself, for a scan to be pruned by; null where it is none. NULL gives NULL in both.
+     */
+    private static Bound ofDay(final String function, final List<Bound> args) {
+        final boolean second = args.getFirst() instanceof Bound.Constant;
+        final String comparison = second ? switch (function) {
+            case "<" -> ">";
+            case "<=" -> ">=";
+            case ">" -> "<";
+            case ">=" -> "<=";
+            default -> function;
+        } : function;
+        if (NullAsFalse.RULE.isBound()
+                || !(args.get(second ? 1 : 0) instanceof final Bound.Call floor)
+                || !"date_trunc".equals(floor.function()) || !DAY.equals(floor.args().getFirst())
+                || !(floor.args().getLast() instanceof final Bound.Column column) || column.type() != CdbType.TIMESTAMP
+                || !(args.get(second ? 0 : 1) instanceof final Bound.Constant from) || from.type() != CdbType.TIMESTAMP
+                || !(from.value() instanceof final Long day) || Math.floorMod(day, Civil.DAY_MICROS) != 0) {
+            return null;
+        }
+        // a constant comes from a text, whose last year is 9999
+        final Bound next = new Bound.Constant(Math.addExact(day, Civil.DAY_MICROS), CdbType.TIMESTAMP);
+        return switch (comparison) {
+            case "=" -> test("and", test(">=", column, from), test("<", column, next));
+            case ">=", "<" -> test(comparison, column, from);
+            case ">" -> test(">=", column, next);
+            case "<=" -> test("<", column, next);
+            default -> null;
+        };
+    }
+
+    /** {@code args}, a column's day between two midnights, as tests of the column itself; null where it is none. */
+    private static Bound betweenDays(final List<Bound> args) {
+        final Bound low = ofDay(">=", List.of(args.getFirst(), args.get(1)));
+        final Bound high = ofDay("<=", List.of(args.getFirst(), args.get(2)));
+        return low == null || high == null ? null : test("and", low, high);
+    }
+
+    // value compared with a constant of its type
+    private static Bound bound(final String function, final Bound value, final Bound constant) {
+        final Bound ofDay = ofDay(function, List.of(value, constant));
+        return ofDay == null ? test(function, value, constant) : ofDay;
+    }
+
+    private static Bound test(final String function, final Bound left, final Bound right) {
+        return new Bound.Call(function, List.of(left, right), CdbType.BOOLEAN);
+    }
+
+    /**
+     * True when {@code expr}, of numbers the statement writes, has the type DOUBLE all the same, by a cast or by a
+     * parameter in it. PostgreSQL rounds such a number as it does a DOUBLE of a row, and one without as a decimal.
+     */
+    private static boolean isDouble(final Ast.Expr expr) {
+        return switch (expr) {
+            case final Ast.Literal literal -> literal.value() instanceof Double
+                    && Parser.WIRE_TEXTS.isBound() && Parser.WIRE_TEXTS.get().isDouble(literal.pos());
+            case final Ast.Cast cast -> {
+                final CdbType to = Ddl.type(cast.type(), cast.pos());
+                yield to == CdbType.DOUBLE || to == CdbType.DOUBLE_ARRAY;
+            }
+            case final Ast.Unary unary -> isDouble(unary.operand());
+            case final Ast.Binary binary -> isDouble(binary.left()) || isDouble(binary.right());
+            case final Ast.Call call -> call.args().stream().anyMatch(Binder::isDouble);
+            case final Ast.Case choice -> choice.otherwise() != null && isDouble(choice.otherwise())
+                    || choice.whens().stream().anyMatch(w -> isDouble(w.value()));
+            default -> false;
+        };
+    }
+
+    // the cast that Arithmetic.isWrittenDouble knows a typed number by; it changes no value
+    private static Bound asDouble(final Bound b) {
+        return (b.type() == CdbType.DOUBLE || b.type() == CdbType.DOUBLE_ARRAY) && !NullAsFalse.readsColumn(b)
+                ? new Bound.Call("cast", List.of(b), b.type()) : b;
     }
 
     /**
@@ -313,7 +451,9 @@ final class Binder {
             textsAsNumbers(function, out, pos);
         }
         out.replaceAll(NullAsFalse::constant);
-        return new Bound.Call(function, List.copyOf(out), type(function, out, pos));
+        final Bound ofDay = compares ? ofDay(function, out)
+                : "between".equals(function) ? betweenDays(out) : null;
+        return ofDay != null ? ofDay : new Bound.Call(function, List.copyOf(out), type(function, out, pos));
     }
 
     /** Where one of {@code args} is JSON, the others as JSON values, so that they meet by value. */
@@ -444,8 +584,8 @@ final class Binder {
      * {@code ['-']digits}, single underscores between digits and a trailing {@code L} allowed. {@code ''} is 0 and a
      * one-character literal (a CHAR) its digit, or 0 below {@code '0'} and 9 above {@code '9'}, in an equality; where
      * {@code strict} (an ordering or an {@code in} list) {@code ''} and a CHAR that is no digit fail, and where
-     * {@code listed} (an {@code in} list) every CHAR does. A DOUBLE reads Java's decimal syntax, and a CHAR only as a
-     * digit. Text that is none of these fails.
+     * {@code listed} (an {@code in} list) every CHAR does. A DOUBLE reads decimal digits, and a CHAR only as a
+     * digit. Text that is none of these fails. A view of the releases up to 1.16 reads Java's own forms too.
      */
     static Bound number(
             final String text,
@@ -515,6 +655,9 @@ final class Binder {
     }
 
     private static double parseDouble(final String text, final int pos) {
+        if (TextValues.isJavaNumber(text) && !NullAsFalse.keeps()) {
+            throw unreadable(text, CdbType.DOUBLE, pos);
+        }
         try {
             return Double.parseDouble(text);
         } catch (final NumberFormatException _) {
@@ -584,6 +727,9 @@ final class Binder {
         final List<Bound> args = new ArrayList<>(c.args().size());
         for (final Ast.Expr a : c.args()) {
             args.add(bind(a));
+        }
+        if ("round".equals(c.name()) && args.size() == 1 && isDouble(c.args().getFirst())) {
+            args.set(0, asDouble(args.getFirst()));
         }
         final int ts = timestampArg(c.name(), args.size());
         final boolean mixedNanoDiff = "datediff".equals(c.name()) && args.size() == 3
@@ -699,7 +845,8 @@ final class Binder {
             // a wire's parameter may be bytes for one WHEN and a text for the next: a constant of its own for each
             final Bound compared = operand instanceof Ast.Literal ? bind(operand) : subject;
             args.add(compared == null ? typed(bind(w.condition()), CdbType.BOOLEAN)
-                    : NullAsFalse.computed(call("=", List.of(compared, bind(w.condition())), pos)));
+                    : NullAsFalse.computed(call("=", List.of(compared,
+                            isDay(operand) ? bindBesideDay(w.condition()) : bind(w.condition())), pos)));
             args.add(bind(w.value()));
         }
         if (otherwise != null) {
@@ -723,12 +870,12 @@ final class Binder {
         if (in.query() != null) {
             return inQuery(in);
         }
-        final Bound subject = bind(in.operand());
-        final List<Bound> values = new ArrayList<>();
+        final List<Ast.Expr> all = new ArrayList<>(in.values());
+        all.addFirst(in.operand());
+        final List<Bound> values = bindTogether(all);
+        final Bound subject = values.removeFirst();
         final List<String> texts = new ArrayList<>();
-        for (final Ast.Expr v : in.values()) {
-            final Bound b = bind(v);
-            values.add(b);
+        for (final Bound b : values) {
             if (b instanceof Bound.Constant(final String s, final CdbType type) && Signatures.isSqlText(type)) {
                 texts.add(s);
             }
@@ -744,10 +891,8 @@ final class Binder {
                     continue;
                 }
                 final Bound one = new Bound.Call("and", List.of(
-                        NullAsFalse.computed(new Bound.Call(">=", List.of(subject, new Bound.Constant(range[0], type)),
-                                CdbType.BOOLEAN)),
-                        NullAsFalse.computed(new Bound.Call(nanos ? "<=" : "<",
-                                List.of(subject, new Bound.Constant(range[1], type)), CdbType.BOOLEAN))),
+                        NullAsFalse.computed(bound(">=", subject, new Bound.Constant(range[0], type))),
+                        NullAsFalse.computed(bound(nanos ? "<=" : "<", subject, new Bound.Constant(range[1], type)))),
                         CdbType.BOOLEAN);
                 any = any == null ? one : new Bound.Call("or", List.of(any, one), CdbType.BOOLEAN);
             }

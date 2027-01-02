@@ -16,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.BatchUpdateException;
 import java.sql.Connection;
+import java.sql.Date;
 import java.sql.DriverManager;
 import java.sql.ParameterMetaData;
 import java.sql.PreparedStatement;
@@ -31,10 +32,12 @@ import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -49,6 +52,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.PGConnection;
 import org.postgresql.core.BaseConnection;
 import org.postgresql.core.TransactionState;
@@ -485,6 +490,69 @@ class PgServerTest {
             try (final ResultSet row = query.executeQuery()) {
                 assertThat(row.next()).isTrue();
                 assertThat(row.getObject(1, LocalDateTime.class)).isEqualTo(local.minusHours(2));
+            }
+        }
+    }
+
+    /// A date bound by `setDate` comes with the client's zone and no time. Cast to `DATE` it is the day it names, east
+    /// of Greenwich too, where its first instant is on the day before, and so it is beside such a cast.
+    @ParameterizedTest
+    @ValueSource(strings = {"?prepareThreshold=-1", "?preferQueryMode=simple"})
+    void aBoundDateIsItsDay(final String mode) throws SQLException {
+        try (final Connection connection = DriverManager.getConnection(url(mode), credentials());
+             final PreparedStatement query = connection.prepareStatement("select (?)::date, (?)::date, "
+                     + "'2026-06-01T07:00:00Z'::date = ?, '2026-06-01T07:00:00Z'::date between ? and ?, "
+                     + "'2026-06-01T07:00:00Z'::date in (?)")) {
+            for (final String zone : List.of("GMT+12:00", "GMT-11:00", "GMT")) {
+                final Calendar calendar = Calendar.getInstance(TimeZone.getTimeZone(zone));
+                calendar.clear();
+                calendar.set(2026, Calendar.JUNE, 1);
+                query.setDate(1, new Date(calendar.getTimeInMillis()), calendar);
+                query.setString(2, "2026-06-01T22:30:00Z");
+                for (int i = 3; i <= 6; i++) {
+                    query.setDate(i, new Date(calendar.getTimeInMillis()), calendar);
+                }
+                try (final ResultSet row = query.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getObject(1, LocalDateTime.class)).as(zone).isEqualTo("2026-06-01T00:00:00");
+                    assertThat(row.getObject(2, LocalDateTime.class)).as(zone).isEqualTo("2026-06-01T00:00:00");
+                    assertThat(row.getBoolean(3)).as(zone).isTrue();
+                    assertThat(row.getBoolean(4)).as(zone).isTrue();
+                    assertThat(row.getBoolean(5)).as(zone).isTrue();
+                }
+            }
+        }
+    }
+
+    /// A parameter sent as a double rounds as a DOUBLE of a row does, one sent as a decimal, which comes as text only,
+    /// as a number written in the statement does.
+    @ParameterizedTest
+    @ValueSource(strings = {"?prepareThreshold=-1", "?prepareThreshold=-1&binaryTransfer=false"})
+    void aBoundDoubleRoundsToTheEvenNumber(final String mode) throws SQLException {
+        try (final Connection connection = DriverManager.getConnection(url(mode), credentials());
+             final PreparedStatement query = connection.prepareStatement(
+                     "select (?)::bigint, round(?), (?)::bigint, 2.5::bigint, round(-?), (- ?)::bigint");
+             final PreparedStatement decimal = connection.prepareStatement("select (?)::bigint")) {
+            query.setDouble(1, 2.5);
+            query.setDouble(2, -2.5);
+            query.setFloat(3, 4.5f);
+            query.setDouble(4, 2.5);
+            query.setDouble(5, 2.5);
+            try (final ResultSet row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                assertThat(row.getLong(1)).isEqualTo(2L);
+                assertThat(row.getDouble(2)).isEqualTo(-2.0);
+                assertThat(row.getLong(3)).isEqualTo(4L);
+                assertThat(row.getLong(4)).isEqualTo(3L);
+                assertThat(row.getDouble(5)).isEqualTo(-2.0);
+                assertThat(row.getLong(6)).isEqualTo(-2L);
+            }
+            if (mode.endsWith("binaryTransfer=false")) {
+                decimal.setBigDecimal(1, new BigDecimal("2.5"));
+                try (final ResultSet row = decimal.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getLong(1)).isEqualTo(3L);
+                }
             }
         }
     }

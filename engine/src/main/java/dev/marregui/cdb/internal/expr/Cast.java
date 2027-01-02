@@ -9,6 +9,7 @@ import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.json.Json;
 import dev.marregui.cdb.internal.plan.Bound;
+import dev.marregui.cdb.internal.sql.Parser;
 import dev.marregui.cdb.internal.vector.Civil;
 import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.TextValues;
@@ -100,18 +101,28 @@ public final class Cast {
 
     /** {@code CAST} of {@code arg} to {@code type}. */
     static VectorFn cast(final Bound arg, final CdbType type, final long nowMicros) {
+        if (type == CdbType.LONG_ARRAY && arg instanceof Bound.Call(final String function, final List<Bound> args,
+                                                                    final CdbType from)
+                && from == CdbType.DOUBLE_ARRAY && Parser.ARRAY_LITERAL.equals(function)
+                && args.stream().allMatch(a -> a.type() == CdbType.LONG || Arithmetic.isWrittenDouble(a))) {
+            // an array of written numbers: each is rounded as it is alone
+            return Functions.compile(new Bound.Call(function, args.stream()
+                    .<Bound>map(a -> new Bound.Call("cast", List.of(a), CdbType.LONG)).toList(), type), nowMicros);
+        }
         return exact(isLongs(type) && Arithmetic.isWrittenDouble(arg) ? Arithmetic.wholes(arg, nowMicros)
                 : Functions.compile(arg, nowMicros), arg.type(), type);
     }
 
     /**
      * {@code CAST} as it was before it rounded: a DOUBLE, or an element of a DOUBLE[], loses its fraction on the way to
-     * a LONG or a timestamp, a text is true only when it is the word, and a LONG only with its first character a digit
-     * or {@code -} and no blank after it; every other conversion is {@link #cast}'s. For a stored view made then.
+     * a LONG or a timestamp, a text is true only when it is the word, a LONG only with its first character a digit or
+     * {@code -} and no blank after it, and a DOUBLE in Java's own forms too; every other conversion is
+     * {@link #cast}'s. For a stored view made then.
      */
     static VectorFn truncatingCast(final Bound arg, final CdbType type, final long nowMicros) {
         final CdbType from = arg.type();
-        final boolean text = from.isText() && (type == CdbType.BOOLEAN || type == CdbType.LONG);
+        final boolean text = from.isText()
+                && (type == CdbType.BOOLEAN || type == CdbType.LONG || type == CdbType.DOUBLE);
         final boolean array = from == CdbType.DOUBLE_ARRAY && type == CdbType.LONG_ARRAY;
         if (!text && !array && (from != CdbType.DOUBLE || !isLongs(type))) {
             return cast(arg, type, nowMicros);
@@ -133,6 +144,8 @@ public final class Cast {
                     }
                 } else if (text && type == CdbType.LONG) {
                     out.setLong(i, TextValues.toBareLong(in.textAt(i)));
+                } else if (text && type == CdbType.DOUBLE) {
+                    out.setDouble(i, TextValues.toJavaDouble(in.textAt(i)));
                 } else if (text) {
                     out.setBoolean(i, TextValues.toBoolean(in.textAt(i)));
                 } else {

@@ -472,6 +472,25 @@ public final class PgSql {
             return span < 0 ? -1 : index(client, spans[span + 2], spans[span + 3]) - 1;
         }
 
+        /**
+         * The index of the parameter whose literal, with its brackets and sign, holds {@code from}, or follows the
+         * minus there, which the parser takes for the start of the number; else -1.
+         */
+        public int parameterAround(final int from) {
+            int at = from;
+            if (parameterSpan(from) < 0 && from < sql.length() && sql.charAt(from) == '-') {
+                do {
+                    at++;
+                } while (at < sql.length() && Character.isWhitespace(sql.charAt(at)));
+            }
+            for (int span = 0; span < spans.length && spans[span] <= at; span += 4) {
+                if (at < spans[span + 1]) {
+                    return parameterAt(spans[span]);
+                }
+            }
+            return -1;
+        }
+
         /** The end of the substituted literal starting at {@code at}, or -1. */
         public int parameterEnd(final int at) {
             final int span = parameterSpan(at);

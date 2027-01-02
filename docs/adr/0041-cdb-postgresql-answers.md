@@ -38,8 +38,10 @@ PostgreSQL's answer is the right one. Where cdb keeps another, this record or th
 | 7 | The order of `NULL` | Larger than every value of every type: last ascending, first descending. `NULLS FIRST` and `NULLS LAST` choose. `GROUP BY`, `DISTINCT` and the set operations keep `NULL` as one value |
 | 8 | `+` `-` `*`, negation and `abs` of a `LONG`, and sums of timestamps, past the range | An error, `value out of range for LONG [...]`, or with the timestamp's type. Only a row whose value is asked for can raise it, not one that a `CASE`, `COALESCE`, `AND` or `OR` has settled, left to right |
 | 9 | Texts and `NULL` | <code>a &#124;&#124; NULL</code> is `NULL`, and so is `length(NULL)`. `concat` leaves a `NULL` out, as before |
-| 10 | A `DOUBLE` made a `LONG`, and `round(x)` | Rounded, a tie to the even number. A number written in the statement rounds a tie away from zero, as PostgreSQL reads it as `numeric` |
+| 10 | A `DOUBLE` made a `LONG`, and `round(x)` | Rounded, a tie to the even number. A number written in the statement rounds a tie away from zero, as PostgreSQL reads it as `numeric`, unless a cast or a parameter gives it the type `DOUBLE` |
 | 11 | A cast of a text that is no number or boolean, and a division by zero | `NULL`, where PostgreSQL gives an error. These two differences stay |
+| 12 | An aggregate with `OVER (ORDER BY …)` | Takes the rows that tie together, each gets the value after the last of them. No view has a window function, so none keeps the older way |
+| 13 | `ts::DATE` | The day in UTC, at midnight, as a `TIMESTAMP`. A column declared `DATE` stays a `TIMESTAMP` with its time, as its stored values are |
 
 **What exists already.** An upgrade changes the answers of queries, and not the rows that are stored:
 
@@ -48,7 +50,7 @@ PostgreSQL's answer is the right one. Where cdb keeps another, this record or th
 | A materialised view made by 1.16.0 or earlier | Its query keeps the old rules. Its stored rows were computed by them, and those whose input is gone cannot be computed again. Under one set of rules for old rows and another for new ones, the view would contradict itself |
 | How it keeps them | The planner writes the old meaning in today's operators: `a = b` becomes `a IS NOT DISTINCT FROM b`, and `a < b` becomes `coalesce(a < b, false)`. Where no operand can be `NULL` the plain operator stays |
 | How the two are told apart | By the mark of record 37, `nullBooleans=true`, now for every view whose query the old rules would answer otherwise. A view without it is planned by the old rules |
-| A generated column | No change. Its expression is one lookup in a document, without a comparison or a sum, and the log holds the computed values. A `LONG` column goes on giving `NULL` for a text with a blank or a `+` at an end, new columns too, as nothing tells them apart; a cast in a query reads such a text |
+| A generated column | No change. Its expression is one lookup in a document, without a comparison or a sum, and the log holds the computed values. A `LONG` column goes on giving `NULL` for a text with a blank or a `+` at an end, new columns too, as nothing tells them apart; a cast in a query reads such a text. A `DOUBLE` column goes on reading `1f`, which a cast does not, and one with a cast to `DATE` keeps the time of day |
 
 **What an older cdb does.** A view with the mark has format 11, and a cdb that does not know the format stops its start
 before it changes a file. A new view that both sets of rules answer alike has no mark and format 10, so 1.16.0 opens it.

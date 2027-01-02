@@ -94,7 +94,7 @@ hall | 20.5 | 3
 ```
 
 - **Time.** `ts IN '2026-06-01'` is the whole day, `'2026-06'` the month and `'2026-06-01T08'` the hour. `ts = '2026-06-01'`
-  is midnight only. `ts::DATE` keeps the time of day and gives wrong groups: a day is `timestamp_floor('d', ts)`.
+  is midnight only. `ts::DATE` is the day at midnight, in UTC, as `timestamp_floor('d', ts)` is.
   `BETWEEN` includes both ends, so write `ts >= a AND ts < b` for a span without its end.
   A filter on the table's time column reads only the partitions it needs: give one whenever you can.
 - **`NULL`.** As in PostgreSQL, a comparison with `NULL` is `NULL`, and `WHERE` drops the row: `temp != 20` and

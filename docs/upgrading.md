@@ -205,7 +205,11 @@ for these forms. The last column gives the older answer on 1.17.0.
 | `+`, `-`, `dateadd` of a timestamp past its range | a wrong instant; `NULL` for `TIMESTAMP_NS` | an error | no way back; test the operands first, in a `CASE` |
 | `s::BOOLEAN` | `false` for any text but `true` | `yes`, `on`, `1` and more are true, a text that is no such word is `NULL` | `coalesce(lower(s) = 'true', false)` |
 | `' 12 '::LONG`, `'+12'::LONG` | `NULL` | 12 | `CASE WHEN s NOT LIKE '% %' AND s NOT LIKE '+%' THEN s::LONG END` |
-| `SELECT 1e`, `SELECT 1_000` | the number 1, named `e` and `_000` | an error, and 1000 | `SELECT 1 AS e` |
+| `'1f'::DOUBLE`, `'2d'::DOUBLE` | 1 and 2, as Java reads them | `NULL`, and `read_csv` refuses such a field of a `DOUBLE` column | take the letter off |
+| `ARRAY[2.5]::LONG[]` | cut the fraction | rounds each number as it does alone | `ARRAY[2]` |
+| `SELECT 1e`, `SELECT 1_000`, `SELECT 0x1F` | the number 1, named `e` and `_000`, and 0, named `x1F` | an error, 1000, and 31 | `SELECT 1 AS e` |
+| `ts::DATE` | the time of day stayed | midnight of the day, in UTC | `ts::TIMESTAMP` |
+| `sum(v) OVER (ORDER BY day)`, where rows have the same `day` | added one at a time | added together: each gets the total after the last of them | add a column to the `ORDER BY` that tells the rows apart |
 | `v BETWEEN symmetric - 1 AND 5`, `FROM t offset (…)`, with a column or an alias of that name | read the name | read the keyword | put the name in double quotes: `"symmetric" - 1` |
 
 ### 3.4 Views made before 1.17.0
@@ -215,10 +219,10 @@ rows it stores and the rows it computes agree. In it `NULL` equals `NULL`, a mis
 or a time past its range does not fail. A query that reads the view follows today's rules. A
 [generated column](cdb-sql.md#generated-columns) keeps its rule too.
 
-Two forms cannot be kept, as the text itself reads otherwise today: `SELECT 1e` and `SELECT 1_000`. A view with one of
-them stops being refreshed and goes on answering the rows it has stored. Before the upgrade, drop such a view and
-create it again with `1 AS e`. After the upgrade, this statement names every view that is no longer refreshed, and the
-server's log has a line for each:
+Three forms cannot be kept, as the text itself reads otherwise today: `SELECT 1e`, `SELECT 1_000` and `SELECT 0x1F`.
+A view that uses one of them stops being refreshed and goes on answering the rows it has stored. Before the upgrade, drop
+such a view and create it again with `1 AS e`. After the upgrade, this statement names every view that is no longer
+refreshed, and the server's log has a line for each:
 
 ```sql
 SELECT view_name, reason FROM materialized_views() WHERE state = 'invalid';
@@ -241,7 +245,8 @@ would compute its rows by the older rules, so it refuses the data root. These ha
 - `!=`, `NOT` or `NOT IN` over a value that can be `NULL`, and any comparison of one outside `WHERE`, `HAVING` and `ON`;
 - two values that can both be `NULL` compared with each other, as in a join `ON a.k = b.k`;
 - `+`, `-` or `*` of a `LONG`, or a time shifted by a column;
-- a `DOUBLE` or a text made a `LONG`, `round(x)`, `length`, and texts joined with `||`;
+- a `DOUBLE` or a text made a `LONG`, a text made a `DOUBLE`, a time cut by `::DATE`, `round(x)`, `length`, and texts
+  joined with `||`;
 - an order by a value that can be `NULL`, or of a whole `UNION`;
 - a `BOOLEAN` that can be `NULL`.
 

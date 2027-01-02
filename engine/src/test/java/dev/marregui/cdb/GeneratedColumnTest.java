@@ -120,6 +120,18 @@ class GeneratedColumnTest {
         }
     }
 
+    /// A DOUBLE column goes on reading the numbers only Java writes, as in the rows it has; a cast in a query does not.
+    @Test
+    void aDoubleOfAJavaNumberStaysOne() {
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE j (doc JSON, d DOUBLE GENERATED ALWAYS AS ((doc ->> 'd')::DOUBLE) STORED)");
+            cdb.run("INSERT INTO j VALUES ('{\"d\":\"1f\"}')");
+            final CdbResult row = cdb.run("SELECT d, (doc ->> 'd')::DOUBLE FROM j");
+            assertThat(row.getDouble(0, 0)).isEqualTo(1.0);
+            assertThat(row.isNull(0, 1)).isTrue();
+        }
+    }
+
     /// A table holds arrays beside generated columns, in either order of coming, through a reopen and an UPDATE of
     /// each; an array column itself cannot be generated, in a new table or an old one.
     @Test

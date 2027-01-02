@@ -64,6 +64,33 @@ class OutOfRangeNumbersTest {
         assertThat(row.getDouble(0, 0)).isEqualTo(expected);
     }
 
+    /// A number the statement writes and gives the type DOUBLE rounds as one of a column does: a tie goes to the even
+    /// neighbour. In an array each element rounds as it does alone.
+    @ParameterizedTest
+    @CsvSource(delimiter = ';', quoteCharacter = '"', textBlock = """
+            2.5::DOUBLE::LONG;                          2
+            CAST(-2.5::DOUBLE AS LONG);                 -2
+            '2.5'::DOUBLE::LONG;                        2
+            (1.5 + 1::DOUBLE)::LONG;                    2
+            (-(2.5::DOUBLE))::LONG;                     -2
+            abs(2.5::DOUBLE)::LONG;                     2
+            round(2.5::DOUBLE);                         2
+            (CASE WHEN true THEN 2.5::DOUBLE END)::LONG;  2
+            (CASE WHEN true THEN 2.5 ELSE 1::DOUBLE END)::LONG;  2
+            (2.5 + 1::LONG - 1)::LONG;                  3
+            (l::DOUBLE * 2.5)::LONG;                    2
+            length((2.5::DOUBLE)::VARCHAR)::LONG;       3
+            (ARRAY[2.5, 1]::LONG[])[1];                 3
+            (ARRAY[2.5::DOUBLE, 1]::LONG[])[1];         2
+            (ARRAY[2.5]::DOUBLE[]::LONG[])[1];          2
+            (ARRAY[2.5]::DOUBLE[])[1]::LONG;            2
+            (ARRAY[2.5, l * 1.5]::LONG[])[1];           2
+            """)
+    void aTieOfATypedDoubleGoesToTheEvenNumber(final String expression, final double expected) {
+        final CdbResult row = cdb.run("SELECT CAST(" + expression + " AS DOUBLE) FROM t WHERE l = 1");
+        assertThat(row.getDouble(0, 0)).isEqualTo(expected);
+    }
+
     /// A value past the range is an error for a row that is asked for, so not for one past the limit, whichever
     /// operator computes it; the whole answer, the order of its values and the rows an offset skips ask for every row.
     @ParameterizedTest

@@ -219,7 +219,7 @@ class ArrayTest {
             coalesce(NULL::LONG[], d) ~ [1.5,2.5]
             CASE WHEN n = 1 THEN l ELSE d END ~ [1.0]
             CASE WHEN n = 1 THEN d ELSE l END[2] ~ 2.5
-            CAST(ARRAY[1.9, -1.9, 2.5, 1e300, NULL] AS LONG[]) ~ [2,-2,2,null,null]
+            CAST(ARRAY[1.9, -1.9, 2.5, 1e300, NULL] AS LONG[]) ~ [2,-2,3,null,null]
             CAST('[1.0, 2, null]' AS DOUBLE[]) ~ [1.0,2.0,null]
             CAST(lower('[1.0, x]') AS DOUBLE[]) ~ NULL
             CAST(JSON: [1, 2.5, null] AS DOUBLE[]) ~ [1.0,2.5,null]

@@ -62,6 +62,12 @@ public final class TimestampTexts {
         return fraction == null ? "" : fraction;
     }
 
+    /** The day of {@code text}, a date and a zone without a time, as Java's drivers send a date; else null. */
+    static String zonedDayOrNull(final String text) {
+        final Matcher m = FORM.matcher(text.strip());
+        return m.matches() && m.group(4) == null && m.group(8) != null ? text.strip().substring(0, 10) : null;
+    }
+
     private static Instant instant(final Matcher m) {
         final LocalDate date = LocalDate.of(Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)),
                 Integer.parseInt(m.group(3)));

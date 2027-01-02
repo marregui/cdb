@@ -23,8 +23,9 @@ written before 1.17.0 is in [Upgrading cdb](upgrading.md#33-query-answers-that-c
 | `GROUP BY`, `DISTINCT`, `UNION` | all `NULL`s are one value | [§6](cdb-sql.md#6-aggregates-and-group-by-fold-many-rows-into-one) |
 | `\|\|`, `concat`, `length` | `\|\|` with a `NULL` is `NULL`, `concat` leaves it out, `length(NULL)` is `NULL` | [§4.2](cdb-sql.md#42-null-the-missing-value) |
 | Whole numbers | `7 / 2` is 3, `-7 % 3` is -1, and a result past the range is an error | [§14.5](cdb-sql.md#145-operators) |
-| A `DOUBLE` made a whole number | rounds, halfway to the even number; a number written in the statement, away from zero | [§14.4](cdb-sql.md#144-types-and-casts) |
+| A `DOUBLE` made a whole number | rounds, halfway to the even number: `2.5::DOUBLE::BIGINT` is 2, and so is a parameter sent as a double. A number written in the statement without that type rounds away from zero: `2.5::BIGINT` is 3 | [§14.4](cdb-sql.md#144-types-and-casts) |
 | Text read as a `BOOLEAN` | `yes`, `on`, `t`, `1` and their opposites | [§14.4](cdb-sql.md#144-types-and-casts) |
+| Rows that tie in the order of a window | are added together: `sum(v) OVER (ORDER BY day)` gives all rows of a day the total after the last of them | [§9](cdb-sql.md#9-window-functions-compute-without-folding) |
 | Type names | `BIGINT`, `INTEGER`, `DOUBLE PRECISION`, `TEXT` and more stand for a cdb type | [types §5](types.md#5-other-names-for-the-types) |
 
 These statements run in both and give the same rows:
@@ -57,8 +58,6 @@ These differences are meant to stay.
 | Keys of an [`ASOF JOIN`](cdb-sql.md#71-asof-join-the-state-at-each-rows-time) | `NULL` matches `NULL` | has no such join | a row without a key finds the last row without one |
 | `sum` of a `LONG` | a `LONG`; past the range it is an error | a `numeric` | cdb has no `numeric`. So `sum(v) / count(*)` is a whole division: write `sum(v)::DOUBLE / count(*)`, or `avg(v)` |
 | `sum` of a `LONG` over a [window](cdb-sql.md#9-window-functions-compute-without-folding) | a `DOUBLE` | a `numeric` | a running total does not fail on its way |
-| Rows that tie in the order of a window: `sum(v) OVER (ORDER BY day)` | are added one at a time, in the order they come | are added together, so each gets the total after the last of them | a window reads its rows once. Add a column to the window's `ORDER BY` that tells them apart, and both answer alike |
-| A constant with a type: `2.5::DOUBLE::BIGINT`, or a parameter | 3, as `2.5::BIGINT` | 2, as a `DOUBLE` in a column | cdb reads every number of the statement alike |
 | Which rows can raise an error past the range, in `SELECT x FROM (SELECT id, v * 2 AS x FROM t) q WHERE id = 1` | every row of the subquery, also when `x` is not used | the rows the filter keeps | cdb computes the columns of a subquery before the filter around it |
 | The same under a `LIMIT`, for a window: `SELECT x, row_number() OVER (ORDER BY id) FROM (SELECT id, v * 2 AS x FROM t) q LIMIT 2` | every row of the subquery | the rows that are returned | a [window](cdb-sql.md#9-window-functions-compute-without-folding) reads all its rows first, as a sort does. Put the `LIMIT` in the subquery |
 | The same in a join on a key and a span of time: `ON b.k = a.k AND b.ts BETWEEN a.ts - a.v * 2 AND a.ts` | every row of `a` can, also one whose key `b` has not | only the rows whose keys match | the span is computed for a whole page of `a`, before its keys are looked up |
@@ -68,16 +67,16 @@ These differences are meant to stay.
 | `ts2 - ts1`, `ts + 1000000` | a `LONG` of microseconds, and the time one second later | an `interval`; an error | cdb has no `interval`; [time functions](cdb-sql.md#103-time-functions) take units |
 | A time as text: `ts::VARCHAR` | `2026-06-01T06:00:00.000000Z` | `2026-06-01 06:00:00` | the text says it is UTC |
 | A `DOUBLE` as text: `2.0::DOUBLE::VARCHAR` | `2.0` | `2` | the text says it is a `DOUBLE` |
-| `DATE` | another name for `TIMESTAMP`: it keeps the time of day | a day | cdb has no type for a day |
+| `DATE` | `ts::DATE` is the day `ts` falls on in UTC, as a `TIMESTAMP` at midnight; a column declared `DATE` is a `TIMESTAMP` and keeps the time of day. A text with a time and a zone gives its day in UTC, not the one it names, and a parameter beside the day of a subquery's column needs its own cast, `$1::DATE` | a type of its own | cdb has no type for a day |
 | A `LONG` beside a number with a decimal point: `v = 9007199254740992.0`, and `0.1 + 0.2 = 0.3` | compared as `DOUBLE`, so close numbers can be equal, and the sum is not `0.3` | compared as `numeric` | cdb has no `numeric`. Write the whole number without the point |
 | A `DOUBLE` past its range: `1e308::DOUBLE * 10` | infinity | an error | infinity is a [value](types.md#12-ranges) |
-| An array of written numbers: `ARRAY[2.5]::LONG[]`, there `BIGINT[]` | `{2}` | `{3}` | its elements are `DOUBLE` values, which round to the even number |
-| Numbers in other notations | `'0x10'::BIGINT` is `NULL`, `'1f'::DOUBLE` is 1, and `SELECT 0x1F` reads 0 with the name `x1F` | 16, an error, 31 | cdb reads decimal numbers only. Write no letter right after a number |
+| A number with a fraction from a subquery or an aggregate: `SELECT x::BIGINT FROM (SELECT 2.5 AS x) q` | 2, as a `DOUBLE` | 3, as a `numeric` | cdb has no `numeric`, so a column is a `DOUBLE` |
+| A text in another notation: `'0x10'::BIGINT` | `NULL` | 16 | a text is read as decimal digits. In a statement `0x10`, `0o20` and `0b10000` are 16 in both |
 | Characters past the 65,536 of the first plane, such as 😀 | count as two: `length('😀')` is 2, `LIKE '_'` does not match one, and they sort before some others | count as one | cdb keeps a text in units of 16 bits |
 | `lower('İ')` | `i` with a mark of its own | `İ` | cdb follows Unicode's full rules, by which a text can grow |
 | `concat(true)` | `true` | `t` | the text of a `BOOLEAN` is the word |
 | A chain of comparisons: `1 < 2 = true` | is read from left to right | an error | no answer is wrong |
-| A [generated](cdb-sql.md#generated-columns) `LONG` column from a text with a blank or a `+` at an end: `" 12 "` | `NULL`, where the same cast in a query gives 12 | 12 | the rows a table already has were computed so |
+| A [generated](cdb-sql.md#generated-columns) `LONG` column from a text with a blank or a `+` at an end: `" 12 "` | `NULL`, where the same cast in a query gives 12 | 12 | the rows a table already has were computed so. A `DOUBLE` column reads `1f` as 1, and one with a cast to `DATE` keeps the time of day, for the same reason |
 | `true::BIGINT` | 1 | an error | a `BOOLEAN` can be summed: `sum(running::BIGINT)` |
 
 ## 3. What cdb does not have
