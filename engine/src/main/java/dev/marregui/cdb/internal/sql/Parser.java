@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.IntFunction;
 import java.util.function.IntUnaryOperator;
+import java.util.stream.Collectors;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
@@ -106,10 +107,11 @@ public final class Parser {
             "true", "union", "when", "where", "with");
     private static final Set<String> SAMPLE_UNITS = Set.of("n", "U", "T", "s", "m", "h", "d", "M", "y");
     /**
-     * The deepest an expression or query may nest, counting each operator of a chain as one level: the parser and the
-     * planner recurse over the tree, and past some depth a thread's stack runs out. Measured 2026-11-19 on a 1 MiB
-     * stack, the JVM's default: nested subqueries, the heaviest shape, overflowed it in parse and plan between 450
-     * and 475 levels, every expression shape held 475; this is about half of that, left for the executor's recursion.
+     * The deepest an expression or query may nest, each operator of a chain a level above what the chain has so far:
+     * the parser and the planner recurse over the tree, and past some depth a thread's stack runs out. Measured
+     * 2026-11-19 on a 1 MiB stack, the JVM's default: nested subqueries, the heaviest shape, overflowed it in parse
+     * and plan between 450 and 475 levels, every expression shape held 475; this is about half of that, left for the
+     * executor's recursion.
      */
     static final int MAX_DEPTH = 256;
 
@@ -118,6 +120,8 @@ public final class Parser {
     private Map<Integer, CdbType> parameterNulls;
     private int index;
     private int depth;
+    // the deepest level of the chain being read, its operators so far included; of the whole text outside of one
+    private int deepest;
 
     private Parser(final String sql) {
         this.sql = sql;
@@ -291,26 +295,28 @@ public final class Parser {
     private Ast.QueryBody union() {
         final int pos = peek().start();
         final int outer = depth;
+        final int before = startChain();
         Ast.QueryBody left = intersect();
         while (isWord("union") || isWord("except")) {
-            deeper();
+            addOperator(outer);
             final String op = lower(next().text());
             final String kind = op.equals("union") && acceptWord("all") ? "union all" : op;
             left = new Ast.SetOp(kind, left, intersect(), List.of(), null, pos);
         }
-        depth = outer;
+        endChain(outer, before);
         return left;
     }
 
     private Ast.QueryBody intersect() {
         final int pos = peek().start();
         final int outer = depth;
+        final int before = startChain();
         Ast.QueryBody left = operand();
         while (acceptWord("intersect")) {
-            deeper();
+            addOperator(outer);
             left = new Ast.SetOp("intersect", left, operand(), List.of(), null, pos);
         }
-        depth = outer;
+        endChain(outer, before);
         return left;
     }
 
@@ -361,10 +367,11 @@ public final class Parser {
     private Ast.From from() {
         final int pos = peek().start();
         final int outer = depth;
+        final int before = startChain();
         Ast.AsOfInput left = fromItem(false);
         String kind = joinKind();
         while (kind != null) {
-            deeper();
+            addOperator(outer);
             final boolean asof = "asof".equals(kind);
             final Ast.AsOfInput right = fromItem(asof);
             final Ast.From joined = asof ? asOfJoin(left, right, pos) : new Ast.Join(left.from(), right.from(), kind,
@@ -372,7 +379,7 @@ public final class Parser {
             left = new Ast.AsOfInput(joined, null);
             kind = joinKind();
         }
-        depth = outer;
+        endChain(outer, before);
         return left.from();
     }
 
@@ -1123,23 +1130,26 @@ public final class Parser {
 
     private Ast.Expr expression() {
         final int outer = deeper();
+        final int level = depth;
+        final int before = startChain();
         Ast.Expr left = and();
         while (acceptWord("or")) {
-            deeper();
+            addOperator(level);
             left = new Ast.Binary("or", left, and(), left.pos());
         }
-        depth = outer;
+        endChain(outer, before);
         return left;
     }
 
     private Ast.Expr and() {
         final int outer = depth;
+        final int before = startChain();
         Ast.Expr left = not();
         while (acceptWord("and")) {
-            deeper();
+            addOperator(outer);
             left = new Ast.Binary("and", left, not(), left.pos());
         }
-        depth = outer;
+        endChain(outer, before);
         return left;
     }
 
@@ -1160,25 +1170,26 @@ public final class Parser {
      */
     private Ast.Expr predicate(final boolean is) {
         final int outer = depth;
+        final int before = startChain();
         Ast.Expr left = concat();
         while (true) {
             final int pos = left.pos();
             final Lexer.Token token = peek();
             if (token.kind() == Lexer.Kind.SYMBOL && COMPARISONS.contains(token.text())) {
-                deeper();
+                addOperator(outer);
                 next();
                 final String op = token.text().equals("<>") ? "!=" : token.text();
                 left = new Ast.Binary(op, left, concat(), pos);
             } else if (is && acceptWord("is")) {
-                deeper();
+                addOperator(outer);
                 left = is(left, pos);
             } else {
                 final boolean not = isWord("not") && isNegatable(1);
                 if (!not && !isNegatable(0)) {
-                    depth = outer;
+                    endChain(outer, before);
                     return left;
                 }
-                deeper();
+                addOperator(outer);
                 if (not) {
                     next();
                 }
@@ -1229,7 +1240,12 @@ public final class Parser {
                 return new Ast.Between(operand, low, high, not, pos);
             }
             final Ast.Expr within = call("between_symmetric", List.of(operand, low, high), pos);
-            return not ? new Ast.Unary("not", within, pos) : within;
+            if (!not) {
+                return within;
+            }
+            // the `not` is a node of its own above the call
+            refusePastLimit(++deepest);
+            return new Ast.Unary("not", within, pos);
         }
         return new Ast.Like(operand, concat(), not, word.equals("ilike"), pos);
     }
@@ -1258,38 +1274,41 @@ public final class Parser {
 
     private Ast.Expr concat() {
         final int outer = depth;
+        final int before = startChain();
         Ast.Expr left = additive();
         // PostgreSQL's JSON operators -> and ->> bind as || does: left to right, between + - and the comparisons
         while (isSymbol("||") || isSymbol("->") || isSymbol("->>")) {
-            deeper();
+            addOperator(outer);
             final String op = next().text();
             left = new Ast.Binary(op, left, additive(), left.pos());
         }
-        depth = outer;
+        endChain(outer, before);
         return left;
     }
 
     private Ast.Expr additive() {
         final int outer = depth;
+        final int before = startChain();
         Ast.Expr left = multiplicative();
         while (isSymbol("+") || isSymbol("-")) {
-            deeper();
+            addOperator(outer);
             final String op = next().text();
             left = new Ast.Binary(op, left, multiplicative(), left.pos());
         }
-        depth = outer;
+        endChain(outer, before);
         return left;
     }
 
     private Ast.Expr multiplicative() {
         final int outer = depth;
+        final int before = startChain();
         Ast.Expr left = unary();
         while (isSymbol("*") || isSymbol("/") || isSymbol("%")) {
-            deeper();
+            addOperator(outer);
             final String op = next().text();
             left = new Ast.Binary(op, left, unary(), left.pos());
         }
-        depth = outer;
+        endChain(outer, before);
         return left;
     }
 
@@ -1309,12 +1328,13 @@ public final class Parser {
 
     private Ast.Expr cast() {
         final int outer = depth;
+        final int before = startChain();
         Ast.Expr expr = primary();
         while (isSymbol("::") || isSymbol("[")) {
-            deeper();
+            addOperator(outer);
             expr = acceptSymbol("::") ? cast(expr, typeName(), expr.pos()) : subscript(expr);
         }
-        depth = outer;
+        endChain(outer, before);
         return expr;
     }
 
@@ -1645,24 +1665,26 @@ public final class Parser {
 
     private JsonOperand jsonSum(final Lambda lambda) {
         final int outer = depth;
+        final int before = startChain();
         JsonOperand left = jsonProduct(lambda);
         while (isSymbol("+") || isSymbol("-")) {
-            deeper();
+            addOperator(outer);
             final char operator = next().text().charAt(0);
             left = JsonOperand.arithmetic(operator, left, jsonProduct(lambda));
         }
-        depth = outer;
+        endChain(outer, before);
         return left;
     }
 
     private JsonOperand jsonProduct(final Lambda lambda) {
         final int outer = depth;
+        final int before = startChain();
         JsonOperand left = jsonAtom(lambda);
         while (acceptSymbol("*")) {
-            deeper();
+            addOperator(outer);
             left = JsonOperand.arithmetic('*', left, jsonAtom(lambda));
         }
-        depth = outer;
+        endChain(outer, before);
         return left;
     }
 
@@ -2071,19 +2093,46 @@ public final class Parser {
     }
 
     /**
-     * One more level of nesting or one more operator of a chain; the depth before it, which the caller restores once
-     * its expression is built.
+     * One more level of nesting; the depth before it, which the caller restores once its expression is built.
      *
      * @throws CdbException past {@link #MAX_DEPTH}
      */
     private int deeper() {
         final int outer = depth;
-        if (++depth > MAX_DEPTH) {
+        refusePastLimit(++depth);
+        deepest = Math.max(deepest, depth);
+        return outer;
+    }
+
+    /** Starts a chain of operators at this level; the deepest level before it, for {@link #endChain}. */
+    private int startChain() {
+        final int before = deepest;
+        deepest = depth;
+        return before;
+    }
+
+    /**
+     * One more operator of the chain at {@code level}. Its node stands above all that the chain has so far, which is
+     * then a level deeper; its right operand starts a level below it.
+     *
+     * @throws CdbException past {@link #MAX_DEPTH}
+     */
+    private void addOperator(final int level) {
+        refusePastLimit(++deepest);
+        depth = level + 1;
+    }
+
+    private void endChain(final int outer, final int before) {
+        depth = outer;
+        deepest = Math.max(deepest, before);
+    }
+
+    private void refusePastLimit(final int level) {
+        if (level > MAX_DEPTH) {
             final int pos = peek().start();
             throw new CdbException("cannot parse an expression nested or chained past the depth limit [limit="
                     + MAX_DEPTH + ", position=" + pos + "]", pos);
         }
-        return outer;
     }
 
     /** The refusal of the clause at the next token, which the grammar knows and cdb does not run. */
@@ -2106,17 +2155,18 @@ public final class Parser {
     private static final class Lambda {
 
         private final List<Ast.Expr> columns = new ArrayList<>();
+        // the place in `columns` of each, by its name as a statement writes it, which tells "a.b" from a.b
+        private final Map<String, Integer> places = new HashMap<>();
         private final List<String> parameters = new ArrayList<>();
 
         private int column(final Ast.Expr column) {
-            for (int i = 0; i < columns.size(); i++) {
-                if (columns.get(i) instanceof Ast.Ident(final List<String> parts, final int _)
-                        && column instanceof Ast.Ident(final List<String> other, final int _) && parts.equals(other)) {
-                    return i;
-                }
-            }
-            if (!(column instanceof Ast.Ident)) {
+            if (!(column instanceof Ast.Ident(final List<String> parts, final int _))) {
                 throw new CdbException("cannot use * in a JSON lambda", column.pos());
+            }
+            final String name = parts.stream().map(Parser::nameText).collect(Collectors.joining("."));
+            final Integer place = places.putIfAbsent(name, columns.size());
+            if (place != null) {
+                return place;
             }
             columns.add(column);
             return columns.size() - 1;

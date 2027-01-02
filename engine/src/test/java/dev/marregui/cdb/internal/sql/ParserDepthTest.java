@@ -4,6 +4,9 @@ import java.time.Duration;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.internal.planner.Planner;
@@ -32,6 +35,62 @@ class ParserDepthTest {
             final Throwable far = onSmallStack(() -> Parser.parse(shape.sql(100 * limit)));
             assertThat(far).as("%s far past the limit", shape).isInstanceOf(CdbException.class);
         }
+    }
+
+    /// A chain grows above its operands: what a bracket, or a tighter operator, holds on its left counts with the
+    /// chain's own operators. Each statement has ten chains of 100 operators, the next one around the one before.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            SELECT  | (  | 1        | ' + 1'                | )
+            SELECT  | (  | 1        | ' * 1'                | )
+            SELECT  | (  | 'a'      | ' || 1'               | )
+            SELECT  | (  | true     | ' = true'             | )
+            SELECT  | (  | true     | ' AND true'           | )
+            SELECT  | (  | true     | ' OR true'            | )
+            SELECT  | (  | 1        | '::LONG'              | )
+            SELECT  | (  | true     | ' NOT BETWEEN SYMMETRIC 1 AND 2' | )
+            ''      | (  | SELECT 1 | ' UNION ALL SELECT 1' | )
+            ''      | (  | SELECT 1 | ' INTERSECT SELECT 1' | )
+            SELECT * FROM | (SELECT * FROM | t | ' CROSS JOIN t' | )
+            SELECT json_any([1], x => | ( | x | ' + 1' | )
+            """)
+    void aChainCountsTheDepthOfItsLeftOperand(
+            final String start,
+            final String open,
+            final String first,
+            final String operator,
+            final String close
+    ) {
+        final String sql = start + ' ' + (open + ' ').repeat(10) + first + (operator.repeat(100) + close).repeat(10);
+
+        assertThat(onSmallStack(() -> Parser.parse(sql))).isInstanceOf(CdbException.class)
+                .hasMessageContaining("depth limit [limit=" + Parser.MAX_DEPTH);
+    }
+
+    /// A chain of tighter operators at the start of a chain is as deep as the two are long.
+    @Test
+    void aTighterChainCountsToo() {
+        assertThat(onSmallStack(() -> Parser.parse("SELECT 1" + " * 1".repeat(150) + " + 1".repeat(150))))
+                .isInstanceOf(CdbException.class);
+    }
+
+    /// A NOT BETWEEN SYMMETRIC is a call under a `not`: two levels.
+    @Test
+    void aNegatedSymmetricBetweenIsTwoLevels() {
+        final String one = " NOT BETWEEN SYMMETRIC 1 AND 2";
+
+        assertThat(onSmallStack(() -> Parser.parse("SELECT 1" + one.repeat(127)))).isNull();
+        assertThat(onSmallStack(() -> Parser.parse("SELECT 1" + one.repeat(128)))).isInstanceOf(CdbException.class);
+    }
+
+    /// Operands side by side are as deep as the deepest, however many there are and wherever it stands.
+    @ParameterizedTest
+    @ValueSource(strings = {"SELECT 1%2$s", "SELECT %1$s%2$s", "SELECT 1%2$s + %1$s", "SELECT f(%1$s, 1%2$s)"})
+    void operandsSideBySideDoNotAddUp(final String shape) {
+        final String operand = "(1" + " + 1".repeat(100) + ')';
+        final String sql = String.format(shape, operand, (" + " + operand).repeat(100));
+
+        assertThat(onSmallStack(() -> Parser.parse(sql))).isNull();
     }
 
     /// The SQL shapes that nest: parentheses, NOT, unary minus, operator chains, set operations, subqueries, EXPLAIN.

@@ -10,6 +10,7 @@ public final class SqlJson {
     // the text before this offset is read, and the last token in it is a value a bracket may follow
     private int read;
     private boolean afterValue;
+    // the parentheses open around the outermost lambda, -1 outside of one
     private int lambdaDepth = -1;
     private int parentheses;
     // the end of the last malformed literal: inside it no literal starts, so nested openers are not tried again
@@ -102,7 +103,8 @@ public final class SqlJson {
                 }
             }
             case '=' -> {
-                if (sql.startsWith("=>", at)) {
+                // the end of a lambda inside another leaves the other open
+                if (lambdaDepth < 0 && sql.startsWith("=>", at)) {
                     lambdaDepth = parentheses;
                 }
             }
