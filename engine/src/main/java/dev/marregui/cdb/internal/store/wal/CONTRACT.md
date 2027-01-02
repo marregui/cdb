@@ -506,7 +506,7 @@ The load is 10,000 rows of six columns, two of them texts, in commits of one row
 |---|---:|---:|---|
 | Writes of the file by 10,000 rows (P1) | 10,013 | 10 | exactly these; 13 of them lay space out |
 | Forces by `write` | 0 | 0 | exactly these |
-| Heap a commit takes, in bytes (P4) | 840 on macOS, 1,059 on Linux | 59,520 on macOS | 1,300 and 62,000: an object more per row passes the second |
+| Heap a commit takes, in bytes (P4) | 1,088; about 800 once compiled | 59,768; 59,504 once compiled | 1,300 and 62,000: an object more per row passes the second |
 | Heap that two copies of 10,000 rows take, in bytes (P4) | | 3,376 | 10,000, a byte a row |
 
 **Times** are no limits, as they are the machine's: an Apple M2 Max, Temurin 25.0.5.1, files in memory, commit

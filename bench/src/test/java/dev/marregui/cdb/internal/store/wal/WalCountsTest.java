@@ -62,7 +62,7 @@ class WalCountsTest {
     }
 
     /// A commit takes heap for its record and a fixed rest: one object of 16 bytes more per row would pass the limit of
-    /// the large commit. The rest is mostly the JDK's, for opening the file: 840 bytes on macOS, 1,059 on Linux.
+    /// the large commit. The rest is 1,088 bytes, and about 800 once the compiler leaves short-lived objects out.
     @ParameterizedTest
     @CsvSource({"1, 1300", "1000, 62000"})
     void aCommitTakesHeapForItsRecordAlone(final int commitRows, final long limitBytes, @TempDir final Path dir)
